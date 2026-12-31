@@ -1293,7 +1293,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	readmitted, proven := summary.ReadmissionSeq()
 	status := stored.Status
 	moves := summary.Status != stored.Status || summary.Status == record.DoneStatus &&
-		(summary.CancelledCloseSeq > 0 || summary.FoldedCloseSeq > 0) || workflow.ParkNotTaken(*stored, summary)
+		(summary.CancelledCloseSeq > 0 || summary.FoldedCloseSeq > 0)
 	if moves && stored.Behind(summary.Seq) {
 		if _, err := a.engine.Apply(ctx, tx, summary); err != nil {
 			return fmt.Errorf("apply engine transition for %s: %w", summary.Key, err)

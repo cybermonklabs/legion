@@ -8,23 +8,17 @@ import { GATED_STEPS } from "./legion-roles";
 type SettingBase = {
   readonly scope: "project" | "deployment";
   readonly read: string;
-} & (
-  | { readonly paged: true; readonly projectField?: string }
-  | { readonly paged?: never; readonly projectField?: never }
-);
+  readonly projectField?: string;
+};
 type WritableSetting = SettingBase & {
   readonly write: string;
-  readonly sessionQuery?: "always" | "unset";
+  readonly sessionQuery?: "always" | "delete";
   readonly noContentOnDelete?: boolean;
 };
 export type DispatchSetting =
   | (SettingBase & { readonly shape: "readonly"; readonly readOnlyReason: string })
   | (WritableSetting & { readonly shape: "source"; readonly field: string })
-  | (WritableSetting & {
-      readonly shape: "boolean";
-      readonly projectField: string;
-      readonly unset: "false";
-    })
+  | (WritableSetting & { readonly shape: "boolean"; readonly unset: "delete" })
   | (WritableSetting & {
       readonly shape: "string";
       readonly field: string;
@@ -40,9 +34,8 @@ export type DispatchSetting =
 
 export function dispatchSettingWriteMethods(
   setting: DispatchSetting
-): readonly ("PUT" | "PATCH" | "DELETE")[] {
+): readonly ("PUT" | "DELETE")[] {
   if (setting.shape === "readonly") return [];
-  if (setting.projectField !== undefined) return ["PATCH"];
   if (setting.shape === "source" || setting.unset === "delete") return ["PUT", "DELETE"];
   return ["PUT"];
 }
@@ -50,8 +43,8 @@ export function dispatchSettingWriteMethods(
 export const DISPATCH_SETTINGS = {
   "legion-daemon": {
     scope: "project",
-    read: "/api/v2/projects/{key}/legion/daemon",
-    write: "/api/v2/projects/{key}/legion/daemon",
+    read: "/projects/{key}/legion/daemon",
+    write: "/projects/{key}/legion/daemon",
     shape: "string",
     field: "state_url",
     unset: "delete",
@@ -59,29 +52,26 @@ export const DISPATCH_SETTINGS = {
   },
   "default-repository": {
     scope: "project",
-    read: "/api/v2/projects",
-    paged: true,
-    write: "/api/v2/projects/{key}",
+    read: "/projects",
+    write: "/projects/{key}/default-repository",
     shape: "string",
-    field: "default_repository",
-    projectField: "default_repository",
+    field: "repo",
+    projectField: "default_repo",
     unset: "null",
   },
   "default-assignee": {
     scope: "project",
-    read: "/api/v2/projects?include=default_assignee",
-    paged: true,
-    write: "/api/v2/projects/{key}",
+    read: "/settings/project-default-assignees",
+    write: "/projects/{key}/default-assignee",
     shape: "string",
-    field: "default_assignee",
-    projectField: "default_assignee",
+    field: "assignee",
+    projectField: "assignee",
     unset: "unsupported",
     sessionQuery: "always",
   },
   "gated-steps": {
     scope: "project",
-    read: "/api/v2/projects",
-    paged: true,
+    read: "/projects",
     shape: "readonly",
     readOnlyReason:
       "gated-steps is read-only: the daemon publishes its configured steps at every boot.",
@@ -89,36 +79,34 @@ export const DISPATCH_SETTINGS = {
   },
   "proven-sessions": {
     scope: "project",
-    read: "/api/v2/projects",
-    paged: true,
-    write: "/api/v2/projects/{key}",
+    read: "/projects",
+    write: "/projects/{key}/proven-sessions",
     shape: "boolean",
     projectField: "proven_sessions",
-    unset: "false",
-    sessionQuery: "unset",
+    unset: "delete",
+    sessionQuery: "delete",
   },
   "architecture-sources": {
     scope: "project",
-    read: "/api/v2/projects/{key}/architecture-sources",
-    paged: true,
-    write: "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
+    read: "/projects/{key}/architecture-sources",
+    write: "/projects/{key}/architecture-sources/{owner}/{repo}",
     shape: "source",
     field: "branch",
     noContentOnDelete: true,
   },
   "spec-sources": {
     scope: "project",
-    read: "/api/v1/projects/{key}/spec-sources",
-    write: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+    read: "/projects/{key}/spec-sources",
+    write: "/projects/{key}/spec-sources/{owner}/{repo}",
     shape: "source",
     field: "branch",
-    sessionQuery: "unset",
+    sessionQuery: "delete",
     noContentOnDelete: true,
   },
   "new-issue": {
     scope: "deployment",
-    read: "/api/v2/settings/new-issue",
-    write: "/api/v2/settings/new-issue",
+    read: "/settings/new-issue",
+    write: "/settings/new-issue",
     shape: "object",
     fields: ["label", "session"],
     readOnlyFields: [],
@@ -128,8 +116,8 @@ export const DISPATCH_SETTINGS = {
   },
   delivery: {
     scope: "deployment",
-    read: "/api/v2/settings/delivery",
-    write: "/api/v2/settings/delivery",
+    read: "/settings/delivery",
+    write: "/settings/delivery",
     shape: "object",
     fields: [
       "deploy_repo",

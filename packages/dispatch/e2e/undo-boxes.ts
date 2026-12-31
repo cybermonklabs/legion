@@ -93,13 +93,11 @@ async function askSend(
   const issue = await readIssue("Refused sends");
   if (send === "Reply") {
     const id = await seedAskThread(issue, "Ship the replay change?", "Shipping it tonight.");
-    const card = (await openThread(page, id)).locator(`article[data-ask-card="${id}"]`);
-    await expect(card.getByTestId(`thread-${id}`)).toBeVisible();
-    const foot = card.locator("[data-held-foot]");
+    const thread = (await openThread(page, id)).getByTestId(`thread-${id}`);
     return {
-      button: foot.getByRole("button", { exact: true, name: "Reply" }),
-      card: foot,
-      field: foot.getByRole("textbox", { exact: true, name: "Reply" }),
+      button: thread.getByRole("button", { exact: true, name: "Reply" }),
+      card: thread,
+      field: thread.getByRole("textbox", { exact: true, name: "Reply" }),
       reason: EMPTY_DRAFT_REFUSAL,
     };
   }

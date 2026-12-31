@@ -31,27 +31,28 @@ beforeEach(() => {
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
-      const { pathname: path, searchParams } = new URL(request.url);
-      const page = (items: readonly unknown[]) =>
-        Response.json({ items, total: items.length, limit: 200, offset: 0 });
+      const path = new URL(request.url).pathname;
       const text = await request.text();
       const body = text ? JSON.parse(text) : null;
       requests.push({ method: request.method, path, body });
       if (request.method === "GET" && rejectReads)
         return Response.json({ code: "UNAUTHORIZED", error: "invalid token" }, { status: 401 });
-      if (path === "/api/v2/projects" && searchParams.get("include") === "default_assignee") {
+      if (path === "/api/v1/settings/project-default-assignees") {
         return Response.json(
           { code: "OAUTH_SCOPE_REQUIRED", error: "person scope required" },
           { status: 403 }
         );
       }
-      if (path === "/api/v2/projects")
-        return page([{ key: "CORE", gated_steps: [], proven_sessions: false }]);
-      if (path === "/api/v2/projects/CORE/architecture-sources") return page([]);
-      if (path === "/api/v1/projects/CORE/spec-sources") return Response.json([]);
-      if (path === "/api/v2/settings/delivery") return Response.json(null);
-      if (path === "/api/v2/settings/new-issue") return Response.json({ label: "", session: "" });
-      if (path !== "/api/v2/projects/CORE/legion/daemon") {
+      if (path === "/api/v1/projects")
+        return Response.json([{ key: "CORE", gated_steps: [], proven_sessions: false }]);
+      if (
+        path === "/api/v1/projects/CORE/architecture-sources" ||
+        path === "/api/v1/projects/CORE/spec-sources"
+      )
+        return Response.json([]);
+      if (path === "/api/v1/settings/delivery") return Response.json(null);
+      if (path === "/api/v1/settings/new-issue") return Response.json({ label: "", session: "" });
+      if (path !== "/api/v1/projects/CORE/legion/daemon") {
         return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
       }
       if (request.method !== "GET" && body?.actor?.kind !== "session") {
@@ -144,7 +145,7 @@ describe("dispatch config through the CLI", () => {
     expect(set.code).toBe(0);
     expect(requests[0]).toEqual({
       method: "PUT",
-      path: "/api/v2/projects/CORE/legion/daemon",
+      path: "/api/v1/projects/CORE/legion/daemon",
       body: {
         state_url: "https://daemon.internal.example",
         actor: {
@@ -295,8 +296,8 @@ describe("dispatch config through the CLI", () => {
     ]);
     expect(result.stderr).toContain("--project KEY");
     expect(requests.map(({ method, path }) => `${method} ${path}`).sort()).toEqual([
-      "GET /api/v2/settings/delivery",
-      "GET /api/v2/settings/new-issue",
+      "GET /api/v1/settings/delivery",
+      "GET /api/v1/settings/new-issue",
     ]);
   });
 
@@ -324,7 +325,7 @@ describe("dispatch config through the CLI", () => {
       { setting: "new-issue", scope: "deployment", value: { label: "", session: "" } },
       { setting: "delivery", scope: "deployment", value: null },
     ]);
-    expect(requests.filter((request) => request.path === "/api/v2/projects")).toHaveLength(2);
+    expect(requests.filter((request) => request.path === "/api/v1/projects")).toHaveLength(1);
   });
 
   test("lists readable settings even when another setting is refused", async () => {
@@ -333,7 +334,7 @@ describe("dispatch config through the CLI", () => {
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("https://daemon.internal.example");
     expect(result.stdout).toContain("OAUTH_SCOPE_REQUIRED");
-    expect(requests.filter((request) => request.path === "/api/v2/projects")).toHaveLength(2);
+    expect(requests.filter((request) => request.path === "/api/v1/projects")).toHaveLength(1);
   });
 
   test("list exits with failure when no setting can be read", async () => {

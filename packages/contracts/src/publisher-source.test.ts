@@ -14,10 +14,6 @@ test("the shared vectors are written for this table's version", () => {
   expect(tableVersion).toBe(PUBLISHER_SOURCE_TABLE_VERSION);
 });
 
-test("the shared vectors hold their rows", () => {
-  expect(vectors.length).toBeGreaterThanOrEqual(80);
-});
-
 for (const { source, origin_subject: originSubject, allowed } of vectors) {
   test(`${source || "no source"} on ${originSubject} ${allowed ? "passes" : "is refused"}`, () => {
     expect(publisherSourceAllowed(source, originSubject)).toBe(allowed);

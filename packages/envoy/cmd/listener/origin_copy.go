@@ -124,19 +124,16 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 	if _, publishers := contracts.PublisherOf(e.item.Source); e.item.SourceSession != "" && !publishers {
 		letter, key := e.deadLetter(cfg.now())
 		path, err := chooseSessionNoticePath(ctx, cfg, e.item.SourceSession)
-		if err != nil && !errors.Is(err, errNoticeLaneRequired) {
+		if err != nil {
 			return err
 		}
-		if err == nil && path.onLane {
+		if path.onLane {
 			letter, key, err = identifyNotice(letter, newNoticeIdentity())
 			if err != nil {
 				return err
 			}
 		}
-		refusal := err
-		if refusal == nil {
-			refusal = deadLetterRefusal(e.item.SourceSession, letter)
-		}
+		refusal := deadLetterRefusal(e.item.SourceSession, letter)
 		if refusal == nil {
 			refusal = path.publish(ctx, cfg, letter, key)
 			if refusal != nil && !forwardRefused(refusal) {

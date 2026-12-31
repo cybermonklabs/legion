@@ -35,13 +35,8 @@ export function Page() {
   const [priority, setPriority] = useState<0 | 1 | 2 | 3 | null>(inherited ? null : 1);
   const [priorityWrite, setPriorityWrite] = useState<"pending" | "failed">();
   const [showingOriginal, setShowingOriginal] = useState(false);
-  const [snoozed, setSnoozed] = useState<"indefinite" | "until" | null>(
-    params.get("snooze") === "indefinite" || params.get("snooze") === "until"
-      ? (params.get("snooze") as "indefinite" | "until")
-      : null
-  );
+  const [snoozed, setSnoozed] = useState(false);
   const [pinned, setPinned] = useState(false);
-  const [marked, setMarked] = useState(false);
   const narrow = useSyncExternalStore(subscribeToPhoneSize, () => matchMedia(phone).matches);
   const surface = params.get("card");
   const width = params.get("cardWidth");
@@ -53,18 +48,10 @@ export function Page() {
         ? { kind: "item" as const, title: issue.title }
         : issue;
   const closed = surface === "closed";
-  const head = params.get("head");
-  const settled = head === "settled" || head === "restore";
-  const pane = params.get("host") === "pane" || head === "restore";
-  const conversation = params.get("host") === "conversation";
   const word = states[current];
   const urgency = {
     level: inherited && priority === null ? (0 as const) : priority,
-    ...(!closed && !settled
-      ? {
-          urgency: params.get("urgency") === "blocking" ? ("blocking" as const) : ("high" as const),
-        }
-      : {}),
+    ...(!closed ? { urgency: "high" as const } : {}),
     ...(inherited && priority === null
       ? {
           source: {
@@ -153,74 +140,7 @@ export function Page() {
         <CardHeader
           {...(headerIssue === undefined ? {} : { issue: headerIssue })}
           placement={reading ? "phone-strip" : "head"}
-          {...(reading || pane
-            ? {}
-            : { mark: { label: "Mark CORE-1", checked: marked, onCheckedChange: setMarked } })}
           urgency={urgency}
-          status={{
-            issue: { domain: "issue", state: "todo" },
-            ...(settled || closed ? { record: { word: params.get("record") ?? "Answered" } } : {}),
-            ...byline,
-          }}
-          {...(reading || pane ? {} : { replied: "Rae" })}
-          actions={{
-            ...(reading
-              ? {}
-              : {
-                  assign: {
-                    kind: "button" as const,
-                    label: "Assign to me",
-                    onPress: () => setResult("Assigned"),
-                  },
-                }),
-            ...(settled
-              ? {}
-              : {
-                  snooze: {
-                    kind: "button" as const,
-                    label: "Snooze",
-                    onPress: () => {
-                      setSnoozed((value) => (value === null ? "indefinite" : null));
-                      setResult("Snoozed");
-                    },
-                  },
-                }),
-            dismiss: {
-              kind: "button",
-              label: head === "restore" ? "Move to Inbox" : "Dismiss",
-              onPress: () => setResult(head === "restore" ? "Moved to Inbox" : "Dismissed"),
-            },
-            ...(conversation
-              ? {
-                  pin: {
-                    kind: "button" as const,
-                    label: pinned ? "Unpin" : "Pin",
-                    pressed: pinned,
-                    onPress: () => {
-                      setPinned((value) => !value);
-                      setResult(pinned ? "Unpinned" : "Pinned");
-                    },
-                  },
-                }
-              : {}),
-            more: {
-              kind: "menu",
-              label: "More",
-              items: [
-                { label: "Open page", onPress: () => setResult("Opened page") },
-                { label: "Unavailable", disabled: true, onPress: () => setResult("Invalid press") },
-              ],
-            },
-          }}
-          {...(reading
-            ? {}
-            : {
-                steps: {
-                  previous: () => setResult("Previous"),
-                  next: () => setResult("Next"),
-                  list: { hidden: false, onToggle: () => setResult("List") },
-                },
-              })}
           {...(params.get("kind") === "none"
             ? {}
             : params.get("kind") === "approval"
@@ -228,16 +148,52 @@ export function Page() {
               : { kind: { kind: "question" as const, word: "Question" } })}
           who={{ author: { kind: "person", name: "Alice" } }}
           time={{ relative: "2 hours ago", full: "2026-12-18 10:30 UTC" }}
-          {...(snoozed === "indefinite"
-            ? { snooze: { kind: "indefinite" as const } }
-            : snoozed === "until"
-              ? {
-                  snooze: {
-                    kind: "until" as const,
-                    at: { relative: "Jan 4", full: "2027-01-04 09:00 UTC" },
+          status={{
+            issue: { domain: "issue", state: "todo" },
+            ...(!reading || closed ? { record: { word: "Answered" } } : {}),
+            ...byline,
+          }}
+          {...(snoozed ? { snooze: { kind: "indefinite" as const } } : {})}
+          actions={[
+            {
+              kind: "button",
+              label: "Snooze",
+              compact: "snooze",
+              onPress: () => {
+                setSnoozed((value) => !value);
+                setResult("Snoozed");
+              },
+            },
+            ...(reading
+              ? [
+                  {
+                    kind: "button" as const,
+                    label: "Dismiss",
+                    compact: "text" as const,
+                    onPress: () => setResult("Dismissed"),
                   },
-                }
-              : {})}
+                ]
+              : []),
+            {
+              kind: "menu",
+              label: "More",
+              items: [
+                { label: "Open page", onPress: () => setResult("Opened page") },
+                { label: "Unavailable", disabled: true, onPress: () => setResult("Invalid press") },
+              ],
+            },
+            ...(reading
+              ? [
+                  {
+                    kind: "button" as const,
+                    label: pinned ? "Unpin" : "Pin",
+                    compact: "pin" as const,
+                    pressed: pinned,
+                    onPress: () => setPinned((value) => !value),
+                  },
+                ]
+              : []),
+          ]}
         />
         <p data-testid="card-question">
           {badge !== "toggle"

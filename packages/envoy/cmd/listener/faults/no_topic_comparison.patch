@@ -1,9 +1,9 @@
 --- a/packages/envoy/cmd/listener/delivery.go
 +++ b/packages/envoy/cmd/listener/delivery.go
-@@ -371,12 +371,12 @@
- 		if sourceDeliveryRefused(cfg, deliveryMessage{mode: coreDelivery, subject: msg.Subject}, msg) {
- 			return
- 		}
+@@ -344,12 +344,12 @@
+ func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
+ 	handler := listenerDeliveryHandler(cfg)
+ 	return func(msg *nats.Msg) {
 -		frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
 +		frame, refusal := copyrules.ReadStoredFrame("", msg.Data)
  		if refusal != "" {

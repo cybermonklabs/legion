@@ -31,7 +31,7 @@ import {
   snoozeAsk,
   syncArchitectureSource,
 } from "./api";
-import { openCardRecipients } from "./ask-card";
+import { openAskRecipients } from "./ask-card";
 import { openBoardPages } from "./board-seed";
 import { blockId } from "./editor";
 import {
@@ -52,7 +52,7 @@ import {
   untilRoutesSeeRequests,
 } from "./held-press";
 import { drawer } from "./inbox-drawer";
-import { askCard, askControls, assignInMore, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { askCard, askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
   asSession,
   replyRowId,
@@ -219,7 +219,7 @@ test("Architecture Refresh keeps keyboard focus while syncing", async ({ page })
     "Architecture Refresh",
     /Refreshing/,
     "POST",
-    /\/api\/v2\/projects\/CORE\/architecture-syncs$/
+    /\/api\/v1\/projects\/CORE\/architecture-sources\/legion\/arch\/sync$/
   );
 });
 
@@ -597,11 +597,11 @@ for (const label of ["Reply box"] as const) {
     );
     await page.goto("/");
     await selectRow(page, replyRowId(id));
-    const foot = inboxPane(page).locator("[data-held-foot]");
-    const box = foot.getByRole("textbox", { name: "Reply" });
+    const thread = inboxPane(page).getByTestId(`thread-${id}`);
+    const box = thread.getByRole("textbox", { name: "Reply" });
     await box.fill("The last hour is right.");
     await checkPress(box, label, /Replying/, "POST", issueURL(issue.key, "/comments"), {
-      busyIn: button(foot, "Replying…"),
+      busyIn: button(thread, "Replying…"),
       key: modEnter,
     });
   });
@@ -651,7 +651,7 @@ test("Assign to me keeps keyboard focus during assignment", async ({ page }) => 
   await sql(`UPDATE asks SET asked_of = '' WHERE id = ${sqlLiteral(ask.id)}`);
   await page.goto("/?assignee=everyone");
   await checkPress(
-    await assignInMore(await askControls(page, ask.id), issue.key),
+    button(await askControls(page, ask.id), `Assign ${issue.key} to me`),
     "Assign to me",
     /Assigning/,
     "PATCH",
@@ -690,7 +690,7 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
     }
     await page.goto("/");
     const card = await askCard(page, ask.id);
-    const recipients = await openCardRecipients(card);
+    const recipients = await openAskRecipients(card);
     await expect(recipients, `${label}: the recipient and asker are listed`).toContainText(
       "Reaches 2"
     );
@@ -1272,7 +1272,7 @@ test("Referenced by Retry keeps keyboard focus while reading references again", 
   page,
 }) => {
   const issue = await seedIssue("Referenced issue");
-  const url = /\/api\/v2\/reference-rows\?/;
+  const url = /\/api\/v1\/reference-rows\?/;
   const refuse = async (route: Route) => {
     await route.fulfill({
       json: { code: "INTERNAL", error: "Could not read references." },

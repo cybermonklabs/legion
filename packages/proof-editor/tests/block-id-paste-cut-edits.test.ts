@@ -146,7 +146,7 @@ describe("a cut's paste and the edits between", () => {
       expect(blocks(view.state.doc).at(-1)).toEqual(["paragraph", "Beta gamma."]);
       expect(idOf(view.state.doc, "Beta gamma.")).not.toBe(beta);
       expect(holdersOf(view.state.doc, beta)).toEqual([]);
-      expect(markedText(view.state.doc, betaMark)).toBe("Beta gamma.");
+      expect(markedText(view.state.doc, betaMark)).toBe("");
     });
   });
 

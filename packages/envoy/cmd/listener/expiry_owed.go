@@ -21,9 +21,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func (m *sessionRelays) expiryCheckedSkips(stored bus.StoredMessage, frame copyrules.StoredFrame, maxAge time.Duration) bool {
-	return copyrules.LaneMessageRefusal(frame.Subject(), stored.HeaderBlock) != "" || expiryNeverTold(stored, frame, maxAge) ||
-		judgeSource(m.cfg, stored.Subject, stored.Keep.Origin, stored.Data).reason != ""
+func expiryCheckedSkips(stored bus.StoredMessage, frame copyrules.StoredFrame, maxAge time.Duration) bool {
+	return copyrules.LaneMessageRefusal(frame.Subject(), stored.HeaderBlock) != "" || expiryNeverTold(stored, frame, maxAge)
 }
 
 // expiryNeverTold reports whether no session is told when stored expires unread: a message that the listener does not
@@ -74,7 +73,7 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	if refusal != "" {
 		return true, nil
 	}
-	if m.expiryCheckedSkips(c.next, frame, c.stream.MaxAge) {
+	if expiryCheckedSkips(c.next, frame, c.stream.MaxAge) {
 		return true, nil
 	}
 	receipt := m.expiryReceiptSubject(frame)

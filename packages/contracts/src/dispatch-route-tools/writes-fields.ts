@@ -150,8 +150,7 @@ export const issueFieldWrites = ({
       },
       description:
         "Update at least one field on an issue. Change blockers with dispatch issue blocker add or dispatch issue blocker remove. " +
-        "Legion's daemon records ordinary progress. To stop a local team and keep its plan tasks, a person or the proven project controller can move its issue to backlog. " +
-        "A proven managing architect can move an active child in its tree to backlog. The controller orders the board. " +
+        "Update status as work advances outside Legion. For Legion-managed work, leave status changes to the daemon. The controller orders the board. " +
         "Closing withdraws open asks. Reopening restores eligible withdrawn asks. Check the open asks after reopening. " +
         "If a document is deleted, its ask blocks and requests to approve it stay resolved. An ordinary ask that quotes the deleted document can still reopen. " +
         "If an approval request fails the spec check, its resolution records the findings. The issue still reopens. " +

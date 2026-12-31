@@ -10,7 +10,7 @@ import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import type { LayoutSeed } from "./layout-routes";
 import { seedLayoutStress } from "./layout-seed";
 import { answerIssueReadMarks, routeLayoutSockets } from "./layout-sockets";
-import { inboxApprovalCardDrawn } from "./review-routes";
+import { inboxApprovalDrawn } from "./review-routes";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
@@ -52,7 +52,7 @@ async function openApproval(page: Page, scene: LayoutSeed, width: number): Promi
     });
   });
   await row.locator("time").first().click();
-  await expect(inboxApprovalCardDrawn(page).first()).toBeVisible();
+  await expect(inboxApprovalDrawn(page).first()).toBeVisible();
 }
 
 async function framesDrawn(page: Page, count: number): Promise<void> {

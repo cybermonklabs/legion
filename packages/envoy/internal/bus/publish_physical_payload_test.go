@@ -137,7 +137,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 						if transport.explicit {
 							ack, err = client.PublishStoredAckKeptFor(ctx, transport.subject, item, msgID, keep)
 						} else {
-							ack, err = client.PublishAckAsKeptFor(ctx, item.Topic, item, StoredMsgID(item), keep)
+							ack, err = client.PublishAckWithinKeptFor(ctx, item, keep)
 						}
 						sent := size == "at-limit" && ended == nil
 						switch {

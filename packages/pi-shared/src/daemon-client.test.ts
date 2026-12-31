@@ -610,6 +610,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly phaseBackward: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
     readonly planRegister: (body: object) => Promise<unknown>;
+    readonly taskStop: (body: object) => Promise<unknown>;
   };
   const calls: ReadonlyArray<readonly [keyof WorkflowClient, string, object, string]> = [
     [
@@ -745,6 +746,12 @@ test("posts every Stage 3 workflow request through its matching route", async ()
         version: 4,
       },
       "plan-register.json",
+    ],
+    [
+      "taskStop",
+      "/legion/v1/tasks/stop",
+      { grantId: "grant-208", issue: "LEGION-209", task: "a" },
+      "task-stop.json",
     ],
   ];
   const { fetch, requests } = daemon((url) => {

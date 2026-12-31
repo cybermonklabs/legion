@@ -152,11 +152,10 @@ var (
 )
 
 // gcLocalCause is a stop of this project's gcStopped by its own Dispatch move. A person's move marks
-// gcStopped itself (F1/F3: a person's own backlog still marks the child), and so does a session's
-// backlog that Dispatch does not attribute to the managing parent: Dispatch decides who may park an
-// issue, so each park it accepted stops work, a session's too (R36). The managing parent's park does
-// not (R35: that parent may resume the child it parked, which a mark refuses with CHILD_STOPPED). A
-// reasoned cancellation is a close, not a lifecycle move, so it does not arrive on this route.
+// gcStopped itself (F1/F3: a person's own backlog still marks the child); the managing parent's park
+// does not (R35: that parent may resume the child it parked, which a mark refuses with
+// CHILD_STOPPED). A reasoned cancellation is a close, not a lifecycle move, so it does not arrive on
+// this route.
 type gcLocalCause struct {
 	name       string
 	status     string
@@ -172,13 +171,12 @@ var (
 		{name: "person's icebox", status: "icebox", actor: gcPerson, marksSelf: true},
 		gcLocalBacklog,
 		{name: "person's triage", status: "triage", actor: gcPerson, marksSelf: true},
-		{name: "session's backlog without status_role", status: "backlog", actor: gcManager, marksSelf: true},
 		gcLocalPark,
 	}
 )
 
-// requireSourceMark holds gcStopped stopped by itself after a person's move or a session's backlog,
-// and unmarked after the managing parent's park.
+// requireSourceMark holds gcStopped stopped by itself after a person's move and unmarked after the
+// managing parent's park.
 func (c gcLocalCause) requireSourceMark(r *gcRig) func(stage string) {
 	return func(stage string) {
 		r.t.Helper()
@@ -245,9 +243,8 @@ func TestAStopNoticeOnTheIntermediateAloneDoesNotReachItsGrandchild(t *testing.T
 // TestEachLocalStopCauseStopsTheRunningGrandchildPastEachIntermediate is the local route with
 // gcStopped's own move alone, before any notice: the move's own walk must reach the grandchild. The
 // grandchild must end stopped by gcStopped, out of the workflow, with one release; the intermediate
-// keeps its state and any earlier stop; a person's move and a session's backlog that Dispatch does
-// not attribute to the managing parent mark gcStopped itself, and the managing parent's park leaves
-// it unmarked.
+// keeps its state and any earlier stop; a person's move marks gcStopped itself and the managing
+// parent's park leaves it unmarked.
 func TestEachLocalStopCauseStopsTheRunningGrandchildPastEachIntermediate(t *testing.T) {
 	t.Parallel()
 	for _, cause := range gcLocalCauses {
@@ -317,6 +314,22 @@ func TestAGrandchildStopNeedsAStop(t *testing.T) {
 				}
 			})
 		}
+	}
+	// A session's backlog that Dispatch does not attribute to the managing parent (no status_role)
+	// carries no person's and no managing parent's authority, so it marks nothing at any depth.
+	for _, shape := range gcShapes {
+		t.Run("session backlog without status_role/"+shape.name, func(t *testing.T) {
+			t.Parallel()
+			r := newGCRig(t, gcLocal, shape, gcStopped, "")
+			r.read(r.localMove("backlog", gcManager, ""))
+			const stage = "after a session's backlog with no status_role"
+			if got := readIssue(t, r.pool, gcStopped); got == nil || got.StoppedBy != "" {
+				t.Errorf("%s: %s is %+v, want no stop mark", stage, gcStopped, got)
+			}
+			r.requireIntermediateUnchanged(stage)
+			r.requireUntouched(stage, gcGrandchild, "")
+			r.requireBystandersUntouched(stage)
+		})
 	}
 }
 

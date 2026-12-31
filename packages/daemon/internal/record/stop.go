@@ -44,8 +44,8 @@ func SessionStop(actor string) bool {
 type StopCause string
 
 const (
-	// StopBacklog is a move of the issue to backlog, icebox or triage that Dispatch accepted, by a
-	// person, the project's controller or a session, the controller's verification park included.
+	// StopBacklog is a move of the issue to backlog, icebox or triage by a person or the
+	// project's controller, its verification park included.
 	StopBacklog StopCause = "backlog"
 	// StopLabelRemoved is the removal of the issue's legion label.
 	StopLabelRemoved StopCause = "label_removed"
@@ -65,8 +65,6 @@ const HiddenAncestor = "an ancestor that Dispatch does not show"
 
 // StopInput names one issue a stop reaches, the issue whose stop it is, and what caused it. By may
 // name an issue of another project, which is why it is a key rather than a record, or HiddenAncestor.
-// Actor names who made the stop where the caller knows it (a stop actor, as MarkStoppedBy takes it),
-// so that a session's stop the custody write marked keeps that session's name; empty names none.
 type StopInput struct {
 	Issue string
 	By    string
@@ -88,6 +86,4 @@ type StopInput struct {
 	SparesIssue bool
 
 	Alone bool
-
-	Actor string
 }

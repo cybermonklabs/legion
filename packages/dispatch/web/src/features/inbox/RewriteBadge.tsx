@@ -1,11 +1,8 @@
-import { Button } from "@legion/design/ui";
-import { type ReactNode, type Ref, useId, useRef, useState } from "react";
+import { type ReactNode, type Ref, useId } from "react";
 
 import type { TextRewrite } from "../../api/types";
-import { armAcceptedPress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
-import { PanelPopover } from "../../components/PanelPopover";
-import { StripMeasure } from "../../components/strip-measure";
+import { StripMeasure } from "../../components/strip-text";
 import { useTooltips, withoutEllipsis } from "../../components/tooltips";
 import {
   badgeBlockingHoverBg,
@@ -20,12 +17,7 @@ import {
   pageLabelChip,
   pagePaperBg,
 } from "../../theme/classes";
-import {
-  badgeBlocking,
-  borderTransparent,
-  pageMutedText,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { badgeBlocking, borderTransparent } from "../../theme/shell-classes";
 
 const PILL =
   "inline-flex shrink-0 items-center rounded-full border px-2 py-px text-xs leading-4 font-medium whitespace-nowrap";
@@ -36,7 +28,6 @@ const REWRITTEN = "Rewritten";
 const ORIGINAL = "Original";
 const TRY_AGAIN = "Try again (r)";
 const CHANGE_INSTRUCTIONS = "Change the instructions (Shift+R)";
-const REASON_PANEL = "w-72 p-3";
 
 const ON_PAGE = {
   failed: `${pageHairBorder} ${pagePaperBg} ${pageFailedText} hover:border-page-failed`,
@@ -46,76 +37,9 @@ const ON_PAGE = {
     "border-page-question-tint bg-page-question-tint text-page-question hover:border-page-question",
 } as const;
 
-function ReasonBadge({
-  action,
-  children,
-  look,
-  mark,
-  reason,
-  tipProps,
-  words,
-}: {
-  action: { onPress: (badge: Element | null) => void; words: string } | undefined;
-  children: ReactNode;
-  look: string;
-  mark: string;
-  reason: string;
-  tipProps: { "aria-describedby"?: string; title?: string };
-  words: string;
-}): ReactNode {
-  const tooltips = useTooltips();
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
-  const act = (press: (badge: Element | null) => void) => () => {
-    setOpen(false);
-    trigger.current?.focus({ preventScroll: true });
-    press(trigger.current);
-  };
-  return (
-    <>
-      {/* biome-ignore lint/plugin/native-control: the rewrite badge's own pill, drawn as the badge's other presses are; the shared Button has no pill look */}
-      <button
-        {...tipProps}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        className={HIT}
-        data-ask-rewrite={mark}
-        onClick={() => setOpen((was) => !was)}
-        ref={trigger}
-        type="button"
-      >
-        <span className={`${PILL} ${groupFocusVisibleRing} ${look}`}>{words}</span>
-      </button>
-      {children}
-      <PanelPopover
-        anchorRef={trigger}
-        className={REASON_PANEL}
-        label={words}
-        onOpenChange={setOpen}
-        open={open}
-      >
-        <p
-          className={`text-xs ${tooltips ? textSecondaryOnSurface : pageMutedText}`}
-          data-ask-rewrite-reason=""
-        >
-          {reason}
-        </p>
-        {action === undefined ? null : (
-          <div className="mt-2 -ml-3 flex">
-            <Button data-ask-rewrite-act="" onClick={act(action.onPress)} variant="ghost">
-              {action.words}
-            </Button>
-          </div>
-        )}
-      </PanelPopover>
-    </>
-  );
-}
-
 export function RewriteBadge({
   onRetry,
   onToggle,
-  reasonPanel = false,
   rewrite,
   running = false,
   showingOriginal,
@@ -123,7 +47,6 @@ export function RewriteBadge({
 }: {
   onRetry?: () => void;
   onToggle: () => void;
-  reasonPanel?: boolean;
   rewrite: Pick<TextRewrite, "instructions" | "reason" | "state"> | undefined;
   running?: boolean;
   showingOriginal: boolean;
@@ -156,35 +79,11 @@ export function RewriteBadge({
   }
   if (rewrite?.state === "failed") {
     const reason = rewrite.reason ?? "Dispatch did not apply the rewrite.";
-    const press = rewrite.instructions === undefined ? TRY_AGAIN : CHANGE_INSTRUCTIONS;
-    const tip = told(onRetry === undefined ? reason : `${reason} ${press}`);
-    const look = tooltips
-      ? `${borderTransparent} ${badgeBlocking.bg} ${badgeBlocking.text} ${badgeBlockingHoverBg}`
-      : ON_PAGE.failed;
-    if (reasonPanel && rewrite.reason !== undefined) {
-      return (
-        <ReasonBadge
-          action={
-            onRetry === undefined
-              ? undefined
-              : {
-                  onPress: (badge) => {
-                    if (badge !== null) armAcceptedPress(badge);
-                    onRetry();
-                  },
-                  words: press,
-                }
-          }
-          look={look}
-          mark="failed"
-          reason={rewrite.reason}
-          tipProps={tip.props}
-          words={FAILED}
-        >
-          {tip.description}
-        </ReasonBadge>
-      );
-    }
+    const tip = told(
+      onRetry === undefined
+        ? reason
+        : `${reason} ${rewrite.instructions === undefined ? TRY_AGAIN : CHANGE_INSTRUCTIONS}`
+    );
     return (
       <>
         <button
@@ -194,7 +93,11 @@ export function RewriteBadge({
           {...(onRetry === undefined ? {} : heldPress(false, onRetry))}
           type="button"
         >
-          <span className={`${PILL} ${groupFocusVisibleRing} ${look}`}>{FAILED}</span>
+          <span
+            className={`${PILL} ${groupFocusVisibleRing} ${tooltips ? `${borderTransparent} ${badgeBlocking.bg} ${badgeBlocking.text} ${badgeBlockingHoverBg}` : ON_PAGE.failed}`}
+          >
+            {FAILED}
+          </span>
         </button>
         {tip.description}
       </>
@@ -211,22 +114,9 @@ export function RewriteBadge({
       : ON_PAGE.rewritten;
   const reason = rewrite.reason;
   const kept = reason === undefined ? "" : `${reason} `;
-  const press = showingOriginal ? `Show the rewrite${hint}` : `Show the original wording${hint}`;
-  const tip = told(`${kept}${press}`);
-  if (reasonPanel && reason !== undefined) {
-    return (
-      <ReasonBadge
-        action={{ onPress: onToggle, words: press }}
-        look={tone}
-        mark={showingOriginal ? "original" : "rewritten"}
-        reason={reason}
-        tipProps={tip.props}
-        words={showingOriginal ? ORIGINAL : REWRITTEN}
-      >
-        {tip.description}
-      </ReasonBadge>
-    );
-  }
+  const tip = told(
+    `${kept}${showingOriginal ? `Show the rewrite${hint}` : `Show the original wording${hint}`}`
+  );
   return (
     <>
       <button

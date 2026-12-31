@@ -14,7 +14,6 @@ import {
   createProjectDocument,
   listAgentMessages,
   listAgents,
-  listArtifactComments,
   listComments,
   listIssueMessages,
   listMyReplies,
@@ -23,8 +22,6 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { inboxPane } from "./inbox-pane";
-import { inboxAt, restingColumn } from "./inbox-pane-scroll";
-import { seedOpenPage } from "./inbox-reading-pane";
 import {
   agentRowId,
   asSession,
@@ -63,30 +60,29 @@ async function expectKeptRead(page: Page, id: string, rowId: string): Promise<vo
 const SECTION_HEADING = "Replay window";
 const ANCHORED_LINE = "The mirror replays the ledger on a cold start, window by window.";
 const ANCHOR_QUOTE = "replays the ledger";
-const RUNBOOK_NOTES = Array.from({ length: 30 }, (_, index) => [
-  `Runbook note ${index + 1}: the ledger and the mirror each keep a clock of their own.`,
-  "",
-]).flat();
-const WINDOW_NOTES = Array.from({ length: 20 }, (_, index) => [
-  `Window note ${index + 1}: the replay budget is three attempts per lease.`,
-  "",
-]).flat();
 const documentContent = [
   "# Mirror runbook",
   "",
-  ...RUNBOOK_NOTES,
+  ...Array.from({ length: 30 }, (_, index) => [
+    `Runbook note ${index + 1}: the ledger and the mirror each keep a clock of their own.`,
+    "",
+  ]).flat(),
   `## ${SECTION_HEADING}`,
   "",
   ANCHORED_LINE,
   "",
-  ...WINDOW_NOTES,
+  ...Array.from({ length: 20 }, (_, index) => [
+    `Window note ${index + 1}: the replay budget is three attempts per lease.`,
+    "",
+  ]).flat(),
 ].join("\n");
-const ANCHORED_REPLY = "One hour, then replay gives up.";
 
-async function seedAnchoredThread(content = documentContent) {
+test("the pane opens an anchored thread's document at its section, quote lit, thread under its block", async ({
+  browser,
+}) => {
   await createProject({ key: "CORE", name: "Core" });
   const document = await createProjectDocument("CORE", {
-    content,
+    content: documentContent,
     name: "mirror-runbook.md",
   });
   const root = await createArtifactComment(document.artifact.id, {
@@ -105,13 +101,6 @@ async function seedAnchoredThread(content = documentContent) {
     },
     asSession()
   );
-  return { artifactId: document.artifact.id, blockId, markId, root };
-}
-
-test("the pane opens an anchored thread's document at its section, quote lit, thread under its block", async ({
-  browser,
-}) => {
-  const { blockId, markId, root } = await seedAnchoredThread();
 
   const alice = await asUser(browser, "alice");
   try {
@@ -139,6 +128,7 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
       [reply.getByText("It tries:", { exact: true }), "14px"],
       [reply.getByRole("list"), "14px"],
       [reply.getByRole("listitem").first(), "3.5px"],
+      [anchored.getByText("Type a comment first.", { exact: true }), "12px"],
     ] as const) {
       await expect(part).toBeVisible();
       await expect(part).toHaveCSS("margin-bottom", space);
@@ -165,9 +155,7 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
           const section = blocks.find((block) => (block.textContent ?? "").trim() === heading);
           const at = blocks.findIndex((block) => block.dataset.blockId === id);
           const anchoredBlock = node.querySelector<HTMLElement>("[data-dispatch-thread-anchor]");
-          const headLine = node.querySelector<HTMLElement>("[data-pane-head-line]");
           const box = scroller.getBoundingClientRect();
-          const underHead = box.top + (headLine?.getBoundingClientRect().height ?? 0);
           return {
             anchored: anchoredBlock?.getBoundingClientRect().top ?? null,
             bottom: box.bottom,
@@ -175,7 +163,7 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
             section: section?.getBoundingClientRect().top ?? null,
             tags: blocks.slice(Math.max(0, at - 2), at + 1).map((block) => block.tagName),
             where: `${at}/${blocks.length}`,
-            top: underHead,
+            top: box.top,
           };
         },
         { heading: SECTION_HEADING, id: blockId ?? "" }
@@ -190,210 +178,6 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
     const settled = await placement();
     expect(settled.anchored ?? 0).toBeGreaterThanOrEqual(settled.top);
     expect(settled.anchored ?? 0).toBeLessThan(settled.bottom);
-  } finally {
-    await alice.close();
-  }
-});
-
-test("an anchored comment has one level-two heading with its subject while its document is read and once the document is drawn", async ({
-  browser,
-}) => {
-  const { artifactId, blockId, root } = await seedAnchoredThread();
-
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await holdReadMarks(page);
-    const released = Promise.withResolvers<void>();
-    await page.route(
-      (url) => url.pathname === `/api/v1/artifacts/${artifactId}`,
-      async (route) => {
-        await released.promise;
-        await route.fallback();
-      }
-    );
-    await page.goto("/");
-    await selectRow(page, replyRowId(root.id));
-
-    const pane = inboxPane(page);
-    const subject = pane.getByRole("heading", { exact: true, level: 2, name: root.body });
-    await expect(pane.locator("[data-inbox-document-loading]")).toBeVisible();
-    await expect(subject, "the document is held").toHaveCount(1);
-    await expect(pane.getByRole("heading", { level: 2 })).toHaveCount(1);
-
-    released.resolve();
-    const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
-    await expect(anchored).toContainText(ANCHORED_REPLY);
-    await expect(anchored.getByText(root.body, { exact: true })).toBeVisible();
-    await expect(pane.locator("[data-inbox-document-loading]")).toHaveCount(0);
-    await expect(subject, "the document is drawn").toHaveCount(1);
-  } finally {
-    await alice.close();
-  }
-});
-
-test("an anchored thread's reply box stands in the column's held foot and sends into its thread", async ({
-  browser,
-}) => {
-  const { artifactId, blockId, root } = await seedAnchoredThread();
-  const reply = "Two hours on a cold start, then it gives up.";
-
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await holdReadMarks(page);
-    await page.goto("/");
-    await selectRow(page, replyRowId(root.id));
-
-    const pane = inboxPane(page);
-    const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
-    await expect(anchored.locator("[data-inbox-thread-body]")).toBeVisible();
-    await expect(anchored).toContainText(ANCHORED_REPLY);
-    const foot = pane.locator("[data-held-foot]");
-    const box = foot.getByRole("textbox", { name: "Reply" });
-    await expect(box).toBeVisible();
-    await expect(anchored.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
-
-    await box.click();
-    await expect(box).toBeFocused();
-    await page.keyboard.type(reply);
-    const send = foot.getByRole("button", { name: /^(Send|Sending…)$/ });
-    await send.focus();
-    await page.keyboard.press("Enter");
-    await expect
-      .poll(async () =>
-        (await listArtifactComments(artifactId)).map((comment) => [comment.body, comment.reply_to])
-      )
-      .toContainEqual([reply, root.id]);
-    await expect(anchored).toContainText(reply);
-    await expect(box).toHaveValue("");
-    await expect(send).toHaveText("Send");
-    await expect(send).toBeFocused();
-  } finally {
-    await alice.close();
-  }
-});
-
-async function openAtHeldRead(page: Page, threadId: string) {
-  const read = Promise.withResolvers<void>();
-  await page.route(
-    (url) => url.pathname === `/api/v1/comments/${threadId}`,
-    async (route) => {
-      await read.promise;
-      await route.fallback();
-    }
-  );
-  await holdReadMarks(page);
-  await page.goto(inboxAt(replyRowId(threadId)));
-  const pane = inboxPane(page);
-  await expect(pane.getByRole("status", { name: "Opening the thread" })).toBeVisible();
-  return { pane, read };
-}
-
-test("a drag over the words above an anchored thread, held while the thread's read lands, selects the words it passes", async ({
-  browser,
-}) => {
-  const { root } = await seedAnchoredThread(
-    ["# Mirror runbook", "", ...RUNBOOK_NOTES, ANCHORED_LINE, "", ...WINDOW_NOTES].join("\n")
-  );
-  const words = "the ledger and the mirror";
-
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 1440 });
-    const { pane, read } = await openAtHeldRead(page, root.id);
-    const { top } = await restingColumn(page);
-    const line = await pane.getByText("Runbook note 30:").evaluate((block, wanted) => {
-      const text = block.firstChild;
-      const from = (text?.textContent ?? "").indexOf(wanted);
-      if (text === null || from < 0) throw new Error(`the last note does not say ${wanted}`);
-      const range = document.createRange();
-      range.setStart(text, from);
-      range.setEnd(text, from + wanted.length);
-      const { height, left, right, top } = range.getBoundingClientRect();
-      return { left: left + 1, right: right - 1, y: top + height / 2 };
-    }, words);
-    await page.mouse.move(line.left, line.y);
-    await page.mouse.down();
-    await page.mouse.move((line.left + line.right) / 2, line.y, { steps: 4 });
-
-    read.resolve();
-    await expect(pane.getByText(ANCHORED_REPLY)).toHaveCount(1);
-    await expect(pane.getByRole("textbox", { name: "Reply" })).toBeVisible();
-    expect((await restingColumn(page)).top, "the column stands where the drag began").toBe(top);
-
-    await page.mouse.move(line.right, line.y, { steps: 4 });
-    await page.mouse.up();
-    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(words);
-  } finally {
-    await alice.close();
-  }
-});
-
-// SLOW(>=2s): one thread in a document, opened at four sizes, three of them with a finger.
-test("the column of an anchored thread is as high while the thread is read as over its reply box", async ({
-  browser,
-}) => {
-  const { root } = await seedAnchoredThread();
-  for (const { hasTouch, height, width } of [
-    { hasTouch: false, height: 900, width: 1440 },
-    { hasTouch: true, height: 1024, width: 1366 },
-    { hasTouch: true, height: 768, width: 1024 },
-    { hasTouch: true, height: 844, width: 390 },
-  ]) {
-    const alice = await asUser(browser, "alice", { hasTouch });
-    try {
-      const page = await alice.newPage();
-      await page.setViewportSize({ height, width });
-      const { pane, read } = await openAtHeldRead(page, root.id);
-      const column = pane.getByTestId("inbox-pane-scroller");
-      const reading = (await column.boundingBox())?.height;
-      read.resolve();
-      await expect(pane.getByRole("textbox", { name: "Reply" })).toBeVisible();
-      expect
-        .soft(
-          reading,
-          `at ${width} px with a ${hasTouch ? "finger" : "mouse"}, the column while the thread is read`
-        )
-        .toBe((await column.boundingBox())?.height);
-    } finally {
-      await alice.close();
-    }
-  }
-});
-
-// SLOW(>=2s): two threads in documents of their own, each opened beside the list and on a phone
-test("r puts the caret in the reply box of a thread in a document and of a decision's thread, beside the list and on a phone", async ({
-  browser,
-}) => {
-  const { root } = await seedAnchoredThread();
-  const { answeredThread } = await seedOpenPage();
-
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await holdReadMarks(page);
-    for (const { thread, what } of [
-      { thread: replyRowId(root.id), what: "a comment's thread" },
-      { thread: answeredThread, what: "a decision's thread" },
-    ]) {
-      for (const width of [1440, 390]) {
-        await page.setViewportSize({ height: 900, width });
-        await page.goto("/");
-        const row = page.locator(`[data-inbox-row="${thread}"]`);
-        if (width === 1440) await selectRow(page, thread);
-        const view = width === 1440 ? inboxPane(page) : page.getByTestId("inbox-reading-view");
-        await row.focus();
-        if (width === 1440)
-          await expect(view.getByRole("textbox", { name: "Reply" })).toBeVisible();
-        await page.keyboard.press("r");
-        await expect(
-          view.getByRole("textbox", { name: "Reply" }),
-          `${what} at ${width} px`
-        ).toBeFocused();
-      }
-    }
   } finally {
     await alice.close();
   }
@@ -530,12 +314,7 @@ test("a comment thread, a message conversation and an Agent thread are drawn ali
       ).toBeVisible();
       await expect(body.locator("[data-inbox-thread-turn]"), kind).toHaveCount(3);
       await expect(body.locator("[data-inbox-thread-unread]"), kind).toHaveCount(2);
-      const unreadMark = { exact: true, name: "Unread" } as const;
-      await expect(body.getByRole("img", unreadMark), kind).toHaveCount(2);
-      await expect(
-        body.locator("[data-inbox-thread-unread]").getByRole("img", unreadMark),
-        kind
-      ).toHaveCount(2);
+      await expect(body.getByText("New", { exact: true }), kind).toHaveCount(2);
     }
   } finally {
     await alice.close();

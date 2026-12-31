@@ -138,7 +138,6 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:aws:SecretsBrokerTailnet",
 		"envoy-infra:aws:TaskClient",
 		"envoy-infra:aws:User",
-		"envoy-infra:gcp:ClusteredHubGkeCluster",
 		"envoy-infra:gcp:ClusteredHubListener",
 		"envoy-infra:gcp:ClusteredHubRouteAuthorization",
 		"envoy-infra:gcp:ClusteredHubTailnet",
@@ -235,7 +234,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.True(t, ok, "the schema lists envoy-infra:gcp:ClusteredNatsHub")
 	require.True(t, hub.IsComponent)
 	require.ElementsMatch(t, []string{
-		"kubeconfig", "gkeCluster", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "waitingItemsMetricsImage",
+		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "waitingItemsMetricsImage",
 		"natsReplicas", "streamMaxBytes", "streamsOperatorMade", "notificationsRetention", "maxFileStoreGb", "syncAlways", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"natsComputeClassName", "priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
 		"authCallout", "websocket", "privateProjects", "privateProjectsDaemon", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener",
@@ -243,20 +242,10 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"staticPublishDeny", "protectedConsumers", "loginLevel",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{
-		"namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
+		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
 	}, hub.RequiredInputs)
 	for name, in := range hub.InputProperties {
-		require.Equal(t, name == "kubeconfig" || name == "tailnetAuthKey", in.Secret, "%s: kubeconfig and tailnetAuthKey are the only secret inputs", name)
-	}
-	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubGkeCluster", hub.InputProperties["gkeCluster"].Ref)
-	gkeCluster := s.Types["envoy-infra:gcp:ClusteredHubGkeCluster"]
-	gkeClusterFields := []string{"endpoint", "clusterCaCertificate", "name"}
-	require.ElementsMatch(t, gkeClusterFields, slices.Collect(maps.Keys(gkeCluster.Properties)))
-	require.ElementsMatch(t, gkeClusterFields, gkeCluster.Required)
-	for name, in := range gkeCluster.Properties {
-		require.Equal(t, "string", in.Type, "gkeCluster.%s", name)
-		require.False(t, in.Plain, "gkeCluster.%s may come from another resource", name)
-		require.False(t, in.Secret, "gkeCluster.%s is no secret", name)
+		require.Equal(t, name == "kubeconfig" || name == "tailnetAuthKey", in.Secret, "only kubeconfig and tailnetAuthKey are secret inputs, not %s", name)
 	}
 	for _, input := range []string{"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb", "loginLevel"} {
 		require.Equal(t, "integer", hub.InputProperties[input].Type, input)
@@ -306,14 +295,13 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"image", "machineId", "nkey", "seedSecretName", "seedSecretKey", "natsAudience", "clientNamespaces", "allowedHosts",
 		"oidcIssuer", "oidcAudience", "oidcAccounts", "senderMessagesPerMinute", "senderMessageBurst", "cpu", "memory",
-		"consumerNames", "replaceUnderHold", "sourceCheck",
+		"consumerNames", "replaceUnderHold",
 	}, slices.Collect(maps.Keys(listener.Properties)))
 	require.ElementsMatch(t, []string{"image"}, listener.Required)
 	require.Equal(t, "string", listener.Properties["natsAudience"].Type)
 	require.False(t, listener.Properties["natsAudience"].Secret, "natsAudience is an audience, no secret")
 	require.Equal(t, "string", listener.Properties["consumerNames"].Type)
 	require.Equal(t, "boolean", listener.Properties["replaceUnderHold"].Type)
-	require.Equal(t, "boolean", listener.Properties["sourceCheck"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubRouteAuthorization", hub.InputProperties["routeAuthorization"].Ref)
 	route := s.Types["envoy-infra:gcp:ClusteredHubRouteAuthorization"]
 	require.ElementsMatch(t, []string{"secretName", "secretKey", "stage"}, slices.Collect(maps.Keys(route.Properties)))
@@ -419,8 +407,7 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	}
 	require.Equal(t, "string", dispatch.InputProperties["consumerNames"].Type)
 	require.Equal(t, "boolean", dispatch.InputProperties["replaceUnderHold"].Type)
-	require.Equal(t, "boolean", dispatch.InputProperties["sourceCheck"].Type)
-	for _, input := range []string{"consumerNames", "replaceUnderHold", "sourceCheck"} {
+	for _, input := range []string{"consumerNames", "replaceUnderHold"} {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}

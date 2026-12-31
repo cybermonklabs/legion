@@ -328,17 +328,15 @@ func (s *Postgres) HoldStopSeq(ctx context.Context, tx pgx.Tx, key, by string, s
 	return tag.RowsAffected() != 0, nil
 }
 
-// ResumeOwnStop clears the stop of key only when key's own stop holds it, actor made that stop, and
-// the stop is older than the todo at seq: a session resumes only the child it stopped itself, never a
-// stop that reached the child from above it or that a person, the controller or Dispatch's read made
-// (R35, R36), and a late todo of that session clears no newer stop that holds the child with the same
-// name (HoldStopSeq raised stop_seq past the todo, as a stop notice of an ancestor's stop does).
-func (s *Postgres) ResumeOwnStop(ctx context.Context, tx pgx.Tx, key, actor string, seq int64) ([]string, error) {
+// ResumeOwnStop clears the stop of key only when key's own stop holds it and actor made that stop:
+// a session resumes only the child it stopped itself, never a stop that reached the child from above
+// it or that a person, the controller or Dispatch's read made (R35, R36).
+func (s *Postgres) ResumeOwnStop(ctx context.Context, tx pgx.Tx, key, actor string) ([]string, error) {
 	if !SessionStop(actor) {
 		return nil, nil
 	}
 	tag, err := tx.Exec(ctx, `update issues set stopped_by = '', stop_actor = ''
-		where key = $1 and stopped_by = $1 and stop_actor = $2 and stop_seq < $3`, key, actor, seq)
+		where key = $1 and stopped_by = $1 and stop_actor = $2`, key, actor)
 	if err != nil {
 		return nil, fmt.Errorf("clear %s's own stop of %s: %w", actor, key, err)
 	}

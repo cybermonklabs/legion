@@ -182,7 +182,9 @@ test("a priority the server refuses shows the header's own failure, whether the 
     const header = page.getByTestId("issue-header");
 
     await page.keyboard.press("2");
-    const failure = header.getByRole("alert").filter({ hasText: "Dispatch refused the priority" });
+    const failure = header
+      .getByRole("alert")
+      .filter({ hasText: `Could not update the priority of ${issue.key}.` });
     await expect(failure).toBeVisible();
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();

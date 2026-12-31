@@ -7,8 +7,6 @@ package legion
 
 type AgentPodRowForTest = agentPodRow
 
-type IssueWorkflowReadForTest = IssueWorkflowRead
-
 type LegionAdmissionBlocksResponseForTest = legionAdmissionBlocksResponse
 
 type LegionObservationItemForTest = legionObservationItem

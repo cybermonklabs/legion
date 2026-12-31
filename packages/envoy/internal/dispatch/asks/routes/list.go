@@ -201,8 +201,7 @@ func (h *Routes) threadPage(ctx context.Context, key, state string, page threadp
 	if err != nil {
 		return AskThreadPage{}, err
 	}
-	answer := AskThreadPage{Threads: make([]AskThreadRow, 0, len(selected.Positions))}
-	answer.Before, answer.Remaining = selected.Older()
+	answer := AskThreadPage{Threads: make([]AskThreadRow, 0, len(selected.Positions)), Before: selected.Before, Remaining: selected.Remaining}
 	if len(selected.Positions) == 0 {
 		return answer, nil
 	}

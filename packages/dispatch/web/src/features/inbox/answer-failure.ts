@@ -7,22 +7,17 @@ export interface AskAnswerFailure {
   retryable: boolean;
 }
 
-function cardFormNextStep(send: string): string {
-  return `To send these findings to the author, choose ${send}.`;
-}
+const CARD_FORM_NEXT_STEP = "To send these findings to the author, choose Answer.";
 
 export function withRefusalReason(reason: string, note: string): string {
   if (note.startsWith(reason)) return note;
   return note.trim() === "" ? reason : `${reason}\n\n${note}`;
 }
 
-export function answerFailure(
-  answer: {
-    readonly error: Error;
-    readonly method: WriteMethod | undefined;
-  },
-  findingsSend: string = ASK_FORM_WORDS.answer
-): AskAnswerFailure {
+export function answerFailure(answer: {
+  readonly error: Error;
+  readonly method: WriteMethod | undefined;
+}): AskAnswerFailure {
   const stopped = stoppedNote(answer, "your answer", "saved");
   if (stopped !== undefined) {
     return { message: stopped, retryable: true };
@@ -66,13 +61,10 @@ export function answerFailure(
           retryable: false,
         };
       case "SPEC_FORM":
-        return {
-          message: `${error.refusal}\n${cardFormNextStep(findingsSend)}`,
-          retryable: false,
-        };
+        return { message: `${error.refusal}\n${CARD_FORM_NEXT_STEP}`, retryable: false };
     }
   }
-  return { message: apiErrorMessage(error, "Could not save your answer."), retryable: true };
+  return { message: "Could not save your answer.", retryable: true };
 }
 
 export function clarificationFailure(clarification: {
@@ -84,6 +76,6 @@ export function clarificationFailure(clarification: {
       clarification,
       ASK_FORM_WORDS.stopped.clarification,
       ASK_FORM_WORDS.stopped.clarification_done
-    ) ?? apiErrorMessage(clarification.error, ASK_FORM_WORDS.clarification_failed)
+    ) ?? ASK_FORM_WORDS.clarification_failed
   );
 }

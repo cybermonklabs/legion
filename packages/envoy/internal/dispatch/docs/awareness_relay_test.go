@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -297,6 +298,39 @@ func TestRelayedAwarenessNeitherLoadsNorKeepsARoomWithNoReaderOfItsOwn(t *testin
 	if roomHoldsClient(pair.taskB, pair.artifactID, aliceClient) {
 		t.Fatal("alice's awareness reached task B's room, which no reader of task B is in: relayed heartbeats would keep it resident")
 	}
+}
+
+func TestAnAwarenessStateTooLargeToRelayIsDroppedAndCounted(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	var offered atomic.Uint64
+	pair.taskA.beforeAwarenessResolve = func(room string, batch map[uint64]awarenessEntry) {
+		if entry, carried := batch[aliceClient]; room == pair.artifactID && carried && !entry.removed {
+			offered.Add(1)
+		}
+	}
+	runAwareness(t, pair.taskA)
+	runAwareness(t, pair.taskB)
+	alice := pair.openReader(t, pair.serverA, "alice")
+	bob := pair.openReader(t, pair.serverB, "bob")
+
+	oversized := map[string]any{"user": map[string]any{"name": strings.Repeat("a", roomSyncPayloadLimit)}}
+	setAwareness(t, alice, aliceClient, oversized)
+	waitFor(t, roomWait(t), "task A's relay to count the oversized state", func() bool {
+		return pair.taskA.awarenessRelay.oversized.Load() >= 1
+	})
+	const otherClient = aliceClient + 1
+	setAwareness(t, alice, otherClient, cursorOf("alice", 1))
+	requireAwareness(t, bob, holdsAwareness(otherClient, cursorOf("alice", 1)), "the small state after the oversized one reaching bob on task B")
+	if _, present := bob.AwarenessStates()[aliceClient]; present {
+		t.Fatal("the oversized state reached bob on task B")
+	}
+	if offered.Load() == 0 {
+		t.Fatal("no batch of task A's room carried the oversized state, so the drops below stand for nothing")
+	}
+	waitFor(t, roomWait(t), "task A's relay to count a drop for every batch that carried the oversized state", func() bool {
+		return pair.taskA.awarenessRelay.oversized.Load() == offered.Load()
+	})
 }
 
 func awarenessStates(first, count, clock uint64, state string) []byte {
@@ -781,19 +815,3 @@ func (h *closingRelayHost) awarenessWindows() awarenessWindows { return awarenes
 func (h *closingRelayHost) log() *slog.Logger { return logTo(nil) }
 
 func (h *closingRelayHost) countAwarenessChange(string, uint64, awarenessChange) {}
-
-func relayStateEntry(client, clock uint64, state string) []byte {
-	return encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarUint(client)
-		encoder.WriteVarUint(clock)
-		encoder.WriteVarString(state)
-	})
-}
-
-func relayNotificationUpdate(message awarenessMessage) ([]awarenessEntry, error) {
-	update, err := base64.StdEncoding.DecodeString(message.Data)
-	if err != nil {
-		return nil, err
-	}
-	return decodeAwarenessEntries(update)
-}

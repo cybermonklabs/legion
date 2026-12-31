@@ -84,19 +84,14 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			writePull(observePull(wasReported, ""), nil)
 			team := uuid.NewString()
 			key := testserver.SelectedDependencyTaskPath(t, source, "deliver")
-			contract := testserver.NewTourContract(t)
-			taken := apitest.WantStatus(t, "take original deliverable", source.Call(t, http.MethodPost,
-				"/tasks/"+key+"/take", source.Daemon, apitest.TakeTaskBody(team, uuid.NewString(), source.Revision(t, "deliver"))), http.StatusOK)
-			contract.Hold(t, tour.RequireMounted(t, http.MethodPost, "/issues/{key}/tasks/{task}/take"), taken)
-			grant := apitest.DecodeBody[apitest.TaskTakeResult](t, taken)
+			grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take original deliverable", source.Call(t, http.MethodPost,
+				"/tasks/"+key+"/take", source.Daemon, apitest.TakeTaskBody(team, uuid.NewString(), source.Revision(t, "deliver"))), http.StatusOK))
 			worker := source.Worker(t, "session-delivery-subject")
 			binding := source.Confirm(t, grant.Attempt, team, worker)
-			accepted := apitest.WantStatus(t, "accept the original reported commit", source.Submit(t, grant.Attempt, binding, worker, report.Facts{
+			receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the original reported commit", source.Submit(t, grant.Attempt, binding, worker, report.Facts{
 				Summary: "Produced the deliverable", Commit: wasReported, Body: "{}",
 				PullRequest: &report.ResultPullRequest{Repository: repo, Number: 42},
-			}), http.StatusOK)
-			contract.Hold(t, tour.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/reports"), accepted)
-			receipt := apitest.DecodeBody[report.Receipt](t, accepted)
+			}), http.StatusOK))
 			if example.carried {
 				writePull(observePull(actual, ""), nil)
 				gate := api.NewGateReaderForTest(api.GateReaderFieldsForTest{S: tour.Served})
@@ -115,7 +110,7 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			writePull(landed, nil)
 			waiting := func() workflowstore.TaskSlot {
 				t.Helper()
-				for _, slot := range heldTaskWorkflow(t, contract, waiter.TaskWorkflowRig).Tasks {
+				for _, slot := range testserver.ReadDependencyWorkflow(t, waiter.TaskWorkflowRig).Tasks {
 					if slot.ID == "wait" && !slot.Cancelled {
 						return slot
 					}
@@ -268,12 +263,4 @@ func TestPlanDependencyNotifiesOnlyRetainedLocalWaiter(t *testing.T) {
 		len(notices) != 1 || !strings.Contains(notices[0], issue.Need("target")) || strings.Contains(notices[0], issue.Need("unused")) {
 		t.Fatalf("durable notices = %v, err=%v, want one for the retained dependency on %s", notices, err, issue.Need("target"))
 	}
-}
-
-func heldTaskWorkflow(t *testing.T, contract *testserver.TourContract, rig testserver.TaskWorkflowRig) workflowstore.TaskWorkflow {
-	t.Helper()
-	response := apitest.WantStatus(t, "read the issue's task workflow",
-		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
-	contract.Hold(t, rig.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow"), response)
-	return *apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response).TaskWorkflow
 }

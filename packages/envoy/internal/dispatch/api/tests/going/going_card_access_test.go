@@ -20,9 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
-	apiMoveGraph "github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -79,15 +77,12 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 					if response.Code != http.StatusOK {
 						t.Fatalf("%s with trees=%t: %d %s", target, trees, response.Code, response.Body.String())
 					}
-					var frames []model.GraphFrame
 					if version == "v2" {
 						contract.Hold(t, route, response)
-						frames = apitest.DecodeBody[apiMoveGraph.ReferencesV2ForTest](t, response).Node.Frames
-					} else {
-						frames = apitest.DecodeBody[core.GraphReferencesReadForTest](t, response).Node.Frames
 					}
-					if last := len(frames) - 1; trees && last >= 0 {
-						ending := frames[last]
+					answer := apitest.DecodeBody[model.GraphReferences](t, response)
+					if last := len(answer.Node.Frames) - 1; trees && last >= 0 {
+						ending := answer.Node.Frames[last]
 						ended := ending.Name == contracts.GoingEventEnd
 						if _, held := ending.Data["text_tree"]; held != ended {
 							t.Errorf("%s with trees ends with the frame %+v, which holds text_tree %t, want %t", target, ending, held, ended)
@@ -96,8 +91,8 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 							delete(ending.Data, "text_tree")
 						}
 					}
-					if !reflect.DeepEqual(frames, node.Frames) {
-						t.Errorf("%s with trees=%t frames %+v, want direct node frames %+v", target, trees, frames, node.Frames)
+					if !reflect.DeepEqual(answer.Node.Frames, node.Frames) {
+						t.Errorf("%s with trees=%t frames %+v, want direct node frames %+v", target, trees, answer.Node.Frames, node.Frames)
 					}
 				}
 			}
@@ -126,9 +121,6 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 			"/api/"+version+"/references?from="+url.QueryEscape("dispatch://interaction/"+private), nil, "alice")
 		if response.Code != http.StatusNotFound {
 			t.Errorf("another credential reads the interaction through %s: %d %s", version, response.Code, response.Body.String())
-		}
-		if version == "v2" {
-			contract.HoldStatusOrDefault(t, route, response)
 		}
 	}
 	if body := read(private); strings.Contains(body, key) || strings.Contains(body, "vault answer marker") || !strings.Contains(body, "ANSWER_WITHDRAWN") {

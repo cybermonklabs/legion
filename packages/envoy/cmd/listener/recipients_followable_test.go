@@ -226,8 +226,7 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 		t.Fatalf("a publish on %s whose send takes core NATS, decided before a read of the subjects captured the topic, counts %v recipients and %v connected with %s following it, want both left out: the count did not take the send's decision",
 			topic, countOrNone(recipients), countOrNone(connected), sessionID)
 	}
-	item := listenerTestEnvelope(topic, "transport-decided-once")
-	ack, err := client.PublishAckOn(ctx, item, bus.StoredMsgID(item), jetStream)
+	ack, err := client.PublishAckOn(ctx, listenerTestEnvelope(topic, "transport-decided-once"), jetStream)
 	if err != nil || ack != (bus.StoredAck{}) {
 		t.Fatalf("the send on the transport decided, core NATS, answered %+v, %v; want no acknowledgement and no error", ack, err)
 	}

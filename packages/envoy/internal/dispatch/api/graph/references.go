@@ -381,7 +381,7 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 }
 
 func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) *core.QuestionMapTagState {
-	if !mapMeta.Stored || !mapMeta.Visible || mapMeta.ProjectKey == "" || scope.CrossedOwner || mapMeta.NoTagOpeningLineOnly || mapMeta.NoTagUnbackedCopy {
+	if !mapMeta.Stored || !mapMeta.Visible || scope.CrossedOwner || mapMeta.NoTagOpeningLineOnly || mapMeta.NoTagUnbackedCopy {
 		return nil
 	}
 	state := &core.QuestionMapTagState{

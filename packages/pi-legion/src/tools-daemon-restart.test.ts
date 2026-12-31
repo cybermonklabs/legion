@@ -74,6 +74,7 @@ function liveDaemon(refuse?: { path: string; status: number; body: object }) {
         "/legion/v1/signoff": "signoff.json",
         "/legion/v1/gates/register": "gate-register.json",
         "/legion/v1/plans/register": "plan-register.json",
+        "/legion/v1/tasks/stop": "task-stop.json",
       }[route];
       if (fixture === undefined) return new Response("no route", { status: 404 });
       return new Response(daemonFixture(fixture), {
@@ -266,24 +267,33 @@ test("register_gate waits out a restarting daemon", async () => {
 });
 
 // If this test fails because it is brittle, delete it.
-test("register_plan waits out a restarting daemon", async () => {
-  const live = liveDaemon();
-  const clock = virtualClock();
-  const client = restartingClient(live.url, refusingOrigin(), 2);
-  const tool = toolFor("architect", client, clock, "LEGION-208");
+test("register_plan and stop_task wait out a restarting daemon", async () => {
+  const plan = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
+  for (const [parameters, route, answer] of [
+    [
+      { op: "register_plan", issue: "LEGION-209", artifactId: plan, version: 4 },
+      "/legion/v1/plans/register",
+      daemonFixture("plan-register.json"),
+    ],
+    [
+      { op: "stop_task", issue: "LEGION-209", task: "a" },
+      "/legion/v1/tasks/stop",
+      daemonFixture("task-stop.json"),
+    ],
+  ] as const) {
+    const live = liveDaemon();
+    const clock = virtualClock();
+    const client = restartingClient(live.url, refusingOrigin(), 2);
+    const tool = toolFor("architect", client, clock, "LEGION-208");
 
-  const { result, updates } = await run(tool, {
-    op: "register_plan",
-    issue: "LEGION-209",
-    artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
-    version: 4,
-  });
+    const { result, updates } = await run(tool, parameters);
 
-  const details = JSON.parse(daemonFixture("plan-register.json"));
-  expect(result).toEqual({ content: [{ type: "text", text: JSON.stringify(details) }], details });
-  expect(live.answered).toEqual(["/legion/v1/grants", "/legion/v1/plans/register"]);
-  expect(clock.waits).toEqual([500, 1000]);
-  expect(updates).toHaveLength(1);
+    const details = JSON.parse(answer);
+    expect(result).toEqual({ content: [{ type: "text", text: JSON.stringify(details) }], details });
+    expect(live.answered).toEqual(["/legion/v1/grants", route]);
+    expect(clock.waits).toEqual([500, 1000]);
+    expect(updates).toHaveLength(1);
+  }
 });
 
 // If this test fails because it is brittle, delete it.

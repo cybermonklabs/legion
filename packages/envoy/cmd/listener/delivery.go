@@ -62,7 +62,6 @@ type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
 	storedReader               storedReader
 	laneRefused                *metrics.Counter
-	sourceRefused              *metrics.FixedCounter
 	originCopiesTooLarge       *metrics.FixedCounter
 	originsDropped             *metrics.FixedCounter
 	mailList                   *mailList
@@ -326,16 +325,6 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			cfg.undecided.arrive(metadata.Sequence.Stream, metadata.NumDelivered, cfg.now)
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
-		if isLegionHandoffSubject(msg.Subject) || cfg.client.SourceCheckEnabled() && (handedToNoSession(msg.Subject) || strings.HasPrefix(msg.Subject, contracts.PrivatePrefix)) {
-			message.finalize(false)
-			return
-		}
-		if durableLaneRefused(cfg, message) {
-			return
-		}
-		if sourceDeliveryRefused(cfg, message, msg) {
-			return
-		}
 		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
 		if refusal != "" {
 			if refuseDelivery(cfg, durableDelivery, msg, refusal) {
@@ -344,6 +333,13 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			return
 		}
 		message.frame = checked
+		if isLegionHandoffSubject(msg.Subject) {
+			message.finalize(false)
+			return
+		}
+		if durableLaneRefused(cfg, message) {
+			return
+		}
 		verdict, skipped := durableNeedsDelivery(cfg, msg.Subject, message.storedSeq(), message.heldForConsumer)
 		if verdict == durableUndecided {
 			if cfg.undecided.sendBack(cfg, message) {
@@ -368,9 +364,6 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 func coreNATSDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
 	return func(msg *nats.Msg) {
-		if sourceDeliveryRefused(cfg, deliveryMessage{mode: coreDelivery, subject: msg.Subject}, msg) {
-			return
-		}
 		frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
 		if refusal != "" {
 			refuseDelivery(cfg, coreDelivery, msg, refusal)

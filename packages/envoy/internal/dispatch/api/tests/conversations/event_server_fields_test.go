@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -77,55 +76,35 @@ func TestEventAnswersCutServerFieldsAfterTheStoredEventIsRead(t *testing.T) {
 		}
 		assertCut("replay", got.Payload)
 	}
-	contract := testserver.NewTourContract(t)
-	unscoped := func(events []core.ScopedEvent) []model.Event {
-		rows := make([]model.Event, len(events))
-		for at, event := range events {
-			rows[at] = event.Event
-		}
-		return rows
-	}
-	for _, read := range []struct{ route, path string }{
-		{"GET /api/v1/issues/{key}/events", "/api/v1/issues/" + issue + "/events?ids=" + strconv.FormatInt(issueEvent.ID, 10)},
-		{"GET /api/v1/artifacts/{id}/events", "/api/v1/artifacts/" + document.ID + "/events"},
-		{"GET /api/v1/events/log", "/api/v1/events/log?after=" + strconv.FormatInt(since, 10)},
-		{"GET /api/v2/issues/{key}/events", "/api/v2/issues/" + issue + "/events"},
-		{"GET /api/v2/artifacts/{id}/events", "/api/v2/artifacts/" + document.ID + "/events"},
-		{"GET /api/v2/events", "/api/v2/events?after=" + strconv.FormatInt(since, 10)},
+	for _, path := range []string{
+		"/api/v1/issues/" + issue + "/events?ids=" + strconv.FormatInt(issueEvent.ID, 10),
+		"/api/v1/artifacts/" + document.ID + "/events",
+		"/api/v1/events/log?after=" + strconv.FormatInt(since, 10),
+		"/api/v2/issues/" + issue + "/events",
+		"/api/v2/artifacts/" + document.ID + "/events",
+		"/api/v2/events?after=" + strconv.FormatInt(since, 10),
 	} {
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, read.path, nil, "alice")
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice")
 		if response.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", read.path, response.Code, response.Body)
+			t.Fatalf("%s: %d %s", path, response.Code, response.Body)
 		}
-		var raw []apitest.FeedEvent
-		if strings.HasPrefix(read.path, "/api/v2/") {
-			contract.Hold(t, testserver.TableRoute(t, read.route), response)
-			raw = apitest.DecodeBody[struct {
+		var rows []apitest.FeedEvent
+		if bytes.HasPrefix(response.Body.Bytes(), []byte("[")) {
+			rows = apitest.DecodeBody[[]apitest.FeedEvent](t, response)
+		} else {
+			rows = apitest.DecodeBody[struct {
 				Items []apitest.FeedEvent `json:"items"`
 			}](t, response).Items
-		} else {
-			raw = apitest.DecodeBody[[]apitest.FeedEvent](t, response)
-		}
-		var rows []model.Event
-		switch read.route {
-		case "GET /api/v1/events/log":
-			rows = apitest.DecodeBody[[]model.Event](t, response)
-		case "GET /api/v2/events":
-			rows = apitest.DecodeBody[core.LogPage[model.Event]](t, response).Items
-		case "GET /api/v2/issues/{key}/events", "GET /api/v2/artifacts/{id}/events":
-			rows = unscoped(apitest.DecodeBody[core.Page[core.ScopedEvent]](t, response).Items)
-		default:
-			rows = unscoped(apitest.DecodeBody[[]core.ScopedEvent](t, response))
 		}
 		seen := false
-		for at, row := range rows {
+		for _, row := range rows {
 			if row.ID == issueEvent.ID || row.ID == artifactEvent.ID {
 				seen = true
-				assertCut(read.path, raw[at].Payload)
+				assertCut(path, row.Payload)
 			}
 		}
 		if !seen {
-			t.Errorf("%s returned neither fixture event: %s", read.path, response.Body)
+			t.Errorf("%s returned neither fixture event: %s", path, response.Body)
 		}
 	}
 	for _, written := range []model.Event{issueEvent, artifactEvent} {

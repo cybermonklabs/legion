@@ -151,7 +151,7 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"record Postgres.ResumeOwnStop": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.ResumeOwnStop(ctx, tx, "A-1", "session:session-a", 1)
+			_, err := records.ResumeOwnStop(ctx, tx, "A-1", "session:session-a")
 			return err
 		},
 		"record Postgres.LockCheckWakeLease": func(ctx context.Context, tx pgx.Tx) error {

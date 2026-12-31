@@ -20,7 +20,7 @@ import type {
   DispatchUser,
   Project,
   ProjectDefaultAssignee,
-  ProjectV2,
+  ProjectDefaultRepository,
 } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -39,16 +39,6 @@ const core: Project = {
   gated_steps: [],
   proven_sessions: false,
 };
-
-type ProjectPatch = Parameters<typeof api.patchProject>[1];
-
-function savedProject({ default_repo: repo, ...row }: Project, patch: ProjectPatch): ProjectV2 {
-  return {
-    ...row,
-    ...(repo === undefined ? {} : { default_repository: repo }),
-    ...(patch.default_assignee == null ? {} : { default_assignee: patch.default_assignee }),
-  };
-}
 
 test("a create answered KEY_COMMITTED clears the form, says the project was made, and a second press sends nothing", async () => {
   jest.useFakeTimers();
@@ -166,11 +156,12 @@ function renderSection({
     ),
     listProjects: spyOn(api, "listProjects").mockResolvedValue([core]),
     listUsers: spyOn(api, "listUsers").mockImplementation(readUsers),
-    patchProject: spyOn(api, "patchProject").mockImplementation(async (project, patch) => {
-      const assignee = patch.default_assignee ?? "";
-      defaults = [...defaults.filter((row) => row.project !== project), { assignee, project }];
-      return savedProject({ ...core, key: project }, patch);
-    }),
+    putDefault: spyOn(api, "putProjectDefaultAssignee").mockImplementation(
+      async (project, { assignee }) => {
+        defaults = [...defaults.filter((row) => row.project !== project), { assignee, project }];
+        return { assignee, project };
+      }
+    ),
     whoAmI: spyOn(api, "whoAmI").mockImplementation(whoAmI),
   };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -258,13 +249,9 @@ test("a project's Default assignee list holds a text box that narrows the people
     expect(trigger).toHaveFocus();
     await waitFor(() => expect(trigger).toHaveTextContent("bob"));
     await waitFor(() =>
-      expect(view.patchProject).toHaveBeenCalledWith(
-        "CORE",
-        { default_assignee: "bob" },
-        keyedAttempt
-      )
+      expect(view.putDefault).toHaveBeenCalledWith("CORE", { assignee: "bob" }, keyedAttempt)
     );
-    expect(view.patchProject).toHaveBeenCalledTimes(1);
+    expect(view.putDefault).toHaveBeenCalledTimes(1);
   } finally {
     view.done();
   }
@@ -283,7 +270,7 @@ test("a project's Default assignee list says the people could not be loaded, and
     await user.click(within(panel).getByRole("option", { name: "alice" }));
     expect(trigger).toHaveFocus();
     await act(async () => {});
-    expect(view.patchProject).not.toHaveBeenCalled();
+    expect(view.putDefault).not.toHaveBeenCalled();
   } finally {
     view.done();
   }
@@ -309,19 +296,23 @@ test("with no default assignee picked, New project files nothing", async () => {
 
 interface ProjectServer {
   list: () => Promise<Project[]>;
-  patch: (project: string, input: ProjectPatch) => Promise<ProjectV2>;
+  put: (project: string, input: { repo: string | null }) => Promise<ProjectDefaultRepository>;
 }
 
 function projectServer(initial: Project[]): ProjectServer {
   let rows = initial.map((row) => ({ ...row }));
   return {
     list: async () => rows.map((row) => ({ ...row })),
-    patch: async (project, input) => {
-      const { default_repo: _previous, ...rest } = rows.find(({ key }) => key === project) ?? core;
-      const stored = input.default_repository?.toLowerCase();
-      const row = stored === undefined ? rest : { ...rest, default_repo: stored };
-      rows = rows.map((candidate) => (candidate.key === project ? row : candidate));
-      return savedProject(row, input);
+    put: async (project, { repo }) => {
+      const stored = repo === null ? null : repo.toLowerCase();
+      rows = rows.map((row) => {
+        if (row.key !== project) {
+          return row;
+        }
+        const { default_repo: _previous, ...rest } = row;
+        return stored === null ? rest : { ...rest, default_repo: stored };
+      });
+      return { project, repo: stored };
     },
   };
 }
@@ -398,7 +389,7 @@ test("the projects' box takes tabindex -1 while a project is listed, and none wh
 test("Save sends the typed owner/name to the project's default repository, and the cell reads what the server stored", async () => {
   const user = userEvent.setup();
   const server = projectServer(withDefault);
-  const patch = spyOn(api, "patchProject").mockImplementation(server.patch);
+  const put = spyOn(api, "putProjectDefaultRepository").mockImplementation(server.put);
   const { done, listProjects } = renderOverServer(server);
   try {
     const opsBox = await repositoryBox("OPS");
@@ -407,37 +398,31 @@ test("Save sends the typed owner/name to the project's default repository, and t
     const reads = listProjects.mock.calls.length;
     await user.click(screen.getByRole("button", { name: "Save the default repository of OPS" }));
     await waitFor(() =>
-      expect(patch).toHaveBeenCalledWith(
-        "OPS",
-        { default_repository: "Acme/Gadgets" },
-        keyedAttempt
-      )
+      expect(put).toHaveBeenCalledWith("OPS", { repo: "Acme/Gadgets" }, keyedAttempt)
     );
     await waitFor(() => expect(opsBox.value).toBe("acme/gadgets"));
     await waitFor(() => expect(listProjects.mock.calls.length).toBeGreaterThan(reads));
     expect(
       await screen.findByRole("button", { name: "Clear the default repository of OPS" })
     ).toBeDefined();
-    expect(patch).toHaveBeenCalledTimes(1);
+    expect(put).toHaveBeenCalledTimes(1);
   } finally {
     done();
-    patch.mockRestore();
+    put.mockRestore();
   }
 });
 
 test("Clear sends null, and the cell reads None", async () => {
   const user = userEvent.setup();
   const server = projectServer(withDefault);
-  const patch = spyOn(api, "patchProject").mockImplementation(server.patch);
+  const put = spyOn(api, "putProjectDefaultRepository").mockImplementation(server.put);
   const { done, listProjects } = renderOverServer(server);
   try {
     const coreBox = await repositoryBox("CORE");
     await waitFor(() => expect(coreBox.value).toBe("acme/widgets"));
     const reads = listProjects.mock.calls.length;
     await user.click(screen.getByRole("button", { name: "Clear the default repository of CORE" }));
-    await waitFor(() =>
-      expect(patch).toHaveBeenCalledWith("CORE", { default_repository: null }, keyedAttempt)
-    );
+    await waitFor(() => expect(put).toHaveBeenCalledWith("CORE", { repo: null }, keyedAttempt));
     await waitFor(() => expect(coreBox.value).toBe(""));
     expect(coreBox.placeholder).toBe("None");
     await waitFor(() => expect(listProjects.mock.calls.length).toBeGreaterThan(reads));
@@ -446,7 +431,7 @@ test("Clear sends null, and the cell reads None", async () => {
     ).not.toBeInTheDocument();
   } finally {
     done();
-    patch.mockRestore();
+    put.mockRestore();
   }
 });
 
@@ -454,10 +439,12 @@ test("Clear the default repository of CORE hands the focus on at its press", asy
   const user = userEvent.setup();
   const server = projectServer(withDefault);
   const write = Promise.withResolvers<void>();
-  const patch = spyOn(api, "patchProject").mockImplementation(async (project, input) => {
-    await write.promise;
-    return server.patch(project, input);
-  });
+  const put = spyOn(api, "putProjectDefaultRepository").mockImplementation(
+    async (project, input) => {
+      await write.promise;
+      return server.put(project, input);
+    }
+  );
   const stopFixup = emulateChromiumFocusFixup();
   const { done } = renderOverServer(server);
   try {
@@ -467,9 +454,7 @@ test("Clear the default repository of CORE hands the focus on at its press", asy
     const save = screen.getByRole("button", { name: "Save the default repository of CORE" });
     act(() => pressed.focus());
     await user.keyboard("{Enter}");
-    await waitFor(() =>
-      expect(patch).toHaveBeenCalledWith("CORE", { default_repository: null }, keyedAttempt)
-    );
+    await waitFor(() => expect(put).toHaveBeenCalledWith("CORE", { repo: null }, keyedAttempt));
     await waitFor(() => expect(pressed).not.toBeInTheDocument());
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(save);
@@ -477,17 +462,19 @@ test("Clear the default repository of CORE hands the focus on at its press", asy
     await act(async () => write.resolve());
     done();
     stopFixup();
-    patch.mockRestore();
+    put.mockRestore();
   }
 });
 
 test("Clear the default repository of CORE, held while a save is out, keeps the focus, and a press sends nothing", async () => {
   const server = projectServer(withDefault);
   const write = Promise.withResolvers<void>();
-  const patch = spyOn(api, "patchProject").mockImplementation(async (project, input) => {
-    await write.promise;
-    return server.patch(project, input);
-  });
+  const put = spyOn(api, "putProjectDefaultRepository").mockImplementation(
+    async (project, input) => {
+      await write.promise;
+      return server.put(project, input);
+    }
+  );
   const { done } = renderOverServer(server);
   const user = userEvent.setup();
   try {
@@ -496,19 +483,19 @@ test("Clear the default repository of CORE, held while a save is out, keeps the 
     await user.type(box, "acme/gadgets");
     const name = "Clear the default repository of CORE";
     const clear = screen.getByRole("button", { name });
-    await pressHeld(user, clear, { name, sent: () => patch.mock.calls.length, start: box });
+    await pressHeld(user, clear, { name, sent: () => put.mock.calls.length, start: box });
     expect(clear).toHaveAttribute("aria-busy", "true");
     expect(box.value).toBe("acme/gadgets");
   } finally {
     await act(async () => write.resolve());
     done();
-    patch.mockRestore();
+    put.mockRestore();
   }
 });
 
 test("a default repository that is not owner/name is refused at the box and sends nothing", async () => {
   const user = userEvent.setup();
-  const patch = spyOn(api, "patchProject");
+  const put = spyOn(api, "putProjectDefaultRepository");
   const { done } = renderOverServer(projectServer(withDefault));
   try {
     const opsBox = await repositoryBox("OPS");
@@ -524,14 +511,14 @@ test("a default repository that is not owner/name is refused at the box and send
       expect(opsBox).toHaveAttribute("aria-invalid", "true");
       expect(opsBox).toHaveAccessibleDescription("Write the repository as owner/name.");
     }
-    expect(patch).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
     await user.type(opsBox, "x");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(opsBox).not.toHaveAttribute("aria-invalid");
     expect(opsBox).not.toHaveAttribute("aria-describedby");
   } finally {
     done();
-    patch.mockRestore();
+    put.mockRestore();
   }
 });
 
@@ -539,10 +526,10 @@ test("a default repository the server refuses shows the server's reason under th
   const user = userEvent.setup();
   const server = projectServer(withDefault);
   const refusal =
-    "this request's credential names project CORE, and PATCH /api/v2/projects/{key} belongs to the deployment rather than to a project";
-  const patch = spyOn(api, "patchProject")
+    "this request's credential names project CORE, and PUT /api/v1/projects/{key}/default-repository belongs to the deployment rather than to a project";
+  const put = spyOn(api, "putProjectDefaultRepository")
     .mockRejectedValueOnce(new ApiError(403, { code: "PROJECT_SCOPE_DEPLOYMENT", error: refusal }))
-    .mockImplementation(server.patch);
+    .mockImplementation(server.put);
   const { done } = renderOverServer(server);
   try {
     const coreBox = await repositoryBox("CORE");
@@ -558,13 +545,13 @@ test("a default repository the server refuses shows the server's reason under th
     await user.click(cell.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(cell.queryByRole("alert")).not.toBeInTheDocument());
     await waitFor(() => expect(coreBox.value).toBe("acme/gadgets"));
-    expect(patch.mock.calls).toEqual([
-      ["CORE", { default_repository: "acme/gadgets" }, keyedAttempt],
-      ["CORE", { default_repository: "acme/gadgets" }, keyedAttempt],
+    expect(put.mock.calls).toEqual([
+      ["CORE", { repo: "acme/gadgets" }, keyedAttempt],
+      ["CORE", { repo: "acme/gadgets" }, keyedAttempt],
     ]);
   } finally {
     done();
-    patch.mockRestore();
+    put.mockRestore();
   }
 });
 
@@ -574,7 +561,7 @@ test("a defaults read asked while a pick saved does not put back the assignee th
   const bob: ProjectDefaultAssignee[] = [{ assignee: "bob", project: "CORE" }];
   const staleRead = Promise.withResolvers<ProjectDefaultAssignee[]>();
   const freshRead = Promise.withResolvers<ProjectDefaultAssignee[]>();
-  const saved = Promise.withResolvers<ProjectV2>();
+  const saved = Promise.withResolvers<ProjectDefaultAssignee>();
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees")
     .mockResolvedValueOnce(alice)
@@ -585,7 +572,7 @@ test("a defaults read asked while a pick saved does not put back the assignee th
     { login: "alice" },
     { login: "bob" },
   ]);
-  const patchProject = spyOn(api, "patchProject").mockReturnValue(saved.promise);
+  const putDefault = spyOn(api, "putProjectDefaultAssignee").mockReturnValue(saved.promise);
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
     kind: "user",
@@ -608,7 +595,7 @@ test("a defaults read asked while a pick saved does not put back the assignee th
     );
     await user.click(within(panelOf(control)).getByRole("option", { name: "bob" }));
     await waitFor(() =>
-      expect(patchProject).toHaveBeenCalledWith("CORE", { default_assignee: "bob" }, keyedAttempt)
+      expect(putDefault).toHaveBeenCalledWith("CORE", { assignee: "bob" }, keyedAttempt)
     );
 
     await act(async () => {
@@ -616,7 +603,7 @@ test("a defaults read asked while a pick saved does not put back the assignee th
     });
     expect(listDefaults).toHaveBeenCalledTimes(2);
     await act(async () => {
-      saved.resolve(savedProject(core, { default_assignee: "bob" }));
+      saved.resolve({ assignee: "bob", project: "CORE" });
     });
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
     expect(control).toHaveTextContent("bob");
@@ -643,7 +630,7 @@ test("a defaults read asked while a pick saved does not put back the assignee th
     listProjects.mockRestore();
     listDefaults.mockRestore();
     listUsers.mockRestore();
-    patchProject.mockRestore();
+    putDefault.mockRestore();
     whoAmI.mockRestore();
   }
 });
@@ -656,8 +643,8 @@ test("Retry after two stopped saves of the same default assignee makes the newer
     { assignee: "bob@example.com", project: "CORE" },
   ]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice@example.com" }]);
-  const patchProject = spyOn(api, "patchProject").mockRejectedValue(
-    new NetworkError("/api/v2/projects/CORE", new TypeError("Failed to fetch"))
+  const putDefault = spyOn(api, "putProjectDefaultAssignee").mockRejectedValue(
+    new NetworkError("/api/v1/projects/CORE/default-assignee", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -673,22 +660,20 @@ test("Retry after two stopped saves of the same default assignee makes the newer
 
     await pick(user, "Default assignee of CORE", "alice@example.com");
     await stopTheLateWrite(queryClient);
-    const firstPress = patchProject.mock.calls[0]?.[2]?.key;
+    const firstPress = putDefault.mock.calls[0]?.[2]?.key;
 
     await pick(user, "Default assignee of CORE", "alice@example.com");
     await tick(0);
-    const secondPress = patchProject.mock.calls.at(-1)?.[2]?.key;
+    const secondPress = putDefault.mock.calls.at(-1)?.[2]?.key;
     expect(secondPress).not.toBe(firstPress);
     await stopTheLateWrite(queryClient);
 
-    const sentBeforeRetry = patchProject.mock.calls.length;
-    patchProject.mockResolvedValueOnce(
-      savedProject(core, { default_assignee: "alice@example.com" })
-    );
+    const sentBeforeRetry = putDefault.mock.calls.length;
+    putDefault.mockResolvedValueOnce({ assignee: "alice@example.com", project: "CORE" });
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await tick(0);
-    expect(patchProject).toHaveBeenCalledTimes(sentBeforeRetry + 1);
-    expect(patchProject.mock.calls.at(-1)?.[2]?.key).toBe(secondPress);
+    expect(putDefault).toHaveBeenCalledTimes(sentBeforeRetry + 1);
+    expect(putDefault.mock.calls.at(-1)?.[2]?.key).toBe(secondPress);
   } finally {
     realClock();
     cleanup();
@@ -696,7 +681,7 @@ test("Retry after two stopped saves of the same default assignee makes the newer
     listProjects.mockRestore();
     listDefaults.mockRestore();
     listUsers.mockRestore();
-    patchProject.mockRestore();
+    putDefault.mockRestore();
   }
 });
 
@@ -749,8 +734,8 @@ test("a default assignee save the reader stopped says Retry makes it again, not 
     { assignee: "bob@example.com", project: "CORE" },
   ]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice@example.com" }]);
-  const patchProject = spyOn(api, "patchProject").mockRejectedValue(
-    new NetworkError("/api/v2/projects/CORE", new TypeError("Failed to fetch"))
+  const putDefault = spyOn(api, "putProjectDefaultAssignee").mockRejectedValue(
+    new NetworkError("/api/v1/projects/CORE/default-assignee", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -768,7 +753,7 @@ test("a default assignee save the reader stopped says Retry makes it again, not 
 
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the default assignee", "saved", {
-        method: "PATCH",
+        method: "PUT",
         stopped: new SendStoppedError(),
       })
     );
@@ -779,6 +764,6 @@ test("a default assignee save the reader stopped says Retry makes it again, not 
     listProjects.mockRestore();
     listDefaults.mockRestore();
     listUsers.mockRestore();
-    patchProject.mockRestore();
+    putDefault.mockRestore();
   }
 });

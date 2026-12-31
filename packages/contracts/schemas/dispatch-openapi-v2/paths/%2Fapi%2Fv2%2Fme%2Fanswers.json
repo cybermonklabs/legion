@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The caller's own answers and replies on asks across issues and project documents, newest first: each item is an answer (an ask.answered event's answer, and whether it is still the ask's current one) or a reply, with the ask's question, kind, state, owner and deep link. Needs the person scope. An answer comes from an ask.answered event whose actor is the user named in the answer, and restoring an answered block adds no item. An answer carries answer_event_id, the id of that event, and through_token where the person's agent gave it: its session, the token's name and its scopes. waiting_on_person is the person whom the ask waits on. An item of an issue carries project and root: the topmost issue above it before the first one that the caller may not read, and the issue itself where it has no parent that they may read. It is the same where the root filter names an intermediate issue. What stands in a project that the caller may not read is in neither items nor total. The root filter stops at an issue there and leaves out everything below it, and root= of such an issue answers as for an issue that does not exist. project is repeatable and matches any named project, standalone project documents included. root names an issue and matches it and every issue below it, their documents included; a standalone project document has no issue tree. through_token is true for a recorded agent act and false for the person directly, and token_name matches exactly the token name recorded at the act. from and to are RFC3339 bounds on the recorded write's time: from is inclusive and to is exclusive, so from equal to to matches nothing. The filters combine before total and the page are read, and an unknown project, root or token name matches nothing. A blank project, root or token_name, a through_token that is neither true nor false, a malformed or repeated bound, and from after to are 400 INVALID_QUERY. limit is an integer from 1 to 200 (default 50) and offset an integer of 0 or more, and any other value is 400 INVALID_LIMIT or INVALID_OFFSET. The answer is {items, total, limit, offset}, total exact also on a page past the last item.",
+    "description": "The caller's own answers and replies on asks across issues and project documents, newest first: each item is an answer (an ask.answered event's answer, and whether it is still the ask's current one) or a reply, with the ask's question, state, owner and deep link. Needs the person scope. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
     "operationId": "getApiV2MeAnswers",
     "parameters": [
       {
@@ -20,53 +20,6 @@
           "default": 0,
           "minimum": 0,
           "type": "integer"
-        }
-      },
-      {
-        "name": "project",
-        "in": "query",
-        "schema": {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        }
-      },
-      {
-        "name": "root",
-        "in": "query",
-        "schema": {
-          "type": "string"
-        }
-      },
-      {
-        "name": "through_token",
-        "in": "query",
-        "schema": {
-          "type": "boolean"
-        }
-      },
-      {
-        "name": "token_name",
-        "in": "query",
-        "schema": {
-          "type": "string"
-        }
-      },
-      {
-        "name": "from",
-        "in": "query",
-        "schema": {
-          "format": "date-time",
-          "type": "string"
-        }
-      },
-      {
-        "name": "to",
-        "in": "query",
-        "schema": {
-          "format": "date-time",
-          "type": "string"
         }
       },
       {

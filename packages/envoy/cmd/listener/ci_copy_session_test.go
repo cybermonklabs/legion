@@ -40,23 +40,15 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			}
 		})
 	}
-	for _, state := range []string{"forged copy", "forged copy with the rule off", "publisher copy with the rule on"} {
-		t.Run(state, func(t *testing.T) {
-			testCICopyReferenceResumeStream(t, "unrestricted", state)
-		})
-	}
 }
 
 func testCICopyReferenceResumeStream(t *testing.T, grant, state string) {
 	t.Helper()
 	expired := state == "expired copy"
 	unresolved := state == "unknown final proof" || state == "denied final proof"
-	forged := strings.HasPrefix(state, "forged copy")
-	sourceCheck := state == "forged copy" || state == "publisher copy with the rule on"
-	refused := forged && sourceCheck
 	proofRequested := make(chan struct{}, 1)
 	var unreadable atomic.Bool
-	rig := newCICopyGrantRelayRigUnowned(t, grant, state == "denied final proof", sourceCheck, func(uri string) string {
+	rig := newCICopyGrantRelayRigUnowned(t, grant, state == "denied final proof", func(uri string) string {
 		if !unresolved {
 			return uri
 		}
@@ -107,9 +99,6 @@ func testCICopyReferenceResumeStream(t *testing.T, grant, state string) {
 		t.Fatal("fixture has no raw copy")
 	}
 	delivery := raw
-	if forged {
-		raw.SourceSession = "Slack"
-	}
 	raw.Topic = contracts.GitHubCICopyReferenceStreamSubject(raw.Topic)
 	store := func(item contracts.Envelope) uint64 {
 		t.Helper()
@@ -144,7 +133,7 @@ func testCICopyReferenceResumeStream(t *testing.T, grant, state string) {
 		return got.seq == receiptSeq && got.item.Topic == receipt.Topic && got.item.Source == receipt.Source &&
 			got.item.EventID == receipt.EventID && got.item.Payload == receipt.Payload
 	}
-	if !expired && !unresolved && !refused {
+	if !expired && !unresolved {
 		if initial.seq != refSeq || initial.item.Payload != body || initial.item.Topic != "notifications.github.acme.widgets.ci.workflow_job.completed" {
 			t.Fatalf("reference was not delivered as the original copy on notification sequence %d: %+v", refSeq, initial.item)
 		}
@@ -153,7 +142,7 @@ func testCICopyReferenceResumeStream(t *testing.T, grant, state string) {
 			t.Fatalf("receipt did not keep its own sequence and reply: %+v", second)
 		}
 	} else if !isReceipt(initial) {
-		t.Fatalf("unresolved, expired or refused reference reached the session before its receipt: %+v", initial)
+		t.Fatalf("unresolved or expired reference reached the session before its receipt: %+v", initial)
 	}
 	if unresolved {
 		testwait.Receive(t, "the final CI-copy proof request", proofRequested)
@@ -179,7 +168,7 @@ func testCICopyReferenceResumeStream(t *testing.T, grant, state string) {
 			t.Fatalf("the retained copy was not delivered after its read recovered: %+v", retried)
 		}
 	}
-	if expired || refused {
+	if expired {
 		requireSettledBefore(t, rig.consumers, follower, refSeq, receiptSeq)
 		rig.noneThroughMarker(t, client, follower)
 	} else {
@@ -189,16 +178,9 @@ func testCICopyReferenceResumeStream(t *testing.T, grant, state string) {
 		rig.noneThroughMarker(t, client, follower)
 	}
 	rig.noneThroughMarker(t, other, wildcard)
-	want := int64(0)
-	if refused {
-		want = 1
-	}
-	if got := sourceRuleCountOn(t, rig.harness, "forged_source", "github", "relay"); got != want {
-		t.Errorf("the resolved copy counts %d source refusals, want %d", got, want)
-	}
 }
 
-func newCICopyGrantRelayRigUnowned(t *testing.T, name string, denyInfo, sourceCheck bool, resolverURL func(string) string) *relayRig {
+func newCICopyGrantRelayRigUnowned(t *testing.T, name string, denyInfo bool, resolverURL func(string) string) *relayRig {
 	t.Helper()
 	const machine = "ci-copy-grant"
 	var permissions natsgrant.Permissions
@@ -228,7 +210,7 @@ func newCICopyGrantRelayRigUnowned(t *testing.T, name string, denyInfo, sourceCh
 	}})
 	owner := relayRigClient(t, server.AdminURL, bus.WithEnvironment(testnats.SeedOnly("")))
 	rig := newSessionConsumerRigOn(t, owner, server.AdminURL)
-	options := []bus.ConnectOption{answeredRequests(t), bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithStreamMessageReads(), bus.WithSourceCheck(sourceCheck)}
+	options := []bus.ConnectOption{answeredRequests(t), bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithStreamMessageReads()}
 	if name == "Edge" {
 		options = append(options, bus.WithInboxPrefix(natsgrant.EdgeInboxPrefix(machine)))
 	}
@@ -634,58 +616,6 @@ func TestACICopyWhoseBodyIsGoneReachesEachKindOfFollowOnce(t *testing.T) {
 	}
 }
 
-func TestAForgedCICopyEndsWithTheRuleOnForAFollowWithoutTheReceipt(t *testing.T) {
-	t.Parallel()
-	const nothing, whole, withoutBody = "nothing", "the whole copy", "the message without its body"
-	for _, row := range []struct {
-		name, source, sender string
-		rule, gone           bool
-		want                 string
-	}{
-		{"a publisher as the sender", "github", "Slack", true, false, nothing},
-		{"another publisher as the source", "dispatch", "", true, false, nothing},
-		{"a publisher as the sender, rule off", "github", "Slack", false, false, whole},
-		{"another publisher as the source, rule off", "dispatch", "", false, false, withoutBody},
-		{"a genuine copy whose body is gone", "github", "", true, true, withoutBody},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			const sessionID = "ses_ci_no_receipt"
-			rig := newCICopyGrantRelayRigUnowned(t, "unrestricted", false, row.rule, func(uri string) string { return uri })
-			js := rig.harness.client.JS()
-			addCICopies(t, js)
-			standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", contracts.LegacyAgentSubject(sessionID), ciCopyTopic))
-			copied, input := ciDelivery(t, "d1")
-			body := copied
-			body.Source, body.SourceSession = row.source, row.sender
-			receipt := ciReceipt(t, input, storeCIBody(t, js, body), testCopyEpoch(t, js))
-			reference := storeCIEnvelope(t, js, contracts.GitHubCICopyReference(copied, receipt))
-			if row.gone {
-				dropCICopies(t, js)
-			}
-			marker, fence := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-			rig.relays.setOwned(true)
-			refused := int64(1)
-			if row.want != nothing {
-				refused = 0
-				frame := standIn.receive(t, 1)[0]
-				if frame.seq != reference || (frame.item.Payload == ciCopyBody) != (row.want == whole) {
-					t.Fatalf("the session received %+v at %d first, want %s at %d", frame.item, frame.seq, row.want, reference)
-				}
-				if row.want == withoutBody {
-					requireCICopyWithoutBody(t, sessionID, frame.item, copied)
-				}
-			}
-			standIn.noneBefore(t, marker)
-			requireSettledBefore(t, rig.consumers, sessionID, reference, fence)
-			if got := sourceRuleCountOn(t, rig.harness, "forged_source", row.source, "relay"); got != refused {
-				t.Errorf("the copy counts %d source refusals, want %d", got, refused)
-			}
-		})
-	}
-}
-
 func TestACICopyWhoseBodyEndsWhileItsAnswerIsOutIsSentAgainAsTheSameMessage(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_ci_gone_paused"
@@ -727,9 +657,9 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 	delivery := raw
 	delivery.Topic = alias
 	raw.Topic = contracts.GitHubCICopyReferenceStreamSubject(raw.Topic)
-	store := func(item contracts.Envelope, add string) *natsgo.RawStreamMsg {
+	store := func(item contracts.Envelope) *natsgo.RawStreamMsg {
 		t.Helper()
-		ack, err := js.Publish(item.Topic, sourceRuleSenderBody(t, item, "", add), natsgo.Context(ctx))
+		ack, err := js.Publish(item.Topic, marshalListenerEnvelope(t, item), natsgo.Context(ctx))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -739,10 +669,10 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 		}
 		return held
 	}
-	copy := store(raw, `,"Source_Session":"slack"`)
+	copy := store(raw)
 	raw.Topic = "envoy.ci.copies.acme.third.workflow_job.completed"
-	third := store(raw, "")
-	gone := store(raw, "")
+	third := store(raw)
+	gone := store(raw)
 	if err := js.DeleteMsg("ENVOY_CI_COPIES", gone.Sequence, natsgo.Context(ctx)); err != nil {
 		t.Fatal(err)
 	}
@@ -770,13 +700,12 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 				t.Fatal(err)
 			}
 			reference := contracts.GitHubCICopyReference(delivery, receipt)
-			ref := store(reference, `,"source_session":"ses_reference"`)
+			ref := store(reference)
 			if row.doubled != "" {
 				ref.Data = withKeyAfter(t, reference, "Topic", row.doubled)
 			}
 			run, msg := &relayRun{sessionID: "ses_test"}, bus.SessionMessage{Subject: ref.Subject, Data: ref.Data, StoredAt: ref.Time}
-			got, verdict, err := relays.resolveCICopy(ctx, run, "stream", msg)
-			ok := verdict.action == framePass
+			got, ok, err := relays.resolveCICopy(ctx, run, "stream", msg)
 			if err != nil || ok != row.ok {
 				t.Fatalf("resolved=%t err=%v, want resolved=%t", ok, err, row.ok)
 			}
@@ -784,7 +713,7 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 				return
 			}
 			var resolved contracts.Envelope
-			if err := json.Unmarshal(got.Data, &resolved); err != nil || (resolved.Payload == ciCopyBody) != row.whole || resolved.Topic != alias || row.whole && resolved.SourceSession != "" {
+			if err := json.Unmarshal(got.Data, &resolved); err != nil || (resolved.Payload == ciCopyBody) != row.whole || resolved.Topic != alias {
 				t.Fatalf("resolved alias = %+v, %v", resolved, err)
 			}
 			if !row.whole {
@@ -804,8 +733,8 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 			for project, reads := range map[string]bool{"ALIAS": false, "CANONICAL": true} {
 				relays.repositories, relays.delivery = repositories, &sessionDelivery{}
 				relays.delivery.admissions.admit("ses_test", []string{project})
-				if _, verdict, err := relays.resolveCICopy(ctx, run, "stream", msg); err != nil || (verdict.action == framePass) != reads {
-					t.Fatalf("a session of project %s has the copy judged %+v err=%v, want resolved=%t", project, verdict, err, reads)
+				if _, ok, err := relays.resolveCICopy(ctx, run, "stream", msg); err != nil || ok != reads {
+					t.Fatalf("a session of project %s has the copy resolved=%t err=%v, want resolved=%t", project, ok, err, reads)
 				}
 			}
 		})

@@ -21,7 +21,7 @@ import {
 import { countOf, itemOf, waitingOf } from "./dashboard-support";
 import { holdFirstRequest } from "./editor";
 import { control, controlRow } from "./filters";
-import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { inboxPane, selectRow } from "./inbox-pane";
 import {
   asSession,
   COMPACT_VIEWPORT_WIDTH,
@@ -136,17 +136,7 @@ const THREAD_REPLIES = [
   "Reply three: and says so in the log.",
 ] as const;
 
-const THREAD_FOLD = /^Show (?:\d+ earlier repl(?:y|ies)|fewer replies)$/;
-
-function foldKept(thread: Locator, oldest: Locator): () => Promise<void> {
-  return () =>
-    settled(async (within) => {
-      await expect(oldest, "the read folded the oldest reply away").toBeVisible(within);
-      await expect(thread.getByRole("button", { name: THREAD_FOLD })).toHaveCount(0, within);
-    });
-}
-
-export async function threadReadClearsTurns(page: Page): Promise<ReadScene> {
+export async function foldedThreadReply(page: Page): Promise<ReadScene> {
   const issue = await readIssue("Replay window");
   const [oldest, ...later] = THREAD_REPLIES;
   const root = await seedCommentThread(issue, "How far back does a replay go?", oldest);
@@ -157,19 +147,19 @@ export async function threadReadClearsTurns(page: Page): Promise<ReadScene> {
   await page.goto("/");
   await selectRow(page, replyRowId(root));
   const pane = inboxPane(page);
-  const turns = pane.locator("[data-inbox-thread-turn]");
-  const reply = turns.filter({ hasText: oldest });
-  await expect(reply).toBeVisible();
+  const target = pane.locator("[data-inbox-thread-turn]").filter({ hasText: oldest });
+  await expect(target).toBeVisible();
   const route = await held();
+  const earlier = pane.getByRole("button", { name: "Show 1 earlier reply" });
   return {
     field: pane.getByRole("textbox", { name: "Reply" }),
-    landed: foldKept(pane, reply),
+    landed: () => settled((within) => expect(earlier).toBeVisible(within)),
     read: () => route.continue(),
-    target: turns.getByRole("img", { exact: true, name: "Unread" }),
+    target,
   };
 }
 
-export async function askReadClearsRow(page: Page): Promise<ReadScene> {
+export async function foldedAskReply(page: Page): Promise<ReadScene> {
   const issue = await readIssue("Replay change");
   const [oldest, ...later] = THREAD_REPLIES;
   const ask = await seedAskThread(issue, "Ship the replay change?", oldest);
@@ -179,16 +169,16 @@ export async function askReadClearsRow(page: Page): Promise<ReadScene> {
   const held = await holdThreadRead(page);
   await page.goto("/");
   await selectRow(page, replyRowId(ask));
-  const card = inboxPane(page).locator(`article[data-ask-card="${ask}"]`);
-  const thread = card.getByTestId(`thread-${ask}`);
-  const reply = thread.locator("[data-reply]").filter({ hasText: oldest });
-  await expect(reply).toBeVisible();
+  const thread = inboxPane(page).getByTestId(`thread-${ask}`);
+  const target = thread.locator("[data-reply]").filter({ hasText: oldest });
+  await expect(target).toBeVisible();
   const route = await held();
+  const earlier = thread.getByRole("button", { name: "Show 1 earlier reply" });
   return {
-    field: card.locator("[data-held-foot]").getByRole("textbox", { exact: true, name: "Reply" }),
-    landed: foldKept(thread, reply),
+    field: thread.getByRole("textbox", { exact: true, name: "Reply" }),
+    landed: () => settled((within) => expect(earlier).toBeVisible(within)),
     read: () => route.continue(),
-    target: inboxRow(page, replyRowId(ask)).getByRole("img", { exact: true, name: "Unread" }),
+    target,
   };
 }
 

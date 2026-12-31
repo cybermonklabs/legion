@@ -33,13 +33,13 @@ func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-c
 	t.Helper()
 	hub.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	connected := make(chan struct{}, 4)
-	run := rs.register(hub)
-	hub.OnConnected(func() {
+	rs.listening = func() {
 		select {
 		case connected <- struct{}{}:
 		default:
 		}
-	})
+	}
+	run := rs.register(hub)
 	ctx, cancel := context.WithCancel(context.Background())
 	var running sync.WaitGroup
 	running.Add(2)

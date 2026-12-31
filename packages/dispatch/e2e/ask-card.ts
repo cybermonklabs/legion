@@ -504,18 +504,3 @@ export async function openAskRecipients(card: Locator): Promise<Locator> {
   await card.locator('[data-control="panel-trigger"]').click();
   return card.page().getByRole("dialog").getByRole("region", { name: "Recipients" });
 }
-
-export async function openCardRecipients(card: Locator): Promise<Locator> {
-  const reaches = card.locator("[data-ask-reaches]");
-  await reaches.click();
-  await expect(reaches).toHaveAttribute("aria-expanded", "true");
-  return card.getByRole("region", { name: "Recipients" });
-}
-
-export async function shownCardRecipients(card: Locator): Promise<Locator> {
-  const reaches = card.locator("[data-ask-reaches]");
-  if ((await reaches.getAttribute("aria-expanded")) === "true") {
-    return card.getByRole("region", { name: "Recipients" });
-  }
-  return openCardRecipients(card);
-}

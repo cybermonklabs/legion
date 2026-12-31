@@ -1114,7 +1114,7 @@
         "the first line of an answered ask stands above it in change mode @phone": 7.11,
         "the first line stands above the question on every surface @phone": 34.02,
         "the first line's shape holds when the Conversation marks the issue read between its reads": 9.76,
-        "the reading pane keeps its approval view, and a decision's block in its document draws the question and no button": 13.41,
+        "the reading pane keeps its approval view and the block draws the body without its question": 13.41,
         "today's Decisions tab and Spec margin draw every statement's first line from the Decisions read alone": 16.21,
         "today's Decisions tab and the margin draw every decision with the one card": 16.15
       },
@@ -1148,7 +1148,7 @@
         "on the reading pane the card's one split button holds every action, and its keys act": 7.14,
         "on the reply thread the card's one split button holds every action, and its keys act": 7.12,
         "on the thread record the card's one split button holds every action, and its keys act": 6.86,
-        "the held foot's Reaches opens the Reaches list, whose Unfollow takes a session off and whose Unsubscribe marks one": 3.23,
+        "the chevron beside the asking agent's name opens the Reaches list, whose Unfollow takes a session off and whose Unsubscribe marks one": 3.23,
         "the shortcut help lists the card's keys under one heading, and the command bar lists them for the card in hand": 4.63,
         "with a definition open, Escape closes the definition, then goes back to the row": 2.58,
         "with the card in hand on the conversation, Enter puts the cursor in the answer box": 2.95,
@@ -1791,7 +1791,7 @@
       },
       "inbox-pane-scroll.e2e.ts": {
         "Next change moves the column to the next changed block": 3.14,
-        "Show in the document pressed while the placement runs leaves the column at the decision": 6.71,
+        "Skip to the answer pressed while the placement runs leaves the column at the answer": 6.71,
         "a question far down its document opens with its section at the top of the column": 3.54,
         "a second question of the document the column shows opens at its own section": 3.34,
         "a second question with no heading above it opens at the start of the column": 3.5,
@@ -3894,17 +3894,17 @@
         "the drawer's Mark all read clears the same counts and keeps its rows @phone": 7.25
       },
       "inbox-phone.e2e.ts": {
-        "on a phone Escape in the reason box Request changes opens keeps it with the reader, and its Cancel closes it alone with the focus on Request changes @phone @phone-only": 2.4,
+        "on a phone Escape in Request changes opened from More closes the dialog alone, and More stays open with the focus on Request changes @phone @phone-only": 2.4,
         "on a phone a narrowed Inbox counts its filters on Inbox options and lists the chips in Filter @phone @phone-only": 2.81,
         "on a phone a question withdrawn while the reader answers it keeps its place: no next item after the last row @phone @phone-only": 2.42,
         "on a phone an opened item's strip hides on scroll and steps through the list @phone @phone-only": 5.37,
         "on a phone an opened item's strip comes first in the focus order and stays while More is open @phone @phone-only": 2.2,
         "on a phone emptying a search the address brought keeps the search box open with the focus in it @phone @phone-only": 2.11,
-        "on a phone f opens the search and h focuses the question's Snooze without opening More @phone @phone-only": 2.42,
+        "on a phone f opens the search and h opens More at the question's Snooze @phone @phone-only": 2.42,
         "on a phone the Inbox lists its first row and returns focus when Search closes @phone @phone-only": 2.77,
-        "on a phone Reviews in More and Request changes in the foot, pressed as Safari presses them, get the focus back when what they open closes @phone @phone-only": 2.5,
+        "on a phone the approval chip and Request changes, pressed in More as Safari presses them, get the focus back from their dialogs' Escape @phone @phone-only": 2.5,
         "on a phone the navigation is one tap away while the Inbox loads and after its read fails @phone @phone-only": 3.05,
-        "on a phone the search bar's key over an open More closes More first, and a Snooze's list beside it, and the bar's Escape closes the bar alone with the focus back on what it closed @phone @phone-only": 2.41,
+        "on a phone the search bar's key over an open More closes More first, and a Snooze's list in it, and the bar's Escape closes the bar alone with the focus on More @phone @phone-only": 2.41,
         "on a phone with the keyboard up an opened item keeps its question and answer box above the keyboard @phone @phone-only": 2.94
       },
       "inbox-reading-pane.e2e.ts": {
@@ -3912,7 +3912,7 @@
         "an approval whose Verification changed since its request is approved from the Inbox @phone": 3.05,
         "an approval whose document changed after the Inbox drew it stores no review @phone": 3.02,
         "an approval whose spec changed since its request is approved from the Inbox @phone": 2.5,
-        "on a phone an approval of one document opens the document's reviews from More, then Reviews, in the card head @phone @phone-only": 2.23,
+        "on a phone an approval of one document draws its chip in the item, which opens the document's reviews @phone @phone-only": 2.23,
         "on a phone the item names a two-digit version whole and the strip keeps a key's first three characters @phone @phone-only": 21.5,
         "on a phone the reading view answers a decision block, steps and approves an approval, requests changes on another and hands a question on @phone @phone-only": 7.33
       },
@@ -4350,7 +4350,7 @@
     "stub-phone": {
       "agent-name.stub.e2e.ts": {
         "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only": 2.31,
-        "on a phone the ask card's More opens the asker's copy handles, and the asker's name opens the agent's live page @phone @phone-only": 2.49
+        "on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only": 2.49
       },
       "inbox-drawer.stub.e2e.ts": {
         "on a phone the inbox drawer opens from the compact top bar and covers the screen @phone @phone-only": 2.16
@@ -4584,16 +4584,16 @@
         "on a phone the live view's Jump to latest covers none of the composer and changes how far the transcript scrolls not at all": 4.73
       },
       "inbox-phone.e2e.ts": {
-        "on a phone Escape in the reason box Request changes opens keeps it with the reader, and its Cancel closes it alone with the focus on Request changes @phone @phone-only": 5.06,
+        "on a phone Escape in Request changes opened from More closes the dialog alone, and More stays open with the focus on Request changes @phone @phone-only": 5.06,
         "on a phone a question withdrawn while the reader answers it keeps its place: no next item after the last row @phone @phone-only": 4.58,
         "on a phone an opened item's strip hides on scroll and steps through the list @phone @phone-only": 16.18,
         "on a phone an opened item's strip comes first in the focus order and stays while More is open @phone @phone-only": 4.62,
         "on a phone emptying a search the address brought keeps the search box open with the focus in it @phone @phone-only": 3.43,
-        "on a phone f opens the search and h focuses the question's Snooze without opening More @phone @phone-only": 6.12,
+        "on a phone f opens the search and h opens More at the question's Snooze @phone @phone-only": 6.12,
         "on a phone the Inbox lists its first row and returns focus when Search closes @phone @phone-only": 4.87,
-        "on a phone Reviews in More and Request changes in the foot, pressed as Safari presses them, get the focus back when what they open closes @phone @phone-only": 6.09,
+        "on a phone the approval chip and Request changes, pressed in More as Safari presses them, get the focus back from their dialogs' Escape @phone @phone-only": 6.09,
         "on a phone the navigation is one tap away while the Inbox loads and after its read fails @phone @phone-only": 4.19,
-        "on a phone the search bar's key over an open More closes More first, and a Snooze's list beside it, and the bar's Escape closes the bar alone with the focus back on what it closed @phone @phone-only": 4.28,
+        "on a phone the search bar's key over an open More closes More first, and a Snooze's list in it, and the bar's Escape closes the bar alone with the focus on More @phone @phone-only": 4.28,
         "on a phone with the keyboard up an opened item keeps its question and answer box above the keyboard @phone @phone-only": 4.76
       },
       "inbox-reading-pane.e2e.ts": {

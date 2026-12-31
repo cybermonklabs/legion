@@ -525,35 +525,3 @@ func TestAFloorAnsweredOnceTheMessagesReadWasSentDoesNotShowItRead(t *testing.T)
 		t.Fatalf("with a floor that moved past both messages as they expired, %s lost %v, want %v", rig.sessionID, lost, []uint64{during, ahead})
 	}
 }
-
-func TestSourceRuleExpiryWalkOmitsRefusedCopies(t *testing.T) {
-	t.Parallel()
-	for _, on := range []bool{false, true} {
-		for _, row := range []struct {
-			name, subject, topic, source string
-			owedOff, owedOn              bool
-		}{
-			{"forged-source", contracts.LegacyAgentSubject(expirySession), contracts.LegacyAgentSubject(expirySession), "dispatch", true, false},
-			{"mismatched-topic", "notifications.team.source-expiry", "notifications.team.somewhere-else", "agent", false, false},
-			{"allowed", "notifications.team.source-expiry", "notifications.team.source-expiry", "agent", true, true},
-		} {
-			t.Run(fmt.Sprintf("%t/%s", on, row.name), func(t *testing.T) {
-				t.Parallel()
-				url := expiryURL(t)
-				rig := expiryRigOn(t, newRelayRigUnownedOn(t, sourceRuleClient(t, url, on), url, relayPauseFirst, relayPauseMax))
-				rig.join(t, expirySession, row.subject)
-				item := listenerTestEnvelope(row.topic, "expiry-source-rule")
-				item.Source = row.source
-				sequence := sourceRuleStore(t, rig.harness.client, row.subject, item, "")
-				if err := rig.walkAt(testwait.Context(t), time.Now().Add(walkedAge)); err != nil {
-					t.Fatalf("walk the publisher-source copy: %v", err)
-				}
-				var owed []uint64
-				if on && row.owedOn || !on && row.owedOff {
-					owed = append(owed, sequence)
-				}
-				rig.requireOwed(t, "after the walk past the copy", owed...)
-			})
-		}
-	}
-}

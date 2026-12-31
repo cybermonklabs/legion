@@ -917,6 +917,7 @@ What each part is for:
   `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch
   refuses it for the experiment group, the reason is "the recorded plan experiment allows only the
   default work task's text to change".
+  `stop_task` of a task of a `default` issue is answered `409 PLAN_NOT_TAKEN`.
   The first step passes over an earlier plan without implementation work. If that would drop
   unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,

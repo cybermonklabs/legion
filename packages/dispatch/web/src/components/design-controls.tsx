@@ -1,24 +1,24 @@
 import type { ReactNode } from "react";
 
 import { dsGhostHoverOnHead, dsGhostRefused } from "../theme/classes";
-import { focusVisibleRing } from "../theme/shell-classes";
+import { focusVisibleRing, linkHoverText, linkText } from "../theme/shell-classes";
 
 export const dsHeight = "h-7 pointer-coarse:h-9";
 export const dsMinHeight = "min-h-7 pointer-coarse:min-h-9";
 
-const ghostControlBox = `ds-control inline-flex ${dsHeight} shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
-
-export const dsGhostControl = `${ghostControlBox} ${dsGhostRefused}`;
-export const dsPageGhostControl = `${ghostControlBox} refused:cursor-not-allowed refused:text-page-quiet`;
+export const dsGhostControl = `ds-control inline-flex ${dsHeight} shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${dsGhostHoverOnHead} ${dsGhostRefused}`;
 
 export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
 
 export const dsControlBox = `ds-control inline-flex ${dsHeight} items-center rounded-md px-3 text-sm`;
 
+export const dsTextAction = `ds-control inline-flex ${dsHeight} items-center text-sm font-medium ${linkText} ${linkHoverText}`;
+
 export const dsGhostTrigger = `${dsGhostControl} min-w-0`;
-export const dsPageGhostTrigger = `${dsPageGhostControl} min-w-0`;
 
 export const dsGhostTriggerFace = "flex items-center";
+
+export const dsGhostTriggerValue = `ds-control inline-flex ${dsMinHeight} min-w-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${dsGhostHoverOnHead} ${dsGhostRefused}`;
 
 function StrokeIcon({ children, className }: { children: ReactNode; className?: string }) {
   return (

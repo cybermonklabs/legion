@@ -37,8 +37,11 @@ func OwnerOf(issueKey, artifactID *string) Owner {
 	return Owner{IssueKey: issueKey, ArtifactID: artifactID}
 }
 
-func (o Owner) Event(actor model.Actor) model.Event {
-	return model.Event{IssueKey: o.IssueKey, ArtifactID: o.ArtifactID, ProjectKey: o.ProjectKey, Actor: actor}
+func (o Owner) Event(eventType string, actor model.Actor, payload any) model.Event {
+	return model.Event{
+		IssueKey: o.IssueKey, ArtifactID: o.ArtifactID, ProjectKey: o.ProjectKey,
+		Type: eventType, Actor: actor, Payload: payload,
+	}
 }
 
 func OwnerForArtifact(artifact model.Artifact) Owner {

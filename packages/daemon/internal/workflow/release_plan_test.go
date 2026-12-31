@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -48,7 +49,7 @@ func seedPlanOfTheReleaseBefore(t *testing.T, pool *pgxpool.Pool, key string, ge
 
 func TestAPlanStoredByTheReleaseBeforeComparesAsItWasGiven(t *testing.T) {
 	t.Parallel()
-	t.Run("an owner's task takes a text alone", func(t *testing.T) {
+	t.Run("an owner's task takes a text alone and refuses a parent", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		apply := applyFacts(t, pool, engine)
@@ -69,6 +70,13 @@ func TestAPlanStoredByTheReleaseBeforeComparesAsItWasGiven(t *testing.T) {
 			!sameReturnCounts(task.Counts, was.Counts) || task.BlockText != retexted.Text || !reflect.DeepEqual(kept.plan.Steps, before.plan.Steps) {
 			t.Fatalf("task a after version 2 = %+v, want it running at %+v on its steps with version 2's text and its counts", task, was.Place)
 		}
+
+		moved := givenTask(t, retexted.Text, "implementer", "tester", "reviewer")
+		moved.ParentRef = requirementOne
+		id := planID(key, gen, 3)
+		reason := plan.RunningTaskChanged("a").Reason
+		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, ownersPlan(t, key, gen, 3, moved)), &intake.Refusal{Status: 409, Code: "PLAN_REFUSED",
+			Message: "Legion refused this plan and recorded nothing: " + reason, Reasons: []plan.Refusal{{Task: "a", Reason: reason}}}, kept)
 	})
 
 	t.Run("the default task takes a version that holds the planner's blocks under it", func(t *testing.T) {

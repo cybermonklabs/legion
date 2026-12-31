@@ -340,10 +340,7 @@ const SCOPED_BODY = [
     ]),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
-      ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
-    ]),
+    match: routes([["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"]]),
     fields: exclusions(
       ["envoy_stored_at", "machine delivery timing (RFC3339 timestamp), not person-written prose"],
       [

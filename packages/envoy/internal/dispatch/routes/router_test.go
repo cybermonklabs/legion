@@ -2811,8 +2811,6 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 		{http.MethodGet, "/api/v1/does-not-exist", http.StatusGone, "API_V1_ENDED"},
 		{http.MethodGet, "/api/v2/does-not-exist", http.StatusNotFound, "NO_ROUTE"},
 		{http.MethodPost, "/api/v1/delivery/runs/7", http.StatusGone, "API_V1_ENDED"},
-		{http.MethodGet, "/api/v1/projects/ACME/legion/fence", http.StatusGone, "API_V1_ENDED"},
-		{http.MethodPut, "/api/v1/projects/ACME/legion/fence", http.StatusGone, "API_V1_ENDED"},
 	}
 	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
 	cases = append(cases,

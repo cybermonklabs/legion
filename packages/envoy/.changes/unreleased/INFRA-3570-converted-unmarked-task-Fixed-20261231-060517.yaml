@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When the architect marks the sections of a converted one-task plan, Dispatch keeps the original task's slot and its running attempt. Before, the selection cancelled the running slot and opened a new ready slot for the same task, so the daemon could start a second worker on work that was already running.
-time: 2026-12-31T06:05:17Z
-custom:
-  Issue: INFRA-3570

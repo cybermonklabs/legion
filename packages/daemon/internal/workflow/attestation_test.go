@@ -443,7 +443,7 @@ func TestOwnerCanStopPassedWorkWithoutStoppingItsReusedAgent(t *testing.T) {
 	}
 }
 
-func TestPassedWorkTakesAChangedVersionAndKeepsItsEvidence(t *testing.T) {
+func TestPassedWorkKeepsTheRunningTasksTextOnlyPlanRule(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
@@ -452,33 +452,32 @@ func TestPassedWorkTakesAChangedVersionAndKeepsItsEvidence(t *testing.T) {
 	apply := applyFactsRaw(t, f.pool, f.engine)
 	before := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
 	starts := len(superviseRowsOf(t, f.pool, f.issue.Key, "start"))
-	keeps := func(what string) {
-		t.Helper()
-		after := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
-		if after.State != record.TaskPassed || after.Place != before.Place || after.PassedHead != before.PassedHead ||
-			after.JoinedHead != before.JoinedHead || after.Counts.Pass != before.Counts.Pass ||
-			len(superviseRowsOf(t, f.pool, f.issue.Key, "start")) != starts {
-			t.Fatalf("%s changed passed work's lifecycle or evidence: %+v, want %+v and no start", what, after, before)
-		}
-	}
 	mustTake(t, "a text-only version of passed work", apply("text-version", laterVersion(t, f.issue.Key, 1, 2,
 		keyed(t, "a", "Describe the existing implementation more clearly.", []string{"implementer:a"}),
 		keyed(t, "b", "Do b.", []string{"implementer:b"}),
 		keyed(t, "c", "Do c.", []string{"tester:c"}, "a", "b"))))
-	keeps("the text-only version")
-	text := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"].BlockText
-	mustTake(t, "a version that changes passed work's steps", apply("changed-steps", laterVersion(t, f.issue.Key, 1, 3,
-		keyed(t, "a", text, []string{"implementer:a", "reviewer:r"}), keyed(t, "b", "Do b.", []string{"implementer:b"}),
-		keyed(t, "c", "Do c.", []string{"tester:c"}, "a", "b"))))
-	keeps("the version that changes its steps")
-
-	result := apply("changed-deletion", laterVersion(t, f.issue.Key, 1, 4,
-		keyed(t, "b", "Do b.", []string{"implementer:b"}), keyed(t, "c", "Do c.", []string{"tester:c"}, "b")))
-	if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" ||
-		!slices.ContainsFunc(result.Refusal.Reasons, func(reason plan.Refusal) bool { return reason.Task == "a" }) {
-		t.Fatalf("a version removing passed work was accepted: %+v", result)
+	after := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+	if after.State != record.TaskPassed || after.Place != before.Place || after.PassedHead != before.PassedHead ||
+		after.JoinedHead != before.JoinedHead || after.Counts.Pass != before.Counts.Pass ||
+		len(superviseRowsOf(t, f.pool, f.issue.Key, "start")) != starts {
+		t.Fatal("the text-only version changed passed work's lifecycle or evidence")
 	}
-	keeps("the refused removal")
+	for _, mutation := range []struct {
+		name  string
+		tasks []plan.Task
+	}{
+		{"steps", []plan.Task{keyed(t, "a", after.BlockText, []string{"implementer:a", "reviewer:r"}), keyed(t, "b", "Do b.", []string{"implementer:b"}), keyed(t, "c", "Do c.", []string{"tester:c"}, "a", "b")}},
+		{"deletion", []plan.Task{keyed(t, "b", "Do b.", []string{"implementer:b"}), keyed(t, "c", "Do c.", []string{"tester:c"}, "b")}},
+	} {
+		result := apply("changed-"+mutation.name, laterVersion(t, f.issue.Key, 1, 3, mutation.tasks...))
+		if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" ||
+			!slices.ContainsFunc(result.Refusal.Reasons, func(reason plan.Refusal) bool { return reason.Task == "a" }) {
+			t.Fatalf("a version changing passed work's %s was accepted: %+v", mutation.name, result)
+		}
+		if tasksOf(t, f.pool, f.engine, f.issue.Key)["a"].State != record.TaskPassed {
+			t.Fatal("the refused version changed passed work")
+		}
+	}
 }
 
 func TestStartedDependentsReceiveEachHeadOnceAcrossReplayAndRestart(t *testing.T) {

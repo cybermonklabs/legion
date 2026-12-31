@@ -51,6 +51,17 @@ func TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsAChangedTask(t *testing.T
 	if want := prober(2, "Probe."); !reflect.DeepEqual(kept.plan.Roles, want) {
 		t.Fatalf("the roles of version 2 = %+v, want %+v", kept.plan.Roles, want)
 	}
+	id := planID(key, gen, 3)
+	assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, withProber(3, "Probe again.")), runningRefusal(), kept)
+
+	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
+		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
+	}
+	mustTake(t, "version 3 after the stop", apply(id, withProber(3, "Probe again.")))
+	after := planStandingOf(t, pool, engine, key, gen)
+	if want := prober(3, "Probe again."); !reflect.DeepEqual(after.plan.Roles, want) {
+		t.Fatalf("the roles of version 3 = %+v, want %+v", after.plan.Roles, want)
+	}
 }
 
 func TestAStepOfARoleOfAPlanStartsAndABootLeavesIt(t *testing.T) {

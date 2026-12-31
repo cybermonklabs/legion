@@ -146,7 +146,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
       },
       act: async (page, seeded, cue) => {
         await linger(page, 0.5);
-        const question = row(page, DECISION).getByText(DECISION).locator("..");
+        const question = row(page, DECISION).getByText(DECISION);
         await highlight(page, question);
         cue("question");
         await linger(page, 1.2);
@@ -169,16 +169,18 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await decisionAnswered(seeded.next, DELIVERY_DATE);
         const approval = await requestSpecApproval(seeded.next, DELIVERY_DATE);
         const request = page.locator(`[data-inbox-row="${approval}"]`);
-        const summary = request
-          .getByText(DELIVERY_DATE.approvalSummary, { exact: false })
-          .locator("..");
+        const summary = request.getByText(DELIVERY_DATE.approvalSummary, { exact: false });
         await expect(summary).toBeVisible();
         cue("approval");
         await highlight(page, summary);
         await linger(page, 1.5);
         await summary.click();
-        const approve = view
-          .locator(`[data-ask-card="${approval}"] [data-held-foot]`)
+        const readingRow = page.locator(`[data-inbox-reading-row="${approval}"]`);
+        const more = readingRow.getByRole("button", { exact: true, name: "More" });
+        await pointTo(page, more);
+        await more.click();
+        const approve = readingRow
+          .locator("[data-inbox-more-menu]")
           .getByRole("button", { exact: true, name: "Approve" });
         await highlight(page, approve);
         cue("approve");

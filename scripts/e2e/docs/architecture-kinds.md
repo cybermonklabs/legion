@@ -83,7 +83,7 @@ A step of the setup that fails exits 2 naming it.
 
 Each item below names a case and how it is driven, then what must hold for it to pass.
 
-- `the-source-takes-the-notes` — `PUT /api/v2/projects/ACME/architecture-sources/acme/architecture` with the branch `main`, then `POST /api/v2/projects/ACME/architecture-syncs`, then `GET /api/v2/projects/ACME/architecture-sources` and the tree
+- `the-source-takes-the-notes` — `PUT /api/v1/projects/ACME/architecture-sources/acme/architecture` with the branch `main`, then `POST …/sync`, then `GET /api/v1/projects/ACME/architecture-sources` and the tree
 
   the sync's answer and the listed row each hold no `last_error`, the fake's commit as `last_commit` and one component per note, and the tree's components are the notes' ids exactly.
   When it fails, the run stops there, since every later case reads what the sync imported:

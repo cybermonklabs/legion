@@ -53,11 +53,6 @@ func newSuccessorLink(route core.ApiRoute) *core.SuccessorLink {
 	if next.None != "" {
 		link.None = "</api/v2" + next.None + ">" + core.SuccessorRel
 	}
-	if next.Threads != "" {
-		threads := route
-		threads.Successor = core.SuccessorIs(next.Method, next.Threads)
-		link.Threads = newSuccessorLink(threads)
-	}
 	fromRequest := func(inQuery bool) func(string) []core.LinkPart {
 		return func(name string) []core.LinkPart {
 			if slices.Contains(carried, name) {

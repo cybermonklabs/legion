@@ -14,7 +14,7 @@ import {
   dashboardOrigin,
   unfollowAsk,
 } from "./api";
-import { shownCardRecipients } from "./ask-card";
+import { openAskRecipients } from "./ask-card";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
 import { historyEntries } from "./issue-page-m";
@@ -154,7 +154,7 @@ async function openDocument(page: Page, { at }: Subscription): Promise<View> {
 }
 
 const openQuestionPanel = (page: Page, { askId }: Subscription) =>
-  shownCardRecipients(page.getByTestId(`ask-${askId}`));
+  openAskRecipients(page.getByTestId(`ask-${askId}`));
 
 async function openQuestion(page: Page, seeded: Subscription): Promise<View> {
   await page.goto(seeded.at);

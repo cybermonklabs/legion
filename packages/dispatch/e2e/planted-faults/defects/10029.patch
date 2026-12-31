@@ -30,14 +30,24 @@ index 6e83cc7739e4c89fd4e6349498e0bf25f3e837e2..16373431ff4f2889db668321d0e71c84
      await expect(issueLink).toBeVisible();
  
      await page.goto(`/issues/${issue.key}/comments/${newest.id}`);
-diff --git a/packages/dispatch/web/src/first-route.ts b/packages/dispatch/web/src/first-route.ts
---- a/packages/dispatch/web/src/first-route.ts
-+++ b/packages/dispatch/web/src/first-route.ts
-@@ -1,6 +1,5 @@
- import { loadMarkdownEngineCode } from "./features/refs/markdown-engine-code";
--import { preloadRoute, routeAt } from "./route-loaders";
-+import { routeAt } from "./route-loaders";
+diff --git a/packages/dispatch/web/src/main.tsx b/packages/dispatch/web/src/main.tsx
+index 838a72901ad8b2de7b6c570d77e9bc903d11ff5a..a6a492567211f337c724f58d8ef6cba0fd1554a6 100644
+--- a/packages/dispatch/web/src/main.tsx
++++ b/packages/dispatch/web/src/main.tsx
+@@ -20,7 +20,7 @@
+ import { observeFirstLoadPresses } from "./lib/first-load";
+ import { observeResourceReads } from "./lib/read-observation";
+ import { loadRum, readRumConfig } from "./lib/rum";
+-import { preloadRoute, routeAt } from "./route-table";
++import { routeAt } from "./route-table";
+ import "./styles.css";
+ 
+ const notifications = oneTaskNotifications();
+@@ -40,7 +40,6 @@
+ installChunkFailureRecovery();
  
  const firstRoute = routeAt(window.location.pathname);
 -void preloadRoute(firstRoute);
- if (firstRoute?.markdown) void loadMarkdownEngineCode().catch(() => undefined);
+ if (firstRoute?.markdown) void warmMarkdownRenderer().catch(() => undefined);
+ 
+ observeFirstLoadPresses();

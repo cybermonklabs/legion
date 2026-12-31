@@ -504,17 +504,15 @@ func (r *heldParkRig) wantHeld(how string) {
 	}
 }
 
-func (r *heldParkRig) wantLeftStopped(how string) {
+func (r *heldParkRig) wantNoStop(how string) {
 	r.t.Helper()
-	if got := r.issue(waitChild); got.StoppedBy != waitChild || got.Phase == phase.Verifying || record.InWorkflow(got) {
-		r.t.Fatalf("%s left %s at %s/%s, stopped by %q; want it out of the workflow, not parked in verifying, stopped by itself",
-			how, waitChild, got.Phase, got.Status, got.StoppedBy)
+	for _, key := range []string{waitChild, parkGrandchild} {
+		if got := r.issue(key); got.StoppedBy != "" {
+			r.t.Fatalf("%s left %s at %s/%s, stopped by %q; want no stop", how, key, got.Phase, got.Status, got.StoppedBy)
+		}
 	}
-	if got := r.issue(parkGrandchild); got.StoppedBy != waitChild || record.InWorkflow(got) {
-		r.t.Fatalf("%s left %s at %s/%s, stopped by %q; want it out of the workflow, marked by %s's stop", how, parkGrandchild, got.Phase, got.Status, got.StoppedBy, waitChild)
-	}
-	if ends, fence, _ := r.releases(parkGrandchild, r.worker); len(ends) != 1 || fence != ends[0] {
-		r.t.Fatalf("%s left %s's implementer with release ends %v and stop fence %d; want one release end and the fence at it", how, parkGrandchild, ends, fence)
+	if _, fence, _ := r.releases(waitChild, r.checker); fence != 0 {
+		r.t.Fatalf("%s left %s's checker with the stop fence %d; want none", how, waitChild, fence)
 	}
 }
 
@@ -536,7 +534,7 @@ func TestAControllersOwnDispatchParkOfAVerifyingIssueHoldsItsStop(t *testing.T) 
 		t.Parallel()
 		rig := newHeldParkRig(t)
 		rig.fact(controllersOwnMove(t, 2, waitChild, "backlog", "", true, waitRoot))
-		rig.wantLeftStopped("a session's backlog without status_role")
+		rig.wantNoStop("a session's backlog without status_role")
 		for _, key := range []string{waitChild, parkGrandchild} {
 			if got := statusWrites(t, rig.pool, key); len(got) != 0 {
 				t.Fatalf("a session's backlog without status_role queued the status writes %+v for %s, want none: Dispatch's backlog stands", got, key)

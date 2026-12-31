@@ -25,28 +25,6 @@ test("the block the reader chose is scrolled to the top of its container", () =>
   expect(container.scrollTop).toBe(300);
 });
 
-test("a block stands clear below the lines stuck to its container's top and the room the container keeps above them", () => {
-  const container = containerHolding("b-1", 240);
-  container.style.setProperty("scroll-padding-top", "44px");
-  for (const [stuck, height] of [
-    ["data-pane-head-line", 44],
-    ["data-pane-stuck-line", 32],
-  ] as const) {
-    const line = document.createElement("div");
-    line.setAttribute(stuck, "");
-    line.getBoundingClientRect = () => ({ height }) as DOMRect;
-    container.prepend(line);
-  }
-  document.body.append(container);
-  try {
-    expect(scrollBlockToTop("b-1", container)).toBe(true);
-    expect(container.scrollTop).toBe(240 - 44 - 44 - 32);
-  } finally {
-    cancelBlockScroll();
-    container.remove();
-  }
-});
-
 test("a block the container does not hold answers false and scrolls nothing", () => {
   const container = containerHolding("b-1", 240);
   container.scrollTop = 60;

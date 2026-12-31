@@ -53,7 +53,7 @@ func JSONField(doc []byte, key string) (json.RawMessage, bool, error) {
 	var value json.RawMessage
 	found, ambiguous, prototype := false, false, false
 	_, err := topLevelJSONFields(doc, func(token, raw []byte) {
-		name := JSONKey(token)
+		name := jsonKey(token)
 		if name == "__proto__" {
 			prototype = true
 			return
@@ -85,7 +85,7 @@ func JSONObject(doc []byte) (map[string]json.RawMessage, error) {
 	folded := map[string]bool{}
 	ambiguous, prototype := false, false
 	_, err := topLevelJSONFields(doc, func(token, raw []byte) {
-		name := JSONKey(token)
+		name := jsonKey(token)
 		if name == "__proto__" {
 			prototype = true
 			return

@@ -11,7 +11,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/reference-targets", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Sight: core.SightUntilPrivateForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/reference-targets"),
 		Description: fmt.Sprintf("What many dispatch:// references point at, in one read: ref=<dispatch ref> once per "+
 			"reference, at most %d of them; more than that is 400 CAP_EXCEEDED naming the cap. One member per ref in "+

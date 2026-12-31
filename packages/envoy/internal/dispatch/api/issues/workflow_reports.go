@@ -666,7 +666,7 @@ func (s *Server) releaseMergerCI(write *runReportWrite) error {
 		return err
 	}
 	event, err := s.AppendEvent(ctx, write.tx, model.WorkflowTaskChanged.New(
-		core.IssueOwner(write.Issue).Event(write.writer.Actor), write.writer.Actor, report.TaskChanged{Task: task}))
+		core.IssueOwner(write.Issue).Event("", write.writer.Actor, nil), write.writer.Actor, report.TaskChanged{Task: task}))
 	if err != nil {
 		return err
 	}
@@ -1131,7 +1131,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err := core.BindRequestKeyRecovery(ctx, write.tx, core.RunReportRecovery{Receipt: receipt.ID, Answer: &receipt}); err != nil {
 		return nil, err
 	}
-	events = append(events, model.WorkflowReportAccepted.New(core.IssueOwner(write.Issue).Event(author), author, report.Wake{Run: write.Run, Receipt: receipt.ID}))
+	events = append(events, model.WorkflowReportAccepted.New(core.IssueOwner(write.Issue).Event("", author, nil), author, report.Wake{Run: write.Run, Receipt: receipt.ID}))
 	if err := store.RunWrite(ctx, write.tx, func(batch *store.WriteBatch) error {
 		for index, event := range events {
 			if err := s.Deps.Events.QueueAppend(batch, event, func(written model.Event) { events[index] = written }); err != nil {
@@ -1194,7 +1194,7 @@ func (s *Server) retainAssignedSideReview(write *runReportWrite, launch workflow
 	if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, launch.Number, ""); err != nil {
 		return true, nil, err
 	}
-	event, err := s.AppendEvent(ctx, write.tx, model.WorkflowReportAccepted.New(core.IssueOwner(write.Issue).Event(author), author, report.Wake{Run: write.Run, Receipt: receipt.ID}))
+	event, err := s.AppendEvent(ctx, write.tx, model.WorkflowReportAccepted.New(core.IssueOwner(write.Issue).Event("", author, nil), author, report.Wake{Run: write.Run, Receipt: receipt.ID}))
 	if err != nil {
 		return true, nil, err
 	}

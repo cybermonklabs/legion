@@ -3,7 +3,6 @@
 package apitest
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,8 +11,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topicmatch"
 )
@@ -79,13 +76,13 @@ func RequestNamedBy(t *testing.T, what string, response *httptest.ResponseRecord
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("%s: status=%d body=%s, want 202", what, response.Code, response.Body.String())
 	}
-	members := DecodeBody[map[string]json.RawMessage](t, response)
-	named := DecodeBody[struct {
-		core.UnsubscribeAnswer
-		Recipients model.WriteRecipients `json:"write_recipients"`
-	}](t, response).Recipients.EventIDs
-	if len(members) != 1 || len(named) != 1 {
-		t.Fatalf("%s: body=%s, want write_recipients alone, with the id of one event", what, response.Body.String())
+	body := response.Body.String()
+	answer := DecodeBody[map[string]struct {
+		EventIDs []int64 `json:"event_ids"`
+	}](t, response)
+	named := answer["write_recipients"].EventIDs
+	if len(answer) != 1 || len(named) != 1 {
+		t.Fatalf("%s: body=%s, want write_recipients alone, with the id of one event", what, body)
 	}
 	return named[0]
 }

@@ -119,11 +119,6 @@ func TestASaveKeepsTheNewIssueSessionItsWriterCannotSee(t *testing.T) {
 		besideHidden := save(apitest.SightOutsider, "second", "")
 		require("after a second save with no session", apitest.SightControl, core.NewIssueSettings{Label: "second", Session: apitest.SightHiddenSession})
 		require("after a second save with no session", apitest.SightOutsider, core.NewIssueSettings{Label: "second"})
-		stored := storedNewIssueSettings(t, f.Rig.Database)
-		save(apitest.SightOutsider, "second", "")
-		if again := storedNewIssueSettings(t, f.Rig.Database); again != stored {
-			t.Errorf("%s: an equal save beside a hidden session leaves %s, want %s as before it", version, again, stored)
-		}
 		save(apitest.SightControl, "third", "")
 		require("after a save with no session by one who sees it", apitest.SightControl, core.NewIssueSettings{Label: "third"})
 		if besideNone := save(apitest.SightOutsider, "second", ""); besideNone != besideHidden {

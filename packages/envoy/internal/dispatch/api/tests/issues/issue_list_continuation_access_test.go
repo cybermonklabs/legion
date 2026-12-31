@@ -29,12 +29,11 @@ import (
 // project's issues.
 //
 // Every later page the token asks for, of every one of these lists, answers one and the same 410
-// that names no project, wherever its place lies and whatever its filters or its route: at the next
-// place, at the list's last, at its end, past its end, with a filter changed, and on the other of the
-// two routes. So no answer tells a list from another, nor its length. The person signed in then reads
-// that same list to its end, and goes on with each list that the token began, since it sees all that
-// the token saw. The token reads on a parent= list while that issue's project is public, and is
-// refused alike once it turns private.
+// that names no project, wherever its place lies and whatever its filters: at the next place, at the
+// list's last, at its end, past its end, and with a filter changed. So no answer tells a list from
+// another, nor its length. The person signed in then reads that same list to its end, and goes on
+// with each list that the token began, since it sees all that the token saw. The token reads on a
+// parent= list while that issue's project is public, and is refused alike once it turns private.
 func TestALaterPageNeedsEveryProjectItsFirstPagesReaderSaw(t *testing.T) {
 	t.Parallel()
 	roster := &apitest.FakeRoster{}
@@ -75,18 +74,12 @@ func TestALaterPageNeedsEveryProjectItsFirstPagesReaderSaw(t *testing.T) {
 		at := func(place int) string {
 			return withToken(t, next, token, continuation.Token{ID: token.ID, Place: uint32(place), Expires: token.Expires})
 		}
-		path, query, _ := strings.Cut(next, "?")
-		otherPath := publicPath
-		if path == publicPath {
-			otherPath = "/api/v2/issues"
-		}
 		for _, page := range []struct{ what, target string }{
 			{"the next page", next},
 			{"the last page", at(total - 1)},
 			{"a page at the list's end", at(total)},
 			{"a page past the list's end", at(total + 1000)},
 			{"the next page with a filter changed", targetWith(t, next, "status", "done")},
-			{"the next page on the other route", otherPath + "?" + query},
 		} {
 			later := narrower(t, page.target)
 			requireListRefusal(t, page.what+" as the narrower token", later, http.StatusGone, apicode.PageTokenExpired)
@@ -176,12 +169,12 @@ func TestALaterPageWithoutItsListsFilterTellsNoLength(t *testing.T) {
 		for _, filter := range []string{"pinned=true", "unread=true"} {
 			t.Run(path+"?"+filter, func(t *testing.T) {
 				requireListRefusal(t, "control: the token's own read with "+filter, unscoped(t, path+"?"+filter), http.StatusForbidden, apicode.OAuthScopeRequired)
-				first := path + "?limit=250&" + filter + "&continuation=true"
-				resp := signedIn(t, first)
+				resp := signedIn(t, path+"?limit=250&"+filter+"&continuation=true")
 				if resp.Code != http.StatusOK {
 					t.Fatalf("the first page: status=%d body=%s", resp.Code, resp.Body.String())
 				}
-				total := *apitest.DecodeV2IssueListPage(t, resp).Total
+				page := apitest.DecodeV2IssueListPage(t, resp)
+				total := *page.Total
 				next, token := apitest.NextTargetOf(t, resp)
 				requireListRefusal(t, "control: the token's later page with "+filter, unscoped(t, next), http.StatusForbidden, apicode.OAuthScopeRequired)
 				for _, place := range []int{0, 1, total, total + 1} {
@@ -195,12 +188,15 @@ func TestALaterPageWithoutItsListsFilterTellsNoLength(t *testing.T) {
 						t.Errorf("place %d of %d answers %s, want the one answer that every place of every list gives, %s", place, total, later.Body.String(), answer)
 					}
 				}
-				read := walkContinuedList(t, func(t *testing.T, target string) *httptest.ResponseRecorder {
-					if target == first {
-						return resp
+				read := pageKeys(page)
+				for hasNextLink(resp) {
+					target, _ := apitest.NextTargetOf(t, resp)
+					resp = signedIn(t, target)
+					if resp.Code != http.StatusOK {
+						t.Fatalf("GET %s: status=%d body=%s", target, resp.Code, resp.Body.String())
 					}
-					return signedIn(t, target)
-				}, first, nil).keys()
+					read = append(read, pageKeys(apitest.DecodeV2IssueListPage(t, resp))...)
+				}
 				if kept := readStoredContinuation(t, database, token.ID).keptKeys(); !slices.Equal(read, kept) {
 					t.Errorf("the person signed in reads %d keys of the list the token was refused, want the %d kept ones in their order", len(read), len(kept))
 				}

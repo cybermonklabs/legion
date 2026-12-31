@@ -11,7 +11,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -311,6 +313,7 @@ func (s *planReadCount) Plan(ctx context.Context, tx pgx.Tx, issue string, gener
 // to g and removes k. Task z's own tester attests it, so changing z's needs is not a change of
 // a task no step attests (plan.UnattestedSince). Legion takes the version: f and g wait, g
 // with its three steps, and k is gone, never started.
+// Version 3 changes the steps of the running a and is refused with the one reason that names a.
 // At step 2, a's reviewer passes, leaving a done. Task g starts, completes implementation and
 // passes its test, starting its new reviewer. Task k's tester never starts.
 func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
@@ -341,6 +344,16 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	}
 	if got, want := stepWords(t, pool, engine, root.Key, "g"), []string{"implementer:gi", "tester:g", "reviewer:gr"}; !slices.Equal(got, want) {
 		t.Fatalf("task g's steps after version 2 = %v, want %v", got, want)
+	}
+
+	result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
+		keyed(t, "a", "", []string{"implementer:a", "tester:at"}), fBlock, gChanged, zBlock))
+
+	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")}); !reflect.DeepEqual(result.Refusal, want) {
+		t.Fatalf("version 3, which changes the steps of the running a, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
+	}
+	if got := stepWords(t, pool, engine, root.Key, "a"); !slices.Equal(got, []string{"implementer:a", "reviewer:ar"}) {
+		t.Fatalf("task a's steps after version 3 was refused = %v, want the steps it started with", got)
 	}
 
 	seedTaskPRs(t, pool, root.Key, "a", "g")

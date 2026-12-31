@@ -43,7 +43,7 @@ async function addSource(page: Page, repo: string): Promise<void> {
   const saved = page.waitForResponse(
     (response) =>
       response.request().method() === "PUT" &&
-      new URL(response.url()).pathname.startsWith("/api/v2/projects/CORE/architecture-sources/") &&
+      new URL(response.url()).pathname.startsWith("/api/v1/projects/CORE/architecture-source") &&
       response.ok()
   );
   await page.getByRole("button", { name: "Add source" }).click();
@@ -84,8 +84,7 @@ test("a project with two architecture sources shows both in Settings, on its Arc
       const synced = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
-          response.url().endsWith("/api/v2/projects/CORE/architecture-syncs") &&
-          response.request().postData() === JSON.stringify({ repos: [repo] }) &&
+          response.url().endsWith(`/api/v1/projects/CORE/architecture-sources/${repo}/sync`) &&
           response.ok()
       );
       await sourceRow(repo)
@@ -173,7 +172,7 @@ test("while a delete is out Add source asks for the missing repository, and the 
   });
   await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
   const held = Promise.withResolvers<void>();
-  await page.route("**/api/v2/projects/CORE/architecture-sources/**", async (route) => {
+  await page.route("**/api/v1/projects/CORE/architecture-sources/**", async (route) => {
     if (route.request().method() === "DELETE") await held.promise;
     return route.fallback();
   });

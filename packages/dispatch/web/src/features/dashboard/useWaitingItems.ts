@@ -16,7 +16,7 @@ import type {
 } from "../../api/types";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
 import { decisionBlockId } from "../decision-card/change-anchor";
-import { approvalDocuments } from "../doc/approval-documents";
+import { approvalDocuments } from "../doc/form-refusals";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import {

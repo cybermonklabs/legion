@@ -381,9 +381,9 @@ test("a reply preserves Answer after the question-changed warning appears", asyn
 const LONG_REPLY = "The mirror holds every ledger row, and the audit reads each one. ".repeat(8);
 
 for (const width of [1280]) {
-  // SLOW(>=2s): seed four read replies, two of them folded, then wait for the fifth to land.
+  // SLOW(>=2s): seed two read replies, then wait for the third, which folds the first.
   // If this test fails because it is brittle, delete it.
-  test(`a landing reply folds a longer one away no more and keeps Answer still at the column's top at ${width}px`, async ({
+  test(`a reply that folds a longer one keeps Answer still at the column's top at ${width}px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 1500 });
@@ -394,15 +394,13 @@ for (const width of [1280]) {
       { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the release?" },
       asSession()
     );
-    for (const body of ["First note.", "Second note.", LONG_REPLY]) {
-      await createComment(issue.key, { ask_id: ask.id, body }, asSession());
-    }
-    const newest = await createComment(
+    await createComment(issue.key, { ask_id: ask.id, body: LONG_REPLY }, asSession());
+    const second = await createComment(
       issue.key,
       { ask_id: ask.id, body: "The mirror is ready." },
       asSession()
     );
-    await markThreadRead(ask.id, newest.created_at);
+    await markThreadRead(ask.id, second.created_at);
     await page.goto(`/?item=${encodeURIComponent(ask.id)}&assignee=everyone`);
     const pane = inboxPane(page);
     const card = pane.locator(`[data-ask-card="${ask.id}"]`);
@@ -410,32 +408,19 @@ for (const width of [1280]) {
     await card.getByRole("radio", { name: "Ship" }).check();
     await expect.poll(() => paneScroller(page).evaluate((element) => element.scrollTop)).toBe(0);
     const answer = card.getByRole("button", { name: "Answer", exact: true });
-    const fold = card.getByRole("button", { name: /earlier repl/ });
-    const longReply = card.getByText("The mirror holds every ledger row").first();
-    const readReply = card.getByText("The mirror is ready.", { exact: true });
-    await expect(fold).toHaveText("Show 2 earlier replies");
     await expect(answer).toBeInViewport();
-    await expect(longReply).toBeVisible();
-    await expect(readReply).toBeVisible();
-    const top = (element: Element) => element.getBoundingClientRect().top;
-    const answerBefore = await answer.evaluate(top);
-    const readBefore = await readReply.evaluate(top);
+    const before = await answer.evaluate((element) => element.getBoundingClientRect().top);
     await createComment(
       issue.key,
       { ask_id: ask.id, body: "The ledger is ready too." },
       asSession()
     );
-    await expect(card.getByText("The ledger is ready too.", { exact: true })).toBeVisible();
-    await expect(fold).toHaveText("Show 2 earlier replies");
-    await expect(longReply).toBeVisible();
+    await expect(card.getByRole("button", { name: "Show 1 earlier reply" })).toBeVisible();
     await frameAndTask(page);
+    const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
     expect(
-      Math.abs((await readReply.evaluate(top)) - readBefore),
-      "the landing reply leaves the replies above it in place"
-    ).toBeLessThanOrEqual(1);
-    expect(
-      Math.abs((await answer.evaluate(top)) - answerBefore),
-      "the landing reply leaves Answer in place"
+      Math.abs(after - before),
+      "the folding reply leaves Answer in place"
     ).toBeLessThanOrEqual(1);
   });
 }

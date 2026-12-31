@@ -29,24 +29,32 @@ import (
 const misreadWarning = "dispatch: a document's stored updates do not fold into a state that reads back as them"
 
 type PgVersioned struct {
-	persistenceSeams
-	store           *store.Store
-	locksMu         sync.Mutex
-	locks           map[string]*roomLock
-	processID       string
-	owners          *roomowner.Owners
-	roomBus         *roombus.Bus
-	openHere        func(room string) bool
-	unfoldableMu    sync.Mutex
-	unfoldable      map[string]rowVersion
-	foldBufferLimit int64
-	foldSlots       chan struct{}
-	pruneSlots      chan struct{}
-	maxPendingItems int
-	closeMargin     time.Duration
-	logger          *slog.Logger
-	noteStored      atomic.Pointer[func(room string, head int64)]
-	roomSyncSends   atomic.Pointer[metrics.Counter]
+	store                   *store.Store
+	locksMu                 sync.Mutex
+	locks                   map[string]*roomLock
+	afterAppendCommit       func(room string, version persistence.Version)
+	afterAppendCommitFailed func(room string, cause error)
+	beforeAppendRollback    func(room string, conn *pgxpool.Conn)
+	afterAppendRelease      func(room string)
+	storedHistoryHeld       func(room string)
+	processID               string
+	owners                  *roomowner.Owners
+	roomBus                 *roombus.Bus
+	openHere                func(room string) bool
+	beforePruneLock         func(room string)
+	unfoldableMu            sync.Mutex
+	unfoldable              map[string]rowVersion
+	duringCompactionFold    func(room string)
+	duringHistoryMerge      func(readBack *crdt.Doc) *crdt.Doc
+	beforeFold              func(room string)
+	foldBufferLimit         int64
+	foldSlots               chan struct{}
+	pruneSlots              chan struct{}
+	maxPendingItems         int
+	closeMargin             time.Duration
+	logger                  *slog.Logger
+	noteStored              atomic.Pointer[func(room string, head int64)]
+	roomSyncSends           atomic.Pointer[metrics.Counter]
 }
 
 func (p *PgVersioned) pgVersioned() *PgVersioned {
@@ -598,7 +606,9 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 		return fmt.Errorf("take the document to prune: %w", err)
 	}
 	defer p.giveUpUnlessOpen(p.pool(), room)
-	p.persistenceSeams.onPruneLock(room)
+	if p.beforePruneLock != nil {
+		p.beforePruneLock(room)
+	}
 	conn, release, err := p.holdPruneRoom(ctx, room)
 	if err != nil {
 		return err

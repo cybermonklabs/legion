@@ -2,6 +2,7 @@ package issues
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -117,6 +118,33 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		RoleNotice:   notice,
 		RoleNotTaken: notTaken,
 	})
+}
+
+// authorizeStoredResult holds the repeat of a result to the project of its check, which can be another
+// than that of the issue in the path.
+func (s *Server) authorizeStoredResult(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+	var answer struct {
+		Result struct {
+			CheckIssueKey string `json:"check_issue_key"`
+			CheckBlockID  string `json:"check_block_id"`
+		} `json:"result"`
+	}
+	err := json.Unmarshal(stored, &answer)
+	if err == nil {
+		r, _, _, err = s.RequestViewerOf(r)
+	}
+	var tie core.ProjectTie
+	if err == nil {
+		tie, err = s.CallerProject(r)
+	}
+	if err == nil {
+		err = RefuseHiddenResultCheck(r.Context(), s.Deps.Store.Pool, tie, answer.Result.CheckIssueKey, answer.Result.CheckBlockID)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	return true
 }
 
 func (s *Server) answerRole(issueKey, named string, stored core.IssueActorRole, session string) (notice, notTaken string) {
@@ -540,7 +568,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 		Verdict: input.Verdict, Screenshots: core.NonNilStrings(input.Screenshots),
 		Session: core.SessionOf(actor), Actor: actor,
 	}
-	event, err := s.AppendEvent(ctx, tx, model.ResultRecorded.New(core.IssueOwner(check.IssueKey).Event(actor), actor, model.CheckResultEventPayload{
+	event, err := s.AppendEvent(ctx, tx, model.ResultRecorded.New(core.IssueOwner(check.IssueKey).Event("", actor, nil), actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: resolved.Version,
 		When: resolved.Attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,

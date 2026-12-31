@@ -7,20 +7,15 @@ import (
 )
 
 type agentsV2Query struct {
-	core.SessionListQuery `dispatch:"private"`
+	core.PageQuery `dispatch:"private"`
 }
 
 func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[agentsV2Query](r)
-	if err := query.CheckPosition(); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	rows, ok := s.agentRows(w, r)
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.SessionPage(rows, query.SessionListQuery, func(row core.AgentResponse) string { return row.SessionID }))
+	core.WriteJSON(w, http.StatusOK, core.PageOf(rows, core.V2Query[agentsV2Query](r).PageQuery))
 }
 
 type usersV2Query struct {

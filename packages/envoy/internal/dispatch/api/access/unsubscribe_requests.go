@@ -121,7 +121,7 @@ func (s *Server) reportUnsubscribeRequest(ctx context.Context, session model.Act
 	if err != nil {
 		return nil, fmt.Errorf("read the owner of event %d: %w", requestID, err)
 	}
-	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(session)); err != nil {
+	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event("", session, nil)); err != nil {
 		return nil, err
 	}
 	column, value, err := core.SubscriptionOwnerColumn(own)
@@ -141,7 +141,7 @@ func (s *Server) reportUnsubscribeRequest(ctx context.Context, session model.Act
 	if !requests[at].Open {
 		return nil, nil
 	}
-	report, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoved.New(own.Event(session), session, model.SubscriptionRemovedEventPayload{
+	report, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoved.New(own.Event("", session, nil), session, model.SubscriptionRemovedEventPayload{
 		SessionID: session.ID, By: session, Topics: requests[at].Topics, RequestEventID: requestID, Reported: true,
 	}))
 	if err != nil {

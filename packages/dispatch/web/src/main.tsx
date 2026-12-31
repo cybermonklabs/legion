@@ -1,4 +1,3 @@
-import "./first-route";
 import "./features/shell/hear-keys-first";
 
 import { notifyManager, QueryClientProvider } from "@tanstack/react-query";
@@ -22,7 +21,7 @@ import { observeBrowserTimings } from "./lib/browser-timings";
 import { observeFirstLoadPresses } from "./lib/first-load";
 import { observeResourceReads } from "./lib/read-observation";
 import { loadRum, readRumConfig } from "./lib/rum";
-import { routeAt } from "./route-loaders";
+import { preloadRoute, routeAt } from "./route-table";
 import "./styles.css";
 
 const notifications = oneTaskNotifications();
@@ -41,7 +40,9 @@ if (root === null) {
 
 installChunkFailureRecovery();
 
-if (routeAt(window.location.pathname)?.markdown) void warmMarkdownRenderer().catch(() => undefined);
+const firstRoute = routeAt(window.location.pathname);
+void preloadRoute(firstRoute);
+if (firstRoute?.markdown) void warmMarkdownRenderer().catch(() => undefined);
 
 observeFirstLoadPresses();
 observeResourceReads();

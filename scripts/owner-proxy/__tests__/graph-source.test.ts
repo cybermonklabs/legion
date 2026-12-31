@@ -1,8 +1,23 @@
 import { expect, test } from "bun:test";
+import type { GraphConfig } from "../graph/config.ts";
 import type { CtxResult, RunCtx } from "../graph/ctx.ts";
-import { readGraphItems } from "../graph/source.ts";
+import type { GraphEntry } from "../graph/entry.ts";
+import { type DispatchGet, readGraphAsks, readGraphItems } from "../graph/source.ts";
 
 const PERSON = "Ada Lovelace";
+
+const cfg: GraphConfig = {
+  mode: "shadow",
+  declared: true,
+  person: PERSON,
+  server: "http://ctx.example-tailnet.ts.net",
+  repository: "acme/graph",
+  recordsProject: "ACME",
+  ownerEmail: "ada@example.org",
+  ownerGithub: "ada",
+  verdictDueMs: 86_400_000,
+  metricsProject: "",
+};
 
 function item(path: string, over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -218,12 +233,157 @@ test("a ctx failure keeps ctx's own error message in the reason", async () => {
   });
 });
 
+function get(stubs: {
+  assignees?: { project: string; assignee: string }[];
+  open?: Record<string, unknown[] | number>;
+  ask?: Record<string, Record<string, unknown>>;
+}): DispatchGet {
+  return async (path) => {
+    if (path === "/api/v1/settings/project-default-assignees") {
+      return {
+        status: 200,
+        body: stubs.assignees ?? [{ project: "ACME", assignee: "ada@example.org" }],
+      };
+    }
+    const open = /^\/api\/v1\/asks\/open\?project=([A-Z0-9]+)$/.exec(path);
+    if (open !== null) {
+      const rows = stubs.open?.[open[1] as string] ?? [];
+      return typeof rows === "number"
+        ? { status: rows, body: {} }
+        : { status: 200, body: { asks: rows, count: rows.length } };
+    }
+    const one = /^\/api\/v1\/asks\/(.+)$/.exec(path);
+    if (one !== null && stubs.ask?.[one[1] as string] !== undefined) {
+      return { status: 200, body: { ask: { id: one[1], ...stubs.ask[one[1] as string] } } };
+    }
+    return { status: 404, body: {} };
+  };
+}
+
+function finalAsk(path: string, askId: string, project: string): GraphEntry {
+  return {
+    kind: "graph_items",
+    id: `e-${askId}`,
+    at: "2026-12-10T00:00:00.000Z",
+    session: "s",
+    item: path,
+    revision: "a".repeat(64),
+    roles: ["waiting_on"],
+    mode: "decide",
+    state: "final",
+    verdict: "ask",
+    act: {
+      type: "ask",
+      ask_id: askId,
+      project,
+      reused: false,
+      tracked_by: null,
+      question: `Q\n\nOwner proxy graph item: ${path}`,
+      options: [],
+      drafts: [],
+    },
+    evidence: [],
+    reason: "only the owner can send it",
+    sha_after: null,
+    sha_expected: null,
+    reverse: null,
+  };
+}
+
+test("asks: the records project's default assignee must be the owner", async () => {
+  expect(
+    await readGraphAsks(
+      cfg,
+      [],
+      get({ assignees: [{ project: "ACME", assignee: "grace@example.org" }] })
+    )
+  ).toEqual({
+    ok: false,
+    reason: "an ask on ACME reaches grace@example.org, not the owner ada@example.org",
+  });
+});
+
+test("asks: an ask the kind made that left the open list is read once for its answer", async () => {
+  const r = await readGraphAsks(
+    cfg,
+    [finalAsk("questions/b.md", "ask-1", "ACME")],
+    get({
+      open: { ACME: [] },
+      ask: { "ask-1": { state: "answered", answer: { selected: ["Done"], text: "sent it" } } },
+    })
+  );
+  expect(r).toEqual({
+    ok: true,
+    asks: new Map([
+      [
+        "ask-1",
+        { id: "ask-1", open: false, state: "answered", selected: ["Done"], text: "sent it" },
+      ],
+    ]),
+  });
+});
+
+test("asks: an ask the kind made that is still open reads as open", async () => {
+  const r = await readGraphAsks(
+    cfg,
+    [finalAsk("questions/b.md", "ask-1", "ACME")],
+    get({ open: { ACME: [{ id: "ask-1", state: null, question: "Q" }] } })
+  );
+  expect(r).toEqual({
+    ok: true,
+    asks: new Map([
+      ["ask-1", { id: "ask-1", open: true, state: "open", selected: [], text: null }],
+    ]),
+  });
+});
+
+test("asks: a failed Dispatch read is unreadable, never no asks", async () => {
+  expect(
+    await readGraphAsks(
+      cfg,
+      [finalAsk("questions/q.md", "ask-1", "ACME")],
+      get({ open: { ACME: 503 } })
+    )
+  ).toEqual({ ok: false, reason: "/api/v1/asks/open?project=ACME answered 503" });
+});
+
 test("an item whose sha256 is not 64 lowercase hex characters is unreadable", async () => {
   expect(
     await readGraphItems(PERSON, run({ owner: [item("questions/q.md", { sha256: "abc" })] }), null)
   ).toEqual({
     ok: false,
     reason: "ctx open gave questions/q.md a sha256 that is not 64 lowercase hex characters",
+  });
+});
+
+test("asks: an ask off the open list that still reads open is not answered", async () => {
+  const r = await readGraphAsks(
+    cfg,
+    [finalAsk("questions/b.md", "ask-1", "ACME")],
+    get({ open: { ACME: [] }, ask: { "ask-1": { state: "open", answer: null } } })
+  );
+  expect(r).toEqual({
+    ok: true,
+    asks: new Map([
+      ["ask-1", { id: "ask-1", open: true, state: "open", selected: [], text: null }],
+    ]),
+  });
+});
+
+test("asks: an answer without its list or its ask is unreadable, never no asks", async () => {
+  const entries = [finalAsk("questions/q.md", "ask-1", "ACME")];
+  const base = get({ open: { ACME: [] } });
+  const noList: DispatchGet = async (path) =>
+    path.startsWith("/api/v1/asks/open") ? { status: 200, body: { count: 0 } } : base(path);
+  expect(await readGraphAsks(cfg, entries, noList)).toEqual({
+    ok: false,
+    reason: "/api/v1/asks/open?project=ACME answered no asks list",
+  });
+  const noAsk: DispatchGet = async (path) =>
+    path === "/api/v1/asks/ask-1" ? { status: 200, body: {} } : base(path);
+  expect(await readGraphAsks(cfg, entries, noAsk)).toEqual({
+    ok: false,
+    reason: "/api/v1/asks/ask-1 gave no ask ask-1 in state open, answered or resolved",
   });
 });
 
@@ -237,4 +397,24 @@ test("a ctx process that cannot start is an unreadable source, not an unlogged e
       null
     )
   ).toMatchObject({ ok: false, reason: expect.stringContaining("ctx unavailable") });
+});
+
+test("a malformed answered ask is unreadable instead of an answer with no selections", async () => {
+  expect(
+    await readGraphAsks(
+      cfg,
+      [finalAsk("questions/q.md", "ask-1", "ACME")],
+      get({ ask: { "ask-1": { state: "answered", answer: { selected: "Done", text: null } } } })
+    )
+  ).toMatchObject({ ok: false, reason: expect.stringContaining("answer") });
+});
+
+test("a Dispatch transport failure is an unreadable source, not an unlogged exception", async () => {
+  const result = await readGraphAsks(cfg, [], async () => {
+    throw new Error("Dispatch unavailable");
+  });
+  expect(result).toMatchObject({
+    ok: false,
+    reason: expect.stringContaining("Dispatch unavailable"),
+  });
 });

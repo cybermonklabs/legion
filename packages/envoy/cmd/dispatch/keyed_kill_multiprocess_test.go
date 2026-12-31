@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -168,12 +167,8 @@ func TestARevokeAProcessDiedAfterSendingIsNamedWithNoStatus(t *testing.T) {
 			if err := json.Unmarshal(answer.body, &body); err != nil {
 				t.Fatalf("%s: decode %s: %v: %s", when, where, err, answer.body)
 			}
-			steps := body.Steps
-			if apirefusal.IsProblem(answer.header) {
-				steps = body.Refused
-			}
-			steps = slices.DeleteFunc(steps, func(named namedStep) bool { return named.Key != step })
-			if want := []namedStep{{Key: step, State: state, Status: status}}; !reflect.DeepEqual(steps, want) {
+			body.Steps = slices.DeleteFunc(append(body.Steps, body.Refused...), func(named namedStep) bool { return named.Key != step })
+			if want := []namedStep{{Key: step, State: state, Status: status}}; !reflect.DeepEqual(body.Steps, want) {
 				t.Errorf("%s: %s does not name the revoke once as %s with the status it has: %s", when, where, state, answer.body)
 			}
 		}

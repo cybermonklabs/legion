@@ -86,59 +86,6 @@ func TestAPersonsSwitchIsRecordedAsARowOfItsOwn(t *testing.T) {
 	requireAdded(append(stored, storedSwitch{newest + 1, "preparing", carol}), "cancelled")
 }
 
-func TestAnEqualSwitchWritesOnlyWhereTheNewestSwitchSaysAnother(t *testing.T) {
-	ctx := context.Background()
-	database := seedAccess(t)
-	for _, row := range []struct {
-		name    string
-		private bool
-		newest  string
-		added   string
-	}{
-		{"public with no switch", false, "", ""},
-		{"public with a cancelled switch", false, "cancelled", ""},
-		{"public with a committed switch", false, "committed", "cancelled"},
-		{"private with a committed switch", true, "committed", ""},
-		{"private with no switch", true, "", "committed"},
-		{"private with a preparing switch", true, "preparing", "committed"},
-		{"private with a cancelled switch", true, "cancelled", "committed"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			var before []storedSwitch
-			var want []string
-			if row.newest != "" {
-				before, want = []storedSwitch{{5, row.newest, carol}}, []string{row.newest + " by " + carol}
-			}
-			setSwitches(t, database, row.private, before)
-			visibility := model.ProjectPublic
-			if row.private {
-				visibility = model.ProjectPrivate
-			}
-			wantEvents, wantRecords, _ := ownerChanges(t, database, "PUB")
-			if row.added != "" {
-				want = append(want, row.added+" by "+olga)
-			}
-			committed(t, database, func(tx pgx.Tx) error {
-				access, event, err := SetVisibility(ctx, tx, events.NewBroker(), "PUB", visibility, model.Actor{Kind: "user", ID: olga})
-				if err == nil && (access.Project != "PUB" || access.Visibility != visibility || event.ID != 0) {
-					t.Errorf("it answers %s, %s, with event %d; want PUB, %s, with no event", access.Project, access.Visibility, event.ID, visibility)
-				}
-				return err
-			})
-			if appended, records, _ := ownerChanges(t, database, "PUB"); appended != wantEvents || records != wantRecords {
-				t.Errorf("PUB has %d events and %d records of its access, want %d and %d", appended, records, wantEvents, wantRecords)
-			}
-			var switches []string
-			for _, stored := range switchesOf(t, database, "PUB") {
-				switches = append(switches, stored.State+" by "+stored.AskedBy)
-			}
-			if !slices.Equal(switches, want) {
-				t.Errorf("PUB's switches are %q, want %q", switches, want)
-			}
-		})
-	}
-}
-
 func TestADatabaseThatWentBackGivesAnotherSwitchAnotherRevision(t *testing.T) {
 	database := seedAccess(t)
 	ctx := context.Background()

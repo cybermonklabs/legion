@@ -42,17 +42,6 @@ type MyAnswerRow struct {
 	WaitingOnPerson string               `json:"waiting_on_person,omitempty"`
 }
 
-// MyAnswerV2 is what a person said to an ask, as /api/v2 lists it. Each member of its own is left out
-// where the item has none.
-type MyAnswerV2 struct {
-	MyAnswerItem
-	Project         string               `json:"project,omitempty"`
-	Root            string               `json:"root,omitempty"`
-	EventID         *int64               `json:"answer_event_id,omitempty"`
-	ThroughToken    *model.MyAnswerToken `json:"through_token,omitempty"`
-	WaitingOnPerson string               `json:"waiting_on_person,omitempty"`
-}
-
 type MyAnswersResponse struct {
 	Rows   []MyAnswerRow `json:"rows"`
 	Total  int           `json:"total"`

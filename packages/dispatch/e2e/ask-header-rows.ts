@@ -80,40 +80,6 @@ export const ANSWERED_BLOCK: Drawn = {
   row: "header",
 };
 
-export const FRAME_HEAD: Drawn = {
-  fields: {
-    issue: "[data-ask-issue-key]",
-    kind: "[data-ask-glyph]",
-    more: "[data-ask-more]",
-    priority: "[data-ask-head-priority]",
-    urgency: "[data-ask-head-urgency]",
-  },
-  row: "[data-ask-head-controls]",
-  sized: ":has(> [data-ask-card-head])",
-};
-
-export const READING_VIEW_HEAD: Drawn = {
-  ...FRAME_HEAD,
-  fields: Object.fromEntries(
-    Object.entries(FRAME_HEAD.fields).filter(([name]) => name !== "issue")
-  ),
-};
-
-export const READING_STRIP: Drawn = {
-  fields: { issue: "[data-inbox-reading-title] a" },
-  row: "[data-inbox-reading-title]",
-};
-
-export const BYLINE: Drawn = {
-  fields: {
-    asked: "[data-byline-asked]",
-    asker: "[data-byline-name]",
-    time: "[data-byline-time] time",
-  },
-  row: "[data-byline-line]",
-  sized: "[data-ask-body]",
-};
-
 export async function seedAnsweredBlock() {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue(

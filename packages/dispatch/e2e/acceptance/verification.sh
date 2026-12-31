@@ -67,7 +67,7 @@ cleanup() {
     [[ "${closed[$index]}" == 1 ]] || close_written "$issue"
   done
   if [[ "$set_default" == 1 ]]; then
-    person_send PATCH "/api/v2/projects/$project" '{"default_repository": null}'
+    person_send PUT "/api/v1/projects/$project/default-repository" '{"repo": null}'
     [[ "$status" == 2?? ]] ||
       printf 'verification.sh: could not clear the default repository of %s: HTTP %s: %s\n' \
         "$project" "$status" "$(body)" >&2
@@ -674,8 +674,8 @@ elif [[ -z "$default_repo" && -z "$dev_login" ]]; then
   skip reading "a result at the pull request's head: PROJECT has no default repository, and setting one is a write of a setting, which needs the settings scope: DEV_SIGNIN_LOGIN is unset, so no person who holds it is signed in"
 else
   if [[ -z "$default_repo" ]]; then
-    person_send PATCH "/api/v2/projects/$project" \
-      "$(jq -cn --arg r "$driven_repo" '{default_repository: $r}')"
+    person_send PUT "/api/v1/projects/$project/default-repository" \
+      "$(jq -cn --arg r "$driven_repo" '{repo: $r}')"
     want_status 200 reading "set $driven_repo as $project's default repository"
     set_default=1
     pass reading "set $driven_repo as $project's default repository"

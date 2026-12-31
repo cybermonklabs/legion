@@ -32,7 +32,6 @@ type ListenerConfig struct {
 	StreamsOperatorMade     bool
 	HostListener            bool
 	ConsumerNames           string
-	SourceCheck             bool
 }
 
 func TailnetHostName(hostname, tailnetDNSName string) string {
@@ -273,9 +272,6 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	}
 	if c.ConsumerNames != "" {
 		env = append(env, EnvConsumerNames+"="+c.ConsumerNames)
-	}
-	if c.SourceCheck {
-		env = append(env, "ENVOY_LISTENER_SOURCE_CHECK=true")
 	}
 	return env, nil
 }

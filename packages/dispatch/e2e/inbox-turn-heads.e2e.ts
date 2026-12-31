@@ -20,7 +20,7 @@ function headAround(messages: Locator, body: string, name: string): Locator {
   return messages
     .filter({ hasText: body })
     .getByRole("link", { name, exact: true })
-    .locator("xpath=ancestor::*[@data-reply-byline][1]");
+    .locator("xpath=..");
 }
 
 // SLOW(>=2s): two issues, a live session and a thread are seeded before one cold load of the

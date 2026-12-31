@@ -46,7 +46,7 @@ async function expectDeclineButtonsInView(dialog: Locator): Promise<void> {
 const HEIGHTS: readonly { box: Box; limit: number; start: number }[] = [
   { box: "comment", limit: 180, start: 96 },
   { box: "reply", limit: 360, start: 44 },
-  { box: "ask answer", limit: FRAME + 6 * LINE, start: 44 },
+  { box: "ask answer", limit: 360, start: 96 },
   { box: "decline note", limit: 180, start: 96 },
   { box: "reason", limit: 360, start: 96 },
   { box: "broadcast", limit: 180, start: 96 },
@@ -59,10 +59,7 @@ async function expectToGrow(field: Locator, start: number, limit: number): Promi
   expect(await drawn(field)).toEqual({ height: FRAME + 6 * LINE, scrolls: false });
   await field.press("ControlOrMeta+End");
   await field.press("Shift+Enter");
-  const seven = FRAME + 7 * LINE;
-  expect(await drawn(field)).toEqual(
-    seven > limit ? { height: limit, scrolls: true } : { height: seven, scrolls: false }
-  );
+  expect(await drawn(field)).toEqual({ height: FRAME + 7 * LINE, scrolls: false });
   await field.fill(FORTY_LINES);
   expect(await drawn(field)).toEqual({ height: limit, scrolls: true });
 }
@@ -363,10 +360,8 @@ test.describe("on a phone held sideways", () => {
   });
 
   // SLOW(>=2s): Seeds a world and opens the ask in the Inbox.
-  test("ask answer: the box in the card's held foot starts one line high, 44 px", async ({
-    page,
-  }) => {
+  test("ask answer: the box starts two lines high", async ({ page }) => {
     const { field } = await openBox(page, await seedWritingBoxes(), "ask answer");
-    expect(await drawn(field)).toEqual({ height: 44, scrolls: false });
+    expect(await drawn(field)).toEqual({ height: 64, scrolls: false });
   });
 });

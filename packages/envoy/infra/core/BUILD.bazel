@@ -151,7 +151,6 @@ go_test(
         "render_check_test.go",
         "seedinputs_test.go",
         "snapshot_comparison_test.go",
-        "source_check_test.go",
         "stream_users_test.go",
         "task_bucket_grants_test.go",
     ],

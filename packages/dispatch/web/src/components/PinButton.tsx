@@ -12,7 +12,6 @@ import {
   secondaryButtonText,
   textMutedHoverToSecondary,
 } from "../theme/shell-classes";
-import { dsGhostControl, dsPageGhostControl } from "./design-controls";
 import { heldPress } from "./held-press";
 import { useTooltips } from "./tooltips";
 
@@ -33,7 +32,6 @@ function PinIcon({ pinned }: { pinned: boolean }): ReactNode {
 export function PinButton({
   busy,
   className,
-  inCard = false,
   label,
   onClick,
   pinned,
@@ -42,7 +40,6 @@ export function PinButton({
 }: {
   busy?: string;
   className?: string;
-  inCard?: boolean;
   label: string;
   onClick: () => void;
   pinned: boolean;
@@ -67,16 +64,9 @@ export function PinButton({
       aria-description={busy}
       aria-label={label}
       aria-pressed={pinned}
-      className={
-        inCard
-          ? tooltips
-            ? dsGhostControl
-            : dsPageGhostControl
-          : `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg refused:cursor-not-allowed refused:opacity-50 ${
-              quiet ? "" : "md:min-h-8 md:min-w-8"
-            } ${look} ${className ?? ""}`
-      }
-      data-card-pin={inCard ? "" : undefined}
+      className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg refused:cursor-not-allowed refused:opacity-50 ${
+        quiet ? "" : "md:min-h-8 md:min-w-8"
+      } ${look} ${className ?? ""}`}
       {...heldPress(busy !== undefined, onClick)}
       title={tooltips ? (busy ?? title ?? label) : undefined}
       type="button"

@@ -13,17 +13,11 @@ import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, answerAskRequest, NetworkError } from "../../api/client";
 import type { Artifact, Ask, InboxRow } from "../../api/types";
-import {
-  requestRefusalKey,
-  takeFormRefusalFocus,
-  useFormRefusal,
-  useRefusalSurface,
-} from "../doc/form-refusals";
+import { requestRefusalKey, takeFormRefusalFocus, useRefusalSurface } from "../doc/form-refusals";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
-import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 const S2_APPROVAL =
   "Still sending — Dispatch has not confirmed it yet. It keeps trying, and the approval is recorded once.";
@@ -84,12 +78,10 @@ function approvalRow(): InboxRow {
 
 const waitingDocuments = [
   {
-    artifact: leadDocument(),
     document: { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
     state: "awaiting" as const,
   },
   {
-    artifact: { ...leadDocument(), id: "artifact-v", name: "verification.md", primary: false },
     document: {
       artifact_id: "artifact-v",
       name: "verification.md",
@@ -528,11 +520,6 @@ test("a kept approval's refused own Retry is the column's one alert, in Dispatch
   }
 });
 
-function CardRefusal({ ask }: { ask: InboxRow }) {
-  const refusal = useFormRefusal(requestRefusalKey(ask.id), formRefusalVersionsOf(ask));
-  return refusal === undefined ? null : <p role="alert">{refusal.message}</p>;
-}
-
 for (const moved of [true, false]) {
   const outcome = moved
     ? "owes no focus after a move inside main; a later same-key stand-in takes none"
@@ -569,7 +556,6 @@ for (const moved of [true, false]) {
               <button type="button">Approve</button>
             </div>
           )}
-          {review ? <CardRefusal ask={ask} /> : null}
           {elsewhere ? <button type="button">Another question</button> : null}
         </main>
       </QueryClientProvider>

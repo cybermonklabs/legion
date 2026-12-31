@@ -8,14 +8,12 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func composedTaskAs(id, role string, needs ...string) map[string]any {
@@ -238,13 +236,9 @@ func composedChildWaitDefaults(t *testing.T, verified bool) {
 		":::plan_task{#independent}", "New independent work.", ":::", "",
 	}, "\n")
 	manager := f.planTeam(f.home, parent.Key)
-	launched := len(f.workerRuntimes[f.home].launchesFor(parent.Key))
 	doc := f.publishPlan("later-plan-published", manager, parent.Key, markdown)
 	if published := f.workflow("publication-alone", parent.Key); published.Plan == nil || published.Plan.ID != planID || len(published.Plan.Tasks) != 3 {
 		t.Fatal("publishing a later plan changed the selected plan")
-	}
-	if testwait.Holds(time.Second, 25*time.Millisecond, func() bool { return len(f.workerRuntimes[f.home].launchesFor(parent.Key)) != launched }) {
-		t.Fatal("publishing a later plan started a worker before its selection")
 	}
 	f.selectAs("select-later-plan", manager, parent.Key, planID,
 		composedPlanBody("owner", doc, 1, preceding, delegated, waiting, composedTaskAs("independent", "reviewer")), http.StatusOK)

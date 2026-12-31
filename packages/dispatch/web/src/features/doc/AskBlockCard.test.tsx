@@ -30,7 +30,6 @@ import type {
   CreateCommentInput,
   TextAsk,
 } from "../../api/types";
-import { AskCard } from "../inbox/AskCard";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReadTogether } from "../refs/reference-reads-together";
 import type { DocumentOwner } from "../refs/routes";
@@ -232,18 +231,8 @@ function renderCard({
     <AskBlockCard
       ask={hasIndexedAsk ? indexed : undefined}
       host={host}
-      hostedCard={(hosted) => (
-        <AskCard
-          ask={hosted}
-          frame="block"
-          markRead
-          onAnswered={onAnswered}
-          owner={owner}
-          thread="collapsed"
-          variant="compact"
-        />
-      )}
       inBody={false}
+      onAnswered={onAnswered}
       owner={owner}
       readOnly={readOnly}
       rowResolution={rowResolution}

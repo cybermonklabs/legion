@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ConsumerFrame } from "../consumer-delivery";
-import { type DispatchDelivery, type RenderInboundResult, senderName } from "../delivery";
+import type { DispatchDelivery, RenderInboundResult } from "../delivery";
 import { readInboundCard } from "../inbound-card";
 import { digestOfWords, type HandledIdentity, PersonIdentitySchema } from "./identity";
 
@@ -59,10 +59,7 @@ export function frameIdentity(
     (source !== "dispatch" && senderSession !== undefined)
       ? {
           sessionMail: true,
-          sender:
-            envelope === undefined
-              ? source
-              : senderName({ source: envelope.source, source_session: senderSession }),
+          sender: senderSession ?? source,
           wordsDigest: digestOfWords(
             readInboundCard(rendered.content)?.said ?? JSON.stringify([null, rendered.content])
           ),

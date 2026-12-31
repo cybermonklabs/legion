@@ -19,7 +19,7 @@ import {
   patchIssue,
   userHeaders,
 } from "./api";
-import { openCardRecipients } from "./ask-card";
+import { openAskRecipients } from "./ask-card";
 import { openIssueDetails } from "./issue-details";
 import { frontLiveView } from "./live-views";
 import { openRefPicker } from "./ref-picker";
@@ -135,7 +135,7 @@ async function expectNoAbsenceClaim(page: Page): Promise<void> {
   await expect(page.getByText("No reference matches.")).toHaveCount(0);
   await expect(page.getByText(/may have ended/)).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Subscribers: \d/ })).toHaveCount(0);
-  await expect(page.getByText(/^Reaches \d/)).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: /^Reaches \d/ })).toHaveCount(0);
   await expect(page.getByRole("img", { exact: true, name: "Not running" })).toHaveCount(0);
   await expect(page.getByTestId("issue-route-unreachable")).toHaveCount(0);
 }
@@ -166,7 +166,7 @@ async function openReferencePicker(page: Page): Promise<Locator> {
 }
 
 async function askRecipients(page: Page, askId: string): Promise<Locator> {
-  return openCardRecipients(page.getByTestId(`ask-${askId}`));
+  return openAskRecipients(page.getByTestId(`ask-${askId}`));
 }
 
 async function openProjectList(page: Page, issueKey: string): Promise<void> {

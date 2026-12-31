@@ -637,32 +637,6 @@ func TestAnUnnameableCopyLogsOneErrorOnceRemovedFromTheQueue(t *testing.T) {
 	if r, _ := readRecord(t, b.memBucket, testPR); r.Pending != nil || len(r.Queued) != 0 {
 		t.Errorf("record still owes %+v and queues %+v, want nothing left", r.Pending, r.Queued)
 	}
-	t.Run("another listener removes the record before the write", func(t *testing.T) {
-		if _, _, err := update(b, testPR, true, func(r *Record) error {
-			*r = queued
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		l.Bucket = &raceBucket{Bucket: b, key: Key(testPR), before: func() {
-			if err := l.publishQueued(queued); err != nil {
-				t.Fatal(err)
-			}
-			_, revision, err := b.Get(Key(testPR))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := b.Delete(Key(testPR), revision); err != nil {
-				t.Fatal(err)
-			}
-		}}
-		if err := l.publishQueued(queued); err != nil {
-			t.Fatal(err)
-		}
-		if got := countErrors(); got != 2 {
-			t.Errorf("the removal and losing writer logged %d ERROR lines, want 2 total:\n%s", got, logs.String())
-		}
-	})
 }
 
 func TestTheRecordKeyIsItsOwn(t *testing.T) {

@@ -9,7 +9,6 @@ import {
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Cookie } from "@playwright/test";
-import { everyRow } from "../web/src/api/every-row";
 import {
   type Answer,
   type Body,
@@ -420,9 +419,9 @@ export function putProjectDefaultRepository(
   repo: string | null,
   options: ApiOptions = {}
 ) {
-  return patch(
-    "/api/v2/projects/{key}",
-    { body: { default_repository: repo }, params: { key: project } },
+  return put(
+    "/api/v1/projects/{key}/default-repository",
+    { body: { repo }, params: { key: project } },
     options
   );
 }
@@ -1374,7 +1373,7 @@ export function putArchitectureSource(
   options: ApiOptions = {}
 ) {
   return put(
-    "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
+    "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
     { body: { branch: input.branch }, params: { key: project, ...repoParams(input.repo) } },
     options
   );
@@ -1382,40 +1381,26 @@ export function putArchitectureSource(
 
 export function putProjectDefaultAssignee(
   project: string,
-  { assignee }: { assignee: string },
+  input: Body<"/api/v1/projects/{key}/default-assignee", "put">,
   options: ApiOptions = {}
 ) {
-  return patch(
-    "/api/v2/projects/{key}",
-    { body: { default_assignee: assignee }, params: { key: project } },
+  return put(
+    "/api/v1/projects/{key}/default-assignee",
+    { body: input, params: { key: project } },
     options
   );
 }
 
-export async function listProjectDefaultAssignees(options: ApiOptions = {}) {
-  const rows = await everyRow((offset) =>
-    get(
-      "/api/v2/projects",
-      { query: { include: ["default_assignee"], limit: 200, offset } },
-      options
-    )
-  );
-  return rows.map((row) => ({ assignee: row.default_assignee, project: row.key }));
+export function listProjectDefaultAssignees(options: ApiOptions = {}) {
+  return get("/api/v1/settings/project-default-assignees", {}, options);
 }
 
-export async function syncArchitectureSource(
-  project: string,
-  repo: string,
-  options: ApiOptions = {}
-) {
-  const { items } = await post(
-    "/api/v2/projects/{key}/architecture-syncs",
-    { body: { repos: [repo] }, params: { key: project } },
+export function syncArchitectureSource(project: string, repo: string, options: ApiOptions = {}) {
+  return post(
+    "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
+    { params: { key: project, ...repoParams(repo) } },
     options
   );
-  const source = items?.[0];
-  if (source === undefined) throw new Error(`the sync of ${repo} for ${project} named no source`);
-  return source;
 }
 
 export function getArchitecture(project: string, options: ApiOptions = {}) {

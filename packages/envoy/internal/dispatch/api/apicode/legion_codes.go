@@ -49,8 +49,8 @@ var (
 	// (storedAnswer).
 	StaleEpoch      = both(contracts.StaleEpochCode, http.StatusConflict, "The Legion daemon's write names an epoch below its project's fence, or names none once the fence is above 0. The refusal holds for that epoch alone, so no Idempotency-Key keeps it.")
 	EpochNotRaised  = both(contracts.EpochNotRaisedCode, http.StatusConflict, "The Legion daemon's write names an epoch above its project's fence: raise the fence to that epoch before the first write that names it.")
-	FenceBusy       = v2Only(contracts.FenceBusyCode, http.StatusServiceUnavailable, "A raise of a project's Legion fence waited past its bound for a lock that another transaction holds, such as a write of the project's daemon, another raise or a server process's registration. The fence is not raised.")
-	FenceNotChecked = v2Only(contracts.FenceNotCheckedCode, http.StatusServiceUnavailable, "A server process of a build that does not check the Legion fence may still serve, so the fence is not raised. The error names each such process.")
+	FenceBusy       = both(contracts.FenceBusyCode, http.StatusServiceUnavailable, "A raise of a project's Legion fence waited past its bound for a lock that another transaction holds, such as a write of the project's daemon, another raise or a server process's registration. The fence is not raised.")
+	FenceNotChecked = both(contracts.FenceNotCheckedCode, http.StatusServiceUnavailable, "A server process of a build that does not check the Legion fence may still serve, so the fence is not raised. The error names each such process.")
 
 	RoleHoldersChanged = both(contracts.RoleHoldersChangedCode, http.StatusConflict, "The write's expected_revision is not the revision of the issue's stored role-holder set, also where the write's holders are the stored ones. Nothing is stored.")
 )
@@ -59,8 +59,8 @@ var (
 // client can act on, so the contracts package names none of them.
 var (
 	EpochInput  = both("EPOCH_INPUT", http.StatusBadRequest, "The Legion-Epoch header of a Legion daemon's write does not parse, is sent twice, or names another project than the daemon's own.")
-	FenceInput  = v2Only("FENCE_INPUT", http.StatusBadRequest, "The epoch of a raise of a project's Legion fence is no integer literal from 1 to 9223372036854775807.")
-	FenceWriter = v2Only("FENCE_WRITER", http.StatusForbidden, "The caller is not the project's own Legion daemon, which alone raises its fence: the credential proves no session legion-daemon:{key}, holds no legion-status, or holds person.")
+	FenceInput  = both("FENCE_INPUT", http.StatusBadRequest, "The epoch of a raise of a project's Legion fence is no integer literal from 1 to 9223372036854775807.")
+	FenceWriter = both("FENCE_WRITER", http.StatusForbidden, "The caller is not the project's own Legion daemon, which alone raises its fence: the credential proves no session legion-daemon:{key}, holds no legion-status, or holds person.")
 )
 
 var (

@@ -3,7 +3,7 @@ import { act, render, screen } from "@testing-library/react";
 import { type ReactNode, Suspense } from "react";
 
 import { ROUTES } from "./route-data";
-import { preloadableLazy, preloadRoute, ROUTE_LOADERS, routeAt } from "./route-loaders";
+import { preloadableLazy, preloadRoute, ROUTE_LOADERS, routeAt } from "./route-table";
 
 const entry = ROUTES[0];
 

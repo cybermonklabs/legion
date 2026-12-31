@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove: a status write by a session that claims no
-// role in the issue's tree, on an issue that is not the root of a running tree, does what the same
-// write by a person does. R36 makes an accepted move to Backlog stop the issue's local team and the
-// teams of its open descendants, and it excludes no writer (dispatch://INFRA-3570/spec#b-w-backlog-stop),
-// so a session's park and a person's park stop the same work. The person's write names its person,
-// as each event that a person makes does.
 func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	until := fixedNow.Add(time.Hour)
@@ -102,7 +96,7 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 				slots   []record.Slot
 				effects []effect
 			}
-			write := func(person, session string) (*pgxpool.Pool, result) {
+			write := func(actor string) (*pgxpool.Pool, result) {
 				pool := migratedPool(t)
 				admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 				engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
@@ -119,7 +113,7 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 				})
 				seedSessionClaims(t, pool, tc.claims...)
 				apply(t, pool, admission, "written", intake.DispatchIssue{Key: tc.key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: tc.key,
-					Parent: deref(tc.issues[len(tc.issues)-1].Parent), Rank: "B", HandedOver: true, PersonActor: person, ActorSession: session, StatusChanged: true}, engine)
+					Parent: deref(tc.issues[len(tc.issues)-1].Parent), Rank: "B", HandedOver: true, ActorSession: actor, StatusChanged: true}, engine)
 				var got result
 				for _, seeded := range tc.issues {
 					got.issues = append(got.issues, withoutMovement(issue(t, pool, seeded.Key)))
@@ -127,15 +121,15 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 				got.slots, got.effects = slots(t, pool), effects(t, pool)
 				return pool, got
 			}
-			personPool, byPerson := write("smoke", "")
+			personPool, person := write("")
 			tc.taken(t, personPool)
 			actor := tc.actor
 			if actor == "" {
 				actor = "ses-outsider"
 			}
-			_, bySession := write("", actor)
-			if !reflect.DeepEqual(bySession, byPerson) {
-				t.Fatalf("session %s's %s on %s = %+v, want what a person's did: %+v", actor, tc.status, tc.key, bySession, byPerson)
+			_, session := write(actor)
+			if !reflect.DeepEqual(session, person) {
+				t.Fatalf("session %s's %s on %s = %+v, want what a person's did: %+v", actor, tc.status, tc.key, session, person)
 			}
 		})
 	}

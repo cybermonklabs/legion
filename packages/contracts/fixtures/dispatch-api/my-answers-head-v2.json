@@ -14,7 +14,6 @@
           "title": "The rows the Done view draws"
         }
       },
-      "project": "DONE",
       "question": "Which database?",
       "question_document": "00000000-0000-4000-8000-000000000002",
       "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000001",
@@ -22,9 +21,7 @@
         "body": "Alice's reply.",
         "id": "00000000-0000-4000-8000-000000000003",
         "question_document": "00000000-0000-4000-8000-000000000002"
-      },
-      "root": "DONE-1",
-      "waiting_on_person": "alice"
+      }
     },
     {
       "answer": {
@@ -44,7 +41,6 @@
         "text": "The owner proxy's answer.",
         "user": "alice"
       },
-      "answer_event_id": 2,
       "ask_id": "00000000-0000-4000-8000-000000000005",
       "ask_kind": "question",
       "ask_state": "answered",
@@ -58,20 +54,9 @@
           "title": "The rows the Done view draws"
         }
       },
-      "project": "DONE",
       "question": "Which region?",
       "question_document": "00000000-0000-4000-8000-000000000002",
-      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000005",
-      "root": "DONE-1",
-      "through_token": {
-        "scopes": [
-          "person",
-          "approve"
-        ],
-        "session": "session-owner-proxy",
-        "token_name": "owner-proxy"
-      },
-      "waiting_on_person": "bob"
+      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000005"
     },
     {
       "answer": {
@@ -82,7 +67,6 @@
         "text": null,
         "user": "alice"
       },
-      "answer_event_id": 1,
       "ask_id": "00000000-0000-4000-8000-000000000006",
       "ask_kind": "question",
       "ask_state": "answered",
@@ -96,12 +80,9 @@
           "title": "The rows the Done view draws"
         }
       },
-      "project": "DONE",
       "question": "Which transport?",
       "question_document": "00000000-0000-4000-8000-000000000002",
-      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000006",
-      "root": "DONE-1",
-      "waiting_on_person": "alice"
+      "ref": "/issues/DONE-1/asks/00000000-0000-4000-8000-000000000006"
     }
   ],
   "limit": 50,

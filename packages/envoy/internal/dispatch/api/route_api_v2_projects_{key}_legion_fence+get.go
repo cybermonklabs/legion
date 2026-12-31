@@ -9,7 +9,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/legion/fence", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodGet, Pattern: "/projects/{key}/legion/fence", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
 		Read:  core.ReadNoHistory,
 		Sight: core.SightPathForAPI,
 		Description: "The Legion fence of the project its path names, {project, epoch, raised_at, raised_by}: the " +

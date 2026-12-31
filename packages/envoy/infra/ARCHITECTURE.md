@@ -55,10 +55,6 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   With `roles` and `migrateStep`, every Deployment of the component waits for the migrate Job, so a migration that fails changes none of them.
   It refuses an entry that runs `api` without `rooms` or `rooms` without `api`, because no Service routes the document socket apart from the API, and a document room's state does not yet survive the loss of its process.
 
-- `gcp:Dispatch.sourceCheck` and each clustered hub listener's `sourceCheck` are optional booleans, off by default.
-  Only an enabled input renders `ENVOY_LISTENER_SOURCE_CHECK=true`, only in the listener's environment.
-  The one-machine hub and AWS components expose no such input; one-machine Dispatch refuses it as cluster-only.
-
 ## NATS authorization
 
 - The GCP hub assembly refuses static users whose rules admit a protected subject, a stream barrier or a flow-control subject.

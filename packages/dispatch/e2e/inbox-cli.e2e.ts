@@ -357,9 +357,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
       "answered through your token"
     );
     const answerCard = await pressChangeAnswer(page, seeded.ordinaryAsk);
-    await expect(answerCard.getByLabel("Your answer", { exact: true })).toHaveValue(
-      "Read DISPATCH_INBOX_FLAG."
-    );
+    await expect(answerCard.getByLabel("Your answer")).toHaveValue("Read DISPATCH_INBOX_FLAG.");
     await expect(answerEntries(page, seeded.ordinaryAsk, "answer")).toContainText(
       "Read DISPATCH_INBOX_FLAG."
     );

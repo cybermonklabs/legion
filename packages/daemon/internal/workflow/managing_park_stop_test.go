@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -96,13 +95,9 @@ func parkEvent(t *testing.T, actorKind, actorID, statusRole string) intake.Fact 
 // of another source keeps its own mark (R35: the parent "cannot undo a person or controller
 // stop"), and neither the parent nor a sibling stops.
 //
-// The person's backlog is the control that the rig can see a hold at all. A session's backlog that
-// Dispatch does not attribute to the managing parent is a stop as the person's is: Dispatch decides
-// who may park an issue, so each park it accepted stops work, a session's too (R36), and the stop
-// keeps that session as its actor, which decides who may clear it. It marks the child itself, the
-// control that only the park Dispatch attributed to the managing parent spares the child. The
-// daemon's own backlog that no person or controller asked for is an internal park, the control
-// that the rig can see no hold: it holds nothing beneath the child.
+// The person's backlog is the control that the rig can see a hold at all; the unattributed
+// session's backlog is the control that only the park Dispatch attributed to the managing parent
+// holds, not any session's move.
 func TestAManagingParentsParkHoldsTheOpenIssuesBeneathTheChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -112,16 +107,13 @@ func TestAManagingParentsParkHoldsTheOpenIssuesBeneathTheChild(t *testing.T) {
 		statusRole string
 		holds      bool
 		childStop  string
-		childActor string
 	}{
 		{name: "the managing parent parks the child", actorKind: "session", actorID: mpArchitectSession,
 			statusRole: "managing_parent", holds: true},
 		{name: "control: a person moves the child to backlog", actorKind: "user", actorID: "a-person",
-			holds: true, childStop: mpChild, childActor: "user:a-person"},
-		{name: "a session's backlog that Dispatch does not attribute to the managing parent", actorKind: "session",
-			actorID: mpArchitectSession, holds: true, childStop: mpChild, childActor: "session:" + mpArchitectSession},
-		{name: "control: the daemon's own backlog that no person or controller asked for", actorKind: "session",
-			actorID: dispatch.DaemonSession(mpChild)},
+			holds: true, childStop: mpChild},
+		{name: "control: a session's backlog that Dispatch does not attribute to the managing parent",
+			actorKind: "session", actorID: mpArchitectSession},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -140,7 +132,7 @@ func TestAManagingParentsParkHoldsTheOpenIssuesBeneathTheChild(t *testing.T) {
 				got := issueRecord(t, pool, key)
 				if !tc.holds {
 					if got.StoppedBy != "" {
-						t.Errorf("%s beneath %s is stopped by %q after the daemon's own backlog, an internal park, want no stop", key, mpChild, got.StoppedBy)
+						t.Errorf("%s beneath %s is stopped by %q after a backlog no authority stands behind, want no stop", key, mpChild, got.StoppedBy)
 					}
 					continue
 				}
@@ -156,7 +148,7 @@ func TestAManagingParentsParkHoldsTheOpenIssuesBeneathTheChild(t *testing.T) {
 			}
 			if !tc.holds {
 				if task := taskOf(t, pool, engine, mpLowerRoot); task.State != record.TaskRunning {
-					t.Errorf("the tree %s has task %s in %s after the daemon's own backlog, an internal park, want running", mpLowerRoot, task.Task, task.State)
+					t.Errorf("the tree %s has task %s in %s after a backlog no authority stands behind, want running", mpLowerRoot, task.Task, task.State)
 				}
 			}
 			if got := issueRecord(t, pool, mpClosed); got.StoppedBy != "" || got.Status != record.DoneStatus {
@@ -165,15 +157,6 @@ func TestAManagingParentsParkHoldsTheOpenIssuesBeneathTheChild(t *testing.T) {
 			if got := issueRecord(t, pool, mpChild); got.StoppedBy != tc.childStop || record.InWorkflow(*got) {
 				t.Errorf("the parked %s stands %s/%s, stopped by %q; want it out of the workflow, stopped by %q",
 					mpChild, got.Phase, got.Status, got.StoppedBy, tc.childStop)
-			}
-			if tc.childStop != "" {
-				var actor string
-				if err := pool.QueryRow(t.Context(), `select stop_actor from issues where key = $1`, mpChild).Scan(&actor); err != nil {
-					t.Fatal(err)
-				}
-				if actor != tc.childActor {
-					t.Errorf("the stop of the parked %s keeps the actor %q, want %q", mpChild, actor, tc.childActor)
-				}
 			}
 			if got := issueRecord(t, pool, mpEarlier); got.StoppedBy != mpEarlierSource {
 				t.Errorf("%s, held by the earlier stop of %s, is stopped by %q after the backlog of %s; want %s kept",

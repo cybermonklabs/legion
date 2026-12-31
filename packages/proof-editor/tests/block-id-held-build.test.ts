@@ -23,7 +23,6 @@ import {
 import { serverBlockSchema } from "./block-schema-fixture";
 import { markedText } from "./mark-text";
 import {
-  copySelection,
   cutSelection,
   inputOf,
   pasteEvent,
@@ -621,36 +620,34 @@ describe("a paste or an id set while the build holds blocks it has not drawn", (
     expect(markedBlocks).toHaveLength(1);
   });
 
-  for (const how of ["cut", "copy"] as const) {
-    test(`a ${how} of a comment's drawn part, pasted ${how === "copy" ? "once that part is deleted and " : ""}while the rest is not drawn, carries no mark`, async () => {
-      const last = FIRST_BATCH - 1;
-      const tail = "the ledger.";
-      const head = `Paragraph ${FIRST_BATCH}`;
-      let held: StoredBlock[] = [];
-      await duringAHeldBuild(
-        ({ fragment, view }) => {
-          const block = view.state.doc.resolve(0).posAtIndex(last);
-          const start = block + 1 + ledgerLine(last).indexOf(tail);
-          selectRange(view, start, start + tail.length);
-          const { html, text } = how === "cut" ? cutSelection(view) : copySelection(view);
-          if (how === "copy") view.dispatch(view.state.tr.deleteSelection());
-          caretAfterLedgerLine(view, 0);
-          pasteHtml(view, html, text);
-          held = storedBlocks(fragment);
+  test("a cut of a comment's drawn part, pasted while the rest is not drawn, carries no mark", async () => {
+    const last = FIRST_BATCH - 1;
+    const tail = "the ledger.";
+    const head = `Paragraph ${FIRST_BATCH}`;
+    let held: StoredBlock[] = [];
+    await duringAHeldBuild(
+      ({ fragment, view }) => {
+        const block = view.state.doc.resolve(0).posAtIndex(last);
+        const start = block + 1 + ledgerLine(last).indexOf(tail);
+        selectRange(view, start, start + tail.length);
+        const { dom, text } = view.serializeForClipboard(view.state.selection.content());
+        view.dispatch(view.state.tr.deleteSelection().setMeta("uiEvent", "cut"));
+        caretAfterLedgerLine(view, 0);
+        pasteHtml(view, dom.innerHTML, text);
+        held = storedBlocks(fragment);
+      },
+      {
+        seed: (fragment) => {
+          commentLedgerWords(fragment, last, tail);
+          commentLedgerWords(fragment, FIRST_BATCH, head);
         },
-        {
-          seed: (fragment) => {
-            commentLedgerWords(fragment, last, tail);
-            commentLedgerWords(fragment, FIRST_BATCH, head);
-          },
-        }
-      );
+      }
+    );
 
-      expect(held[0]?.text).toBe(ledgerLine(0) + tail);
-      expect(held[0]?.comments, "the pasted part in the Yjs document").not.toContain(COMMENT);
-      expect(held[FIRST_BATCH]?.comments).toContain(COMMENT);
-    });
-  }
+    expect(held[0]?.text).toBe(ledgerLine(0) + tail);
+    expect(held[0]?.comments, "the pasted part in the Yjs document").not.toContain(COMMENT);
+    expect(held[FIRST_BATCH]?.comments).toContain(COMMENT);
+  });
 });
 
 describe("a cut while the build is held", () => {

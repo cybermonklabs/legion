@@ -332,7 +332,7 @@ test("a failed in-document decision answer reports inside the failed block and c
     await hosted.getByLabel("Your answer").fill("Ship after review.");
     await hosted.getByRole("button", { exact: true, name: "Answer" }).click();
     const error = hosted.getByRole("alert");
-    await expect(error).toContainText("Dispatch refused the answer");
+    await expect(error).toContainText("Could not save your answer.");
     await expect(errors).toHaveCount(1);
     await expect(error.getByRole("button", { name: "Retry" })).toBeEnabled();
   } finally {

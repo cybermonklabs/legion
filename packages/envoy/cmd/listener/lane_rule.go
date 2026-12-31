@@ -79,16 +79,13 @@ func durableLaneRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 	defer cancel()
 	stored, err := storedMessageOn(ctx, cfg.laneReader(), message.subject, message.storedSeq())
 	if err != nil {
-		unread := []slog.Attr{slog.String("session_id", session), slog.String("subject", message.subject),
-			slog.Uint64("stream_seq", message.storedSeq()), slog.String("error", err.Error())}
+		line := laneReadAgainLine
 		if message.metadata != nil && cfg.lastTry(message) {
-			cfg.logger.Warn(laneReadGivenUpLine, unread...)
-			message.answer(durableGiveUp, 0)
-			return true
+			line = laneReadGivenUpLine
 		}
-		cfg.logger.Warn(laneReadAgainLine, unread...)
-		cfg.messagesNAKed.Inc()
-		message.finalize(true)
+		cfg.logger.Warn(line,
+			slog.String("session_id", session), slog.String("subject", message.subject), slog.String("error", err.Error()))
+		cfg.retryFailed(message, contracts.Envelope{Topic: message.subject})
 		return true
 	}
 	reason := copyrules.LaneMessageRefusal(stored.Subject, stored.HeaderBlock)

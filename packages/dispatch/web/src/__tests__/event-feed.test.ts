@@ -22,6 +22,7 @@ import { type EventsHandlers, liveSocketFor } from "../api/live-socket";
 import {
   advancesIssuesQuery,
   agentMessagesQuery,
+  architectureSourcesQuery,
   askThreadQuery,
   inboxQuery,
   inboxThreadsQuery,
@@ -1942,6 +1943,7 @@ test("an architecture event refreshes the source lists and the project's model",
     ),
   ]) {
     expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
+      architectureSourcesQuery().queryKey,
       projectArchitectureSourcesQuery("CORE").queryKey,
       ["components", "CORE"],
       ["architecture", "CORE"],

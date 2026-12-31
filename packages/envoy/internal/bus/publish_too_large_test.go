@@ -451,7 +451,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		if sent := rig.client.Conn.Stats().OutMsgs - sentBefore; sent != 0 {
 			t.Fatalf("the size checks sent %d messages, want none", sent)
 		}
-		if _, published := rig.client.PublishAckOn(context.Background(), pastBound, KeyedMsgID(pastBound, topic), true); published == nil || published.Error() != checked.Error() {
+		if _, published := rig.client.PublishAckByKeyOn(context.Background(), pastBound, true); published == nil || published.Error() != checked.Error() {
 			t.Fatalf("the by-key publish of the message past the bound answered %v, want the check's own refusal %q", published, checked)
 		}
 	})
@@ -489,7 +489,7 @@ func TestStoredKeepHeadersCountTowardThePhysicalPayloadLimit(t *testing.T) {
 	const keepFor = 3 * time.Hour
 	long := func(topic, payload string) contracts.Envelope {
 		item := sizeEnvelope(topic, payload)
-		item.Source, item.DedupeKey = "agent", "agent-keep-"+strings.Repeat("k", 300)
+		item.DedupeKey = "dispatch-keep-" + strings.Repeat("k", 300)
 		return item
 	}
 	ownTopic := "notifications.team.keep-headers"
@@ -503,7 +503,7 @@ func TestStoredKeepHeadersCountTowardThePhysicalPayloadLimit(t *testing.T) {
 		publish                     func(ctx context.Context, item contracts.Envelope, keep Keep) error
 	}{
 		{"a keep on the envelope's own topic", ownTopic, ownTopic, ownID, func(ctx context.Context, item contracts.Envelope, keep Keep) error {
-			_, err := rig.client.PublishAckAsKeptFor(ctx, item.Topic, item, StoredMsgID(item), keep)
+			_, err := rig.client.PublishAckWithinKeptFor(ctx, item, keep)
 			return err
 		}},
 		{"a keep on a keep-time kept subject", keptSubject, contracts.RoleTopicPrefix + role, ForwardMsgID(long("", "").DedupeKey, keptSubject), func(ctx context.Context, item contracts.Envelope, keep Keep) error {
@@ -828,15 +828,7 @@ func TestAPublishersCopyForASessionLeavesRoomForLaterHeaders(t *testing.T) {
 			_, err := rig.client.PublishEnrolledDirectSend(testnats.Context(t), form, item, id, enrolled, epoch)
 			return err
 		}},
-		{"a route's publish with its keep's headers", agent, native.OriginHeaderRoomBytes, func(id string) nats.Header {
-			return nats.Header{nats.MsgIdHdr: {id}, KeptKeepForHeader: {time.Hour.String()}, KeptKeepKeyHeader: {msgID}}
-		}, func(item contracts.Envelope, id string) error {
-			_, err := rig.client.PublishAckAsKeptFor(testnats.Context(t), form, item, id, KeepFor(time.Hour, msgID))
-			return err
-		}},
-		{"the check of a copy whose first subject goes in the room", agent, native.OriginHeaderRoomBytes, msgIDHeader, func(item contracts.Envelope, id string) error {
-			return rig.client.FirstCopyTooLarge(item, id, ForwardKeep(agent, Keep{}))
-		}},
+		{"the check of a session's copy", agent, native.OriginHeaderRoomBytes, msgIDHeader, rig.client.SessionCopyTooLarge},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			t.Parallel()

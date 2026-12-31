@@ -270,7 +270,7 @@ const dispatch: ShotSet<DispatchWorkspace> = {
   shots: [
     {
       id: "inbox",
-      alt: "The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open on the right as a card with its document below it.",
+      alt: "The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open in its own document on the right.",
       route: "/",
       viewport: "desktop",
       theme: "light",
@@ -280,11 +280,9 @@ const dispatch: ShotSet<DispatchWorkspace> = {
         await expect(signInRow(page)).toHaveAttribute("data-inbox-selected", "true");
         const pane = page.getByTestId("inbox-pane");
         await expect(pane).toContainText("Local testing workflow");
-        await expect(pane.locator("[data-ask-card-head]")).toContainText("CORE-1");
-        await expect(pane.locator("article[data-testid^=ask-]")).toBeVisible();
-        await expect(pane.locator("[data-dispatch-ask-block]")).toContainText(
-          "Which sign-in path?"
-        );
+        await expect(
+          pane.locator("[data-dispatch-ask-block] article[data-testid^=ask-]")
+        ).toBeVisible();
       },
     },
     {

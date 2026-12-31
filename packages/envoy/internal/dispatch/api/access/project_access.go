@@ -130,10 +130,7 @@ func (s *Server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 	s.writeProjectAccess(w, r, by, removed, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		if !remove {
 			answer, event, err := access.AddPrincipal(ctx, tx, s.Deps.Events, key, access.PrincipalPerson, person, by)
-			if err != nil || event.ID == 0 {
-				return answer, nil, err
-			}
-			return answer, []model.Event{event}, nil
+			return answer, []model.Event{event}, err
 		}
 		owes, err := access.RemovalOwes(ctx, tx, key, person)
 		if err != nil {

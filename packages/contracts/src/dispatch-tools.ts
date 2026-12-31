@@ -21,7 +21,6 @@ export {
   isBareCommentReply,
   isJsonObjectText,
   isSessionMoveAPIPath,
-  isSessionMoveRoute,
   issueStatusOptionsOf,
   POINTER_ACTIONS,
   POINTER_KINDS,

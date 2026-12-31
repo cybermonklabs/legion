@@ -4,7 +4,7 @@ import "strings"
 
 // PublisherSourceTableVersion goes up by one with each change of a row: the shared vectors name the
 // version they were written for.
-const PublisherSourceTableVersion = 10
+const PublisherSourceTableVersion = 7
 
 // ForgedSourceReason identifies a source refused on its first-published subject.
 const ForgedSourceReason = "forged_source"
@@ -16,33 +16,22 @@ const senderClaimedSource = "agent"
 const ProgramTopicPrefix = "notifications.team.program."
 
 var publisherSourceLanes = map[string][]string{
-	"dispatch":        {"notifications.dispatch.", "envoy.roles.v1.send.dispatch.", "notifications.envoy.github_rate.", "private.*.notifications.dispatch.record."},
+	"dispatch":        {"notifications.dispatch.", "envoy.roles.v1.send.dispatch."},
 	"github":          {"notifications.github.", "notifications.ci."},
 	"dispatch-repair": {"notifications.github."},
-	"envoy":           {BrokerWakePrefix, NoticePrefix, "notifications.github."},
+	"envoy":           {"notifications.envoy.brokerwake.", "notifications.envoy.notice.", "notifications.github."},
 	"slack":           {"notifications.slack."},
 	"whatsapp":        {"notifications.whatsapp."},
 	"ghostwispr":      {"notifications.ghostwispr."},
-	"legion-daemon":   {"notifications.envoy.github_rate."},
 	"program":         {ProgramTopicPrefix},
 }
 
 // PublisherSourceAllowed reports whether source may appear on originSubject.
 func PublisherSourceAllowed(source, originSubject string) bool {
-	for _, lane := range publisherSourceLanes[source] {
-		if onPublisherLane(lane, originSubject) {
+	for _, prefix := range publisherSourceLanes[source] {
+		if strings.HasPrefix(originSubject, prefix) {
 			return true
 		}
 	}
 	return (source == "" || source == senderClaimedSource) && !strings.HasPrefix(originSubject, ProgramTopicPrefix)
-}
-
-func onPublisherLane(lane, subject string) bool {
-	before, after, ofProject := strings.Cut(lane, "*.")
-	if !ofProject {
-		return strings.HasPrefix(subject, lane)
-	}
-	rest, under := strings.CutPrefix(subject, before)
-	project, rest, _ := strings.Cut(rest, ".")
-	return under && projectKeyPattern.MatchString(project) && strings.HasPrefix(rest, after)
 }

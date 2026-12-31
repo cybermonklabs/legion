@@ -173,8 +173,8 @@ try {
       key: project,
       name: `${project} capture fixtures`,
     });
-    await write(`assignee-${name}`, "PATCH", `/api/v2/projects/${project}`, {
-      default_assignee: "alice",
+    await write(`assignee-${name}`, "PUT", `/api/v1/projects/${project}/default-assignee`, {
+      assignee: "alice",
     });
     if (name === "typeless") {
       await write(

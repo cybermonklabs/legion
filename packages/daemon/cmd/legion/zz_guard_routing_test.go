@@ -619,8 +619,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 
 	var mu sync.Mutex
 	childToolStarted := make(chan struct{}, 1)
-	parentSpawnReturned := make(chan struct{})
-	noteParentSpawnReturned := sync.OnceFunc(func() { close(parentSpawnReturned) })
 	messageInjected := make(chan struct{})
 	postChildPhase := false
 	var helperPayloadSeq []int
@@ -731,7 +729,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 			case body.output(fixtureWaitCall) != "":
 				item = fixtureAssistant("child did not finish")
 			case body.output(fixtureSpawnCall) != "":
-				noteParentSpawnReturned()
 				item = body.delegationCall(fixtureWaitCall, "wait_agent", map[string]int{"timeout_ms": 90000})
 			default:
 				item = body.delegationCall(fixtureSpawnCall, "spawn_agent", map[string]string{"message": "tv-child", "task_name": "fixture_child", "fork_turns": "none"})
@@ -851,21 +848,16 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	queuedDir := filepath.Join(inboxDir, "queued")
 
 	go func() {
-		defer close(messageInjected)
-		select {
-		case <-parentSpawnReturned:
-		case <-ctx.Done():
-			return
-		}
-
 		select {
 		case <-childToolStarted:
 		case <-ctx.Done():
+			close(messageInjected)
 			return
 		}
 
 		if err := os.MkdirAll(waitingDir, 0o700); err != nil {
 			t.Errorf("mkdir waiting: %v", err)
+			close(messageInjected)
 			return
 		}
 		item := map[string]string{"content": payload, "eventId": "guard-canary-" + randomHex(4)}
@@ -876,16 +868,19 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		tmpFile := filepath.Join(inboxDir, "."+canaryName+".tmp")
 		if err := os.WriteFile(tmpFile, data, 0o600); err != nil {
 			t.Errorf("write canary tmp: %v", err)
+			close(messageInjected)
 			return
 		}
 		if err := os.Rename(tmpFile, filepath.Join(waitingDir, canaryName)); err != nil {
 			t.Errorf("rename canary: %v", err)
+			close(messageInjected)
 			return
 		}
 		if err := os.WriteFile(dataProbe+".canary", []byte(canaryName), 0o600); err != nil {
 			t.Errorf("write canary name file: %v", err)
 		}
 		t.Logf("canary injected: bytes=%d", len(data))
+		close(messageInjected)
 	}()
 
 	rig.start("spawn", "tv-spawn")

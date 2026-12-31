@@ -21,11 +21,11 @@ const (
 )
 
 type roomMetrics struct {
-	roundTripSeams
 	sockets          atomic.Int64
 	syncSends        *metrics.Counter
 	syncDrops        *metrics.Counter
 	applied, refused *metrics.HistogramSeries
+	roundTripped     func(received, returned time.Time, outcome string)
 }
 
 func (m *roomMetrics) register(registry *metrics.Registry, s *Service) {
@@ -90,12 +90,14 @@ func socketReceipt(ctx context.Context) time.Time {
 
 func (m *roomMetrics) observeRoundTrip(received time.Time, applied bool) {
 	returned := time.Now()
-	series := m.refused
+	series, outcome := m.refused, roundTripRefused
 	if applied {
-		series = m.applied
+		series, outcome = m.applied, roundTripApplied
 	}
 	if series != nil {
 		series.Observe(returned.Sub(received).Seconds())
 	}
-	m.roundTripSeams.onRoundTrip(received, returned, applied)
+	if m.roundTripped != nil {
+		m.roundTripped(received, returned, outcome)
+	}
 }

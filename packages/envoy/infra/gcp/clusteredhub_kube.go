@@ -1,20 +1,14 @@
 package gcp
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
-	"net/netip"
 	"regexp"
-	"strings"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	apiextensions "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
@@ -25,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/natschart"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -67,100 +60,9 @@ func refuseClusteredHubSecret(value pulumi.StringInput, name, input string) pulu
 	return refuseDispatchSeedInSecret(value, clusteredHubType+" "+name, input)
 }
 
-func clusteredHubKubeconfig(name string, args *ClusteredNatsHubArgs) pulumi.StringOutput {
-	if g := args.GkeCluster; g != nil {
-		return clusteredHubGkeKubeconfig(clusteredHubType+" "+name, g)
-	}
-	return refuseClusteredHubSecret(args.Kubeconfig, name, "kubeconfig")
-}
-
-func clusteredHubGkeKubeconfig(hub string, g *ClusteredHubGkeClusterArgs) pulumi.StringOutput {
-	kubeconfig := pulumi.All(g.Endpoint, g.ClusterCaCertificate, g.Name).ApplyT(func(values []any) (string, error) {
-		parts, err := outputStrings(hub, values, "gkeCluster.endpoint", "gkeCluster.clusterCaCertificate", "gkeCluster.name")
-		if err != nil {
-			return "", err
-		}
-		if err := refuseGkeCluster(parts[0], parts[1], parts[2]); err != nil {
-			return "", fmt.Errorf("%s: %w", hub, err)
-		}
-		return renderKubeconfig(parts[0], parts[1], parts[2]), nil
-	})
-	return pulumi.Unsecret(kubeconfig).(pulumi.StringOutput)
-}
-
-func refuseGkeCluster(endpoint, ca, name string) error {
-	for _, in := range []struct{ input, value string }{
-		{"gkeCluster.endpoint", endpoint}, {"gkeCluster.clusterCaCertificate", ca}, {"gkeCluster.name", name},
-	} {
-		if bus.HoldsSeed(in.value) {
-			return core.InputErrorf(in.input, "%w", core.SeedRefusal(in.input))
-		}
-	}
-	if !gkeEndpoint(endpoint) {
-		return core.InputErrorf("gkeCluster.endpoint",
-			"gkeCluster.endpoint must be the cluster's endpoint as GKE gives it, a host name or an IPv4 address, or an IPv6 address in brackets, with no scheme, user, port, path, query or fragment (not echoed)")
-	}
-	if why := gkeCACertificateRefusal(ca); why != "" {
-		return core.InputErrorf("gkeCluster.clusterCaCertificate",
-			"gkeCluster.clusterCaCertificate must be base64 of PEM CERTIFICATE blocks and nothing else, as GKE gives masterAuth.clusterCaCertificate, but %s (not echoed)", why)
-	}
-	if len(name) > 40 || !dns1035LabelRule.MatchString(name) {
-		return core.InputErrorf("gkeCluster.name",
-			"gkeCluster.name must be a GKE cluster name: a lowercase letter, then lowercase letters, digits and hyphens, ending in a letter or digit, at most 40 characters (not echoed)")
-	}
-	return nil
-}
-
-func gkeEndpoint(endpoint string) bool {
-	if inner, ok := strings.CutPrefix(endpoint, "["); ok {
-		inner, ok = strings.CutSuffix(inner, "]")
-		addr, err := netip.ParseAddr(inner)
-		return ok && err == nil && addr.Is6() && addr.Zone() == ""
-	}
-	if addr, err := netip.ParseAddr(endpoint); err == nil {
-		return addr.Is4()
-	}
-	topLabel := endpoint[strings.LastIndex(endpoint, ".")+1:]
-	return dispatchDomainShaped(endpoint) && strings.Trim(topLabel, "0123456789") != ""
-}
-
-var gkeCACertificateRule = regexp.MustCompile(`^[A-Za-z0-9+/]+={0,2}$`)
-
-func gkeCACertificateRefusal(ca string) string {
-	data, err := base64.StdEncoding.Strict().DecodeString(ca)
-	if !gkeCACertificateRule.MatchString(ca) || err != nil {
-		return "it is not base64"
-	}
-	begin := []byte("-----BEGIN ")
-	for n := 1; ; n++ {
-		data = bytes.TrimLeft(data, " \t\r\n")
-		switch {
-		case len(data) == 0 && n == 1:
-			return "it holds no PEM block"
-		case len(data) == 0:
-			return ""
-		case !bytes.HasPrefix(data, begin):
-			return fmt.Sprintf("it holds bytes outside a PEM block before block %d", n)
-		}
-		block, rest := pem.Decode(data)
-		switch {
-		case block == nil || bytes.Count(data[:len(data)-len(rest)], begin) != 1:
-			return fmt.Sprintf("block %d is not a whole PEM block", n)
-		case block.Type != "CERTIFICATE":
-			return fmt.Sprintf("block %d is not a CERTIFICATE", n)
-		case len(block.Headers) > 0:
-			return fmt.Sprintf("block %d carries PEM headers", n)
-		}
-		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
-			return fmt.Sprintf("block %d is not an X.509 certificate", n)
-		}
-		data = rest
-	}
-}
-
 func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name string, args *ClusteredNatsHubArgs, s clusteredHubSettings) error {
 	provider, err := kubernetes.NewProvider(ctx, s.name+"-kubernetes", &kubernetes.ProviderArgs{
-		Kubeconfig:             clusteredHubKubeconfig(name, args),
+		Kubeconfig:             refuseClusteredHubSecret(args.Kubeconfig, name, "kubeconfig"),
 		EnableServerSideApply:  pulumi.Bool(true),
 		EnableConfigMapMutable: pulumi.Bool(true),
 		EnableSecretMutable:    pulumi.Bool(true),

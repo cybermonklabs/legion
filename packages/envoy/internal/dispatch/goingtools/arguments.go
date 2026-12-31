@@ -6,6 +6,8 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"maps"
+	"slices"
 	"strconv"
 )
 
@@ -16,29 +18,44 @@ type Arguments map[string]json.RawMessage
 
 // DecodeArguments reads one JSON object.
 func DecodeArguments(raw []byte) (Arguments, error) {
-	value, err := CanonicalArgument(raw)
+	value, err := decodeArgument(raw)
 	if err != nil {
 		return nil, err
 	}
-	args, isObject := ArgumentObject(value)
-	if !isObject {
+	if value.object == nil {
 		return nil, errors.New("the arguments are not a JSON object")
+	}
+	args := make(Arguments, len(value.object))
+	for name, member := range value.object {
+		args[name] = member.appendTo(nil)
 	}
 	return args, nil
 }
 
 // CanonicalArgument gives one JSON value the spelling that a value of Arguments has.
 func CanonicalArgument(raw json.RawMessage) (json.RawMessage, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
+	value, err := decodeArgument(raw)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return nil, errors.New("the JSON holds more than one value")
+	return value.appendTo(nil), nil
+}
+
+// NumbersFitFloat64 reports whether each number in raw is in the range of a float64. It reads each
+// value of a repeated member.
+func NumbersFitFloat64(raw []byte) bool {
+	decoder := argumentDecoder(raw)
+	for {
+		token, err := decoder.ReadToken()
+		if err != nil {
+			return err == io.EOF
+		}
+		if token.Kind() == jsontext.KindNumber {
+			if _, err := strconv.ParseFloat(token.String(), 64); err != nil {
+				return false
+			}
+		}
 	}
-	return json.Marshal(value)
 }
 
 // Text is the named argument where it is a string, and "" for each other value.
@@ -78,11 +95,7 @@ func (args Arguments) Put(name string, value any) error {
 
 // JSON is the arguments as one JSON object.
 func (args Arguments) JSON() json.RawMessage {
-	if args == nil {
-		return json.RawMessage("{}")
-	}
-	raw, _ := json.Marshal(args)
-	return raw
+	return appendObject(nil, args, func(out []byte, value json.RawMessage) []byte { return append(out, value...) })
 }
 
 // ArgumentKind is the kind of a value of Arguments, and jsontext.KindInvalid for an absent one.
@@ -127,6 +140,103 @@ func ArgumentString(text string) json.RawMessage {
 
 // ArgumentArray is items as a value of Arguments.
 func ArgumentArray(items ...json.RawMessage) json.RawMessage {
-	raw, _ := json.Marshal(append([]json.RawMessage{}, items...))
-	return raw
+	return appendArray(nil, items, func(out []byte, item json.RawMessage) []byte { return append(out, item...) })
+}
+
+type argumentJSON struct {
+	scalar json.RawMessage
+	object map[string]argumentJSON
+	array  []argumentJSON
+}
+
+func argumentDecoder(raw []byte) *jsontext.Decoder {
+	return jsontext.NewDecoder(bytes.NewBuffer(raw), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+}
+
+func decodeArgument(raw []byte) (argumentJSON, error) {
+	decoder := argumentDecoder(raw)
+	value, err := readArgumentJSON(decoder)
+	if err != nil {
+		return argumentJSON{}, err
+	}
+	if _, err := decoder.ReadToken(); err != io.EOF {
+		return argumentJSON{}, errors.New("the JSON holds more than one value")
+	}
+	return value, nil
+}
+
+func readArgumentJSON(decoder *jsontext.Decoder) (argumentJSON, error) {
+	token, err := decoder.ReadToken()
+	if err != nil {
+		return argumentJSON{}, err
+	}
+	var value argumentJSON
+	switch token.Kind() {
+	case jsontext.KindBeginObject:
+		value.object = make(map[string]argumentJSON)
+		for decoder.PeekKind() != jsontext.KindEndObject {
+			name, err := decoder.ReadToken()
+			if err != nil {
+				return value, err
+			}
+			key := name.String()
+			member, err := readArgumentJSON(decoder)
+			if err != nil {
+				return value, err
+			}
+			value.object[key] = member
+		}
+		_, err = decoder.ReadToken()
+	case jsontext.KindBeginArray:
+		value.array = []argumentJSON{}
+		for decoder.PeekKind() != jsontext.KindEndArray {
+			item, err := readArgumentJSON(decoder)
+			if err != nil {
+				return value, err
+			}
+			value.array = append(value.array, item)
+		}
+		_, err = decoder.ReadToken()
+	case jsontext.KindString:
+		value.scalar = ArgumentString(token.String())
+	default:
+		value.scalar = json.RawMessage(token.String())
+	}
+	return value, err
+}
+
+func (value argumentJSON) appendTo(out []byte) []byte {
+	appendMember := func(out []byte, member argumentJSON) []byte { return member.appendTo(out) }
+	switch {
+	case value.object != nil:
+		return appendObject(out, value.object, appendMember)
+	case value.array != nil:
+		return appendArray(out, value.array, appendMember)
+	default:
+		return append(out, value.scalar...)
+	}
+}
+
+func appendObject[V any](out []byte, members map[string]V, appendValue func([]byte, V) []byte) []byte {
+	out = append(out, '{')
+	for index, name := range slices.Sorted(maps.Keys(members)) {
+		if index != 0 {
+			out = append(out, ',')
+		}
+		out = append(out, ArgumentString(name)...)
+		out = append(out, ':')
+		out = appendValue(out, members[name])
+	}
+	return append(out, '}')
+}
+
+func appendArray[V any](out []byte, items []V, appendValue func([]byte, V) []byte) []byte {
+	out = append(out, '[')
+	for index, item := range items {
+		if index != 0 {
+			out = append(out, ',')
+		}
+		out = appendValue(out, item)
+	}
+	return append(out, ']')
 }

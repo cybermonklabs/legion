@@ -1,9 +1,10 @@
 diff --git a/packages/dispatch/web/src/main.tsx b/packages/dispatch/web/src/main.tsx
+index 838a72901ad8b2de7b6c570d77e9bc903d11ff5a..d8027f25e52eaac8bb12dbffeee2d32ab489a3b9 100644
 --- a/packages/dispatch/web/src/main.tsx
 +++ b/packages/dispatch/web/src/main.tsx
-@@ -23,6 +23,7 @@ import { observeResourceReads } from "./lib/read-observation";
+@@ -22,6 +22,7 @@
  import { loadRum, readRumConfig } from "./lib/rum";
- import { routeAt } from "./route-loaders";
+ import { preloadRoute, routeAt } from "./route-table";
  import "./styles.css";
 +import "./planted-idle-prefetch";
  

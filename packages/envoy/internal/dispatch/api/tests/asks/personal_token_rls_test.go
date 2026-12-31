@@ -62,7 +62,8 @@ func TestAnAnswerCarriesTheScopesOfItsReadersOwnTokenAlone(t *testing.T) {
 		`update events set actor = jsonb_set(actor, '{act,token_id}', to_jsonb($2::text)) where type = 'ask.answered' and payload->>'id' = $1`,
 		foreignAsk, other.ID)
 	owner, requests := rig.On(t, rig.Database), rig.OnRequests(t)
-	paths := []string{"/api/v1/me/answers", "/api/v2/me/answers"}
+	const named, unnamed = "/api/v1/me/answers", "/api/v2/me/answers"
+	paths := []string{named, unnamed}
 	for _, path := range paths {
 		requireSameAnswer(t, owner, requests, path, apitest.AccessFull)
 	}
@@ -85,7 +86,9 @@ func TestAnAnswerCarriesTheScopesOfItsReadersOwnTokenAlone(t *testing.T) {
 				if !listed {
 					t.Fatalf("%s, %s lists ask %s, want %v", what, path, row.AskID, want)
 				}
-				requireThroughToken(t, what+", "+path, row, "session-answering", "own", held)
+				if path == named {
+					requireThroughToken(t, what, row, "session-answering", "own", held)
+				}
 			}
 		}
 	}

@@ -339,7 +339,9 @@ test("a Set priority row the server refuses is reported by the header, in the di
 
     const header = page.getByTestId("issue-header");
     const priority = listTrigger(header, `Priority of ${issue.key}`);
-    const failure = header.getByRole("alert").filter({ hasText: "Dispatch refused the priority" });
+    const failure = header
+      .getByRole("alert")
+      .filter({ hasText: `Could not update the priority of ${issue.key}.` });
     await expect(failure).toBeVisible();
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();

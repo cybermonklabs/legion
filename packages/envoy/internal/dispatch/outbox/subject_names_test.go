@@ -406,7 +406,7 @@ func TestARoleCopyKeepsItsIdAndPlaceAcrossTheTwoForms(t *testing.T) {
 				t.Run(topic+" "+row.name, func(t *testing.T) {
 					t.Parallel()
 					event := model.Event{ID: 61, IssueKey: new("T-1"), Project: "TT", Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-						Payload: model.MessageEventPayload{Message: model.Message{ID: "0b6c7d2e-5a1f-4c3b-9d8e-7f6a5b4c3d61", IssueKey: new("T-1"), Body: "For the role."}}, CreatedAt: fixtureTime}
+						Payload: model.Message{ID: "0b6c7d2e-5a1f-4c3b-9d8e-7f6a5b4c3d61", IssueKey: new("T-1"), Body: "For the role."}, CreatedAt: fixtureTime}
 					item, err := envelope(event, "", nil)
 					if err != nil {
 						t.Fatal(err)

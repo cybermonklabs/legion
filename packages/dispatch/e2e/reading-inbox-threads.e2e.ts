@@ -85,8 +85,7 @@ test("approval-ask-question: an approval's question in the reading column draws 
 
   await page.goto("/");
   await selectRow(page, approval.ask.id);
-  const question = inboxPane(page).locator("[data-ask-card-words][data-ask-question]");
-  await expect(question).toHaveCount(1);
+  const question = inboxPane(page).getByTestId("pane-approval-question");
   await expectReadsReferences(question, world, "link");
 });
 

@@ -139,7 +139,7 @@ func RelayFrameCopy(shown, scope string) (stored, origin string, writes bool) {
 		origin = shown
 	case ok && contracts.LegacyAgentSubject(form.Session) == shown:
 		stored = scope
-	case !OriginHeaderTrusted(shown):
+	case !originHeaderTrusted(shown):
 		return "", "", false
 	}
 	gotShown, gotScope := RelayFrameSubjects(stored, origin)

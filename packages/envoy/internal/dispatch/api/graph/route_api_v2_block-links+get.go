@@ -9,7 +9,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/block-links", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Sight: core.SightUntilPrivateForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/block-links"),
 		Description: "Links from blocks of one document to blocks of another: from=<document ref> and to=<document " +
 			"ref> (dispatch://KEY/spec, dispatch://KEY/artifact/<slug> or dispatch://PROJECT/artifact/<slug>; one " +

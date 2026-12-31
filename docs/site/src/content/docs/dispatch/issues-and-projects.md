@@ -249,7 +249,7 @@ lane sets the issue's own priority. A card that inherits its priority does not m
 
 Priority runs from P0, the highest, to P3. An issue with no priority shows a muted **Priority**
 tag. The badge is a picker wherever it appears: the issue header, a Board card, a List row, and an
-Inbox card's head band. Choose it and pick a value. Closed issues cannot change priority.
+Inbox row. Choose it and pick a value. Closed issues cannot change priority.
 
 An issue with no priority of its own takes the priority of the nearest issue above it that has
 one, in any project. Its badge shows that priority and the issue it comes from, such as

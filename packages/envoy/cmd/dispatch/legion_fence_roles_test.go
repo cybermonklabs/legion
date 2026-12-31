@@ -70,7 +70,7 @@ func TestAProcessOfEachRoleRegistersThatItChecksTheFence(t *testing.T) {
 	if _, err := served.database.Pool.Exec(ctx, `delete from server_process_fence_protocols where instance = $1`, instances["worker"]); err != nil {
 		t.Fatalf("delete the worker's fence protocol: %v", err)
 	}
-	answer := served.daemonWrite(t, servedFenceA, http.MethodPut, "/api/v2/projects/"+servedFenceA+"/legion/fence", "", nil, encodedBody(t, map[string]any{"epoch": 2}))
+	answer := served.daemonWrite(t, servedFenceA, http.MethodPut, "/api/v1/projects/"+servedFenceA+"/legion/fence", "", nil, encodedBody(t, map[string]any{"epoch": 2}))
 	if answer.status != http.StatusServiceUnavailable || answer.code() != contracts.FenceNotCheckedCode || !strings.Contains(string(answer.body), instances["worker"]) {
 		t.Errorf("the raise to 2 beside a worker with no fence protocol answered %s, want 503 %s naming %s", answer, contracts.FenceNotCheckedCode, instances["worker"])
 	}

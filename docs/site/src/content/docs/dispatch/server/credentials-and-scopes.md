@@ -12,6 +12,7 @@ The broker's proxy signs `https://` and the bound host, with no port, also where
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
 A broker token's socket closes at that check once the broker's answer gives the token other rights than the socket was opened with, a lost project among them, because the socket would keep the old ones.
+An open event stream, such as a command run's, ends for the same reason.
 An open document's socket also reads every 15 seconds (`roomReadInterval`) whether its credential still reads the document's project, and closes once it does not.
 A write whose body, GitHub read or archive check ends after its credential did is refused as that credential's next request is, and writes nothing.
 The same holds for a write that waited for an issue, a document or another row in use: just before it commits, it asks about its credential again if the last answer is more than four seconds old, or one second for a broker token.
@@ -83,7 +84,6 @@ A rate limit GitHub already answered still ends at its own time, whichever undo 
 Keep a results job behind the broker's proxy placeholder, because the job must not hold a reusable Dispatch credential.
 
 A caller-introspection route also admits the read-only token of the `dispatch-judge` or `legion-full-suite-publisher` service, although each of these two services may otherwise call only the few reads whose declarations state `Judge` or `PublisherReads`.
-On `/api/v2`, `Judge` also lists the whole queries that the `dispatch-judge` token may send, because a query of these reads can ask for another document or for more of an issue or an ask.
 
 ## Deploy tokens
 

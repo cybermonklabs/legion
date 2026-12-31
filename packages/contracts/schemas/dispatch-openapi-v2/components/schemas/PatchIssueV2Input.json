@@ -68,16 +68,6 @@
         "array"
       ]
     },
-    "design_gates_open": {
-      "anyOf": [
-        {
-          "type": "boolean"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "dry_run": {
       "type": "boolean"
     },

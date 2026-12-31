@@ -22,7 +22,7 @@ export type ReadingViewTarget =
 
 export const READING_VIEW_SCROLLER: ReadingViewTarget = { kind: "scroller" };
 
-export const INBOX_REPLY_BOX = ":is([data-inbox-thread-body], [data-held-foot]) textarea";
+export const INBOX_REPLY_BOX = "[data-inbox-thread-body] textarea";
 
 type Landing = { readonly focus: HTMLElement } | { readonly press: HTMLElement };
 
@@ -34,7 +34,7 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
   switch (target.kind) {
     case "answer": {
       const field = view.querySelector<HTMLElement>(
-        `[data-ask-answer-form="${CSS.escape(askId)}"] [data-ask-answer]`
+        `[data-ask-card="${CSS.escape(askId)}"] [data-ask-answer]`
       );
       return field === null ? null : { focus: field };
     }
@@ -54,13 +54,7 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
     }
     case "option": {
       const card = view.querySelector(`[data-ask-card="${CSS.escape(askId)}"]`);
-      if (
-        card === null ||
-        card.hasAttribute("data-ask-options-pending") ||
-        card.querySelector(`${PANE_CONTENT_SELECTOR}:empty`) !== null
-      ) {
-        return null;
-      }
+      if (card === null) return null;
       const option = askOptionForKey(card, target.key);
       return option === null ? scroller() : { press: option };
     }
@@ -97,7 +91,7 @@ export function useAnswerFocusAcrossInboxSplit(
       const card = source.closest("[data-ask-card]")?.getAttribute("data-ask-card");
       const selector =
         card !== undefined && card !== null && source.matches("[data-ask-answer]")
-          ? `[data-ask-answer-form="${CSS.escape(card)}"] [data-ask-answer]`
+          ? `[data-ask-card="${CSS.escape(card)}"] [data-ask-answer]`
           : source.matches(INBOX_REPLY_BOX)
             ? INBOX_REPLY_BOX
             : undefined;
@@ -148,11 +142,13 @@ export function useReadingViewLanding({
   columns,
   open,
   openId,
+  reach,
   viewRef,
 }: {
   columns: boolean;
   open: (id: string) => void;
   openId: string | undefined;
+  reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
   viewRef: RefObject<HTMLElement | null>;
 }): (id: string, target?: ReadingViewTarget) => void {
   const pending = useLeavingWatch<{
@@ -185,8 +181,8 @@ export function useReadingViewLanding({
       const landing = landingIn(view, want.id, want.target);
       if (landing === null) return false;
       pending.take();
-      if ("press" in landing) landing.press.click();
-      else landing.focus.focus({ preventScroll: true });
+      if ("press" in landing) reach(landing.press, (control) => control.click());
+      else reach(landing.focus, (stop) => stop.focus({ preventScroll: true }));
       return true;
     };
     if (land()) return;

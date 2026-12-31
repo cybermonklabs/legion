@@ -214,7 +214,7 @@ The prompt control among them reads source at the pre-raise checkout rather than
   This control is the editor's test, not the driver: `bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline tests/manifest-schema.test.ts` in `packages/proof-editor`, after `bun install --frozen-lockfile` at the root, must fail at the test named above, whose editor no longer throws on `setBlockAttributes("task", { size: 90 })`.
 
 - Refuse a size-only change in the running-task comparison: let `compareVersion` in `packages/daemon/internal/workflow/plan_given.go` refuse a later version that changes no task (`plan.ChangedTasks` empty) while a task of the plan runs, with `intake.PlanRefused`.
-  The daemon's plan reads no size, so a size-only version changes no task.
+  The daemon's plan reads no size, so a size-only version changes no task, and `plan.RunningChange` alone is never reached for it.
   Version 1's registration must still pass and version 2's acceptance assertion must fail.
 
 Each control of the driver uses the same real database/process/registration path and its own evidence directory.

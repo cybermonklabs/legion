@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-var referenceRowsRoutes = []string{"/api/v2/reference-rows", "/api/v2/reference-row-count"}
+var referenceRowsRoutes = []string{"/api/v1/reference-rows", "/api/v2/reference-rows", "/api/v1/reference-row-count", "/api/v2/reference-row-count"}
 
 func readReferenceRowsKinds(t *testing.T, handler http.Handler, route, issue string, kinds, nodeKinds []string) (int, []byte) {
 	t.Helper()
@@ -182,31 +182,33 @@ func TestReferencedByCountReadsTheIssuesRowAndNotItsNode(t *testing.T) {
 		trips, batched := counter.TakeBatched()
 		return append(trips, batched...), response.Code, response.Body.String()
 	}
-	for _, surface := range []string{"header", "details"} {
-		for _, read := range []struct {
-			issue, login string
-			status       int
-		}{
-			{"ACME-1", "bob", http.StatusOK},
-			{"ACME-404", "bob", http.StatusNotFound},
-			{"PRIV-1", "bob", http.StatusNotFound},
-			{"PRIV-1", "alice", http.StatusOK},
-		} {
-			target := "/api/v2/reference-row-count?" + apitest.ReferenceRowsQuery("dispatch://"+read.issue, surface).Encode()
-			statements, status, body := traced(target, read.login)
-			if status != read.status {
-				t.Errorf("GET %s as %s: %d %s, want %d", target, read.login, status, body, read.status)
-			}
-			if len(statements) == 0 {
-				t.Fatalf("GET %s as %s recorded no statement", target, read.login)
-			}
-			if loadsTheIssuesNode(statements) {
-				t.Errorf("GET %s as %s loaded the issue's node:\n%s", target, read.login, strings.Join(statements, "\n----\n"))
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		for _, surface := range []string{"header", "details"} {
+			for _, read := range []struct {
+				issue, login string
+				status       int
+			}{
+				{"ACME-1", "bob", http.StatusOK},
+				{"ACME-404", "bob", http.StatusNotFound},
+				{"PRIV-1", "bob", http.StatusNotFound},
+				{"PRIV-1", "alice", http.StatusOK},
+			} {
+				target := prefix + "/reference-row-count?" + apitest.ReferenceRowsQuery("dispatch://"+read.issue, surface).Encode()
+				statements, status, body := traced(target, read.login)
+				if status != read.status {
+					t.Errorf("GET %s as %s: %d %s, want %d", target, read.login, status, body, read.status)
+				}
+				if len(statements) == 0 {
+					t.Fatalf("GET %s as %s recorded no statement", target, read.login)
+				}
+				if loadsTheIssuesNode(statements) {
+					t.Errorf("GET %s as %s loaded the issue's node:\n%s", target, read.login, strings.Join(statements, "\n----\n"))
+				}
 			}
 		}
-	}
-	target := "/api/v2/reference-rows?" + apitest.ReferenceRowsQuery("dispatch://ACME-1", "header").Encode()
-	if statements, status, body := traced(target, "bob"); status != http.StatusOK || !loadsTheIssuesNode(statements) {
-		t.Fatalf("control: GET %s as bob: %d %s, and loaded the issue's node %t; want 200 and the node read", target, status, body, loadsTheIssuesNode(statements))
+		target := prefix + "/reference-rows?" + apitest.ReferenceRowsQuery("dispatch://ACME-1", "header").Encode()
+		if statements, status, body := traced(target, "bob"); status != http.StatusOK || !loadsTheIssuesNode(statements) {
+			t.Fatalf("control: GET %s as bob: %d %s, and loaded the issue's node %t; want 200 and the node read", target, status, body, loadsTheIssuesNode(statements))
+		}
 	}
 }

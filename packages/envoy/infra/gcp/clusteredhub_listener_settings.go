@@ -161,7 +161,6 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 		SenderMessageBurst:      burst,
 		StreamsOperatorMade:     args.StreamsOperatorMade != nil && *args.StreamsOperatorMade,
 		ConsumerNames:           l.ConsumerNames,
-		SourceCheck:             l.SourceCheck,
 	}).Env([]string{s.serviceURL}); err != nil {
 		return nil, nil, err
 	}

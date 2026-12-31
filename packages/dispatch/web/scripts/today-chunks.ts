@@ -40,8 +40,6 @@ const NOT_ON_DASHBOARD: readonly string[] = ["issue-tree.ts", "useIssueTree.ts",
 
 const THREADS_DIR = "threads/";
 
-const NOT_AT_ENTRY: readonly string[] = ["packages/dispatch/web/src/features/inbox/AskCard.tsx"];
-
 const MODULES_OPTION = "--modules";
 
 const LISTS_MODULES = import.meta.main && process.argv[2] === MODULES_OPTION;
@@ -189,14 +187,6 @@ function main(outDir: string): number {
   printSet("(1) Today's pages", today);
   printSet("(2) The Dashboard chunk", dashboardSet);
   printSet("(3) The conversation tree's chunks", treeSet);
-
-  const atEntry = closure(manifest, htmlEntryKeys(manifest), (entry) => entry.imports, new Set());
-  if (atEntry.length === 0) breaks.push("the manifest names no HTML entry chunk to read");
-  for (const chunk of atEntry.map(chunkOf)) {
-    for (const module of chunk.modules.filter((source) => NOT_AT_ENTRY.includes(source))) {
-      breaks.push(`${module} is in ${chunkName(chunk)}, which the first load downloads`);
-    }
-  }
 
   for (const chunk of today) {
     for (const module of chunk.issuePageModules) {

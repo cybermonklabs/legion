@@ -23,7 +23,6 @@ import {
 
 export interface IssueFieldWrite<Value> {
   code: string | undefined;
-  discard: (() => void) | undefined;
   error: string | undefined;
   failed: boolean;
   pending: boolean;
@@ -240,7 +239,6 @@ export function useIssueFieldWrite<F extends IssueField>(
       : undefined;
   return {
     code: shownRefusal?.refusal instanceof ApiError ? shownRefusal.refusal.code : undefined,
-    discard: shownRefusal === undefined ? undefined : () => report(undefined),
     error: stoppedText ?? shownRefusal?.refusal.message,
     failed: shownRefusal !== undefined,
     pending: out > 0,

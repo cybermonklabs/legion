@@ -100,7 +100,7 @@ export function dismissRefusalText(count: number, restore: boolean, reason: stri
   const what = restore
     ? `move ${threadsOf(count)} back to the Inbox`
     : `dismiss ${threadsOf(count)}`;
-  return `Could not ${what}: ${reason.replace(/\.$/u, "")}.`;
+  return `Could not ${what}: ${reason}.`;
 }
 
 const DISMISS_MADE = "made";

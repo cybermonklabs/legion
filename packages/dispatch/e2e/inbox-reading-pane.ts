@@ -19,6 +19,7 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { blockId } from "./editor";
 import { inboxList, inboxPane } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 
@@ -268,7 +269,7 @@ export const OPEN_TALK_DECISION = "open-talk-decision";
 export const OPEN_BEFORE_HEADING = "open-talk-before-heading";
 const OPEN_SPEC_DECISION = "open-spec-decision";
 const OPEN_RUNBOOK_DECISION = "open-runbook-decision";
-export const OPEN_ANSWERED = "open-talk-answered";
+const OPEN_ANSWERED = "open-talk-answered";
 const ANSWERED_OPTIONS = ["The host", "The guest"] as const;
 
 export function decisionBlock(id: string, question: string, options: readonly string[]): string[] {
@@ -331,6 +332,7 @@ export interface OpenPageSeed {
   beforeHeading: string;
   answeredAskId: string;
   answeredThread: string;
+  headings: { runbook: string; spec: string; talk: string };
   issueKey: string;
   runbookSlug: string;
   talkSlug: string;
@@ -404,12 +406,18 @@ export async function seedOpenPage(): Promise<OpenPageSeed> {
     await requestApproval(talk.id, { summary: "The talk as it stands." }, session)
   );
 
+  const [talkHeading, specHeading, runbookHeading] = await Promise.all([
+    blockId(talk.id, `# ${OPEN_TALK_HEADING}`),
+    blockId(issue.primary_artifact_id, `# ${OPEN_SPEC_HEADING}`),
+    blockId(runbook.id, `# ${OPEN_RUNBOOK_HEADING}`),
+  ]);
   return {
     answeredAskId: answered.id,
     answeredThread: replyRowId(answered.id),
     approval: approval.ask.id,
     approvalVersion: approval.version,
     beforeHeading: beforeHeading.id,
+    headings: { runbook: runbookHeading, spec: specHeading, talk: talkHeading },
     issueKey: issue.key,
     plain: plain.id,
     quoted: quoted.id,
@@ -442,11 +450,8 @@ export function paneOffsets(page: Page, blockId: string) {
     }
     const block = pane.querySelector<HTMLElement>(`[data-dispatch-ask-block="${CSS.escape(id)}"]`);
     const heading = pane.querySelector<HTMLElement>("h1");
-    const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
-    if (block === null || heading === null || head === null) {
-      throw new Error(
-        "the pane has not drawn the card's head, the document's heading and its block"
-      );
+    if (block === null || heading === null) {
+      throw new Error("the pane has not drawn the document's heading and its decision block");
     }
     let column = pane;
     for (let node = heading.parentElement; node !== null && node !== pane; ) {
@@ -458,24 +463,10 @@ export function paneOffsets(page: Page, blockId: string) {
       node = node.parentElement;
     }
     const columnBox = column.getBoundingClientRect();
-    const drawnParts = (node: Element): Element[] =>
-      window.getComputedStyle(node).display === "contents"
-        ? [...node.children].flatMap(drawnParts)
-        : [node];
-    const headParts = drawnParts(head).map((part) => part.getBoundingClientRect());
-    if (headParts.length === 0) {
-      throw new Error("the card's head stands around no drawn part");
-    }
-    const headBox = {
-      bottom: Math.max(...headParts.map((part) => part.bottom)),
-      top: Math.min(...headParts.map((part) => part.top)),
-    };
     return {
       block: block.getBoundingClientRect().top,
       columnBottom: columnBox.bottom,
       columnTop: columnBox.top,
-      head: headBox.top,
-      headBottom: headBox.bottom,
       heading: heading.getBoundingClientRect().top,
     };
   }, blockId);

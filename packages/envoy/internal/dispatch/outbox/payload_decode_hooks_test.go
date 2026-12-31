@@ -3,47 +3,67 @@
 package outbox
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func storedPayloadOf(t *testing.T, kind, raw string) any {
-	t.Helper()
-	payload, err := model.DecodeEventPayload(kind, []byte(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return payload
-}
-
-func TestAnUndeliveredEventOfTheControllerReachesNoOwner(t *testing.T) {
+func TestControllerSourceWithholdingReadsExactStoredMember(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		payload  any
+	for _, tc := range []struct {
+		raw      string
 		withhold bool
 	}{
-		"the controller's feed, just written":   {model.RoleUndeliveredEventPayload{EventType: model.ControllerFeedEventType}, true},
-		"the controller's feed, stored":         {storedPayloadOf(t, model.RoleUndeliveredEventType, `{"event_type":"controller.feed"}`), true},
-		"another event, stored":                 {storedPayloadOf(t, model.RoleUndeliveredEventType, `{"event_type":"issue.updated"}`), false},
-		"the controller's feed, not decoded":    {model.UndecodedEventPayload(`{"event_type":"controller.feed","event_id":"invalid"}`), true},
-		"a payload that does not name its type": {model.UndecodedEventPayload(`{"event_type":7}`), false},
+		{`{"event_type":"controller.feed"}`, true},
+		{`{"EVENT_TYPE":"controller.feed"}`, false},
+		{`{"event_type":"controller.feed","EVENT_TYPE":"issue.updated"}`, true},
+		{`{"event_type":"issue.updated","EVENT_TYPE":"controller.feed"}`, false},
+		{`{"event_type":7}`, false},
 	} {
-		event := model.Event{ID: 42, Type: model.RoleUndeliveredEventType, Project: "TEST", Payload: tc.payload}
-		frame, topics, err := Envelope(event, "")
+		stored, err := model.DecodeEventPayload("deploy.recorded", []byte(tc.raw))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if (len(topics) == 0) != tc.withhold {
-			t.Errorf("%s: owner subjects=%q, want withheld=%v", name, topics, tc.withhold)
-		}
-		item := &batchEvent{pendingEvent: pendingEvent{event: event}, item: frame}
-		destinations, err := eventDestinations(item, &lookups{})
-		if err != nil {
+		var generic map[string]any
+		if err := json.Unmarshal([]byte(tc.raw), &generic); err != nil {
 			t.Fatal(err)
 		}
-		if (len(destinations.list) == 0) != tc.withhold {
-			t.Errorf("%s: destinations=%+v, want withheld=%v", name, destinations.list, tc.withhold)
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(tc.raw), &members); err != nil {
+			t.Fatal(err)
+		}
+		for name, payload := range map[string]any{
+			"undecoded": model.UndecodedEventPayload(tc.raw),
+			"raw":       json.RawMessage(tc.raw),
+			"declared":  stored,
+			"generic":   generic,
+			"members":   members,
+		} {
+			event := model.Event{ID: 42, Type: model.RoleUndeliveredEventType, Project: "TEST", Payload: payload}
+			frame, topics, err := Envelope(event, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(topics) == 0) != tc.withhold {
+				t.Errorf("%s %s: owner subjects=%q, want withheld=%v", name, tc.raw, topics, tc.withhold)
+			}
+			item := &batchEvent{pendingEvent: pendingEvent{event: event}, item: frame}
+			destinations, err := eventDestinations(item, &lookups{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(destinations.list) == 0) != tc.withhold {
+				t.Errorf("%s %s: destinations=%+v, want withheld=%v", name, tc.raw, destinations.list, tc.withhold)
+			}
+		}
+	}
+	for _, payload := range []any{
+		model.RoleUndeliveredEventPayload{EventType: model.ControllerFeedEventType},
+		&model.RoleUndeliveredEventPayload{EventType: model.ControllerFeedEventType},
+	} {
+		if _, topics, err := Envelope(model.Event{ID: 42, Type: model.RoleUndeliveredEventType, Project: "TEST", Payload: payload}, ""); err != nil || len(topics) != 0 {
+			t.Errorf("%T: owner subjects=%q (%v), want none", payload, topics, err)
 		}
 	}
 }

@@ -5,8 +5,6 @@ import { issuePriority } from "./issue-priority";
 import type { IssuePriorityWrite } from "./useIssuePriority";
 
 export const idlePriorityWrite: IssuePriorityWrite = {
-  discard: undefined,
-  error: undefined,
   failed: false,
   pending: false,
   retry: () => undefined,

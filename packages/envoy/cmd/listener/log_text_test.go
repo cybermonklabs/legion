@@ -404,69 +404,6 @@ func TestNoLineOfTheListenersWebhooksHoldsTheTextOfADelivery(t *testing.T) {
 }
 
 //nolint:paralleltest // logtest.SetDefault and eventlinetest.Install change the process.
-func TestNoLineOfASourceRefusalHoldsTheTextOfAMessage(t *testing.T) {
-	const holder, absent = "ses_log_source_holder", "ses_log_source_absent"
-	defaults, events := captureLogs(t)
-	url := testnats.URL(t)
-	client := sourceRuleClient(t, url, true)
-	harness := newListenerDeliveryHarnessOn(t, client)
-	harness.config.logger = logging.NewWithWriter("test", harness.logs, logging.WithLevel(slog.LevelDebug))
-	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
-	rig.relays.setOwned(true)
-	standIn := startSessionStandIn(t, url, holder, answerDone)
-	rig.register(t, holder, nil)
-	cfg := *rig.deps.delivery
-	receiver := startReceiverRigOnHeldLeaseClock(t, url, cfg.machineID, "pod-a", jetStreamDeliveryHandler(cfg), testReceiveTiming(), testLeaseTiming())
-	receiver.awaitState(t, receiveActive, 10*time.Second)
-	put := func(subject string, data []byte) {
-		t.Helper()
-		if _, err := client.JS().Publish(subject, data); err != nil {
-			t.Fatalf("store a message on %s: %v", subject, err)
-		}
-	}
-	lane, long := coreNATSDeliveryHandler(cfg), "some-tool-"+strings.Repeat("x", 1000)
-	for _, way := range []struct {
-		path, subject string
-		hand          func(subject string, data []byte)
-	}{
-		{laneRefusedDurable, contracts.LegacyAgentSubject(absent), put},
-		{originCopyLane, contracts.RoleTopicPrefix + "log-text-source", func(subject string, data []byte) { lane(&natsgo.Msg{Subject: subject, Data: data}) }},
-		{originCopyRelay, contracts.LegacyAgentSubject(holder), put},
-	} {
-		for _, claim := range []struct{ source, sender, shown string }{
-			{`"dispatch"`, `"ses_log_source_sender"`, "dispatch"},
-			{`"dispatch"`, logTextNumber, "dispatch"},
-			{logTextNumber, `"ses_log_source_sender"`, "other"},
-			{`"some-tool"`, `"ses_log_source_sender"`, "some-tool"},
-			{`"` + long + `"`, `"ses_log_source_sender"`, long[:159] + "…"},
-		} {
-			event := id.New()
-			way.hand(way.subject, fmt.Appendf(nil, `{"event_id":%q,"source":%s,"source_session":%s,"topic":%q,"payload_summary":%q,"payload":%q}`,
-				event, claim.source, claim.sender, way.subject, logTextWords, logTextWords))
-			line := testwait.Until(t, fmt.Sprintf("the %s to refuse the source %s", way.path, claim.source), func() (map[string]any, bool) {
-				lines := linesIn(harness.logs.String(), sourceRefusedLine, map[string]any{"event_id": event, "path": way.path})
-				if len(lines) == 0 {
-					return nil, false
-				}
-				return lines[0], true
-			})
-			if line["source"] != claim.shown {
-				t.Errorf("the line of the %s for the source %s names %q, want %q", way.path, claim.source, line["source"], claim.shown)
-			}
-		}
-	}
-	sourceRuleMarker(t, rig, standIn, holder)
-
-	subject := contracts.LegacyAgentSubject(absent)
-	unread := bus.StoredMessage{Subject: subject, Sequence: 7, Data: logTextUnreadable(subject, `"issued_at":`+logTextNumber)}
-	if _, _, err := storedCopy(testwait.Context(t), oneStoredMessage{unread}, subject, logTextMessage(subject), unread.Sequence); err == nil ||
-		!strings.Contains(err.Error(), "is no int64") || strings.Contains(err.Error(), logTextNumber) {
-		t.Errorf("a stored copy that does not decode is refused with %v, want the fault without the number it holds", err)
-	}
-	requireNoLogText(t, map[string]string{"own logger": harness.logs.String(), "receiver": receiver.logs.String(), "default logger": defaults.String(), "event lines": string(events.Bytes())})
-}
-
-//nolint:paralleltest // logtest.SetDefault and eventlinetest.Install change the process.
 func TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer(t *testing.T) {
 	defaults, events := captureLogs(t)
 	logs := &cmdtest.LockedBuffer{}

@@ -192,10 +192,10 @@ for (const width of WIDTHS) {
       const page = await alice.newPage();
       await page.setViewportSize({ height: 900, width });
       await page.goto(`/?item=${request.ask.id}`);
-      const foot = inboxPane(page).locator("[data-held-foot]");
-      const send = foot.getByRole("button", { exact: true, name: "Reply" });
+      const replies = inboxPane(page).getByRole("region", { name: "Replies" });
+      const send = replies.getByRole("button", { exact: true, name: "Reply" });
       await expect(send).toBeDisabled();
-      await foot.getByRole("textbox", { name: "Note (optional)" }).fill("Which section changed?");
+      await replies.getByRole("textbox", { name: "Reply" }).fill("Which section changed?");
       await expect(send).toBeEnabled();
       await send.click();
       await expectAskedBack(request.ask.id, "Which section changed?");

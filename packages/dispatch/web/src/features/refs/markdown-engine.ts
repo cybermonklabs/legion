@@ -22,7 +22,6 @@ import type { DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
 import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
 import type { TextExtent } from "./code-ranges";
-import { loadMarkdownEngineCode } from "./markdown-engine-code";
 import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { isPartyRoute } from "./party-references";
@@ -54,6 +53,9 @@ export interface MarkdownEngine {
   parse(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): ProseMirrorNode | undefined;
 }
 
+type HeadlessModule = typeof import("@legion/proof-editor/headless");
+
+let headlessModule: Promise<HeadlessModule> | undefined;
 let loadingEngine: Promise<MarkdownEngine> | undefined;
 let readyEngine: MarkdownEngine | undefined;
 
@@ -61,7 +63,8 @@ function loadEngine(): Promise<MarkdownEngine> {
   if (loadingEngine !== undefined) {
     return loadingEngine;
   }
-  const created = loadMarkdownEngineCode()
+  headlessModule ??= import("@legion/proof-editor/headless");
+  const created = Promise.all([headlessModule, import("./markdown-serializer")])
     .then(async ([{ createHeadlessProof }, { buildEngine }]) =>
       buildEngine(
         await createHeadlessProof({

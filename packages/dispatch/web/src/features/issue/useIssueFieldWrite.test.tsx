@@ -99,37 +99,6 @@ test("the control's Retry after a stopped save goes under that save's key", asyn
   }
 });
 
-test("Discard after a stopped save drops the refusal and leaves nothing in Pending changes", async () => {
-  jest.useFakeTimers();
-  const { patchIssue } = dispatchHoldingAssignee();
-  const { client, hook } = renderAssignee();
-
-  try {
-    expect(hook.result.current.discard).toBeUndefined();
-    act(() => hook.result.current.submit("alice"));
-    await stopTheLateWrite(client);
-    expect(hook.result.current.failed).toBe(true);
-    expect(writesOf(client).rows()).toHaveLength(1);
-    const sent = patchIssue.mock.calls.length;
-
-    act(() => hook.result.current.discard?.());
-
-    expect(hook.result.current).toMatchObject({
-      discard: undefined,
-      error: undefined,
-      failed: false,
-      retry: undefined,
-      shown: null,
-    });
-    expect(writesOf(client).rows()).toEqual([]);
-    expect(patchIssue).toHaveBeenCalledTimes(sent);
-  } finally {
-    hook.unmount();
-    patchIssue.mockRestore();
-    realClock();
-  }
-});
-
 test("Pending changes retries the stopped pick under its own key after the picker changes issue", async () => {
   jest.useFakeTimers();
   const { held, patchIssue } = dispatchHoldingAssignee();

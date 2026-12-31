@@ -507,28 +507,24 @@ export async function focusAfterStaleness(page: Page): Promise<void> {
 
 export interface DocumentTextRead {
   readonly refuse: () => Promise<void>;
-  readonly refused: () => boolean;
   readonly serve: () => Promise<void>;
 }
 
 export function documentTextRead(page: Page, artifactId: string): DocumentTextRead {
   const read = `**/api/v1/artifacts/${artifactId}/text`;
-  let refused = false;
   return {
     refuse: async () => {
-      await page.route(read, async (route) => {
-        await route.fulfill({
+      await page.route(read, (route) =>
+        route.fulfill({
           body: JSON.stringify({
             code: "DOCUMENT_UNLOADABLE",
             error: "the stored history cannot load",
           }),
           contentType: "application/json",
           status: 409,
-        });
-        refused = true;
-      });
+        })
+      );
     },
-    refused: () => refused,
     serve: () => page.unroute(read),
   };
 }
@@ -658,30 +654,8 @@ export function offsetInColumn(page: Page, selector: string): Promise<number> {
     if (column === null || found === null || found === undefined) {
       throw new Error(`the column has drawn nothing matching ${css}`);
     }
-    let drawn: HTMLElement = found;
-    while (getComputedStyle(drawn).display === "contents") {
-      const first = drawn.firstElementChild;
-      if (!(first instanceof HTMLElement)) {
-        throw new Error(`${css} stands around the column's parts and draws no box of its own`);
-      }
-      drawn = first;
-    }
-    return drawn.getBoundingClientRect().top - column.getBoundingClientRect().top;
+    return found.getBoundingClientRect().top - column.getBoundingClientRect().top;
   }, selector);
-}
-
-export function headRoom(page: Page): Promise<number> {
-  return page.evaluate(() => {
-    const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
-    const lines =
-      column?.querySelectorAll<HTMLElement>("[data-pane-head-line], [data-pane-stuck-line]") ?? [];
-    return Array.from(lines).reduce((room, line) => room + line.getBoundingClientRect().height, 0);
-  });
-}
-
-export async function belowHeadLine(page: Page, offset: Promise<number>): Promise<number> {
-  const [top, room] = await Promise.all([offset, headRoom(page)]);
-  return top - room;
 }
 
 export function sectionBarTop(page: Page): Promise<number> {

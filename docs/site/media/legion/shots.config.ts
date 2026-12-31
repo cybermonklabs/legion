@@ -120,7 +120,7 @@ const legion: ShotSet<LegionJourney> = {
     },
     {
       id: "spec-approval",
-      alt: "The architect's request to approve the spec, selected in the Inbox's reading column: the version it asks about, with Approve and Request changes in the card's foot at the bottom of the column.",
+      alt: "The architect's request to approve the spec, selected in the Inbox's reading column: Approve and Request changes at the head of the column, and the version it asks about below them.",
       route: (journey) => {
         if (journey.approval === undefined) throw new Error("the spec approval was not requested");
         return `/?item=${journey.approval}`;
@@ -137,10 +137,10 @@ const legion: ShotSet<LegionJourney> = {
           "data-inbox-selected",
           "true"
         );
-        const foot = pane.locator("[data-held-foot]").first();
-        await expect(foot.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
+        const head = pane.locator("header").first();
+        await expect(head.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
         await expect(
-          foot.getByRole("button", { exact: true, name: "Request changes" })
+          head.getByRole("button", { exact: true, name: "Request changes" })
         ).toBeVisible();
         await expect(pane.getByRole("region", { name: /^Document version / })).toBeVisible();
       },

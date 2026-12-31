@@ -527,7 +527,7 @@ test("an older pick refused while a newer one is live keeps the newer one on scr
     });
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 0 }, { priority: 2 }]));
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("CORE-1 is closed");
+    expect(alert).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(shownPriority()).toBe("P2");
     expect(cachedPriorities(client)).toEqual({ detail: 2, inbox: 2, list: 2 });
@@ -567,7 +567,7 @@ test("an older pick refused while a newer one is live reports the refusal with n
     });
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 0 }, { priority: 2 }]));
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("CORE-1 is closed");
+    expect(alert).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 
     await pickPriority(user, "P3");
@@ -622,7 +622,7 @@ test("an older pick refused while a newer one is live reports the refusal with n
     const alert = await within(screen.getByRole("region", { name: "Issue page" })).findByRole(
       "alert"
     );
-    expect(alert).toHaveTextContent("CORE-1 is closed");
+    expect(alert).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 
     await pickPriority(user, "P3", 1);
@@ -690,7 +690,7 @@ test("an older pick's refusal reported with no Retry stays while a save of anoth
       await status.promise;
     });
     await waitFor(() => expect(bodies(patchIssue)).toHaveLength(3));
-    expect(screen.getByRole("alert")).toHaveTextContent("CORE-1 is closed");
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(
       within(screen.getByRole("alert")).queryByRole("button", { name: "Retry" })
     ).not.toBeInTheDocument();
@@ -756,7 +756,7 @@ test("an older pick's refusal reported with no Retry ends once a save of the fie
       expect(bodies(patchIssue)).toEqual([{ priority: 3 }, { priority: 0 }, { priority: 3 }])
     );
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("CORE-1 is closed");
+    expect(alert).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(shownPriority()).toBe("P3");
 
@@ -1508,7 +1508,7 @@ test("a read sent before a pick landed that answers after a later pick's refusal
   }
 });
 
-test("a refused priority pick with no newer live pick puts back the confirmed priority and shows Dispatch's reason with Retry", async () => {
+test("a refused priority pick with no newer live pick puts back the confirmed priority and shows its fixed line with Retry", async () => {
   const patchIssue = answerIssuePatches().mockRejectedValueOnce(
     new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" })
   );
@@ -1520,7 +1520,7 @@ test("a refused priority pick with no newer live pick puts back the confirmed pr
   try {
     await pickPriority(user, "P0");
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("CORE-1 is closed");
+    expect(alert).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(cachedPriorities(client)).toEqual({ detail: 1, inbox: 1, list: 1 });
     expect(shownPriority()).toBe("P1");
@@ -1532,7 +1532,7 @@ test("a refused priority pick with no newer live pick puts back the confirmed pr
   }
 });
 
-test("a refused pick whose older pick was refused before it puts back the priority shown at the first pick, not the older pick, with Dispatch's reason and Retry, and reads the issue again", async () => {
+test("a refused pick whose older pick was refused before it puts back the priority shown at the first pick, not the older pick, with the fixed line and Retry, and reads the issue again", async () => {
   const first = Promise.withResolvers<Issue>();
   const second = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches()
@@ -1565,7 +1565,7 @@ test("a refused pick whose older pick was refused before it puts back the priori
     });
     await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 1 }, { priority: 2 }]));
     const reported = await screen.findByRole("alert");
-    expect(reported).toHaveTextContent("CORE-1 is closed");
+    expect(reported).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(within(reported).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(shownPriority()).toBe("P2");
     expect(cachedPriorities(client)).toEqual({ detail: 2, inbox: 2, list: 2 });
@@ -1580,7 +1580,7 @@ test("a refused pick whose older pick was refused before it puts back the priori
     await waitFor(() =>
       expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument()
     );
-    expect(alert).toHaveTextContent("CORE-1 is closed");
+    expect(alert).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(shownPriority()).toBe("P3");
     expect(cachedPriorities(client)).toEqual({ detail: 3, inbox: 3, list: 3 });
     await waitFor(() => expect(detailRead.mock.calls.length).toBeGreaterThan(readsBefore));
@@ -1621,7 +1621,7 @@ test("a refused pick puts back the priority of Dispatch's newest answer, another
       await save.promise.catch(() => undefined);
     });
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("CORE-1 is closed");
+    expect(alert).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
     expect(shownPriority()).toBe("P0");
     expect(cachedPriorities(client)).toEqual({ detail: 0, inbox: 0, list: 0 });
@@ -3341,7 +3341,7 @@ test("a pick refused while a later drag of its card still waits behind another c
       await pick.promise.catch(() => undefined);
     });
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("CORE-1 is closed");
+    expect(alert).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(board.shown()).toBe("P3");
     expect(cachedPriorities(client)).toMatchObject({ detail: 3, inbox: 3 });
@@ -3355,7 +3355,7 @@ test("a pick refused while a later drag of its card still waits behind another c
       claimedPick(patchIssue.mock.calls[0]?.[2].key),
       expect.objectContaining({ label: "CORE-1 moved on the board" }),
     ]);
-    expect(screen.getByRole("alert")).toHaveTextContent("CORE-1 is closed");
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(board.shown()).toBe("P3");
 
     await act(async () => {

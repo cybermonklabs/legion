@@ -1,4 +1,4 @@
-import type { ReferencedByCountV2, ReferencedByRowsV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ReferencedByCountV2, ReferencedByRowsV2 } from "@legion/contracts";
 import {
   hashKey,
   type InfiniteData,

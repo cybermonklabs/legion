@@ -116,10 +116,14 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 			given.changed = append(given.changed, id)
 			continue
 		}
-		if !retextedAlone(held, fact.Plan, id) {
-			given.nextAttempt = append(given.nextAttempt, id)
+		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil && !e.definesRefusedRole(*fact, given.stored, task, held) {
+			refused = append(refused, *refusal)
+			continue
 		}
 		given.textOnly = append(given.textOnly, id)
+	}
+	if given.issue != nil {
+		refused = append(refused, e.startedTasksMoved(*fact, *given, refused)...)
 	}
 	refused = append(refused, historicalPreparationRefusals(fact.Plan, given.changed, given.stored.MergingTasks())...)
 	if len(refused) > 0 {
@@ -128,17 +132,54 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 	return nil, nil
 }
 
-func retextedAlone(held, next plan.Plan, id string) bool {
-	at := slices.IndexFunc(held.Tasks, func(t plan.Task) bool { return t.ID == id })
-	to := slices.IndexFunc(next.Tasks, func(t plan.Task) bool { return t.ID == id })
-	if at < 0 || to < 0 {
+func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.StoredPlan, task record.PlanTask, held plan.Plan) bool {
+	if task.State != record.TaskRunning {
 		return false
 	}
-	next.Tasks = slices.Clone(next.Tasks)
-	was := held.Tasks[at]
-	next.Tasks[to].Text, next.Tasks[to].Merges, next.Tasks[to].DoesNotMerge = was.Text, was.Merges, was.DoesNotMerge
-	_, changes := plan.CompareTasks(held, next, nil)
-	return !slices.Contains(changes.Changed, id)
+	w := walkOfTask(fact.Issue, stored, task)
+	_, role, lost := w.lostWork(w.Place, e.cfg.Deployment)
+	if !lost {
+		return false
+	}
+	w.Roles = roleRows(fact)
+	if _, _, still := w.lostWork(w.Place, e.cfg.Deployment); still {
+		return false
+	}
+	named := func(r plan.PlanRole) bool { return r.Name == role }
+	kept := fact.Plan
+	kept.Roles = slices.DeleteFunc(slices.Clone(fact.Plan.Roles), named)
+	if i := slices.IndexFunc(held.Roles, named); i >= 0 {
+		kept.Roles = append(kept.Roles, held.Roles[i])
+	}
+	return plan.RunningChange(held, kept, task.Task) == nil
+}
+
+func (e *Engine) startedTasksMoved(fact intake.PlanGiven, given givenVersion, refused []plan.Refusal) []plan.Refusal {
+	var started []record.PlanTask
+	for _, task := range given.stored.Tasks {
+		if (task.State.RunningOrHeld() || task.State == record.TaskPassed) && !slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
+			started = append(started, task)
+		}
+	}
+	if len(started) == 0 {
+		return nil
+	}
+	_, _, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
+	byTask := make(map[string][]record.PlanStep, len(started))
+	for _, step := range steps {
+		byTask[step.Task] = append(byTask[step.Task], step)
+	}
+	var reasons []plan.Refusal
+	for _, task := range started {
+		from, _ := record.StepOfPlace(given.stored.Steps[task.Task], task.Place)
+		to, _ := record.StepOfPlace(byTask[task.Task], task.Place)
+		if from.Agent != to.Agent {
+			reasons = append(reasons, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
+				"task %s runs its %s as the agent %s, and this version would run it as the agent %s: stop it with stop_task before you change which agent runs it.",
+				task.Task, placeWords(task.Place), from.Agent, to.Agent)})
+		}
+	}
+	return reasons
 }
 
 func sameVersion(held record.PlanVersion, next plan.Plan) bool {

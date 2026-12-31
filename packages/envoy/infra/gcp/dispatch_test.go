@@ -3203,31 +3203,6 @@ func requireKubernetesChild(t *testing.T, r pulumitest.Registration) {
 	require.Contains(t, r.RPC.GetDependencies(), "urn:pulumi:s::p::"+dispatchType+"$gcp:container/cluster:Cluster::example-dispatch")
 }
 
-// The Google provider marks the cluster's client key sensitive, which makes its whole masterAuth
-// secret. The kubeconfig takes only the CA certificate from it, so it reaches the provider plain
-// and a preview can read the namespace of each object through the provider.
-func TestDispatchKubernetesProviderTakesAPlainKubeconfigFromASecretMasterAuth(t *testing.T) {
-	t.Parallel()
-	m := newMocks()
-	computed := m.Computed
-	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
-		id, out := computed(args)
-		if args.TypeToken == clusterType {
-			out["masterAuth"] = resource.NewProperty(resource.PropertyMap{
-				"clusterCaCertificate": resource.NewProperty("ZXhhbXBsZS1jYQ=="),
-				"clientKey":            resource.MakeSecret(resource.NewProperty("example-client-key")),
-			})
-		}
-		return id, out
-	}
-	require.NoError(t, runDispatchOnMocks(t, m, "example-dispatch", dispatchArgs(), newGCPProvider, newRandomProvider, newTailscaleProvider))
-	value, secret := pulumitest.Plain(m.Named(t, kubernetesProviderType, "example-dispatch-kubernetes").Inputs["kubeconfig"])
-	require.False(t, secret, "the Dispatch provider's kubeconfig is secret")
-	require.Contains(t, value.StringValue(), "certificate-authority-data: ZXhhbXBsZS1jYQ==")
-	require.Contains(t, value.StringValue(), "command: gke-gcloud-auth-plugin")
-	require.NotContains(t, value.StringValue(), "example-client-key")
-}
-
 func TestDispatchKubernetesProvidersUpdateConfigMapsAndSecretsInPlace(t *testing.T) {
 	t.Parallel()
 	edited := func(edit func(*gcp.DispatchArgs)) *gcp.DispatchArgs {

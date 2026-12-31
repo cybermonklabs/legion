@@ -41,9 +41,6 @@ The side that defines a shape holds its source; the other side is generated from
   A non-JSON payload or one with no exact `delivery` field requests no mode.
   A present delivery request must have an unambiguous, known string `mode`; additive fields are allowed.
 
-- The listener's `sourceSessionNamesPublisher` in `cmd/listener/source_rule.go` and TypeScript's `PUBLISHER_NAME` in `envoy-client/src/delivery.ts` read `fixtures/envoy-native/source-session.json`.
-  They trim and fold a sender's session name the same way before deciding whether it names a publisher.
-
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into the two public trees, `schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`, and `go run -tags testhooks ./cmd/dispatch openapi` into those and the test hooks' `schemas/dispatch-openapi-test-hooks/`; `scripts/gen-api.ts` renders the TypeScript from them on install and before each typecheck.
   The runtime readers of a run report receipt and its write recipients check their field names and decoded types against those generated types.
@@ -64,9 +61,6 @@ The side that defines a shape holds its source; the other side is generated from
   A positive declaration sequence takes precedence.
   At sequence zero, the consumption receipt can carry the exact observed wait from the current generation.
   The raw `wait-declaration-sequence` and `observed-wait-7` vectors exercise both the TypeScript writers and the Go reader.
-
-- An issue's statuses and an ask's urgencies are written twice by hand: `ISSUE_STATUSES` and `ASK_URGENCIES` in `src/dispatch-tools-constants.ts`, and `model.IssueStatuses` and `pmdoc.AskUrgencyChoices` in the Dispatch server.
-  `scripts/gen-go-value-lists.ts` names the pairs, so the generated Go tools take Go's list in place of a third copy, and `src/dispatch-tools.test.ts` holds each pair to the same values in the same order.
 
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
@@ -117,8 +111,6 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   A source with no row is refused, except for `agent` and an absent source, which are sender claims rather than publisher identities.
   Those two are refused on the topics under `notifications.team.program.`, where the source `program` alone passes.
   No row authorizes the listener's kept lane or delivery-exception lanes.
-  A `*` in a row stands for one project key: `dispatch` alone may stand on `private.*.notifications.dispatch.record.`, as its grant lets it, and no source on another subject under `private.`.
-  Dispatch and the Legion daemon may use `notifications.envoy.github_rate.`, which a session can follow even though it is absent from the listener's default filters.
   Each row added, removed or altered raises `PUBLISHER_SOURCE_TABLE_VERSION` and `PublisherSourceTableVersion` by one; both vector tests require the fixture's `table_version` to match.
 
 ## Import rules

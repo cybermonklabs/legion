@@ -13,7 +13,7 @@ import type {
   CreateProjectInput,
   Project,
   ProjectDefaultAssignee,
-  ProjectV2,
+  ProjectDefaultRepository,
 } from "../../api/types";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
@@ -263,8 +263,8 @@ type SettingPick<TValue> = { value: TValue };
 
 type SettingSuperseded = { superseded: true };
 
-type SettingSave<TValue> = Mutation<
-  ProjectV2 | SettingSuperseded | null,
+type SettingSave<TAnswer, TValue> = Mutation<
+  TAnswer | SettingSuperseded | null,
   Error,
   KeyedPress<SettingPick<TValue>>
 >;
@@ -277,7 +277,7 @@ interface ProjectSettingWrite<TValue> {
   submit: (value: TValue) => void;
 }
 
-function useProjectSettingWrite<TValue, TRows>({
+function useProjectSettingWrite<TAnswer extends object, TValue, TRows>({
   label,
   project,
   queryKey,
@@ -289,24 +289,24 @@ function useProjectSettingWrite<TValue, TRows>({
   label: (value: TValue) => string;
   project: string;
   queryKey: QueryKey;
-  save: (value: TValue, bounds: WriteBounds) => Promise<ProjectV2>;
+  save: (value: TValue, bounds: WriteBounds) => Promise<TAnswer>;
   setting: string;
-  store: (rows: TRows | undefined, saved: ProjectV2) => TRows | undefined;
+  store: (rows: TRows | undefined, saved: TAnswer) => TRows | undefined;
   what: string;
 }): ProjectSettingWrite<TValue> {
-  const method = "PATCH";
+  const method = "PUT";
   const queryClient = useQueryClient();
   const mutationKey = [`project-${setting}`, project];
-  const mutation = useKeyedWrite<ProjectV2 | SettingSuperseded, SettingPick<TValue>>({
+  const mutation = useKeyedWrite<TAnswer | SettingSuperseded, SettingPick<TValue>>({
     mutationKey,
     scope: { id: `project-${setting}:${project}` },
     gcTime: Number.POSITIVE_INFINITY,
     inline: true,
     label: (pick) => label(pick.value),
     method,
-    write: async (pick, bounds): Promise<ProjectV2 | SettingSuperseded> => {
+    write: async (pick, bounds): Promise<TAnswer | SettingSuperseded> => {
       const waiting = findMutations(queryClient, { exact: true, mutationKey, status: "pending" });
-      const last = waiting.at(-1) as SettingSave<TValue> | undefined;
+      const last = waiting.at(-1) as SettingSave<TAnswer, TValue> | undefined;
       if (last?.state.variables?.variables !== pick) {
         return { superseded: true };
       }
@@ -334,7 +334,7 @@ function useProjectSettingWrite<TValue, TRows>({
   const saves = useKeyedMutationState({
     filters: { exact: true, mutationKey },
     select: (save) => {
-      const { state } = save as SettingSave<TValue>;
+      const { state } = save as SettingSave<TAnswer, TValue>;
       return { error: state.error, pick: state.variables?.variables, status: state.status };
     },
   });
@@ -352,7 +352,7 @@ function useProjectSettingWrite<TValue, TRows>({
           : apiErrorMessage(error, `Couldn't update ${what}.`),
     retry: () => {
       const newestSave = findMutations(queryClient, { exact: true, mutationKey }).at(-1) as
-        | SettingSave<TValue>
+        | SettingSave<TAnswer, TValue>
         | undefined;
       const press = newestSave?.state.status === "error" ? newestSave.state.variables : undefined;
       if (press === undefined) {
@@ -368,19 +368,18 @@ function useProjectSettingWrite<TValue, TRows>({
 }
 
 function useDefaultAssigneeWrite(project: string): ProjectSettingWrite<string> {
-  return useProjectSettingWrite<string, ProjectDefaultAssignee[]>({
+  return useProjectSettingWrite<ProjectDefaultAssignee, string, ProjectDefaultAssignee[]>({
     label: (assignee) => `${project}'s default assignee ${assignee}`,
     project,
     queryKey: projectDefaultAssigneesQuery().queryKey,
-    save: (assignee, bounds) => api.patchProject(project, { default_assignee: assignee }, bounds),
+    save: (assignee, bounds) => api.putProjectDefaultAssignee(project, { assignee }, bounds),
     setting: "default-assignee",
     store: (rows, saved) => {
-      const { default_assignee: assignee, key } = saved;
-      if (rows === undefined || assignee === undefined) {
+      if (rows === undefined) {
         return rows;
       }
-      const others = rows.filter((row) => row.project !== key);
-      return [...others, { assignee, project: key }];
+      const others = rows.filter((row) => row.project !== saved.project);
+      return [...others, saved];
     },
     what: "the default assignee",
   });
@@ -537,24 +536,22 @@ function DefaultRepositoryCell({
 }
 
 function useDefaultRepositoryWrite(project: string): ProjectSettingWrite<string | null> {
-  return useProjectSettingWrite<string | null, Project[]>({
+  return useProjectSettingWrite<ProjectDefaultRepository, string | null, Project[]>({
     label: (repo) =>
       repo === null
         ? `${project}'s default repository cleared`
         : `${project}'s default repository ${repo}`,
     project,
     queryKey: projectsQuery().queryKey,
-    save: (repo, bounds) => api.patchProject(project, { default_repository: repo }, bounds),
+    save: (repo, bounds) => api.putProjectDefaultRepository(project, { repo }, bounds),
     setting: "default-repository",
     store: (rows, saved) =>
-      rows?.map((row) =>
-        row.key === saved.key ? withDefaultRepo(row, saved.default_repository) : row
-      ),
+      rows?.map((row) => (row.key === saved.project ? withDefaultRepo(row, saved.repo) : row)),
     what: "the default repository",
   });
 }
 
-function withDefaultRepo(project: Project, repo: string | undefined): Project {
+function withDefaultRepo(project: Project, repo: string | null): Project {
   const { default_repo: _previous, ...rest } = project;
-  return repo === undefined ? rest : { ...rest, default_repo: repo };
+  return repo === null ? rest : { ...rest, default_repo: repo };
 }

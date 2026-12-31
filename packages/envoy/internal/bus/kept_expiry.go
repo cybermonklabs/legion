@@ -74,15 +74,13 @@ func KeepOf(subject string, header nats.Header) Keep {
 	if keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader)); ok {
 		keep.For, keep.Key = keepFor, header.Get(KeptKeepKeyHeader)
 	}
-	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && OriginHeaderTrusted(subject) {
+	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && originHeaderTrusted(subject) {
 		keep.Origin = origin
 	}
 	return keep
 }
 
-// OriginHeaderTrusted reports whether KeepOf takes the origin of a message stored on subject from
-// its header: on the three-token agent subject and the listener's own lanes.
-func OriginHeaderTrusted(subject string) bool {
+func originHeaderTrusted(subject string) bool {
 	if session, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix); agent {
 		return session != "" && !strings.Contains(session, ".")
 	}

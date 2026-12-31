@@ -266,6 +266,49 @@ func TestReadRoomHeadAnswersEveryRowState(t *testing.T) {
 	})
 }
 
+type heldDecisions struct {
+	mu      sync.Mutex
+	armed   string
+	reached chan struct{}
+	release chan struct{}
+	decided chan string
+}
+
+func watchDecisions(t *testing.T, service *Service) *heldDecisions {
+	t.Helper()
+	decisions := &heldDecisions{decided: make(chan string, 256)}
+	service.catchUps.decided = func(room string) {
+		decisions.mu.Lock()
+		held := decisions.armed == room
+		reached, release := decisions.reached, decisions.release
+		if held {
+			decisions.armed = ""
+		}
+		decisions.mu.Unlock()
+		if held {
+			close(reached)
+			<-release
+		}
+		select {
+		case decisions.decided <- room:
+		default:
+			t.Errorf("the test read no decision note for %s", room)
+		}
+	}
+	return decisions
+}
+
+func (d *heldDecisions) hold(t *testing.T, room string) (reached <-chan struct{}, release func()) {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.armed, d.reached, d.release = room, make(chan struct{}), make(chan struct{})
+	held, once := d.release, sync.Once{}
+	release = func() { once.Do(func() { close(held) }) }
+	testcleanup.Add(t, release)
+	return d.reached, release
+}
+
 func holdCatchUpLane(t *testing.T, service *Service) (release func()) {
 	t.Helper()
 	service.catchUps.mu.Lock()

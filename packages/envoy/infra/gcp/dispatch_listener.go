@@ -27,7 +27,6 @@ func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, l
 		SenderMessageBurst:      s.senderMessageBurst,
 		StreamsOperatorMade:     s.streamsOperatorMade,
 		ConsumerNames:           s.consumerNames,
-		SourceCheck:             s.sourceCheck,
 	}).Env([]string{url})
 	if err != nil {
 		var input *core.InputError

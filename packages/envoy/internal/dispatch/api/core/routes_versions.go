@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -32,7 +33,6 @@ type Successor struct {
 	Path    map[string]string
 	Deleted bool
 	None    string
-	Threads string
 }
 
 func SuccessorIs(method, target string, bindings ...string) Successor {
@@ -56,12 +56,6 @@ func DeletedFor(method, target string, bindings ...string) Successor {
 
 func (next Successor) WhenNone(pattern string) Successor {
 	next.None = pattern
-	return next
-}
-
-// ThreadsAt names the route that answers ?order=activity of a list whose other forms next answers.
-func (next Successor) ThreadsAt(pattern string) Successor {
-	next.Threads = pattern
 	return next
 }
 
@@ -323,6 +317,9 @@ func (route ApiRoute) ShapeForAPI() RouteShape {
 	}
 	if !route.Columns {
 		return shape
+	}
+	if route.RefusalFormForAPI() == apirefusal.V2Problem && slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.ArtifactDeleted }) {
+		shape.Refusals = append(slices.Clone(shape.Refusals), RouteAnswer{Status: apicode.ArtifactDeleted.Status(), Body: ArtifactDeletedBody{}})
 	}
 	shape.Params = route.Query
 	switch route.Body.Kind {

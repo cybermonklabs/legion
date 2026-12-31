@@ -770,7 +770,7 @@ var IssueRowStatements = func() map[IssueRowForm]string {
 
 func IssueRowFormAt(ctx context.Context, progress bool) IssueRowForm {
 	_, atCut := asof.CutFrom(ctx)
-	return IssueRowForm{Progress: progress, AtCut: atCut, Eligibility: ContextAPIVersion(ctx) == ApiV2 && !JudgeCalls(ctx)}
+	return IssueRowForm{Progress: progress, AtCut: atCut, Eligibility: ContextAPIVersion(ctx) == ApiV2}
 }
 
 func (form IssueRowForm) Scan(row pgx.Row) (model.Issue, model.IssueProgress, error) {

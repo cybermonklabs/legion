@@ -269,18 +269,12 @@ function lastErrorOf(row: unknown): string {
 }
 
 await runCase("the-source-takes-the-notes", async () => {
-  const sources = `/api/v2/projects/${project}/architecture-sources`;
-  const source = `${sources}/${repo}`;
+  const source = `/api/v1/projects/${project}/architecture-sources/${repo}`;
   await asPerson("PUT", source, { branch });
   note(`PUT ${source} {"branch":"${branch}"}: 200`);
-  const rowOf = (page: unknown): unknown => {
-    const rows = member(page, "items");
-    return Array.isArray(rows) ? rows.find((row) => member(row, "repo") === repo) : undefined;
-  };
-  const synced = rowOf(
-    await asPerson("POST", `/api/v2/projects/${project}/architecture-syncs`, { repos: [repo] })
-  );
-  const listed = rowOf(await asPerson("GET", sources));
+  const synced = await asPerson("POST", `${source}/sync`);
+  const rows = await asPerson("GET", `/api/v1/projects/${project}/architecture-sources`);
+  const listed = Array.isArray(rows) ? rows.find((row) => member(row, "repo") === repo) : undefined;
   facts.commit = String(member(listed ?? synced, "last_commit"));
   facts.lastError = lastErrorOf(listed ?? synced);
   keepFacts();

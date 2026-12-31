@@ -521,16 +521,10 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
 					}
 					if change.Actor.Kind == "session" && !change.DaemonActor {
-						fact.ActorSession, fact.StatusRole, fact.ManagingParentPark = change.Actor.ID, change.StatusRole, change.ManagingParentPark
-						if change.Parks {
-							fact.StatusMoveSeq = change.Seq
-						}
+						fact.ActorSession, fact.StatusRole = change.Actor.ID, change.StatusRole
 					}
 					if change.Requester != "" {
 						fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
-					}
-					if change.Parks {
-						fact.ParkSeq = change.Seq
 					}
 				}
 			}

@@ -12,5 +12,3 @@ type LensReadForTest = lensRead
 type NodeLensesForTest = nodeLenses
 
 type ReferenceReadForTest = ReferenceRead
-
-type ReferencesV2ForTest = referencesV2

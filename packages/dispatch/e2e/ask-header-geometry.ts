@@ -212,10 +212,6 @@ export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[
       right: Math.max(...rects.map((rect) => rect.right)),
       top: Math.min(...rects.map((rect) => rect.top)),
     });
-    const drawnFrames = (part: Element): Element[] =>
-      getComputedStyle(part).display === "contents"
-        ? [...part.children].flatMap(drawnFrames)
-        : [part];
     const extent = (field: Element) => {
       let drawnWidth = 0;
       let whole = 0;
@@ -246,9 +242,7 @@ export async function readHeader(reads: readonly HeaderRead[]): Promise<Reading[
       const fail = (message: string) => {
         failures.push(message);
       };
-      const frames = drawnFrames(root);
-      if (frames.length === 0) throw new Error(`${say(root)} stands around no drawn part`);
-      const head = spanOf(frames.map((frame) => boxOf(frame.getBoundingClientRect())));
+      const head = boxOf(root.getBoundingClientRect());
       const all = parts(root);
 
       for (const [index, a] of all.entries()) {

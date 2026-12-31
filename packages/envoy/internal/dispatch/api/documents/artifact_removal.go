@@ -191,7 +191,7 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	event, err := s.AppendCausingEvent(ctx, tx, model.ArtifactRemoved.New(
-		core.OwnerForArtifact(artifact).Event(actor), actor, model.ArtifactRemovalEventPayload{Artifact: artifact},
+		core.OwnerForArtifact(artifact).Event("", actor, nil), actor, model.ArtifactRemovalEventPayload{Artifact: artifact},
 	), goneNode)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

@@ -678,9 +678,8 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
-	var caller githubapi.Reader
 	if database := r.ctx.apiDeps.Store; database != nil {
-		reader, err := api.ReadGitHubReader(req.Context(), database, login)
+		restricted, err := access.RestrictedMember(req.Context(), database, login)
 		if err != nil {
 			if !accesslog.ClosedByClient(w, err) {
 				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", apirefusal.LogFields(err)...)
@@ -688,15 +687,12 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 			apirefusal.Write(w, req, routeRefusalForm(req), apicode.InternalError, "the GitHub proxy could not read what kind of member its caller is")
 			return
 		}
-		if reader.Restricted() {
+		if restricted {
 			apirefusal.Write(w, req, routeRefusalForm(req), apicode.RestrictedMember, "the GitHub proxy is served to no restricted member")
 			return
 		}
-		if !reader.SeesEverything() {
-			caller = reader
-		}
 	}
-	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, r.ctx.gitHubFacts, caller)
+	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, r.ctx.gitHubFacts)
 }
 
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {

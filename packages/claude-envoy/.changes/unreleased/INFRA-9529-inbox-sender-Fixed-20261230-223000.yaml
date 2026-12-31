@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The inbox of a session that records its messages names each message's sender as the card does. A message
-  with no `source`, whose `source_session` was absent or a publisher's name such as `github`, stood in
-  that inbox with an empty sender. It is now listed under `agent`.
-time: 2026-12-30T22:30:00Z
-custom:
-    Issue: INFRA-9529

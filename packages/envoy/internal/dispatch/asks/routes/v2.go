@@ -225,9 +225,8 @@ func (h *Routes) source(ctx context.Context, caller Caller, named string) (askin
 	return source, err
 }
 
-// GetV2 reads an ask on /api/v2. The answer names the document the ask is on only where namesDocument
-// is set.
-func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Query, namesDocument bool) {
+// GetV2 reads an ask on /api/v2.
+func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Query) {
 	caller, ok := h.caller(w, r)
 	if !ok {
 		return
@@ -253,9 +252,6 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
-	}
-	if !namesDocument {
-		found.Asks[0].Document = nil
 	}
 	rows, err := finishedV2(r.Context(), found, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
 	if err == nil {

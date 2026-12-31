@@ -7,10 +7,9 @@ load("//bazel/go:defs.bzl", "anchored")
 def go_test_by_hand(name, of, tests, visibility = None):
     """Build of's package's tests into a binary that runs only tests, started with `bazel run`.
 
-    It is for tests that read what no input of a test target declares: a database or a server that
-    the shell's environment names, such as a seeded measurement database, or a machine of a kind
-    that no test runner is, such as a container with a memory limit or a real sudo rule. No test
-    target can hold such a test. The target is no test, so no test run selects it, and `bazel run`
+    It is for tests that read a database or a server that the shell's environment names, such as
+    a seeded measurement database: no test target can hold such a test, since its result reads
+    what no input declares. The target is no test, so no test run selects it, and `bazel run`
     gives it the shell's environment. `<name>_binary` compiles the sources, dependencies, data,
     x_defs, gc_goopts and gotags of of's Go build: `<of>_inner` where of is a wrapper (an sh_test,
     service_test or timed_service_test) whose inner is tagged ci-inner, else of, the rule defs.bzl's

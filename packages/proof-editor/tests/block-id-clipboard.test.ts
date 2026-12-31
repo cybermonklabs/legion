@@ -298,7 +298,7 @@ describe("a grid paste", () => {
     });
   });
 
-  test("a saved copy of a row pasted onto selected cells once the row is deleted gives the copies new ids and brings the comment back", async () => {
+  test("a saved copy of a row pasted onto selected cells once the row is deleted gives the copies new ids and no comment", async () => {
     await withEditor(GRID, ({ view }) => {
       const id = commentOnText(view, "A2");
       const source = [cellIdsAt(view, 1, 0), cellIdsAt(view, 1, 1)].flatMap((ids) => [
@@ -315,8 +315,7 @@ describe("a grid paste", () => {
 
       expect(rowOf(view, 1).textContent).toBe("A1A2");
       for (const held of source) expect(holdersOf(view.state.doc, held ?? "")).toEqual([]);
-      expect(markedText(rowOf(view, 1).child(1), id)).toBe("A2");
-      expect(markedText(view.state.doc, id)).toBe("A2");
+      expect(markedText(view.state.doc, id)).toBe("");
     });
   });
 
@@ -620,7 +619,7 @@ describe("a grid paste", () => {
     });
   });
 
-  test("a cut of cells pasted, the paste undone, and pasted again gives new ids and brings the comment back", async () => {
+  test("a cut of cells pasted, the paste undone, and pasted again gives new ids and no comment", async () => {
     await withEditor(GRID, ({ view, press }) => {
       const id = commentOnText(view, "A2");
       const cut = [cellIdsAt(view, 1, 0).paragraph, cellIdsAt(view, 1, 1).paragraph];
@@ -636,8 +635,7 @@ describe("a grid paste", () => {
 
       expect(rowOf(view, 2).textContent).toBe("A1A2");
       for (const paragraph of cut) expect(holdersOf(view.state.doc, paragraph ?? "")).toEqual([]);
-      expect(markedText(rowOf(view, 2).child(1), id)).toBe("A2");
-      expect(markedText(view.state.doc, id)).toBe("A2");
+      expect(markedText(view.state.doc, id)).toBe("");
     });
   });
 });
@@ -715,7 +713,7 @@ describe("a plain-text paste", () => {
     });
   });
 
-  test("a cut pasted as plain text, then its HTML pasted, keeps the written id on the first paste and gives the second a new id and the comment", async () => {
+  test("a cut pasted as plain text, then its HTML pasted, keeps the written id on the first paste and gives the second a new id and no comment", async () => {
     await withEditor(`${DOCUMENT}\n${CALLOUT}`, ({ view }) => {
       const { pos } = blockOf(view.state.doc, "Mine.");
       const { id } = comment(view, "Mine", BY, "", { from: pos + 2, to: pos + 6 });
@@ -733,8 +731,7 @@ describe("a plain-text paste", () => {
       ]);
       expect(idOf(view.state.doc, "Mine.", 0)).toBe("k");
       expect(idOf(view.state.doc, "Mine.", 1)).not.toBe("k");
-      expect(markedText(blockOf(view.state.doc, "Mine.", 1).node, id as string)).toBe("Mine");
-      expect(markedText(view.state.doc, id as string)).toBe("Mine");
+      expect(markedText(view.state.doc, id as string)).toBe("");
     });
   });
 

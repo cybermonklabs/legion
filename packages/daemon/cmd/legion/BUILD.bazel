@@ -4,7 +4,6 @@
 # gazelle:exclude prepush_fixture.go
 # gazelle:exclude legion_dependencies_test.go
 
-load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load(":harness_boundary.bzl", "harness_boundary_tests")
 
@@ -14,14 +13,6 @@ TLS_TESTS = [
     "TestTheLauncherCommandRefusesAWSSStreamItCannotVerifyBeforeItDials",
     "TestTheLauncherCommandTrustsOnlyTheCABundleItIsGiven",
 ]
-
-# The installed leak checker case skips unless LEGION_TEST_SHARED_GH_CHECK names the checker.
-# keep
-LEAK_CHECK_TESTS = ["TestNumberedPullRequestsWithTheInstalledLeakChecker"]
-
-# Its rows with a stand-in checker run in legion_leak_check_standin_test, a small part.
-# keep
-LEAK_CHECK_STANDIN_TESTS = ["TestNumberedPullRequestsWithAStandInLeakChecker"]
 
 # keep
 CI_FILE_TESTS = [
@@ -181,7 +172,7 @@ go_test(
     args = [
         "-test.parallel=4",
         "-test.skip",
-        anchored(TLS_TESTS + CI_FILE_TESTS + LEAK_CHECK_STANDIN_TESTS),
+        anchored(TLS_TESTS + CI_FILE_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/cmd/legion/legion_test.tsv",
     data = glob(["testdata/**"]) + glob(
@@ -370,41 +361,6 @@ go_test_part(
         "jj",
         "tmux",
     ],
-)
-
-# The stand-in checks run in pull request CI even when the installed checker is absent.
-go_test_part(
-    name = "legion_leak_check_standin_test",
-    size = "small",
-    timeout = "short",
-    of = "legion_test",
-    args = [
-        "-test.run",
-        anchored(LEAK_CHECK_STANDIN_TESTS),
-    ],
-    deadline = 60,
-    tags = ["x86_64"],
-    tools = [
-        "codex",
-        "gh",
-        "git",
-        "go",
-        "jj",
-        "tmux",
-    ],
-)
-
-# On demand: TestNumberedPullRequestsWithTheInstalledLeakChecker runs the shared leak checker that
-# pods install from a private repository (internal/leakguard/install.go), and that
-# LEGION_TEST_SHARED_GH_CHECK names; no test target can hold it, and this repository does not copy
-# it. Where it is installed, run
-# `LEGION_TEST_SHARED_GH_CHECK=<its path> bazel run //packages/daemon/cmd/legion:legion_leak_check`.
-# Its rows run in CI with a stand-in checker (TestNumberedPullRequestsWithAStandInLeakChecker).
-# keep
-go_test_by_hand(
-    name = "legion_leak_check",
-    of = "legion_test",
-    tests = LEAK_CHECK_TESTS,
 )
 
 go_tagged_test(

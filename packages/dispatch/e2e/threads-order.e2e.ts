@@ -8,7 +8,7 @@ import { drawer } from "./inbox-drawer";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, test } from "./test";
 import {
   collapsedParts,
   DECISION_BLOCK,
@@ -120,28 +120,6 @@ test("a margin thread and the Conversation show every reply in the chosen order"
   }
 });
 
-async function expectOrderAndHeldBox(
-  page: Page,
-  body: Locator,
-  expected: readonly string[],
-  what: string
-): Promise<void> {
-  const { box: inThread, ...parts } = collapsedParts(
-    body,
-    4,
-    body.getByRole("textbox", { name: "Reply" })
-  );
-  expect(await verticalOrder(parts), what).toEqual(expected);
-  await expect(inThread, `${what}: a Reply box among the thread's turns`).toHaveCount(0);
-  const boxes = inboxPane(page).getByRole("textbox", { name: "Reply" });
-  await expect(boxes, `${what}: the column's Reply boxes`).toHaveCount(1);
-  await expect(boxes, what).toBeVisible();
-  expect(
-    await boxes.evaluate((box) => box.closest("[data-held-foot]") !== null),
-    `${what}: its box stands in the foot held at the column's bottom`
-  ).toBe(true);
-}
-
 test("the Inbox's pane, its reading view and the drawer's card read a thread in the chosen order, and keep it over a reload", async ({
   browser,
 }) => {
@@ -156,12 +134,14 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
 
     await setThreadOrder(page, "oldest");
     let body = await openInPane(page, id);
-    await expectOrderAndHeldBox(
-      page,
-      body,
-      ["root", "fold", "reply-5", "reply-6"],
-      "the pane, oldest first"
-    );
+    const box = body.getByRole("textbox", { name: "Reply" });
+    expect(await verticalOrder(collapsedParts(body, 4, box))).toEqual([
+      "root",
+      "fold",
+      "reply-5",
+      "reply-6",
+      "box",
+    ]);
     expect(
       await inboxPane(page).evaluate((pane, text) => {
         let scroller = pane;
@@ -184,19 +164,24 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
 
     await setThreadOrder(page, "newest");
     body = await openInPane(page, id);
-    const newest = ["root", "reply-6", "reply-5", "fold"];
-    await expectOrderAndHeldBox(page, body, newest, "the pane, newest first");
+    expect(
+      await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
+    ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
 
     await page.reload();
     body = await openInPane(page, id);
-    await expectOrderAndHeldBox(page, body, newest, "the pane, newest first, after a reload");
+    expect(
+      await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
+    ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
 
     await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await page.goto("/");
     await selectRow(page, id);
     body = inboxPane(page).locator("[data-inbox-thread-body]");
     await expect(page.getByTestId("inbox-reading-view")).toBeVisible();
-    await expectOrderAndHeldBox(page, body, newest, "the reading view, newest first");
+    expect(
+      await verticalOrder(collapsedParts(body, 4, body.getByRole("textbox", { name: "Reply" })))
+    ).toEqual(["root", "box", "reply-6", "reply-5", "fold"]);
     await openAgents(page);
     await page.keyboard.press("i");
     const card = drawer(page).locator(`[data-inbox-row="${id}"] [data-inbox-thread-body]`);

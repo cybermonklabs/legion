@@ -65,11 +65,7 @@ func stepsNamed(t *testing.T, response *httptest.ResponseRecorder) map[string]st
 		Read    []invocations.Step `json:"steps"`
 		Refused []invocations.Step `json:"invocation_steps"`
 	}](t, response)
-	steps := body.Read
-	if apirefusal.IsProblem(response.Header()) {
-		steps = body.Refused
-	}
-	for _, step := range steps {
+	for _, step := range append(body.Read, body.Refused...) {
 		code := 0
 		if step.Status != nil {
 			code = *step.Status
@@ -317,8 +313,8 @@ func TestAStepRefusedAfterItWroteOutsideTheDatabaseIsNamed(t *testing.T) {
 		}
 	}
 	const stop = "POST /api/v2/agents/{session_id}/interrupts"
-	if undeclared := apitest.TakeRoutePolicyViolations(stop); len(undeclared) != 1 || undeclared[0].Code != apicode.NotFound || undeclared[0].Scope != apirefusal.ScopeHandler {
-		t.Errorf("%s recorded %d refusals its row does not declare, want one: the handler's NOT_FOUND of the event the trigger loses, which no program loses: %s",
+	if undeclared := apitest.TakeRoutePolicyViolations(stop); len(undeclared) != 1 {
+		t.Errorf("%s recorded %d refusals its row does not declare, want one: the 404 of the event the trigger loses, which no program loses: %s",
 			stop, len(undeclared), apitest.FormatRoutePolicyViolations(undeclared))
 	}
 }

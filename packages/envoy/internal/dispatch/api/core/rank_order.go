@@ -31,7 +31,7 @@ func rankOrderProjects(ctx context.Context, q Queryer, seeds []string) ([]string
 func rankOrderOwners(projects []string, actor model.Actor) []model.Event {
 	owners := make([]model.Event, len(projects))
 	for index, project := range projects {
-		owners[index] = ProjectOwner(project).Event(actor)
+		owners[index] = ProjectOwner(project).Event("", actor, nil)
 	}
 	return owners
 }

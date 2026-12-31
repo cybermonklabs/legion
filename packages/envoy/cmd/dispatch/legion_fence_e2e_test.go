@@ -124,7 +124,7 @@ func (s *servedFence) daemonWrite(t *testing.T, project, method, path, epoch str
 
 func (s *servedFence) raise(t *testing.T, project string, epoch int64) {
 	t.Helper()
-	answer := s.daemonWrite(t, project, http.MethodPut, "/api/v2/projects/"+project+"/legion/fence", "", nil, encodedBody(t, map[string]any{"epoch": epoch}))
+	answer := s.daemonWrite(t, project, http.MethodPut, "/api/v1/projects/"+project+"/legion/fence", "", nil, encodedBody(t, map[string]any{"epoch": epoch}))
 	var fence struct {
 		Project string `json:"project"`
 		Epoch   int64  `json:"epoch"`

@@ -227,7 +227,6 @@ func TestV2LogPositions(t *testing.T) {
 			"GET /api/v2/events":                    {Field: "id", Type: "integer"},
 			"GET /api/v2/references":                {Field: "source_seq", Type: "integer"},
 			"GET /api/v2/me/threads":                {Field: "dismissed_at,thread_id", Type: "time,id"},
-			"GET /api/v2/issues/{key}/ask-threads":  {Field: "last_activity_at,id", Type: "time,id"},
 			"GET /api/v2/comments/{id}/corrections": {Field: "edited_at,id", Type: "time,id"},
 			"GET /api/v2/messages/{id}/corrections": {Field: "edited_at,id", Type: "time,id"},
 		} {

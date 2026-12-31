@@ -575,15 +575,6 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			next = message.Sequence + 1
 			continue
 		}
-		if judged := judgeSource(cfg, message.Subject, message.Keep.Origin, message.Data); judged.reason != "" {
-			path := originCopyTakeover
-			if handover {
-				path = originCopyHandover
-			}
-			cfg.reportSourceRefusal(path, record.Previous, record.Role, message.Subject, message.MsgID, "", message.Sequence, judged)
-			next = message.Sequence + 1
-			continue
-		}
 		frame, kind := takenMessage(message, record, handover, base)
 		if kind == takenForged {
 			refuseStoredFrame(cfg, message.Subject, message.Data, copyrules.ForgedTopic)

@@ -181,40 +181,6 @@ func approvalLogEvent(seq int) json.RawMessage {
 	return logEvent(seq, "artifact.approved", "user", `{"artifact_id":"art-1","version":1}`)
 }
 
-// TestNewestParkUpToReadsTheStatusTheIssueWasCreatedAt: an issue created at triage stands parked from
-// its creation, so its move to backlog is a move between two parked statuses and no park (Dispatch's
-// stopCauseOf), as existingHoldOf reads the log. An issue created at todo and moved to backlog is the
-// control: that move is the park.
-func TestNewestParkUpToReadsTheStatusTheIssueWasCreatedAt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, created string
-		want          int64
-	}{
-		{name: "created at triage, then moved to backlog", created: "triage"},
-		{name: "control: created at todo, then moved to backlog", created: "todo", want: 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			events := []json.RawMessage{
-				statusLogEvent(1, "issue.created", tc.created, "an issue"),
-				logEvent(2, "issue.updated", "user", `{"key":"LEGION-755","status":"backlog","title":"an issue","labels":["legion"],"changed":["status"]}`),
-			}
-			park, _, err := NewestParkUpTo(events, "", 2)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got int64
-			if park != nil {
-				got = park.Seq
-			}
-			if got != tc.want {
-				t.Errorf("NewestParkUpTo of an issue %s = a park at %d, want %d (0 is none)", tc.name, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestStatusChangedAfterIsTheFirstLaterIssueEventOfAnotherStatus(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

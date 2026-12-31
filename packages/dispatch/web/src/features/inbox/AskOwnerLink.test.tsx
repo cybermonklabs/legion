@@ -55,23 +55,6 @@ test("a phone strip's issue owner has hidden floor and minimum measures and keep
   }
 });
 
-test("a phone strip's card title keeps the strip's reserved room and names the whole issue", () => {
-  const key = "HOLD-1";
-  const fullName = `${key} ${LONG_TITLE}`;
-  const view = render(
-    <MemoryRouter>
-      <AskOwnerLink cardTitle fitStrip owner={{ issue: { key, title: LONG_TITLE } }} />
-    </MemoryRouter>
-  );
-  try {
-    const link = view.getByRole("link", { name: fullName });
-    expect(link.getAttribute("title")).toBe(fullName);
-    expect(link.querySelector('[data-strip-size="T…"]')).toHaveAttribute("aria-hidden", "true");
-  } finally {
-    view.unmount();
-  }
-});
-
 test("a phone strip keeps an opening emoji whole in both owner measures", () => {
   const view = render(
     <MemoryRouter>

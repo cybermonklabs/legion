@@ -206,7 +206,7 @@ test("the answer's Send comes back enabled with its error", async () => {
     expect(send).toHaveFocus();
 
     refused.reject(new ApiError(400, { code: "ANSWER_INPUT", error: "The answer was refused" }));
-    expect(await view.findByRole("alert")).toHaveTextContent("The answer was refused");
+    expect(await view.findByRole("alert")).toHaveTextContent("Could not save your answer.");
     expect(heldNotDisabled(send, "Answer")).toBe(false);
     expect(send).toHaveTextContent("Answer");
     expect(send).toHaveFocus();

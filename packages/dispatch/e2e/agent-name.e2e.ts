@@ -17,7 +17,7 @@ import {
   untitledShort,
 } from "./agent-name";
 import { setLiveSessions, setSessionLive } from "./agents";
-import { askCard, openCardMore } from "./inbox-pane";
+import { askCard } from "./inbox-pane";
 import { devices, expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -62,20 +62,18 @@ test("Claimed by, a Conversation turn, an Inbox ask card and a margin comment sh
     ] as const) {
       const card = await askCard(page, askId);
       await expectAgent(card, id, { name, running });
-      const live = card
-        .locator("[data-ask-byline] [data-byline-name]")
-        .getByRole("link", { exact: true, name });
-      await expect(live).toBeVisible();
+      const live = card.getByRole("link", {
+        exact: true,
+        name: `Open live conversation with ${name}`,
+      });
       await expect(live).toHaveAttribute("href", livePath(id));
       expect(await live.evaluate((link) => link.closest("button") === null)).toBe(true);
-      const more = card.locator("[data-ask-card-head] [data-ask-more]");
-      await expect(more).toHaveAttribute("aria-expanded", "false");
-      const handles = await openCardMore(card);
       await expect(
-        handles.getByRole("menuitem", { exact: true, name: `Copy session ID ${id}` })
+        card.getByRole("button", {
+          expanded: false,
+          name: new RegExp(name.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")),
+        })
       ).toBeVisible();
-      await page.keyboard.press("Escape");
-      await expect(handles).toBeHidden();
     }
 
     await page.goto(`/issues/${seeded.runIssue}/spec`);
@@ -180,11 +178,12 @@ test("on a phone the ask card's asker reads its whole name beside the live link,
     await page.goto("/");
     const card = await askCard(page, seeded.runAsk);
     await expect(card.getByTestId(`turn-${seeded.runAsk}`)).toHaveCount(0);
+    await expect(
+      card.getByRole("link", { exact: true, name: `Open live conversation with ${runCurrent}` })
+    ).toBeVisible();
     const name = card
-      .locator("[data-ask-byline] [data-byline-name]")
-      .getByRole("link", { exact: true, name: runCurrent });
-    await expect(name).toBeVisible();
-    await expect(name).toHaveAttribute("href", livePath(runId));
+      .getByRole("button", { expanded: false, name: /Running agent \(current\)/ })
+      .locator(`[title="${runCurrent} · ${runId}"]`);
     await expect(name).toHaveText(runCurrent);
     const fits = await name.evaluate((element) => ({
       client: element.clientWidth,

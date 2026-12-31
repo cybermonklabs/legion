@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -129,6 +130,28 @@ func TestAFailedClaimOfThePlansOneTaskHoldsNothingAndItsRetryNamesThePullRequest
 	}
 	if retries := startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing); len(retries) != 1 || !retriedBy(t, retries, root.Key, "reviewer", "42") {
 		t.Fatalf("the reviewer's starts of %s in reviewing = %+v, want the one retry of a's agent reviewer, naming the pull request #42", root.Key, retries)
+	}
+}
+
+func TestAVersionThatChangesTheTaskOfAnIssueHeldAtTheReleaseIsRefusedAsBefore(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Testing)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
+	holdFrom(t, pool, root.Key, phase.Testing)
+	apply := applyFacts(t, pool, engine)
+	steps := taskOf(t, pool, engine, root.Key)
+
+	result := apply("plan:LEGION-208:1:plan-artifact:3", laterVersion(t, root.Key, root.Generation, 3,
+		givenTask(t, "Build the widget.", "implementer", "reviewer")))
+
+	if want := runningRefusal(); !reflect.DeepEqual(result.Refusal, want) {
+		t.Fatalf("a version that changes the steps of held task a = %+v, want %+v: a held task is changed only in its text", result.Refusal, want)
+	}
+	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), "")
+	if task := taskOf(t, pool, engine, root.Key); task.PlanVersion != steps.PlanVersion {
+		t.Fatalf("task a after the refused version is of version %d, want %d: the refusal writes nothing", task.PlanVersion, steps.PlanVersion)
 	}
 }
 

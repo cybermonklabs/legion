@@ -2,7 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { ApiError } from "../../api/client";
-import type { Artifact, ArtifactApproval } from "../../api/types";
+import type { Artifact, ArtifactApproval, AskApproval, AskApprovalDocument } from "../../api/types";
 import {
   focusOnHeldControlLanding,
   pressOfWrite,
@@ -63,6 +63,22 @@ export function approvalRefusalRead(artifact: Pick<Artifact, "approval" | "id">)
   };
 }
 
+export function approvalDocuments(
+  approval: AskApproval | undefined
+): readonly AskApprovalDocument[] {
+  if (approval === undefined) return [];
+  const { documents } = approval;
+  if (documents !== null && documents !== undefined && documents.length > 0) return documents;
+  return [
+    {
+      artifact_id: approval.artifact_id,
+      name: approval.name,
+      requested_version: approval.requested_version,
+      version: approval.version,
+    },
+  ];
+}
+
 export interface FormRefusalPress {
   readonly surface: number;
   readonly at: number;
@@ -80,7 +96,6 @@ interface PressWatch {
   readonly press: FormRefusalPress;
   readonly retryOf?: { readonly queryClient: QueryClient; readonly id: number };
   readonly inSurface: (node: Node) => boolean;
-  readonly form: Element | null;
   moved: boolean;
   readonly end: () => void;
 }
@@ -106,8 +121,7 @@ export function pressOn(
   surface: number,
   versions: string | undefined,
   inSurface: (node: Node) => boolean,
-  retryOf?: PressWatch["retryOf"],
-  form: Element | null = null
+  retryOf?: PressWatch["retryOf"]
 ): FormRefusalPress {
   endPressWatch();
   const press: FormRefusalPress = {
@@ -130,7 +144,6 @@ export function pressOn(
         watch.moved = true;
       }
     ),
-    form,
     inSurface,
     moved: false,
   };
@@ -196,9 +209,7 @@ export function takeFormRefusalFocus(
     root !== null &&
     focusOnHeldControlLanding(press.handOff ?? null, root);
   if (surface !== press.surface) {
-    const heldThePress = root !== null && watched?.press.at === press.at && watched.form === root;
-    const standsIn = surface > press.at || heldThePress;
-    if (drawn.has(press.surface) || !standsIn || (!free && !stillAtHandOff)) return false;
+    if (drawn.has(press.surface) || surface <= press.at || (!free && !stillAtHandOff)) return false;
   }
   refusal.focusOwed = false;
   if (watched?.press.at === press.at) endPressWatch();

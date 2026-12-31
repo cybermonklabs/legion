@@ -574,7 +574,7 @@ describe("a cut pasted after an undo restored its blocks", () => {
 });
 
 describe("repeated pastes of a cut, and a cut of a whole table", () => {
-  test("a cut pasted as plain text keeps its written id, and its HTML pasted next gives a new id and the comment", async () => {
+  test("a cut pasted as plain text keeps its written id, and its HTML pasted next gives a new id and no comment", async () => {
     await withEditor(`${DOCUMENT}\n${CALLOUT}`, ({ view }) => {
       const { pos } = blockOf(view.state.doc, "Mine.");
       const { id } = comment(view, "Mine", BY, "", { from: pos + 2, to: pos + 6 });
@@ -592,8 +592,7 @@ describe("repeated pastes of a cut, and a cut of a whole table", () => {
       ]);
       expect(holdersOf(view.state.doc, "k")).toEqual(["Mine."]);
       expect(idOf(view.state.doc, "Mine.", 1)).not.toBe("k");
-      expect(markedText(blockOf(view.state.doc, "Mine.", 1).node, id)).toBe("Mine");
-      expect(markedText(view.state.doc, id)).toBe("Mine");
+      expect(markedText(view.state.doc, id)).toBe("");
     });
   });
 

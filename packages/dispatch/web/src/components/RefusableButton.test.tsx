@@ -7,16 +7,7 @@ import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { pressHeld } from "../__tests__/held-press";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
-import { PAGE_LOOKS, RefusableButton, refusableLook } from "./RefusableButton";
-
-test.each(Object.keys(PAGE_LOOKS) as (keyof typeof PAGE_LOOKS)[])(
-  "a refused %s button is drawn as refused, on the page and in the app",
-  (look) => {
-    for (const tooltips of [true, false]) {
-      expect(refusableLook(look, tooltips)).toMatch(/(?:^| )refused:(?:bg|opacity|text)-/u);
-    }
-  }
-);
+import { RefusableButton } from "./RefusableButton";
 
 function SaveForm({ onSave }: { onSave: () => void }): ReactNode {
   const [saving, setSaving] = useState(false);

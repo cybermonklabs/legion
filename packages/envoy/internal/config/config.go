@@ -34,7 +34,6 @@ type Service struct {
 	EdgeProjects             []string
 	ProfileAddress           string
 	RelayLog                 bool
-	SourceCheck              bool
 }
 
 func (s Service) ListenAddress() string {
@@ -170,10 +169,6 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if err != nil {
 		return Service{}, err
 	}
-	sourceCheck, err := parseSourceCheck(getenv(SourceCheckEnvVar))
-	if err != nil {
-		return Service{}, err
-	}
 	service := Service{
 		AllowedHosts:             allowedHosts,
 		MachineID:                machine,
@@ -192,7 +187,6 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 		EdgeProjects:             edgeProjects,
 		ProfileAddress:           profileAddress,
 		RelayLog:                 relayLog,
-		SourceCheck:              sourceCheck,
 	}
 	if setting := service.NoSelectionRead(); setting != "" && consumerNames == consumernames.ModeFresh {
 		return Service{}, fmt.Errorf("%s with %s=%s: the listener's NATS user holds no selection bucket and no fresh name, so the listener runs fixed names for good",
@@ -275,18 +269,4 @@ func parseEdgeProjects(raw string) ([]string, error) {
 		return nil, fmt.Errorf("%s=%q names no project: set it to the project keys the edge listener serves, or to the empty string for a listener that is no edge", EdgeProjectsEnvVar, raw)
 	}
 	return projects, nil
-}
-
-// SourceCheckEnvVar turns on the listener's publisher-source and stored-topic checks.
-const SourceCheckEnvVar = "ENVOY_LISTENER_SOURCE_CHECK"
-
-func parseSourceCheck(raw string) (bool, error) {
-	switch raw {
-	case "", "false":
-		return false, nil
-	case "true":
-		return true, nil
-	default:
-		return false, fmt.Errorf("invalid %s %q: want true, false, or unset", SourceCheckEnvVar, raw)
-	}
 }

@@ -32,7 +32,7 @@ func SingleEnvelopeFields(data []byte) error {
 	seen := map[string]bool{}
 	ambiguous, prototype := false, false
 	_, err := topLevelJSONFields(TrimBOM(data), func(token, _ []byte) {
-		key := JSONKey(token)
+		key := jsonKey(token)
 		if key == "__proto__" {
 			prototype = true
 			return
@@ -65,7 +65,7 @@ func DecodeEnvelope(data []byte) (contracts.Envelope, error) {
 	}
 	raw := make([]json.RawMessage, reflect.TypeFor[contracts.Envelope]().NumField())
 	if err := EachTopLevelField(data, func(token, value []byte) {
-		if i, declared := envelopeFields[JSONKey(token)]; declared {
+		if i, declared := envelopeFields[jsonKey(token)]; declared {
 			raw[i] = value
 		}
 	}); err != nil {

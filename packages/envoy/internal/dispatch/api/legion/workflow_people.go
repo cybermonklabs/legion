@@ -227,7 +227,7 @@ func (s *Server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 	if ask.State == "resolved" {
 		return workflowstore.WorkflowWait{}, nil, core.Errorf(apicode.AskNotOpen, "the ask was closed before the declaration")
 	}
-	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitDeclared.New(core.IssueOwner(writer.issue).Event(writer.actor), writer.actor,
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitDeclared.New(core.IssueOwner(writer.issue).Event("", writer.actor, nil), writer.actor,
 		model.WorkflowWaitDeclaredEventPayload{WaitID: writer.id, AskID: input.AskID, AskRevision: input.AskRevision, Deadline: deadline}))
 	if err != nil {
 		return workflowstore.WorkflowWait{}, nil, err
@@ -298,7 +298,7 @@ func (s *Server) acknowledgeWorkflowWait(writer workflowWaitWriter, input workfl
 	if !held.Current && input.Disposition != "superseded" {
 		return workflowstore.WorkflowWait{}, nil, core.Errorf(apicode.IssueChanged, "the declaration is no longer current")
 	}
-	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitAcknowledged.New(core.IssueOwner(writer.issue).Event(writer.actor), writer.actor, payload))
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitAcknowledged.New(core.IssueOwner(writer.issue).Event("", writer.actor, nil), writer.actor, payload))
 	if err != nil {
 		return workflowstore.WorkflowWait{}, nil, err
 	}

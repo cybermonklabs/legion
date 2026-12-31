@@ -15,13 +15,12 @@ proof_human_body() {
 }
 dispatch_human() {
   local method=$1 path=$2 body=${3:-}
-  [[ $path == /* ]] || path=/api/v1/$path
   if [ -n "$body" ]; then
     body=$(proof_human_body "$body")
     curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" -H 'content-type: application/json' \
-      --data "$body" "$(dispatch_url)$path"
+      --data "$body" "$(dispatch_url)/api/v1/$path"
   else
-    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)$path"
+    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)/api/v1/$path"
   fi
 }
 new_issue() {

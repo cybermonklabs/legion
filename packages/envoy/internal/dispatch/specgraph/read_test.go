@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -219,13 +218,6 @@ func TestReadRefuses(t *testing.T) {
 			want: Problem{Pos: Position{"x.yaml", 3}, Node: "-", Rule: "bad-yaml", Detail: `bad-yaml: line 3: mapping key "type" already defined at line 2`, Effect: LosesNode}},
 		{name: "a key that is a number", text: "---\n1: x\n",
 			want: Problem{Pos: Position{"x.yaml", 1}, Node: "-", Rule: "bad-yaml", Detail: "bad-yaml: the document holds a value that JSON cannot hold", Effect: LosesNode}},
-		{name: "a key that is a number in a merged mapping's value", text: term + "<<: {surprise: {1: x}}\n",
-			want: Problem{Pos: Position{"x.yaml", 1}, Node: "-", Rule: "bad-yaml", Detail: "bad-yaml: the document holds a value that JSON cannot hold", Effect: LosesNode}},
-		{name: "a merged mapping with a number as a key, that the document's own member replaces",
-			text: term + "<<: {name: {1: x}}\n", nodes: 1,
-			want: notPrinted(7, "work-unit", "<<: {name: {1: x}}\n", "", "a line after the last node")},
-		{name: "a merged key that is a number", text: term + "<<: {1: x}\n", nodes: 1,
-			want: Problem{Pos: Position{"x.yaml", 1}, Node: "work-unit", Rule: "schema", Detail: "schema: node: additional properties '1' not allowed", Effect: LosesNode}},
 		{name: "an empty file", text: "",
 			want: Problem{Pos: Position{"x.yaml", 1}, Node: "-", Rule: "no-node", Detail: "no-node: a spec file holds one or more nodes", Effect: KeepsEachNode}},
 		{name: "a key that the node does not take", text: term + "surprise: true\n", nodes: 1,
@@ -329,21 +321,6 @@ func TestReadRefuses(t *testing.T) {
 				t.Errorf("Parse(%q): the tree holds %d nodes, want %d: %+v", row.text, got, row.nodes, tree)
 			}
 		})
-	}
-}
-
-// Not parallel: it lowers the stack limit of the whole process.
-func TestAMergedIDThatHoldsItselfGivesWayToTheDocumentsOwn(t *testing.T) {
-	defer debug.SetMaxStack(debug.SetMaxStack(16 << 20))
-	merge := "<<: {id: &loop [*loop]}\n"
-	text := "---\ntype: term\nid: work-unit\nname: work unit\ndefinition:\n  - A work unit is work.\n" + merge
-	tree, problems := Parse(map[string][]byte{"x.yaml": []byte(text)})
-	if len(problems) != 1 || problems[0].Rule != "not-printed" || problems[0].Pos.Line != 7 {
-		t.Errorf("Parse(%q): got %+v, want one not-printed problem of line 7", text, problems)
-	}
-	nodes := Nodes(tree)
-	if len(nodes) != 1 || nodes[0].NodeID() != "work-unit" {
-		t.Errorf("Parse(%q): the tree holds %+v, want the node work-unit alone", text, nodes)
 	}
 }
 

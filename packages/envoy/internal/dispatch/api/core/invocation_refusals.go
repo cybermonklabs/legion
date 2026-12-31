@@ -12,7 +12,6 @@ type RefusalScope struct {
 	Caller     ResolvedCaller `json:"-" dispatch:"private"`
 	Known      bool           `json:"-" dispatch:"private"`
 	Generation string         `json:"-" dispatch:"private"`
-	Passed     bool           `json:"-" dispatch:"private"`
 }
 
 func noteRefusalCaller(ctx context.Context, caller ResolvedCaller) {

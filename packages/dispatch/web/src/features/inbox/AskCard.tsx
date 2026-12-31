@@ -11,20 +11,19 @@ import {
 } from "react";
 
 import { askThreadQuery } from "../../api/queries";
-import type { AskRead, InboxRow, OpenAskOwner } from "../../api/types";
+import type { AskRead, OpenAskOwner } from "../../api/types";
 import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
-import { dsCardFrame, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
-import { type ApprovalFootPress, AskBody, answerTakesQuote } from "../ask-body/AskBody";
+import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
-import { ASK_APPROVAL_WORDS, ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
+import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
 import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
-import { usePaneHoldsFoot } from "../ask-body/held-foot";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
@@ -32,40 +31,22 @@ import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-re
 import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
-import type { AskCardHeadFrameComponent } from "./AskCardHeadFrame";
-import type { AskCardHead } from "./AskFrameHead";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
-import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
-export type { AskCardHead } from "./AskFrameHead";
-
-export const ASK_CARD_FRAME = `relative w-full rounded-lg border ${dsCardFrame}`;
-
-interface AskCardParts {
+export interface AskCardProps {
   artifactSlug?: string;
-  ask: OwnedAsk & Partial<Pick<InboxRow, "snoozed_until">>;
+  ask: OwnedAsk;
   owner?: DocumentOwner;
   thread?: "inline" | "collapsed";
   variant?: "compact" | "full";
   frame?: AskFrame;
-  // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
-  approvalState?: ReactNode;
-  approvalAwaits?: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card places after the question
-  documentPanel?: ReactNode;
-  documentLoading?: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the tabs, the version and the document of an approval, which the Inbox draws and the card places below the conversation
-  documents?: ReactNode;
-  // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
-  approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
-  approvalHold?: string | null;
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
@@ -79,14 +60,7 @@ interface AskCardParts {
   unread?: ReadonlySet<string>;
   currentReplyId?: string;
   threadOn?: OpenAskOwner | null;
-  children?: ReactNode;
 }
-
-export type AskCardProps = AskCardParts &
-  (
-    | { head?: undefined; headFrame?: undefined }
-    | { head: AskCardHead | undefined; headFrame: AskCardHeadFrameComponent }
-  );
 
 export const AskCard = memo(function AskCard({
   artifactSlug,
@@ -95,15 +69,6 @@ export const AskCard = memo(function AskCard({
   thread = "inline",
   variant = "full",
   frame = "card",
-  head,
-  headFrame: HeadFrame,
-  approvalState,
-  approvalAwaits,
-  documentPanel,
-  documentLoading = false,
-  documents,
-  approvalFoot,
-  approvalHold = null,
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -117,27 +82,24 @@ export const AskCard = memo(function AskCard({
   unread,
   currentReplyId,
   threadOn,
-  children,
 }: AskCardProps): ReactNode {
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
     ask,
-    findingsSend: approvalFoot === undefined ? undefined : ASK_APPROVAL_WORDS.send_changes,
     getAskThread: getThread,
     initialThread,
     initialThreadUpdatedAt,
     initiallyChanging: mode === "change",
     onAnswered,
     onChangeEnd,
-    readThread: nearScreen && !documentLoading,
+    readThread: nearScreen,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
   const [referencesOpen, setReferencesOpen] = useState(false);
   const referencesPanelId = useId();
   const outline = frame === "outline";
-  const inBlock = frame === "block" || outline;
-  const inset = frame === "inset";
+  const inBlock = frame !== "card";
   const askOwner = ask.document ?? owner;
   const reference = itemRoute("ask", displayedAsk, askOwner);
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
@@ -147,11 +109,7 @@ export const AskCard = memo(function AskCard({
   const [article, setArticle] = useState<HTMLElement | null>(null);
   const [roomAbove, setRoomAbove] = useState<HTMLDivElement | null>(null);
   const [roomBelow, setRoomBelow] = useState<HTMLDivElement | null>(null);
-  const pane = usePaneScroll();
-  const scrolls = pane !== null && head !== undefined && !inBlock && !inset;
-  const paneHoldsFoot = usePaneHoldsFoot() || scrolls;
-  const keepsAnswer =
-    !inBlock && !paneHoldsFoot && article?.closest(PANE_SCROLLER_SELECTOR) != null;
+  const keepsAnswer = !inBlock && article?.closest(PANE_SCROLLER_SELECTOR) != null;
   useEffect(() => {
     if (!article || !roomAbove || !roomBelow) return;
     return keepAnswerPlace(article, { above: roomAbove, below: roomBelow });
@@ -250,7 +208,6 @@ export const AskCard = memo(function AskCard({
         order={threadOrder}
         owner={askOwner}
         quote={threadQuote}
-        framed={head !== undefined}
         thread={threadQuery}
         threadOn={threadOn}
         unread={unreadReplies}
@@ -258,24 +215,15 @@ export const AskCard = memo(function AskCard({
       />
     );
   // jscpd:ignore-end
-  const threadInBody = completed === null || documents !== undefined;
   const body = (
     <AskBody
       agentNames="live"
       answerFirst={answerFirst}
       artifactSlug={artifactSlug}
       ask={ask}
-      approvalAwaits={approvalAwaits}
-      approvalState={approvalState}
-      documentPanel={documentPanel}
-      documents={documents}
-      approvalFoot={approvalFoot}
-      approvalHold={approvalHold}
-      holdsFoot={paneHoldsFoot && head !== undefined && completed === null}
       documentLink={documentLink}
       form={form}
       frame={frame}
-      framed={head !== undefined}
       kindWords={false}
       markRecord={answerIsNewest ? markNewest : undefined}
       onAnswered={onAnswered}
@@ -284,7 +232,7 @@ export const AskCard = memo(function AskCard({
       renderText={markdownText}
       rewrite={rewriteAsk}
       showHighUrgency={showHighUrgency}
-      thread={threadInBody && !outline ? threadNode : undefined}
+      thread={completed === null && !outline ? threadNode : undefined}
     />
   );
   const readNotice =
@@ -292,75 +240,22 @@ export const AskCard = memo(function AskCard({
       <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
     );
 
-  if (head === undefined || HeadFrame === undefined) {
-    if (completed !== null) {
-      return outline ? (
-        <>
-          {body}
-          {readNotice}
-          {children}
-        </>
-      ) : (
-        <>
-          {questionReads}
-          {body}
-          {readNotice}
-          {referencedByNode}
-          {threadInBody ? null : threadNode}
-          {children}
-        </>
-      );
-    }
-    return (
+  if (completed !== null) {
+    return outline ? (
       <>
-        {keepsAnswer ? <div aria-hidden="true" ref={setRoomAbove} /> : null}
-        <article
-          aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
-          className={
-            outline
-              ? "relative"
-              : inBlock
-                ? "relative mt-3"
-                : // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-                  `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${pageHairBorder} ${pagePaperBg} ${urgencyAccent(urgency, "page")}`}`
-          }
-          data-ask-card={displayedAsk.id}
-          data-testid={`ask-${displayedAsk.id}`}
-          {...(!inBlock ? urgencyMarks("accent") : {})}
-          ref={setArticle}
-          tabIndex={
-            article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined
-          }
-        >
-          {questionReads}
-          {body}
-          {readNotice}
-          {outline || displayedAsk.rewrite?.state === "rewritten" ? null : (
-            <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
-          )}
-          {outline ? null : referencedByNode}
-          {children}
-        </article>
-        {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
+        {body}
+        {readNotice}
+      </>
+    ) : (
+      <>
+        {questionReads}
+        {body}
+        {readNotice}
+        {referencedByNode}
+        {threadNode}
       </>
     );
   }
-
-  const content = documentLoading ? (
-    documentPanel
-  ) : (
-    <>
-      {questionReads}
-      {body}
-      {readNotice}
-      {completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
-        <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
-      ) : null}
-      {threadInBody ? null : threadNode}
-      {referencedByNode}
-      {children}
-    </>
-  );
 
   return (
     <>
@@ -368,48 +263,27 @@ export const AskCard = memo(function AskCard({
       <article
         aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
         className={
-          inBlock
-            ? "relative mt-3"
-            : inset
-              ? "relative"
-              : scrolls
-                ? `${ASK_CARD_FRAME} ${PANE_FILL}`
-                : ASK_CARD_FRAME
+          outline
+            ? "relative"
+            : inBlock
+              ? "relative mt-3"
+              : // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+                `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${pageHairBorder} ${pagePaperBg} ${urgencyAccent(urgency, "page")}`}`
         }
         data-ask-card={displayedAsk.id}
-        data-ask-options-pending={documentLoading ? "" : undefined}
-        data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
+        data-testid={`ask-${displayedAsk.id}`}
+        {...(!inBlock ? urgencyMarks("accent") : {})}
         ref={setArticle}
         tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
       >
-        {inBlock || inset ? (
-          content
-        ) : (
-          <HeadFrame
-            ask={{ ...ask, ...currentAsk }}
-            bodyClassName={`px-4 max-md:px-3 ${
-              dense
-                ? "pt-2 pb-3"
-                : variant === "compact"
-                  ? "pt-3 pb-3"
-                  : "pt-3 pb-4 pointer-coarse:pt-2"
-            }`}
-            head={head}
-            owner={askOwner}
-            pane={pane}
-            reference={reference}
-            snooze={{
-              askId: ask.id,
-              on:
-                head.actions?.snoozes === true &&
-                completed === null &&
-                displayedAsk.state === "open",
-              until: ask.snoozed_until,
-            }}
-          >
-            {content}
-          </HeadFrame>
+        {questionReads}
+        {body}
+        {readNotice}
+        {}
+        {outline || displayedAsk.rewrite?.state === "rewritten" ? null : (
+          <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
         )}
+        {outline ? null : referencedByNode}
       </article>
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
     </>

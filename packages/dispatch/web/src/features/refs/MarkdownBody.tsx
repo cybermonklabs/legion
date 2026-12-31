@@ -249,7 +249,6 @@ type MarkdownBodyProps = {
   keepsPlace?: boolean;
   markdown: string;
   namesScrollers?: boolean;
-  pictures?: "framed";
   onRendered?: () => void;
   onPaintFailed?: () => void;
   preservePaintedNodes?: boolean;
@@ -286,7 +285,6 @@ function PaintedBody({
   keepsPlace,
   markdown,
   namesScrollers = true,
-  pictures,
   onRendered,
   onPaintFailed,
   preservePaintedNodes = false,
@@ -368,7 +366,7 @@ function PaintedBody({
     {
       decorate: !inline && retainBlocks ? markPreservedBlock : undefined,
       keepsPlace,
-      pictures: inline ? "inline" : (pictures ?? "block"),
+      pictures: inline ? "inline" : "block",
       onRendered: onRendered === undefined ? undefined : () => onRendered(),
       onPaintFailed,
       ...sliceOptions,

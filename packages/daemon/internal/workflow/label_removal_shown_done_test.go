@@ -43,7 +43,7 @@ func TestALabelRemovalOfARootDispatchShowsDoneMarksOnlyTheOpenIssuesBeneathIt(t 
 			}
 
 			onStored(t, pool, engine, root, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-				return engine.leaveHolding(ctx, tx, issue, labelRemovedLeave, "a person", true, 5, record.StopActorUnnamed)
+				return engine.leaveHolding(ctx, tx, issue, labelRemovedLeave, "a person", true, 5)
 			})
 
 			want := ""

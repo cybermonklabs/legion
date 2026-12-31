@@ -138,7 +138,7 @@ func exerciseEveryProjectTargets(t *testing.T, eachTarget bool) {
 
 	column := classes[everyProjectLeaf].TargetColumn()
 	changeRow(t, database, "alter table every_project_leaf disable trigger user; update every_project_leaf set "+column+" = null where id = 2; alter table every_project_leaf enable trigger user")
-	if err := classes.copyKeys(t.Context(), database.Pool, everyProjectMiddle, map[string]string{"id": "2"}); err != nil {
+	if err := classes.copyKeys(t.Context(), database.Pool, everyProjectMiddle, map[string]any{"id": 2}); err != nil {
 		t.Fatal(err)
 	}
 	wantEveryProjectTargets(t, database, classes, "CopyKeys restores the marker", everyProjectLeaf, 2, marked)

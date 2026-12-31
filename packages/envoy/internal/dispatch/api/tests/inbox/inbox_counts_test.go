@@ -404,7 +404,6 @@ func TestNoListTellsOfAnAskThatItsOwnRouteRefuses(t *testing.T) {
 		from opened returning payload->>'id'`, session, "bob").Scan(&askID); err != nil {
 		t.Fatalf("store the conversation ask: %v", err)
 	}
-	contract := testserver.NewTourContract(t)
 
 	type seen struct {
 		login     string
@@ -431,7 +430,7 @@ func TestNoListTellsOfAnAskThatItsOwnRouteRefuses(t *testing.T) {
 				if got := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, reader.login).Code; got != reader.opens {
 					t.Errorf("the ask's own route: status %d, want %d", got, reader.opens)
 				}
-				checkOpenAsksOf(t, handler, contract, reader.login, session, reader.ids, reader.issueKeys, reader.waiting)
+				checkOpenAsksOf(t, handler, reader.login, session, reader.ids, reader.issueKeys, reader.waiting)
 			})
 		}
 	}
@@ -446,7 +445,7 @@ func TestNoListTellsOfAnAskThatItsOwnRouteRefuses(t *testing.T) {
 		seen{login: "alice", opens: http.StatusNotFound, ids: []string{privateAsk}, issueKeys: []string{issue}})
 }
 
-func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.TourContract, login, session string, want, issueKeys []string, waiting int) {
+func checkOpenAsksOf(t *testing.T, handler http.Handler, login, session string, want, issueKeys []string, waiting int) {
 	t.Helper()
 	read := func(path string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -487,9 +486,7 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.To
 		ids = append(ids, row.ID)
 	}
 	checkIDs("v1 open asks", ids)
-	listed := read("/api/v2/asks?author_session=" + session + "&include=thread")
-	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/asks"), listed)
-	page := apitest.DecodeBody[askroutes.AskListV2](t, listed)
+	page := apitest.DecodeBody[askroutes.AskListV2](t, read("/api/v2/asks?author_session="+session+"&include=thread"))
 	ids = nil
 	for _, row := range page.Items {
 		ids = append(ids, row.ID)
@@ -499,22 +496,12 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.To
 		t.Errorf("open ask totals (v1 %d/%d, v2 %d/%d) want %d total and waiting on a human in both",
 			open.Count, open.WaitingOnHuman, page.Count, page.WaitingOnHuman, len(want))
 	}
-	checkUnifiedInboxAsks(t, handler, contract, login, want, waiting)
+	checkUnifiedInboxAsks(t, handler, login, want, waiting)
 }
 
-func checkUnifiedInboxAsks(t *testing.T, handler http.Handler, contract *testserver.TourContract, login string, wantIDs []string, wantCount int) {
+func checkUnifiedInboxAsks(t *testing.T, handler http.Handler, login string, wantIDs []string, wantCount int) {
 	t.Helper()
-	inbox := testserver.TableRoute(t, "GET /api/v2/me/inbox")
-	read := func(query string) apiMoveInbox.MeInboxForTest {
-		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox"+query, nil, login)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET /api/v2/me/inbox%s as %s: status=%d body=%s", query, login, response.Code, response.Body.String())
-		}
-		contract.Hold(t, inbox, response)
-		return apitest.DecodeBody[apiMoveInbox.MeInboxForTest](t, response)
-	}
-	list := read("?waiting_on=anyone")
+	list := readUnifiedInboxAs(t, handler, login, "?waiting_on=anyone")
 	var ids []string
 	for _, entry := range list.Items {
 		if entry.Ask != nil {
@@ -528,7 +515,7 @@ func checkUnifiedInboxAsks(t *testing.T, handler http.Handler, contract *testser
 		t.Errorf("unified Inbox as %s: asks %v, waiting count %d; want asks %v and count %d",
 			login, ids, list.Counts.AsksWaiting, want, wantCount)
 	}
-	counts := read("?shape=counts")
+	counts := readUnifiedInboxAs(t, handler, login, "?shape=counts")
 	if counts.Counts.AsksWaiting != wantCount {
 		t.Errorf("unified Inbox counts as %s: %d waiting asks, want %d", login, counts.Counts.AsksWaiting, wantCount)
 	}

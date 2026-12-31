@@ -2,15 +2,11 @@
 
 package docs
 
-import (
-	"context"
-	"time"
-)
+import "context"
 
 type pauseState struct {
-	paused    bool
-	idle      chan struct{}
-	afterStep func(room string, retry time.Duration, next compactionNext)
+	paused bool
+	idle   chan struct{}
 }
 
 func (p *pauseState) held() bool {
@@ -19,12 +15,6 @@ func (p *pauseState) held() bool {
 
 func (p *pauseState) stepStarted() {
 	p.idle = make(chan struct{})
-}
-
-func (p *pauseState) stepReturned(room string, retry time.Duration, next compactionNext) {
-	if p.afterStep != nil {
-		p.afterStep(room, retry, next)
-	}
 }
 
 func (p *pauseState) stepEnded() {

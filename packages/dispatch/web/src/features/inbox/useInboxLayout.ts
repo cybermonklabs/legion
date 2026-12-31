@@ -30,8 +30,6 @@ export const DEFAULT_LIST_WIDTH = 520;
 export const LIST_MIN_WIDTH = 320;
 export const PANE_MIN_WIDTH = 480;
 
-export const BAR_STEPS_LIST_WIDTH = 420;
-
 /**
  * How this Inbox reads its rows, chosen once for every binding and the layout:
  *

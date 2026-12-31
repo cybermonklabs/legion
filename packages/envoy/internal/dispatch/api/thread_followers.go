@@ -39,7 +39,7 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 			return err
 		}
 		own = core.OwnerOf(comment.IssueKey, comment.ArtifactID)
-		return s.Deps.Events.LockOwners(ctx, tx, own.Event(actor))
+		return s.Deps.Events.LockOwners(ctx, tx, own.Event("", actor, nil))
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -78,7 +78,7 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	if follow {
 		kind = model.ThreadFollowerAdded
 	}
-	event, err := s.AppendEvent(ctx, tx, kind.New(own.Event(actor), actor, model.ThreadFollowerEventPayload{
+	event, err := s.AppendEvent(ctx, tx, kind.New(own.Event("", actor, nil), actor, model.ThreadFollowerEventPayload{
 		CommentID: root, SessionID: sessionID, By: actor,
 	}))
 	if err != nil {

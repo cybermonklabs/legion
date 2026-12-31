@@ -54,6 +54,10 @@ func TestARunningTasksParentIsReadFromTheFactAndAStaleReadIsRefused(t *testing.T
 	moved := givenTask(t, second.Text, "implementer", "tester", "reviewer")
 	moved.ParentRef = "dispatch://ACME-1/spec#b-r2"
 	id := planID(key, gen, 3)
+	reason := plan.RunningTaskChanged("a").Reason
+	assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, ownersPlan(t, key, gen, 3, moved)), &intake.Refusal{Status: 409, Code: "PLAN_REFUSED",
+		Message: "Legion refused this plan and recorded nothing: " + reason, Reasons: []plan.Refusal{{Task: "a", Reason: reason}}}, after)
+
 	stale := ownersPlan(t, key, gen, 3, moved)
 	stale.Held = version2.Held
 	inForce := record.PlanVersion{ArtifactID: planArtifact, Version: 2}

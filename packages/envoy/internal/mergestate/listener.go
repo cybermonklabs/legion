@@ -437,18 +437,17 @@ func (l *Listener) publishQueued(r Record) error {
 			}
 		}
 		removed := false
-		_, changed, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
+		if _, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
 			removed = current.queues(event.Head, session)
 			if !removed && slices.Contains(current.Delivered[event.Head], session) {
 				return ErrUnchanged
 			}
 			current.recordDelivery(event.Head, session)
 			return nil
-		})
-		if err != nil {
+		}); err != nil {
 			return err
 		}
-		if unnamed != nil && removed && changed {
+		if unnamed != nil && removed {
 			l.log().Error("merge state copy not stored: its session's merge-state form cannot name it",
 				slog.String("pull_request", r.Owner+"/"+r.Repo+"#"+r.Number), slog.String("session_id", session),
 				slog.String("head", event.Head), slog.String("error", unnamed.Error()))

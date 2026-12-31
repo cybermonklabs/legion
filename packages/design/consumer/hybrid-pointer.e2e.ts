@@ -15,9 +15,7 @@ test.use({
 });
 
 test.describe("native touch input with a mouse", () => {
-  test("the 28 px listbox retains its native caret and independent 44 px targets", async ({
-    page,
-  }) => {
+  test("the 28 px listbox retains its native caret and independent 44 px targets", async ({page}) => {
     await tapListbox(page, 1024, true);
   });
 });
@@ -44,7 +42,7 @@ test("fine pointer with touch keeps narrow reading actions' 44 px targets separa
   const head = card.locator("[data-card-head-line]");
   await expect(head).toHaveCSS("height", "36px");
   const actions = head.locator('[data-place="actions"]').getByRole("button");
-  await expect(actions).toHaveCount(3);
+  await expect(actions).toHaveCount(4);
   const targets = await actions.evaluateAll((buttons) =>
     buttons.map((button) => {
       const face = button.getBoundingClientRect();

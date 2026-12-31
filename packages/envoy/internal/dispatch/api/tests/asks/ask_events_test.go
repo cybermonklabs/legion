@@ -100,11 +100,11 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 			t.Fatalf("list events beside one that does not decode as %s: status=%d body=%s", reader, events.Code, events.Body.String())
 		}
 		served := map[string]map[string]json.RawMessage{}
-		raw := apitest.DecodeBody[[]struct {
+		for _, row := range apitest.DecodeBody[[]struct {
 			Payload map[string]json.RawMessage `json:"payload"`
-		}](t, events)
-		for at, row := range apitest.DecodeBody[[]core.ScopedEvent](t, events) {
-			served[row.Type] = raw[at].Payload
+			Type    string                     `json:"type"`
+		}](t, events) {
+			served[row.Type] = row.Payload
 		}
 		if answered := served["ask.answered"]; string(answered["options"]) != "7" || !strings.Contains(string(served["ask.opened"]["options"]), "Ship") {
 			t.Errorf("%s was served %s, want the undecodable ask.answered as it is stored, beside the ask.opened", reader, events.Body.String())

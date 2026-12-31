@@ -339,10 +339,6 @@ describe("a card that today's release showed", () => {
     ["a message of a session with a title", mail({ sender: { title: "Reviewer" } })],
     ["a message of a session that wants no reply", mail({ expects_reply: false })],
     ["a message of a session that calls itself github", mail({ source_session: "github" })],
-    [
-      "a message with no source that names a publisher as its session",
-      mail({ source: undefined, source_session: "slack" }),
-    ],
     ...Object.values(OUTSIDE),
     ["a GitHub event without a payload", github({ payload: undefined })],
     [

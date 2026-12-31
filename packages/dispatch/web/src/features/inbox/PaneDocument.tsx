@@ -1,26 +1,14 @@
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  Component,
-  type ReactNode,
-  type RefObject,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { queryOptions, useQuery } from "@tanstack/react-query";
+import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 
-import {
-  artifactQueryOptions,
-  issueQuery,
-  type SignedInUser,
-  whoAmIQuery,
-} from "../../api/queries";
+import { api } from "../../api/client";
+import { issueQuery, type SignedInUser, whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { QueryError } from "../../components/QueryError";
+import { quoteAccentBorder } from "../../theme/classes";
+import { focusVisibleRing } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
@@ -32,12 +20,20 @@ import {
 import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
-import { failedUnread } from "./first-read";
-import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
-import { PANE_FILL, PaneScrollContext, type SectionBar } from "./pane-scroll";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
+import { holdSection, type SectionHold } from "./pane-placement";
 
 export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
+
+export const artifactQueryOptions = (artifactId: string) =>
+  queryOptions({
+    queryFn: () => api.getArtifact(artifactId),
+    queryKey: ["artifact", artifactId],
+  });
+
+interface SectionBar {
+  height: number;
+  top: number;
+}
 
 function blockElement(root: ParentNode, blockId: string): HTMLElement | null {
   return root.querySelector<HTMLElement>(`[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(blockId)}"]`);
@@ -106,7 +102,6 @@ export function useSettledOnDocument(artifactId: string): boolean {
 }
 
 export function PaneFrame({
-  after,
   children,
   content,
   head,
@@ -114,8 +109,6 @@ export function PaneFrame({
   scroller,
   sectionBar,
 }: {
-  // biome-ignore lint/plugin/free-element-prop: carries main's after content (DocumentPane's after, AskThreadFrame's after) into the pane; typing it belongs to those main props
-  after?: ReactNode;
   children: ReactNode;
   content?: RefObject<HTMLDivElement | null>;
   head: ReactNode;
@@ -123,7 +116,6 @@ export function PaneFrame({
   scroller?: RefObject<HTMLElement | null>;
   sectionBar?: SectionBar;
 }): ReactNode {
-  const pane = { after, content, scroller, sectionBar };
   return (
     <section
       aria-label={label}
@@ -133,41 +125,40 @@ export function PaneFrame({
       {...ARM_ON_PRESS}
     >
       {head}
-      <PaneScrollContext value={pane}>{children}</PaneScrollContext>
+      {}
+      <section
+        aria-label="Question body"
+        className={`min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+        data-inbox-pane-scroller=""
+        data-testid="inbox-pane-scroller"
+        ref={scroller}
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: A region is not interactive, and this one is deliberately in the tab order: it is the column's one focus stop, and the keyboard reaches the document through it.
+        tabIndex={0}
+      >
+        {}
+        <div className="relative">
+          {sectionBar === undefined ? null : (
+            <div
+              className={`pointer-events-none absolute left-0 border-l-2 ${quoteAccentBorder}`}
+              data-testid="pane-section-bar"
+              style={{ height: `${sectionBar.height}px`, top: `${sectionBar.top}px` }}
+            />
+          )}
+          {}
+          <div
+            className={sectionBar === undefined ? "xl:pl-3" : "pl-3"}
+            data-inbox-pane-content=""
+            ref={content}
+          >
+            {children}
+          </div>
+        </div>
+      </section>
     </section>
   );
 }
 
-interface PaneFocusProps {
-  readonly children: ReactNode;
-  readonly item: string;
-}
-
-interface PaneFocus {
-  readonly around: ParentNode;
-  readonly scroller: Element;
-}
-
-export class KeptPaneFocus extends Component<PaneFocusProps, object, PaneFocus | null> {
-  getSnapshotBeforeUpdate(before: Readonly<PaneFocusProps>): PaneFocus | null {
-    const scroller = document.activeElement?.closest(PANE_SCROLLER_SELECTOR);
-    const around = scroller?.closest("#inbox-pane")?.parentNode;
-    if (scroller == null || around == null || before.item !== this.props.item) return null;
-    return { around, scroller };
-  }
-
-  componentDidUpdate(_before: PaneFocusProps, _state: object, held: PaneFocus | null): void {
-    if (held === null || held.scroller.isConnected || !focusLost()) return;
-    const scroller = held.around.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
-    if (scroller !== null) focusNoScroll(scroller);
-  }
-
-  render(): ReactNode {
-    return this.props.children;
-  }
-}
-
-export interface DocumentAtBlock {
+interface DocumentAtBlock {
   readonly artifact: Artifact | undefined;
   readonly blockFound: boolean | undefined;
   readonly content: RefObject<HTMLDivElement | null>;
@@ -179,9 +170,6 @@ export interface DocumentAtBlock {
   readonly sectionBar: SectionBar | undefined;
   readonly sectionBlockId: string | undefined;
   readonly showsDocument: boolean;
-  readonly releasePlacement: () => void;
-  readonly retry: () => void;
-  readonly retrying: boolean;
   readonly skipToBlock: () => void;
   readonly user: SignedInUser | undefined;
 }
@@ -192,14 +180,12 @@ function useDocumentAtBlock({
   issueKey,
   item,
   markId,
-  openAt,
 }: {
   artifactId: string;
   blockId: string;
   issueKey: string | null;
   item: string;
   markId: string | null;
-  openAt: "section" | "start";
 }): DocumentAtBlock {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -208,12 +194,6 @@ function useDocumentAtBlock({
   const [blockFound, setBlockFound] = useState<boolean | undefined>(undefined);
   const placement = useRef<{ hold: SectionHold; item: string } | undefined>(undefined);
   const settled = useSettledOnDocument(artifactId);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is the trigger: another item opens at the start of the column, which keeps its scroller, and the effect reads nothing of the item
-  useLayoutEffect(() => {
-    const column = scroller.current;
-    if (openAt === "start" && column !== null && column.scrollTop !== 0) putTheBoxAt(column, 0);
-  }, [item, openAt]);
 
   const user = useQuery(whoAmIQuery()).data;
   const issue = useQuery({
@@ -225,8 +205,7 @@ function useDocumentAtBlock({
 
   const artifact = artifactQuery.data;
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
-  const failed =
-    failedUnread(artifactQuery) || failedUnread(textQuery) || unavailable === artifactId;
+  const failed = artifactQuery.isError || textQuery.isError || unavailable === artifactId;
   const showsDocument = !failed && artifact !== undefined;
 
   useEffect(() => {
@@ -258,10 +237,8 @@ function useDocumentAtBlock({
       const headingId = sectionHeadingId(drawn, blockId);
       const heading = headingId === undefined ? null : blockElement(drawn, headingId);
       setSectionBlockId(headingId);
-      const placesAtStart = openAt === "start" || headingId === undefined;
-      if (hold?.writes() === true && (placesAtStart || heading !== null)) {
-        const before = column.scrollTop;
-        if (placesAtStart || heading === null) {
+      if (hold?.writes() === true && (headingId === undefined || heading !== null)) {
+        if (heading === null) {
           putTheBoxAt(column, 0);
         } else {
           scrollElementToTop(heading, column);
@@ -269,7 +246,6 @@ function useDocumentAtBlock({
         if (markId !== null) {
           bringMarkIntoView(drawn, markId, column);
         }
-        recordSectionPlacement(column, before);
       }
       const bar = sectionBarOf(drawn, heading, block);
       setSectionBar((current) => (sameBar(current, bar) ? current : bar));
@@ -288,7 +264,7 @@ function useDocumentAtBlock({
       drawing.disconnect();
       resizing.disconnect();
     };
-  }, [blockId, item, markId, openAt, showsDocument]);
+  }, [blockId, item, markId, showsDocument]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
   useEffect(() => {
@@ -297,7 +273,7 @@ function useDocumentAtBlock({
       placement.current = undefined;
       cancelBlockScroll();
     };
-  }, [item, openAt]);
+  }, [item]);
 
   const skipToBlock = useCallback(() => {
     const column = scroller.current;
@@ -307,21 +283,6 @@ function useDocumentAtBlock({
     }
   }, [blockId]);
 
-  const queryClient = useQueryClient();
-  const retry = () => {
-    setUnavailable(undefined);
-    void queryClient.refetchQueries({
-      predicate: ({ state }) => state.status === "error",
-      queryKey: ["artifact", artifactId],
-      type: "active",
-    });
-  };
-
-  const releasePlacement = useCallback(() => {
-    placement.current?.hold.release();
-    cancelBlockScroll();
-  }, []);
-
   return {
     artifact,
     blockFound,
@@ -329,12 +290,7 @@ function useDocumentAtBlock({
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
     onUnavailable: () => setUnavailable(artifactId),
-    releasePlacement,
-    ready:
-      failed ||
-      (settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined),
-    retry,
-    retrying: artifactQuery.isFetching || textQuery.isFetching,
+    ready: settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined,
     scroller,
     sectionBar,
     sectionBlockId,
@@ -348,14 +304,12 @@ function PaneDocument({
   anchoredThread,
   artifact,
   document,
-  hostedBlockId,
   onAskAnswered,
   user,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
   artifact: Artifact;
   document: DocumentAtBlock;
-  hostedBlockId?: string;
   onAskAnswered?: AskAnswered;
   user: SignedInUser;
 }): ReactNode {
@@ -364,7 +318,6 @@ function PaneDocument({
       anchoredThread={anchoredThread}
       artifact={artifact}
       highlight={undefined}
-      hostedBlockId={hostedBlockId}
       isClosed={document.isClosed}
       key={artifact.id}
       onAskAnswered={onAskAnswered}
@@ -389,22 +342,13 @@ function PaneDocument({
 
 function noVersionChange(): void {}
 
-export function DocumentLoading({ name }: { name: string }): ReactNode {
-  return (
-    <div data-inbox-document-loading="">
-      <LoadingSkeleton label={`Opening ${name}`} />
-    </div>
-  );
-}
-
 export function DocumentPane({
   after,
   anchoredThread,
-  around,
   artifactId,
   blockId,
   fallback,
-  hostedBlockId,
+  head,
   issueKey,
   item,
   label,
@@ -414,12 +358,10 @@ export function DocumentPane({
 }: {
   after?: ReactNode;
   anchoredThread: ProofDocumentProps["anchoredThread"];
-  // biome-ignore lint/plugin/free-element-prop: the caller wraps the document this pane draws in its card, whose head it reads from the document (at); a typed place would make PaneDocument build the ask card
-  around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
   artifactId: string;
   blockId: string;
   fallback: ReactNode;
-  hostedBlockId?: string;
+  head: (document: DocumentAtBlock) => ReactNode;
   issueKey: string | null;
   item: string;
   label?: string;
@@ -427,63 +369,46 @@ export function DocumentPane({
   onAskAnswered?: AskAnswered;
   paneBody?: "ask" | "document";
 }): ReactNode {
-  const openAt = hostedBlockId === undefined ? "section" : "start";
   const document = useDocumentAtBlock({
     artifactId,
     blockId,
     issueKey,
     item,
     markId: anchoredThread?.markId ?? null,
-    openAt,
   });
   const { artifact, blockFound, failed, user } = document;
-  const saysUnread = failed && hostedBlockId !== undefined;
-  const fallsBack =
-    (failed && !saysUnread) ||
-    (blockFound === false && (anchoredThread !== undefined || hostedBlockId !== undefined));
 
   const body = (): ReactNode => {
-    if (fallsBack) {
+    if (failed || (anchoredThread !== undefined && blockFound === false)) {
       return fallback;
     }
-    const drawn = saysUnread ? (
-      <QueryError
-        message={`Could not open ${artifact?.name ?? loadingName}.`}
-        onRetry={document.retry}
-        retrying={document.retrying}
-      />
-    ) : !document.ready || artifact === undefined || user === undefined ? (
-      <DocumentLoading name={loadingName} />
-    ) : (
-      <PaneDocument
-        anchoredThread={anchoredThread}
-        artifact={artifact}
-        document={document}
-        hostedBlockId={hostedBlockId}
-        onAskAnswered={onAskAnswered}
-        user={user}
-      />
-    );
-    const wrapped = around === undefined ? drawn : around(drawn, document);
-    return paneBody === undefined ? (
-      wrapped
-    ) : (
-      <div className={PANE_FILL} data-inbox-pane-body={paneBody}>
-        {wrapped}
-      </div>
-    );
+    const drawn =
+      !document.ready || artifact === undefined || user === undefined ? (
+        <div data-inbox-document-loading="">
+          <LoadingSkeleton label={`Opening ${loadingName}`} />
+        </div>
+      ) : (
+        <PaneDocument
+          anchoredThread={anchoredThread}
+          artifact={artifact}
+          document={document}
+          onAskAnswered={onAskAnswered}
+          user={user}
+        />
+      );
+    return paneBody === undefined ? drawn : <div data-inbox-pane-body={paneBody}>{drawn}</div>;
   };
 
   return (
     <PaneFrame
-      after={after}
       content={document.content}
-      head={null}
+      head={head(document)}
       label={label}
       scroller={document.scroller}
       sectionBar={document.sectionBar}
     >
-      <KeptPaneFocus item={item}>{body()}</KeptPaneFocus>
+      {body()}
+      {after}
     </PaneFrame>
   );
 }

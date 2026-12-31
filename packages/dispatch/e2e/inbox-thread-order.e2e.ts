@@ -123,15 +123,14 @@ async function seedThreads(): Promise<Seeded> {
 
 function parts(thread: Drawn): Record<string, Locator> {
   const named: Record<string, Locator> = {};
-  if (thread.root !== undefined) {
-    named.root = thread.scope.getByText(thread.root).filter({ visible: true }).first();
-  }
+  if (thread.root !== undefined) named.root = thread.scope.getByText(thread.root).first();
   thread.choices?.forEach((label, index) => {
     named[`option-${index + 1}`] = thread.scope.getByRole("radio", { exact: true, name: label });
   });
   thread.replies.forEach((line, index) => {
     named[`reply-${index + 1}`] = thread.scope.getByText(line).first();
   });
+  named.box = thread.box;
   return named;
 }
 
@@ -139,18 +138,15 @@ function placesIn(thread: Drawn, order: Order): string[] {
   const root = thread.root === undefined ? [] : ["root"];
   const choices = thread.choices?.map((_, index) => `option-${index + 1}`) ?? [];
   const replies = thread.replies.map((_, index) => `reply-${index + 1}`);
-  return [...root, ...choices, ...(order === "oldest" ? replies : replies.reverse())];
+  return order === "oldest"
+    ? [...root, ...choices, ...replies, "box"]
+    : [...root, ...choices, "box", ...replies.reverse()];
 }
 
 async function expectOrder(thread: Drawn, order: Order): Promise<void> {
   await expect
     .poll(() => verticalOrder(parts(thread)), { message: `${thread.name}, ${order}` })
     .toEqual(placesIn(thread, order));
-  await expect(thread.box, `${thread.name}, ${order}: its box`).toBeVisible();
-  expect(
-    await thread.box.evaluate((box) => box.closest("[data-held-foot]") !== null),
-    `${thread.name}, ${order}: its box stands in the foot held at the column's bottom`
-  ).toBe(true);
 }
 
 async function expectFoldOpen(thread: Drawn): Promise<void> {

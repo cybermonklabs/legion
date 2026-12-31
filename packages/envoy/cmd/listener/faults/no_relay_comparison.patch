@@ -1,9 +1,9 @@
 --- a/packages/envoy/cmd/listener/session_relay.go
 +++ b/packages/envoy/cmd/listener/session_relay.go
-@@ -2745,9 +2745,7 @@
+@@ -2647,9 +2647,7 @@
  }
  
- func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, rules frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
+ func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, lane frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
 -	if refusal := checked.Refusal(); refusal != "" {
 -		return frameDrops(refusal), roleFrameResult{}
 -	}

@@ -8,13 +8,7 @@ import { type HandoffRow, type ThreadsRow, threadsRowId } from "./handoff-rows";
 import { issueAskRow } from "./issue-thread-rows";
 import { shownThreads, type ThreadsView, threadsSearch, threadsViewOf } from "./threads-view";
 
-const ISSUE = {
-  key: "CORE-1",
-  priority: null,
-  priority_from: null,
-  resolved_priority: null,
-  title: "Threads of one issue",
-};
+const ISSUE = { key: "CORE-1", title: "Threads of one issue" };
 const ASKS = (asksThreadBody as unknown as AskThreadPage).threads ?? [];
 const VIEW: ThreadsView = { filters: {}, q: "", section: "all", sort: "newest" };
 

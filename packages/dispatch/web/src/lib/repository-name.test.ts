@@ -77,14 +77,15 @@ test("the default-repository cell sends each row the server takes, and refuses e
   }));
   const listProjects = spyOn(api, "listProjects").mockImplementation(async () => [...projects]);
   const listDefaults = spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]);
-  const patch = spyOn(api, "patchProject").mockImplementation(async (project, input) => {
-    const stored = input.default_repository?.toLowerCase();
-    projects = projects.map((row) =>
-      row.key === project && stored !== undefined ? { ...row, default_repo: stored } : row
-    );
-    const { default_repo: repo, ...saved } = projects.find(({ key }) => key === project) as Project;
-    return repo === undefined ? saved : { ...saved, default_repository: repo };
-  });
+  const put = spyOn(api, "putProjectDefaultRepository").mockImplementation(
+    async (project, { repo }) => {
+      const stored = repo === null ? null : repo.toLowerCase();
+      projects = projects.map((row) =>
+        row.key === project && stored !== null ? { ...row, default_repo: stored } : row
+      );
+      return { project, repo: stored };
+    }
+  );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
@@ -113,28 +114,28 @@ test("the default-repository cell sends each row the server takes, and refuses e
       pressed.map(({ cell, project, value }) => ({
         value,
         refusal: within(cell).queryByRole("alert")?.textContent ?? null,
-        sent: patch.mock.calls.filter((call) => call[0] === project).map((call) => call[1]),
+        sent: put.mock.calls.filter((call) => call[0] === project).map((call) => call[1]),
       }))
     ).toEqual(
       rowsAsTyped.map(({ repository, typed, value }) => ({
         value,
         refusal: repository === null ? NOT_OWNER_NAME : null,
-        sent: repository === null || repository === "clear" ? [] : [{ default_repository: typed }],
+        sent: repository === null || repository === "clear" ? [] : [{ repo: typed }],
       }))
     );
-    for (const call of patch.mock.calls) expect(call[2]).toEqual(keyedAttempt);
+    for (const call of put.mock.calls) expect(call[2]).toEqual(keyedAttempt);
   } finally {
     cleanup();
     queryClient.clear();
     listProjects.mockRestore();
     listDefaults.mockRestore();
-    patch.mockRestore();
+    put.mockRestore();
   }
 });
 
 test("the architecture source form's repository box takes exactly the rows the server takes", async () => {
   const user = userEvent.setup();
-  const listSources = spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]);
+  const listSources = spyOn(api, "listArchitectureSources").mockResolvedValue([]);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([
     {
       created_at: "2026-09-01T00:00:00Z",

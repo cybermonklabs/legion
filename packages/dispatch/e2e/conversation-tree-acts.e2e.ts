@@ -392,7 +392,7 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       expect(await topOf(below), "the row below went down by one line").toBe(belowTop + line);
 
       await field.press("Control+Enter");
-      await expect(question.getByRole("alert")).toContainText("Dispatch refused the answer");
+      await expect(question.getByRole("alert")).toContainText("Could not save your answer.");
       await expect(field).toHaveValue(words);
       expect(await wordsPlace(field), "the refusal moved the words").toEqual(grown);
       expect(await topOf(above), "the refusal moved the row above").toBe(aboveTop);

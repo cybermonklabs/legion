@@ -10,36 +10,22 @@ import {
   pageMarkBg,
   pageRowHoverBg,
   selectedCardBg,
-  surfaceMutedHoverBg,
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
-import { borderDefault, linkText, pageInkText, pageMutedText } from "../../theme/shell-classes";
+import {
+  borderDefault,
+  kbdHint,
+  linkText,
+  pageInkText,
+  pageMutedText,
+} from "../../theme/shell-classes";
 import type { AskOptionDigit } from "../inbox/option-digits";
 import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";
 
 const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg border px-3 py-3 text-sm leading-5";
-
-const BARE_ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg py-3 text-sm leading-5";
-
-const BARE_RECORD_SHAPE = "flex min-h-7 items-start gap-2 text-sm";
-
-const BARE_TONES = {
-  main: {
-    choice: `cursor-pointer ${surfaceMutedHoverBg}`,
-    chosen: `cursor-pointer ${selectedCardBg}`,
-    ring: "border-ink-muted",
-    tick: textPrimaryOnSurface,
-  },
-  page: {
-    choice: `cursor-pointer ${pageRowHoverBg}`,
-    chosen: `cursor-pointer ${pageMarkBg}`,
-    ring: "border-page-quiet",
-    tick: pageInkText,
-  },
-} as const;
 
 const TONES = {
   main: {
@@ -149,7 +135,6 @@ function OptionText({
 }
 
 export function AskChoiceRow({
-  bare = false,
   checked,
   className = "",
   form,
@@ -164,9 +149,10 @@ export function AskChoiceRow({
   palette = "main",
   quiet = false,
   renderText,
+  showHotkey = false,
+  showHotkeyOnFocus = false,
   source,
 }: {
-  bare?: boolean;
   checked: boolean;
   className?: string;
   form?: string;
@@ -181,26 +167,23 @@ export function AskChoiceRow({
   palette?: AskPalette;
   quiet?: boolean;
   renderText: AskTextRenderer;
+  showHotkey?: boolean;
+  showHotkeyOnFocus?: boolean;
   source?: TextSource;
 }): ReactNode {
-  const tones = bare ? BARE_TONES[palette] : TONES[palette];
+  const tones = TONES[palette];
   return (
     <label
       className={
         quiet
           ? `${QUIET_SHAPE} cursor-pointer ${className}`
-          : `${bare ? BARE_ROW_SHAPE : ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`
+          : `${ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`
       }
     >
       <input
         {...heldChoice(held, onChange)}
-        aria-keyshortcuts={hotkey}
-        className={
-          quiet
-            ? "mt-1 size-3 shrink-0"
-            : // biome-ignore lint/plugin/literal-style: main's 2 px drop of the option mark, which keeps it on the first line of the option's text; the quiet 12 px mark takes mt-1
-              `mt-0.5 size-4 shrink-0 ${bare && !multiple ? `appearance-none rounded-full border-[1.5px] ${BARE_TONES[palette].ring} checked:appearance-auto checked:border-0` : ""}`
-        }
+        // biome-ignore lint/plugin/literal-style: main's mt-0.5 centres the card's 16 px mark on its first line; the quiet 12 px mark takes mt-1
+        className={quiet ? "mt-1 size-3 shrink-0" : "mt-0.5 size-4 shrink-0"}
         checked={checked}
         data-ask-option={other ? undefined : ""}
         data-ask-option-key={hotkey}
@@ -214,12 +197,19 @@ export function AskChoiceRow({
       ) : (
         <OptionText option={option} palette={palette} renderText={renderText} source={source} />
       )}
+      {showHotkey && hotkey !== undefined ? (
+        <span
+          aria-hidden="true"
+          className={`ml-auto shrink-0 rounded-md px-1 text-xs ${kbdHint} ${showHotkeyOnFocus ? "invisible group-focus:visible [.group:has([data-ask-option-key]:focus)_&]:visible" : ""}`}
+        >
+          <kbd>{hotkey}</kbd>
+        </span>
+      ) : null}
     </label>
   );
 }
 
 export function AskRecordRow({
-  bare = false,
   className = "",
   option,
   palette = "main",
@@ -228,7 +218,6 @@ export function AskRecordRow({
   selected,
   source,
 }: {
-  bare?: boolean;
   className?: string;
   option: AskOptionWithTrees;
   palette?: AskPalette;
@@ -255,24 +244,6 @@ export function AskRecordRow({
           renderText={renderText}
           source={source}
         />
-      </li>
-    );
-  }
-  if (bare) {
-    return (
-      <li className={BARE_RECORD_SHAPE} data-selected={selected}>
-        {selected ? (
-          <span
-            aria-label={ASK_RECORD_WORDS.option_selected}
-            className={`flex h-5 w-5 shrink-0 items-center justify-center ${BARE_TONES[palette].tick}`}
-            role="img"
-          >
-            <Icon name="check" />
-          </span>
-        ) : (
-          <span aria-hidden className="w-5 shrink-0" />
-        )}
-        <OptionText option={option} palette={palette} renderText={renderText} source={source} />
       </li>
     );
   }

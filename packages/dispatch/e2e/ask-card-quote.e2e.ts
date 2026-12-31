@@ -189,7 +189,6 @@ async function expectQuoted(box: Locator, value: string): Promise<void> {
 }
 
 const TYPED_ON = "one\ntwo\nthree\nfour\nfive\nsix";
-const HELD_FOOT_LIMIT = 18 + 20 * 6;
 
 function heightOf(box: Locator): Promise<number> {
   return box.evaluate((field) => field.getBoundingClientRect().height);
@@ -200,17 +199,10 @@ async function heightWhenEmpty(box: Locator): Promise<number> {
   return await heightOf(box);
 }
 
-async function expectToFitWhatIsTyped(
-  box: Locator,
-  quoted: string,
-  empty: number,
-  limit = Number.POSITIVE_INFINITY
-): Promise<void> {
+async function expectToFitWhatIsTyped(box: Locator, quoted: string, empty: number): Promise<void> {
   await box.page().keyboard.insertText(TYPED_ON);
   await expect(box).toHaveValue(quoted + TYPED_ON);
-  expect(await heightOf(box)).toBe(
-    Math.min(limit, 18 + 20 * (quoted + TYPED_ON).split("\n").length)
-  );
+  expect(await heightOf(box)).toBe(18 + 20 * (quoted + TYPED_ON).split("\n").length);
   await box.fill("x");
   expect(await heightOf(box)).toBe(empty);
 }
@@ -287,36 +279,6 @@ test("in the Inbox the bar over an ask's question and first option offers Quote 
   await expect(bar(page)).toBeVisible();
   await page.keyboard.press("q");
   await expectQuoted(box, ORDER_QUOTE);
-});
-
-// SLOW(>=2s): an approval request seeded, the Inbox, and one selection of its request quoted.
-test("in the Inbox the bar over an approval request's question offers Quote reply and Define, and q quotes it into the request's reply box", async ({
-  page,
-}) => {
-  await page.setViewportSize(WIDE);
-  await seedProject();
-  const issue = await createIssue({
-    assignee: "alice",
-    force: true,
-    project: PROJECT,
-    spec: "# Order\n\nThe quick brown fox moves first.\n",
-    title: "Order",
-  });
-  const approval = withOpenedAsk(
-    await requestApproval(
-      issue.primary_artifact_id,
-      { summary: "The order of the moves, for review." },
-      asTester
-    )
-  ).ask.id;
-  await page.goto(`/?item=${approval}`);
-  const card = inboxPane(page).locator(`[data-ask-card="${approval}"]`).first();
-  const question = card.locator("[data-ask-question]");
-  await expect(question).toContainText("The order of the moves, for review.");
-  await selectWords(question, "order of the moves");
-  expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
-  await page.keyboard.press("q");
-  await expectQuoted(card.locator("[data-ask-answer]"), "> order of the moves\n\n");
 });
 
 // SLOW(>=2s): two asks quoted in the Inbox, one answered, then its record read on its issue.
@@ -1051,10 +1013,9 @@ test("a comment drawn under its block in a document quotes into its thread's rep
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
   await expectQuoted(
-    pane.locator("[data-held-foot]").getByRole("textbox", { name: "Reply" }),
+    thread.getByRole("textbox", { name: "Reply" }),
     "> One hour, then it **gives up**.\n\n"
   );
-  await expect(thread.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
 });
 
 test("words selected in a message on the Conversation tab stay selected for Quote reply when a reply moves an older turn above it", async ({
@@ -1214,7 +1175,7 @@ test("a message on the Conversation tab and on the Agents page sets the composer
   await page.keyboard.press("q");
   const runner = "> It moved to the `north` runner.\n\n";
   await expectQuoted(thread.locator("textarea"), runner);
-  await expectToFitWhatIsTyped(thread.locator("textarea"), runner, emptyReply, HELD_FOOT_LIMIT);
+  await expectToFitWhatIsTyped(thread.locator("textarea"), runner, emptyReply);
 });
 
 // SLOW(>=2s): an agent thread opened in the Inbox's column, and a quote into its composer.
@@ -1425,13 +1386,7 @@ test("over a decided suggestion's thread, a document's own text and a decision b
   await expect(frame).toBeVisible();
   await selectWords(frame.locator("[data-proof-block-content]"), "flip audit");
   await expectNoQuoteReply(page);
-  await selectWords(
-    inboxPane(page).locator(`[data-ask-card="${block.askId}"] fieldset`),
-    "Run it first"
-  );
-  expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
-  await selectWords(frame.locator("[data-proof-block-content] li").first(), "Run it first");
-  await expect(bar(page)).toHaveCount(0);
+  await selectWords(frame.locator(`[data-ask-card="${block.askId}"] fieldset`), "Run it first");
   await expectNoQuoteReply(page);
 });
 

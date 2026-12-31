@@ -24,13 +24,7 @@ const USER_AGENT_BYTES = 256;
 export type Surface = "header" | "details";
 const SURFACES: readonly Surface[] = ["header", "details"];
 
-const ADDRESS = {
-  "reference-row-count": "/api/v2/reference-row-count",
-  "reference-rows": "/api/v2/reference-rows",
-  references: "/api/v1/references",
-} as const;
-
-type Route = keyof typeof ADDRESS;
+type Route = "reference-rows" | "reference-row-count" | "references";
 
 export interface AccessLogLine {
   readonly pod?: string;
@@ -528,7 +522,7 @@ async function send(
   params: URLSearchParams,
   take: (body: unknown) => void
 ): Promise<void> {
-  const url = new URL(`${ADDRESS[read.route]}?${params}`, options.base);
+  const url = new URL(`/api/v1/${read.route}?${params}`, options.base);
   try {
     const response = await fetch(url, {
       headers: { ...credential, "Dispatch-Trees": "1", "User-Agent": read.agent },
@@ -751,10 +745,7 @@ async function main(argv: readonly string[]): Promise<number> {
   const probed = new Map(issues.flatMap(({ whole }) => [...whole.withheldIssues]));
   for (const [project, issue] of probed) {
     const response = await fetch(
-      new URL(
-        `${ADDRESS["reference-row-count"]}?${listParams(issue, "details", false)}`,
-        options.base
-      ),
+      new URL(`/api/v1/reference-row-count?${listParams(issue, "details", false)}`, options.base),
       { headers: credential }
     );
     await response.body?.cancel();

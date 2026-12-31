@@ -668,7 +668,7 @@ const stepModelsEvidenceEnv = "LEGION_E2E_STEP_MODELS_EVIDENCE"
 
 const (
 	stepModelsEndedByAgent = "agent"
-	stepModelsEndedByStop  = "DispatchIssue"
+	stepModelsEndedByStop  = "TaskStopped"
 )
 
 const stepModelsTask = "a"
@@ -1335,10 +1335,11 @@ func (r *stepModelsLive) driveChain() {
 	}
 	r.driveTurns()
 	for _, issue := range r.issues {
-		r.await(issue.key+" to reach Backlog", stepModelsWait, func() bool {
-			return r.d.state().Issues[issue.key].Status == "backlog"
+		r.await(issue.key+" held for its stopped task", stepModelsWait, func() bool {
+			got := r.d.state().Issues[issue.key]
+			return string(got.Phase) == string(phase.Held) && got.HoldReason == string(record.HoldTaskStopped)
 		})
-		r.note("read back: %s stands in Backlog", issue.key)
+		r.note("read back: %s stands held for its stopped task", issue.key)
 	}
 	for _, issue := range r.issues {
 		r.readSteps(issue)
@@ -1409,7 +1410,7 @@ func (r *stepModelsLive) driveTurns() {
 				event.report <- r.stepReport(issue, event)
 				continue
 			}
-			r.parkIssue(issue, event)
+			r.stopTask(issue, event)
 			stopped[issue.name] = true
 		case <-stall.C:
 			ended(fmt.Sprintf("no stand-in told the driver anything for %s", stepModelsStall))
@@ -1447,7 +1448,7 @@ func (r *stepModelsLive) stepReport(issue *stepModelsIssue, event stepModelsEven
 	return string(headBody(issue.key, word, issue.head))
 }
 
-func (r *stepModelsLive) parkIssue(issue *stepModelsIssue, event stepModelsEvent) {
+func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent) {
 	r.t.Helper()
 	pane := r.panes[event.token]
 	var state string
@@ -1459,13 +1460,16 @@ func (r *stepModelsLive) parkIssue(issue *stepModelsIssue, event stepModelsEvent
 		return idle && pane.settled()
 	})
 	if !settled {
-		r.fails("the Backlog move", "timed out after %s waiting for %s to sit idle with its stand-in settled: the claim is %s, and %s",
+		r.fails("the stop of the task", "timed out after %s waiting for %s to sit idle with its stand-in settled: the claim is %s, and %s",
 			stepModelsWait, event.token, state, pane.where())
 	}
-	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+issue.key,
-		map[string]string{"status": "backlog"}, http.StatusOK, nil)
-	r.note("%s's step %d ended its turn and the claim sat idle with its stand-in settled before the person moved %s to Backlog",
-		event.token, event.step+1, issue.key)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop",
+		api.TaskStopRequest{GrantID: r.architectGrant(issue), Issue: issue.key, Task: stepModelsTask}, false)
+	if status != http.StatusOK {
+		r.fails("the stop of the task", "stop_task of %s's task %s = %d %s, want 200", issue.key, stepModelsTask, status, body)
+	}
+	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in settled: the architect stopped %s's task %s",
+		event.token, event.step+1, issue.key, stepModelsTask)
 }
 
 func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {

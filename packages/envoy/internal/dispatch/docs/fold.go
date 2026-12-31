@@ -91,7 +91,9 @@ func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, vers
 		return nil
 	}
 	if bytes > p.foldBuffer() {
-		p.persistenceSeams.onFold(room)
+		if p.beforeFold != nil {
+			p.beforeFold(room)
+		}
 		if err := use(storedUpdates(tx, room, version, cuts)); err != nil {
 			return err
 		}
@@ -113,7 +115,9 @@ func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, vers
 	if err := commit(); err != nil {
 		return err
 	}
-	p.persistenceSeams.onFold(room)
+	if p.beforeFold != nil {
+		p.beforeFold(room)
+	}
 	return use(memoryUpdates(updates))
 }
 

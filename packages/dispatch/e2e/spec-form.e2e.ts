@@ -356,17 +356,15 @@ test("the person's Approve in the Inbox's reading column of a broken statement u
     await expect(alert).toHaveCount(1);
     await expect(alert).toContainText(approvalRefusal);
     await expect(alert).toContainText(findingLine);
-    const sendChanges = pane.getByRole("button", {
-      exact: true,
-      name: "Send request for changes",
-    });
-    await expect(sendChanges).toBeFocused();
-    await expect(pane.getByLabel("Reason (required)")).toHaveValue(changesReason);
+    await expect(approve).toBeFocused();
+    await pane.getByRole("button", { exact: true, name: "Request changes" }).click();
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
+    await expect(dialog.getByLabel("Reason")).toHaveValue(changesReason);
     expect(sent.map(({ input }) => input)).toEqual([
       expect.objectContaining({ selected: ["Approve"] }),
     ]);
 
-    await sendChanges.click();
+    await dialog.getByRole("button", { exact: true, name: "Request changes" }).click();
     await expect
       .poll(async () => (await getAsk(askId, { login: "alice" })).ask)
       .toMatchObject({

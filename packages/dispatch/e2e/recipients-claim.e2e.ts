@@ -13,7 +13,7 @@ import {
   putIssueState,
   releaseClaim,
 } from "./api";
-import { openCardRecipients } from "./ask-card";
+import { openAskRecipients } from "./ask-card";
 import { inboxRow } from "./inbox-pane";
 import { inboxAnswerAsks, inboxRead, withInboxAnswerAsks } from "./pick-writes";
 import { expect, test } from "./test";
@@ -50,7 +50,7 @@ test("the ask card lists the issue's claimant and route, and drops the claimant 
   try {
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = await openCardRecipients(card);
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 3");
     await expect(
       recipients.getByRole("list", { name: "Followers" }).locator(`[title='${asker.id}']`)
@@ -123,7 +123,7 @@ test("a follower that holds the claim is listed once, and unfollowing it says th
     await page.clock.install();
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = await openCardRecipients(card);
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 1");
     await expect(recipients.locator(`[title='${asker.id}']`)).toHaveCount(1);
     await expect(recipients.getByRole("list", { name: "Via claim or route" })).toHaveCount(0);
@@ -183,7 +183,7 @@ test("a role route held by the claimant is counted once, under the claim that na
   try {
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = await openCardRecipients(card);
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 2");
     const viaIssue = recipients.getByRole("list", { name: "Via claim or route" });
     await expect(viaIssue.getByRole("listitem")).toHaveCount(1);
@@ -258,7 +258,7 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
 
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = await openCardRecipients(card);
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 1 + route (unknown)");
     const routeRow = recipients
       .getByRole("list", { name: "Via claim or route" })
@@ -308,7 +308,7 @@ test("a route change in a status write moves the open card's route row without a
     await page.clock.install();
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = await openCardRecipients(card);
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 2");
     const viaIssue = recipients.getByRole("list", { name: "Via claim or route" });
     const routeRow = (session: string) =>
@@ -328,10 +328,8 @@ test("a route change in a status write moves the open card's route row without a
     await patchIssue(issue.key, { route: `session:${routed}`, status: "done" });
     await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
     await expect(card).toContainText("Withdrawn when alice closed the issue");
-    const frame = page.locator(`[data-ask-card="${ask.id}"]`);
-    await expect(frame.first()).toContainText("Withdrawn when alice closed the issue");
-    await expect(frame.getByRole("button", { exact: true, name: "Reply" })).toBeVisible();
-    await expect(frame.locator("[data-ask-reaches]")).toHaveAttribute("aria-expanded", "false");
+    await expect(recipients).toHaveCount(0);
+    await expect(card.locator('[data-control="panel-trigger"]')).toHaveCount(0);
     await expect(card).toBeVisible();
     await expect(page.getByTestId("ask-unsent-answer")).toContainText(typed);
     await expect(inboxRow(page, ask.id)).toHaveCount(0);
@@ -399,7 +397,7 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
     await navigation;
 
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = await openCardRecipients(card);
+    const recipients = await openAskRecipients(card);
     await expect(recipients).toContainText("Reaches 2");
     const claimRow = recipients
       .getByRole("list", { name: "Via claim or route" })

@@ -78,7 +78,7 @@ Check both inputs on the joined pull request. If the check fails, name only the 
 :::plan_task{#review role="reviewer" needs=%[4]q attests=%[4]q}
 Review the exact tested joined head.
 :::
-`, inputs, inputs, fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number), planBlock+"c"))
+`, inputs, inputs, fmt.Sprintf("%s#%d", liveRepo, number), planBlock+"c"))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register the native attestation plan = %d %s, want 200", status, body)
 	}
@@ -129,7 +129,7 @@ Review the exact tested joined head.
 	requireAttestationResult(t, waiting, "a", firstA)
 	requireAttestationResult(t, waiting, "b", firstB)
 	requireAttestationGateHeld(t, waiting)
-	oldFailed := recordAttestationCheck(r, oldHead, "fail")
+	recordAttestationCheck(r, oldHead, "fail")
 	oldFailure := awaitAttestationCheck(r, client, oldHead, "no", "fail")
 	var returned dispatch.WorkflowSnapshot
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the tester's old-head check failure to settle", func() bool {
@@ -169,9 +169,10 @@ Review the exact tested joined head.
 			c.ProcessEnded.Incarnation == tester.saved.ProcessLocator.Incarnation
 	})
 
-	// A pass beside the standing fail at one head decides neither.
+	// Keep genuine passing evidence for the old tree. It must not satisfy the
+	// corrected tree's report, even when both belong to the same pull request.
 	recordAttestationCheck(r, oldHead, "pass")
-	awaitAttestationCheck(r, client, oldHead, "unknown", "pass_and_fail")
+	awaitAttestationCheck(r, client, oldHead, "yes", "")
 	fixed := r.repo.Commit(t, branchA, map[string]string{"a.txt": "repaired input A\n"}, "Repair A")
 	corrected := mergeAttestationInput(r, joinedBranch, branchA)
 	if r.ancestor(fixed, oldHead) || !r.ancestor(fixed, corrected) || !r.ancestor(headB, corrected) || !r.ancestor(oldHead, corrected) {
@@ -182,7 +183,7 @@ Review the exact tested joined head.
 	fixer.worker.endTurn()
 	fresh := takeAttestationTask(r, client, "c", claim.RoleTester, corrected, number)
 	if fresh.start.Run == tester.start.Run || fresh.worker.token != tester.worker.token || fresh.worker.session != tester.worker.session ||
-		fresh.saved.ProcessGeneration <= tester.saved.ProcessGeneration ||
+		fresh.saved.ProcessGeneration != tester.saved.ProcessGeneration+1 ||
 		fresh.saved.ProcessLocator.Incarnation == tester.saved.ProcessLocator.Incarnation ||
 		launchesOfToken(r.rt, fresh.worker.token) != launches+1 {
 		t.Fatalf("C did not make exactly one physical relaunch on the corrected join: first %+v, fresh %+v, calls %d to %d",
@@ -195,11 +196,6 @@ Review the exact tested joined head.
 	requireAttestationResult(t, view, "a", fixReceipt)
 	requireAttestationResult(t, view, "b", firstB)
 	requireAttestationGateHeld(t, view)
-	awaitAttestationCheck(r, client, oldHead, "unknown", "pass_and_fail")
-	// Keep genuine passing evidence for the old tree. It must not satisfy the corrected tree's report,
-	// even when both belong to the same pull request.
-	r.person(http.MethodPost, "/api/v1/results/"+oldFailed+"/retract",
-		map[string]string{"reason": "The old tree passes once its check is run again."}, http.StatusCreated, nil)
 	awaitAttestationCheck(r, client, oldHead, "yes", "")
 
 	stale := report.Facts{Summary: "A pre-fix tester result.", Commit: oldHead, Verdict: "pass", Body: "{}"}
@@ -351,14 +347,6 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 			case p := <-c.prompts:
 				text, body, ok := strings.Cut(p.Message, "\n\nTask report identity: ")
 				if !ok || !strings.HasPrefix(text, "Work on task ") {
-					// The daemon's own delivery, such as what a relaunch ended, holds the claim's turn
-					// until the agent ends it; the task's prompt comes after.
-					if before, begun := c.begunAt(p); begun {
-						c.awaitTurn(p, before)
-					} else {
-						c.startTurn(p)
-					}
-					c.endTurn()
 					continue
 				}
 				var identity reportTaskIdentity
@@ -380,7 +368,7 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 					if launch.Number != identity.Launch {
 						continue
 					}
-					if launch.Retired || launch.BindingID != "" || launch.Session != c.session ||
+					if launch.Retired || launch.BindingID != identity.BindingID || launch.Session != c.session ||
 						launch.ReportWriteRoute != report.DurableWriteRoute || launch.Placement == nil ||
 						!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
 						launch.Placement.Revision != head || launch.Placement.PullRequest != pull {
@@ -623,22 +611,13 @@ func moveAttestationPull(r *tasksRig, db *pgx.Conn, number int, before, after st
 	}
 }
 
-func recordAttestationCheck(r *tasksRig, head, verdict string) string {
+func recordAttestationCheck(r *tasksRig, head, verdict string) {
 	r.t.Helper()
-	var recorded struct {
-		Result struct {
-			ID string `json:"id"`
-		} `json:"result"`
-	}
 	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
 		"check": attestationCheck, "verdict": verdict, "commit": head,
 		"surface": "cli", "run": "check joined inputs", "observed": "The check reported " + verdict + " for the joined inputs.",
 		"negative_control": "Replace input A with its broken implementation while keeping input B.",
-	}, http.StatusCreated, &recorded)
-	if recorded.Result.ID == "" {
-		r.t.Fatalf("Dispatch named no result for the %s check at %s", verdict, head)
-	}
-	return recorded.Result.ID
+	}, http.StatusCreated, nil)
 }
 
 func awaitAttestationCheck(r *tasksRig, client *dispatch.HTTPClient, head, state, reason string) dispatch.WorkflowCheckSet {

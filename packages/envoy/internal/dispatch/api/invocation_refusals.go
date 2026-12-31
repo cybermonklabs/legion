@@ -26,12 +26,11 @@ func (s *server) addInvocationStepsToRefusals(route core.ApiRoute, handler http.
 			return
 		}
 		answer := &invocationRefusalWriter{ResponseWriter: w}
-		scope := new(core.RefusalScope)
-		r = r.WithContext(context.WithValue(r.Context(), core.RefusalScopeKey{}, scope))
+		r = r.WithContext(context.WithValue(r.Context(), core.RefusalScopeKey{}, new(core.RefusalScope)))
 		handler(answer, r)
 		if answer.holding {
 			refusedStep := ""
-			if scope.Passed {
+			if len(answer.body) > core.KeyedAnswerKept {
 				refusedStep = invocationStepKey(r)
 			}
 			if body, added := s.withInvocationRefusalSteps(r, invocationStepsMember(answer.Header()), answer.body, refusedStep); added {
@@ -110,9 +109,6 @@ func (w *invocationRefusalWriter) Flush() { _ = w.FlushError() }
 func (w *invocationRefusalWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (s *server) invocationRefusal(r *http.Request, answer *core.KeyedAnswer) ([]byte, bool) {
-	if scope, ok := r.Context().Value(core.RefusalScopeKey{}).(*core.RefusalScope); ok {
-		scope.Passed = answer.Passed
-	}
 	if answer.Passed || answer.FinalStatus() < http.StatusBadRequest || answer.FinalStatus() >= 600 {
 		return nil, false
 	}
@@ -143,7 +139,7 @@ func invocationRefusalJSON(header http.Header) bool {
 }
 
 func invocationStepsMember(header http.Header) string {
-	if apirefusal.IsProblem(header) {
+	if mediaType, _, err := mime.ParseMediaType(header.Get("Content-Type")); err == nil && mediaType == apirefusal.ProblemContentType {
 		return apirefusal.InvocationStepsMember(apirefusal.V2Problem)
 	}
 	return apirefusal.InvocationStepsMember(apirefusal.V2)

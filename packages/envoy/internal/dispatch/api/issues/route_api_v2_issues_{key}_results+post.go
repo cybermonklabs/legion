@@ -65,5 +65,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals:    checkResultRefusals(core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
 		RefusalForm: core.RefusalProblem,
+
+		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredResult,
 	}
 })

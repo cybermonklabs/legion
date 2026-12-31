@@ -20,7 +20,6 @@ import {
   INBOX_PHONE_VIEWPORT_QUERY,
   INBOX_SPLIT_WIDTH,
   INBOX_TIGHT_HEAD_QUERY,
-  PHONE_VIEWPORT_QUERY,
 } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
 import { issueAsk, mockCommentThreadReads } from "./inbox-fixture";
@@ -276,7 +275,6 @@ export function movableReadingPaneWidth(width: number): {
       dispatchEvent: () => true,
       get matches() {
         return (
-          (query === PHONE_VIEWPORT_QUERY && now < 768) ||
           (query === INBOX_PHONE_VIEWPORT_QUERY && now < INBOX_SPLIT_WIDTH) ||
           (query === INBOX_TIGHT_HEAD_QUERY && now >= INBOX_SPLIT_WIDTH && now < 1280)
         );
@@ -329,10 +327,7 @@ export function onChangeAnswer(): boolean {
 }
 
 export function mockIssueReads() {
-  return spyOn(api, "getIssue").mockResolvedValue({
-    assignee: null,
-    closed_at: null,
-  } as unknown as IssueDetails);
+  return spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails);
 }
 
 function threadsReadOf(rows: readonly MyReplyRow[]): MyRepliesResponse {

@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -46,44 +45,17 @@ func IssueAncestorsTerm(parent string) string {
 // TopIssueOf selects the issue without a parent that the issue with the key stands under, which is
 // the issue itself where it has none.
 func TopIssueOf(issue string) string {
-	return topIssue(issue, "", "parent_key", "parent.parent_key")
-}
-
-// TopIssueSeen is TopIssueOf for the viewer that viewerParam binds. The walk stops at the first
-// issue that the viewer does not read, as if the issue below it had no parent. Of an issue that the
-// viewer does not read it selects no key.
-func TopIssueSeen(viewerParam string) func(issue string) string {
-	parentKey := func(key string) string {
-		return `case when ` + access.ProjectClause(access.KeyProjectSQL(key), viewerParam) + ` then ` + key + ` end as parent_key`
-	}
-	return func(issue string) string {
-		return topIssue(issue, ` and `+access.ProjectClause("project_key", viewerParam), parentKey("parent_key"), parentKey("parent.parent_key"))
-	}
-}
-
-func topIssue(issue, and, parentOfIssue, parentOfParent string) string {
 	return `(with recursive ancestors as (
-  select key, ` + parentOfIssue + ` from issues where key = ` + issue + and + `
-  union select parent.key, ` + parentOfParent + ` from issues parent join ancestors child on parent.key = child.parent_key
+  select key, parent_key from issues where key = ` + issue + `
+  union select parent.key, parent.parent_key from issues parent join ancestors child on parent.key = child.parent_key
  ) select key from ancestors where parent_key is null)`
 }
 
 // IssuesUnder selects the keys of the issue with the key root and of every issue under it.
-func IssuesUnder(root string) string { return issuesUnder(root, "", "") }
-
-// IssuesUnderSeen is IssuesUnder for the viewer that viewerParam binds. The walk stops at each issue
-// that the viewer does not read, and selects neither it nor an issue under it. So under a root that
-// the viewer does not read it selects no key, as under a key that no issue holds.
-func IssuesUnderSeen(viewerParam string) func(root string) string {
-	return func(root string) string {
-		return issuesUnder(root, ` and `+access.ProjectClause("project_key", viewerParam), ` and `+access.ProjectClause("child.project_key", viewerParam))
-	}
-}
-
-func issuesUnder(root, andRoot, andChild string) string {
+func IssuesUnder(root string) string {
 	return `(with recursive subtree as (
-   select key from issues where key = ` + root + andRoot + `
-   union select child.key from issues child join subtree parent on child.parent_key = parent.key` + andChild + `
+   select key from issues where key = ` + root + `
+   union select child.key from issues child join subtree parent on child.parent_key = parent.key
   ) select key from subtree)`
 }
 

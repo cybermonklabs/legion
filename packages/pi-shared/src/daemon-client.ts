@@ -57,6 +57,7 @@ import {
   LegionStallStoppedRequest,
   type LegionState,
   LegionStateResponse,
+  LegionTaskStopRequest,
   LegionTaskTakeRequest,
   LegionTaskTakeResponse,
   LegionTurnOutcomeRequest,
@@ -215,6 +216,9 @@ export interface LegionDaemonClient {
   readonly planRegister: (
     input: z.input<typeof LegionPlanRegisterRequest>
   ) => Promise<z.output<typeof LegionPlanRegisterResponse>>;
+  readonly taskStop: (
+    input: z.input<typeof LegionTaskStopRequest>
+  ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly taskTake: (
     input: z.input<typeof LegionTaskTakeRequest>
   ) => Promise<z.output<typeof LegionTaskTakeResponse>>;
@@ -854,6 +858,8 @@ export function createLegionDaemonClient(
         LegionPlanRegisterResponse,
         input
       ),
+    taskStop: (input) =>
+      post("/legion/v1/tasks/stop", LegionTaskStopRequest, LegionEmptyResponse, input),
     taskTake: (input) =>
       post("/legion/v1/tasks/take", LegionTaskTakeRequest, LegionTaskTakeResponse, input),
   };
