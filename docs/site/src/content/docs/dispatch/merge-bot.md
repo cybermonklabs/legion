@@ -973,7 +973,10 @@ and starts no other merge until it knows. A unit that did not merge is called ag
 15 seconds after the first such call, then twice as long after each later one, up to 16 minutes.
 The bot measures each wait from the database time at which the failed call returned, which its
 journal stores, against the database clock of the step, and sets no timer. A call that never
-reached GitHub posts no detail of the proxy on the head; the bot logs it. A stack call that GitHub
+reached GitHub posts no detail of the proxy on the head; the bot logs it. A call GitHub did not act
+on is logged as a warning with GitHub's reason and the pull request: a missing permission or bad
+credentials does not end by itself, so every landing waits and calls again, at most 16 minutes
+apart, until someone acts. A stack call that GitHub
 faulted or whose answer the bot lost, where no layer merged, sets `merge-bot` back to failure on
 the unit's heads before the wait: GitHub evaluates rules when it merges, so a merge it may still run
 for that call cannot pass.
