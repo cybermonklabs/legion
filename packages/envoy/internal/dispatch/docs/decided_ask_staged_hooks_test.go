@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func answeredParcelsLogging(t *testing.T, markdown string, prepare func(service *Service)) (service *Service, document string, logged *storetest.LockedLog) {
-	t.Helper()
-	logged = &storetest.LockedLog{}
-	service, document = newTestServiceTo(t, slog.New(slog.NewJSONHandler(logged, nil)))
-	prepare(service)
-	openParcels(t, service, document, markdown)
-	decideParcels(t, service, document, true)
-	settleCurrentGeneration(t, service, document)
-	return service, document, logged
-}
-
 // A decided option comes back from an earlier version with what stood under it. Where this build may
 // not create that and the document holds none, the option comes back as plain words, since a refused
 // write would leave the document unsettled at every try.
@@ -54,12 +43,14 @@ func TestAnAnsweredAsksOptionComesBackWithWhatStoodUnderItOnlyWhereThisBuildMayW
 			pmdoc.CreateHeldPlanFields(test.opened)
 			restore := pmdoc.CreateStagedForTest()
 			t.Cleanup(restore)
-			markdown := strings.NewReplacer("Leaves at six.\n", withATask, "Closing words.", test.closing).Replace(parcelsDocument)
-			service, document, logged := answeredParcelsLogging(t, markdown, func(service *Service) {
-				if err := schemanodes.InstallFromStore(context.Background(), service.store.Pool); err != nil {
-					t.Fatalf("install the store's schema: %v", err)
-				}
-			})
+			logged := &storetest.LockedLog{}
+			service, document := newTestServiceTo(t, slog.New(slog.NewJSONHandler(logged, nil)))
+			if err := schemanodes.InstallFromStore(context.Background(), service.store.Pool); err != nil {
+				t.Fatalf("install the store's schema: %v", err)
+			}
+			openParcels(t, service, document, strings.NewReplacer("Leaves at six.\n", withATask, "Closing words.", test.closing).Replace(parcelsDocument))
+			decideParcels(t, service, document, true)
+			settleCurrentGeneration(t, service, document)
 			restore()
 			before := storedAsk(t, service, document)
 			if !strings.Contains(before.markdown, `role="loader"`) {

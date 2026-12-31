@@ -570,8 +570,9 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 
 func (m blockManifest) readsLinkedImages() bool {
 	return slices.ContainsFunc(m.Nodes, func(node manifestElement) bool {
-		_, declared := node.AttributeVersions["link"]
-		return node.Name == "image" && declared
+		link, declared := node.AttributeVersions["link"]
+		since, _ := link.numbers()
+		return node.Name == "image" && declared && since <= m.Version
 	})
 }
 

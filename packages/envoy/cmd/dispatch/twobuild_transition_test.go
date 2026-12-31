@@ -258,11 +258,12 @@ func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testin
 	}
 }
 
-// A document that holds the link around a picture is read-only for a page of the previous release
-// that does not know the link, since the page would drop it. That is judged when the page connects:
-// a page that has a document open when its first linked picture arrives writes on, and the picture
-// keeps its link beside what the page types, until the page connects again. A page that knows the
-// link writes there, before and after.
+// A document that holds the link around a picture is read-only for a page that does not know the
+// link, since the page would drop it. That is judged when the page connects: a page that has a
+// document open when its first linked picture arrives writes on, and the picture keeps its link
+// beside what the page types, until the page connects again. A page that knows the link writes
+// there, before and after. A page that does not know it stands beside those of the two builds,
+// since the previous release can know the link.
 func TestAPageThatWouldDropAPicturesLinkIsReadOnlyWhereTheDocumentHoldsOneAsItConnects(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -272,7 +273,14 @@ func TestAPageThatWouldDropAPicturesLinkIsReadOnlyWhereTheDocumentHoldsOneAsItCo
 	project := uniqueProjectKey(t, "LPG")
 	current.createProject(t, project, "A linked picture and two pages")
 	const linked = "[![x](i.png \"t\")](https://u.com \"lt\")"
-	for _, side := range builds.documentSides(t) {
+	sides := builds.documentSides(t)
+	older := sides[1]
+	older.name = "release before linked pictures"
+	for older.manifest.readsLinkedImages() {
+		older.manifest.Version--
+	}
+	older.page = older.manifest.page(true)
+	for _, side := range append(sides, older) {
 		t.Run("a page of the "+side.name, func(t *testing.T) {
 			want := readOnlyScope
 			if side.manifest.readsLinkedImages() {

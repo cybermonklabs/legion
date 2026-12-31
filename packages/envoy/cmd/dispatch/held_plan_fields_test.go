@@ -28,7 +28,6 @@ func TestAServerCreatesTheHeldPlanFieldsOnlyWhereItsSettingIsOn(t *testing.T) {
 		{"a task's workspace", ":::plan_task{#placed workspace=\"worktree\"}\nShip it.\n:::\n"},
 		{"a task's pull_request", ":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nShip it.\n:::\n"},
 		{"a component", ":::component{#parser}\nReads the text.\n:::\n"},
-		{"a picture's link", "Before [![A chart](chart.png)](https://example.com/chart) after.\n"},
 	}
 	type outcome struct {
 		status  int

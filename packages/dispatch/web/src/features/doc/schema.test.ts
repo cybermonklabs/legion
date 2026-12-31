@@ -278,6 +278,8 @@ test("the creatable version of each manifest pmdoc holds SchemaCreatable to is G
   for (const attributes of [held, staged, undefined]) {
     expect(schemaCreatable(withImageAttributes(compiledBlockSchema, attributes))).toBe(18);
   }
+  const widened = { ...held, width: { creatable_since: version, since: version } };
+  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, widened))).toBe(version);
 });
 
 test("the writer release keeps the task's attestations, defect reference and form staged", () => {

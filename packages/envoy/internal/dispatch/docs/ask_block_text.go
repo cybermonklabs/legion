@@ -365,6 +365,9 @@ func inlineTargets(block *pmdoc.Node) (pictures, links []string) {
 		if node.Type == "image" {
 			attrs, _ := node.Attrs.Core.(pmdoc.ImageAttrs)
 			pictures = append(pictures, attrs.Src.Value())
+			if link := attrs.Link.Or(""); link != "" {
+				links = append(links, link)
+			}
 		}
 		for _, mark := range node.Marks {
 			if mark.Type == "link" {

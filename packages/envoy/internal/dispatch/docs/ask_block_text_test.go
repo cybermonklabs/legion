@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +60,41 @@ func TestSetAskBlockTextWritesAMarkdownQuestionWithItsPicture(t *testing.T) {
 	}
 	if !liveTree(t, service, artifactID).EqualWithBlockIDs(before) {
 		t.Fatal("a refused rewrite changed the document")
+	}
+}
+
+// The address of a badge's link is often the start of its picture's address, so a look for the
+// address in the rewritten text finds it after the link has gone.
+func TestARewriteThatTakesTheLinkOffAQuestionsPictureIsRefused(t *testing.T) {
+	t.Parallel()
+	const (
+		runs    = "https://ci.test/workflows/ci.yml"
+		picture = "![ci](" + runs + "/badge.svg)"
+		linked  = "[" + picture + "](" + runs + ")"
+	)
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, ":::ask{#flip urgency=\"med\" multiple=\"false\"}\n"+linked+" Should the audit run first?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n")
+	rewrite := func(question string) error {
+		return sendAskBlockEdit(service, artifactID, "flip", AskBlockEdit{Question: &question, QuestionMarkdown: true})
+	}
+
+	before := liveTree(t, service, artifactID)
+	err := rewrite(picture + " Run the audit first?")
+	var unrepresentable *ErrAskBlockUnrepresentable
+	if want := fmt.Sprintf("it drops the link %q", runs); !errors.As(err, &unrepresentable) || unrepresentable.Reason != want {
+		t.Errorf("a rewrite that takes the link off the picture: err = %v, want the refusal %s", err, want)
+	}
+	if !liveTree(t, service, artifactID).EqualWithBlockIDs(before) {
+		t.Error("a refused rewrite changed the document")
+	}
+
+	kept := linked + " Run the audit first?"
+	if err := rewrite(kept); err != nil {
+		t.Fatalf("a rewrite that keeps the picture and its link: %v", err)
+	}
+	if markdown := liveMarkdownOf(t, service, artifactID); !strings.Contains(markdown, kept) {
+		t.Errorf("the document after the rewrite holds no %q:\n%s", kept, markdown)
 	}
 }
 

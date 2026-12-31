@@ -204,7 +204,12 @@ test("a text/plain paste of a linked image gives one image that keeps its link a
 });
 
 test("an HTML copy and paste of the editor's own linked image keeps its link and no link mark", async () => {
-  for (const link of ["https://u.com", "dispatch://KEY-1", "javascript:alert(1)"]) {
+  for (const link of [
+    "https://u.com",
+    "dispatch://KEY-1",
+    "DISPATCH://KEY-1",
+    "javascript:alert(1)",
+  ]) {
     let copied = { html: "", text: "" };
     let source = "";
     await withMarksEditor(`[![x](i.png "t")](${link} "lt")`, ({ handle, view }) => {
