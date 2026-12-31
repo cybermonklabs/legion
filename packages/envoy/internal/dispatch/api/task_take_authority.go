@@ -33,7 +33,7 @@ func taskTakeOwners(issue, teamIssue string) []store.Owner {
 	return owners
 }
 
-func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession bool) (workflowstore.TaskAuthority, error) {
+func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession, teamAbsentWhenLocked bool) (workflowstore.TaskAuthority, error) {
 	var authority workflowstore.TaskAuthority
 	if input.TeamIssue == "" || input.TeamIssue == workflow.Issue {
 		if !writer.ProvesProjectDaemon(workflow.Project) || slices.Contains(model.IssueStatusesParked, workflow.Status) || input.Capability != nil {
@@ -60,7 +60,7 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, 
 	if !writer.ProvesProjectDaemon(writer.CallerProject) {
 		return authority, errReportDaemon
 	}
-	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject, requireArchitectSession)
+	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject, requireArchitectSession, teamAbsentWhenLocked)
 	if err != nil {
 		return authority, err
 	}
@@ -102,7 +102,10 @@ func (s *server) requiresOutsideTaskArchitectSession(r *http.Request) bool {
 	return false
 }
 
-func authorizedOutsideTeamPlan(ctx context.Context, tx pgx.Tx, input workflowstore.TaskTake, project string, requireArchitectSession bool) (string, error) {
+func authorizedOutsideTeamPlan(ctx context.Context, tx pgx.Tx, input workflowstore.TaskTake, project string, requireArchitectSession, teamAbsentWhenLocked bool) (string, error) {
+	if teamAbsentWhenLocked {
+		return "", errTaskTeamIssue
+	}
 	architect, err := core.CurrentTaskArchitect(ctx, tx, input.TeamIssue)
 	if err != nil {
 		return "", err

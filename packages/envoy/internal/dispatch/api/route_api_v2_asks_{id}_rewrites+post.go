@@ -10,6 +10,8 @@ import (
 
 var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGiven, Code: apicode.InvalidJSON}
 
+var rewriteAskIDRefusal = apicode.Refusal{Condition: apicode.RewriteAskIDNotUUID, Code: apicode.AskIDInput}
+
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
@@ -46,8 +48,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI,
 		IDs: &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.TestModelRefusal, rewriteModelRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, core.TestModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, plainRewriteBodyRefusal,
+			rewriteAskIDRefusal, {Condition: apicode.RewrittenAskMissing, Code: apicode.NotFound},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

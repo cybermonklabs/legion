@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A command's call to GitHub that carries no placeholder of the grant that handles it asks GitHub for
+  no token and is no longer refused because GitHub refuses that grant's token. Before, a session
+  whose GitHub grant named a repository out of the App's reach had such calls refused `403
+  PROFILE_MINT_REFUSED`, also one made with another grant's proxy password and a credential of the
+  command's own, and a long one was ended in the middle of its answer. The kind's and the profile's
+  `allow` still decide the call, and the end of the grant still ends it. The airlock's cache of GitHub
+  answers no longer stores or revalidates one for such a call. Calls that wait together for
+  one read of a grant's values also share that read where the policy changes while it runs: each of
+  them read the grant again before, and minted again.
+time: 2026-12-30T06:50:00Z
+custom:
+  Issue: INFRA-7125

@@ -438,28 +438,6 @@ func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
 	return c
 }
 
-func readCorpusLargestProjects(t *testing.T, database *store.Store, n int) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(),
-		`select project_key from issues group by project_key order by count(*) desc, project_key limit $1`, n)
-	if err != nil {
-		t.Fatalf("read the largest projects: %v", err)
-	}
-	defer rows.Close()
-	projects := []string{}
-	for rows.Next() {
-		var project string
-		if err := rows.Scan(&project); err != nil {
-			t.Fatalf("read a project: %v", err)
-		}
-		projects = append(projects, project)
-	}
-	if err := rows.Err(); err != nil || len(projects) != n {
-		t.Fatalf("read %d of the %d largest projects: %v", len(projects), n, err)
-	}
-	return projects
-}
-
 func readCorpusAnswerFaults(body displaymodel.Priorities, summary bool) []string {
 	return readCorpusAnswerFaultsAt(body, summary, 1)
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -53,6 +54,8 @@ type listenerDeps struct {
 	legionAgents                 *legionAgentRegistry
 	handoff                      *legionHandoff
 	keepRoleWithoutSourceSession bool
+	finishedBodyLimit            bool
+	finishedBodyRefused          *metrics.Counter
 	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
 	roleLane                     *bus.Client
@@ -316,8 +319,6 @@ func rebuildListenerDependencies(
 	return err
 }
 
-const disconnectedFailureThreshold = 20
-
 const attemptCacheTTL = 5 * time.Minute
 
 func runSelfHealthMonitor(
@@ -337,7 +338,6 @@ func runSelfHealthMonitor(
 	defer ticks.Stop()
 	failures := 0
 	terminalFailures := 0
-	disconnectedFailures := 0
 	readsDisconnected := func() bool { return connected != nil && !connected() }
 	for ; ; ticks.Next() {
 		select {
@@ -355,29 +355,8 @@ func runSelfHealthMonitor(
 		}
 		if err != nil {
 			failures++
-			disconnected := readsDisconnected()
-			bound := threshold
-			if disconnected {
-				bound = disconnectedFailureThreshold
-			}
-			logger.Warn("self-health probe failed", slog.Int("consecutive", failures), slog.Int("threshold", bound), slog.String("error", err.Error()))
-			if disconnected {
-				disconnectedFailures++
-				terminalFailures = 0
-				if disconnectedFailures >= disconnectedFailureThreshold {
-					logger.Error("self-health disconnected failure threshold exceeded; terminating for restart",
-						slog.Int("consecutive", disconnectedFailures),
-						slog.String("error", err.Error()),
-					)
-					if terminate != nil {
-						terminate()
-					}
-					return
-				}
-				continue
-			}
-			disconnectedFailures = 0
-			if isUnrecoverable == nil || !isUnrecoverable(err) {
+			logger.Warn("self-health probe failed", slog.Int("consecutive", failures), slog.Int("threshold", threshold), slog.String("error", err.Error()))
+			if readsDisconnected() || isUnrecoverable == nil || !isUnrecoverable(err) {
 				terminalFailures = 0
 				continue
 			}
@@ -397,9 +376,7 @@ func runSelfHealthMonitor(
 					}
 					if err != nil {
 						logger.Warn("self-health probe after rebuild failed", slog.Int("consecutive", terminalFailures), slog.String("error", err.Error()))
-						if readsDisconnected() {
-							disconnectedFailures = 1
-						} else if rebuildCannotRepair(err) {
+						if readsDisconnected() || rebuildCannotRepair(err) {
 							terminalFailures = 0
 						}
 					}
@@ -412,7 +389,6 @@ func runSelfHealthMonitor(
 			}
 			failures = 0
 			terminalFailures = 0
-			disconnectedFailures = 0
 			continue
 		}
 		if terminalFailures < threshold {
@@ -499,7 +475,7 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter,
 				append([]webhook.GitHubOption{
 					webhook.WithCILane(lane, ciLane), webhook.WithStatusApp(github.MergeWindowAppID),
 					webhook.WithMergeState(mergeState), webhook.WithCISessionFollowers(followers),
-					webhook.WithBodies(github.Bodies), webhook.WithCICopySizeHistogram(copySizes),
+					webhook.WithBodies(github.Bodies), webhook.WithRepositoryCache(github.RepositoryCache), webhook.WithCICopySizeHistogram(copySizes),
 				}, copyOpts...)...)
 		}})
 	}
@@ -534,12 +510,14 @@ func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server
 
 const listenerIdleTimeout = 650 * time.Second
 
+// openWebhooks opens each webhook route behind checkRefusalCodes, which judges every 503 the route
+// writes, however it writes it.
 func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), copyOpts ...webhook.GitHubOption) {
-	routes := http.NewServeMux()
+	routes := refusalCheckedRoutes{http.NewServeMux()}
 	for _, hook := range hooks {
 		routes.Handle(hook.path, hook.handler(publisher, lane, ciStore, mergeState, followers, copyOpts...))
 	}
-	gate.open(routes)
+	gate.open(routes.mux)
 }
 
 func openV1Routes(gate *startingGate, ready *listenerDeps, served *atomic.Pointer[listenerDeps], machineID string, logger *logging.Logger, listeningAt time.Time) {
@@ -770,6 +748,8 @@ func main() {
 	}
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
+	finishedBodyLimit := os.Getenv("ENVOY_LISTENER_FINISHED_BODY_LIMIT") == "1"
+	logger.Info("listener size limit", slog.Bool("finished_body_limit", finishedBodyLimit))
 	legionKeys, err := legionKeyPolicyFrom(os.Getenv)
 	if err != nil {
 		fatalListener(err)
@@ -895,6 +875,7 @@ func main() {
 	sendsToUnresponsive := met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
 	deliverySeries := newListenerDeliverySeries(met)
 	registrationRefusals := deliverySeries.refusals
+	finishedBodyRefused := newFinishedBodyRefusedCounter(met)
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
 	checkCounters := newProductionCheckCounters(met)
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
@@ -927,7 +908,7 @@ func main() {
 
 	mux.Handle("/metrics", met.Handler())
 
-	var startingClient atomic.Pointer[bus.Client]
+	var startingClient atomic.Pointer[startingListener]
 	start := newNATSStart(listenerCredentialWait)
 	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
 	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
@@ -942,7 +923,7 @@ func main() {
 	copyStaleAnswers := met.NewCounter(ciCopyStaleEpochMetric, "Reads of the ENVOY_CI_COPIES epoch answered with the epoch of a stream that a newer one had replaced before the read was sent (a server that still holds the deleted stream answered as its leader); see the deploy README, Recreating ENVOY_CI_COPIES")
 	copyStaleAnswers.Declare()
 	for _, hook := range hooks {
-		mux.Handle(hook.path, webhookGate)
+		mux.Handle(hook.path, checkRefusalCodes(webhookGate))
 	}
 	apiAuthConfig.requests = newListenerRequests(met)
 	apiAuthConfig.proxyRefusals = newProxyRefusals(met)
@@ -972,7 +953,7 @@ func main() {
 	}
 
 	client := connectListener(cfg, edge, instance, logger, start)
-	startingClient.Store(client)
+	startingClient.Store(&startingListener{client: client, consumerNames: cfg.ConsumerNames})
 	starting := context.Background()
 	openSpentProofBucket(starting, client, logger, grantName(edge), brokerTokenAuth, cfg.NATSReplicas, len(trustedProxies) > 0)
 	consumer := bus.ListenerDurable(cfg.MachineID)
@@ -1065,6 +1046,16 @@ func main() {
 		} else {
 			logger.Info(webhook.BodiesEnvVar + " unset: GitHub body projections are disabled")
 		}
+		if webhookCfg.GitHub.RepositoryCache {
+			logger.Info(webhook.RepositoryCacheEnvVar + "=on: a branch push, and a repository's rename, transfer or change of default branch, is also published on " + listenerwire.GitHubRepositoryCacheSubject)
+		} else {
+			logger.Info(webhook.RepositoryCacheEnvVar + " unset: nothing is published on " + listenerwire.GitHubRepositoryCacheSubject)
+		}
+		if webhookCfg.GitHub.MergeStateForm {
+			logger.Info(webhook.MergeStateFormEnvVar + "=on: each merge-state copy is stored on its session's merge-state form, notifications.github._._.merge_state.<session>.<owner>.<repo>.<number>")
+		} else {
+			logger.Info(webhook.MergeStateFormEnvVar + " unset: each merge-state copy is stored on its session's agent subject")
+		}
 	} else {
 		logger.Info("CI store not opened: no GitHub webhook route, so this listener records and settles no checks")
 	}
@@ -1079,6 +1070,9 @@ func main() {
 			Subscribers: mergeStateSubs,
 			Publisher:   publisher,
 			Log:         logger.Slog(),
+		}
+		if github := webhookCfg.GitHub; github != nil && github.MergeStateForm {
+			mergeState.Forms = client
 		}
 		mergeStateReady = newMergeStateReadiness()
 		mergeStateObserver = mergeStateReady
@@ -1222,11 +1216,20 @@ func main() {
 
 	unplaceableRetryWindow := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_UNPLACEABLE_RETRY_WINDOW", defaultUnplaceableRetryWindow)
 
-	wakesCtx, stopWakeReports := context.WithCancel(context.Background())
+	reports := newReportKeeper(clock.Real(), newReportsDroppedCounter(met))
+	stopping, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	leaveOnSignal := sync.OnceFunc(func() {
+		logger.Info("received signal, shutting down", slog.String("signal", context.Cause(stopping).Error()), slog.String("phase", "startup"))
+		reports.leave(1)
+	})
+	handOver := context.AfterFunc(stopping, leaveOnSignal)
+	start.exit = reports.leave
+	passesCtx, stopPasses := context.WithCancel(context.Background())
 	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
-		wakes = newWakeReporter(wakesCtx, client)
+		wakes = newWakeReporter(reports, client)
 		wakes.store = wakeStorage
 	}
 
@@ -1234,10 +1237,12 @@ func main() {
 	if edge == nil {
 		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
 	}
+	private := privateProjectsFor(cfg, client, logger, os.LookupEnv)
 	copiesRead := &firstReadiness{}
 	deliveryConfig := listenerDeliveryHandlerConfig{
 		client:                client,
 		edge:                  edge,
+		private:               private,
 		repositoryRenames:     renames,
 		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
@@ -1280,6 +1285,7 @@ func main() {
 		roleKeepDrains:         newRoleKeepGuards(),
 		followedWakes:          &followedWakeMemo{},
 		undecided:              newUndecidedMessages(copiesRead),
+		reports:                reports,
 		handoff:                handoff,
 		handoffGiveUpWindow:    legionHandoffWindow(),
 		now:                    time.Now,
@@ -1319,13 +1325,13 @@ func main() {
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
 	converted := func(err error) {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))
-		exitListener(1)
+		reports.leave(1)
 	}
-	if err := startConsumerNaming(cfg, delivery.consumers, newFinishedDeletes(wakesCtx, delivery, sessions), client, met, logger, converted); err != nil {
+	if err := startConsumerNaming(cfg, delivery.consumers, newFinishedDeletes(passesCtx, delivery, sessions), client, met, logger, converted); err != nil {
 		logger.Error("session consumer naming refuses the start: "+err.Error(), slog.String("error", err.Error()))
 		delivery.close()
 		client.Connection().Close()
-		exitListener(1)
+		reports.leave(1)
 	}
 	durableCtx, durableCancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
 	asked, unread := ensureClickHouseDurable(durableCtx, logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
@@ -1355,7 +1361,6 @@ func main() {
 		return int64(roleForwards.outstanding())
 	})
 
-	private := privateProjectsFor(cfg, client, logger, os.LookupEnv)
 	var stopPrivate func()
 	var privateDone chan struct{}
 	if private != nil {
@@ -1374,7 +1379,7 @@ func main() {
 			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed or, with ENVOY_STREAMS_OPERATOR_MADE=1, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
 			private.unknown)
 		met.NewGaugeFunc("envoy_private_projects_absent",
-			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1",
+			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects, and holds Slack messages for every session; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1",
 			private.absent)
 	}
 	parts := listenerParts{
@@ -1387,7 +1392,8 @@ func main() {
 		sockets:     sockets,
 		caches:      caches,
 		known:       known,
-		stopWakes:   stopWakeReports,
+		stopPasses:  stopPasses,
+		reports:     reports,
 		records:     records,
 		rewrites:    rewrites,
 		handovers:   deliveryConfig.roleKeepDrains,
@@ -1395,8 +1401,9 @@ func main() {
 		privateDone: privateDone,
 	}
 
-	stopping, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
+	if !handOver() {
+		leaveOnSignal()
+	}
 	observationStopsWith(stopping)
 
 	sessionLive, _ := sessions.Windows()
@@ -1453,6 +1460,8 @@ func main() {
 		registrationBudget:   storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
+		finishedBodyLimit:            finishedBodyLimit,
+		finishedBodyRefused:          finishedBodyRefused,
 		legionKeyPolicy:              legionKeys,
 	}
 	loops := &holderLoops{
@@ -1472,13 +1481,13 @@ func main() {
 	}
 	var kvLoopsDone []<-chan struct{}
 	if ciStore != nil {
-		kvLoopsDone = append(kvLoopsDone, startCIRepairs(wakesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
+		kvLoopsDone = append(kvLoopsDone, startCIRepairs(passesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
 	}
-	kvLoopsDone = append(kvLoopsDone, startSweep(wakesCtx, clock.Real(), interestRowRecheckInterval,
+	kvLoopsDone = append(kvLoopsDone, startSweep(passesCtx, clock.Real(), interestRowRecheckInterval,
 		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),
 		func(ctx context.Context) { delivery.recheckHeldRows(ctx, registry, sessions) }))
 	if mergeStateReady != nil {
-		go mergeStateReady.open(wakesCtx, mergeState, func(ctx context.Context) error {
+		go mergeStateReady.open(passesCtx, mergeState, func(ctx context.Context) error {
 			return mergestate.Open(ctx, client, cfg.NATSReplicas)
 		}, logger.Slog())
 		kvLoopsDone = append(kvLoopsDone, mergeStateReady.opened)
@@ -1495,12 +1504,12 @@ func main() {
 	logger.Info("envoy-listener ready (NATS connected)")
 
 	if edge == nil {
-		startListenerReadyReports(wakesCtx, client, logger, listenerReadyInterval)
+		startListenerReadyReports(passesCtx, wakes, logger, listenerReadyInterval)
 	}
 
-	startLegacySubjectsLog(wakesCtx, logger, met, legacySubjectsLogInterval)
+	startLegacySubjectsLog(passesCtx, logger, met, legacySubjectsLogInterval)
 
-	kvLoopsDone = append(kvLoopsDone, startPresenceObserver(wakesCtx, relays, streamPresenceReads{consumers: delivery.consumers, client: client}, presenceClock(), listenerPresenceInterval, logger))
+	kvLoopsDone = append(kvLoopsDone, startPresenceObserver(passesCtx, relays, streamPresenceReads{consumers: delivery.consumers, client: client}, presenceClock(), listenerPresenceInterval, logger))
 
 	monitorCtx, monitorCancel := context.WithCancel(context.Background())
 	var durableErr error
@@ -1619,12 +1628,14 @@ type listenerParts struct {
 	sockets     *relaySockets
 	caches      []listenerCache
 	known       *session.KnownSessions
-	stopWakes   func()
+	stopPasses  func()
+	reports     *reportKeeper
 	records     *censusRecords
 	rewrites    *sessionRewrites
 	handovers   *roleKeepGuards
 	stopPrivate func()
 	privateDone <-chan struct{}
+	clock       clock.Clock
 }
 
 const (
@@ -1650,8 +1661,9 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	deadline := time.Now().Add(listenerStopBudget())
 	stopListener(logger, parts, loops)
 	parts.records.testHooks().exiting()
+	parts.reports.seal()
 	eventline.StopBy(deadline)
-	os.Exit(1)
+	exitListener(1)
 }
 
 func exitListener(code int) {
@@ -1668,15 +1680,16 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 		loops.stop()
 	}
 	parts.rewrites.stopping()
-	if parts.stopWakes != nil {
-		parts.stopWakes()
+	if parts.stopPasses != nil {
+		parts.stopPasses()
 	}
 	if parts.stopPrivate != nil {
 		parts.stopPrivate()
 	}
 	parts.handovers.end()
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), listenerStopHTTPGrace())
+	clk := cmp.Or(parts.clock, clock.Real())
+	shutdownCtx, cancel := clock.WithShownTimeout(clk, context.Background(), listenerStopHTTPGrace())
 	defer cancel()
 	loops.receiver.Stop(shutdownCtx)
 
@@ -1713,13 +1726,14 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	parts.rewrites.close()
 	parts.rewrites.await(shutdownCtx)
 	parts.lane.drain(logger, stopLaneDrain)
+	parts.reports.stop(shutdownCtx)
 	for _, c := range parts.caches {
 		c.cache.StopWatch()
 	}
 	parts.known.StopWatch()
 	observeBeforeDrain()
-	drainCtx, drained := context.WithTimeout(context.Background(), stopClientDrain)
-	defer drained()
+	clientCtx, endClient := clock.WithShownTimeout(clk, context.Background(), stopClientDrain)
+	defer endClient()
 	var leaseClosed <-chan struct{}
 	if l := loops.receiver.lease; l != nil {
 		leaseClosed = l.Disconnect()
@@ -1727,7 +1741,11 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if err := parts.client.Drain(stopClientDrain); err != nil {
 		logger.Warn("nats drain error", slog.String("error", err.Error()))
 	}
-	if leaseClosed != nil && !closedWithin(drainCtx, leaseClosed) {
+	handedOver := parts.handovers.await(clientCtx)
+	if !parts.reports.await(clientCtx, parts.lane.forwards) || !handedOver {
+		logger.Warn("a delivery, a request or a report of one still running at shutdown")
+	}
+	if leaseClosed != nil && !closedWithin(clientCtx, leaseClosed) {
 		logger.Warn("the lease's connection still closing at shutdown")
 	}
 

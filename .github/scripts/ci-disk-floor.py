@@ -15,7 +15,7 @@ FLOOR_BYTES free, or less than FLOOR_INODES_PERCENT of its inodes free, it sends
 its descendants, as a terminal sends Ctrl-C to its foreground processes, so the Bazel client cancels
 the command; then it prints a GitHub error. If PID or one of those descendants still runs GRACE
 seconds later, it sends them SIGKILL. CI_DISK_FLOOR_BYTES and CI_DISK_FLOOR_INODES_PERCENT replace
-the floors; 0 turns a floor off.
+the floors; 0 turns a floor off. The watcher itself ignores SIGTERM.
 """
 
 import os
@@ -194,6 +194,9 @@ def floor(name, default):
 if __name__ == '__main__':
     if len(sys.argv) != 3 or not sys.argv[1].isdigit():
         sys.exit('usage: ci-disk-floor.py PID COMMAND')
+    # The time limit and a cancel send SIGTERM to Bazel's whole process group, which holds this watcher too. Bazel's
+    # end ends the watcher, so the signal need not, and it would lose a reason that is not written yet.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     watch(int(sys.argv[1]), sys.argv[2], launcher=True,
           floor_bytes=floor('CI_DISK_FLOOR_BYTES', FLOOR_BYTES),
           floor_inodes_percent=floor('CI_DISK_FLOOR_INODES_PERCENT', FLOOR_INODES_PERCENT))

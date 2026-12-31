@@ -126,6 +126,24 @@ func (s *roomLoadFaultStore) LoadRoom(ctx context.Context, room string) (StoredL
 	return result, err
 }
 
+func (s *roomLoadFaultStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	fault := s.fault(room)
+	if fault == nil || !fault.counting.Load() {
+		return s.VersionedStore.LoadForEdit(ctx, room, client)
+	}
+	fault.stores.Add(1)
+	if fault.kind == roomLoadRoomFailsInLoad || !fault.armed.CompareAndSwap(true, false) {
+		return s.VersionedStore.LoadForEdit(ctx, room, client)
+	}
+	switch fault.kind {
+	case roomLoadStoreFails:
+		return LoadedDocument{}, fault.err
+	case roomLoadStorePanics:
+		panic(fault.panicValue)
+	}
+	return LoadedDocument{}, ErrDocumentUnloadable
+}
+
 func (s *roomLoadFaultStore) bootstrapping(room string, state []byte) {
 	if fault := s.fault(room); fault != nil && fault.counting.Load() {
 		decoded := bytes.Clone(state)
@@ -174,7 +192,6 @@ type roomLoadReach struct {
 	DecodedBytes  int
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRoomLoadDiagnosticSmokeOfEachFailedLoad(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -1065,6 +1065,7 @@ const ATTACHMENT_PRESSES = [
 
 async function attachmentWriteHandsOn(
   [label, view, list, key, controlName]: (typeof ATTACHMENT_PRESSES)[number],
+  by: "Enter" | "the mouse",
   ending: "lands" | "may have been made"
 ) {
   const user = userEvent.setup();
@@ -1099,7 +1100,9 @@ async function attachmentWriteHandsOn(
     }
     const pressed = row.getByRole("button", { name: controlName });
     act(() => pressed.focus());
-    const armed = await pressArms(() => user.keyboard("{Enter}"));
+    const armed = await pressArms(() =>
+      by === "Enter" ? user.keyboard("{Enter}") : user.click(pressed)
+    );
     if (label === "Attach to…" || label === "Re-attach to…") {
       const search = await screen.findByRole("combobox", { name: "Search components" });
       await user.type(search, "dispatch server");
@@ -1138,10 +1141,11 @@ async function attachmentWriteHandsOn(
 }
 
 for (const press of ATTACHMENT_PRESSES) {
-  test(`${press[0]} hands the focus on at its press`, () => attachmentWriteHandsOn(press, "lands"));
+  test(`${press[0]} hands the focus on at its press`, () =>
+    attachmentWriteHandsOn(press, "Enter", "lands"));
 
   test(`${press[0]} that may have been made hands the focus on once the tree read again takes its row`, () =>
-    attachmentWriteHandsOn(press, "may have been made"));
+    attachmentWriteHandsOn(press, "the mouse", "may have been made"));
 }
 
 test("while a reason is saved, Save reason and Not architectural… are held: a press of either sends nothing more and leaves the form open", async () => {

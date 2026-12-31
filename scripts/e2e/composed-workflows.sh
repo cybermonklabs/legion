@@ -109,6 +109,8 @@ if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_du
 unset OMP_SESSION_SQL_DSN_FILE OMP_SESSION_SQL_DSN OMP_SESSION_STORAGE
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/target-go.sh
 . "$root/scripts/e2e/lib/target-go.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
@@ -181,11 +183,12 @@ install_holds_overlay() {
 }
 
 build_holds_driver() {
-  local checkout=$1 revision=$2 output=$3 tags=${4:-e2e} race=() daemon_package
+  local checkout=$1 revision=$2 output=$3 tags=${4:-e2e} race=() stamp=() daemon_package
   [[ "${LEGION_E2E_RACE:-}" != 1 ]] || race=(-race)
   daemon_package=$(go -C "$checkout/packages/daemon" list -f '{{.ImportPath}}' ./internal/daemon) || return 1
-  go -C "$checkout/packages/daemon" test -c -tags "$tags" "${race[@]}" \
-    -ldflags "-X $daemon_package.obsoleteHoldsLoadedRevision=$revision" \
+  mapfile -t stamp < <(nats_server_stamp "$checkout/packages/envoy" \
+    "-X $daemon_package.obsoleteHoldsLoadedRevision=$revision")
+  go -C "$checkout/packages/daemon" test -c -tags "$tags" "${race[@]}" "${stamp[@]}" \
     -o "$output" ./internal/daemon
 }
 

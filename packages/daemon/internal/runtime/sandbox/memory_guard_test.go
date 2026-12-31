@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -336,7 +337,7 @@ func memoryKillReport(sequence uint64) shimwire.LauncherMemoryKill {
 		SizeBytes: 812 << 20, ReadingBytes: 3 << 30, CounterBytes: 3<<30 + 1<<28, LimitBytes: 4 << 30, At: rigNow}
 }
 
-func serveLauncherPipe(t *testing.T, session *launcherSession) (*shimwire.Writer, <-chan struct{}) {
+func serveLauncherPipe(t *testing.T, session *launcherconn.Session) (*shimwire.Writer, <-chan struct{}) {
 	t.Helper()
 	server, peer := net.Pipe()
 	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
@@ -370,8 +371,8 @@ func TestMemoryGuardServeLauncherHandsAKillToTheReceiverWithTheSessionsOwnIssueR
 	t.Parallel()
 	var logs lockedLog
 	killed, calls := recordedMemoryKills()
-	launchers := newLaunchers(testLeakCheck, nil, nil, killed, nil, nil, slogTo(&logs))
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
+	launchers := newLaunchers(testLeakCheck, nil, nil, killed, nil, nil, nil, slogTo(&logs))
+	session := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
 	w, done := serveLauncherPipe(t, session)
 
 	noGuard := memoryKillReport(1)
@@ -412,8 +413,8 @@ func TestMemoryGuardServeLauncherHandsAControllerKillToTheControllerReceiverWith
 	var logs lockedLog
 	issueKilled, issueCalls := recordedMemoryKills()
 	controllerKilled, controllerCalls := recordedControllerMemoryKills()
-	launchers := newLaunchers(testLeakCheck, nil, nil, issueKilled, controllerKilled, nil, slogTo(&logs))
-	session := launchers.accept(controllerToken, "", time.Time{}, shimwire.LauncherHello{PodUID: "pod-c", LauncherID: "l-c"})
+	launchers := newLaunchers(testLeakCheck, nil, nil, issueKilled, controllerKilled, nil, nil, slogTo(&logs))
+	session := launchers.Accept(controllerToken, "", time.Time{}, shimwire.LauncherHello{PodUID: "pod-c", LauncherID: "l-c"})
 	w, done := serveLauncherPipe(t, session)
 
 	report := memoryKillReport(1)
@@ -444,8 +445,8 @@ func TestKernelKillServeLauncherHandsTheReceiverTheReportWithItsCause(t *testing
 	t.Parallel()
 	var logs lockedLog
 	killed, calls := recordedMemoryKills()
-	launchers := newLaunchers(testLeakCheck, nil, nil, killed, nil, nil, slogTo(&logs))
-	session := launchers.accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
+	launchers := newLaunchers(testLeakCheck, nil, nil, killed, nil, nil, nil, slogTo(&logs))
+	session := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
 	w, done := serveLauncherPipe(t, session)
 
 	unknown := memoryKillReport(1)
@@ -501,8 +502,8 @@ func TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake(t *testing.T) {
 			} else {
 				controllerKilled, controllerCalls = recordedControllerMemoryKills()
 			}
-			launchers := newLaunchers(testLeakCheck, nil, nil, issueKilled, controllerKilled, nil, slogTo(&logs))
-			session := launchers.accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
+			launchers := newLaunchers(testLeakCheck, nil, nil, issueKilled, controllerKilled, nil, nil, slogTo(&logs))
+			session := launchers.Accept(tc.token, tc.issue, time.Time{}, shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "l-1"})
 			w, done := serveLauncherPipe(t, session)
 
 			sendFrame(t, w, memoryKillReport(1))
@@ -518,7 +519,7 @@ func TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake(t *testing.T) {
 				t.Fatal("the frame loop ended, want the connection open after the report")
 			default:
 			}
-			if _, connected := launchers.state(tc.token, "pod-1"); !connected {
+			if _, connected := launchers.State(tc.token, "pod-1"); !connected {
 				t.Fatal("the launcher's state after the report was not read, want the connection serving")
 			}
 			text := logs.String()
