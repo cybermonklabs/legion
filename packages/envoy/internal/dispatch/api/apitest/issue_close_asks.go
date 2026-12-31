@@ -65,20 +65,19 @@ func RequireBlockAsk(t *testing.T, handler http.Handler, issue, document, blockI
 	return id
 }
 
+type openAskRead struct {
+	ID string `json:"id"`
+}
+
 type issueDetailRead struct {
-	LastSeq  int `json:"last_seq"`
-	OpenAsks []struct {
-		ID string `json:"id"`
-	} `json:"open_asks"`
+	LastSeq  int
+	OpenAsks []openAskRead
 }
 
 func ReadIssueDetail(t *testing.T, handler http.Handler, issue string) issueDetailRead {
 	t.Helper()
-	read := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"?include=open_asks", nil, "alice")
-	if read.Code != http.StatusOK {
-		t.Fatalf("read issue: status=%d body=%s", read.Code, read.Body.String())
-	}
-	return DecodeBody[issueDetailRead](t, read)
+	read, open := ReadIssuePart[[]openAskRead](t, handler, issue, "open_asks", "alice")
+	return issueDetailRead{LastSeq: read.LastSeq, OpenAsks: open}
 }
 
 func OpenAskIDs(detail issueDetailRead) []string {
