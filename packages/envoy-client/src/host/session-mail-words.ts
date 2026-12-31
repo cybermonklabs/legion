@@ -142,6 +142,10 @@ export function roleGapWords({ role }: RoleName, before: number): string {
   return `Messages to role ${role} from before ${at(before)} may be missing. ${LOOK_UP}`;
 }
 
+export function unreadableRoleWords({ role }: RoleName, copy: string): string {
+  return `This program cannot read message ${copy} to role ${role}. Its sender was told.`;
+}
+
 export function unreadableWords({
   messageId,
   reason,
@@ -315,8 +319,6 @@ export function roleWords(
       return `This session may not hold role ${role}.`;
     case "newer":
       return `This program cannot read message ${notice.mail.copy} to role ${role}: it has format ${notice.format}. It waits for a newer program. Update this program.`;
-    case "unreadable":
-      return `This program cannot read message ${notice.copy} to role ${role}. Its sender was told.`;
     default:
       return asItCame(notice);
   }
