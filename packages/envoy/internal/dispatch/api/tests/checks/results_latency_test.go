@@ -318,7 +318,7 @@ func TestConcurrentWriterResultsReadsShareCommitPullFetch(t *testing.T) {
 				waiting := testwait.Context(t)
 				select {
 				case <-followerQueued:
-					if got := len(served.ResultsReads); got != 1 {
+					if got := served.ResultsReadSlotsUsedForTest(); got != 1 {
 						t.Errorf("the queued writer occupies a Results slot: %d in use, want only the first writer's slot", got)
 					}
 				case <-followerCheckedHolds:

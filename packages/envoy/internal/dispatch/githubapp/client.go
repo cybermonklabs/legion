@@ -67,6 +67,8 @@ var (
 	// or its 404 for a repository it cannot find or the installation cannot see;
 	// Branch also answers it for a name that is not exactly a branch's (see Branch).
 	ErrNoBranch = errors.New("the branch does not exist")
+	// ErrBranchRefNotFound identifies HTTP 404 on an exact branch read.
+	ErrBranchRefNotFound = errors.New("exact branch ref returned HTTP 404")
 	// ErrTreeTruncated is GitHub's truncated=true on a tree read: the
 	// directory exceeds the tree API caps (100k entries / 7 MB), so the
 	// listing is not trustworthy and the sync must fail whole.
@@ -1824,7 +1826,9 @@ func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) 
 	noBranch := fmt.Errorf("%w: %s on %s/%s", ErrNoBranch, branch, owner, repo)
 	switch status {
 	case http.StatusOK:
-	case http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity:
+	case http.StatusNotFound:
+		return "", fmt.Errorf("%w: %w", noBranch, ErrBranchRefNotFound)
+	case http.StatusConflict, http.StatusUnprocessableEntity:
 		return "", noBranch
 	default:
 		return "", fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
