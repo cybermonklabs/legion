@@ -213,7 +213,7 @@ func waitForSignInApprove(ctx context.Context, client *cipherclient.Client, expi
 			return &signInApproveError{stopped: ctx.Err(), expiresAt: expiresAt}
 		case <-ticker.C:
 		}
-		client.Discard(token)
+		client.Drop(token)
 		var err error
 		token, err = client.Token(ctx)
 		if err != nil {
