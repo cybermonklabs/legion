@@ -57,17 +57,42 @@ func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
 	return false
 }
 
-// checkerDelivers reports whether source's work does not merge separately and a checking task
-// that attests it merges it. That work has no implementer of its own: a CI failure at its head
-// goes to the checker, and only the checker's report names the work that returns (R7a).
+// checkerDelivers reports whether source's work reaches main only through checking tasks that
+// attest it and merge it (deliveredByChecker). That work has no implementer of its own: a CI
+// failure at its head goes to the checker, and only the checker's report names the work that
+// returns (R7a).
 func (w *TaskWorkflow) checkerDelivers(source *TaskAttempt) bool {
 	task := w.Plan.TaskByKey(source.TaskKey)
-	if task == nil || w.SeparatelyMerges(*task) {
+	return task != nil && w.deliveredByChecker(*task, map[string]bool{})
+}
+
+// deliveredByChecker reports whether task does not merge separately and every path of its work
+// to main ends at a checking task that merges: each producer that needs the task is itself
+// delivered by a checker, and a task no producer needs is attested by a checker that merges it.
+func (w *TaskWorkflow) deliveredByChecker(task PlanTask, known map[string]bool) bool {
+	if held, found := known[task.ID]; found {
+		return held
+	}
+	known[task.ID] = false
+	if w.SeparatelyMerges(task) {
 		return false
 	}
-	return slices.ContainsFunc(w.Plan.Tasks, func(checker PlanTask) bool {
+	carried := false
+	for _, other := range w.Plan.Tasks {
+		if other.ChildIssue != "" || !other.ProducesWork() || !slices.Contains(taskNeeds(other), task.ID) &&
+			!slices.ContainsFunc(other.QualifiedNeeds, func(need TaskNeed) bool { return need.Issue == w.Plan.Issue && need.TaskKey == task.TaskKey() }) {
+			continue
+		}
+		if !w.deliveredByChecker(other, known) {
+			return false
+		}
+		carried = true
+	}
+	held := carried || slices.ContainsFunc(w.Plan.Tasks, func(checker PlanTask) bool {
 		return checker.Checking() && !checker.ProducesWork() && slices.Contains(checker.Attests, task.ID) && w.SeparatelyMerges(checker)
 	})
+	known[task.ID] = held
+	return held
 }
 
 // MergerReturnChecks returns the work a generated merger merges, that work's pull request and the
@@ -142,14 +167,13 @@ func (w *TaskWorkflow) mergerReturnChecks(merger *TaskAttempt) (*TaskAttempt, *T
 // startMergerReturn starts the CI fix that a launched merger held when the merger's own failing
 // report returns the work it merges, and makes the merger a member of that fix's round. The
 // round then carries the merger's report, with the failed check and any defect it names, to the
-// fix (R7a, R13, R23). A merger report with no failed required check starts nothing here. When
-// the merged work is a checker's, its returned pass leaves the round's members: the round waits
-// only for running checks (R25), and a later result at the same head, such as the failing check
-// of the checker's next report, would otherwise turn that finished pass to waiting and hold the
-// round, so the input the next report names never returns.
+// fix (R7a, R13, R23). A merger report with no failed required check starts nothing here. Nor
+// does the return of a checker's work: a checker produced no change to fix, so its return is the
+// ordinary failure round of the merger's report, which hands the report to the checker's next
+// attempt and records no CI fix (R7a).
 func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger *TaskAttempt) error {
 	source, pull, failed := w.mergerReturnChecks(merger)
-	if len(failed) == 0 {
+	if len(failed) == 0 || !PlanTask(source.Definition).ProducesWork() {
 		return nil
 	}
 	slot := w.Slot(source.TaskKey)
@@ -171,9 +195,6 @@ func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger 
 			continue
 		}
 		round.Members = append(round.Members, mergerID)
-		if !PlanTask(source.Definition).ProducesWork() {
-			round.Members = slices.DeleteFunc(round.Members, func(id string) bool { return id == sourceID })
-		}
 		return w.saveFailureRound(ctx, tx, *round)
 	}
 	return nil

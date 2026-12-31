@@ -177,12 +177,43 @@ func TestACIFailureAtAContainingTestersHeadStartsNoFixAndItsReportReturnsP(t *te
 	d.requireNamedReturn(t, "contained")
 }
 
+// Unmerged work that reaches the merging tester only through an unmerged joiner has no
+// implementer of its own either: a required job that fails at the head both reported starts a
+// fix of neither. The control makes the joiner merge separately, so the joiner carries the work
+// to main itself and the same failure starts the joiner's fix.
+func TestACIFailureAtAJoinedDeliveryStartsNoFixOfTheWorkTheJoinerCarries(t *testing.T) {
+	for _, joinerMerges := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the tester delivers", true: "the control: the joiner merges"}[joinerMerges], func(t *testing.T) {
+			f := testserver.NewTaskSettlementFixture(t,
+				map[string]any{"id": "work", "role": "implementer", "merges": false},
+				map[string]any{"id": "join", "role": "joiner", "needs": []string{"work"}, "merges": joinerMerges},
+				map[string]any{"id": "deliver", "role": "tester", "attests": []string{"join"}, "merges": !joinerMerges})
+			worker := f.Worker(t, "session-carried-work")
+			for _, task := range []string{"work", "join"} {
+				attempt := f.Take(t, task, f.Team)
+				f.ReportFor(t, attempt, f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead), worker,
+					report.Facts{Summary: "Unmerged work of " + task, Commit: apitest.TaskWorkflowHead, Body: "{}"})
+			}
+			f.PublishAt(t, apitest.TaskWorkflowHead, nil, failedBuild(), pendingProof())
+			w := f.Workflow(t)
+			requireFailureRecorded(t, w, apitest.TaskWorkflowHead)
+			var fixed []string
+			for _, failure := range w.CIFailures {
+				fixed = append(fixed, apitest.TaskAttemptIn(t, w, failure.Source).Task)
+			}
+			if joinerMerges && !slices.Contains(fixed, "join") || !joinerMerges && len(fixed) != 0 {
+				t.Fatalf("the failure started fixes of %v, want the joiner's only when it merges itself: %+v", fixed, w.CIFailures)
+			}
+		})
+	}
+}
+
 // N and O finish unmerged work that only F delivers. F has a checker and no implementer, and
 // the required CI job fails at F's head, which is the head N and O reported. F is neither
 // cancelled nor passed while the job fails, and no fix of N or O starts. The checker's report
-// naming only N returns N once, and O keeps its work.
+// naming only N, the second of F's inputs, returns N once, and O keeps its work.
 func TestACIFailureAtAnUnmergedDeliveryReturnsOnlyTheInputItsCheckerNames(t *testing.T) {
-	d := newCheckerDelivery(t, "named", "unnamed")
+	d := newCheckerDelivery(t, "unnamed", "named")
 	d.PublishAt(t, apitest.TaskWorkflowHead, nil, failedBuild(), pendingProof())
 	requireFailureRecorded(t, d.Workflow(t), apitest.TaskWorkflowHead)
 	d.requireHeld(t, "the required job failing at F's head")
@@ -195,8 +226,9 @@ func TestACIFailureAtAnUnmergedDeliveryReturnsOnlyTheInputItsCheckerNames(t *tes
 // candidate, and its generated merger takes the merge. The required job then fails at that
 // candidate, so the protected merge refuses it. That CI result alone returns neither Q nor the
 // tester's work. The merger's own report of the refusal and its cause returns the tester's work
-// once, carrying the merger's receipt to the tester, and Q stays as it was until the tester's
-// next report names it, which returns it once.
+// once, carrying the merger's receipt to the tester and recording no CI fix, since the tester
+// changed nothing to fix. Q stays as it was until the tester's next report names it, which
+// returns it once.
 func TestAMergerRefusalOfAnUnmergedDeliveryReachesTheTesterBeforeQReturns(t *testing.T) {
 	d := newCheckerDelivery(t, "q")
 	const candidate = apitest.TaskWorkflowHead
@@ -259,8 +291,10 @@ func TestAMergerRefusalOfAnUnmergedDeliveryReachesTheTesterBeforeQReturns(t *tes
 		d.Submit(t, merger, mergerBinding, mergerWorker, facts), http.StatusOK))
 	returned := d.Workflow(t)
 	again := returnsOf(returned, d.deliver)
-	if len(again) != 1 || apitest.TaskSlotIn(t, returned, "deliver").Attempt != again[0].ID || !slices.Contains(again[0].Findings, refusal.ID) {
-		t.Fatalf("the merger's refusal did not return the tester's work once with receipt %s: %+v", refusal.ID, again)
+	if len(again) != 1 || apitest.TaskSlotIn(t, returned, "deliver").Attempt != again[0].ID || !slices.Contains(again[0].Findings, refusal.ID) ||
+		again[0].FixCheck != "" || len(returned.CIFailures) != 0 {
+		t.Fatalf("the merger's refusal did not return the tester's work once with receipt %s and no CI fix: returns=%+v failures=%+v",
+			refusal.ID, again, returned.CIFailures)
 	}
 	if apitest.TaskSlotIn(t, returned, "q").Attempt != d.inputs["q"] || len(returnsOf(returned, d.inputs["q"])) != 0 || len(returned.Defects) != 0 {
 		t.Fatalf("the merger's refusal returned Q or recorded a defect: %+v", returned)
