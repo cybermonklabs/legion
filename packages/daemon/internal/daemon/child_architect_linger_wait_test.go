@@ -73,13 +73,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		if err := rig.pool.QueryRow(rig.ctx, `select count(*) from slots`).Scan(&held); err != nil || held != 0 {
 			t.Fatalf("the stopped tree holds %d slots (%v), want the stop to have given back every one", held, err)
 		}
-		others, ranks := []string{"LEGION-20", "LEGION-21", "LEGION-22"}, []string{"W", "X", "Y"}
-		for i, key := range others {
-			rig.put(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: key,
-				Title: key, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: ranks[i], HandedOver: true, LastDispatchSeq: 1})
-			openTree(t, rig.pool, "LEGION", key)
-		}
-		holdSlot(t, rig.pool, others...)
+		others := fillSlotsWithOtherTrees(rig)
 
 		called := len(rig.rt.Calls())
 		reopenTheRoot(rig, token)
@@ -286,12 +280,12 @@ func resumeTheChild(rig *childArchitectRig) {
 		rig.t.Fatalf("the child before the reopened root registers its gate = %+v, want todo at generation %d without a stop", got, stopped.Generation+1)
 	}
 	wantSlot(rig, doorChild, false)
+	wantSlot(rig, doorRoot, true)
 	registerReopenedRootGate(rig)
 }
 
 func registerReopenedRootGate(rig *childArchitectRig) {
 	rig.t.Helper()
-	wantSlot(rig, doorRoot, true)
 	root := readIssue(rig.t, rig.pool, doorRoot)
 	approval := dispatch.Approval{
 		IssueKey: doorRoot, State: "approved", LatestVersion: 1, Version: new(1),
@@ -306,6 +300,18 @@ func registerReopenedRootGate(rig *childArchitectRig) {
 		Version: 1, DispatchVersion: approval.LatestVersion, Since: record.EventMark{Seq: seq},
 		ApprovedVersion: read.Version, ApprovedMark: read.Mark, ReviewedBy: read.Actor,
 	})
+}
+
+func fillSlotsWithOtherTrees(rig *childArchitectRig) []string {
+	rig.t.Helper()
+	others, ranks := []string{"LEGION-20", "LEGION-21", "LEGION-22"}, []string{"W", "X", "Y"}
+	for i, key := range others {
+		rig.put(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: key,
+			Title: key, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: ranks[i], HandedOver: true, LastDispatchSeq: 1})
+		openTree(rig.t, rig.pool, "LEGION", key)
+	}
+	holdSlot(rig.t, rig.pool, others...)
+	return others
 }
 
 func wantQueuedReadmittedChildArchitect(rig *childArchitectRig) {

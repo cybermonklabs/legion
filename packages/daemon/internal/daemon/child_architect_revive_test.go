@@ -254,8 +254,17 @@ func TestAFailedChildArchitectQueuesARetryWhenATreeClosedByEarlierDispatchReopen
 		t.Fatalf("the failure while the tree lingers queued %+v, want no architect start", starts)
 	}
 
+	fillSlotsWithOtherTrees(rig)
 	rig.apply("root-todo", rootMoved(rig, doorRoot, "root", "U", "todo"))
+	wantSlot(rig, doorRoot, false)
+	if root := readIssue(t, rig.pool, doorRoot); root.Lingers() || !root.MembersOwed {
+		t.Fatalf("the reopened root = %+v, want its member return still owed while promotion waits for a slot", root)
+	}
+	if starts := childArchitectStartsIn(rig, child.Generation); len(starts) != 0 {
+		t.Fatalf("the reopened tree queued %+v before its gate opened", starts)
+	}
 	registerReopenedRootGate(rig)
+	wantSlot(rig, doorRoot, false)
 	if got := readIssue(t, rig.pool, doorChild); got.Generation != child.Generation || got.StoppedBy != "" {
 		t.Fatalf("the child after reopening its tree = %+v, want the original generation %d without a stop", got, child.Generation)
 	}
