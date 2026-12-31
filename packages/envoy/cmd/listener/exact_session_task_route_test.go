@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"sync"
 	"testing"
 	"time"
 
@@ -68,6 +70,42 @@ func (rig taskRouteRig) start(t *testing.T, caller ciphertoken.Caller, path stri
 		done <- answer
 	}()
 	return done
+}
+
+// startTogether sends each request once all of them are ready to run, so that the calls overlap.
+func (rig taskRouteRig) startTogether(requests ...*http.Request) []<-chan *httptest.ResponseRecorder {
+	gate := make(chan struct{})
+	var ready sync.WaitGroup
+	answers := make([]<-chan *httptest.ResponseRecorder, 0, len(requests))
+	for _, request := range requests {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		answers = append(answers, done)
+		ready.Add(1)
+		go func() {
+			ready.Done()
+			<-gate
+			answer := httptest.NewRecorder()
+			rig.mux.ServeHTTP(answer, request)
+			done <- answer
+		}()
+	}
+	ready.Wait()
+	close(gate)
+	return answers
+}
+
+// callHangingUp sends a request whose sender hangs up when the test calls the returned function.
+func (rig taskRouteRig) callHangingUp(t *testing.T, caller ciphertoken.Caller, path string, body any) (func() *httptest.ResponseRecorder, context.CancelFunc) {
+	t.Helper()
+	request := rig.request(t, caller, path, body)
+	ctx, hangUp := context.WithCancel(request.Context())
+	t.Cleanup(hangUp)
+	request = request.WithContext(ctx)
+	return func() *httptest.ResponseRecorder {
+		answer := httptest.NewRecorder()
+		rig.mux.ServeHTTP(answer, request)
+		return answer
+	}, hangUp
 }
 
 func taskSender(projects ...string) ciphertoken.Caller {
@@ -573,12 +611,13 @@ func TestExactSessionTaskChecksAndRepeatsTogetherSendAnExpiredOfferOnce(t *testi
 	if _, state := rig.deps.sessions.Lookup(recipient.caller.Session); state != session.Unresponsive {
 		t.Fatalf("%s reads %s past its live window, want unresponsive: the case below would prove nothing", recipient.caller.Session, state)
 	}
-	var raced []<-chan *httptest.ResponseRecorder
+	var requests []*http.Request
 	for range 6 {
-		raced = append(raced,
-			rig.start(t, sender, listenerwire.TaskSendPath+"?check=1", body),
-			rig.start(t, sender, listenerwire.TaskSendPath, body))
+		requests = append(requests,
+			rig.request(t, sender, listenerwire.TaskSendPath+"?check=1", body),
+			rig.request(t, sender, listenerwire.TaskSendPath, body))
 	}
+	raced := rig.startTogether(requests...)
 	receipts := 0
 	for _, call := range raced {
 		answer := testwait.Receive(t, "a raced call's answer", call)
@@ -600,6 +639,139 @@ func TestExactSessionTaskChecksAndRepeatsTogetherSendAnExpiredOfferOnce(t *testi
 		t.Fatalf("the check names task %s, want %s", got, task)
 	}
 	requireTaskSends(t, "after the check that followed the raced calls", sends, 1)
+}
+
+// A send that failed releases its hold, so the sender's next call sends the task at once instead of
+// waiting for the hold to lapse.
+func TestExactSessionTaskSendThatFailedLetsTheNextCallSendAtOnce(t *testing.T) {
+	rig := newTaskRouteRig(t)
+	sender := taskSender("BETA")
+	recipient := rig.registerTaskRecipient(t, false, "BETA")
+	const message = "Rebuild the search index."
+	body := taskBody(sender, recipient.caller.Session, "failed-then-repeated", message)
+	sends := watchTaskSends(t, rig, recipient.caller.Session, message)
+	rig.deps.aroundTaskMessageSend = func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+		writeJSONError(w, http.StatusServiceUnavailable, "test: the send failed")
+	}
+	failed := rig.call(t, sender, listenerwire.TaskSendPath, body)
+	var refusal listenerwire.APIError
+	if failed.Code != http.StatusServiceUnavailable || json.Unmarshal(failed.Body.Bytes(), &refusal) != nil || refusal.Error != "test: the send failed" {
+		t.Fatalf("the call whose send failed: HTTP %d %s, want the send's 503", failed.Code, failed.Body)
+	}
+	requireTaskSends(t, "after the failed send", sends, 0)
+	rig.deps.aroundTaskMessageSend = nil
+	requireMessageReceipt(t, "the sender's repeat right after the failed send",
+		rig.call(t, sender, listenerwire.TaskSendPath, body), recipient.caller.Session)
+	requireTaskSends(t, "after the repeat", sends, 1)
+}
+
+// A task sent as a message whose answer the listener could not write is never offered natively, also
+// once its hold lapsed and the recipient takes native tasks again: a check sends it as a message again,
+// which the stream keeps once, and answers with its receipt.
+func TestExactSessionTaskSentAsAMessageIsNeverOfferedNativelyWhenItsAnswerWasLost(t *testing.T) {
+	rig := newTaskRouteRig(t)
+	sender := taskSender("BETA")
+	recipient := rig.registerTaskRecipient(t, false, "BETA")
+	const message, call = "Reconcile the billing ledger.", "answer-lost"
+	body := taskBody(sender, recipient.caller.Session, call, message)
+	sends := watchTaskSends(t, rig, recipient.caller.Session, message)
+	hash := sha256.Sum256([]byte(sender.Session + "\x00" + call))
+	key := "BETA." + hex.EncodeToString(hash[:])
+	var lost taskClaim
+	rig.deps.aroundTaskMessageSend = func(w http.ResponseWriter, r *http.Request, send http.Handler) {
+		send.ServeHTTP(w, r)
+		// Another write moves the hold's revision, so the answer write that follows fails.
+		store, err := rig.deps.openTaskClaims(r.Context(), false)
+		if err != nil {
+			t.Errorf("open the task store: %v", err)
+			return
+		}
+		hold, revision, err := readTaskClaim(r.Context(), store, key)
+		if err == nil {
+			_, err = writeTaskClaim(r.Context(), store, key, hold, revision)
+		}
+		if err != nil {
+			t.Errorf("move the hold's revision: %v", err)
+		}
+		lost = hold
+	}
+	task := requireMessageReceipt(t, "the sender's first call", rig.call(t, sender, listenerwire.TaskSendPath, body), recipient.caller.Session)
+	rig.deps.aroundTaskMessageSend = nil
+	requireTaskSends(t, "after the first call", sends, 1)
+	stored, found := storedTaskMessage(t, rig, recipient.caller.Session)
+	if !found || !bytes.Contains(stored.Data, []byte(message)) {
+		t.Fatalf("after the first call the stream holds %v for %s, want the task's text", stored, recipient.caller.Session)
+	}
+	store, err := rig.deps.openTaskClaims(testwait.Context(t), false)
+	if err != nil {
+		t.Fatalf("open the task store: %v", err)
+	}
+	if after, _, err := readTaskClaim(testwait.Context(t), store, key); err != nil || after.Answer != "" {
+		t.Fatalf("the task's record after the first call: %+v, %v; want no answer, or the case below proves nothing", after, err)
+	}
+	recipient.register(t, rig, true)
+	testwait.Until(t, "the hold of the call whose answer was lost to lapse", func() (struct{}, bool) {
+		return struct{}{}, time.Now().UnixNano() > lost.ExpiresAt
+	})
+	if got := requireMessageReceipt(t, "a check once the hold lapsed, with the recipient taking native tasks",
+		rig.call(t, sender, listenerwire.TaskSendPath+"?check=1", body), recipient.caller.Session); got != task {
+		t.Fatalf("the check names task %s, want %s", got, task)
+	}
+	select {
+	case wake := <-recipient.wakes:
+		t.Fatalf("the check offered task %s natively", wake)
+	default:
+	}
+	requireTaskSends(t, "after the check, which sends the message again", sends, 2)
+	if again, found := storedTaskMessage(t, rig, recipient.caller.Session); !found || again.Sequence != stored.Sequence {
+		t.Fatalf("after the check the stream holds %v for %s, want only the message at sequence %d", again, recipient.caller.Session, stored.Sequence)
+	}
+}
+
+// A sender that hangs up while its send fails leaves no hold behind: the release is written although
+// the sender has gone, so a repeat sends at once.
+func TestExactSessionTaskSenderThatHangsUpWhileTheSendFailsLeavesNoHold(t *testing.T) {
+	rig := newTaskRouteRig(t)
+	sender := taskSender("BETA")
+	failedTo := rig.registerTaskRecipient(t, false, "BETA")
+	const failedMessage = "Rotate the deploy token."
+	failedBody := taskBody(sender, failedTo.caller.Session, "hung-up-then-failed", failedMessage)
+	failedSends := watchTaskSends(t, rig, failedTo.caller.Session, failedMessage)
+	run, hangUp := rig.callHangingUp(t, sender, listenerwire.TaskSendPath, failedBody)
+	rig.deps.aroundTaskMessageSend = func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+		hangUp()
+		writeJSONError(w, http.StatusServiceUnavailable, "test: the sender hung up")
+	}
+	if failed := run(); failed.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the call whose sender hung up: HTTP %d %s, want the send's 503", failed.Code, failed.Body)
+	}
+	rig.deps.aroundTaskMessageSend = nil
+	requireMessageReceipt(t, "a repeat right after the sender hung up and the send failed",
+		rig.call(t, sender, listenerwire.TaskSendPath, failedBody), failedTo.caller.Session)
+	requireTaskSends(t, "after the repeat", failedSends, 1)
+}
+
+// A sender that hangs up after its send stored the message leaves no hold behind: the answer is
+// written although the sender has gone, so a check answers with the receipt at once.
+func TestExactSessionTaskSenderThatHangsUpAfterTheSendLeavesNoHold(t *testing.T) {
+	rig := newTaskRouteRig(t)
+	sender := taskSender("BETA")
+	sentTo := rig.registerTaskRecipient(t, false, "BETA")
+	const sentMessage = "Prune the stale branches."
+	sentBody := taskBody(sender, sentTo.caller.Session, "hung-up-after-the-send", sentMessage)
+	sentSends := watchTaskSends(t, rig, sentTo.caller.Session, sentMessage)
+	run, hangUp := rig.callHangingUp(t, sender, listenerwire.TaskSendPath, sentBody)
+	rig.deps.aroundTaskMessageSend = func(w http.ResponseWriter, r *http.Request, send http.Handler) {
+		send.ServeHTTP(w, r)
+		hangUp()
+	}
+	task := requireMessageReceipt(t, "the call whose sender hung up after the send", run(), sentTo.caller.Session)
+	rig.deps.aroundTaskMessageSend = nil
+	if got := requireMessageReceipt(t, "a check right after the sender hung up",
+		rig.call(t, sender, listenerwire.TaskSendPath+"?check=1", sentBody), sentTo.caller.Session); got != task {
+		t.Fatalf("the check names task %s, want %s", got, task)
+	}
+	requireTaskSends(t, "after the check", sentSends, 1)
 }
 
 // A recipient that is not live but whose registration stands gets the task as a stored message, as the
