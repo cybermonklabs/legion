@@ -48,7 +48,7 @@ type diskProcessFiles struct {
 }
 
 func readDiskProcess(pid int) (diskProcess, error) {
-	fields, err := readDiskProcessStat(pid)
+	fields, err := readDiskTaskStat(filepath.Join("/proc", strconv.Itoa(pid)))
 	if err != nil {
 		return diskProcess{}, err
 	}
@@ -57,10 +57,11 @@ func readDiskProcess(pid int) (diskProcess, error) {
 	return diskProcess{pid: pid, parent: parent, start: start}, errors.Join(parentErr, startErr)
 }
 
-// readDiskProcessStat returns the fields of /proc/<pid>/stat after the command
-// name: fields[0] is the state, fields[1] the parent, fields[19] the start time.
-func readDiskProcessStat(pid int) ([]string, error) {
-	body, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+// readDiskTaskStat returns the fields of the stat file of a task directory
+// (/proc/<pid> or /proc/<pid>/task/<tid>) after the command name: fields[0] is
+// the state, fields[1] the parent, fields[19] the start time.
+func readDiskTaskStat(task string) ([]string, error) {
+	body, err := os.ReadFile(filepath.Join(task, "stat"))
 	if err != nil {
 		return nil, err
 	}
@@ -189,15 +190,47 @@ func diskReadUnavailable(err error) bool {
 	return err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.ESRCH) && !errors.Is(err, unix.EBADF)
 }
 
-// readDiskDescriptorDirectory lists a process's descriptor directory. Tests
-// replace it to make the directory of one chosen process unreadable.
+// readDiskDescriptorDirectory lists a descriptor directory. Tests replace it
+// to make the directory of a chosen process or thread unreadable or empty.
 var readDiskDescriptorDirectory = os.ReadDir
 
+// openFiles lists the scratch files a process holds open. It reads the
+// process's descriptor table through the leader's directory, /proc/<pid>/fd.
+// Once the leader thread has exited, procfs shows no descriptors there (it
+// denies a non-root reader and lists nothing to root), while the process's
+// other threads may still run and share a live table. So when the leader
+// shows no descriptor, openFiles reads the table through every other thread,
+// /proc/<pid>/task/<tid>/fd.
 func (process diskProcess) openFiles(prefix string) ([]diskDescriptor, bool) {
-	directory := filepath.Join("/proc", strconv.Itoa(process.pid), "fd")
+	leader := filepath.Join("/proc", strconv.Itoa(process.pid))
+	files, listed, incomplete := diskTaskFiles(leader, prefix)
+	if listed {
+		return files, incomplete
+	}
+	threads, err := os.ReadDir(filepath.Join(leader, "task"))
+	if err != nil {
+		return nil, incomplete || diskReadUnavailable(err)
+	}
+	for _, thread := range threads {
+		if thread.Name() == strconv.Itoa(process.pid) {
+			continue
+		}
+		more, _, partial := diskTaskFiles(filepath.Join(leader, "task", thread.Name()), prefix)
+		files = append(files, more...)
+		incomplete = incomplete || partial
+	}
+	return files, incomplete
+}
+
+// diskTaskFiles lists the scratch files in the descriptor table that one task
+// directory (/proc/<pid> or /proc/<pid>/task/<tid>) shows. It also reports
+// whether the directory listed any descriptor, and whether the read was
+// incomplete.
+func diskTaskFiles(task, prefix string) ([]diskDescriptor, bool, bool) {
+	directory := filepath.Join(task, "fd")
 	entries, err := readDiskDescriptorDirectory(directory)
 	if err != nil {
-		return nil, !process.exited(err)
+		return nil, false, !diskTaskExited(task, err)
 	}
 	var files []diskDescriptor
 	var incomplete bool
@@ -209,20 +242,21 @@ func (process diskProcess) openFiles(prefix string) ([]diskDescriptor, bool) {
 			files = append(files, diskDescriptor{path: path, file: file})
 		}
 	}
-	return files, incomplete
+	return files, len(entries) > 0, incomplete
 }
 
-// exited reports whether a process whose descriptor directory could not be
-// read holds no open files: it is gone (ENOENT, ESRCH), or it has exited and
-// waits to be reaped (state Z or X). procfs denies a non-root reader the
-// descriptor directory of an exited, unreaped child, such as a command its
-// shell has not yet waited for. Any other unreadable descriptor directory
-// belongs to a live process that may hold scratch files.
-func (process diskProcess) exited(readErr error) bool {
+// diskTaskExited reports whether a task whose descriptor directory could not
+// be read holds no open files of its own: it is gone (ENOENT, ESRCH), or it
+// has exited (state Z or X). procfs denies a non-root reader the descriptor
+// directory of an exited task, such as a command its shell has not yet waited
+// for, or the exited leader of a process whose other threads still run (which
+// openFiles then reads). Any other unreadable descriptor directory belongs to
+// a live task that may hold scratch files.
+func diskTaskExited(task string, readErr error) bool {
 	if !diskReadUnavailable(readErr) {
 		return true
 	}
-	fields, err := readDiskProcessStat(process.pid)
+	fields, err := readDiskTaskStat(task)
 	if err != nil {
 		return !diskReadUnavailable(err)
 	}
