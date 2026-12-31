@@ -61,12 +61,12 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, ids []string, withPo
 	if err != nil {
 		return rosterVisibility{}, err
 	}
-	seen, err := SeenSessions(ctx, s.Deps.Store.Pool, viewer, ids)
+	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), ids, viewer)
 	if err != nil {
 		return rosterVisibility{}, err
 	}
 	result := rosterVisibility{Seen: seen}
-	canOwn := viewer.Person != "" && viewer.Session == "" && !access.SeesEveryRow(viewer) && len(seen) < len(ids)
+	canOwn := viewer.Person != "" && CallerAtOwnSignIn(ctx) && !access.SeesEveryRow(viewer) && len(seen) < len(ids)
 	answersWithPods := withPods && len(seen) > 0
 	if s.Deps.PodView == nil || !canOwn && !answersWithPods {
 		return result, nil

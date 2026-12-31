@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -190,9 +191,27 @@ type deliveryPopulation struct {
 	titles        map[string]string
 	issues        map[string]deliveryIssue
 	components    map[string]delivery.DeliveryComponentView
-	unfetchable   int
+	unfetchable   unfetchableCount
 	missesProject bool
 	seenSessions  map[string]bool
+}
+
+type unfetchableCount struct {
+	count int
+	read  int64
+}
+
+type unfetchableCounter struct {
+	reads atomic.Int64
+}
+
+func (c *unfetchableCounter) count(ctx context.Context, pool *store.Pool) (unfetchableCount, error) {
+	read := c.reads.Add(1)
+	count, err := delivery.CountUnfetchablePullRequests(ctx, pool)
+	if err != nil {
+		return unfetchableCount{}, err
+	}
+	return unfetchableCount{count: count, read: read}, nil
 }
 
 func (p deliveryPopulation) labeled() bool {
@@ -232,7 +251,7 @@ func (s *Server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 			return err
 		},
 		func(ctx context.Context) (err error) {
-			pop.unfetchable, err = delivery.CountUnfetchablePullRequests(ctx, pool)
+			pop.unfetchable, err = s.unfetchable.count(ctx, pool)
 			return err
 		},
 		func(ctx context.Context) (err error) {
@@ -308,7 +327,7 @@ func (s *Server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 		return deliveryPopulation{}, err
 	}
 	if pop.missesProject {
-		if err := pop.unnameUnseen(ctx, pool, viewer, sessionIDs); err != nil {
+		if err := s.unnameUnseen(ctx, pool, &pop, viewer, sessionIDs); err != nil {
 			return deliveryPopulation{}, err
 		}
 	}
@@ -344,12 +363,12 @@ func (p *deliveryPopulation) leaveOutUnseen(ctx context.Context, q store.Queryer
 	return nil
 }
 
-func (p *deliveryPopulation) unnameUnseen(ctx context.Context, q store.Queryer, viewer model.Viewer, sessionIDs []string) error {
+func (s *Server) unnameUnseen(ctx context.Context, q Queryer, p *deliveryPopulation, viewer model.Viewer, sessionIDs []string) error {
 	for _, group := range p.groups {
 		sessionIDs = append(append(sessionIDs, group.Sessions...), group.CreatedBy.ID, group.UpdatedBy.ID)
 	}
 	var err error
-	if p.seenSessions, err = SeenSessions(ctx, q, viewer, sessionIDs); err != nil {
+	if p.seenSessions, err = s.ProjectVisibleSessions(ctx, q, sessionIDs, viewer); err != nil {
 		return err
 	}
 	unseenSession := func(session string) bool { return !p.seesSession(session) }
@@ -491,7 +510,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 		sessionPRCounts: sessionPRCounts,
 		freshness: delivery.DeliveryFreshnessView{
 			LastEventAt: settings.LastEventAt, LastReconcileAt: settings.LastReconcileAt, LastError: settings.LastError,
-			UnfetchableCount: p.unfetchable,
+			UnfetchableCount: p.unfetchable.count,
 		},
 	}
 }

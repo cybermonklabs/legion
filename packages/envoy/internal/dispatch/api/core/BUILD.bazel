@@ -23,6 +23,7 @@ go_library(
     srcs = [
         "agent_artifacts.go",
         "agent_pods.go",
+        "agent_states_seen.go",
         "agent_stream.go",
         "agent_tokens.go",
         "agents.go",
@@ -113,6 +114,7 @@ go_library(
         "delivery_live_diff.go",
         "delivery_live_hub.go",
         "delivery_live_hub_access.go",
+        "delivery_live_hub_events.go",
         "delivery_live_hub_freshness.go",
         "delivery_live_hub_intake.go",
         "delivery_live_hub_view.go",
@@ -451,6 +453,7 @@ go_library(
         "v2_projects.go",
         "v2_refusals.go",
         "v2_threads.go",
+        "visible_sessions.go",
         "workflow_people.go",
         "workflow_people_asks.go",
         "workflow_reports.go",
@@ -609,6 +612,7 @@ go_test(
         "legion_wait_copies_test.go",
         "refusal_site_test.go",
         "session_use_test.go",
+        "transaction_deadline_test.go",
         "write_recipients_test.go",
     ],
     embed = [":core"],
@@ -622,5 +626,6 @@ go_test(
         "//packages/envoy/internal/logtest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
