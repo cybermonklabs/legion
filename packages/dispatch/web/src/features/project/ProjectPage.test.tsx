@@ -22,6 +22,7 @@ import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
 import {
@@ -38,6 +39,8 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ProjectPage } from "./ProjectPage";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -265,14 +268,65 @@ test("the switch makes a project private and public again", async () => {
     expect(await screen.findByText("Visibility: Private")).toBeInTheDocument();
     expect(visibility).toBeChecked();
     await user.click(visibility);
+    const question = await screen.findByRole("dialog", { name: "Make CORE public?" });
+    expect(question).toHaveTextContent("Everybody can then read it.");
+    await waitFor(() =>
+      expect(within(question).getByRole("button", { name: "Cancel" })).toHaveFocus()
+    );
+    expect(sent).toEqual([{ visibility: "private" }]);
+    await user.click(within(question).getByRole("button", { name: "Make public" }));
     expect(await screen.findByText("Visibility: Public")).toBeInTheDocument();
     expect(visibility).not.toBeChecked();
+    expect(visibility).toHaveFocus();
     expect(sent).toEqual([{ visibility: "private" }, { visibility: "public" }]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     page.restore();
   }
 });
+
+test.each([
+  {
+    leave: (user: UserEvent) => user.click(screen.getByRole("button", { name: "Cancel" })),
+    way: "Cancel",
+  },
+  { leave: (user: UserEvent) => user.keyboard("{Escape}"), way: "Escape" },
+  { leave: (user: UserEvent) => user.keyboard("{Enter}"), way: "a second Enter" },
+  { leave: (user: UserEvent) => user.keyboard(" "), way: "a second Space" },
+])(
+  "$way at the question before public sends nothing and goes back to the switch",
+  async ({ leave }) => {
+    const sent: unknown[] = [];
+    answerRequests(
+      http.get("/api/v2/projects/CORE/access", () =>
+        Response.json({ ...coreAccess, visibility: "private" })
+      ),
+      http.put("/api/v2/projects/CORE/access", async ({ request }) => {
+        sent.push(await request.json());
+        return Response.json({ ...coreAccess, visibility: "public" });
+      })
+    );
+    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    try {
+      const user = userEvent.setup();
+      const visibility = await screen.findByRole("switch", { name: "Private project" });
+      act(() => visibility.focus());
+      await user.keyboard("{Enter}");
+      expect(await screen.findByRole("dialog", { name: "Make CORE public?" })).toBeInTheDocument();
+      await afterFrameAndTasks();
+      await leave(user);
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(visibility).toHaveFocus();
+      expect(visibility).toBeChecked();
+      expect(visibility).not.toHaveAttribute("aria-disabled");
+      expect(sent).toEqual([]);
+    } finally {
+      page.restore();
+    }
+  }
+);
 
 test("Access says beside Private that Envoy has not confirmed it, for as long as the project is private", async () => {
   const sent: unknown[] = [];
@@ -308,6 +362,12 @@ test("Access says beside Private that Envoy has not confirmed it, for as long as
     await act(async () => eventRead.resolve());
     expect(await screen.findByRole("alert")).toHaveTextContent(words);
     expect(visibility).toBeChecked();
+    await user.click(visibility);
+    const question = await screen.findByRole("dialog", { name: "Make CORE public?" });
+    await user.click(within(question).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(sent).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent(words);
     record = { ...record, visibility: "public" };
     await readAgain();
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
