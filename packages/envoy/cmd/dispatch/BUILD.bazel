@@ -501,10 +501,21 @@ _DISPATCH_TEST_PARTS = [
         cases = [
             "TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher",
             "TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget",
-            "TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit",
         ],
         rule = dict(
             name = "dispatch_process_bounds_test",
+            size = "medium",
+            timeout = "moderate",
+            of = "dispatch_test",
+            deadline = 120,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"],
+        rule = dict(
+            name = "dispatch_waiting_write_stop_test",
             size = "medium",
             timeout = "moderate",
             of = "dispatch_test",
@@ -539,10 +550,10 @@ _DISPATCH_TEST_PARTS = [
         cases = ["TestMigrateExitsNonZeroWhenARequiredPassFails"],
         rule = dict(
             name = "dispatch_migrate_bounds_test",
-            size = "medium",
-            timeout = "moderate",
+            size = "small",
+            timeout = "short",
             of = "dispatch_test",
-            deadline = 120,
+            deadline = 60,
             services = ["postgres"],
             shared = True,
         ),

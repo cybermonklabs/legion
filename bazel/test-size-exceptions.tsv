@@ -557,7 +557,6 @@
 //packages/envoy/cmd/dispatch:dispatch_memory_write_limits_test	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_merge_bot_recovery_test	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_migrate_bounds_test	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	medium	moderate	300
 //packages/envoy/cmd/dispatch:dispatch_process_bounds_test	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_test	medium	moderate	120
@@ -586,6 +585,7 @@
 //packages/envoy/cmd/dispatch:dispatch_test_shard_9	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	medium	moderate	120
+//packages/envoy/cmd/dispatch:dispatch_waiting_write_stop_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_migrate_bounds_test
 //packages/envoy/cmd/dispatch:issue_create_clients_test	medium	moderate	180
 //packages/envoy/cmd/dispatch:issue_create_receiver_test	medium	moderate	180
 //packages/envoy/cmd/event-jobs:event_jobs_code_survival_containers_test	medium	moderate	120
