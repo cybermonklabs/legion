@@ -81,7 +81,7 @@ func TestPprofServesTheIndexOnLoopbackAndStopsWithTheContext(t *testing.T) {
 		t.Fatalf("GET /debug/pprof/ = %d %q; want the pprof index", response.StatusCode, body)
 	}
 	registerDefaultMuxSentinel()
-	for _, path := range []string{"/healthz", defaultMuxSentinel} {
+	for _, path := range []string{"/healthz", defaultMuxSentinel, "/debug/pprof/symbol"} {
 		if response, err := http.Get("http://" + bound.String() + path); err != nil || response.StatusCode != http.StatusNotFound {
 			t.Errorf("GET %s on the pprof listener = %v, %v; want 404", path, response, err)
 		} else {

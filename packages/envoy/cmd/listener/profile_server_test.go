@@ -109,10 +109,11 @@ func listeningPorts(t *testing.T, process *cmdtest.Process) []int {
 }
 
 // ENVOY_PROFILE_PORT serves heap and CPU profiles that go tool pprof reads, and the index,
-// cmdline, symbol and trace beside them, on the listener's host and a port of its own, on a mux
-// that holds those routes alone. The API port answers 404 to every profile path: the routes are on
-// no mux it serves, and importing net/http/pprof registered them on http.DefaultServeMux, which
-// nothing in the listener serves.
+// cmdline and trace beside them, on the listener's host and a port of its own, on a mux that holds
+// those routes alone. It answers 404 to symbol, whose handler in net/http/pprof reads a request of
+// any size and holds its whole answer in memory. The API port answers 404 to every profile path:
+// the routes are on no mux it serves, and importing net/http/pprof registered them, symbol among
+// them, on http.DefaultServeMux, which nothing in the listener serves.
 func TestTheProfilePortServesHeapAndCPUAndTheAPIPortServesNone(t *testing.T) {
 	t.Parallel()
 	started := listenertest.Start(t, listenertest.Options{
@@ -132,14 +133,18 @@ func TestTheProfilePortServesHeapAndCPUAndTheAPIPortServesNone(t *testing.T) {
 		}
 		requireProfile(t, read.what, body, read.sampleType)
 	}
-	for _, path := range []string{"/debug/pprof/", "/debug/pprof/cmdline", "/debug/pprof/symbol", "/debug/pprof/trace?seconds=0.1"} {
+	for _, path := range []string{"/debug/pprof/", "/debug/pprof/cmdline", "/debug/pprof/trace?seconds=0.1"} {
 		if status, body := callListener(t, profiled, http.MethodGet, path, ""); status != http.StatusOK {
 			t.Errorf("the profile port answered %s with %d, want 200: %s", path, status, body)
 		}
 	}
-	for _, path := range []string{"/metrics", "/healthz"} {
-		if status, _ := callListener(t, profiled, http.MethodGet, path, ""); status != http.StatusNotFound {
-			t.Errorf("the profile port answered %s with %d, want 404", path, status)
+	for _, refused := range []struct{ method, path, body string }{
+		{http.MethodGet, "/metrics", ""},
+		{http.MethodGet, "/healthz", ""},
+		{http.MethodPost, "/debug/pprof/symbol", "0x1+0x2"},
+	} {
+		if status, _ := callListener(t, profiled, refused.method, refused.path, refused.body); status != http.StatusNotFound {
+			t.Errorf("the profile port answered %s %s with %d, want 404", refused.method, refused.path, status)
 		}
 	}
 	for _, path := range profilePaths {
