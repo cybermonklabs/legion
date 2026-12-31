@@ -149,20 +149,20 @@ export function PhoneReadingView({
   const itemControls = (
     <>
       <button
+        aria-disabled={previous === undefined || undefined}
         aria-label="Previous item"
         className={phoneControl}
         data-inbox-previous=""
-        disabled={previous === undefined}
         onClick={previous}
         type="button"
       >
         <PhoneShape shape="previous" />
       </button>
       <button
+        aria-disabled={next === undefined || undefined}
         aria-label="Next item"
         className={phoneControl}
         data-inbox-next=""
-        disabled={next === undefined}
         onClick={next}
         type="button"
       >
