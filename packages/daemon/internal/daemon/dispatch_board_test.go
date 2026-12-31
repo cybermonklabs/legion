@@ -1012,9 +1012,6 @@ func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() m
 	retained := len(b.retained[key]) > 0 || b.retainedWrites[key]
 	_, fed := b.fed[key]
 	stored := fed || b.keptLogs[key]
-	if !stored {
-		b.unloggedLocked(key, issue.listedSeq, "the board's "+kind+" write")
-	}
 	if !retained && !stored {
 		return liveDispatchEvent{}
 	}
