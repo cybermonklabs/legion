@@ -169,7 +169,8 @@ impl Started for Record {
     }
 
     fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {
-        let Seen { own, lists, missing, moved, stamps, knows_root, .. } = self.process.seen(unit, made, parts)?;
+        let Seen { own, lists, missing, moved, stamps, knows_root, changed_at, .. } =
+            self.process.seen(unit, made, parts)?;
         let is_free = self.is_free(&knows_root);
         let place = Question::Place(String::new());
         let asks_place =
@@ -212,7 +213,7 @@ impl Started for Record {
         };
         let names = lists.iter().map(|(name, _)| name.clone()).collect();
         let missing = missing.map(|why| format!("{unit}: the recorder did not see all that it did: {why}"));
-        Some(Seen { own: mine, lists, names, missing, moved, stamps, knows_root })
+        Some(Seen { own: mine, lists, names, missing, moved, stamps, knows_root, changed_at })
     }
 
     fn beside(&mut self) -> Vec<(Question, Answer)> {

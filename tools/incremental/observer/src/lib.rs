@@ -219,6 +219,12 @@ pub struct Seen {
     /// below it, or named a path below it whole. Each is why the record has [`Ask::Place`] of the root; a client that knows
     /// what one of them does with the place can judge whether the results hold elsewhere.
     pub knows_root: std::collections::BTreeSet<String>,
+    /// Each place that the unit changed, by its path and also by the real name of its directory, with the moment of its last call
+    /// that changed it, in nanoseconds of the system clock. The moment is taken before the kernel makes the call, so what the
+    /// call changes has a time from then on. A directory is one where a name came to it or went from it. A write to a file that
+    /// is open already is no such call, nor a write through a map: a file that the unit wrote to later than its last such call
+    /// has a later time.
+    pub changed_at: Vec<(Vec<u8>, u64)>,
 }
 
 impl Seen {

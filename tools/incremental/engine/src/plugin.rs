@@ -742,6 +742,17 @@ pub fn watched(
     let made: Vec<PathBuf> = ran.outputs.values().filter_map(made).collect();
     let parts: Vec<PathBuf> = ran.parts.iter().flat_map(|part| &part.files).map(|path| root.join(path)).collect();
     let Some(seen) = process.seen(&ran.unit, &made, &parts) else { return Event::Ran(ran) };
+    // When the unit last changed each place, by the calls that the recorder saw. A path below the root counts from it, as in
+    // what the plug-in says the unit changed.
+    if !seen.changed_at.is_empty() {
+        let real = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+        let own = ran.own.get_or_insert_with(Box::default);
+        for (path, at) in &seen.changed_at {
+            let path = path.strip_prefix(&real).unwrap_or(path).to_string_lossy().into_owned();
+            let last = own.changed_at.entry(path).or_default();
+            *last = (*last).max(*at);
+        }
+    }
     // The recorder says that the work named a path below a place by its whole path; the engine says where the place is.
     let asked = |used: Vec<(Question, Answer)>| {
         used.into_iter().map(|(question, answer)| match question {

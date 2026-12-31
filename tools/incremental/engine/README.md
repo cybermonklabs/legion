@@ -262,6 +262,11 @@ Use them only if the new result is the same as one from nothing.
   A path is where the thing really is, with no link on the way to it, from the root or absolute.
   `began` and `ended` are moments before and after all that the unit did, in nanoseconds of the system clock.
   Without them the time counts from when the engine gave the unit out until it heard of the end, so give them where one process runs several units one after the other.
+  `changed_at` gives, for a path that the unit changed, the moment of its last call that changed it, in nanoseconds of the system clock and taken before the call: `{"r/x": 1798608000500000000}`.
+  A directory counts where the call made or removed a name in it. With `--watch` the recorder gives it.
+  Where the unit read a file and changed it, and the file holds again what the unit read while its time moved, the run is as complete as before only where that time is at most 10 ms after this moment.
+  Else somebody else can have put back what the unit read after it wrote there, and a run of the unit on that would write there again, so the next run starts it.
+  Without a moment for such a path the next run starts it too, and so it does for a unit that writes a file longer than 10 ms after it opened it.
   Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it.
   The other unit loses nothing by that, and neither do two units that only write to one place.
 

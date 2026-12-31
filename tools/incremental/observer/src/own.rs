@@ -12,6 +12,7 @@ use crate::answer::{self, Stamp};
 use crate::mem;
 use crate::span::{By, FILE, LINK, right};
 use std::collections::{HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Who did something.
 #[derive(Clone, Copy)]
@@ -63,6 +64,10 @@ pub struct Owned {
     taken: HashMap<Vec<u8>, Doer>,
     /// The real name of each directory in which something was made. A link or a directory that comes or goes can change any.
     real_dirs: HashMap<Vec<u8>, Vec<u8>>,
+    /// When each span last made a call that changes a place, in nanoseconds of the system clock: by the place, also under the
+    /// real name of its directory, which span and the moment. The moment is taken before the kernel makes the call. A
+    /// directory counts where a name came to it or went from it.
+    changed_at: HashMap<Vec<u8>, Vec<(usize, u64)>>,
 }
 
 /// A path and each directory above it, without the root.
@@ -245,19 +250,50 @@ impl Owned {
         if real == path { vec![real] } else { vec![path.to_vec(), real] }
     }
 
+    /// For each place that a span changed of which `is_own` says yes, the moment of the last call of those spans that changed
+    /// it ([`Owned::changed_at`]).
+    pub fn changed_at(&self, is_own: &dyn Fn(usize) -> bool) -> Vec<(Vec<u8>, u64)> {
+        let last = |(path, all): (&Vec<u8>, &Vec<(usize, u64)>)| {
+            let at = all.iter().filter(|(span, _)| is_own(*span)).map(|(_, at)| *at).max()?;
+            Some((path.clone(), at))
+        };
+        let mut changed: Vec<(Vec<u8>, u64)> = self.changed_at.iter().filter_map(last).collect();
+        changed.sort_unstable();
+        changed
+    }
+
+    /// A call of this span is about to change what is at a path, or the names in its directory where `in_dir`.
+    fn changes_now(&mut self, path: &[u8], span: usize, in_dir: bool) {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let now = u64::try_from(since.as_nanos()).unwrap_or(u64::MAX);
+        let mut paths = self.both(path);
+        if in_dir {
+            let dirs: Vec<Vec<u8>> = paths.iter().map(|path| split(path).0.to_vec()).collect();
+            paths.extend(dirs);
+        }
+        for path in paths {
+            let all = self.changed_at.entry(path).or_default();
+            all.retain(|(by, _)| *by != span);
+            all.push((span, now));
+        }
+    }
+
     /// The content of the file at a path is about to be another one. Each name of the file whose first content has a question
     /// has to be given.
     pub fn write(&mut self, path: &[u8], by: Doer) {
+        self.changes_now(path, by.span, false);
         self.written.insert(path.to_vec(), by);
     }
 
     /// Who may do what at a path is about to be another one. `was` is what is there until then.
     pub fn sets_rights(&mut self, path: &[u8], by: usize, was: Stamp) {
+        self.changes_now(path, by, false);
         self.rights.insert(path.to_vec(), (by, was));
     }
 
     /// What is at a path is about to go. `leads` says that it is a link or a directory, so that other paths went through it.
     pub fn take(&mut self, path: &[u8], by: Doer, leads: bool) {
+        self.changes_now(path, by.span, true);
         for path in self.both(path) {
             self.written.remove(&path);
             self.rights.remove(&path);
@@ -271,6 +307,7 @@ impl Owned {
 
     /// Something is about to be made at a path. `new` says that nothing is there now.
     pub fn make(&mut self, path: &[u8], by: Doer, new: bool, is_link: bool) {
+        self.changes_now(path, by.span, true);
         for path in self.both(path) {
             if is_link {
                 self.links.insert(path.clone());
@@ -299,6 +336,15 @@ impl Owned {
             self.links.iter().filter(|link| below(link, from) && link.len() > from.len()).cloned().collect();
         let is_mixed = self.mixed.contains(from);
         let moved = answer::stat(from, false).ok().map(|there| (there.st_dev, there.st_ino));
+        // What the work changed below a directory that it moves, it changed at the new names too.
+        let is_below = |path: &Vec<u8>| is_dir && path.len() > from.len() && below(path, from);
+        let carried: Vec<_> = self
+            .changed_at
+            .iter()
+            .filter(|(path, _)| is_below(path))
+            .map(|(path, all)| ([to, &path[from.len()..]].concat(), all.clone()))
+            .collect();
+        self.changed_at.extend(carried);
         self.take(from, by, is_dir || is_link);
         self.make(to, by, new, is_link);
         for path in self.both(to) {
