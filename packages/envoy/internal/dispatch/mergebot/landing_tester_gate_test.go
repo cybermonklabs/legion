@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -95,6 +96,61 @@ func TestMergeBotLandsAGroupTheGitHubTesterPassed(t *testing.T) {
 			}
 			if failure := landingFailure(t, r); !strings.Contains(failure, row.failed) || !strings.Contains(failure, "staging commit sha") {
 				t.Fatalf("landing failure = %q; want it to name the required check %s and the staging commit", failure, row.failed)
+			}
+		})
+	}
+}
+
+// A landing that the staging commit's required checks failed (spec R21) holds its group: the bot
+// stages the same heads on the same base no more, in its own rule or in the store's, since that
+// staging would read the same checks and fail again, one CI run each time. A head that moves, or a
+// base that moves, lets the group be staged again.
+func TestMergeBotHoldsAGroupWhoseStagingChecksFailedUntilAHeadOrTheBaseMoves(t *testing.T) {
+	for _, move := range []string{"head", "base"} {
+		t.Run(move, func(t *testing.T) {
+			r := newStagingRig(t)
+			g := wireLandingGitHub(r)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.b.NewStagingTester = mergebot.TesterGitHub
+			runs, statuses := passedStagingCommit()
+			runs[0].Conclusion, runs[0].Failed = "failure", true
+			g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": runs}
+			g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
+			for range 3 {
+				r.step(t)
+			}
+			if failure := landingFailure(t, r); !strings.Contains(failure, mergebot.CIOKCheck) || len(g.merges()) != 0 {
+				t.Fatalf("landing failure = %q, merges = %v; want the failed required check %s and no merge", failure, g.merges(), mergebot.CIOKCheck)
+			}
+			for range 3 {
+				r.step(t)
+			}
+			if all := r.all(t); len(all) != 1 {
+				t.Fatalf("stagings = %+v; want no second staging of the same heads on the same base", all)
+			}
+			held := r.first(t)
+			again := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: held.BaseSHA,
+				Members: held.Members, StartedMode: mergebot.ModeLand, Tester: mergebot.TesterGitHub}
+			if started, err := r.s.StartStaging(t.Context(), again, nil); err != nil || started {
+				t.Fatalf("the store started the same heads on the same base again: started=%t err=%v", started, err)
+			}
+			switch move {
+			case "head":
+				const fixed = "head-1-fixed"
+				r.group.Members[0].Head = fixed
+				r.readiness.Snapshot.PullRequests = slices.DeleteFunc(r.readiness.Snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == 1 })
+				r.readiness.Evaluation.Admissions = slices.DeleteFunc(r.readiness.Evaluation.Admissions, func(a mergewindow.Admission) bool { return a.Number == 1 })
+				r.g.pull[1] = mergebot.PullRequestState{Head: fixed}
+				g.mu.Lock()
+				g.pulls[1].head = fixed
+				g.mu.Unlock()
+			case "base":
+				r.group.BaseSHA = "new-main"
+			}
+			r.recordGroup(t)
+			r.step(t)
+			if all := r.all(t); len(all) != 2 {
+				t.Fatalf("stagings after the %s moved = %+v; want the group staged again", move, all)
 			}
 		})
 	}
