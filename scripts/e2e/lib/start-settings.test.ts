@@ -2049,13 +2049,9 @@ function readCommand(reading: Reading, unit: Unit, call: ShellNode, scope: strin
 
 /** What the scan takes as given about the environment the scripts run in: LEGION_E2E_KIND names
  *  the kind binary to run (lib/kind-sandbox.sh), so `"$kind_bin" create cluster` is that program
- *  and not `source` of a file named create. AGENT_REPORT_FAULT names the fault program of
- *  agent-report.sh, which refuses to start unless it is an executable file. Bazel sets TEST_SRCDIR
- *  to a copy of these files, so a script is read as it runs outside Bazel. */
-const assumptions = {
-  programs: ["LEGION_E2E_KIND", "AGENT_REPORT_FAULT"],
-  unset: ["TEST_SRCDIR"],
-} as const;
+ *  and not `source` of a file named create. Bazel sets TEST_SRCDIR to a copy of these files, so a
+ *  script is read as it runs outside Bazel. */
+const assumptions = { programs: ["LEGION_E2E_KIND"], unset: ["TEST_SRCDIR"] } as const;
 
 /** The files of the tree that a source command names by the text that ends its word, read from the
  *  tree's root and from the directory of the unit's file; undefined for any other command. */
