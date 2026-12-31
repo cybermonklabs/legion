@@ -1048,6 +1048,74 @@ func TestReceiptPreservesTerminalEventsWhenRunsDisagree(t *testing.T) {
 	}
 }
 
+func TestReceiptAgreesOnCompleteNegativeRuns(t *testing.T) {
+	const first, second = failedCase + "/first", failedCase + "/second"
+	observed := func(pkg, root, a, b string) string {
+		log := eventLine("run", pkg, failedCase) + caseLog(pkg, first, a)
+		if b != "" {
+			log += caseLog(pkg, second, b)
+		}
+		return log + eventLine(root, pkg, failedCase)
+	}
+	for _, tc := range []struct {
+		name, root, a, b, otherRoot, otherA, otherB, want, status string
+		filtered                                                  bool
+	}{
+		{"fail agreement", "fail", "fail", "pass", "fail", "fail", "pass", "FAIL", "failed", false},
+		{"skip agreement", "skip", "skip", "pass", "skip", "skip", "pass", "SKIP", "skipped", false},
+		{"different root terminal", "fail", "fail", "pass", "skip", "skip", "pass", "UNKNOWN", "ambiguous-observation", false},
+		{"different child terminal", "fail", "fail", "pass", "fail", "pass", "fail", "UNKNOWN", "ambiguous-observation", false},
+		{"omitted child", "fail", "fail", "pass", "fail", "fail", "", "UNKNOWN", "ambiguous-observation", false},
+		{"both omit the same child", "fail", "fail", "", "fail", "fail", "", "UNKNOWN", "ambiguous-observation", false},
+		{"partial selector", "fail", "fail", "pass", "fail", "fail", "pass", "UNKNOWN", "ambiguous-observation", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(root, a, b, annotation string) string {
+				packageTerminal := "pass"
+				if root == "fail" {
+					packageTerminal = "fail"
+				}
+				return packageLog(newPackage, packageTerminal, observed(newPackage, root, a, b)+
+					caseLog(newPackage, skippedCase, "pass")+outputEvent(newPackage, annotation))
+			}
+			args, files := comparisonArgs(t, defaultMap(), run(tc.root, tc.a, tc.b, "first run\n"),
+				run(tc.otherRoot, tc.otherA, tc.otherB, "second run\n"))
+			baseline := packageLog(oldPackage, "fail", observed(oldPackage, "fail", "fail", "skip")+
+				caseLog(oldPackage, skippedCase, "skip"))
+			history := writeFixture(t, filepath.Dir(files[0]), "baseline.jsonl", baseline)
+			command := []string{"go", "test", "-json", "-count=1", "./..."}
+			args, records := fixtureRunEvidence(t, args, command)
+			if tc.filtered {
+				records[1].Args = []string{"go", "test", "-json", "-count=1", "-skip", "^TestRecordsResult$/^unused$", "./..."}
+			}
+			exit := 1
+			if tc.want == "UNKNOWN" {
+				exit = 2
+			}
+			rows, _ := invokeRaw(t, exit, withRunEvidence(t, args, records)...)
+			wantOutcomes(t, rows, tc.want, tc.status, "PASS", "passed")
+			if rows[0]["baseline_file"] != history || rows[0]["baseline_package"] != oldPackage ||
+				rows[0]["baseline_line"] != float64(10) || rows[0]["baseline_verdict"] != "fail" ||
+				!reflect.DeepEqual(rows[0]["current_files"], []any{files[0], files[1]}) {
+				t.Fatalf("receipt identities changed: %v", rows[0])
+			}
+			if tc.want == "UNKNOWN" {
+				return
+			}
+			var want []any
+			for _, file := range files {
+				want = append(want,
+					map[string]any{"test": failedCase, "file": file, "line": float64(10), "verdict": tc.want},
+					map[string]any{"test": first, "file": file, "line": float64(5), "verdict": tc.want},
+					map[string]any{"test": second, "file": file, "line": float64(8), "verdict": "PASS"})
+			}
+			if got := rows[0]["observed_current_terminals"]; !reflect.DeepEqual(got, want) {
+				t.Fatalf("terminal evidence = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestReceiptDoesNotReplaceAChildWithTheCurrentRoot(t *testing.T) {
 	const prefix = `[{
 		"baseline_package":"example.org/project/internal/api","baseline_test":"TestRecordsResult",
