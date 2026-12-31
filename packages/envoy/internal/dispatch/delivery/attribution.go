@@ -227,6 +227,12 @@ type commitKeys struct {
 	keys, trailerKeys []string
 }
 
+// checkRepo is the repository whose merge window check shows the pull request of f, its head row's
+// (attributionColumns.CheckRepo), and f's own where f names no row.
+func (f *attributionFacts) checkRepo() string {
+	return cmp.Or(f.row.Repo, f.Repo)
+}
+
 func (f *attributionFacts) bodyInputs() attributiontext.BodyInputs {
 	if f.body != nil {
 		return *f.body
@@ -290,6 +296,11 @@ type attributionColumns struct {
 	// repository id attributionHeld holds the pull request by (pullIdentity.heldID): its head
 	// repository's for a pull request held to its head repository, else RepositoryID.
 	PullID, RepositoryID, HeldRepositoryID string
+	// CheckRepo is the repository whose merge window check shows the pull request, its head row's:
+	// the privacy gate of the project hold reads it (attributionProjectHeld). It is Repo but for a
+	// parent's pull request read through the fork its head is in, which is named under the fork and
+	// held by the fork's id (HeldRepositoryID) while the parent's check shows its row.
+	CheckRepo string
 }
 
 const attributionCandidateBound = 25
@@ -376,14 +387,14 @@ func attributionKeysHeld(c attributionColumns) string {
 	held := attributionHeld("n.pr_repo", "n.pr_repo_id")
 	return `keys_held as materialized (
 		with recursive named as (
-			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, ` + c.HeldRepositoryID + ` as pr_repo_id, u.key
+			select distinct ` + c.Repo + ` as pr_repo, ` + c.CheckRepo + ` as pr_check_repo, ` + c.Number + ` as pr_number, ` + c.HeldRepositoryID + ` as pr_repo_id, u.key
 			from ` + c.From + ` unnest(` + c.BranchKeys + ` || ` + c.TitleKeys + ` || ` + c.CommitKeys + `) u(key)
 		), subjects as (select distinct key from named), ` + refs.IssueRepoTerms + `, holding as (
 			select n.pr_repo, n.pr_number, n.key, ` + held + ` as held
 			from named n
 				join issues i on i.key = n.key
 				` + refs.IssueRepoJoin + `
-			where ` + held + ` or ` + attributionProjectHeld("n.pr_repo", "n.pr_repo_id") + `
+			where ` + held + ` or ` + attributionProjectHeld("n.pr_check_repo", "n.pr_repo_id") + `
 		)
 		select h.pr_repo, h.pr_number, pg_catalog.array_agg(h.key) filter (where h.held) as keys,
 			pg_catalog.array_agg(h.key) as declared
@@ -410,19 +421,23 @@ func issueUnidentified(repoID string) string {
 }
 
 // storedIssueUnidentified is issueUnidentified for the issue a pull request is credited to, which
-// the pull request keeps while it holds (AttributionRuleVersion), but never where a public merge
-// window check would hide that issue (attributionPublicCheckHides): the verdict passes over its key
-// there, and keeping it would show the check an issue the same check shows nothing of for a key
-// that names no issue. That holds whatever gave the credit, so a credit the project hold gave is
-// not kept once the project names the repository no more (INFRA-6481). Where the issue's project
-// records the pull request's repository id (attributionProjectRecords), the id still unknown, that
-// of the issue's own repository, holds the issue only for a trailer, a mention or a citation:
-// narrowKeys, the keys of the title's and body's mentions, of both trailers and of the commits, and
-// citedURLs, the GitHub issues the body cites. An issue none of them names is judged by the verdict
-// as it is. A branch, a title or a link that names another held issue replaces the issue whatever
-// this answers (declaresIssue).
-func storedIssueUnidentified(repo, repoID, narrowKeys, citedURLs string) string {
-	return `(` + issueUnidentified(repoID) + ` and not ` + attributionPublicCheckHides(repo) + `
+// the pull request keeps while it holds (AttributionRuleVersion). Where a public merge window check
+// of repo, the repository whose check shows the pull request, would hide that issue
+// (attributionPublicCheckHides), it keeps the issue only where storedID, the repository id the
+// stored head row holds the pull request by, holds it by the issue's own repository
+// (attributionHeld): that hold credits a private project's issue whatever the check, so a verdict
+// with the id known would credit it again. A credit only the project hold gave is not kept there,
+// since that hold refuses the key where the check is public: keeping it would show the check an
+// issue the same check shows nothing of for a key that names no issue, also once the project names
+// the repository no more (INFRA-6481). Where the issue's project records the pull request's
+// repository id (attributionProjectRecords), the id still unknown, that of the issue's own
+// repository, holds the issue only for a trailer, a mention or a citation: narrowKeys, the keys of
+// the title's and body's mentions, of both trailers and of the commits, and citedURLs, the GitHub
+// issues the body cites. An issue none of them names is judged by the verdict as it is. A branch, a
+// title or a link that names another held issue replaces the issue whatever this answers
+// (declaresIssue).
+func storedIssueUnidentified(repo, repoID, storedID, narrowKeys, citedURLs string) string {
+	return `(` + issueUnidentified(repoID) + ` and not (` + attributionPublicCheckHides(repo) + ` and not ` + attributionHeld("", storedID) + `)
 		and (not ` + attributionProjectRecords(repoID) + ` or i.key = any(` + narrowKeys + `)
 			or exists (select from issue_external_links l where l.issue_key = i.key
 				and lower(l.url) = any(array(select lower(u.url) from unnest(` + citedURLs + `) u(url))))))`
@@ -545,6 +560,7 @@ var attributionOneColumns = attributionColumns{
 	PullID:           "$10::bigint",
 	RepositoryID:     "$12::bigint",
 	HeldRepositoryID: "$13::bigint",
+	CheckRepo:        "$14::text",
 }
 
 const attributionOneRepo = "$6"
@@ -562,7 +578,7 @@ const candidateAndStoredSubjects = `subjects as (
 var attributionCandidatesQuery = `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, ` + attributionKeysHeld(attributionOneColumns) + `, candidates as (
 	` + attributionCandidates(attributionOneColumns) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
-select c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld(attributionOneRepo, attributionOneColumns.HeldRepositoryID, "c.rank") + ` as held
+select c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld(attributionOneColumns.CheckRepo, attributionOneColumns.HeldRepositoryID, "c.rank") + ` as held
 from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
@@ -578,6 +594,7 @@ var attributionRowColumns = attributionColumns{
 	PullID:           attributionStoredIdentity("h.pull_request_id"),
 	RepositoryID:     attributionStoredIdentity("h.pull_repository_id"),
 	HeldRepositoryID: attributionStoredIdentity("coalesce(h.held_repository_id, h.pull_repository_id)"),
+	CheckRepo:        "src.repo",
 }
 
 // attributionStoredIdentity is the id a stored row's own head holds, of the expression column over
@@ -620,7 +637,7 @@ func attributionBatchQuery() string {
 				join stored s on s.repo = src.repo and s.number = src.number
 				join issues i on i.key = s.key
 				` + refs.IssueRepoJoin + `
-			where ` + storedIssueUnidentified("src.repo", attributionRowColumns.HeldRepositoryID, storedNarrowKeys, "src.attribution_cited_issues") + `
+			where ` + storedIssueUnidentified("src.repo", attributionRowColumns.HeldRepositoryID, attributionRowColumns.HeldRepositoryID, storedNarrowKeys, "src.attribution_cited_issues") + `
 		), judged as (
 			select c.pr_repo, c.pr_number, c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld("c.pr_repo", "c.pr_repo_id", "c.rank") + ` as held
 			from candidates c
@@ -805,11 +822,14 @@ type attributionCandidate struct {
 	held   bool
 }
 
-func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
+// resolveAttributionCandidates judges the candidates of the pull request url names, read with
+// inputs, named under repo, and shown by the merge window check of checkRepo, its head row's
+// repository (attributionColumns.CheckRepo).
+func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, repo, checkRepo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
 	rows, err := db.Query(ctx, attributionCandidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
 		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.TitleOnlyKeys, inputs.ids.pullID, inputs.pull.Number,
-		inputs.ids.repositoryID, inputs.ids.heldID())
+		inputs.ids.repositoryID, inputs.ids.heldID(), checkRepo)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
 	}

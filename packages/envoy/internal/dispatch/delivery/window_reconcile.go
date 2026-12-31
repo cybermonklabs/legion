@@ -843,8 +843,16 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	var recoveredFiles, filesPending int
 	var recoveryCurrent bool
 	err = writeRepositoryBranch(ctx, r.pool, r.broker, full, queue.branch, queue.started, func(writeCtx context.Context, tx pgx.Tx) (bool, error) {
-		var changed bool
-		err := tx.QueryRow(writeCtx, `
+		var changed, turned bool
+		// turned: this read changes whether the repository's merge window check is public, as the
+		// project hold's privacy gate reads it (attributionPublicCheckHides): a row no read recorded
+		// as private counts as public there, and a repository with no row as not a merge window one.
+		err := tx.QueryRow(writeCtx, `select coalesce((select w.private is not true from merge_window_repositories w
+			where lower(w.repo) = lower($1)), false) <> $2::boolean`, full, !queue.private).Scan(&turned)
+		if err != nil {
+			return false, err
+		}
+		err = tx.QueryRow(writeCtx, `
 		with prior as (
 			select `+store.RepositoryDefaultBranch+` as effective
 			from (values ($1::text)) h(repo) `+store.PullRequestDefaultBranchJoins+`
@@ -880,7 +888,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
 			complete, queue.started, unknown, queue.private, forced).Scan(&changed)
 		if err == nil {
-			_, err = tx.Exec(writeCtx, hiddenCreditReadsOwed, full, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+			_, err = tx.Exec(writeCtx, hiddenCreditReadsOwed, full, turned, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 		}
 		if err == nil && recovery != nil {
 			recoveredFiles, filesPending, recoveryCurrent, err = storeWindowFileRecovery(writeCtx, tx, full, recovery)
@@ -1937,37 +1945,60 @@ const windowClaimRetryOwed = `
 	)
 	select pg_notify($9, '') from owed`
 
-// hiddenCreditReadsOwed owes the merge window a read of each open pull request of $1 whose stored
-// issue the repository's public check would hide (attributionPublicCheckHides) and whose own
-// repository does not hold it for the pull request (attributionHeld): only the project hold gives
-// such a credit, and that hold refuses it where the check is public, so the credit was judged
-// before the window recorded the repository as a public one (its first read, or a read after it
-// became public) or before the issue's project became private. The repository's read writes it in
-// the transaction that records the visibility, so no check reads that visibility beside such a
-// credit: while the read is owed the check takes the pull request's issue as not read
-// (WindowPullRequest.LinkReadOwed), as it does for a link a read has not answered, and does not
-// show the words it shows for an issue of a private project, which would differ from those of the
-// key that names no issue. The window's next read of linked heads judges the pull request again
-// (readLinkedHeads), and a judgement does not keep such an issue (storedIssueUnidentified). $2 and
-// $3 wake the window's refresh of the repository and the check's evaluator.
+// hiddenCreditReadsOwed owes the merge window a read of each open pull request of $1 whose credit
+// may have been judged under another visibility than the one the repository's read records in
+// the same transaction, so no check reads that visibility beside such a credit. While the read is
+// owed the check takes the pull request's issue as not read (WindowPullRequest.LinkReadOwed), as it
+// does for a link a read has not answered; the window's next read of linked heads judges the pull
+// request again (readLinkedHeads), and a judgement does not keep an issue the public check would
+// hide (storedIssueUnidentified).
+//
+// Where the read turns the check public or private ($2), it owes every open pull request of the
+// repository a read, credited or not, while some private project records the repository id an
+// open head of it is held by, or some open pull request has such a hidden credit: only a private
+// project's hold can give a credit the turn changes. Every pull request then reads as not read
+// alike, so the check does not show the words it shows for an issue of a private project, which
+// differ from those of a key that names no issue, beside the rank it shows for that key
+// (INFRA-6481). The read bumps the generation of a read already owed, so a read judged under the
+// former visibility does not answer it (answerLinkRead). That tells the check's readers one bit of
+// the repository, at a turn alone: that some private project records an id of it.
+//
+// On every read it also owes a read of each open pull request whose stored issue the public check
+// would hide (attributionPublicCheckHides) and whose own repository does not hold it for the pull
+// request (attributionHeld): only the project hold gives such a credit, and that hold refuses it
+// where the check is public, so with no turn the credit was judged before the issue's project
+// became private, while the check showed the issue to anyone.
+// $3 and $4 wake the window's refresh of the repository and the check's evaluator.
 var hiddenCreditReadsOwed = `
-	with recursive subjects as (
-		select distinct h.issue_key as key from pull_request_heads h
-		where lower(h.repo) = lower($1) and h.state = 'open' and h.issue_key is not null
-	), ` + refs.IssueRepoTerms + `, owed as (
-		select distinct lower(h.repo) as repo, h.number
-		from pull_request_heads h join issues i on i.key = h.issue_key ` + refs.IssueRepoJoin + `
+	with recursive open_heads as materialized (
+		select lower(h.repo) as repo, h.number, h.issue_key, coalesce(h.held_repository_id, h.pull_repository_id, 0) as held_id
+		from pull_request_heads h
 		where lower(h.repo) = lower($1) and h.state = 'open'
-			and ` + attributionPublicCheckHides("h.repo") + `
-			and not ` + attributionHeld("", "coalesce(h.held_repository_id, h.pull_repository_id, 0)") + `
+	), subjects as (
+		select distinct issue_key as key from open_heads where issue_key is not null
+	), ` + refs.IssueRepoTerms + `, hidden as (
+		select o.repo, o.number
+		from open_heads o join issues i on i.key = o.issue_key ` + refs.IssueRepoJoin + `
+		where ` + attributionPublicCheckHides("o.repo") + ` and not ` + attributionHeld("", "o.held_id") + `
+	), turned as (
+		select $2::boolean and (exists (select from hidden) or exists (
+			select from open_heads x
+				join project_repository_ids b on b.repository_id = x.held_id
+				join projects p on p.key = b.project
+			where x.held_id > 0 and p.visibility = 'private')) as owes_all
+	), owed as (
+		select o.repo, o.number from open_heads o where (select owes_all from turned)
+		union
+		select repo, number from hidden
 	), written as (
 		insert into pull_request_link_reads (repo, number, generation, due_at)
 		select repo, number, nextval('pull_request_link_read_generations'), clock_timestamp()
 		from owed order by repo, number
-		on conflict (repo, number) do nothing
+		on conflict (repo, number) do update set generation = excluded.generation, due_at = excluded.due_at
+			where $2::boolean
 		returning repo
 	)
-	select pg_notify($2, notified.repo), pg_notify($3, '') from (select distinct repo from written) notified`
+	select pg_notify($3, notified.repo), pg_notify($4, '') from (select distinct repo from written) notified`
 
 func (r *WindowReconcile) answerState(ctx context.Context, repo windowRepo, number int) error {
 	_, err := duty.ExecFenced(ctx, r.pool, `

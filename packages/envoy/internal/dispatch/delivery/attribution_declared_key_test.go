@@ -671,14 +671,16 @@ func TestAProjectThatNamesTheRepositoryNoMoreHoldsNoKeyThere(t *testing.T) {
 // and for an issue of a private project those of a key that names no issue (rule 16). A pull
 // request of acme/widgets whose title names PRIV-1, an issue of another repository of the private
 // project PRIV, is credited to it by PRIV's hold while no merge window read has recorded
-// acme/widgets, and its head does not change after. The window's first complete read records
-// acme/widgets as public and, in the same write, owes the pull request a read, so the check takes
-// its issue as not read, not as an issue of a private project, whose words would differ from those
-// the body's key gets. The read the window owes judges it again: PRIV's hold refuses the title's
-// key there, so the body's LINK-1 decides, as it does for a key that names no issue.
+// acme/widgets, and its head does not change after. #21, whose title's key names no issue, has the
+// same body. The window's first complete read records acme/widgets as public and, in the same
+// write, owes both pull requests a read, so the check takes the issue of each as not read: not as
+// an issue of a private project for #20, whose words would differ from those #21 gets, and not as
+// LINK-1 for #21 beside not read for #20. The reads the window owes judge both again: PRIV's hold
+// refuses #20's title key there, so the body's LINK-1 decides both. The window's next read turns
+// nothing, so it owes neither a read.
 func TestTheFirstPublicCheckShowsNoCreditJudgedBeforeTheWindowReadTheRepository(t *testing.T) {
 	t.Parallel()
-	const number = 20
+	const named, none = 20, 21
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	ctx, pool := t.Context(), r.pool
 	seedLinkIssues(t, ctx, pool, 1)
@@ -700,21 +702,37 @@ func TestTheFirstPublicCheckShowsNoCreditJudgedBeforeTheWindowReadTheRepository(
 	if _, err := pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PRIV'`); err != nil {
 		t.Fatalf("make PRIV private: %v", err)
 	}
-	seedReadyPull(t, ctx, pool, number, "")
-	pull := linkTestPull(number, "the work (PRIV-1)")
-	pull["body"] = "Keeps the LINK-1 scope."
-	fake.mu.Lock()
-	fake.rest[number] = pull
-	fake.pulls = append(fake.pulls, windowTestPull(number, "main"))
-	fake.mu.Unlock()
-	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, r.github, nil, nil, "acme/widgets", number, time.Now()); err != nil {
-		t.Fatalf("read #%d before any merge window read: %v", number, err)
+	for number, title := range map[int]string{named: "the work (PRIV-1)", none: "the work (PRIV-9999)"} {
+		seedReadyPull(t, ctx, pool, number, "")
+		pull := linkTestPull(number, title)
+		pull["body"] = "Keeps the LINK-1 scope."
+		fake.mu.Lock()
+		fake.rest[number] = pull
+		fake.pulls = append(fake.pulls, windowTestPull(number, "main"))
+		fake.mu.Unlock()
+		if err := NewAttributor().RefreshPullRequestHead(ctx, pool, r.github, nil, nil, "acme/widgets", number, time.Now()); err != nil {
+			t.Fatalf("read #%d before any merge window read: %v", number, err)
+		}
 	}
-	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", number)); got != "PRIV-1, read" {
-		t.Fatalf("setup: #%d before any merge window read = %s, want PRIV-1, read: PRIV holds its title's key", number, got)
+	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", named)); got != "PRIV-1, read" {
+		t.Fatalf("setup: #%d before any merge window read = %s, want PRIV-1, read: PRIV holds its title's key", named, got)
 	}
-	if windowRepositoryRead(t, ctx, pool, "acme/widgets") || linkReadOwed(t, ctx, pool, "acme/widgets", number) {
-		t.Fatalf("setup: acme/widgets has a merge window read, or #%d owes a read, before the window's first pass", number)
+	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", none)); got != "LINK-1, read" {
+		t.Fatalf("setup: #%d before any merge window read = %s, want LINK-1, read: its title's key names no issue", none, got)
+	}
+	if windowRepositoryRead(t, ctx, pool, "acme/widgets") || linkReadOwed(t, ctx, pool, "acme/widgets", named) || linkReadOwed(t, ctx, pool, "acme/widgets", none) {
+		t.Fatalf("setup: acme/widgets has a merge window read, or a pull request owes a read, before the window's first pass")
+	}
+	want := func(step, issue string, owed bool) {
+		t.Helper()
+		for _, number := range []int{named, none} {
+			if got := linkReadOwed(t, ctx, pool, "acme/widgets", number); got != owed {
+				t.Errorf("after %s #%d owes a read: %v, want %v", step, number, got, owed)
+			}
+			if got := windowRankBy(t, ctx, pool, windowAttributor(), number); got != issue {
+				t.Errorf("after %s the check ranks #%d by %s, want %s", step, number, got, issue)
+			}
+		}
 	}
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("the window's first complete pass: %v", err)
@@ -722,25 +740,111 @@ func TestTheFirstPublicCheckShowsNoCreditJudgedBeforeTheWindowReadTheRepository(
 	if !windowRepositoryRead(t, ctx, pool, "acme/widgets") {
 		t.Fatal("the window's first complete pass recorded no read of acme/widgets")
 	}
-	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", number)); got != "PRIV-1, read" {
-		t.Fatalf("after the first pass #%d = %s, want PRIV-1, read: its head did not change", number, got)
+	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", named)); got != "PRIV-1, read" {
+		t.Fatalf("after the first pass #%d = %s, want PRIV-1, read: its head did not change", named, got)
 	}
-	if !linkReadOwed(t, ctx, pool, "acme/widgets", number) {
-		t.Errorf("after the first pass #%d owes no read, want one: its credit was judged before the window recorded acme/widgets as public", number)
-	}
-	if got := windowRankBy(t, ctx, pool, windowAttributor(), number); got != "not read" {
-		t.Fatalf("the first public check ranks #%d by %s, want not read", number, got)
-	}
+	want("the first pass, which recorded acme/widgets as public", "not read", true)
 	if err := r.Refresh(ctx); err != nil {
 		t.Fatalf("the refresh after the first pass: %v", err)
 	}
-	if got := headIssue(readHead(t, ctx, pool, "acme/widgets", number)); got != "LINK-1, read" {
-		t.Fatalf("after the read the window owed #%d = %s, want LINK-1, read: PRIV's hold refuses its title's key where the check is public", number, got)
+	for _, number := range []int{named, none} {
+		if got := headIssue(readHead(t, ctx, pool, "acme/widgets", number)); got != "LINK-1, read" {
+			t.Fatalf("after the read the window owed #%d = %s, want LINK-1, read: PRIV's hold refuses a title key where the check is public", number, got)
+		}
 	}
-	if linkReadOwed(t, ctx, pool, "acme/widgets", number) {
-		t.Errorf("after the read the window owed #%d still owes one", number)
+	want("the reads the window owed", "LINK-1", false)
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the window's second pass: %v", err)
 	}
-	if got := windowRankBy(t, ctx, pool, windowAttributor(), number); got != "LINK-1" {
-		t.Fatalf("after the read the check ranks #%d by %s, want LINK-1", number, got)
+	want("the window's second pass, which turned nothing", "LINK-1", false)
+}
+
+// A pull request credited to an issue of its own repository (attributionHeld) keeps it when a later
+// read names no GitHub id of the pull request's repository, as under rule 20, also for an issue of
+// a private project where a public merge window check shows the pull request: the own repository's
+// hold credits that issue whatever the check, and the stored head row still holds the id the
+// credit was judged with. A credit only the project hold gave is not kept there, since that hold
+// refuses the key where the check is public. The later read's title names no key and its body
+// mentions the credited issue, so only the keep can decide (case 631 of the keep test). For the
+// merged pull request the stored rows' pass, which reads the stored id, credits as the read does.
+func TestAPrivateProjectsIssueItsOwnRepositoryHoldsIsKeptWhenAReadNamesNoRepositoryID(t *testing.T) {
+	t.Parallel()
+	public := false
+	for _, tc := range []struct {
+		name   string
+		number int
+		merged bool
+		key    func(issues declaredKeyIssues) string
+		kept   bool
+	}{
+		{name: "an open pull request, an issue of its own repository", number: 690,
+			key: func(i declaredKeyIssues) string { return i.mentioned }, kept: true},
+		{name: "a merged pull request, an issue of its own repository", number: 692, merged: true,
+			key: func(i declaredKeyIssues) string { return i.mentioned }, kept: true},
+		{name: "control: an open pull request, an issue only the project hold credited", number: 691,
+			key: func(i declaredKeyIssues) string { return i.unidentified }},
+		{name: "control: a merged pull request, an issue only the project hold credited", number: 693, merged: true,
+			key: func(i declaredKeyIssues) string { return i.unidentified }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issues := seedDeclaredKeyIssues(t, ctx, pool)
+			setWorkVisibility(t, ctx, pool, "private")
+			key := tc.key(issues)
+			pull := firstSourcePull{title: "Do the work (" + key + ")", branch: "topic", commits: []string{"Do the work"}, merged: tc.merged}
+			fake := newFakeGitHub(t)
+			serveFirstSourcePull(t, fake, tc.number, &pull)
+			client := fake.newTestClient()
+			refresh := func() storedHead {
+				t.Helper()
+				if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, gadgetsRepo, tc.number, time.Now()); err != nil {
+					t.Fatalf("refresh #%d: %v", tc.number, err)
+				}
+				return readHead(t, ctx, pool, gadgetsRepo, tc.number)
+			}
+			if head := refresh(); creditedTo(head.IssueKey) != key || head.attributionRule != AttributionRuleVersion {
+				t.Fatalf("setup: #%d, read with its repository's id before any merge window read, is credited to %q under rule %d, want %s under rule %d",
+					tc.number, creditedTo(head.IssueKey), head.attributionRule, key, AttributionRuleVersion)
+			}
+			seedWindowRepositoryRow(t, ctx, pool, gadgetsRepo, &public)
+			pull.title, pull.body, pull.noRepositoryID = "Do the work", "Follows "+key+".", true
+			want, wantRule := "", ""
+			if tc.kept {
+				want, wantRule = key, " under rule 0, kept until the id is known"
+			}
+			head := refresh()
+			var complete bool
+			if err := pool.QueryRow(ctx, `select attribution_complete from pull_request_heads where repo = $1 and number = $2`,
+				gadgetsRepo, tc.number).Scan(&complete); err != nil {
+				t.Fatalf("read whether #%d is complete: %v", tc.number, err)
+			}
+			if creditedTo(head.IssueKey) != want || tc.kept && head.attributionRule != attributionRuleUnidentified {
+				t.Fatalf("#%d, read with no id of its repository under a public check, is credited to %q under rule %d (source %q, complete %v, checked %v), want %q%s",
+					tc.number, creditedTo(head.IssueKey), head.attributionRule, head.AttributionSource, complete, head.CheckedAt != nil, want, wantRule)
+			}
+			var stored int64
+			if err := pool.QueryRow(ctx, `select coalesce(pull_repository_id, 0) from pull_request_heads where repo = $1 and number = $2`,
+				gadgetsRepo, tc.number).Scan(&stored); err != nil || stored != testRepositoryID(gadgetsRepo) {
+				t.Fatalf("setup: #%d stores pull_repository_id %d (%v), want %d: a read with no id keeps the stored one", tc.number, stored, err, testRepositoryID(gadgetsRepo))
+			}
+			if !tc.merged {
+				return
+			}
+			var credited *string
+			if want != "" {
+				credited = &want
+			}
+			storeFirstSourceDelivery(t, ctx, pool, tc.number, pull, credited)
+			if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
+				t.Fatalf("attribute the stored rows: %v", err)
+			}
+			if head := readHead(t, ctx, pool, gadgetsRepo, tc.number); creditedTo(head.IssueKey) != want {
+				t.Errorf("after the batch the head row of #%d is credited to %q, want %q", tc.number, creditedTo(head.IssueKey), want)
+			}
+			if got := storedDeliveryIssue(t, ctx, pool, tc.number); got != want {
+				t.Errorf("after the batch the stored pull request #%d is credited to %q, want %q", tc.number, got, want)
+			}
+		})
 	}
 }

@@ -937,6 +937,122 @@ func TestTheStoredPassHoldsAParentPullRequestByItsHeadRepositorysID(t *testing.T
 	}
 }
 
+// TestAParentPullRequestReadThroughTheForkIsJudgedByTheParentsCheck shows the privacy gate of the
+// project hold reading the repository whose merge window check shows a parent's pull request read
+// through its fork: the parent, whose row it is, not the fork, which the read names the pull
+// request under and holds it by the id of (attributionColumns.CheckRepo). PRIV records the fork's
+// id and names the fork, and the head branch names PRIV-1, an issue of another repository of PRIV.
+// Where PRIV is private and the parent's check public, PRIV's hold refuses the key: the read
+// credits nobody, the window owes the row no read for a hidden credit (hiddenCreditReadsOwed), and
+// a second read of the unchanged head credits nobody and is owed no read either. A gate that read
+// the fork credited PRIV-1, and each window read owed the row a read whose answer credited it
+// again. Where PRIV is public, its hold credits PRIV-1: the control that the reads show a credit.
+func TestAParentPullRequestReadThroughTheForkIsJudgedByTheParentsCheck(t *testing.T) {
+	t.Parallel()
+	public := false
+	for _, tc := range []struct {
+		name       string
+		visibility string
+		want       string
+	}{
+		{name: "a private project's key, the parent's check public", visibility: "private"},
+		{name: "control: a public project's key, the parent's check public", visibility: "public", want: "PRIV-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			// PRIV names the fork through PRIV-2 and records its id; PRIV-1 resolves to acme/tools.
+			seedProjectRepository(t, ctx, pool, "PRIV", "Private", "acme/tools")
+			seedProjectRepositoryID(t, ctx, pool, "PRIV", forkRepo, testRepositoryID(forkRepo))
+			for _, issue := range []struct {
+				key    string
+				number int
+				repo   *string
+			}{{"PRIV-1", 1, nil}, {"PRIV-2", 2, new(forkRepo)}} {
+				if _, err := pool.Exec(ctx, `
+					insert into issues (key, project_key, number, title, status, created_by, rank, repo)
+					values ($1, 'PRIV', $2, $1, 'todo', '{"kind":"system","id":"test"}'::jsonb, $1, $3)`,
+					issue.key, issue.number, issue.repo); err != nil {
+					t.Fatalf("seed issue %s: %v", issue.key, err)
+				}
+			}
+			if _, err := pool.Exec(ctx, `update projects set visibility = $1 where key = 'PRIV'`, tc.visibility); err != nil {
+				t.Fatalf("make PRIV %s: %v", tc.visibility, err)
+			}
+			seedWindowRepositoryRow(t, ctx, pool, parentRepo, &public)
+			const number = 75
+			head := fmt.Sprintf("%040x", number)
+			pull := parentPullJSON(number, "the work", "legion/PRIV-1", head, "open")
+			fake := newFakeGitHub(t)
+			fake.answerInstallation(parentRepo, http.StatusNotFound)
+			serveForkOf(t, fake, forkRepo, parentRepo)
+			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{pull})
+			})
+			var pullReads atomic.Int32
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+				pullReads.Add(1)
+				mustEncode(t, w, pull)
+			})
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{"message": "the work"}}})
+			})
+			client := fake.newTestClient()
+			windowRead := func() bool {
+				t.Helper()
+				if _, err := pool.Exec(ctx, hiddenCreditReadsOwed, parentRepo, false, MergeWindowRefreshChannel, "dispatch_test_window"); err != nil {
+					t.Fatalf("owe the reads a merge window read of %s owes: %v", parentRepo, err)
+				}
+				return linkReadOwed(t, ctx, pool, parentRepo, number)
+			}
+			check := func(read string) {
+				t.Helper()
+				row, stored := readParentRow(t, ctx, pool, parentRepo, number)
+				if !stored || row.readViaText() != forkRepo || !row.complete {
+					t.Fatalf("after %s (%s, %d) = %+v (stored %v), want it read via %s and complete", read, parentRepo, number, row, stored, forkRepo)
+				}
+				if creditedTo(row.issueKey) != tc.want {
+					t.Fatalf("after %s (%s, %d) credits %q by %q, want %q: PRIV is %s and the check of %s, whose row it is, public",
+						read, parentRepo, number, creditedTo(row.issueKey), row.source, tc.want, tc.visibility, parentRepo)
+				}
+				if got := heldRepositoryIDOf(t, ctx, pool, parentRepo, number); got != testRepositoryID(forkRepo) {
+					t.Fatalf("after %s (%s, %d) stores held_repository_id %d, want the fork's id %d", read, parentRepo, number, got, testRepositoryID(forkRepo))
+				}
+				if windowRead() {
+					t.Fatalf("after %s a merge window read of %s owes (%s, %d) a read, want none: its credit is the one the parent's check reads", read, parentRepo, parentRepo, number)
+				}
+			}
+
+			if written, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, forkRepo, head, time.Now()); err != nil || written != 1 {
+				t.Fatalf("the read-through wrote %d rows, %v; want 1 and no error", written, err)
+			}
+			check("the read-through of the fork's commit")
+			if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = $3 where repo = $1 and number = $2`,
+				parentRepo, number, time.Now().Add(-2*time.Hour)); err != nil {
+				t.Fatalf("age the read of (%s, %d): %v", parentRepo, number, err)
+			}
+			if err := NewReconcile(pool, client, nil, NewAttributor()).ReadParentPullRequests(ctx, time.Now()); err != nil {
+				t.Fatalf("read the parent pull requests: %v", err)
+			}
+			if reads := pullReads.Load(); reads != 1 {
+				t.Fatalf("control: the reconcile read %s#%d %d times, want once", parentRepo, number, reads)
+			}
+			check("the reconcile's read of the unchanged head")
+
+			if tc.visibility != "private" {
+				return
+			}
+			// Control: the window owes the row a read for the credit a gate that read the fork gave.
+			if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = 'PRIV-1', attribution_source = 'branch' where repo = $1 and number = $2`, parentRepo, number); err != nil {
+				t.Fatalf("credit (%s, %d) to PRIV-1: %v", parentRepo, number, err)
+			}
+			if !windowRead() {
+				t.Fatalf("control: a merge window read of %s owes (%s, %d), credited to PRIV-1, no read", parentRepo, parentRepo, number)
+			}
+		})
+	}
+}
+
 func forkRowBesideItsParents(t *testing.T, ctx context.Context, pool *store.Pool, number int, at time.Time) (surviving, dropped string) {
 	t.Helper()
 	for _, repo := range []string{parentRepo, forkRepo} {
