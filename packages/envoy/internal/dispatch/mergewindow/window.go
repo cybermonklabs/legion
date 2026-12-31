@@ -732,7 +732,7 @@ func (w *window) ask(i, x, q int, ranks []int) (byRank, ok bool) {
 	case w.sameStack(i, q) || w.joinsStack(i, q):
 		return false, false
 	}
-	byRank = !w.inFlight(i) && w.mayLendRank(q) && w.countsAgainstRun(q, ranks)
+	byRank = !w.inFlight(i) && (w.mayLendRank(q) || w.runningHolder(q)) && w.countsAgainstRun(q, ranks)
 	return byRank, byRank || w.queueEntry(q) || w.inFlight(q)
 }
 
