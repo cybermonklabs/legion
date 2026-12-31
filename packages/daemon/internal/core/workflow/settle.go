@@ -85,11 +85,18 @@ func (st *stepping) endOverRuns(starting *StartPlace) {
 			st.mootOwed(func(o Owed) bool { return o.Task == r.Task && o.Role == r.Role && o.Entry == r.Entry }, core.RunEnd)
 		}
 		st.emit(Effect{Kind: EffectEndStep, Step: StepRecord{Task: r.Task, Place: r.Place, Role: r.Role, Claim: r.Claim, Entry: r.Entry,
-			Result: ResultStopped, Generation: r.Generation}})
+			Record: completedRecord(st.s, r), Result: ResultStopped, Generation: r.Generation}})
 	}
 	if len(open) != len(st.s.OpenRuns) {
 		st.s.OpenRuns = open
 	}
+}
+
+func completedRecord(s State, r OpenRun) string {
+	if r.Generation != s.Generation {
+		return ""
+	}
+	return rowAt(s.Rows, r.Task, r.Place, r.Role).Record
 }
 
 func runOver(s State, r OpenRun, starting *StartPlace) bool {

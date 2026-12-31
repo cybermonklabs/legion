@@ -107,6 +107,54 @@ func TestTheTaskOfARetroIsReadAtItsOwnGeneration(t *testing.T) {
 	})
 }
 
+func TestANewRunBeganWhereItsFirstStepDidWhateverItsDate(t *testing.T) {
+	t.Parallel()
+	const issue, root, other = "LEGION-2", "LEGION-1", "LEGION-3"
+	const agent claim.Token = "legion-legion-legion-2-implementer"
+	place := StepPlace{Task: "a", Kind: PlaceStep, Place: 1}
+	message := time.Date(2026, 12, 21, 18, 0, 0, 0, time.UTC)
+	type run struct {
+		tree  string
+		dated int
+		steps []int
+	}
+	first := run{tree: root, dated: -3, steps: []int{-3}}
+	for _, tc := range []struct {
+		name string
+		runs []run
+		want bool
+	}{
+		{name: "the one run goes on", runs: []run{{tree: root, dated: -3, steps: []int{-3, 1}}}},
+		{name: "a new run is dated before the message and began after it", runs: []run{first, {tree: root, dated: -1, steps: []int{1}}}, want: true},
+		{name: "a new run began before the message and goes on", runs: []run{first, {tree: root, dated: -2, steps: []int{-2, 1}}}},
+		{name: "a new run has no step yet", runs: []run{first, {tree: root, dated: -1}}},
+		{name: "the run is carried into a tree of its own", runs: []run{first, {tree: issue, dated: -3, steps: []int{1}}}},
+		{name: "a new run is in another tree and has a later date", runs: []run{first, {tree: other, dated: -1, steps: []int{1}}}, want: true},
+		{name: "a new run follows a carried one", runs: []run{first, {tree: issue, dated: -3, steps: []int{1}}, {tree: issue, dated: -1, steps: []int{2}}}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			records := NewStore()
+			inTx(t, st, func(tx pgx.Tx) {
+				for i, r := range tc.runs {
+					generation := uint64(i + 1)
+					must(t, records.MarkRunStarted(t.Context(), tx, issue, generation, r.tree, message.Add(time.Duration(r.dated)*time.Hour), true))
+					task := runTask(t, tx, issue, generation, place.Task)
+					for _, at := range r.steps {
+						started, err := records.StartRun(t.Context(), tx, task, place.TaskPlace(), runStart(place, agent, message.Add(time.Duration(at)*time.Hour)))
+						must(t, err)
+						end(t, tx, started.Ref)
+					}
+				}
+				if got, err := records.RunBeganAfter(t.Context(), tx, issue, message); err != nil || got != tc.want {
+					t.Fatalf("a new run began after the message: %t, %v; want %t", got, err, tc.want)
+				}
+			})
+		})
+	}
+}
+
 func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 	t.Parallel()
 	issue := func(at phase.Phase, status string, generation uint64) Issue {
