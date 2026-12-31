@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+import ratchet_moves
 import slow_tests
 from bazel_patterns import QueryFailed, RuleGraph
 
@@ -839,14 +840,36 @@ class Files:
 
 
 RC = {".bazelrc": "test:ci --test_timeout=70,310,910,4300\n"}  # values of this fixture alone
+FAMILY = "//pkg:family_test"
+FAMILY_PARTS = (FAMILY, FAMILY + "_shard_2", FAMILY + "_shard_3")
+READS, WRITES, DEFAULT_BUDGET = "//reads:reads_test", "//writes:writes_test", "//small:small_test"
+BASE_CASES = {FAMILY: ["TestA", "TestB"], FAMILY_PARTS[1]: ["TestC", "TestD"],
+              FAMILY_PARTS[2]: ["TestE", "TestF", "TestG", "TestH"]}
+SPLIT_CASES = {FAMILY: ["TestA", "TestB"], FAMILY_PARTS[1]: ["TestC", "TestD"], READS: ["TestE"],
+               READS + "_shard_2": ["TestF"], WRITES: ["TestG"], DEFAULT_BUDGET: ["TestH"]}
+SPLIT_ROWS = LISTED + f"{READS}\t-\t-\tmoved from {FAMILY_PARTS[2]}\n{WRITES}\t-\t-\tmoved from {FAMILY_PARTS[2]}\n"
+
+
+def case_lists(base, head):
+    """A case lister for a split: the cases each target runs at the change base and at the head, one list for
+    every mode or a list for each mode; None for a target the fixture does not list."""
+    def listed(side, labels):
+        found, lists = base if side == "base" else head, {}
+        for label in labels:
+            cases = found.get(label)
+            if cases is not None and not isinstance(cases, dict):
+                cases = dict.fromkeys(ratchet_moves.MODES, cases)
+            lists[label] = None if cases is None else {mode: set(names) for mode, names in cases.items()}
+        return lists
+    return listed
 
 
 class Limits(unittest.TestCase):
-    def check(self, head_rules, base_rules, head_files=None, base_files=None):
+    def check(self, head_rules, base_rules, head_files=None, base_files=None, cases=None):
         head = Files("tree", {**RC, ROWS_FILE: LISTED, **(head_files or {})})
         base = Files("base", {**RC, ROWS_FILE: LISTED, **(base_files or {})})
         with contextlib.redirect_stdout(io.StringIO()):
-            return slow_tests.check(RuleGraph(head_rules), RuleGraph(base_rules), head, base)
+            return slow_tests.check(RuleGraph(head_rules), RuleGraph(base_rules), head, base, list_cases=cases)
 
     def check_native(self, head_rules, base_rules, *, exact, **files):
         def query(text, output="label", flags=(), **_):
@@ -938,19 +961,22 @@ class Limits(unittest.TestCase):
         family = "//pkg:go_test\t-\t-\tmoved from //pkg:former_test\n"
         shard = "//pkg:go_test_shard_2\t-\t-\tmoved from //pkg:donor_test\n"
         whole, donor = rule("//pkg:go_test"), rule("//pkg:donor_test")
-        for name, head, reason in (
-            ("donor kept", [whole, donor, rule("//pkg:go_test_shard_2")], "removes or cuts"),
+        unknown = ("bazel/slow-tests.tsv: the split of //pkg:donor_test is UNKNOWN, so it is refused: "
+                   "//pkg:donor_test at the change base runs no Go test binary whose cases the census reads")
+        for name, head, reasons in (
+            ("donor kept", [whole, donor, rule("//pkg:go_test_shard_2")], ("removes or cuts",)),
             ("larger allowance", [whole, rule("//pkg:go_test_shard_2", "medium", "long")],
-             "is above //pkg:donor_test"),
+             ("is above //pkg:donor_test",)),
             ("same donor twice", [whole, rule("//pkg:go_test_shard_2"), rule("//pkg:go_test_shard_3")],
-             "once per removed row"),
+             ("once per removed row", unknown)),
         ):
             with self.subTest(name=name):
                 second = shard.replace("_shard_2", "_shard_3") if name == "same donor twice" else ""
                 problems = self.check(head, [whole, donor], {ROWS_FILE: family + shard + second},
                                       {ROWS_FILE: family})
-                self.assertEqual(len(problems), 1, problems)
-                self.assertIn(reason, problems[0])
+                self.assertEqual(len(problems), len(reasons), problems)
+                for reason in reasons:
+                    self.assertTrue(any(reason in problem for problem in problems), (reason, problems))
 
     def test_a_target_move_counts_its_timeout_not_a_deadline_tag(self):
         rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
@@ -1008,9 +1034,72 @@ class Limits(unittest.TestCase):
                 "//pkg:second_test\t-\t-\tmoved from //pkg:old_test\n")
         head = [rule("//pkg:new_test", shards=4), rule("//pkg:second_test", shards=4)]
         problems = self.check(head, [rule("//pkg:old_test", shards=4)], {ROWS_FILE: rows})
-        self.assertEqual(len(problems), 2, problems)
+        self.assertEqual(len(problems), 3, problems)
         self.assertTrue(any("//pkg:second_test: shard_count rose from 1 to 4" in problem for problem in problems))
         self.assertTrue(any("//pkg:second_test - is a row added after the change base" in problem for problem in problems))
+        self.assertTrue(any("the split of //pkg:old_test is UNKNOWN, so it is refused" in problem for problem in problems))
+
+    def test_a_proven_split_keeps_the_sources_shards_for_its_first_target_alone(self):
+        rows = ("//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+                "//pkg:second_test\t-\t-\tmoved from //pkg:old_test\n")
+        head = [rule("//pkg:new_test", shards=4), rule("//pkg:second_test", shards=4)]
+        cases = case_lists({"//pkg:old_test": ["TestA", "TestB"]},
+                           {"//pkg:new_test": ["TestA"], "//pkg:second_test": ["TestB"]})
+        problems = self.check(head, [rule("//pkg:old_test", shards=4)], {ROWS_FILE: rows}, cases=cases)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("//pkg:second_test: shard_count rose from 1 to 4", problems[0])
+
+    def split(self, *, head=(), rows=SPLIT_ROWS, cases=SPLIT_CASES, base_cases=BASE_CASES):
+        """One family of three targets above 60 s: two stay, and the third is split between two new rows, a part
+        of one of them and a new target on the default budget, unless the case changes it."""
+        head = head or [rule(FAMILY), rule(FAMILY_PARTS[1]), rule(READS), rule(READS + "_shard_2"), rule(WRITES),
+                        rule(DEFAULT_BUDGET, "small")]
+        rc = {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}
+        return self.check(head, [rule(label) for label in FAMILY_PARTS], {**rc, ROWS_FILE: rows}, rc,
+                          cases=case_lists(base_cases, cases))
+
+    def test_a_gone_target_may_move_to_several_rows_whose_cases_split_its_family(self):
+        self.assertEqual(self.split(), [])
+        part = f"{READS}_shard_2\t-\t-\tmoved from {FAMILY_PARTS[2]}\n"
+        self.assertEqual(self.split(rows=SPLIT_ROWS + part), [])
+
+    def assert_refused(self, problems, *reasons):
+        refused = (f"bazel/slow-tests.tsv: {WRITES} - is a row added after the change base",
+                   f"{READS}_shard_2: a new test above 60 s")
+        self.assertEqual(len(problems), len(reasons) + len(refused), problems)
+        for reason in (*reasons, *refused):
+            self.assertTrue(any(reason in problem for problem in problems), (reason, problems))
+
+    def test_a_split_that_loses_a_case_fails(self):
+        self.assert_refused(self.split(cases=SPLIT_CASES | {DEFAULT_BUDGET: ["TestX"]}),
+                            f"bazel/slow-tests.tsv: the split of {FAMILY} loses 1 case in amd64 and arm64: TestH; "
+                            "a member ran each at the change base, and no target of the split runs it at the head")
+
+    def test_a_split_that_runs_a_case_twice_fails(self):
+        self.assert_refused(self.split(cases=SPLIT_CASES | {WRITES: ["TestG", "TestH"]}),
+                            f"bazel/slow-tests.tsv: the split of {FAMILY} runs 1 case in more than one target in "
+                            f"amd64 and arm64: TestH in {DEFAULT_BUDGET} and {WRITES}")
+
+    def test_a_split_with_an_empty_case_list_fails(self):
+        self.assert_refused(self.split(cases=SPLIT_CASES | {READS: {"amd64": ["TestE"], "arm64": []}}),
+                            f"bazel/slow-tests.tsv: the split of {FAMILY} is UNKNOWN, so it is refused: {READS} at "
+                            "the head lists no case in arm64")
+
+    def test_a_split_from_a_target_that_still_runs_fails(self):
+        head = [rule(FAMILY), rule(FAMILY_PARTS[1]), rule(FAMILY_PARTS[2], "small"), rule(READS),
+                rule(READS + "_shard_2"), rule(WRITES), rule(DEFAULT_BUDGET, "small")]
+        problems = self.split(head=head)
+        reason = (f"bazel/slow-tests.tsv: the split of {FAMILY}: {FAMILY_PARTS[2]}, the from of {READS} and "
+                  f"{WRITES}, still runs at the head; each member that a split's rows name must be gone")
+        self.assertEqual(len(problems), 3, problems)
+        self.assertIn(reason, problems)
+
+    def test_a_split_row_above_its_sources_limit_fails(self):
+        head = [rule(FAMILY), rule(FAMILY_PARTS[1]), rule(READS), rule(READS + "_shard_2"),
+                rule(WRITES, "medium", "long"), rule(DEFAULT_BUDGET, "small")]
+        self.assertEqual(self.split(head=head), [
+            f"bazel/slow-tests.tsv: {WRITES} (medium, 910 s) is above {FAMILY_PARTS[2]} (medium, 310 s), the target "
+            "it moves from"])
 
     def test_a_shortened_source_can_transfer_shards_only_after_dropping_its_own(self):
         rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"

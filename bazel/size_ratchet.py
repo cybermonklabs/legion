@@ -12,7 +12,7 @@ from pathlib import Path
 
 import bazel_patterns
 from bazel_patterns import QueryFailed, RuleGraph, values
-from ratchet_moves import consume_move
+from ratchet_moves import census, check_splits, consume_move
 
 EXCEPTIONS = Path("bazel/test-size-exceptions.tsv")
 SIZES = ("small", "medium", "large", "enormous")
@@ -355,8 +355,10 @@ def compare_budget(label, budget, old, caps, problems):
             )
 
 
-def compare(head, budgets, before, caps, problems, earlier):
-    """A moved or changed row cannot exceed the base row or the source test's budget."""
+def compare(head, budgets, before, caps, problems, earlier, split=frozenset()):
+    """A moved or changed row cannot exceed the base row or the source test's budget. A source moves to one new
+    row, or to several where it is a member of split, a family whose split check_splits proved; of those rows, the
+    first alone keeps the source's shard_count."""
     moved, moved_from = {}, {}
     for label in sorted(head.keys() | (before.keys() & budgets.keys())):
         row = head.get(label)
@@ -364,6 +366,7 @@ def compare(head, budgets, before, caps, problems, earlier):
             continue
         old = before.get(label)
         source = label
+        previous = None
         if old is None:
             source = row.moved_from
             if source is None:
@@ -383,7 +386,7 @@ def compare(head, budgets, before, caps, problems, earlier):
                 )
                 continue
             previous = consume_move(moved, source, label)
-            if previous is not None:
+            if previous is not None and source not in split:
                 problems.append(f"{label}: from {source}: source already moved to {previous}")
                 continue
         elif row and row.moved_from and row.moved_from != old.moved_from:
@@ -404,7 +407,7 @@ def compare(head, budgets, before, caps, problems, earlier):
         if row is not None and row != before.get(label):
             compare_budget(label, budgets[label], old.budget, caps, rises)
         problems.extend(dict.fromkeys(rises))
-        if source != label and label not in earlier and not rises:
+        if source != label and label not in earlier and not rises and previous is None:
             moved_from[label] = source
     return moved_from
 
@@ -933,8 +936,9 @@ class CheckResult:
     warnings: list[str]
 
 
-def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
-    """Compare budgets using a rule graph captured at the declared change base if supplied."""
+def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None, list_cases=None):
+    """Compare budgets using a rule graph captured at the declared change base if supplied. list_cases lists each
+    target's cases for a split (ratchet_moves.check_splits); by default, the Go case census does."""
     problems = []
     check_native_refill(graph, problems)
     budgets = graph_budgets(graph, problems)
@@ -983,7 +987,18 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
                 if base_rules is not None:
                     raise ValueError(f"{base_rules}: {error}") from error
                 raise
-            moved_from = compare(head, budgets, before, caps, relative, earlier.budgets)
+            moves = {
+                label: row.moved_from
+                for label, row in head.items()
+                if label not in before and row.moved_from in before and row.moved_from not in head
+                and not native_refill_row_problem(label, row.moved_from)
+            }
+            splits = check_splits(
+                moves, earlier.budgets.keys(), budgets.keys(),
+                list_cases or census(graph, previous_graph, base), str(EXCEPTIONS),
+            )
+            moved_from = compare(head, budgets, before, caps, relative, earlier.budgets, splits.members)
+            relative.extend(splits.problems)
             summary = (
                 f"compared {len(head)} exception{'s' if len(head) != 1 else ''} with {source}, "
                 f"and each test's budget with the rule graph at {base}"

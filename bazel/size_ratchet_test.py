@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import ratchet_moves
 import size_ratchet
 from bazel_patterns import RuleGraph
 
@@ -20,6 +21,11 @@ LABEL = "//pkg:budget_test"
 MOVED = "//pkg:moved_test"
 SHORT = "//pkg:short_deadline"
 SHARDED = "//pkg:sharded_test"
+FAMILY = "//pkg:family_test"
+FAMILY_PARTS = (FAMILY, FAMILY + "_shard_2", FAMILY + "_shard_3")
+READS = "//reads:reads_test"
+WRITES = "//writes:writes_test"
+DEFAULT_BUDGET = "//small:small_test"
 BASE = "a" * 40
 NATIVE_REFILL_ARGS = (
     "3600",
@@ -144,6 +150,36 @@ def native_refill_rule(**overrides):
 
 
 BASE_RULES = (rule(deadline=180), rule(SHORT, size="small", deadline=30))
+BASE_CASES = {
+    FAMILY: ["TestA", "TestB"],
+    FAMILY_PARTS[1]: ["TestC", "TestD"],
+    FAMILY_PARTS[2]: ["TestE", "TestF", "TestG"],
+}
+SPLIT_CASES = {
+    FAMILY: ["TestA", "TestB"],
+    FAMILY_PARTS[1]: ["TestC", "TestD"],
+    READS: ["TestE"],
+    WRITES: ["TestF"],
+    DEFAULT_BUDGET: ["TestG"],
+}
+
+
+def case_lists(base, head):
+    """A case lister for a split: the cases each target runs at the change base and at the head, one list for
+    every mode or a list for each mode; None for a target the fixture does not list, as for a test that runs no
+    Go test binary."""
+
+    def listed(side, labels):
+        found = base if side == "base" else head
+        lists = {}
+        for label in labels:
+            cases = found.get(label)
+            if cases is not None and not isinstance(cases, dict):
+                cases = dict.fromkeys(ratchet_moves.MODES, cases)
+            lists[label] = None if cases is None else {mode: set(names) for mode, names in cases.items()}
+        return lists
+
+    return listed
 
 
 class SizeRatchetTest(unittest.TestCase):
@@ -181,13 +217,15 @@ class SizeRatchetTest(unittest.TestCase):
         self.base_graph = self.enterContext(patch.object(size_ratchet, "base_graph"))
 
     def check(
-        self, rules, rows="", *, errors=(), summary=None, base=BASE_RULES, base_rules=None
+        self, rules, rows="", *, errors=(), summary=None, base=BASE_RULES, base_rules=None, cases=None
     ):
         self.head_list.write_text(rows)
         self.base_graph.return_value = RuleGraph(base)
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            result = size_ratchet.check(RuleGraph(rules), self.work, base_rules=base_rules)
+            result = size_ratchet.check(
+                RuleGraph(rules), self.work, base_rules=base_rules, list_cases=cases
+            )
         actual = result.errors
         self.assertEqual(len(actual), len(errors), actual)
         for error in errors:
@@ -295,7 +333,19 @@ class SizeRatchetTest(unittest.TestCase):
             errors=(
                 f"{SHARDED}: from {LABEL}: source already moved to {MOVED}",
                 f"{SHARDED}: shard_count rose from 1 to 4",
+                f"the split of {LABEL} is UNKNOWN, so it is refused: {LABEL} at the change base runs no Go test "
+                "binary whose cases the census reads",
             ),
+        )
+
+    def test_a_proven_split_keeps_the_sources_shards_for_its_first_target_alone(self):
+        cases = case_lists({LABEL: ["TestA", "TestB"]}, {MOVED: ["TestA"], SHARDED: ["TestB"]})
+        self.check(
+            [rule(MOVED, deadline=180, shards=4), rule(SHARDED, deadline=180, shards=4)],
+            row(MOVED, moved_from=LABEL) + row(SHARDED, moved_from=LABEL),
+            base=[rule(deadline=180, shards=4)],
+            cases=cases,
+            errors=(f"{SHARDED}: shard_count rose from 1 to 4",),
         )
 
     def test_rows_must_match_head(self):
@@ -342,9 +392,13 @@ class SizeRatchetTest(unittest.TestCase):
             [rule(part, deadline=deadline) for part, deadline in parts],
             "".join(row(part, deadline=deadline, moved_from=source) for part, deadline in parts),
             base=[rule(source, deadline=300)],
-            errors=tuple(
-                f"{part}: from {source}: source already moved to {parts[0][0]}"
-                for part, _ in parts[1:]
+            errors=(
+                *(
+                    f"{part}: from {source}: source already moved to {parts[0][0]}"
+                    for part, _ in parts[1:]
+                ),
+                f"the split of {source} is UNKNOWN, so it is refused: {source} at the change base runs no Go "
+                "test binary whose cases the census reads",
             ),
         )
 
@@ -1111,7 +1165,154 @@ class SizeRatchetTest(unittest.TestCase):
             [rule(MOVED, deadline=120), rule(unrelated, deadline=90)],
             row(MOVED, deadline=120, moved_from=LABEL)
             + row(unrelated, deadline=90, moved_from=LABEL),
-            errors=(f"{unrelated}: from {LABEL}: source already moved to {MOVED}",),
+            errors=(
+                f"{unrelated}: from {LABEL}: source already moved to {MOVED}",
+                f"the split of {LABEL} is UNKNOWN, so it is refused: {LABEL} at the change base runs no Go test "
+                f"binary whose cases the census reads; {MOVED} at the head runs no Go test binary whose cases the "
+                f"census reads; {unrelated} at the head runs no Go test binary whose cases the census reads",
+            ),
+        )
+
+    def split(self, *, rules=(), rows="", head_cases=None, base_cases=None, errors=()):
+        """One family of three targets, two kept and the third split between two new rows and a new target on
+        the default budget, unless the case changes it."""
+        base_rows = "".join(row(label) for label in FAMILY_PARTS)
+        self.addCleanup(self.base_list.write_text, self.base_list.read_text())
+        self.base_list.write_text(base_rows)
+        head = [
+            rule(FAMILY, deadline=180),
+            rule(FAMILY_PARTS[1], deadline=180),
+            rule(READS, deadline=180),
+            rule(DEFAULT_BUDGET, size="small"),
+            *(rules or (rule(WRITES, deadline=180),)),
+        ]
+        rows = (
+            row(FAMILY) + row(FAMILY_PARTS[1]) + row(READS, moved_from=FAMILY_PARTS[2])
+            + (rows or row(WRITES, moved_from=FAMILY_PARTS[2]))
+        )
+        return self.check(
+            head,
+            rows,
+            base=[rule(label, deadline=180) for label in FAMILY_PARTS],
+            cases=case_lists(base_cases or BASE_CASES, head_cases or SPLIT_CASES),
+            errors=errors,
+        )
+
+    def test_a_gone_target_may_move_to_several_rows_whose_cases_split_its_family(self):
+        self.split()
+
+    def test_two_splits_in_one_change_are_each_checked_from_one_listing_of_each_side(self):
+        other_parts = ("//other:other_test", "//other:other_test_shard_2")
+        moved_a, moved_b = "//a:a_test", "//b:b_test"
+        self.addCleanup(self.base_list.write_text, self.base_list.read_text())
+        self.base_list.write_text("".join(row(label) for label in (*FAMILY_PARTS, *other_parts)))
+        head = [
+            rule(FAMILY, deadline=180), rule(FAMILY_PARTS[1], deadline=180), rule(READS, deadline=180),
+            rule(WRITES, deadline=180), rule(DEFAULT_BUDGET, size="small"), rule(other_parts[0], deadline=180),
+            rule(moved_a, deadline=180), rule(moved_b, deadline=180),
+        ]
+        rows = (
+            row(FAMILY) + row(FAMILY_PARTS[1]) + row(READS, moved_from=FAMILY_PARTS[2])
+            + row(WRITES, moved_from=FAMILY_PARTS[2]) + row(other_parts[0])
+            + row(moved_a, moved_from=other_parts[1]) + row(moved_b, moved_from=other_parts[1])
+        )
+        base = [rule(label, deadline=180) for label in (*FAMILY_PARTS, *other_parts)]
+        base_cases = BASE_CASES | {other_parts[0]: ["TestP"], other_parts[1]: ["TestQ", "TestR"]}
+        head_cases = SPLIT_CASES | {other_parts[0]: ["TestP"], moved_a: ["TestQ"], moved_b: ["TestR"]}
+        sides, listed = [], case_lists(base_cases, head_cases)
+
+        def counted(side, labels):
+            sides.append(side)
+            return listed(side, labels)
+
+        self.check(head, rows, base=base, cases=counted)
+        self.assertEqual(sides, ["base", "head"])
+        self.check(
+            head, rows, base=base, cases=case_lists(base_cases, head_cases | {moved_b: ["TestQ"]}),
+            errors=(
+                f"the split of {other_parts[0]} loses 1 case in amd64 and arm64: TestR",
+                f"the split of {other_parts[0]} runs 1 case in more than one target in amd64 and arm64: TestQ in "
+                f"{moved_a} and {moved_b}",
+                f"{moved_b}: from {other_parts[1]}: source already moved to {moved_a}",
+            ),
+        )
+
+    def test_a_split_that_loses_a_case_fails(self):
+        already = f"{WRITES}: from {FAMILY_PARTS[2]}: source already moved to {READS}"
+        for name, cases, errors in (
+            ("in every mode", SPLIT_CASES | {DEFAULT_BUDGET: ["TestH"]}, (
+                f"the split of {FAMILY} loses 1 case in amd64 and arm64: TestG; a member ran each at the change "
+                "base, and no target of the split runs it at the head",
+            )),
+            ("in one mode", SPLIT_CASES | {DEFAULT_BUDGET: {"amd64": ["TestG"], "arm64": ["TestH"]}}, (
+                f"the split of {FAMILY} loses 1 case in arm64: TestG",
+                f"the split of {FAMILY} adds 1 case in arm64 that no member ran at the change base: "
+                f"TestH in {DEFAULT_BUDGET}",
+            )),
+        ):
+            with self.subTest(name=name):
+                self.split(head_cases=cases, errors=(*errors, already))
+
+    def test_a_split_that_runs_a_case_twice_fails(self):
+        self.split(
+            head_cases=SPLIT_CASES | {WRITES: ["TestF", "TestG"]},
+            errors=(
+                f"the split of {FAMILY} runs 1 case in more than one target in amd64 and arm64: "
+                f"TestG in {DEFAULT_BUDGET} and {WRITES}",
+                f"{WRITES}: from {FAMILY_PARTS[2]}: source already moved to {READS}",
+            ),
+        )
+
+    def test_a_split_with_an_empty_or_unreadable_case_list_fails(self):
+        already = f"{WRITES}: from {FAMILY_PARTS[2]}: source already moved to {READS}"
+        for name, base_cases, head_cases, reason in (
+            ("empty at the head", BASE_CASES, SPLIT_CASES | {READS: []},
+             f"{READS} at the head lists no case in amd64 and arm64"),
+            ("empty at the base", BASE_CASES | {FAMILY: []}, SPLIT_CASES,
+             f"{FAMILY} at the change base lists no case in amd64 and arm64"),
+            ("empty in one mode", BASE_CASES, SPLIT_CASES | {WRITES: {"amd64": ["TestF"], "arm64": []}},
+             f"{WRITES} at the head lists no case in arm64"),
+            ("unread", BASE_CASES, {key: value for key, value in SPLIT_CASES.items() if key != WRITES},
+             f"{WRITES} at the head runs no Go test binary whose cases the census reads"),
+        ):
+            with self.subTest(name=name):
+                self.split(
+                    base_cases=base_cases, head_cases=head_cases,
+                    errors=(f"the split of {FAMILY} is UNKNOWN, so it is refused: {reason}", already),
+                )
+
+    def test_a_split_whose_census_fails_is_unknown(self):
+        def failing(side, labels):
+            raise ValueError("the Go case census failed: no go")
+
+        self.addCleanup(self.base_list.write_text, self.base_list.read_text())
+        self.base_list.write_text("".join(row(label) for label in FAMILY_PARTS[:2]))
+        self.check(
+            [rule(FAMILY, deadline=180), rule(READS, deadline=180), rule(WRITES, deadline=180)],
+            row(FAMILY) + row(READS, moved_from=FAMILY_PARTS[1]) + row(WRITES, moved_from=FAMILY_PARTS[1]),
+            base=[rule(label, deadline=180) for label in FAMILY_PARTS[:2]],
+            cases=failing,
+            errors=(
+                f"the split of {FAMILY} is UNKNOWN, so it is refused: the Go case census failed: no go",
+                f"{WRITES}: from {FAMILY_PARTS[1]}: source already moved to {READS}",
+            ),
+        )
+
+    def test_a_split_from_a_target_that_still_runs_fails(self):
+        self.split(
+            rules=(rule(WRITES, deadline=180), rule(FAMILY_PARTS[2], size="small")),
+            errors=(
+                f"the split of {FAMILY}: {FAMILY_PARTS[2]}, the from of {READS} and {WRITES}, still runs at the "
+                "head; each member that a split's rows name must be gone",
+                f"{WRITES}: from {FAMILY_PARTS[2]}: source already moved to {READS}",
+            ),
+        )
+
+    def test_a_split_row_above_its_sources_budget_fails(self):
+        self.split(
+            rules=(rule(WRITES, deadline=200),),
+            rows=row(WRITES, deadline=200, moved_from=FAMILY_PARTS[2]),
+            errors=(f"{WRITES}: deadline rose from 180 to 200",),
         )
 
     def test_ci_rc_pins_are_optional_but_may_not_increase(self):
@@ -1265,3 +1466,94 @@ class SizeRatchetTest(unittest.TestCase):
                     {LABEL: before[LABEL].budget},
                 )
                 self.assertEqual(problems, [f"{LABEL}: deadline rose from 180 to 181"])
+
+
+def wrapped_go_test(label, source):
+    """The rules of label, a test that runs one Go test binary through //bazel/go:wrapper.sh, whose one
+    source is source in label's package."""
+    package, name = label.removeprefix("//").split(":")
+    inner = f"//{package}:{name}_inner"
+    return [
+        json.dumps({"type": "RULE", "rule": {
+            "name": inner, "ruleClass": "go_test", "ruleInput": [f"//{package}:{source}"], "attribute": [
+                {"name": "srcs", "stringListValue": [f"//{package}:{source}"]},
+                {"name": "tags", "stringListValue": ["ci-inner", "manual"]},
+                {"name": "gotags", "stringListValue": []},
+                {"name": "args", "stringListValue": []},
+            ],
+        }}),
+        json.dumps({"type": "RULE", "rule": {
+            "name": label, "ruleClass": "sh_test", "ruleInput": ["//bazel/go:wrapper.sh", inner], "attribute": [
+                {"name": "srcs", "stringListValue": ["//bazel/go:wrapper.sh"]},
+                {"name": "data", "stringListValue": [inner]},
+                {"name": "tags", "stringListValue": []},
+                {"name": "args", "stringListValue": [f"$(rootpath :{name}_inner)"]},
+            ],
+        }}),
+    ]
+
+
+class GoCasesTest(unittest.TestCase):
+    """ratchet_moves.go_cases, with each `go run` of the census and each change-base.sh answered here."""
+
+    GO, SH = "//a:a_test", "//sh:sh_test"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(contextlib.chdir(self.root))
+        (self.root / "a").mkdir()
+        (self.root / "a" / "a_test.go").write_text("package a\n")
+        self.graph = RuleGraph([*wrapped_go_test(self.GO, "a_test.go"), rule(self.SH)])
+        self.calls = []
+
+    def answered(self, names, *, label=None, code=0, count=None):
+        def run(argv, *, input=None, cwd=None, env=None, **_):
+            self.calls.append((argv, cwd, env, input))
+            if argv[0] == "bash":
+                for path in argv[5:]:
+                    staged = Path(argv[4]) / "files" / path
+                    staged.parent.mkdir(parents=True, exist_ok=True)
+                    staged.write_text("package a\n")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            answers = [json.dumps({"Label": label or request["Label"], "Names": names[request["Arch"]]})
+                       for request in map(json.loads, input.splitlines())]
+            stdout = "".join(f"{answer}\n" for answer in answers[:count])
+            return subprocess.CompletedProcess(argv, code, stdout, "no go" if code else "")
+
+        return patch.object(ratchet_moves.subprocess, "run", run)
+
+    def test_a_go_test_lists_the_cases_of_each_mode_and_a_test_without_go_lists_none(self):
+        with self.answered({"amd64": ["TestA", "TestB"], "arm64": ["TestA"]}):
+            lists = ratchet_moves.go_cases(self.graph, Path("."), [self.GO, self.SH])
+        self.assertEqual(lists, {self.GO: {"amd64": {"TestA", "TestB"}, "arm64": {"TestA"}}, self.SH: None})
+        [(argv, cwd, env, requests)] = self.calls
+        self.assertEqual(argv, ["go", "run", str(Path("bazel/casecap/census/main.go").resolve())])
+        self.assertEqual((cwd, env["GOWORK"], env["GO111MODULE"]), (Path("."), "off", "off"))
+        self.assertEqual([(request["Label"], request["Arch"], request["Files"])
+                          for request in map(json.loads, requests.splitlines())],
+                         [(self.GO, "amd64", ["a/a_test.go"]), (self.GO, "arm64", ["a/a_test.go"])])
+
+    def test_the_change_base_lists_the_cases_of_the_sources_that_it_holds(self):
+        (self.root / "a" / "a_test.go").unlink()
+        with self.answered({"amd64": ["TestOld"], "arm64": ["TestOld"]}):
+            lists = ratchet_moves.census(RuleGraph([rule(self.SH)]), self.graph, BASE)("base", [self.GO])
+        self.assertEqual(lists, {self.GO: {"amd64": {"TestOld"}, "arm64": {"TestOld"}}})
+        (staging, _, _, _), (_, cwd, _, _) = self.calls
+        self.assertEqual(staging[:4] + staging[5:], ["bash", "bazel/change-base.sh", ".", BASE, "a/a_test.go"])
+        self.assertEqual(cwd, Path(staging[4]) / "files")
+
+    def test_a_census_that_cannot_list_a_go_test_raises(self):
+        names = {"amd64": ["TestA"], "arm64": ["TestA"]}
+        for name, answered, reason in (
+            ("go fails", {"code": 1}, "the Go case census failed: no go"),
+            ("too few answers", {"count": 1}, "the Go case census answered 1 of 2 requests"),
+            ("another label", {"label": "//b:b_test"}, "the Go case census answered .*//b:b_test.* for //a:a_test"),
+        ):
+            with self.subTest(name=name), self.answered(names, **answered), self.assertRaisesRegex(ValueError, reason):
+                ratchet_moves.go_cases(self.graph, Path("."), [self.GO])
+        (self.root / "a" / "a_test.go").unlink()
+        with self.subTest(name="absent source"), self.assertRaisesRegex(ValueError, "census cannot read"):
+            ratchet_moves.go_cases(self.graph, Path("."), [self.GO])
+        with self.subTest(name="no base commit"), self.assertRaisesRegex(ValueError, "no change base commit"):
+            ratchet_moves.census(self.graph, self.graph, None)("base", [self.GO])
+        self.assertEqual(ratchet_moves.census(self.graph, self.graph, None)("base", [self.SH]), {self.SH: None})

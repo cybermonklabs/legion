@@ -36,10 +36,13 @@ raise of a test target's size, timeout or shard_count (a deadline: tag counts fo
 of a --test_timeout value as written in .bazelrc or a workflow; a new or changed rc import or
 --bazelrc; a new test target above 60 s; a row added to the exceptions file; and a raise of a row's
 seconds. A new row must name the row or target it replaces, which the same change removes or cuts.
-Each source has one destination, with no more seconds than the source. The row of a newly moved
-target covers its _shard_<n> parts, one for each further slow target that the change removes or cuts.
-An added part of a family with a whole-target row at the change base needs its own moved allowance.
-Case limits always name the whole family.
+Each source has one destination, with no more seconds than the source, except a split: several new
+target rows may name one target that the change removes, where ratchet_moves.check_splits proves
+that the targets that run its family's cases run each of them exactly once in each mode. The row
+of a newly moved target covers its _shard_<n> parts, one for each further slow target that the
+change removes or cuts, or each part of a split's target. An added part of a family with a
+whole-target row at the change base needs its own moved allowance. Case limits always name the
+whole family.
 The static check also accepts the exact native Envoy refill declaration under its shared
 budget exception. That exception requires no row in this file.
 
@@ -750,8 +753,10 @@ def targetless_rows(graph, rows):
     return refused
 
 
-def check(graph, base_graph, head=None, base=None):
-    """The problems of the tree against the change base. base_graph None: no base to compare."""
+def check(graph, base_graph, head=None, base=None, list_cases=None):
+    """The problems of the tree against the change base. base_graph None: no base to compare. list_cases lists each
+    target's cases for a split (ratchet_moves.check_splits); by default, the Go case census does."""
+    from ratchet_moves import census, check_splits
     from size_ratchet import NATIVE_REFILL, check_native_refill, native_refill_row_problem
 
     head = head or Tree()
@@ -804,6 +809,12 @@ def check(graph, base_graph, head=None, base=None):
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
     moved_from = {}
     moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
+    moves = {label: source[0] for (label, case), source in sources.items()
+             if case == TARGET and (label, case) not in prohibited and (path_of(label), case) not in base_by_path
+             and source[0] in before}
+    split = check_splits(moves, before.keys(), now.keys(),
+                         list_cases or census(graph, base_graph, getattr(base, "commit", None)), EXCEPTIONS)
+    problems.extend(split.problems)
     for (label, case), (seconds, _) in sorted(rows.items()):
         if (label, case) in prohibited:
             continue
@@ -814,7 +825,9 @@ def check(graph, base_graph, head=None, base=None):
                                 "change may raise a row's limit")
             continue
         whole = unshard(label)
-        if whole != label:
+        source = sources.get((label, case))
+        in_split = case == TARGET and source is not None and source[0] in split.members
+        if whole != label and not in_split:
             if (base_text is None or (path_of(whole), TARGET) not in base_by_path
                     or whole not in before or not above(before[whole])):
                 problems.append(f"{EXCEPTIONS}: {label} has no whole-target allowance at the change base")
@@ -822,12 +835,13 @@ def check(graph, base_graph, head=None, base=None):
             if label not in now or label in before or whole not in now:
                 problems.append(f"{EXCEPTIONS}: {label} must be added as a shard of the existing {whole}")
                 continue
-        source = sources.get((label, case))
-        if source is None or (path_of(source[0]), source[1]) in moved:
+        if source is None or ((path_of(source[0]), source[1]) in moved and not in_split):
             problems.append(f"{EXCEPTIONS}: {label} {case} is a row added after the change base; no change "
                             f"may add one (cut the {'target' if case == TARGET else 'case'} to {LIMIT} s), "
-                            "except a move, whose note reads `moved from <label> <case>` once per removed row")
+                            "except a move, whose note reads `moved from <label> <case>` once per removed row, "
+                            "or a split that bazel/ratchet_moves.py proves")
             continue
+        first = (path_of(source[0]), source[1]) not in moved
         moved.add((path_of(source[0]), source[1]))
         if (case == WHOLE) != (source[1] == WHOLE):
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}: a row for a target's "
@@ -840,7 +854,7 @@ def check(graph, base_graph, head=None, base=None):
             elif label in now and (SIZES.index(now[label][0]) > SIZES.index(old[0]) or now[label][2] > old[2]):
                 problems.append(f"{EXCEPTIONS}: {label} ({now[label][0]}, {now[label][2]} s) is above "
                                 f"{source[0]} ({old[0]}, {old[2]} s), the target it moves from")
-            elif label in shards and label not in before and (
+            elif first and label in shards and label not in before and (
                 source[0] not in now or shards.get(source[0]) == 1
             ):
                 moved_from[label] = source[0]
@@ -857,11 +871,14 @@ def check(graph, base_graph, head=None, base=None):
                             "gets the whole limit, so use no more shards than the change base")
     added = {label for label, case in rows.keys() - base_rows.keys() if case == TARGET}
     freed = sum(above(budget) and not (label in now and above(now[label]))
-                for label, budget in before.items() if label != NATIVE_REFILL) - len(added)
+                for label, budget in before.items()
+                if label != NATIVE_REFILL and label not in split.members) - len(added - split.targets)
     for label in sorted(now.keys() - before.keys()):
         if not above(now[label]) or label in added:
             continue
         whole = unshard(label)
+        if {label, whole} <= split.targets and whole in added and now.get(whole) == now[label]:
+            continue
         if whole in added and now.get(whole) == now[label] and freed > 0:
             freed -= 1
         else:
