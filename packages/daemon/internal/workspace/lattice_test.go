@@ -102,7 +102,7 @@ func TestLatticeReleaseReadRecognizesAnEarlierPublishedHead(t *testing.T) {
 	run := func(args ...string) (string, error) {
 		switch {
 		case slices.Contains(args, "map-ids"):
-			return "", &commandExitError{code: 4, stdout: gitID + " -\n"}
+			return "", &commandExit{result: Result{ExitCode: 4, Stdout: gitID + " -\n"}}
 		case !slices.Contains(args, "log"):
 			return "", fmt.Errorf("unexpected read %q", args)
 		case slices.Contains(args, `commit_id ++ " " ++ empty`):

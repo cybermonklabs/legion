@@ -44,8 +44,9 @@ func TestLatticeWorkingCopyCreatesTheTaskBranchWithoutAGitCheckout(t *testing.T)
 			return "", fmt.Errorf("unexpected command %q", args)
 		}
 	}
-	start := WorkingCopyStart{Branch: branch, From: id}
-	if _, err := start.Prepare(run, nil, "git", "jj", dir); err != nil {
+	clock := newTestClock()
+	start := WorkingCopyStart{Branch: branch, From: id, Clock: clock, Log: func(string) {}, Deadline: clock.Now().Add(time.Minute)}
+	if _, err := start.Prepare(t.Context(), run, nil, "git", "jj", dir); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"jj", "lattice", "publish", "--branch", branch, "--expect-git-head", "absent", "-r", "commit_id(" + id + ")", "--ignore-working-copy", "-R", dir}
