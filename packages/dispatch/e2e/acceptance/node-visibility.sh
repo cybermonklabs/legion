@@ -475,15 +475,15 @@ expect C5 "the tuples out of the pre-mortem hold its triggered_by tuple to the t
   '[.edges[] | select(.kind == "triggered_by") | .node.ref]'
 
 
-request "cookie:$second" GET "/api/v1/issues/$key/events"
+request "cookie:$second" GET "/api/v2/issues/$key/events"
 want_status 200 C6 "$second reads the event list of $key"
 cp "$work/body" "$work/bob.events.json"
 no_leak C6 "$second's event list of $key holds neither the address nor the text of any hidden node" "$work/bob.events.json"
 expect C6 "the same read holds the public comment, by its id and its words" true \
   --arg c "$comment_id" --arg w "$public_word" '[.. | strings] | (any(contains($c)) and any(contains($w)))'
-request "cookie:$second" GET "/api/v1/issues/$twin_key/events"
+request "cookie:$second" GET "/api/v2/issues/$twin_key/events"
 want_status 200 C6 "$second reads the event list of $twin_key"
-after="$(jq -er '[.[].id] | min - 1' "$work/body")" || fail C6 "read the first event of $twin_key" "$(body)"
+after="$(jq -er '[.items[].id] | min - 1' "$work/body")" || fail C6 "read the first event of $twin_key" "$(body)"
 printf '[]' >"$work/bob.log.json"
 while true; do
   request "cookie:$second" GET "/api/v1/events/log?after=$after&limit=1000"

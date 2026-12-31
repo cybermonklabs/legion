@@ -9,6 +9,7 @@ import {
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Cookie } from "@playwright/test";
+import type { IssueEventsQuery } from "../web/src/api/client";
 import { everyRow } from "../web/src/api/every-row";
 import {
   type Answer,
@@ -464,16 +465,18 @@ export function getIssueLegion(key: string, options: ApiOptions = {}) {
   return get("/api/v1/issues/{key}/legion", { params: { key } }, options);
 }
 
-export function getIssueEvents(
+export async function getIssueEvents(
   key: string,
-  page: Query<"/api/v1/issues/{key}/events", "get"> = {},
+  page: IssueEventsQuery = {},
   options: ApiOptions = {}
 ): Promise<DispatchEvent[]> {
-  return getAnswering<DispatchEvent[], "/api/v1/issues/{key}/events">(
-    "/api/v1/issues/{key}/events",
+  const answer = await send<{ items: DispatchEvent[] | null }>(
+    "/api/v2/issues/{key}/events",
+    "GET",
     { params: { key }, query: page },
     options
   );
+  return answer.items ?? [];
 }
 
 export async function patchIssue(key: string, input: UpdateIssueInput, options: ApiOptions = {}) {

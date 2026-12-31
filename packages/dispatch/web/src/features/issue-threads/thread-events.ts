@@ -14,7 +14,7 @@ export const threadEventsQuery = (key: string) =>
       api.getIssueEvents(
         key,
         pageParam === null
-          ? { limit: EVENTS_PAGE, order: "desc" }
+          ? { limit: EVENTS_PAGE, sort: "-seq" }
           : { before: pageParam, limit: EVENTS_PAGE }
       ),
     getNextPageParam: (page) => (page.length >= EVENTS_PAGE ? page.at(-1)?.seq : undefined),

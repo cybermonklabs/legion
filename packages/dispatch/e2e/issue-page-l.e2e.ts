@@ -831,7 +831,7 @@ test("a reply to a turn of the history that lands after a live update took away 
       await field.press("Enter");
       const send = await held;
       await liveUpdateTakesTheParentLink(page, seeded.key, seeded.parent);
-      const parentChange = (await getIssueEvents(seeded.key, { order: "desc" })).find(
+      const parentChange = (await getIssueEvents(seeded.key, { sort: "-seq" })).find(
         (event) => event.type === "issue.updated"
       );
       if (parentChange === undefined)
@@ -1568,7 +1568,7 @@ test("the end of the outline on screen for a second marks the issue read", async
     const shortWrites = stateWrites(seeded.short);
     const specWrites = stateWrites(seeded.spec);
     const newest = async (key: string) =>
-      (await getIssueEvents(key, { limit: 1, order: "desc" }))[0]?.seq ?? 0;
+      (await getIssueEvents(key, { limit: 1, sort: "-seq" }))[0]?.seq ?? 0;
     const mark = async (key: string) => (await getMyState())[key]?.last_read_seq ?? 0;
 
     const { key } = seeded.forty;
@@ -1678,7 +1678,7 @@ test.skip("the end of the outline on screen for a second marks the issue read, a
     const traffic = watchApiRequests(page);
     const { key } = seeded;
     const writes = watchWrites(page, "PUT", `/api/v1/me/issues/${key}/state`);
-    const head = (await getIssueEvents(key, { limit: 1, order: "desc" }))[0]?.seq ?? 0;
+    const head = (await getIssueEvents(key, { limit: 1, sort: "-seq" }))[0]?.seq ?? 0;
     const mark = async () => (await getMyState())[key]?.last_read_seq ?? 0;
     expect(await mark(), "the seed left the issue read for the reader").toBeLessThan(head);
     await gotoIssue(page, `/issues/${key}/conversation`);

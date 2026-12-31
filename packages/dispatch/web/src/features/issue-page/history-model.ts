@@ -177,7 +177,7 @@ export function historyBlocks(
   return blocks;
 }
 
-const POST_WRITE_TYPES = [
+export const HISTORY_EXCLUDED_TYPES = [
   "comment.answered",
   "comment.created",
   "comment.deleted",
@@ -189,9 +189,10 @@ const POST_WRITE_TYPES = [
   "message.edited",
 ] as const;
 
-const POST_WRITES: ReadonlySet<string> = new Set([...POST_WRITE_TYPES, "message.withdrawn"]);
-
-export const HISTORY_EXCLUDED_TYPES = POST_WRITE_TYPES.join(",");
+const POST_WRITES: ReadonlySet<string> = new Set([
+  ...HISTORY_EXCLUDED_TYPES,
+  "message.withdrawn",
+]);
 
 const OUTLINE_EVENTS: Readonly<Record<string, true>> = {
   "ask.anchor_refreshed": true,

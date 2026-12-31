@@ -6434,7 +6434,7 @@ test("a pinned history line of an edited post's event says edited after the line
     expect(
       readByIds,
       "Pinned did not read its two pinned events by their ids"
-    ).toHaveBeenCalledWith("CORE-1", { ids: "21,22" });
+    ).toHaveBeenCalledWith("CORE-1", { ids: [21, 22] });
   } finally {
     unmount();
     readByIds.mockRestore();

@@ -114,7 +114,6 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	if wants("approval_gate") {
 		gate := parts.ApprovalGate()
-		core.RegisterApprovalGateTrees(reader, gate)
 		answer.ApprovalGate = &gate
 	}
 	if parts.Issue.Components.Mode == "none" {
