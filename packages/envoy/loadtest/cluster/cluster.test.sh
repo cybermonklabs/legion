@@ -12652,7 +12652,7 @@ shape_prewarm_logs() {
 }
 
 shape_prewarm_later_files() {
-  local k=$1 sfx f own='fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
+  local k=$1 sfx f own='route-answers fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
   sfx=${k#prewarm-} sfx=${sfx//./\\.}
   grep -qxE "$k [^ ]+ judge-input-$sfx\.json meta-$sfx\.json summary-$sfx\.json prewarm-log-$sfx\.txt prewarm-rate-$sfx\.json graphs-warm-$sfx\.json $(for f in $own; do printf '%s ' "$f-$sfx\\.json"; done | sed 's/ $//')" "$fake/job-files-runs" ||
     fail "the later step $k's job-files does not ship its judge, prewarm and graph wait files and its own files under its id: $(cat "$fake/job-files-runs")"
@@ -12680,7 +12680,7 @@ readonly prewarm_settings='DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PRE
 
 part_shape_prewarm_headroom() {
 
-local run_dir at f r s k batch own='fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
+local run_dir at f r s k batch own='route-answers fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane'
 printf '{"version":3,"sample":1}\n' >"$tmp/shape-search-profile.json"
 shape_prewarm_run "$tmp/root-shape" 1.2,1.5 "" --search-profile "$tmp/shape-search-profile.json" --search-replace-missing
 [ "$(grep -cF -- '/work/loadgen copy -check-visibility public -target cloudsql ' "$fake/kubectl.log")" = 4 ] ||
