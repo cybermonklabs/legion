@@ -705,7 +705,7 @@ func artifactNotFound(refusal *Error) bool {
 type Caller struct {
 	Session *string `json:"session"`
 	Project *string `json:"project"`
-	Owner   *string `json:"owner"`
+	Person  *string `json:"person"`
 }
 
 type Error struct {
@@ -733,9 +733,16 @@ func Contended(err error) bool {
 
 const ParentContended = "PARENT_CONTENDED"
 
+// IssueClosed reports Dispatch's refusal of a write that an open issue needs.
+func IssueClosed(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == IssueClosedCode
+}
+
 const (
-	IssueClaimed   = "ISSUE_CLAIMED"
-	ClaimContended = "CLAIM_CONTENDED"
+	IssueClaimed    = "ISSUE_CLAIMED"
+	ClaimContended  = "CLAIM_CONTENDED"
+	IssueClosedCode = "ISSUE_CLOSED"
 )
 
 type StatusKept struct {
