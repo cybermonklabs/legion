@@ -31,7 +31,10 @@ func maxConnAgeHandler(next http.Handler, maxAge time.Duration, now func() time.
 
 func newHTTPServer(handler http.Handler, now func() time.Time, observer *accesslog.Observer) *http.Server {
 	server := &http.Server{
-		Handler:           maxConnAgeHandler(handler, maxConnAge, now),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(20 * time.Second))
+			maxConnAgeHandler(handler, maxConnAge, now).ServeHTTP(w, r)
+		}),
 		ConnContext:       connAcceptTime(now),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
