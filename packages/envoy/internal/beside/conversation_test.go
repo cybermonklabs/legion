@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -443,7 +447,7 @@ func TestALineOfAnEarlierConnectionSaysNothing(t *testing.T) {
 	c := NewConversation(nil, nil)
 	c.Put(Message{ID: "m1"}, func(string) {})
 	c.open[0].state = held
-	earlier, current := &handler{c}, &handler{c}
+	earlier, current := &handler{c: c}, &handler{c: c}
 	c.current = current
 	line := acpclient.Update{Kind: legionacp.UpdateTurnComplete, Raw: json.RawMessage(`{"update":{"stopReason":"end_turn"}}`)}
 	earlier.Update(line)
@@ -476,6 +480,40 @@ func TestTheLauncherRestarts(t *testing.T) {
 			require.Equal(t, []string{"m1", "m2"}, h.said())
 		})
 	}
+}
+
+type countedClose struct {
+	io.ReadWriteCloser
+	closed *atomic.Int32
+}
+
+func (c countedClose) Close() error {
+	c.closed.Add(1)
+	return c.ReadWriteCloser.Close()
+}
+
+// The launcher ends a connection, and this side of it stays open until the program closes it.
+func TestAnEndedConnectionIsClosed(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	var closed atomic.Int32
+	c := NewConversation(func(ctx context.Context) (io.ReadWriteCloser, error) {
+		rw, err := h.dial(ctx)
+		return countedClose{rw, &closed}, err
+	}, nil)
+	go func() { _ = c.Run(t.Context()) }()
+	joined := func(n int) {
+		testwait.Eventually(t, fmt.Sprintf("join %d", n), func() bool {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return len(h.joins) == n
+		})
+	}
+	joined(1)
+	require.Zero(t, closed.Load())
+	h.hangUp()
+	joined(2)
+	require.EqualValues(t, 1, closed.Load())
 }
 
 func TestTheConnectionEndsWhileAMessageIsSent(t *testing.T) {
@@ -553,6 +591,24 @@ func TestAnAnswerOfBeforeTheNextTurn(t *testing.T) {
 			require.Equal(t, 2, h.turns)
 		})
 	}
+}
+
+// The launcher holds the message back for a stop. Before that answer arrives, a person's turn begins.
+func TestAnAnswerOfBeforeAPersonsTurnHoldsNothing(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.fates["m1"] = "silent"
+	r := join(t, h)
+	r.put("m1")
+	h.awaitAsked(1)
+	h.mu.Lock()
+	h.beginLocked("")
+	h.late(stopped)
+	h.mu.Unlock()
+	h.waitFor("m1")
+	h.save()
+	r.wantSettled("m1")
+	require.Equal(t, 1, h.turns)
 }
 
 // The message could start a turn when the launcher was asked. A person stopped another turn since.
@@ -798,6 +854,39 @@ func TestTheEndOfTheSessionEndsTheRun(t *testing.T) {
 	err := testwait.Receive(t, "the run to end", r.ended)
 	require.True(t, errors.Is(err, ErrSessionEnded), "the run ended with %v", err)
 	require.Empty(t, h.said())
+}
+
+// The lines of a connection are handed over after its end too. This launcher stays up, so a program that
+// misses the agent's end joins it again and never ends.
+func TestTheEndOfTheSessionIsReadBehindTheEndOfTheConnection(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.begin()
+	seen := make(seenEnd, 1)
+	c := NewConversation(h.dial, slog.New(slog.NewTextHandler(seen, nil)))
+	ended := make(chan error, 1)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go func() { ended <- c.Run(ctx) }()
+	c.Put(Message{ID: "m1", Blocks: textBlocks("text")}, func(string) { testwait.Receive(t, "the program to see the end of the connection", seen) })
+	h.waitFor("m1")
+	h.save()
+	h.sayEnded()
+	h.hangUp()
+	require.ErrorIs(t, testwait.Receive(t, "the run to end", ended), ErrSessionEnded)
+}
+
+// seenEnd hears from the log that the program has seen the end of its connection.
+type seenEnd chan struct{}
+
+func (s seenEnd) Write(line []byte) (int, error) {
+	if strings.Contains(string(line), "the connection to the launcher ended") {
+		select {
+		case s <- struct{}{}:
+		default:
+		}
+	}
+	return len(line), nil
 }
 
 func TestTheSessionIsTheOneOfTheJoin(t *testing.T) {

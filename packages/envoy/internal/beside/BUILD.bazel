@@ -10,12 +10,14 @@ go_library(
         "names.go",
         "pictures.go",
         "program.go",
+        "side.go",
         "text.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/beside",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/acpclient",
+        "//packages/envoy/acprelay",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
@@ -36,6 +38,8 @@ go_test(
         "local_test.go",
         "mail_test.go",
         "program_test.go",
+        "side_test.go",
+        "viewers_test.go",
     ],
     data = [
         "//packages/envoy/cmd/listener",  # keep
@@ -54,6 +58,7 @@ go_test(
     race = "on",  # keep: the launcher's and the listener's goroutines share one list of messages
     deps = [
         "//packages/envoy/acpclient",
+        "//packages/envoy/acprelay",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",

@@ -12,7 +12,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const sourceDispatch = "dispatch"
+const (
+	sourceDispatch      = "dispatch"
+	subscriptionRemoved = "subscription.removed"
+)
 
 // dispatchEvent is what this program reads of an event in Dispatch's envelopes.
 type dispatchEvent struct {
@@ -22,7 +25,7 @@ type dispatchEvent struct {
 	Notify   *bool         `json:"notify"`
 	Quiet    *bool         `json:"quiet"`
 	// Delivery is there when Dispatch aimed the event at one session.
-	Delivery *json.RawMessage `json:"-"`
+	Delivery *dispatchDelivery `json:"-"`
 	Payload  struct {
 		ID          string   `json:"id"`
 		SessionID   string   `json:"session_id"`
@@ -31,6 +34,8 @@ type dispatchEvent struct {
 		Truncated   bool     `json:"body_truncated"`
 		Omitted     bool     `json:"payload_omitted"`
 		AskID       *string  `json:"ask_id"`
+		Artifact    *string  `json:"artifact_id"`
+		Direct      *string  `json:"direct_session_id"`
 		AskQuestion string   `json:"ask_question"`
 		Question    string   `json:"question"`
 		Answer      *struct {
@@ -44,6 +49,13 @@ type dispatchEvent struct {
 		EditedAt    string        `json:"edited_at"`
 	} `json:"-"`
 	Raw json.RawMessage `json:"payload"`
+}
+
+type dispatchDelivery struct {
+	Attempt int    `json:"attempt"`
+	Mode    string `json:"mode"`
+	Comment string `json:"comment_id"`
+	Target  string `json:"target"`
 }
 
 // dispatchActor is who did something in Dispatch. Act is there when a program did it with the person's login.
@@ -64,8 +76,8 @@ func (a dispatchActor) String() string {
 // event that it aims at one session inside {"event": ..., "delivery": ...}, and one of a topic alone.
 func readDispatchEvent(payload string) dispatchEvent {
 	var aimed struct {
-		Event    json.RawMessage  `json:"event"`
-		Delivery *json.RawMessage `json:"delivery"`
+		Event    json.RawMessage   `json:"event"`
+		Delivery *dispatchDelivery `json:"delivery"`
 	}
 	if json.Unmarshal([]byte(payload), &aimed) != nil {
 		return dispatchEvent{}
@@ -92,7 +104,13 @@ func (e dispatchEvent) personsMessage() bool {
 func (e dispatchEvent) byPersonFor(session string, handedOver bool) bool {
 	p := e.Payload
 	to := p.Target == "session:"+session || handedOver && strings.HasPrefix(p.Target, "session:")
-	return to && p.IssueKey == nil && p.BroadcastID == nil && p.Author.Kind == "user" && p.Author.ID != "" && p.Author.Act == nil
+	return to && e.toOneSession() && p.Author.Kind == "user" && p.Author.ID != "" && p.Author.Act == nil
+}
+
+// toOneSession reports a message that is on no issue and is no copy of a broadcast. Dispatch keeps "saved"
+// only for such a message, and refuses it for each other one.
+func (e dispatchEvent) toOneSession() bool {
+	return e.Payload.IssueKey == nil && e.Payload.BroadcastID == nil
 }
 
 // handedOver reports the listener's own copy of a message for the session that takes over from its
@@ -156,7 +174,7 @@ func (e dispatchEvent) notFor(session, topic string) bool {
 		return true
 	}
 	switch e.Type {
-	case "subscription.removed", "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
+	case subscriptionRemoved, "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
 		return e.Payload.SessionID != session
 	}
 	return false

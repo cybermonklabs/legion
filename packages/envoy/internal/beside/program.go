@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -18,6 +19,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -26,14 +28,16 @@ import (
 )
 
 const (
-	programName  = "envoy-agent"
-	callTimeout  = 30 * time.Second
+	programName = "envoy-agent"
+	callTimeout = 30 * time.Second
+	// lastWords is how long the program goes on after the agent, whose launcher ends it after five seconds.
+	lastWords    = 2 * time.Second
 	longestReply = 16 << 20
 )
 
-// abilities is what a sender can ask of the agent: a message after its turn, and one into it. A side
-// question ("btw") is not a message to the conversation, so the program does not offer it.
-var abilities = []string{"aside", "steer"}
+// abilities is what a sender can ask of every agent: a message after its turn, one into it, and a view of
+// the agent through acprelay. An agent that can copy its conversation takes a side question ("btw") too.
+var abilities = []string{"aside", "steer", "acp"}
 
 // Settings is what the program knows before it joins the agent.
 type Settings struct {
@@ -57,9 +61,10 @@ type Settings struct {
 func Run(ctx context.Context, s Settings) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	conversation := NewConversation(func(ctx context.Context) (io.ReadWriteCloser, error) {
+	dial := func(ctx context.Context) (io.ReadWriteCloser, error) {
 		return new(net.Dialer).DialContext(ctx, "unix", s.Socket)
-	}, s.Log)
+	}
+	conversation := NewConversation(dial, s.Log)
 	ended := make(chan error, 1)
 	go func() {
 		ended <- conversation.Run(ctx)
@@ -81,8 +86,10 @@ func Run(ctx context.Context, s Settings) error {
 	if err != nil {
 		return err
 	}
+	last, silence := context.WithCancel(context.WithoutCancel(ctx))
+	defer silence()
 	l := &link{
-		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, changed: make(chan struct{}, 1),
+		Settings: s, session: session, last: last, dial: dial, sources: conversation.Sources, forks: conversation.Forks, put: conversation.Put, changed: make(chan struct{}, 1),
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	if l.asked, err = readAsked(s.askedFile()); err != nil {
@@ -97,7 +104,7 @@ func Run(ctx context.Context, s Settings) error {
 	l.mail = NewMail(MailConfig{
 		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, Log: s.Log,
 		Pictures: func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
-		Refused:  func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
+		Reported: l.reported, Refused: l.refused, Run: func(errand Errand) bool { return l.run(ctx, errand) },
 		Reply: func(subject, word string) {
 			if err := l.hub.Publish(subject, []byte(word)); err != nil {
 				s.Log.Warn("an answer to the listener was not sent", "error", err)
@@ -117,10 +124,22 @@ func Run(ctx context.Context, s Settings) error {
 		l.say(one)
 	}
 	go l.mail.Run(ctx)
+	viewed := make(chan struct{})
+	go func() {
+		defer close(viewed)
+		if err := acprelay.Serve(ctx, l.hub, session, dial, s.Log); ctx.Err() == nil {
+			s.Log.Error("Dispatch cannot view the agent", "error", err)
+		}
+	}()
 	go l.keepRegistered(ctx)
 	agent.link = l
 	close(agent.joined)
-	return <-ended
+	err = <-ended
+	// Dispatch still gets the agent's last words, and hears what became of the last messages.
+	defer time.AfterFunc(lastWords, silence).Stop()
+	<-viewed
+	l.mail.Finish()
+	return err
 }
 
 // environment is the process's own, but bus may reach a server on another machine: in a cluster every
@@ -143,10 +162,14 @@ func (s Settings) namesFile(session string) string {
 type link struct {
 	Settings
 	session string
+	// last ends a little after the agent. What the agent leaves is told until then.
+	last    context.Context
 	hub     *nats.Conn
 	http    *http.Client
 	mail    *Mail
+	dial    func(context.Context) (io.ReadWriteCloser, error)
 	sources func() json.RawMessage
+	forks   func() bool
 	put     func(Message, func(refused string))
 	changed chan struct{}
 
@@ -247,7 +270,7 @@ func (l *link) registerNow(ctx context.Context, asking []string) (warnings []str
 	}
 	var answer listenerwire.SubscribeResponse
 	err = l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", registration{TranscriptSources: l.sources(), SubscribeRequest: listenerwire.SubscribeRequest{
-		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: forms(l.wants().Topics), Capabilities: abilities,
+		SessionID: l.session, Dir: l.Dir, Title: l.Title, Topics: forms(l.wants().Topics), Capabilities: l.abilities(),
 		SelfSubscribed: true, Plugin: programName, PluginVersion: l.Version, ClientInstanceID: l.wants().Instance, Delivery: l.mail.Registration(),
 	}}, &answer)
 	if err != nil && l.refusedTopics(err, asking) {
@@ -280,32 +303,56 @@ func refusedText(reason string) string {
 // refused tells the agent that sent a message why it never goes in. It answers false when the program
 // ends before the listener took that; the next one tells it again, with the same key. The key names this
 // session too, because each of several agents can give up the same message of a topic.
-func (l *link) refused(ctx context.Context, e listenerwire.Envelope, reason string) bool {
+func (l *link) refused(e listenerwire.Envelope, reason string) bool {
 	text := "Your message " + e.EventID + " did not go into this session's conversation: " + refusedText(reason) + "."
+	told, _ := l.sent(http.MethodPost, l.ListenerURL+"/v1/messages/send", listenerwire.SendRequest{
+		TargetSession: e.SourceSession,
+		MessageBody: listenerwire.MessageBody{
+			Source: "agent", SourceSession: l.session, Message: text, InReplyTo: new(e.EventID), IdempotencyKey: "refused-" + l.session + "-" + e.EventID,
+		},
+	})
+	return told
+}
+
+// reported tells Dispatch what became of an attempt to send a person's message to the agent.
+func (l *link) reported(message string, attempt int, refused string) bool {
+	if l.DispatchURL == "" {
+		return true
+	}
+	at := l.DispatchURL + "/api/v2/messages/" + url.PathEscape(message)
+	var told bool
+	if refused != "" && refused != "taken_back" {
+		told, _ = l.sent(http.MethodPost, at+"/replies", map[string]any{"actor": l.self(), "attempt": attempt, "error": refusedText(refused)})
+	} else {
+		told, _ = l.sent(http.MethodPut, fmt.Sprintf("%s/deliveries/%d/state", at, attempt), map[string]any{"actor": l.self(), "state": "saved"})
+	}
+	return told
+}
+
+// self is the agent as the one who writes to Dispatch.
+func (l *link) self() map[string]string { return map[string]string{"kind": "session", "id": l.session} }
+
+// sent sends until the server took it, or refused it for good. told is false when the program ends before
+// that.
+func (l *link) sent(method, address string, body any) (told bool, refused *refusal) {
 	for wait := time.Second; ; wait = min(2*wait, longestAsk) {
-		err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/messages/send", listenerwire.SendRequest{
-			TargetSession: e.SourceSession,
-			MessageBody: listenerwire.MessageBody{
-				Source: "agent", SourceSession: l.session, Message: text, InReplyTo: new(e.EventID), IdempotencyKey: "refused-" + l.session + "-" + e.EventID,
-			},
-		}, new(json.RawMessage))
-		var refused *refusal
+		_, err := l.fetch(l.last, method, address, body)
 		switch {
 		case err == nil:
-			return true
+			return true, nil
 		case errors.As(err, &refused) && refused.final():
-			l.Log.Warn("the sender of a refused message was not told", "message", e.EventID, "error", err)
-			return true
+			l.Log.Warn("what became of a message was not told", "address", address, "error", err)
+			return true, refused
 		}
 		select {
-		case <-ctx.Done():
-			return false
+		case <-l.last.Done():
+			return false, nil
 		case <-time.After(wait):
 		}
 	}
 }
 
-// refusal is an answer that is not 200.
+// refusal is an answer that is no success.
 type refusal struct {
 	status int
 	body   string
@@ -355,7 +402,7 @@ func (l *link) fetch(ctx context.Context, method, address string, body any) ([]b
 	if err != nil {
 		return nil, err
 	}
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode/100 != 2 {
 		return nil, &refusal{status: response.StatusCode, body: string(raw)}
 	}
 	return raw, nil

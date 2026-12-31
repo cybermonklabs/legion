@@ -66,6 +66,7 @@ type Conversation struct {
 	current *handler
 	at      moment
 	runs    bool // a turn runs, as far as this connection said
+	forks   bool // the agent copies its conversation for a side question
 	// closed is until when no message goes to the launcher, because it takes none.
 	closed  time.Time
 	session string
@@ -165,10 +166,7 @@ func (c *Conversation) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		c.mu.Lock()
-		ended := c.ended
-		c.mu.Unlock()
-		if ended {
+		if c.over() {
 			return ErrSessionEnded
 		}
 		if time.Since(began) > longestWait {
@@ -180,39 +178,35 @@ func (c *Conversation) Run(ctx context.Context) error {
 			return ctx.Err()
 		case <-time.After(wait):
 		}
+		// The last lines of a connection are handed over after its end.
+		if c.over() {
+			return ErrSessionEnded
+		}
 		wait = min(2*wait, longestWait)
 	}
 }
 
+// over reports whether the launcher said that the agent's session has ended.
+func (c *Conversation) over() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ended
+}
+
 func (c *Conversation) serve(ctx context.Context) error {
-	rw, err := c.dial(ctx)
-	if err != nil {
-		return err
-	}
 	// An earlier connection can still hand over lines, and they say nothing of this one.
-	lines := &handler{c}
+	lines := &handler{c: c}
 	c.mu.Lock()
 	c.current = lines
 	c.mu.Unlock()
-	conn, err := acpclient.Connect(ctx, rw, acpclient.Options{
-		Client: acp.Implementation{Name: "envoy", Version: "1"}, Handler: lines, Log: c.log,
-	})
+	conn, joined, err := attach(ctx, c.dial, lines, c.log)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	if !conn.Steers() {
-		// Steer asks the launcher whether a message may start a turn now. A message must not start one unasked.
-		return fmt.Errorf("the agent gets no messages of Envoy and is not listed there: %w", acpclient.ErrNoSteering)
-	}
-	access, err := acp.NewMeta(map[string]any{legionacp.KeyAccess: legionacp.AccessWrite})
-	if err != nil {
-		return err
-	}
-	joined, err := conn.Attach(ctx, legionacp.AttachParams{HistoryPolicy: legionacp.HistoryPendingOnly, Meta: access})
-	if err != nil {
-		return err
-	}
+	c.mu.Lock()
+	c.forks = conn.Agent().AgentCapabilities.SessionCapabilities.Fork != nil
+	c.mu.Unlock()
 	c.began(joined.Meta)
 	if !c.joined(joined.SessionID) {
 		return ErrSessionEnded
@@ -237,6 +231,39 @@ func (c *Conversation) serve(ctx context.Context) error {
 		case <-again:
 		}
 	}
+}
+
+// attach joins the agent on a connection that may write. Each request on it names its own writer.
+func attach(ctx context.Context, dial func(context.Context) (io.ReadWriteCloser, error), lines acpclient.Handler, log *slog.Logger) (*acpclient.Conn, legionacp.AttachResult, error) {
+	var none legionacp.AttachResult
+	rw, err := dial(ctx)
+	if err != nil {
+		return nil, none, err
+	}
+	conn, err := acpclient.Connect(ctx, rw, acpclient.Options{Client: acp.Implementation{Name: "envoy", Version: "1"}, Handler: lines, Log: log})
+	if err != nil {
+		return nil, none, err
+	}
+	if !conn.Steers() {
+		// Steer asks the launcher whether a message may start a turn now. A message must not start one unasked.
+		return nil, none, errors.Join(fmt.Errorf("the agent gets no messages of Envoy and is not listed there: %w", acpclient.ErrNoSteering), conn.Close())
+	}
+	access, err := acp.NewMeta(map[string]any{legionacp.KeyAccess: legionacp.AccessWrite})
+	if err != nil {
+		return nil, none, errors.Join(err, conn.Close())
+	}
+	joined, err := conn.Attach(ctx, legionacp.AttachParams{HistoryPolicy: legionacp.HistoryPendingOnly, Meta: access})
+	if err != nil {
+		return nil, none, errors.Join(err, conn.Close())
+	}
+	return conn, joined, nil
+}
+
+// Forks reports whether the agent can answer a side question.
+func (c *Conversation) Forks() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.forks
 }
 
 // keySources is where the launcher says from which sessions the conversation came at its beginning.
@@ -442,7 +469,13 @@ func (c *Conversation) settle(id, refused string) {
 
 // handler takes the launcher's lines. Those of the agent's subagents come too, each with the subagent's
 // session, and say nothing of the messages here.
-type handler struct{ c *Conversation }
+type handler struct {
+	refusing
+	c *Conversation
+}
+
+// refusing answers no request of the agent.
+type refusing struct{}
 
 func (h *handler) Update(u acpclient.Update) {
 	var line struct {
@@ -528,10 +561,10 @@ func holdsBack(reason acp.StopReason) bool {
 	return reason == acp.StopReasonCancelled || reason == acp.StopReasonRefusal || reason == legionacp.StopReasonInterrupted
 }
 
-func (h *handler) Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+func (refusing) Permission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	return acp.RequestPermissionResponse{}, acp.NewMethodNotFound(acp.ClientMethodSessionRequestPermission)
 }
 
-func (h *handler) Extension(_ context.Context, method string, _ json.RawMessage) (any, *acp.RequestError) {
+func (refusing) Extension(_ context.Context, method string, _ json.RawMessage) (any, *acp.RequestError) {
 	return nil, acp.NewMethodNotFound(method)
 }

@@ -33,7 +33,8 @@ const (
 	stream      = "stream-1"
 )
 
-// inbox is a Mail whose replies and messages a test reads. A message stays open until the test settles it.
+// inbox is a Mail whose replies, messages and errands a test reads. A message stays open until the test
+// settles it.
 type inbox struct {
 	*Mail
 	t testing.TB
@@ -43,6 +44,7 @@ type inbox struct {
 	put      []Message
 	settle   map[string]func(string)
 	told     []string
+	ran      []Errand
 	pictures func(text string) []acp.ContentBlock
 	log      bytes.Buffer
 }
@@ -57,6 +59,7 @@ func startMailWith(t *testing.T, names string) *inbox {
 	i := &inbox{t: t, settle: map[string]func(string){}, pictures: func(string) []acp.ContentBlock { return nil }}
 	i.Mail = NewMail(MailConfig{
 		Session: ownSession, Names: names,
+		Reported: func(string, int, string) bool { return true },
 		Refused: func(e listenerwire.Envelope, reason string) bool {
 			i.mu.Lock()
 			defer i.mu.Unlock()
@@ -73,6 +76,12 @@ func startMailWith(t *testing.T, names string) *inbox {
 			i.mu.Lock()
 			defer i.mu.Unlock()
 			i.replies = append(i.replies, subject+" "+word)
+		},
+		Run: func(e Errand) bool {
+			i.mu.Lock()
+			defer i.mu.Unlock()
+			i.ran = append(i.ran, e)
+			return true
 		},
 		Pictures: func(text string) []acp.ContentBlock { return i.pictures(text) },
 		Log:      slog.New(slog.NewTextHandler(&i.log, nil)),
@@ -209,6 +218,7 @@ func TestEveryEnvelopeOfDispatchIsRead(t *testing.T) {
 		require.Equal(t, aimed, event.Delivery != nil, name)
 		require.Equal(t, aimed && event.Type == "message.created", event.personsMessage(), name)
 		if aimed {
+			require.NotZero(t, event.Delivery.Attempt, name)
 			require.True(t, strings.HasSuffix(cardText(e, e.Topic), "\n\n"+event.Payload.Body), name)
 			require.NotEmpty(t, event.Payload.Body, name)
 		}
@@ -396,15 +406,50 @@ func TestAPersonIsNamedOnlyForTheirOwnWordsToThisSession(t *testing.T) {
 	}
 }
 
+func TestDispatchHearsOfEachRefusalAndOfSavedOnlyForAMessageToThisSessionAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		saved bool
+	}{
+		{personsMessage, true},
+		{"a broadcast's copy to the session", false},
+		{"targeted message: PRIV's issue's message", false},
+	} {
+		for refused, want := range map[string]bool{"": row.saved, "taken_back": row.saved, "admission_closed": true} {
+			t.Run(row.name+" "+refused, func(t *testing.T) {
+				i, reports := startMail(t), make(chan string, 1)
+				i.cfg.Reported = func(_ string, _ int, refused string) bool { reports <- "refused: " + refused; return true }
+				i.Receive(frame(t, 1, dispatchFrame(t, row.name)))
+				put := i.one()
+				var settled func(string)
+				i.read(func() { settled = i.settle[put.ID] })
+				settled(refused)
+				testwait.Eventually(t, "the listener to hear that all is done", func() (done bool) {
+					i.read(func() { done = slices.Contains(i.replies, "reply-1 done") })
+					return done
+				})
+				if !want {
+					require.Empty(t, reports)
+					return
+				}
+				require.Equal(t, "refused: "+refused, testwait.Receive(t, "the report to Dispatch", reports))
+			})
+		}
+	}
+}
+
+// The command of a text that was cut can be another one than the person wrote.
 func TestATextThatDispatchCutSaysHowToReadTheRest(t *testing.T) {
 	t.Parallel()
-	for _, body := range []string{"Look at the build.", ""} {
+	for _, body := range []string{"Look at the build.", "!rm -rf build"} {
 		i := startMail(t)
 		e := changed(t, dispatchFrame(t, "a message whose body the event cut short"), func(_, message, _ map[string]any) { message["body"] = body })
 		i.Receive(frame(t, 1, e))
 		put := i.one()
 		require.Equal(t, "person:alice", put.Writer)
-		require.Equal(t, strings.TrimLeft(body+"\n\n", "\n")+"(This is not all of it. Read it with: dispatch read --message "+put.ID+")", text(put))
+		require.Equal(t, body+"\n\n(This is not all of it. Read it with: dispatch read --message "+put.ID+")", text(put))
+		i.read(func() { require.Empty(t, i.ran) })
 	}
 }
 

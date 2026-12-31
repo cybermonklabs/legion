@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
@@ -80,7 +81,12 @@ type pod struct {
 
 func startPod(t *testing.T, dispatch http.Handler) *pod {
 	t.Helper()
-	p := newPod(t, dispatch, func(*hub) {})
+	return startPodWith(t, dispatch, func(*hub) {})
+}
+
+func startPodWith(t *testing.T, dispatch http.Handler, change func(*hub)) *pod {
+	t.Helper()
+	p := newPod(t, dispatch, change)
 	testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
 	return p
 }
@@ -239,7 +245,7 @@ func TestEachMessageArrivesOnceWhateverRestarts(t *testing.T) {
 	p := startPod(t, http.NotFoundHandler())
 	info := p.registered(t)
 	require.Equal(t, "INFRA-12 implementer", info.Title)
-	require.Equal(t, []string{"aside", "steer"}, info.Capabilities)
+	require.Equal(t, []string{"aside", "steer", "acp", "btw"}, info.Capabilities)
 	require.Equal(t, listenerwire.SessionState("live"), info.State)
 
 	p.begin()
@@ -581,32 +587,101 @@ func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
 	require.Contains(t, p.hub.texts[p.waiting[1]], "from: session-2")
 }
 
-// The listener hands over the messages of a session that is no longer there to the next holder of its role.
+// The listener hands over the messages of a session that is no longer there.
 func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
 	t.Parallel()
-	const next = "conversation-2"
 	p := startPod(t, http.NotFoundHandler())
-	p.server.Claim(t, hubSession, "lead")
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "lead"}, &said))
 	p.killProgram(t)
 	p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "Please start."), asDelivery("steer"))
 	p.server.EndSession(t, hubSession)
 	p.stop()
-	p.startAs(next)
+	p.startAs("conversation-2")
 	p.begin()
 	p.startProgram(t)
-	testwait.Eventually(t, "the next session to be registered", func() bool {
-		status, _ := p.call(t, http.MethodGet, "/v1/registry/"+next, nil)
-		return status == http.StatusOK
-	})
-	// Only a session that names the one before it gets the messages of that one.
-	status, answer := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: next, Role: "lead", Soft: true, PreviousSessionID: hubSession})
-	require.Equal(t, http.StatusOK, status, "%s", answer)
 	p.awaitWaiting(t, 1)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	require.Equal(t, []string{"d1"}, p.waiting)
 	require.Equal(t, "person:ana@example.com", p.writers["d1"])
 	require.Equal(t, "Please start.", p.hub.texts["d1"])
+}
+
+// This is the request of the daemon (Send, packages/daemon/internal/notify/notify.go).
+func TestAMessageOfTheDaemon(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	p.begin()
+	status, answer := p.call(t, http.MethodPost, "/v1/messages/send", listenerwire.SendRequest{TargetSession: hubSession, MessageBody: listenerwire.MessageBody{
+		Source: "agent", SourceSession: contracts.LegionDaemonSessionPrefix + "INFRA", Message: "Main moved.", IdempotencyKey: "main-1",
+	}})
+	require.Equal(t, http.StatusOK, status, "%s", answer)
+	p.awaitWaiting(t, 1)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Equal(t, legionacp.ActorLegion, p.writers[p.waiting[0]])
+}
+
+func TestTheAgentHearsThatEnvoyLostMessages(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	p.begin()
+	p.send(t, 1)
+	p.awaitWaiting(t, 1)
+	p.save()
+	p.awaitConfirmed(t)
+	js, err := testnats.Connect(t, p.server.NATSURL()).JetStream()
+	require.NoError(t, err)
+	p.wire.Cut()
+	p.send(t, 2)
+	require.NoError(t, js.PurgeStream(bus.Stream))
+	p.send(t, 1)
+	p.wire.Restore()
+	p.awaitWaiting(t, 2)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var notices, arrived int
+	for _, id := range p.waiting {
+		if strings.HasPrefix(p.hub.texts[id], gapText) {
+			notices++
+		}
+		if strings.HasSuffix(p.hub.texts[id], "\n\nmessage 4.") {
+			arrived++
+		}
+	}
+	require.Equal(t, []int{1, 1}, []int{notices, arrived}, "%v", p.hub.texts)
+}
+
+func TestDispatchHearsWhatTheAgentLeftAtItsEnd(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		slow  time.Duration
+		heard bool
+	}{{"a slow Dispatch", 500 * time.Millisecond, true}, {"a Dispatch that hangs", time.Hour, false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dispatch := &dispatched{slow: row.slow}
+			p := startPod(t, dispatch)
+			p.begin()
+			p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "Please start."), asDelivery("steer"))
+			p.awaitWaiting(t, 1)
+			p.save()
+			p.sayEnded()
+			p.stop()
+			ended := time.Now()
+			p.program.WaitExit(t, "the end of the agent")
+			require.Less(t, time.Since(ended), 4*time.Second, "the launcher gives the program five seconds")
+			if !row.heard {
+				require.Empty(t, dispatch.wrote())
+				return
+			}
+			require.Len(t, dispatch.wrote(), 1)
+			wantWrite(t, "PUT /api/v2/messages/d1/deliveries/2/state {"+self+`,"state":"saved"}`, dispatch.wrote()[0])
+			p.awaitConfirmed(t)
+		})
+	}
 }
 
 type roundTrip func(*http.Request) (*http.Response, error)

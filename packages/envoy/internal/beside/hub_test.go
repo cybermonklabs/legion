@@ -47,6 +47,7 @@ type hub struct {
 	sources      string
 	refuses      map[string]bool
 	closed       bool // Legion's daemon closed turn admission
+	turnedAway   int
 	fates        map[string]string
 	late         func(legionacp.SteeringResult)
 	clients      map[*hubClient]bool
@@ -54,11 +55,17 @@ type hub struct {
 	asked        int
 	calls        map[string][]string // the methods with which each message came, also a repeat
 	idle         func()
+	noForks      bool
+	questions    []string // what the copies of the conversation were asked, each after its writer
+	shell        func(run int) (any, *acp.RequestError)
+	runs         []string // the commands that ran, each after its ID and its writer
+	ran          map[string]any
 }
 
 type hubClient struct {
 	conn    net.Conn
 	joined  bool
+	copy    string
 	took    map[string]bool // what the launcher has from this connection and has not saved: it must not come again
 	prompts map[string]json.RawMessage
 }
@@ -66,7 +73,7 @@ type hubClient struct {
 func startHub(t testing.TB) *hub {
 	h := &hub{
 		t: t, session: hubSession, starts: 1, texts: map[string]string{}, blocks: map[string][]acp.ContentBlock{}, writers: map[string]string{},
-		states: map[string]string{}, held: map[string]bool{}, told: map[string]bool{}, never: map[string]string{}, refuses: map[string]bool{}, fates: map[string]string{}, clients: map[*hubClient]bool{}, calls: map[string][]string{},
+		states: map[string]string{}, held: map[string]bool{}, told: map[string]bool{}, never: map[string]string{}, refuses: map[string]bool{}, fates: map[string]string{}, clients: map[*hubClient]bool{}, ran: map[string]any{}, calls: map[string][]string{},
 	}
 	t.Cleanup(h.stop)
 	return h
@@ -152,6 +159,9 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 		h.greeted++
 		answer := acp.InitializeResponse{ProtocolVersion: acp.ProtocolVersionNumber}
 		answer.AgentCapabilities.PromptCapabilities.Image = !h.noPictures
+		if !h.noForks {
+			answer.AgentCapabilities.SessionCapabilities.Fork = &acp.SessionForkCapabilities{}
+		}
 		if !h.noSteering {
 			answer.Meta = meta(h.t, legionacp.SteeringKey, legionacp.SteeringSupported{Supported: true})
 		}
@@ -185,7 +195,21 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 			h.takeLocked(message)
 			c.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil)
 		}
+	case acp.AgentMethodSessionFork:
+		if h.shut(c, id) {
+			return
+		}
+		c.copy = "copy-of-" + h.session
+		c.reply(id, acp.UnstableForkSessionResponse{SessionId: acp.SessionId(c.copy)}, nil)
+	case methodShell:
+		if !h.shut(c, id) {
+			h.command(c, id, params)
+		}
 	case acp.AgentMethodSessionPrompt:
+		if c.copy != "" {
+			h.question(c, id, params)
+			return
+		}
 		message, known := h.message(c, method, id, params)
 		switch {
 		case known:
@@ -199,6 +223,65 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 	default:
 		h.t.Errorf("the program sent %s", method)
 	}
+}
+
+// question answers what the copy of the conversation on this connection is asked.
+func (h *hub) question(c *hubClient, id, params json.RawMessage) {
+	var asked struct {
+		SessionID string             `json:"sessionId"`
+		Prompt    []acp.ContentBlock `json:"prompt"`
+		Meta      map[string]string  `json:"_meta"`
+	}
+	h.read(params, &asked)
+	if asked.SessionID != c.copy {
+		h.t.Errorf("a question to session %q", asked.SessionID)
+	}
+	h.questions = append(h.questions, asked.Meta[legionacp.KeyActingFor]+": "+asked.Prompt[0].Text.Text)
+	say := func(session string, update map[string]any) {
+		c.write(map[string]any{"jsonrpc": "2.0", "method": acp.ClientMethodSessionUpdate, "params": map[string]any{"sessionId": session, "update": update}})
+	}
+	words := func(text string) map[string]any {
+		return map[string]any{"sessionUpdate": updateMessageChunk, "content": map[string]any{"type": "text", "text": text}}
+	}
+	say(h.session, words("The main conversation goes on."))
+	say("a-subagent", words("The subagent works on."))
+	say(c.copy, words("On branch "))
+	say(c.copy, words("main."))
+	say(c.copy, map[string]any{"sessionUpdate": updateToolCall, "toolCallId": "t1", "title": "look"})
+	say(c.copy, words("It is clean."))
+	c.reply(id, acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil)
+}
+
+// command runs each ID once, and answers a repeat with the first answer.
+func (h *hub) command(c *hubClient, id, params json.RawMessage) {
+	var asked struct {
+		Command string            `json:"command"`
+		Meta    map[string]string `json:"_meta"`
+	}
+	h.read(params, &asked)
+	message := asked.Meta[legionacp.KeyDeliveryID]
+	if answer, known := h.ran[message]; known {
+		c.reply(id, answer, nil)
+		return
+	}
+	answer, refusal := h.shell(len(h.runs))
+	if refusal != nil {
+		c.reply(id, nil, refusal)
+		return
+	}
+	h.runs, h.ran[message] = append(h.runs, message+" "+asked.Meta[legionacp.KeyActingFor]+" "+asked.Command), answer
+	h.sayLocked(map[string]any{"sessionUpdate": updateShellStarted, "messageId": message, "command": asked.Command})
+	if answer != nil {
+		c.reply(id, answer, nil)
+	}
+}
+
+func (h *hub) shut(c *hubClient, id json.RawMessage) bool {
+	if h.closed {
+		h.turnedAway++
+		c.reply(id, nil, acp.NewRequestError(legionacp.CodeAdmissionClosed, "Admission closed", map[string]string{"reason": legionacp.ReasonAdmissionClosed}))
+	}
+	return h.closed
 }
 
 // message reads the message of a request, and answers the request itself where the hub knows the ID.
@@ -239,8 +322,7 @@ func (h *hub) message(c *hubClient, method string, id, params json.RawMessage) (
 		_ = c.conn.Close()
 		return message, true
 	}
-	if h.closed {
-		c.reply(id, nil, acp.NewRequestError(legionacp.CodeAdmissionClosed, "Admission closed", map[string]string{"reason": legionacp.ReasonAdmissionClosed}))
+	if h.shut(c, id) {
 		return message, true
 	}
 	if reason := h.never[message]; reason != "" {
@@ -492,6 +574,16 @@ func (h *hub) breakOff(message, fate string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.fates[message] = fate
+	for c := range h.clients {
+		_ = c.conn.Close()
+		delete(h.clients, c)
+	}
+}
+
+// hangUp closes each connection. The launcher stays.
+func (h *hub) hangUp() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	for c := range h.clients {
 		_ = c.conn.Close()
 		delete(h.clients, c)

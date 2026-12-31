@@ -10,10 +10,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -196,6 +199,7 @@ func TestARequestThatCannotBeRead(t *testing.T) {
 		{"/subscribe", map[string]any{"topics": []string{"not a topic"}}},
 		{"/subscribe", map[string]any{"topics": []string{"a.>.b"}}},
 		{"/subscribe", map[string]any{"topics": []string{team, "notifications.role.lead"}}},
+		{"/subscribe", map[string]any{"topics": []string{team, contracts.AgentTopicPrefix + "another-session"}}},
 	} {
 		var said map[string]any
 		require.Equal(t, http.StatusBadRequest, p.ask(t, http.MethodPost, row.path, row.body, &said), "%v", row)
@@ -219,6 +223,7 @@ func startLink(t *testing.T, state string, answer func(path string, body map[str
 	told := new([]Message)
 	_, hub := testnats.Start(t)
 	l := &link{
+		forks:    func() bool { return false },
 		Settings: Settings{ListenerURL: server.URL, StateDir: state, Log: slog.New(slog.DiscardHandler)}, session: ownSession,
 		http: server.Client(), hub: testnats.Connect(t, hub), changed: make(chan struct{}, 1), sources: func() json.RawMessage { return nil },
 		put: func(m Message, _ func(string)) { *told = append(*told, m) }, mail: NewMail(MailConfig{}),
@@ -258,6 +263,22 @@ func TestARefusedTopicLeavesTheOthers(t *testing.T) {
 	require.Contains(t, text(notice), private)
 	require.Contains(t, text(notice), "repository_not_in_project")
 	require.Equal(t, []string{team}, l.wants().Topics)
+}
+
+func TestTheAgentHearsWhoTookItsRole(t *testing.T) {
+	t.Parallel()
+	p := startPod(t, http.NotFoundHandler())
+	p.begin()
+	var said map[string]any
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "lead"}, &said))
+	p.server.Register(t, "session-2", "another agent")
+	p.server.Claim(t, "session-2", "lead")
+	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+	p.awaitWaiting(t, 1)
+	require.Empty(t, p.described(t).Role)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	require.Contains(t, p.hub.texts[p.waiting[0]], "This session no longer has the role lead, and the role's mail does not come here any more: lead is held by session session-2")
 }
 
 func TestALostRoleIsToldOnceAlsoAfterARestart(t *testing.T) {
@@ -506,6 +527,17 @@ func TestTheSessionDoesNotNameARoleThatItLost(t *testing.T) {
 	require.Contains(t, said.RegistrationError, "away")
 }
 
+func TestTheSessionNamesARoleThatCameWhileTheListenerAnswered(t *testing.T) {
+	t.Parallel()
+	var l *link
+	l, _ = startLink(t, t.TempDir(), func(string, map[string]any) (int, any) {
+		_ = l.change(func(a *asked) { a.Role = "second" })
+		return http.StatusOK, listenerwire.SessionInfo{SessionID: ownSession, Roles: []string{"first"}}
+	})
+	require.NoError(t, l.change(func(a *asked) { a.Role, a.Session = "first", ownSession }))
+	require.Equal(t, "second", l.describe(t.Context()).Role)
+}
+
 func TestARoleThatDoesNotGoBackYetIsNotReleased(t *testing.T) {
 	t.Parallel()
 	away := false
@@ -530,13 +562,22 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 	t.Parallel()
 	const issue = "notifications.dispatch.issue.INFRA-1.>"
 	var left []any
+	reported, taken := make(chan map[string]any, 1), make(chan struct{})
+	take := sync.OnceFunc(func() { close(taken) })
+	t.Cleanup(take)
 	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
-		if path == "/v1/interests/unsubscribe" {
+		switch path {
+		case "/v1/interests/unsubscribe":
 			left = body["topics"].([]any)
 			return http.StatusOK, listenerwire.UnsubscribeResponse{}
+		case "/api/v2/agents/" + ownSession + "/unsubscribe-requests/dispatch-1/report":
+			reported <- body
+			<-taken
+			return http.StatusOK, nil
 		}
 		return http.StatusOK, registeredAnswer()
 	})
+	l.DispatchURL, l.last = l.ListenerURL, t.Context()
 	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{team, issue} }))
 	i := startMail(t)
 	i.cfg.Unfollowed = l.unfollowed
@@ -545,16 +586,70 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 		"payload": map[string]any{"session_id": ownSession, "topics": []string{"notifications.dispatch.issue.INFRA-1", issue}},
 	})
 	require.NoError(t, err)
-	i.Receive(frame(t, 1, listenerwire.Envelope{EventID: "e1", Source: "dispatch", Topic: "notifications.agent." + ownSession, Payload: string(payload)}))
+	i.Receive(frame(t, 1, listenerwire.Envelope{EventID: "dispatch-1", Source: "dispatch", Topic: "notifications.agent." + ownSession, Payload: string(payload)}))
 	require.Equal(t, []string{team}, l.wants().Topics)
-	i.mu.Lock()
-	require.Len(t, i.put, 1)
-	require.True(t, i.put[0].Quiet)
-	i.mu.Unlock()
+	put := i.one()
+	require.True(t, put.Quiet)
+	require.Equal(t, map[string]any{"actor": map[string]any{"kind": "session", "id": ownSession}}, testwait.Receive(t, "Dispatch to hear that the subscription ended, before the agent reads the notice", reported))
+	i.isSaved(put.ID)
+	i.read(func() { require.NotContains(t, i.replies, "reply-1 done", "Dispatch has not taken the report") })
+	take()
+	testwait.Eventually(t, "the listener to hear that all is done", func() (done bool) {
+		i.read(func() { done = slices.Contains(i.replies, "reply-1 done") })
+		return done
+	})
 	require.Len(t, l.changed, 1, "the listener hears of it only at the next heartbeat")
 	require.NoError(t, l.register(t.Context()))
 	require.Equal(t, []any{"notifications.dispatch.issue.INFRA-1", issue}, left)
 	require.Empty(t, l.wants().Leaving)
+}
+
+func TestARemovedSubscriptionThatIsNotSavedIsNotReported(t *testing.T) {
+	t.Parallel()
+	const issue = "notifications.dispatch.issue.INFRA-1.>"
+	for _, row := range []struct {
+		name  string
+		again bool // the agent subscribes to it again before the program tries to save again
+		want  asked
+	}{
+		{"the removal stays", false, asked{Topics: []string{team}, Leaving: []string{issue}}},
+		{"the agent subscribes again", true, asked{Topics: []string{team, issue}, Leaving: []string{}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reported := make(chan bool, 1)
+			l, _ := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+				if strings.HasSuffix(path, "/unsubscribe-requests/dispatch-1/report") {
+					reported <- true
+				}
+				return http.StatusOK, registeredAnswer()
+			})
+			l.DispatchURL, l.last = l.ListenerURL, t.Context()
+			require.NoError(t, l.change(func(a *asked) { a.Topics = []string{team, issue} }))
+			file := l.askedFile()
+			require.NoError(t, os.Remove(file))
+			require.NoError(t, os.MkdirAll(filepath.Join(file, "in the way"), 0o700))
+			told := l.unfollowed("dispatch-1", []string{issue})
+			require.Equal(t, []string{team}, l.wants().Topics)
+			done := make(chan bool, 1)
+			go func() { done <- told() }()
+			testwait.Quiet(t, "Dispatch to hear that the subscription ended", reported, 200*time.Millisecond, "it would hear at once, and nothing says that it does not")
+			require.NoError(t, os.RemoveAll(file))
+			if row.again {
+				require.NoError(t, l.change(func(a *asked) {
+					a.Topics, a.Leaving = append(a.Topics, issue), without(a.Leaving, []string{issue})
+				}))
+			}
+			testwait.Receive(t, "Dispatch to hear that the subscription ended", reported)
+			require.True(t, testwait.Receive(t, "the report to end", done))
+			saved, err := readAsked(file)
+			require.NoError(t, err)
+			for _, each := range []asked{l.wants(), saved} {
+				require.Equal(t, row.want.Topics, each.Topics)
+				require.ElementsMatch(t, row.want.Leaving, each.Leaving)
+			}
+		})
+	}
 }
 
 func TestBeforeTheAgentHasAConversation(t *testing.T) {

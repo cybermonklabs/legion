@@ -46,12 +46,19 @@ type MailConfig struct {
 	// Refused tells the agent that sent a message why it never goes in. It answers false when the
 	// program ends before that.
 	Refused func(e listenerwire.Envelope, reason string) bool
+	// Reported tells Dispatch that a person's message is in the conversation, or why it never goes in. It
+	// answers false when the program ends before that.
+	Reported func(message string, attempt int, refused string) bool
+	// Run answers a side question or runs a person's command, and tells Dispatch the result. It answers
+	// false when the program ends before that.
+	Run func(Errand) bool
 	// Reply answers a frame of the listener with one of the bus.RelayReply words.
 	Reply func(subject, word string)
 	// Pictures reads the pictures that the text of a person's message names.
 	Pictures func(text string) []acp.ContentBlock
-	// Unfollowed ends subscriptions that a person took from the agent.
-	Unfollowed func(topics []string)
+	// Unfollowed ends subscriptions that a person took from the agent. What it answers tells Dispatch that they
+	// ended, by the ID of the event that asked for it, and is false when the program ends before that.
+	Unfollowed func(request string, topics []string) (told func() bool)
 	Log        *slog.Logger
 }
 
@@ -59,14 +66,16 @@ type MailConfig struct {
 // only when the conversation has it. It keeps nothing on disk: the session's consumer in Envoy holds
 // every message that is not confirmed.
 type Mail struct {
-	cfg MailConfig
+	cfg     MailConfig
+	telling sync.WaitGroup
 
-	mu      sync.Mutex
-	epoch   string
-	stream  string
-	written *uint64
-	open    map[string]*delivery
-	names   *names
+	mu       sync.Mutex
+	finished bool
+	epoch    string
+	stream   string
+	written  *uint64
+	open     map[string]*delivery
+	names    *names
 	// person is closed once the newest message of a person is handed over.
 	person    chan struct{}
 	gaps      map[string]bool
@@ -135,6 +144,10 @@ type delivery struct {
 	replies  []string
 	envelope listenerwire.Envelope
 	event    dispatchEvent
+	// attempt is Dispatch's attempt to send this person's message, or 0.
+	attempt int
+	// left gets whether Dispatch heard that the subscriptions ended which this event took away.
+	left chan bool
 }
 
 func NewMail(cfg MailConfig) *Mail {
@@ -223,15 +236,26 @@ func (m *Mail) take(d *delivery, data []byte) {
 			m.close(d)
 			return
 		}
-		if d.event.Type == "subscription.removed" {
-			m.cfg.Unfollowed(d.event.Payload.Topics)
+		if d.event.Type == subscriptionRemoved {
+			told := m.cfg.Unfollowed(e.EventID, d.event.Payload.Topics)
+			// The notice waits for the agent's next turn, and a person looks at an open request until Dispatch
+			// hears of the end.
+			d.left = make(chan bool, 1)
+			if !m.finished {
+				m.telling.Go(func() { d.left <- told() })
+			}
 		}
 		if d.event.personsMessage() {
+			d.attempt = d.event.Delivery.Attempt
 			m.fromPerson(d)
 			return
 		}
+		if d.event.sideQuestion() {
+			m.run(d, d.event.errand())
+			return
+		}
 	}
-	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic)), Quiet: d.event.Type == "subscription.removed"}
+	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic)), Quiet: d.event.Type == subscriptionRemoved}
 	switch {
 	case strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix):
 		message.Writer = legionacp.ActorLegion
@@ -246,24 +270,51 @@ func (m *Mail) put(d *delivery, message Message) {
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
-		// A message that a person took back was in the conversation.
-		if e := d.envelope; refused != "" && refused != "taken_back" {
-			if fromAgent(e) {
-				go func() {
-					if m.cfg.Refused(e, refused) {
-						m.mu.Lock()
-						defer m.mu.Unlock()
-						m.close(d)
-					}
-				}()
-				return
-			}
-			m.cfg.Log.Warn("a message is given up, and its sender is no agent that could be told", "message", message.ID, "topic", d.topic, "reason", refused)
-		}
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		m.close(d)
+		// A message that a person took back was in the conversation.
+		failed := refused != "" && refused != "taken_back"
+		if failed && d.attempt == 0 && !fromAgent(d.envelope) {
+			m.cfg.Log.Warn("a message is given up, and its sender is no agent that could be told", "message", message.ID, "topic", d.topic, "reason", refused)
+		}
+		switch e := d.envelope; {
+		case d.attempt > 0 && (failed || d.event.toOneSession()):
+			m.tell(d, func() bool { return m.cfg.Reported(d.event.Payload.ID, d.attempt, refused) })
+		case failed && fromAgent(e):
+			m.tell(d, func() bool { return m.cfg.Refused(e, refused) })
+		case d.left != nil:
+			m.tell(d, func() bool { return <-d.left })
+		default:
+			m.close(d)
+		}
 	})
+}
+
+// run hands over what does not go into the conversation. The caller holds m.mu.
+func (m *Mail) run(d *delivery, errand Errand) {
+	m.tell(d, func() bool { return m.cfg.Run(errand) })
+}
+
+// tell confirms a message once somebody has heard of it. The caller holds m.mu.
+func (m *Mail) tell(d *delivery, told func() bool) {
+	if m.finished {
+		return
+	}
+	m.telling.Go(func() {
+		if told() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.close(d)
+		}
+	})
+}
+
+// Finish waits for all that is being told, and begins nothing more.
+func (m *Mail) Finish() {
+	m.mu.Lock()
+	m.finished = true
+	m.mu.Unlock()
+	m.telling.Wait()
 }
 
 // close confirms a message to the listener. The caller holds m.mu.
@@ -299,20 +350,33 @@ func (m *Mail) holding() {
 // fromPerson takes a message that a person wrote in Dispatch. The pictures of one hold up the later ones
 // of persons, which keep their order, and nobody else's. The caller holds m.mu.
 func (m *Mail) fromPerson(d *delivery) {
-	before, handed := m.person, make(chan struct{})
-	m.person = handed
-	go func() {
-		defer close(handed)
-		message := Message{ID: d.event.version(), Blocks: textBlocks(cardText(d.envelope, d.topic))}
-		if d.event.byPersonFor(m.cfg.Session, handedOver(d.envelope)) {
-			message.Writer = "person:" + d.event.Payload.Author.ID
-			message.Blocks = append(textBlocks(d.event.text()), m.cfg.Pictures(d.event.Payload.Body)...)
-		}
-		<-before
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		m.put(d, message)
-	}()
+	errand, message := d.event.errand(), Message{ID: d.event.version()}
+	if d.event.byPersonFor(m.cfg.Session, handedOver(d.envelope)) {
+		message.Writer = "person:" + d.event.Payload.Author.ID
+	}
+	errand.Writer = message.Writer
+	command := commandOf(d.event.Payload.Body)
+	switch {
+	case d.event.sideQuestion():
+		m.run(d, errand)
+	case message.Writer != "" && command != "" && !d.event.cut():
+		errand.Command, errand.ID = command, message.ID
+		m.run(d, errand)
+	default:
+		before, handed := m.person, make(chan struct{})
+		m.person = handed
+		go func() {
+			defer close(handed)
+			message.Blocks = textBlocks(cardText(d.envelope, d.topic))
+			if message.Writer != "" {
+				message.Blocks = append(textBlocks(d.event.text()), m.cfg.Pictures(d.event.Payload.Body)...)
+			}
+			<-before
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.put(d, message)
+		}()
+	}
 }
 
 // tellGap says once in the conversation that messages were lost, and starts no turn for it. The
