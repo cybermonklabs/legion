@@ -5,6 +5,7 @@ _GO_READS = [
     "//packages/daemon/internal/dispatch:reads_contracts",
     "//packages/daemon/internal/intake:reads_contracts",
     "//packages/envoy/internal/contracts:reads_contracts",
+    "//packages/envoy/internal/contracts/keyshape:reads_contracts",
     "//packages/envoy/internal/dispatch/api/apitest:reads_contracts",
     "//packages/envoy/internal/dispatch/legion:reads_contracts",
     "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
@@ -257,6 +258,7 @@ filegroup(
     srcs = glob([
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
+        "schemas/dispatch-openapi-v2/paths/**",
     ]) + [
         "fixtures/agent-stream-stop.json",
         "fixtures/rendered-answers.json",
@@ -816,6 +818,7 @@ exports_files(
         "schemas/daemon-state/state.schema.json",
     ],
     visibility = [
+        "//packages/daemon/internal/api:__pkg__",
         "//packages/envoy/internal/dispatch/legion:__pkg__",
     ],
 )
