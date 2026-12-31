@@ -93,6 +93,7 @@ export function documentSurfaceHandlers({
   return [
     artifactRecordHandler((id) => (id === artifact.id ? artifact : undefined)),
     http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
+    http.get("/api/v1/dashboard/builds", () => Response.json({ live: [], serving: "" })),
     http.get("/api/v1/issues/:key/asks", () => Response.json(asks())),
     ...decisionsAndReadMarkHandlers(),
   ];

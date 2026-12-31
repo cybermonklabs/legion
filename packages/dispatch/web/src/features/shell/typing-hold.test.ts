@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
 import { appKeymap } from "./keymap";
-import { DOCUMENT_PLACE, holdKeysOfALostText } from "./typing-hold";
+import {
+  DOCUMENT_PLACE,
+  HELD_KEYS_LINE,
+  heldKeysNow,
+  holdKeysOfALostText,
+  leaveCursor,
+  onHeldKeys,
+} from "./typing-hold";
 
 async function settled(): Promise<void> {
   await Promise.resolve();
@@ -726,4 +733,52 @@ test("Back out of the page is the person's own act, before the loss and after it
   window.history.replaceState({ idx: -1 }, "", "/first");
   lose(next);
   expect(press("a"), "before the loss").toEqual(free);
+});
+
+test("the first held key shows the line, a shortcut of the browser does not, and the end of the hold takes it away", () => {
+  const shown: unknown[] = [];
+  const unhear = onHeldKeys(() => shown.push(heldKeysNow()));
+  try {
+    const root = editor("<ul><li><p>Item</p></li></ul>");
+    root.focus();
+    placeCaret(root.querySelector("li p")?.firstChild);
+    leaveCursor("artifact-1", () => ({ at: { left: 3, top: 4 } }));
+    lose(root);
+    press("r", { ctrlKey: true });
+    press("Shift");
+    expect(shown).toEqual([]);
+    press("a");
+    press("b");
+    const line = { at: { left: 3, top: 4 }, document: "artifact-1" };
+    expect(shown).toEqual([line]);
+    pointAt(field("button"));
+    expect(shown).toEqual([line, undefined]);
+  } finally {
+    unhear();
+  }
+});
+
+test("an answer box that went before its document did leaves no place for the line", () => {
+  const root = editor();
+  const box = field("textarea", root);
+  box.focus();
+  write(box, "a");
+  box.remove();
+  leaveCursor("artifact-1", () => ({ at: { left: 3, top: 4 } }));
+  lose(root);
+  press("a");
+  expect(heldKeysNow()).toEqual({ at: undefined, document: "artifact-1" });
+});
+
+test("a press on the line's own button ends nothing, so that the line is there when the click comes", () => {
+  const place = documentPlace();
+  const root = editor("<p>Some text.</p>", place);
+  const line = place.appendChild(document.createElement("div"));
+  line.setAttribute(HELD_KEYS_LINE, "");
+  root.focus();
+  turnReadOnly(root);
+  press("a");
+  pointAt(field("button", line));
+  expect(heldKeysNow()).toBeDefined();
+  expect(press("a")).toEqual(held);
 });

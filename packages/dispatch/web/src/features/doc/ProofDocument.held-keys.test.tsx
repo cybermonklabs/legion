@@ -1,0 +1,190 @@
+import { afterEach, beforeEach, expect, onTestFinished, spyOn } from "bun:test";
+import { showUnsavedInput } from "@legion/proof-editor/editing-session";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http } from "msw";
+
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { answerRequests } from "../../__tests__/network";
+import {
+  answerTextReadsWithTheSeededText,
+  artifact,
+  documentSurfaceHandlers,
+  renderProofDocument,
+} from "../../__tests__/proof-document";
+import { runningPage } from "../../__tests__/running-page";
+import { test } from "../../__tests__/unmounting-test";
+import { UNSAVED_HOLD_WORDS } from "../shell/save-before-reload";
+import { holdKeysOfALostText } from "../shell/typing-hold";
+
+answerTextReadsWithTheSeededText();
+
+let stop: () => void;
+beforeEach(() => {
+  asked = 0;
+  liveBuild = "/assets/index-current.js";
+  answerRequests(
+    http.get("/api/v1/dashboard/builds", () => {
+      asked += 1;
+      return Response.json({ live: [liveBuild], serving: liveBuild });
+    }),
+    ...documentSurfaceHandlers()
+  );
+  stop = holdKeysOfALostText();
+});
+afterEach(() => stop());
+
+const COMING =
+  "The text is coming back. Your keys are not going into it yet. Press Control+M, then Tab, to use the page.";
+const THERE =
+  "Your keys are not going into the document. Click into the text to type on, or press Control+M, then Tab, to use the page.";
+const CLOSED =
+  "This document takes no text now. Click beside it or press Control+M, then Tab, to use the page.";
+const RETIRED =
+  "Dispatch was updated. Reload the page to type on, or press Control+M, then Tab, to use the page.";
+
+function press(key: string, init: KeyboardEventInit = {}): void {
+  act(() => {
+    (document.activeElement ?? document.body).dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...init })
+    );
+  });
+}
+
+let liveBuild: string;
+let asked: number;
+
+async function buildsRead(): Promise<void> {
+  await waitFor(() => expect(asked).toBeGreaterThan(0));
+  await act(async () => {});
+}
+
+async function documentWithCursor() {
+  const fake = fakeDocumentRuntime({ editableText: true, text: "Some text." });
+  const drawn = renderProofDocument({ fake });
+  await drawn.sync();
+  await waitFor(() => expect(fake.editors[0]?.revealed).toBe(true));
+  act(() => fake.editors[0]?.root.focus());
+  press("a");
+  return { ...drawn, fake };
+}
+
+function line(): HTMLElement {
+  const document = screen.getByRole("region", { name: "Document editor" });
+  const found = document.querySelector<HTMLElement>(':scope > [aria-live="polite"]');
+  if (found === null) throw new Error("the document has no line for held keys");
+  return found;
+}
+
+test("the first held key says that the text is coming back, in a live region that stood there before, and then that a click brings it back", async () => {
+  const { fake } = await documentWithCursor();
+  const status = line();
+  expect(status.textContent).toBe("");
+  await act(async () => fake.refuse());
+  expect(status.textContent).toBe("");
+  press("a");
+  expect(line()).toBe(status);
+  expect(screen.getByRole("status")).toBe(status);
+  expect(status.textContent).toBe(COMING);
+
+  await waitFor(() => expect(fake.connections).toHaveLength(2));
+  await act(async () => fake.callbacks[1]?.onSynced());
+  await waitFor(() => expect(fake.editors[1]?.revealed).toBe(true));
+  expect(status.textContent).toBe(THERE);
+  const root = fake.editors[1]?.root;
+  if (root === undefined) throw new Error("the page built no second editor");
+  await userEvent.setup().click(root);
+  expect(status.textContent).toBe("");
+});
+
+test("a document that is built again since its address changed holds the keys, and says so", async () => {
+  const { fake, rerender } = await documentWithCursor();
+  await act(async () => rerender({ document: { ...artifact, primary: false, slug: "moved" } }));
+  expect(fake.editors[0]?.destroyed).toBe(true);
+  press("a");
+  expect(line().textContent).toBe(COMING);
+  await waitFor(() => expect(fake.connections).toHaveLength(2));
+  await act(async () => fake.callbacks[1]?.onSynced());
+  await waitFor(() => expect(fake.editors[1]?.revealed).toBe(true));
+  expect(line().textContent).toBe(THERE);
+});
+
+test("in an issue that somebody closes the line says that the document takes no text, and asks for a click once it is open again", async () => {
+  const { rerender } = await documentWithCursor();
+  act(() => rerender({ isClosed: true }));
+  press("a");
+  expect(line().textContent).toBe(CLOSED);
+  act(() => rerender({ isClosed: false }));
+  expect(line().textContent).toBe(THERE);
+});
+
+test("a document that the server admits read-only to a page of the build that runs says that it takes no text now", async () => {
+  const entry = runningPage("/assets/index-current.js");
+  onTestFinished(() => entry.remove());
+  const { fake } = await documentWithCursor();
+  await act(async () => fake.status("connected"));
+  await act(async () => fake.admit(true));
+  press("a");
+  expect(line().textContent).toBe(CLOSED);
+  await buildsRead();
+  expect(line().textContent).toBe(CLOSED);
+  expect(within(line()).queryByRole("button")).toBeNull();
+});
+
+test("a hold whose document leaves the page whole keeps its line, at the head of the page, until the hold ends", async () => {
+  for (const shownBefore of [false, true]) {
+    const { rerender, view } = await documentWithCursor();
+    if (shownBefore) {
+      act(() => rerender({ isClosed: true }));
+      press("a");
+      expect(line().textContent).toBe(CLOSED);
+    }
+    view.unmount();
+    press("a");
+    const lost = screen.getByRole("status");
+    expect(lost.textContent).toBe(CLOSED);
+    expect(lost.getAttribute("aria-live")).toBe("polite");
+    press("m", { ctrlKey: true });
+    press("Tab");
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(lost.textContent, "the region stays, empty, for the next hold").toBe("");
+    expect(lost.isConnected).toBe(true);
+  }
+});
+
+test("a document that stands again takes the line back from the head of the page", async () => {
+  const { view } = await documentWithCursor();
+  view.unmount();
+  press("a");
+  expect(screen.getByRole("status").closest("section")).toBeNull();
+  const drawn = renderProofDocument({
+    fake: fakeDocumentRuntime({ editableText: true, text: "Some text." }),
+  });
+  await drawn.sync();
+  await waitFor(() => expect(screen.getAllByRole("status")).toEqual([line()]));
+});
+
+test("a page that is too old to write offers the reload in place of its line, and keeps a page whose edits are not saved", async () => {
+  liveBuild = "/assets/index-next.js";
+  const entry = runningPage("/assets/index-current.js");
+  onTestFinished(() => entry.remove());
+  const { fake } = await documentWithCursor();
+  await act(async () => fake.status("connected"));
+  await act(async () => fake.admit(true));
+  expect(screen.getByText("Reload to edit.")).toBeTruthy();
+  await buildsRead();
+  press("a");
+  expect(within(line()).getByText(RETIRED)).toBeTruthy();
+  expect(within(line()).getByRole("button", { name: "Reload" })).toBeTruthy();
+  expect(screen.queryByText("Reload to edit.")).toBeNull();
+
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  try {
+    act(() => showUnsavedInput("artifact-1", [{ from: 1, text: "Unsaved.", to: 1 }]));
+    await userEvent.setup().click(within(line()).getByRole("button", { name: "Reload" }));
+    expect(await within(line()).findByText(UNSAVED_HOLD_WORDS)).toBeTruthy();
+    expect(reload).not.toHaveBeenCalled();
+  } finally {
+    reload.mockRestore();
+  }
+});

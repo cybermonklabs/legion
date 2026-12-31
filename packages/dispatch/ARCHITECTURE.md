@@ -92,6 +92,12 @@ Each concern goes through one module (paths under `web/src/`):
   Tab alone is typing, as it is in the editor (`packages/proof-editor/ARCHITECTURE.md`), so it is held too.
   A held key reaches no listener and no focused control, going down or coming up, and a field that a script has focused takes no text, paste or composition either.
   The browser keeps its own shortcuts with Ctrl or Cmd and the F keys, but for those that move or delete in a text and those that the page or the editor binds.
+  The first held key shows a line where the cursor was, or in view where that is not (`features/doc/HeldKeysLine.tsx`), which says whether the text comes back, waits for a click, stays closed or needs a reload, and how the keyboard gets out.
+  Its live region stands in the document empty before that, because a screen reader reads out only what changes in a region that it already knows.
+  Where the whole document has left the page, as with a row whose block somebody else deletes, its line stands at the head of the page (`features/doc/lost-document-line.ts`).
+  It asks for a reload only where the page's build is behind the one that is served (`features/doc/build-behind.ts`), because the server admits a page read-only for other reasons too, as to a plan that Legion has taken over.
+  A press on the line ends nothing, so that its own Reload is still there when the click comes.
+  `ProofDocument` tells the hold where the cursor stands before each change that takes the text away (`features/doc/left-cursor.ts`), since nothing on the page shows it afterwards.
   `main.tsx` imports it before every other module, because listeners on `window` run in the order in which they were added, and other modules add theirs as they load.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
