@@ -274,6 +274,24 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 				missing[sidebyside.Unmade{Kind: sidebyside.KindMix, Detail: unconditional(planned), Reason: given.reason}] = true
 			}
 		}
+		{
+			missing := map[string]string{"key": "NOSEED-9999", "id": "00000000-0000-4000-8000-000000009999", "slug": "noseed-9999", "session_id": "ses_0000noseed99", "number": "999999", "owner": "noseed-owner", "repo": "noseed-repo", "phase": "noseed", "block_id": "noseed99", "attempt": "999999", "room": "00000000-0000-4000-8000-000000009999"}
+			if strings.Contains(mount.pattern, "/projects/{key}") {
+				missing["key"] = "NOSEED"
+			}
+			path, query, asks := strings.Cut(built.send.target, "?")
+			named, holes := mount.pathValues(path), core.PatternWildcards(mount.pattern)
+			for at, hole := range holes {
+				if value, held := missing[hole]; held && (true) {
+					named[hole] = value
+				}
+				_ = at
+			}
+			built.send.target = callerFilled(t, mount.pattern, named, nil)
+			if asks {
+				built.send.target += "?" + query
+			}
+		}
 		rec.detail = detail
 		presented := kind.present(t, selected, built.send, built.target)
 		rec.sends(kind.id)
