@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext, useState } from "react";
+import { type ReactNode, useContext, useEffect, useState } from "react";
 
 import { api, askFollowerRequest, type WriteBounds } from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
@@ -49,6 +49,18 @@ const followersOf = (askId: string) => `followers:${askId}`;
 const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
 
 const RECIPIENTS_NOT_LOADED = "Could not load the recipients.";
+
+function useStayedOn(id: string | undefined): boolean {
+  const [stayed, setStayed] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (id === undefined) return;
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => setStayed(id);
+    port2.postMessage(null);
+    return () => port1.close();
+  }, [id]);
+  return id !== undefined && stayed === id;
+}
 
 type AskOwner = Pick<Ask, "artifact_id" | "issue_key">;
 
@@ -208,8 +220,9 @@ export function AskRecipients({
   const subscribed = !useContext(ReferenceReadsHeld);
   const human = useIsHuman({ subscribed });
   const readsSubscribers = subscription !== undefined && human;
+  const stayedOn = useStayedOn(subscription?.id);
   const subscribersQuery = useQuery({
-    enabled: readsSubscribers,
+    enabled: readsSubscribers && stayedOn,
     queryKey: ["subscribers", subscription?.id],
     queryFn: () => {
       if (subscription === undefined) {
