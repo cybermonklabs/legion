@@ -1,5 +1,5 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { Button, Chip, CopyWordsButton } from "@legion/design/ui";
+import { Button, Chip, COMPACT_CLEARANCE, CopyWordsButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -62,7 +62,6 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
-  pressClearanceCompact,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -674,7 +673,7 @@ function AgentRow({
     >
       <div
         // biome-ignore lint/plugin/literal-style: the row keeps the 6 px over and under its line that it has with a mouse; the added class only sets its lines apart by touch.
-        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${pressClearanceCompact}`}
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${COMPACT_CLEARANCE}`}
       >
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
           <input

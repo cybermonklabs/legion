@@ -670,15 +670,19 @@ test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch ar
     const totals = page.getByTestId("architecture-scope");
     const chip = totals.getByRole("button", { name: "1 issue points at retired components" });
     await expect(lower).not.toHaveAttribute("aria-disabled");
-    await lower.evaluate(
+    const overChip = await lower.evaluate(
       (link, under) => {
         if (under === null) throw new Error("the chip is not drawn");
         const own = link.getBoundingClientRect();
         const other = under.getBoundingClientRect();
         link.style.marginLeft = `${other.left + other.width / 2 - own.left - own.width / 2}px`;
+        const moved = link.getBoundingClientRect();
+        const below = under.getBoundingClientRect();
+        return moved.bottom <= below.top && moved.left < below.right && moved.right > below.left;
       },
       await chip.elementHandle()
     );
+    expect(overChip, "the Refresh stands over the chip").toBe(true);
     expect(
       await designFindings(page, '[aria-label="Refresh acme/infra"]', "presses"),
       "a Refresh that stands over the chip takes every press on its 44 px square"
