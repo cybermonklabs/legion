@@ -119,8 +119,13 @@ var stepsStillTaken = []string{
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	t.Parallel()
 	begin := time.Now()
-	tour := witnessedTour(t)
+	tour := witnessed(t, testserver.NewRouteTourServingWithGenericPlans(t, apptest.RegisterModules))
 	t.Logf("repeat-phase fixture=%s", time.Since(begin))
+	var planMode string
+	if err := tour.Database.Pool.QueryRow(t.Context(), `show plan_cache_mode`).Scan(&planMode); err != nil || planMode != "force_generic_plan" {
+		t.Fatalf("repeat tour plan_cache_mode = %q, want force_generic_plan: %v", planMode, err)
+	}
+	t.Logf("repeat-plan-mode %s", planMode)
 	totals := map[string]time.Duration{}
 	refused := map[string]int{}
 	var sentByAToken, stillTaken []string

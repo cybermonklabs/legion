@@ -201,6 +201,7 @@ type TestServerOptions struct {
 	TakeoverWindow         time.Duration
 	defineBound            time.Duration
 	Tracer                 pgx.QueryTracer
+	tracedRuntimeParams    map[string]string
 	LiveSocketAge          func() time.Duration
 	LiveSocketClock        clock.Clock
 	LiveSocketPingClock    clock.Clock
@@ -324,7 +325,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	checksTestCIRecord(options.checksTestOptions, database)
 	if options.Tracer != nil {
-		traced := &store.Store{Pool: storetest.Traced(t, database.Pool, options.Tracer, nil)}
+		traced := &store.Store{Pool: storetest.Traced(t, database.Pool, options.Tracer, options.tracedRuntimeParams)}
 		traced.FileSearch = database.FileSearch
 		database = traced
 	}
