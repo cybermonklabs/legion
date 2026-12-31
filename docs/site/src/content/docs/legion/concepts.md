@@ -294,15 +294,19 @@ a delivered change or a passing result that changes nothing, and each delivered 
 protected base.
 If no task of that issue delivers a change, the task waits for a verified close of that issue.
 A cancellation or an ordinary manual close creates no delivery and no pass, so the task keeps waiting.
-The daemon sees a blocker in the same project close as a live event.
-It sees a blocker in another project close only at its periodic turn's re-read:
+The daemon sees a blocker close as a live event: in the same project from the blocker's own event, and in another
+project from the dependency notice that Dispatch sends to the waiting issue's project, which the daemon's issue worker
+reads at once.
+The daemon's periodic turn reads the blockers again too:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
 
 On the task path, a phase worker's declared wait does not give the issue's slot back, and a task's start does not wait
 for another task's declared wait to end.
 Two daemon paths do not keep the R58 rule yet and give the slot back: outside the task path, a phase worker's declared
-wait or a wait on another issue; and a parent that an open child of its own holds in `awaiting_children`.
+wait once no step of the issue that takes work is outside a wait, or a wait on another issue; and a parent that an open
+child of its own holds in `awaiting_children`.
+Outside the task path, an issue keeps its slot through a declared wait while another of its steps has work.
 When such a declared wait ends, the issue takes a slot again with no free slot needed.
 
 Admission and task readiness read a `blocked_by` link differently: Dispatch's admission check counts a blocker as met
