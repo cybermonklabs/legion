@@ -230,6 +230,8 @@ func TestAStopProvesNoEndWhileACommandOfTheStartIsLeft(t *testing.T) {
 					t.Fatalf("the program did not start: %s", result.Error)
 				}
 				run = r.m.Beside
+			} else if err := r.m.beginScope(5); err != nil {
+				t.Fatal(err)
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -255,17 +257,20 @@ func TestAStopProvesNoEndWhileACommandOfTheStartIsLeft(t *testing.T) {
 			if err := <-ended; !errors.Is(err, errCommandLeft) {
 				t.Fatalf("the command returned %v, want %v", err, errCommandLeft)
 			}
-			stop := func() shimwire.LauncherStopResult {
-				return r.m.stop(shimwire.LauncherStop{ID: "stop-5", Generation: 5, GraceMs: 200, ProveScope: true})
+			stop := func(generation uint64) shimwire.LauncherStopResult {
+				return r.m.stop(shimwire.LauncherStop{ID: "stop-" + strconv.FormatUint(generation, 10), Generation: generation, GraceMs: 200, ProveScope: true})
 			}
-			if result := stop(); result.OK || result.ScopeEnded {
+			if result := stop(5); result.OK || result.ScopeEnded {
 				t.Errorf("a stop answered %+v while the launcher had not seen the end of the command", result)
+			}
+			if result := stop(4); !result.OK {
+				t.Errorf("the stop of the generation before answered %+v, and nothing of it is left", result)
 			}
 			if err := r.m.beginScope(6); !errors.Is(err, errRoleMayRun) {
 				t.Errorf("the next generation began with %v, want %v", err, errRoleMayRun)
 			}
 			_ = left.Close()
-			waitFor(t, "a stop proves the end once the command is gone", func() bool { return stop().ScopeEnded })
+			waitFor(t, "a stop proves the end once the command is gone", func() bool { return stop(5).ScopeEnded })
 		})
 	}
 }

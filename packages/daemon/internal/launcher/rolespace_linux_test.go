@@ -301,6 +301,50 @@ func TestACommandWhoseNamespaceIsNotHeldIsNotForgotten(t *testing.T) {
 	}
 }
 
+// A command beside the agent runs in no namespace of the role, so the look there finds nothing of it. The
+// kernel can hold it for longer than the launcher waits after the kill.
+func TestAMicroVMProvesNoEndWhileACommandBesideTheAgentIsLeft(t *testing.T) {
+	r := newSpaceRig(t)
+	if r == nil {
+		return
+	}
+	ends := filepath.Join(t.TempDir(), "ends")
+	if started := r.start(1, "/bin/sh", "-c", `until [ -e "$1" ]; do sleep 0.05; done`, "sh", ends); !started.OK {
+		t.Fatal(started.Error)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	hold, err := r.m.holdRoleCommand(1, cancel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := make(chan struct{})
+	go func() {
+		defer r.m.releaseRoleCommand(hold)
+		_ = r.m.awaitRoleCommand(ctx, roleCommand{Argv: []string{"beside"}}, func() error { <-gone; return nil }, func() {})
+	}()
+	if err := os.WriteFile(ends, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exit := testwait.Until(t, "the launcher's word on the end of the agent", func() (shimwire.LauncherExit, bool) {
+		r.m.mu.Lock()
+		defer r.m.mu.Unlock()
+		if r.m.lastExit == nil {
+			return shimwire.LauncherExit{}, false
+		}
+		return *r.m.lastExit, true
+	})
+	if exit.ScopeEnded {
+		t.Errorf("the launcher told %+v while a command of the run was left", exit)
+	}
+	if stopped := r.stop(1); stopped.OK {
+		t.Errorf("a stop was answered %+v while a command of the run was left", stopped)
+	}
+	close(gone)
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return r.stop(1).ScopeEnded }) {
+		t.Errorf("the same stop, given again, never got the proof; the log:\n%s", r.log.String())
+	}
+}
+
 // TestTheEndOfAStartThatRanNoProgramIsProven has a start that fails before there is a program, and so
 // before there is an exit that could name its generation.
 func TestTheEndOfAStartThatRanNoProgramIsProven(t *testing.T) {
