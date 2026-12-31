@@ -190,6 +190,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A type is free of them when it is an array, a type in `pg_catalog`, a serial type, or a built-in type written without a schema.
   A built-in type's name, written without a schema, holds although a domain of that name in `pg_temp` comes first: when the migration's session ends with `DISCARD ALL`, PostgreSQL drops that domain with each column of its type, so no previous daemon inserts into the column.
   A composite or enum type that the migration creates is not free of them, since a statement the check accepts can run code, such as a domain's `CHECK` or the support function of an index's operator class, that renames the type and creates a domain under its name.
+  The rule reads a literal default as PostgreSQL's own casts read it: a cast that a migration creates, such as one from `boolean` to an array of a domain whose function runs on each insert, changes `pg_catalog`'s casts, which no record may accept, and no release has one.
   A statement that refuses for another reason, or whose CHECK takes its finding after a refused statement, names these columns in that refusal, so a record takes the finding once.
   A type change of a column, also of one that a new migration adds, refuses with no finding a record can list, since the new type can refuse the column's default, as a shorter `varchar` does.
 
