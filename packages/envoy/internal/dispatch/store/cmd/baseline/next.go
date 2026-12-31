@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -10,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -655,7 +657,11 @@ func (c *nextCut) progress(ctx context.Context, main *trunk, newest pgmigrate.Mi
 		if err != nil {
 			return done, err
 		}
-		if strings.Contains(text, newerBaseline) {
+		commit, err := gitText(ctx, c.repo, "log", "-1", "--diff-filter=A", "--format=%B", main.base+"..HEAD", "--", entry)
+		if err != nil {
+			return done, err
+		}
+		if strings.Contains(commit, entryOf+newest.Name) || strings.Contains(text, newerBaseline) {
 			done.entry = entry
 		}
 	}
@@ -757,18 +763,29 @@ func (c *nextCut) changesInCovered(ctx context.Context, main *trunk, baseline pg
 	if err != nil {
 		return changes, err
 	}
+	held, err := fs.Glob(covered, "migrations/*.up.sql")
+	if err != nil {
+		return changes, err
+	}
+	names := map[string]string{}
+	for _, name := range held {
+		number, _, _ := strings.Cut(path.Base(name), "_")
+		names[number] = path.Base(name)
+	}
 	for _, file := range baseline.Baseline.Covers {
-		older, err := fs.ReadFile(covered, "migrations/"+file.Identity.Name)
+		number, _, _ := strings.Cut(file.Identity.Name, "_")
+		name := cmp.Or(names[number], file.Identity.Name)
+		older, err := fs.ReadFile(covered, "migrations/"+name)
 		if err != nil {
 			return changes, fmt.Errorf("a file that the baseline %s covers: %w", baseline.Name, err)
 		}
-		newer := textOf(main.files, file.Identity.Name).text
+		newer := textOf(main.files, name).text
 		switch {
 		case string(older) == newer:
 		case slices.Equal(tokensOf(string(older)), tokensOf(newer)):
 			changes.comments++
 		default:
-			changes.statements = append(changes.statements, migrationsPath+"/"+file.Identity.Name)
+			changes.statements = append(changes.statements, migrationsPath+"/"+name)
 		}
 	}
 	return changes, nil

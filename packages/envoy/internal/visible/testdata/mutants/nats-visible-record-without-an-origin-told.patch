@@ -1,0 +1,14 @@
+# nats-visible-record-without-an-origin-told: a record that does not say where its message came from is judged as if it came from no channel.
+# package: ./internal/visible/
+# must fail: TestRecordedVisibility/origin-not-recorded-list-absent
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -134,7 +134,7 @@
+ }
+ 
+ func (p PrivateList) sightOf(origin OriginFamily) sight {
+-	if origin != OtherOrigin && p.State != ListWhole {
++	if origin == SlackOrigin && p.State != ListWhole {
+ 		return unread
+ 	}
+ 	return seen

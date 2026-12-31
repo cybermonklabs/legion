@@ -94,7 +94,12 @@ function PriorityWithWork({ work }: { work: readonly string[] }) {
 }
 
 function margin(acts: PriorityAct[] = HISTORY) {
-  const history = spyOn(api, "getPriorityHistory").mockResolvedValue(acts);
+  const history = spyOn(api, "listPriorityActs").mockResolvedValue({
+    items: [...acts].reverse(),
+    limit: 200,
+    offset: 0,
+    total: acts.length,
+  });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const page = (work: readonly string[]) => (
     <MemoryRouter>
@@ -155,7 +160,7 @@ function startInLosAngeles() {
 test("the margin lists the priority's own history, newest first, with each actor and time", async () => {
   const { history } = margin();
   await screen.findByText("retracted the relation to the issue CORE-4");
-  expect(history).toHaveBeenCalledWith("rocq-lean");
+  expect(history).toHaveBeenCalledWith("rocq-lean", { limit: 200, offset: 0, sort: "at" });
   expect(entries()).toEqual([
     { at: "2026-11-12T12:00:00Z", who: "bob", words: "retracted the relation to the issue CORE-4" },
     { at: "2026-11-12T11:00:00Z", who: "alice", words: "related the issue CORE-4" },
@@ -326,7 +331,7 @@ test("the day the acts fall on heads them, once each", async () => {
 });
 
 test("a history that cannot be read says so, and lists nothing", async () => {
-  const history = spyOn(api, "getPriorityHistory").mockRejectedValue(new Error("no"));
+  const history = spyOn(api, "listPriorityActs").mockRejectedValue(new Error("no"));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>

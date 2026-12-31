@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -144,7 +145,7 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 				c.others.hold(workflowPath, strings.Replace(nextWorkflow, nextRunner, "faster-runner", 1))
 				c.mainGets(crafted{newer: "select 3;\n"})
 			},
-			first: mergeMain, says: []string{"main has no change to a statement", "     " + workflowPath, "--calibrate", "gh pr edit", "in the calibration of main: 1000000"},
+			first: mergeMain, says: []string{"main has no change to a statement", "     " + workflowPath, "measure the ratio ciOverReference again", "gh pr edit", "in the calibration of main: 1000000"},
 			not:  []string{"this step does not use", "The calibration stays valid", "bazel/postgres/extensions.bzl", "only comments in"},
 			runs: []string{"git merge"}, then: addEntry,
 		},
@@ -378,6 +379,26 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 				c.mainGets(crafted{strings.Replace(newer, "newer", "renamed", 1): "select 3;\n"})
 			},
 			first: mergeMain, says: []string{"main changed a statement in these files", "     " + migrationsPath + "/" + newer + "\n"},
+		},
+		{
+			name: "a cut over a file whose older name its replaces line gives, and main changed a statement of that file",
+			state: func(c *baselinedCheckout) {
+				renamed := strings.Replace(newer, "newer", "renamed", 1)
+				replaces := func(name, text string) string {
+					return "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(text)) + "\n"
+				}
+				first := replaces(newer, "select 3;\n")
+				later := crafted{renamed: first + "select 3;\n"}
+				c.onBranch()
+				c.mainGets(later)
+				c.merges()
+				c.hold(migrationsPath+"/"+nextName, c.baselineFrom(c.git("rev-parse", "HEAD"), covered.with(later)))
+				c.hold(pinsPath, c.rightPins())
+				c.calibrated(nextName)
+				c.committed()
+				c.mainGets(crafted{renamed: first + replaces(renamed, later[renamed]) + "select 4;\n"})
+			},
+			first: mergeMain, says: []string{"main changed a statement in these files", "     " + migrationsPath + "/" + strings.Replace(newer, "newer", "renamed", 1) + "\n"},
 		},
 		{
 			name: "a cut with no calibration, and main changed a statement that it covers",
