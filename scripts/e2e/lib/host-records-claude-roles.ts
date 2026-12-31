@@ -10,6 +10,8 @@ import { type Json, matching, record, Refusal } from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
 
 const MOVES_MS = 120_000;
+/** How long a post may take to show in a terminal. */
+const SHOWN_MS = 30_000;
 
 const rowsOf = async (host: Host, words: string): Promise<number> =>
   matching(await host.stored("transcript"), host.id, words).length;
@@ -149,7 +151,17 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
     const second = await processOf(host.id);
     const from = gate.roleCalls.length;
     const asked = model.requests.length;
+    // The claim after the `/clear` waits here until the second terminal has registered the session. The plugin gives the listener five seconds to answer.
+    gate.hold("takes");
+    const meeting = (async (): Promise<boolean> => {
+      const isAsked = await soon(() => gate.roleCalls.slice(from).some(({ path }) => path.startsWith("/v1/roles/set")), MOVES_MS);
+      const isThere = isAsked && (await soon(isBesides, 4_000));
+      gate.letGo();
+      return isThere;
+    })();
+    void meeting.catch(() => undefined);
     const next = await sessionAfterClear(scenarios, host);
+    const wasThere = await meeting;
     const clearedAt = Date.now();
     const holders: Json[] = [];
     const watch = async (): Promise<void> => {
@@ -163,11 +175,28 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
       return notices().length > 0;
     }, MOVES_MS);
     const toldAfterMs = isTold ? Date.now() - clearedAt : null;
-    const post = async (name: string): Promise<{ beside: number; next: number }> => {
-      const words = await roles.post(role, name);
-      await soon(async () => (await rowsOf(next, words)) + (await rowsOf(host, words)) > 0, MOVES_MS);
+    const sent: { when: string; words: string; floor: number }[] = [];
+    const copiesOf = ({ words, floor }: { words: string; floor: number }): Json[] =>
+      relay.deliveries.slice(floor).filter(({ data }) => String(data).includes(words));
+    const shown = async (words: string): Promise<{ beside: number; next: number }> => ({
+      beside: await rowsOf(host, words),
+      next: await rowsOf(next, words),
+    });
+    const post = async (when: string): Promise<{ sentTo: string[]; answers: string[]; beside: number; next: number }> => {
+      const floor = relay.deliveries.length;
+      const each = { when, words: await roles.post(role, when), floor };
+      sent.push(each);
+      await soon(async () => {
+        const rows = await shown(each.words);
+        return rows.beside + rows.next > 0;
+      }, SHOWN_MS);
       await Bun.sleep(6_000);
-      return { beside: await rowsOf(host, words), next: await rowsOf(next, words) };
+      const copies = copiesOf(each);
+      return {
+        sentTo: [...new Set(copies.map(({ session }) => String(session)))],
+        answers: copies.flatMap((copy) => relay.answers(copy)).map(({ data }) => String(data).slice(0, 120)),
+        ...(await shown(each.words)),
+      };
     };
     const afterTheClear = await post("after-the-clear");
     const heartbeats = await heartbeatsOf(rig.listener, next.id, 2);
@@ -179,6 +208,7 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
       processes: { first, second },
       claimedBy: claimed?.client_instance_id ?? null,
       wasBesides,
+      wasThere,
       holders,
       toldAfterMs,
       told: [...new Set(notices().map(({ role: of, holder }) => JSON.stringify({ of, holder })))],
@@ -194,18 +224,35 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
     const said = JSON.stringify(seen);
     if (seen.claimedBy !== first) throw new Refusal(`The first terminal did not make the claim: ${said}`);
     if (!wasBesides) throw new Refusal(`The listener never had the session from the second terminal: ${said}`);
-    const claim = seen.claims.find(({ session }) => session === next.id);
+    const claim = seen.claims.find(({ session, path }) => session === next.id && path.startsWith("/v1/roles/set"));
     if (claim?.status !== 409) throw new Refusal(`The listener did not refuse the first claim after the /clear, so the second terminal's session was not there: ${said}`);
     if (seen.registeredBy === null) throw new Refusal(`The second terminal does not keep the session registered: ${said}`);
     assert(seen.holderAtTheEnd === host.id, `The role does not stay with the session that the second terminal has: ${said}`);
-    for (const [when, rows] of Object.entries(seen.posts))
-      assert.deepEqual(rows, { beside: 1, next: 0 }, `A post to the role did not come once to the session that has it (${when}): ${said}`);
+    for (const [when, { sentTo, next: rows }] of Object.entries(seen.posts))
+      assert.deepEqual({ sentTo, rows }, { sentTo: [host.id], rows: 0 }, `A post to the role does not go to the session that has it alone (${when}): ${said}`);
     assert(
       seen.told.length === 1 && notices().every(({ role: of, holder }) => String(of).endsWith(role) && holder === host.id),
       `The agent after the /clear does not hear once which session has the role: ${said}`
     );
     assert(seen.mostInOneRequest <= 1, `The agent after the /clear hears twice that it lost the role: ${said}`);
     if (heartbeats.length < 2) throw new Refusal(`The listener heard no two heartbeats after the /clear: ${said}`);
+    if (Object.values(seen.posts).every(({ beside: rows }) => rows === 1)) return;
+    // The second terminal does not show them. They may still come once it starts again, or once the first one is closed.
+    const now = async (): Promise<Json> => Object.fromEntries(await Promise.all(sent.map(async ({ when, words }) => [when, await shown(words)] as const)));
+    const startsAgain = async (): Promise<Json> => {
+      await beside.kill();
+      await beside.start(true, rig.plugin, false);
+      await Bun.sleep(SHOWN_MS * 2);
+      return now();
+    };
+    const onceItStartedAgain = await startsAgain();
+    await beside.capture("started-again");
+    await host.kill();
+    const onceTheFirstIsClosed = await startsAgain();
+    await beside.capture("alone");
+    const later = { onceItStartedAgain, onceTheFirstIsClosed, answers: sent.map((each) => copiesOf(each).flatMap((copy) => relay.answers(copy)).length) };
+    record(join(dir, "role-post-not-shown.jsonl"), { at: Date.now(), ...later });
+    assert.fail(`A post to the role does not show once in the terminal whose session has it: ${JSON.stringify(later)} ${said}`);
   } finally {
     gate.close();
   }
