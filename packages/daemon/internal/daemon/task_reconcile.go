@@ -336,9 +336,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if err := q.work.recordEventPriorities(ctx, snapshot, hint, readEvent); err != nil {
 		return errors.Join(err, foldErr)
 	}
-	if err := q.applyRootParentEdit(ctx, snapshot, hint); err != nil {
-		return errors.Join(err, foldErr)
-	}
 	if err := q.applyBasisCue(ctx, snapshot, hint, readEvent); err != nil {
 		return errors.Join(err, foldErr)
 	}
