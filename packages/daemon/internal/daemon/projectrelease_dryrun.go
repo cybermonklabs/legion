@@ -58,6 +58,7 @@ func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.
 		var unknown string
 		line.Ended = api.ReleasedClaimStopped
 		line.BootStarts, unknown = forecast.starts(line.Token)
+		line.BootStartUnknown = unknown != ""
 		if unknown != "" {
 			line.Detail = storetext.FarSideError(unknown)
 		}

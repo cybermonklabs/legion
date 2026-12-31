@@ -416,6 +416,10 @@ func releasedSandboxLine(line api.ReleasedSandbox, dryRun bool) string {
 func releasedClaimLine(line api.ReleasedClaim, dryRun bool) string {
 	words := []string{"claim", string(line.Token), orNone(line.Issue), string(line.Role), orNone(line.Session), orNone(string(line.Ended))}
 	switch {
+	case line.BootStartUnknown && dryRun:
+		words = append(words, "(whether the next boot would start it is not known)")
+	case line.BootStartUnknown:
+		words = append(words, "(whether the next boot starts it is not known)")
 	case line.BootStarts && dryRun:
 		words = append(words, "(the next boot would start it)")
 	case line.BootStarts:
