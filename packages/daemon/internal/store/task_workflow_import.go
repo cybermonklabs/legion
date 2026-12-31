@@ -1630,3 +1630,19 @@ func IssueStartedAfterTx(ctx context.Context, tx pgx.Tx, issue, source string, a
 	}
 	return started, nil
 }
+
+// ProjectReleasesAfterLaunchTx reads the project's releases that started at or after the start mark of a launch (the
+// source's event launchEvent), oldest first. A launch with no mark has none.
+func ProjectReleasesAfterLaunchTx(ctx context.Context, tx pgx.Tx, project, source, launchEvent string) ([]ProjectRelease, error) {
+	rows, err := tx.Query(ctx, `select `+projectReleaseColumns+` from project_releases
+		where project = $1 and started_at >= (select processed_at from processed_events where source = $2 and event_id = $3)
+		order by id`, project, source, launchEvent)
+	if err != nil {
+		return nil, fmt.Errorf("read the project releases of %s after launch %s: %w", project, launchEvent, err)
+	}
+	releases, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (ProjectRelease, error) { return scanProjectRelease(row) })
+	if err != nil {
+		return nil, fmt.Errorf("read the project releases of %s after launch %s: %w", project, launchEvent, err)
+	}
+	return releases, nil
+}
