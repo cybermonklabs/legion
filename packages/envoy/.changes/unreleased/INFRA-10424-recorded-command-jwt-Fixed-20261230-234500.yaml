@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  The command line that a release records has `[redacted]` in place of each JWT too: a whole one
-  wherever it stands in an argument, and what the cut of a long argument leaves of one. The text
-  around it stays.
+  The command line that a release records has `[redacted]` in place of each signed JWT that starts
+  with `eyJ` too: a whole one wherever it stands in an argument, and what the cut of a long argument
+  leaves of one. The text around it stays.
 time: 2026-12-30T23:45:00Z
 custom:
   Issue: INFRA-10424
