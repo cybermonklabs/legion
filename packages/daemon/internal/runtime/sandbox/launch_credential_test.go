@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -467,19 +468,34 @@ func TestLocalOwnerReviewReservesTheSelectedRoleBeforeItsStart(t *testing.T) {
 
 type refusedLaunchWriteDeadline struct {
 	net.Conn
-	err error
+	err   error
+	armed *atomic.Bool
 }
 
-func (c refusedLaunchWriteDeadline) SetWriteDeadline(time.Time) error { return c.err }
+func (c refusedLaunchWriteDeadline) SetWriteDeadline(when time.Time) error {
+	if c.armed.Load() {
+		return c.err
+	}
+	return c.Conn.SetWriteDeadline(when)
+}
 
 func TestNativeTaskRechecksItsPodAfterLaunchConfirmation(t *testing.T) {
 	t.Parallel()
 	deadlineRefused := errors.New("the launcher write deadline could not be set")
 	for _, change := range []string{"unchanged", "pod deleting", "sandbox deleting", "launcher closed", "write deadline refused"} {
 		t.Run(change, func(t *testing.T) {
-			g := newRig(t, nil, withOptions(func(o *Options) { o.BootTimeout = 3 * time.Second }))
-			original := g.spawn(rootSpec(t))
+			var refuseDeadline atomic.Bool
 			spec := workerSpec(t)
+			g := newRig(t, nil, func(g *rig, o *Options) {
+				o.BootTimeout = 3 * time.Second
+				g.wrapLauncherConn = func(token claim.Token, conn net.Conn) net.Conn {
+					if token != spec.Claim {
+						return conn
+					}
+					return refusedLaunchWriteDeadline{Conn: conn, err: deadlineRefused, armed: &refuseDeadline}
+				}
+			})
+			original := g.spawn(rootSpec(t))
 			spec.TaskScope, spec.ReviewTask = true, new(true)
 			g.launcher(spec.Claim)
 			var prepared runtime.Locator
@@ -501,18 +517,14 @@ func TestNativeTaskRechecksItsPodAfterLaunchConfirmation(t *testing.T) {
 					s.SetDeletionTimestamp(&now)
 					s.SetResourceVersion(nextRigVersion())
 					return g.dyn.Tracker().Update(sandboxGVR, s, testNamespace)
-				case "launcher closed", "write deadline refused":
+				case "launcher closed":
 					session := launcherSessionOf(g, spec.Claim)
 					if session == nil {
 						t.Fatal("the selected launcher was not connected at confirmation")
 					}
-					if change == "launcher closed" {
-						session.close()
-					} else {
-						session.mu.Lock()
-						session.conn = refusedLaunchWriteDeadline{Conn: session.conn, err: deadlineRefused}
-						session.mu.Unlock()
-					}
+					session.Close()
+				case "write deadline refused":
+					refuseDeadline.Store(true)
 				}
 				return nil
 			}

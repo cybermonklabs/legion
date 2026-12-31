@@ -548,7 +548,7 @@ func (g *rig) launcherConnects(token claim.Token, name string) {
 	g.launcher(token)
 	uid := string(g.pod(name).UID)
 	g.eventually("the runtime to hold the launcher's state", func() bool {
-		_, ready := g.r.launchers.state(token, uid)
+		_, ready := g.r.launchers.State(token, uid)
 		return ready
 	})
 	g.update(g.pod(name), func(*corev1.Pod) {})

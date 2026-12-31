@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -62,17 +63,18 @@ func HandoffWaitsFor(body string) []string {
 	if json.Unmarshal([]byte(body), &object) != nil {
 		return nil
 	}
-	var members []any
-	if json.Unmarshal(object["waits_for"], &members) != nil || len(members) == 0 {
+	// The read ends at the first member that is no text. A null member is no error and leaves nil.
+	var members []*string
+	options := jsonv2.JoinOptions(json.DefaultOptionsV1(), json.ReportErrorsWithLegacySemantics(false))
+	if jsonv2.Unmarshal(object["waits_for"], &members, options) != nil || len(members) == 0 {
 		return nil
 	}
 	waits := make([]string, 0, len(members))
 	for _, member := range members {
-		wait, ok := member.(string)
-		if !ok {
+		if member == nil {
 			return nil
 		}
-		waits = append(waits, text.StorableReplacement(wait))
+		waits = append(waits, text.StorableReplacement(*member))
 	}
 	return waits
 }
@@ -155,10 +157,11 @@ type IssueAttestations struct {
 
 // StepTask is one task of an issue: what the issue's newest plan says of it, and every run of its
 // steps, in the order they ran. Needs are the tasks of that plan this task needs, each by its id,
-// as the plan node records them, [] for a task that needs none; null where the node did not record
-// them (a daemon of the release before wrote the plan, or a Dispatch of the release before took the
-// write and dropped its needs) and for a task the plan does not hold. It is a pointer, as
-// PlanTask.Needs is, so null and [] are two values of the type and not a nil and an empty slice.
+// as the plan node records them, less each need of an issue the caller cannot see, [] for a task
+// with no other; null where the node did not record them (a daemon of the release before wrote the
+// plan, or a Dispatch of the release before took the write and dropped its needs) and for a task the
+// plan does not hold. It is a pointer, as PlanTask.Needs is, so null and [] are two values of the
+// type and not a nil and an empty slice.
 // Planned are the steps that plan gives the task, in order, each with where it stands; absent for
 // a task the plan does not hold, which only its runs show. Steps are [] for a task of the plan
 // none of whose steps ran.

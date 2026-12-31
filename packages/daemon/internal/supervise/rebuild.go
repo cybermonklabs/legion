@@ -66,6 +66,7 @@ func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) (bo
 	}))
 	if err == nil {
 		m.claim.Over = over
+		m.claim.BootRelaunchCancelled = false
 	}
 	return err
 }

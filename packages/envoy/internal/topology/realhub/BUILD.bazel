@@ -33,6 +33,7 @@ go_test(
     ],  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
+        "//packages/envoy/infra/core",
         "//packages/envoy/infra/topology",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
@@ -50,6 +51,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/testcheckout",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",

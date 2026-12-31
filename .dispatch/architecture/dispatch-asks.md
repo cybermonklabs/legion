@@ -2,6 +2,7 @@
 title: Dispatch asks
 parent: dispatch-server
 depends_on:
+  dispatch-api: build
   dispatch-asks-rows: build
   dispatch-events: build
   dispatch-graph: build

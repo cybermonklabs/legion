@@ -4,7 +4,7 @@ go_library(
     name = "requests",
     srcs = [
         "airlock.go",
-        "airlock_mint.go",
+        "airlock_slots.go",
         "end_pending.go",
         "event_subscriptions.go",
         "github_app.go",
@@ -55,7 +55,6 @@ go_library(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/wake",
         "//packages/envoy/internal/cipher/wire",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/metrics",

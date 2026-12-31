@@ -87,8 +87,9 @@ func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
 	  when 'issue' then exists (select from issues i where i.key = s.id and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)
 	  when 'document' then exists (select from artifacts a
 	    join projects p on p.key = a.project_key
-	    join document_search d on d.artifact_id = a.id
-	    where a.id = ` + store.CastableUUID("s.id") + ` and a.kind = 'doc'
+	    where a.id = ` + store.CastableUUID("s.id") + `
+	      and (a.kind = 'doc' and exists (select from document_search d where d.artifact_id = a.id)
+	           or a.kind = 'file' and exists (select from file_text f where f.artifact_id = a.id and f.state = 'text'))
 	      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 	      and ` + projects.ofReadableBy("a.project_key", viewer) + ` offset 0)
 	  when 'comment' then exists (select from comments c
@@ -159,11 +160,11 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 		}
 		if titles && searchBM25Named(kind) {
 			named = append(named, kind)
-			scans = append(scans, searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked))
+			scans = append(scans, searchBM25RankedTitleScan(kind, label, filters, nameQuery, ranked))
 		}
 	}
 	if len(named) > 0 {
-		scans = append(scans, searchBM25FewTitlesScan(named, anyWord, unkinded, nameQuery, few))
+		scans = append(scans, searchBM25FewTitlesScan(named, label, unkinded, nameQuery, few))
 	}
 	var lists []string
 	if len(scans) > 0 {
@@ -470,18 +471,18 @@ func searchBM25TermWeight(tf, dl, avgdl string) string {
 	return `(` + tf + ` * 2.2 / (` + tf + ` + 1.2 * (0.25 + 0.75 * (` + dl + `) / ` + avgdl + `)))`
 }
 
-func searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked string) string {
+func searchBM25RankedTitleScan(kind, label, filters, nameQuery, ranked string) string {
 	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, false as body, null::float8 as score
    from search_items s
   where s.kind = %[1]s and %[2]s and s.name <> ''
     and %[3]s
     and to_tsvector('english', s.name) @@ plainto_tsquery('english', %[5]s)%[4]s
   order by s.name <@> to_bm25query(%[5]s, %[6]s)
-  limit %[7]d)`, store.QuoteLiteral(kind), anyWord, ranked, filters, nameQuery,
+  limit %[7]d)`, store.QuoteLiteral(kind), label, ranked, filters, nameQuery,
 		store.QuoteLiteral(searchBM25KindNameIndex(kind)), contracts.SearchKindDepth)
 }
 
-func searchBM25FewTitlesScan(named []string, anyWord, filters, nameQuery, few string) string {
+func searchBM25FewTitlesScan(named []string, label, filters, nameQuery, few string) string {
 	kinds := ""
 	if len(named) < searchBM25NamedKinds {
 		quoted := make([]string, len(named))
@@ -496,7 +497,7 @@ func searchBM25FewTitlesScan(named []string, anyWord, filters, nameQuery, few st
     and %[2]s
     and %[3]s%[4]s and s.name <> ''
     and to_tsvector('english', s.name) @@ plainto_tsquery('english', %[5]s)%[6]s)`,
-		searchBM25EveryWordNames(nameQuery, "n.ctid"), few, kinds, anyWord, nameQuery, filters)
+		searchBM25EveryWordNames(nameQuery, "n.ctid"), few, kinds, label, nameQuery, filters)
 }
 
 var searchBM25NamedKinds = func() int {
@@ -589,7 +590,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds Sear
     join artifacts a on a.id = ` + store.CastableUUID("b.id") + `
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
-   where b.kind = 'document' and a.kind = 'doc'`
+   where b.kind = 'document' and (a.kind = 'doc' or a.kind = 'file')`
 	comment := `
   select 'comment' as kind, b.list, c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
          null::text, null::text[],
@@ -636,6 +637,10 @@ func searchNamedKeyMeets(matches string) string {
 }
 
 func searchBM25Fused(addIssues bool, window searchWindow) string {
+	return searchBM25FusedAs(addIssues, window, "fused")
+}
+
+func searchBM25FusedAs(addIssues bool, window searchWindow, fused string) string {
 	added := ""
 	if addIssues {
 		added = fmt.Sprintf(`
@@ -665,7 +670,7 @@ documents_best as (
    where d.kind = 'document' and l.issue_key is not null
    order by l.issue_key, d.score desc, l.id
 ),
-fused as (
+%[4]s as (
   select f.kind, f.id, f.own_lead,
          case when f.kind = 'issue'
               then greatest(f.score, coalesce(b.score + %[2]g, 0))
@@ -675,7 +680,7 @@ fused as (
     from fused_lists f
     left join documents_best b on f.kind = 'issue' and b.issue_key = f.id%[3]s
 ),
-`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument, added)
+`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument, added, fused)
 }
 
 func searchIssueAddedFilters(window searchWindow) string {
@@ -768,6 +773,10 @@ func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, e
 }
 
 func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds SearchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
+	return searchBM25KeywordCandidates(projects, window, kinds, exclude, p) + searchBM25FusedPage(projects, window, kinds, p, missing)
+}
+
+func searchBM25KeywordCandidates(projects searchProjectScope, window searchWindow, kinds SearchKinds, exclude string, p searchBM25Params) string {
 	return searchBM25Top(p) + searchKindsCTE(searchBM25Legs(projects, window, kinds), exclude, p.seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
@@ -775,7 +784,7 @@ func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds
 legs as (
   select * from ranked where pos <= $7
 ),
-` + searchBM25FusedPage(projects, window, kinds, p, missing)
+`
 }
 
 func searchBM25FusedPage(projects searchProjectScope, window searchWindow, kinds SearchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
@@ -799,6 +808,10 @@ const searchBM25LegsUnique = `legs_unique as (
 `
 
 func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds SearchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
+	return searchBM25MeaningCandidates(projects, window, kinds, meaningKinds, exclude, p) + searchBM25FusedPage(projects, window, kinds, p, missing)
+}
+
+func searchBM25MeaningCandidates(projects searchProjectScope, window searchWindow, kinds, meaningKinds SearchKinds, exclude string, p searchBM25Params) string {
 	var arms strings.Builder
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
 	for index, kind := range SearchIndexedKinds {
@@ -816,7 +829,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
-` + searchOwnWindowLegs(kinds, p.seen, "issue_author") + searchBM25FusedPage(projects, window, kinds, p, missing)
+` + searchOwnWindowLegs(kinds, p.seen, "issue_author")
 }
 
 const searchFlagWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v(!&|<])(--[-]*[!&|()<]*[^- \t\n\r\f\v"!&|()<](?:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<])?)([()!&|<]*)(?=[ \t\n\r\f\v"]|$)', '\1"\2"\3', 'g')`

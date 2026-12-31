@@ -6,9 +6,9 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -123,7 +122,7 @@ func (startup *startupState) configureRuntime() {
 	hedge, keepWarm := newQueryHedge(boot.Embedder, embedder), newKeepWarmTarget(boot.Embedder, embedder)
 
 	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
-	answerer, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
+	answerer, changeWriter, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
 	if err != nil {
 		slog.Error("dispatch: build the answerer", "error", err)
 		startup.exitBoot()
@@ -139,7 +138,6 @@ func (startup *startupState) configureRuntime() {
 	startup.runner.startJob(jobGitHubCallReceipts, func() { gitHubCalls.ReceiptStream().Run(ctx) })
 	gitHubConditional := githubapp.NewConditionalReads()
 
-	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
 		WebDistDir:     webDistDir,
@@ -161,13 +159,13 @@ func (startup *startupState) configureRuntime() {
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
-		AgentPublisher: agentPublisher,
+		PostsDepsInput: api.PostsDepsInput{AgentPublisher: agentPublisher, SessionCopyForm: boot.SessionCopyForm},
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
-		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
+	slog.Info("dispatch: session copies on Dispatch's own form", "enabled", bool(boot.SessionCopyForm))
 	if keepWarm != nil {
 		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
 	}
@@ -186,6 +184,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	if answerer != nil {
 		built.Answerer = answerer
+		built.ChangeWriter = changeWriter
 		built.AnswerModel = boot.Writing.CommandBarModel.Deployment
 	}
 	if boot.PodView.Enabled() {
@@ -204,6 +203,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	built.BrokerTokens = brokerTokens
 	database.Pool.RegisterGitHubGraphQLMetrics(met)
+	database.Pool.RegisterTurnMetrics(met)
 	registerStreamMetric(met, startup.presence)
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
@@ -227,7 +227,6 @@ func (startup *startupState) configureRuntime() {
 	startup.keepWarm = keepWarm
 	startup.githubRatePublications = newGitHubRatePublications(met)
 	startup.gitHubConditional = gitHubConditional
-	startup.answersLatency = answersLatency
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.shares = shares
@@ -287,6 +286,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.InvocationsDeclared = boot.InvocationsDeclared
+	built.ConversationTreeOff = boot.ConversationTreeOff
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.AllowOmittedArchitectSession = !boot.RequireOutsideTaskSession
 	built.OutageIssueProjects = boot.OutageIssueProjects

@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -317,14 +318,13 @@ func decodeStoredState(doc *crdt.Doc, state []byte) error {
 }
 
 func (s *Service) bootstrapLoadedState(room string, doc *crdt.Doc, state []byte) (err error) {
+	doc.SetFormatCleanup(false)
 	if len(state) == 0 {
 		return nil
 	}
 	if s.bootstrapping != nil {
 		s.bootstrapping(room, state)
 	}
-	doc.SetFormatCleanup(false)
-	defer doc.SetFormatCleanup(true)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("decode room %q: %w: %v", room, errLoadPanic, recovered)
@@ -388,6 +388,14 @@ func (s *Service) allowInjectOf(ctx context.Context, info websocket.InjectInfo, 
 		return ErrIssueClosed
 	}
 	return nil
+}
+
+type loadRendering struct {
+	admissionRendering
+	schema    pmdoc.Schema
+	askBlocks map[string]struct{}
+	blocks    []roomBlock
+	err       error
 }
 
 func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc) (err error) {
@@ -458,17 +466,32 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if value, ok := s.roomLoads.Load(room); ok {
 		size, rendered = value.(*roomLoad).takeLoaded()
 	}
-	var renderErr error
-	if rendered.tree == nil || rendered.rendering == nil {
-		rendered.tree, renderErr = treeOf(doc)
-		if renderErr == nil {
-			if s.admissionRendered != nil {
-				s.admissionRendered(room)
+	loaded, err := underOneSchema(ctx, func(_ context.Context, schema pmdoc.Schema) (loadRendering, error) {
+		attempt := loadRendering{admissionRendering: rendered, schema: schema}
+		if attempt.tree == nil || !attempt.rendering.madeUnder(schema) {
+			attempt.tree, attempt.err = treeOf(doc)
+			if attempt.err == nil {
+				if s.admissionRendered != nil {
+					s.admissionRendered(room)
+				}
+				attempt.rendering, attempt.err = layoutRenderingOf(schema, attempt.tree)
 			}
-			rendered.rendering, renderErr = layoutRenderingOf(rendered.tree)
 		}
+		if attempt.tree != nil {
+			attempt.askBlocks = askBlockIDs(attempt.tree)
+		}
+		if attempt.err == nil {
+			attempt.blocks = blocksWithAsks(doc, attempt.tree)
+		}
+		return attempt, schemaMovedFrom(schema)
+	})
+	if err != nil {
+		return err
 	}
-	var askBlocks map[string]struct{}
+	if s.afterLoadRendered != nil {
+		s.afterLoadRendered(room)
+	}
+	rendered, schema, renderErr := loaded.admissionRendering, loaded.schema, loaded.err
 	switch {
 	case errors.Is(renderErr, ErrDocOutsideSchema):
 		s.log().Warn("dispatch: loaded document outside Proof schema; a replacement from markdown repairs it", "room", room, "error", LoggedError(renderErr))
@@ -476,8 +499,6 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		s.log().Warn("dispatch: loaded document holding an element this build cannot read; another build may serve it", "room", room, "error", LoggedError(renderErr))
 	case renderErr != nil:
 		return renderErr
-	default:
-		askBlocks = askBlockIDs(rendered.tree)
 	}
 	s.countResidentBytes(counted, int64(size))
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
@@ -489,10 +510,12 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if s.afterLoadDeletesVerified != nil {
 		s.afterLoadDeletesVerified(room)
 	}
-	if issue, err = s.roomReread.readAtLoad(ctx, rooms, room, issue); err != nil {
+	issue, gone, err := s.roomReread.readAtLoad(ctx, rooms, room, issue)
+	if err != nil {
 		return err
 	}
 	state := s.lockState(room)
+	settlementLoads := state.settleWarming > 0
 	state.recordIssueLocked(issue)
 	if isSettlementLoad(ctx) && state.liveWriter == nil {
 		state.warmed = &warmedRoom{doc: doc, load: counted}
@@ -500,19 +523,22 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if value, ok := s.preloads.LoadAndDelete(room); ok {
 		value.(*preloadedDocument).release()
 	}
-	if askBlocks == nil {
+	if rendered.tree == nil {
 		state.askBlocks = nil
 	} else {
-		state.observeAskBlocks(askBlocks, nil)
+		state.observeAskBlocks(loaded.askBlocks, nil)
 	}
-	if state.failed == nil && owed && !state.settleWarming {
+	if state.failed == nil && owed && !settlementLoads {
 		s.scheduleSettleLocked(room, state)
 	}
 	s.unlockState(room, state)
-	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, rendered.tree, renderErr)
+	if gone && !settlementLoads {
+		s.roomReread.roomRemoved(ctx, room)
+	}
+	rendering := s.keepRendering(room, doc, doc.OpenUpdateLog(), rendered.rendering, loaded.blocks, renderErr, schema)
 	instance := s.keepInstance(room, doc, counted, retired, refused, deletes)
 	rendering.cursor, rendering.instance = &instance.cursor, instance
-	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (bool, bool, bool) {
+	rendering.classify = func(logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks readAsks) (bool, bool, bool) {
 		return s.classifyDrained(room, instance, logged, seq, contentChanged, asks)
 	}
 	rendering.dropLogBase(doc)
@@ -620,7 +646,7 @@ func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 
 var errUnobservedCommit = errors.New("the document's room holds a commit no observer saw, which no store will hold")
 
-func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks map[string]struct{}) (settles, changed, local bool) {
+func (s *Service) classifyDrained(room string, instance *roomInstance, logged crdt.LoggedUpdate, seq uint64, contentChanged bool, asks readAsks) (settles, changed, local bool) {
 	if logged.Unobserved {
 		instance.failDelivery(errUnobservedCommit)
 		instance.cursor.dropRefused()
@@ -667,10 +693,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		s.listRepair(instance, seq, repair.slot)
 		return false, false, false
 	}
-	var attributed map[string]model.Actor
-	if asks != nil {
-		attributed = s.observeAskBlocksForUpdate(room, asks, logged.Origin)
-	}
+	attributed := s.observeAskBlocksForUpdate(room, asks, logged.Origin)
 	class.durable = true
 	if contentChanged {
 		class.credit = s.creditContentChange(room, logged.Origin, &instance.hold, attributed)
@@ -705,8 +728,8 @@ func soleWriter(state *roomState) (sole *model.Actor, ambiguous bool) {
 	return sole, ambiguous
 }
 
-func (s *Service) observeAskBlocksForUpdate(room string, askBlocks map[string]struct{}, origin any) map[string]model.Actor {
-	if askBlocks == nil {
+func (s *Service) observeAskBlocksForUpdate(room string, asks readAsks, origin any) map[string]model.Actor {
+	if asks.ids == nil {
 		return nil
 	}
 	state := s.lockState(room)
@@ -719,7 +742,10 @@ func (s *Service) observeAskBlocksForUpdate(room string, askBlocks map[string]st
 	} else {
 		author = sole
 	}
-	return state.observeAskBlocks(askBlocks, author)
+	if asks.partial {
+		return state.observeMoreAskBlocks(asks.ids, author)
+	}
+	return state.observeAskBlocks(asks.ids, author)
 }
 
 func (s *Service) originCreditsNoOne(origin any) bool {

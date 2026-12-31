@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -1052,7 +1053,7 @@ func TestRelaunchKeepsADriftedPodAndReplacesASuspendedSandboxs(t *testing.T) {
 			r2 := secondRuntime(t, g, func(o *Options) { o.Image = tc.pinned })()
 			g.connectRunning(spec.Claim, loc.Sandbox.Generation)
 			g.eventually("the role's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(spec.Claim, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(spec.Claim, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			if tc.suspended {
@@ -1193,7 +1194,7 @@ func TestAResumeIntoAKeptPodRecordedAtAnotherContractInstallsThePinnedPair(t *te
 			})()
 			g.connectRunning(spec.Claim, loc.Sandbox.Generation)
 			g.eventually("the role's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(spec.Claim, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(spec.Claim, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			holdContract(t, g, r2, loc.Sandbox.Name, tc.contract)
@@ -1266,10 +1267,8 @@ func TestAReplacementGenerationOutlivesTheKilledInstancesTerminatedStatus(t *tes
 	name := SandboxName(workerToken)
 	killed := g.spawn(workerSpec(t))
 
-	g.r.launchers.mu.Lock()
-	session := g.r.launchers.sessions[workerToken]
-	g.r.launchers.mu.Unlock()
-	session.close()
+	session := launcherSessionOf(g, workerToken)
+	session.Close()
 	g.update(g.pod(name), func(p *corev1.Pod) {
 		for i := range p.Status.ContainerStatuses {
 			if p.Status.ContainerStatuses[i].Name == workerContainer {
@@ -1876,7 +1875,7 @@ func TestAFailedLauncherBindingReadNeverLeavesASupervisedRoleChildRunning(t *tes
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
 	}
-	state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+	state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 	}
@@ -2002,7 +2001,7 @@ func TestAPrepareRefusalOnResumeNeverLeavesASupervisedRoleChildRunning(t *testin
 			if recorded, found := g.r.recorded(spec.Claim); found {
 				t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
 			}
-			state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+			state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 			if !connected || state.Child != nil {
 				t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 			}
@@ -2032,7 +2031,7 @@ func TestASpecBuilderRefusalOnResumeNeverLeavesASupervisedRoleChildRunning(t *te
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
 	}
-	state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+	state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 	}
@@ -2079,7 +2078,7 @@ func TestASpawnRefusalForAnUnregisteredClaimNeverLeavesItsChildRunning(t *testin
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
 	}
-	state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+	state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 	}
@@ -2133,7 +2132,7 @@ func TestAStartWhoseAnswerIsDelayedPastItsDeadlineIsStoppedBeforeResumeReturns(t
 				prev = &first
 			}
 			g.eventually("the runtime to hold the scripted launcher's first state", func() bool {
-				_, ready := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+				_, ready := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 				return ready
 			})
 			fc := clocktest.New(rigNow)
@@ -2154,10 +2153,10 @@ func TestAStartWhoseAnswerIsDelayedPastItsDeadlineIsStoppedBeforeResumeReturns(t
 				t.Errorf("runtime still records %s after the failed Resume", recorded.Incarnation)
 			}
 			g.eventually("the launcher to report generation 2 ended", func() bool {
-				state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+				state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 				return connected && state.LastExit != nil && state.LastExit.Generation == 2
 			})
-			state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+			state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 			if !connected || state.Child != nil || state.LastExit == nil || state.LastExit.Generation != 2 {
 				t.Fatalf("launcher after the delayed Start = connected=%t state=%+v, want generation 2 ended", connected, state)
 			}
@@ -2181,7 +2180,7 @@ func TestAnOKStartAnswerNamingAnotherGenerationIsStoppedNotTakenAsARefusal(t *te
 	if stop := misanswering.stop(t, 2); stop.Generation != 2 {
 		t.Fatalf("Stop = generation %d, want the Start's generation 2", stop.Generation)
 	}
-	var refused startRefusal
+	var refused launcherconn.StartRefusal
 	if err == nil || errors.As(err, &refused) || !strings.Contains(err.Error(), "answered OK naming generation 1") {
 		t.Fatalf("Resume = %v, want the mismatched answer as an unknown outcome, not a refusal", err)
 	}
@@ -2189,10 +2188,10 @@ func TestAnOKStartAnswerNamingAnotherGenerationIsStoppedNotTakenAsARefusal(t *te
 		t.Errorf("runtime still records %s after the failed Resume", recorded.Incarnation)
 	}
 	g.eventually("the launcher to report generation 2 ended", func() bool {
-		state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+		state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 		return connected && state.LastExit != nil && state.LastExit.Generation == 2
 	})
-	if state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID); !connected || state.Child != nil {
+	if state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID); !connected || state.Child != nil {
 		t.Fatalf("launcher after the mismatched answer = connected=%t state=%+v, want no child", connected, state)
 	}
 }
@@ -2237,7 +2236,7 @@ func TestAReleaseEndsWithoutTheLaunchersProofOnlyOnceTheGenerationHasExited(t *t
 			launcher.stopRefusal.Store("the launcher's refusal")
 			launcher.exited.Store(exited)
 			g.eventually("the runtime to hold the scripted launcher's first state", func() bool {
-				state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+				state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			if err := g.r.Release(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &first}); (err == nil) != exited {
@@ -2254,7 +2253,7 @@ func TestAReleaseEndsWithoutTheLaunchersProofOnlyOnceTheGenerationHasExited(t *t
 type scriptedStartLauncher struct {
 	stopRefusal atomic.Value
 	exited      atomic.Bool
-	session     *launcherSession
+	session     *launcherconn.Session
 	starts      chan shimwire.LauncherStart
 	stops       chan shimwire.LauncherStop
 }
@@ -2270,18 +2269,16 @@ func (g *rig) scriptedStartLauncherOver(
 	token claim.Token, running uint64, answer func(shimwire.LauncherStart) *shimwire.LauncherStartResult, wrap func(net.Conn) net.Conn,
 ) *scriptedStartLauncher {
 	g.t.Helper()
-	g.r.launchers.mu.Lock()
-	old := g.r.launchers.sessions[token]
-	g.r.launchers.mu.Unlock()
+	old := launcherSessionOf(g, token)
 	if old != nil {
-		old.close()
+		old.Close()
 	}
 	server, client := net.Pipe()
 	if wrap != nil {
 		server = wrap(server)
 	}
 	pod := g.pod(SandboxName(token))
-	session := g.r.launchers.accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
+	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "scripted-" + string(token), PodUID: string(pod.UID), ResumesBySession: g.resumesBySession,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })

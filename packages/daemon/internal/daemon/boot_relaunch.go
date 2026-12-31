@@ -55,6 +55,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 		go func() {
 			defer releasing.Done()
 			l.release = s.releaseUnfinishedClaim(pg.Worker(ctx, pg.ClassSupervise), l.token, l.m)
+			l.generation = l.m.Published().Generation
 		}()
 	}
 	releasing.Wait()
@@ -74,27 +75,34 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 	}
 	s.placeRelaunches(launches)
 	var launching sync.WaitGroup
-	refused := map[claim.Token]*wakepace.Place{}
 	for _, l := range launches {
 		if l.release == releaseRefused {
-			refused[l.token] = l.place
 			continue
 		}
 		launching.Add(1)
 		go func() {
 			defer launching.Done()
-			var ev supervise.Event = supervise.RequestSpawn{Claim: l.token, Place: l.place, Unfinished: true}
+			var ev supervise.Event = supervise.RequestSpawn{Claim: l.token, Place: l.place, Unfinished: true, UnfinishedGeneration: new(l.generation)}
 			if l.death {
 				ev = supervise.RecordedDeath{Claim: l.token, Generation: l.generation, Place: l.place}
 			} else {
 				s.log.Warn("supervise: launching again a launch the previous daemon did not finish", "claim", l.token)
 			}
 			if err := l.m.Handle(pg.Worker(ctx, pg.ClassSupervise), ev); err != nil {
-				s.supervisor.decisionFailed(l.token, fmt.Sprintf("%T", ev), err, "supervise: launch again a launch the previous daemon held")
+				retry := s.supervisor.decisionFailed(l.token, fmt.Sprintf("%T", ev), err, "supervise: launch again a launch the previous daemon held")
+				if retry && !l.death && l.m.Published().BootRelaunchOwed {
+					l.release, l.place = releaseRefused, nil
+				}
 			}
 		}()
 	}
 	launching.Wait()
+	refused := map[claim.Token]*wakepace.Place{}
+	for _, l := range launches {
+		if l.release == releaseRefused {
+			refused[l.token] = l.place
+		}
+	}
 	return refused
 }
 
