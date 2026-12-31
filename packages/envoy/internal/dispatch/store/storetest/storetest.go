@@ -2058,8 +2058,8 @@ func connectPostgres(server url.URL, application, what string, end time.Time, bo
 	return conn, nil
 }
 
-// postgresConfig is the configuration of a connection connectPostgres opens, for a caller that
-// adds to it.
+// postgresConfig is the configuration of a connection connectPostgres opens, with the advisory-lock
+// registry's tracing and write clock (advisorystore.TraceConn), for a caller that adds to it.
 func postgresConfig(server url.URL, application, what string, end time.Time, bounded bool) (*pgx.ConnConfig, error) {
 	connect, err := testdb.WithConnectEnd(databaseURL(server, "postgres"), end, bounded)
 	if err != nil {
