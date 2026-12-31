@@ -178,7 +178,7 @@ func (s *Service) ConnectedActors(artifactID string) []model.Actor {
 	return s.connectedActors(artifactID)
 }
 
-func (s *Service) AskBlockAttributes(ctx context.Context, artifactID string) (map[string]map[string]any, error) {
+func (s *Service) AskBlockAttributes(ctx context.Context, artifactID string) (map[string]pmdoc.BlockValues, error) {
 	if s.hooks == nil {
 		return nil, ErrTestHooksOff
 	}
@@ -186,7 +186,7 @@ func (s *Service) AskBlockAttributes(ctx context.Context, artifactID string) (ma
 	if err != nil {
 		return nil, err
 	}
-	blocks := map[string]map[string]any{}
+	blocks := map[string]pmdoc.BlockValues{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		id := node.ID()
 		if _, repeated := blocks[id]; !pmdoc.TypeWaitsOnPerson(node.Type) || repeated {

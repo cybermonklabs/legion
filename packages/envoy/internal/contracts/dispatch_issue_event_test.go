@@ -29,6 +29,16 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			untouched: `{"cause":"cancelled"}`,
 		},
 		{
+			name: "issue that a visible one stopped, with a cause that names a hidden one", kind: "issue.stopped",
+			hidden:    `{"by":"PUB-2","by_seq":1,"cause":{"issue":"PRIV-1"},"reason":"PRIV-1 closed"}`,
+			untouched: `{"by":"PUB-2","by_seq":1}`,
+		},
+		{
+			name: "issue that a visible one stopped, with a cause that is a list", kind: "issue.stopped",
+			hidden:    `{"by":"PUB-2","cause":[{"issue":"PRIV-1"}],"reason":"PRIV-1 closed"}`,
+			untouched: `{"by":"PUB-2"}`,
+		},
+		{
 			name: "issue folded into a hidden one", kind: "issue.closed",
 			hidden:    `{"key":"PUB-1","close":{"kind":"folded","folded_into":"PRIV-2","reason":"PRIV-2 has it"},"status":"done"}`,
 			untouched: `{"key":"PUB-1","close":{"kind":"folded"},"status":"done"}`,
@@ -62,7 +72,7 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 				if err := json.Unmarshal([]byte(stored), &payload); err != nil {
 					t.Fatal(err)
 				}
-				projected, err := ProjectableDispatchEvent(test.kind).Apply(json.RawMessage(stored), payload, sees, func() bool { return true }, nil)
+				projected, err := ProjectableDispatchEvent(test.kind).Apply(json.RawMessage(stored), payload, sees, func() bool { return true }, func() bool { return true }, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -98,7 +108,7 @@ func TestACutKindIsNamedOnlyToAReaderOfEveryProject(t *testing.T) {
 				t.Fatal(err)
 			}
 			projected, err := ProjectableDispatchEvent("comment.created").Apply(json.RawMessage(cut), payload,
-				func(string) bool { return true }, reader.seesEverything, nil)
+				func(string) bool { return true }, func() bool { return true }, reader.seesEverything, nil)
 			if err != nil || string(projected) != reader.want {
 				t.Errorf("the event is replaced by %q (%v), want %q", projected, err, reader.want)
 			}

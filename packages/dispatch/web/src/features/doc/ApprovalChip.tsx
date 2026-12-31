@@ -2,13 +2,13 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
-  api,
   apiErrorMessage,
   type CreateArtifactReviewInput,
   createArtifactReviewRequest,
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
+import { artifactReviewsQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
@@ -23,8 +23,6 @@ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
-  focusBorder,
-  growingField,
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
@@ -99,7 +97,6 @@ const ON_PAGE = {
   heading: pageInkText,
   pending: pageQuietText,
   reason: pageMutedText,
-  reasonBox: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
   refusal: pageQuietText,
   review: pageInkText,
 } as const;
@@ -144,7 +141,7 @@ function approvalScope(approval: ArtifactApproval): string {
   return ` of ${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
 }
 
-function ReviewsDialog({
+export function ReviewsDialog({
   artifactId,
   issueKey,
   onClose,
@@ -155,10 +152,7 @@ function ReviewsDialog({
 }): ReactNode {
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   const page = usePageWords();
-  const reviews = useQuery({
-    queryFn: () => api.listArtifactReviews(artifactId),
-    queryKey: ["artifact-reviews", artifactId],
-  });
+  const reviews = useQuery(artifactReviewsQuery(artifactId));
 
   return (
     <>
@@ -287,9 +281,7 @@ function RequestChangesDialog({
           </h2>
           {}
           <MentionField
-            className={`text-sm ${growingField}`}
             body={reason}
-            fieldClassName={page === null ? undefined : ON_PAGE.reasonBox}
             fieldRef={(handle) => {
               textareaRef.current = handle?.textarea() ?? null;
             }}
@@ -307,6 +299,7 @@ function RequestChangesDialog({
               })
             }
             project={project}
+            start="noteTwoByTouch"
             writing={dispatchWritingBox("approval-reason", "approval-reason")}
           />
           {late === undefined || onStop === undefined ? null : (
@@ -386,8 +379,6 @@ export interface ApprovalChipProps {
   keepActionsTogether?: boolean;
   size?: "compact" | "default";
   onReviewed?(): void;
-  onReviewSent?(): void;
-  onReviewFailed?(): void;
 }
 
 interface DocumentReview {
@@ -403,8 +394,6 @@ export function ApprovalChip({
   artifact,
   keepActionsTogether = false,
   layout = "inline",
-  onReviewFailed,
-  onReviewSent,
   onReviewed,
   size = "default",
   variant = "list",
@@ -446,7 +435,6 @@ export function ApprovalChip({
           press: at,
         });
       }
-      onReviewFailed?.();
     },
     onKeptError: (error, write) => {
       const at = pressOfKeptRetry(queryClient, write.id, refusalSurface, formRefusalVersions);
@@ -671,7 +659,6 @@ export function ApprovalChip({
                   setKeptRefusal(null);
                   setFormRefusal(formRefusalKey, undefined);
                   if (page !== null) sendWatched("approved");
-                  onReviewSent?.();
                   const chip = chipRef.current;
                   review.mutate({
                     artifact,
@@ -749,7 +736,6 @@ export function ApprovalChip({
             submitGuard.guard(() => {
               setKeptRefusal(null);
               sendWatched("changes_requested");
-              onReviewSent?.();
               review.mutate({
                 artifact,
                 input: { reason, state: "changes_requested" },

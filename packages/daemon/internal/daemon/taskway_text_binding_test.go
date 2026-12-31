@@ -121,7 +121,7 @@ func TestAPlanChangedBeforeTextBindingIsLoggedAndRetriedFromANewSnapshot(t *test
 	}
 	retryErr := err
 	applied := make(chan error, 1)
-	q, err := newTaskIssueQueue(w, board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	q, err := newTaskIssueQueue(w, board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		err := w.runSelectedTask(ctx, board, snapshot, slot, snapshot.Attempts[0])
 		applied <- err
 		return err
@@ -210,7 +210,10 @@ func TestTaskCustodyRefusalsNameTheLaunchAndDispatchMessageOnce(t *testing.T) {
 				rig := newTaskNoticeRig(t, givesWork, []store.SavedTaskLaunch{row})
 				rig.authority.err = refused
 				rig.notices.log = log
-				run = rig.pass
+				run = func() {
+					rig.at = rig.at.Add(taskNoticeLongest)
+					rig.pass()
+				}
 			}
 			run()
 			run()

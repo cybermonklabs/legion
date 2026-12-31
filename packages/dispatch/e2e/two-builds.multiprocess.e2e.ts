@@ -56,7 +56,15 @@ import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
-import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
+import {
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  test,
+} from "./test";
 import { PNG_RED } from "./tiny-pictures";
 import {
   type Dist,
@@ -68,6 +76,7 @@ import {
 } from "./two-builds-pair";
 import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
 import { signIn } from "./users";
+import { testTone } from "./wav-fixture";
 
 const webDists: Record<DispatchProcess, string> = { a: webDistOf("a"), b: webDistOf("b") };
 
@@ -170,6 +179,7 @@ interface Seeded {
   readonly issue: string;
   readonly issueArtifact: string;
   readonly issueFile: string;
+  readonly issueTone: string;
   readonly priority: string;
   readonly treeIssue: string;
   readonly treePost: string;
@@ -213,7 +223,7 @@ async function seedTree(): Promise<Pick<Seeded, "treeIssue" | "treePost" | "tree
   };
 }
 
-async function seedEveryRoute(): Promise<Seeded> {
+async function seedEveryRoute(dist: Dist): Promise<Seeded> {
   expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
   expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
   await setModelRules([
@@ -268,6 +278,11 @@ async function seedEveryRoute(): Promise<Seeded> {
     bytes: new TextEncoder().encode("Text served by the other build.\n"),
     contentType: "text/plain",
     name: "rollout.txt",
+  });
+  const issueTone = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(testTone()),
+    contentType: "audio/wav",
+    name: "rollout.wav",
   });
   const document = await createProjectDocument("CORE", {
     content: `# Handbook\n\n${shown.document}\n`,
@@ -344,6 +359,17 @@ async function seedEveryRoute(): Promise<Seeded> {
   );
   const agentArtifact = await uploadAgentPicture(session.session_id, "shot.png");
   await seedDeliverySettings();
+  if (hasChunk(dist, "DeliveryPage")) {
+    await sql(
+      `INSERT INTO delivery_pull_requests (
+         repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
+       ) VALUES
+         ('acme/widgets', 1, 'feat: a shipped widget', 'https://github.com/acme/widgets/pull/1', 'octocat',
+          '2024-06-01T00:00:00Z', '2024-06-01T01:00:00Z', 12, 3, false, null, ARRAY[]::text[], false),
+         ('acme/widgets', 2, 'fix: a waiting widget', 'https://github.com/acme/widgets/pull/2', 'octocat',
+          '2024-06-01T02:00:00Z', '2024-06-01T03:00:00Z', 4, 1, true, null, ARRAY[]::text[], false)`
+    );
+  }
   return {
     agentArtifact,
     broadcast: broadcast.id,
@@ -352,6 +378,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
+    issueTone: issueTone.artifact.slug,
     priority: priority.id,
     ...(await seedTree()),
   };
@@ -400,6 +427,8 @@ async function pressFor(page: Page, visit: Visit): Promise<void> {
   }
 }
 
+const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
+
 const highlighterWorker = /^\/assets\/code-highlighting\.worker-[A-Za-z0-9_-]+\.js$/;
 
 function highlightsCode(dist: Dist): boolean {
@@ -413,6 +442,12 @@ const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
 const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
 const goingCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
+
+function hasChunk(dist: Dist, name: string): boolean {
+  return [...dist.files.keys()].some(
+    (path) => path.startsWith(`/assets/${name}-`) && path.endsWith(".js")
+  );
+}
 
 const tooltipPopupChunk = /^\/assets\/TooltipPopup-[A-Za-z0-9_-]+\.js$/;
 
@@ -430,18 +465,46 @@ function treeRow(page: Page, row: string): Locator {
 
 const agentImagesChunk = /^\/assets\/agent-images-[A-Za-z0-9_-]+\.js$/;
 
+const membersChunk = /^\/assets\/MembersSection-[A-Za-z0-9_-]+\.js$/;
+
+async function asAdministrator(context: BrowserContext): Promise<void> {
+  await context.route("**/api/v2/me", (route) =>
+    route.fulfill({
+      json: {
+        admin: true,
+        cut: null,
+        kind: "user",
+        member_kind: "full",
+        person: "alice",
+        project: null,
+        project_scope: null,
+        scopes: [],
+        service: null,
+        session: null,
+        sign_in_required: false,
+      },
+    })
+  );
+  await context.route("**/api/v2/members?*", (route) =>
+    route.fulfill({ json: { items: [], limit: 100, offset: 0, total: 0 } })
+  );
+}
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
   const drawsPictures = [...dist.files.keys()].some((file) => agentImagesChunk.test(file));
+  const drawsMedia = [...dist.files.keys()].some((file) => /\/MediaView-[^/]+\.js$/.test(file));
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
+  const deliveryPage = hasChunk(dist, "DeliveryPage");
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
   const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
   const threadsTab = [...dist.files.keys()].some((file) => threadsTabChunk.test(file));
+  const members = [...dist.files.keys()].some((file) => membersChunk.test(file));
   const drawsTree = [...dist.files.keys()].some((file) => conversationTreeChunk.test(file));
   const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
   return [
@@ -694,6 +757,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: `${issue}/artifacts/${seed.issueFile}`,
     },
+    ...(drawsMedia
+      ? [
+          {
+            route: "/issues/:key/*" as const,
+            shows: (page: Page) => [
+              page.getByRole("heading", { name: "rollout.wav" }),
+              page.locator("audio[controls][data-file-view-drawn]"),
+            ],
+            url: `${issue}/artifacts/${seed.issueTone}`,
+          },
+        ]
+      : []),
     {
       addsNoAsset: true,
       route: "/issues/:key/*",
@@ -807,22 +882,52 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/credentials/machine",
     },
     {
-      addsNoAsset: true,
       route: "/settings",
-      shows: (page) => [heading(page, "Settings")],
+      shows: (page) => [
+        heading(page, "Settings"),
+        ...(members ? [page.getByRole("heading", { exact: true, level: 2, name: "Members" })] : []),
+      ],
       url: "/settings",
     },
     {
       after: async (page) => {
-        if (!prList) return;
-        await page.getByRole("button", { exact: true, name: "List" }).click();
-        await expect(page.getByRole("table", { name: "Merged pull requests" })).toBeVisible();
+        if (!deliveryPage) await expect(page).toHaveURL((url) => url.pathname === "/");
+        if (prList || deliveryPage) {
+          await page.getByRole("button", { exact: true, name: "List" }).click();
+        }
+        if (prList) {
+          await expect(page.getByRole("table", { name: "Merged pull requests" })).toBeVisible();
+        }
+        if (!deliveryPage) return;
+        await expect(page).toHaveURL(
+          (url) =>
+            url.pathname === "/delivery" &&
+            url.searchParams.get("from") === "2024-06-01T00:00:00Z" &&
+            url.searchParams.get("to") === "2024-06-02T00:00:00Z" &&
+            url.searchParams.get("mode") === "list"
+        );
+        await expect(page.locator("tbody tr[data-pr-row]")).toHaveCount(2);
+        await expect(
+          page
+            .locator('tbody tr[data-pr-row="acme/widgets#1"]')
+            .getByText("feat: a shipped widget", { exact: true })
+        ).toBeVisible();
+        await expect(
+          page
+            .locator('tbody tr[data-pr-row="acme/widgets#2"]')
+            .getByText("fix: a waiting widget", { exact: true })
+        ).toBeVisible();
       },
+      loads: ["delivery-timeline", "delivery-list"],
       route: "/delivery",
-      shows: (page) => [
-        page.getByTestId("delivery-chart").locator("canvas").first().or(heading(page, "Inbox")),
-      ],
-      url: "/delivery",
+      shows: (page) =>
+        deliveryPage
+          ? [
+              heading(page, "Delivery timeline"),
+              page.getByTestId("delivery-chart").locator("canvas").first(),
+            ]
+          : [heading(page, "Inbox")],
+      url: deliveryPage ? `/delivery?${deliveryWindow}` : "/delivery",
     },
     {
       route: "*",
@@ -985,13 +1090,16 @@ async function walk(
   part: WalkPart
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(), dist).filter((visit) => partOf(visit) === part);
+  const planned = walkOf(await seedEveryRoute(dist), dist).filter(
+    (visit) => partOf(visit) === part
+  );
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
   await withAnswerCard(context, "alice");
+  await asAdministrator(context);
   const offOriginRum = new Set<string>();
   await context.route(
     (url) =>
@@ -1305,12 +1413,13 @@ async function roll(
       `UNKNOWN: ${from.dist.dir} holds no lazy file, so the roll ${direction} has nothing to load`
     );
   }
-  const planned = walkOf(await seedEveryRoute(), from.dist);
+  const planned = walkOf(await seedEveryRoute(from.dist), from.dist);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
   await signIn(context, "alice");
   await withAnswerCard(context, "alice");
+  await asAdministrator(context);
   const page = await context.newPage();
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
 

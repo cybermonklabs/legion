@@ -331,3 +331,49 @@ test("link box: Tab stays in the box, Apply by the keyboard writes the link and 
   await expect(line(page)).toHaveText("");
   await expectSaved(page, document, storedWithLine(""));
 });
+
+// SLOW(>=2s): Touch opens the menu over the Review bar and picks the row that stands there.
+test("insert menu: a row over a phone's Review bar takes the touch @phone @phone-only", async ({
+  page,
+}) => {
+  const lines = Array.from({ length: 12 }, (_, at) => `Line ${at + 1}.`);
+  await openDocument(page, await spec.seed(`${lines.join("\n\n")}\n\n${after}\n`));
+  await emptyLineAfter(page, "Line 12.");
+  const bar = await page.getByTestId("margin-sheet").boundingBox();
+  if (bar === null) throw new Error("the Review bar has no layout");
+  await insertButton(page).evaluate((button, top) => {
+    window.scrollBy(0, button.getBoundingClientRect().top - top);
+  }, bar.y - 250);
+  await insertButton(page).tap();
+  await expect(insertMenu(page)).toBeVisible();
+  const rows = await insertMenu(page)
+    .getByRole("menuitem")
+    .evaluateAll((items) =>
+      items.map((row) => {
+        const { height, width, x, y } = row.getBoundingClientRect();
+        return { label: row.textContent, x: x + width / 2, y: y + height / 2 };
+      })
+    );
+  const over = rows.find(({ y }) => y > bar.y && y < bar.y + bar.height);
+  const made = BLOCKS.find(({ label }) => label === over?.label);
+  if (over === undefined || made === undefined) throw new Error("no block's row is over the bar");
+  await page.touchscreen.tap(over.x, over.y);
+  await expect(insertMenu(page)).toHaveCount(0);
+  await expect(documentEditor(page).locator(made.block)).toHaveCount(1);
+});
+
+test("insert menu: a touch beside its rows keeps it, and the review that opens closes it @phone @phone-only", async ({
+  page,
+}) => {
+  await openDocument(page, await spec.seed(paragraphs));
+  await emptyLineAfter(page, before);
+  await insertButton(page).tap();
+  await expect(insertMenu(page)).toBeVisible();
+  await insertMenu(page).tap({ position: { x: 2, y: 20 } });
+  await expect(insertMenu(page)).toBeVisible();
+  await expect(documentEditor(page)).toBeFocused();
+  const review = page.getByTestId("margin-sheet").getByRole("button").first();
+  await review.tap();
+  await expect(review).toHaveAttribute("aria-expanded", "true");
+  await expect(insertMenu(page)).toHaveCount(0);
+});

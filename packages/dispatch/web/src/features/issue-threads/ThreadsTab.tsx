@@ -35,13 +35,14 @@ import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import { AskShortRow } from "../inbox/AskShortRow";
 import { outsideAskCard } from "../inbox/ask-card";
 import { InAskRowContext } from "../inbox/ask-writes";
+import { HeadActsContext } from "../inbox/head-acts";
 import { InboxAskWrites } from "../inbox/Inbox";
 import { type InboxListRow, rowId, rowLastActivityAt } from "../inbox/list-row";
 import { PaneDivider } from "../inbox/PaneDivider";
-import { type PhoneMore, PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
+import { PhoneReadingView, type ReadingItem } from "../inbox/PhoneReadingView";
 import { PANE_SCROLLER_SELECTOR } from "../inbox/ReadingView";
 import { type InboxSection, sectionOf } from "../inbox/sections";
-import { AskThreadPane, ThreadPane } from "../inbox/ThreadPane";
+import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
 import {
   columnTemplate,
@@ -49,7 +50,6 @@ import {
   PANE_MIN_WIDTH,
   useListWidth,
 } from "../inbox/useInboxLayout";
-import { WithinIssueContext } from "../inbox/within-issue";
 import { stateForIssue } from "../issue/pins";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
@@ -60,7 +60,7 @@ import { HandoffPane } from "./HandoffPane";
 import { HandoffShortRow } from "./HandoffShortRow";
 import { handoffRowId, handoffTitle, type ThreadsRow, threadsRowId } from "./handoff-rows";
 import { useHeldThread } from "./held-thread";
-import type { IssueOfThreads } from "./issue-thread-rows";
+import type { IssueOfThreads, IssuePriorities } from "./issue-thread-rows";
 import { ConversationPin, NewThreadPane, useThreadActions } from "./ThreadActions";
 import { ThreadsControls } from "./ThreadsControls";
 import { shownThreads, type ThreadsView, threadsSearch, threadsViewOf } from "./threads-view";
@@ -427,7 +427,7 @@ const ThreadsListRow = memo(function ThreadsListRow({
     if (drawn == null) return;
     const box = drawn.getBoundingClientRect();
     if (!held) heights.set(id, box.height);
-    else if (onScreen(list, box)) cards.keep(id);
+    else if (onScreen(list, box)) cards.show(id);
   }, [cards, heights, held, id, list]);
   useLayoutEffect(() => {
     const drawn = drawnRow(list, id);
@@ -506,14 +506,19 @@ const NEW_THREAD = "new-thread";
 
 export default function ThreadsTab({
   issueKey,
+  priorities: { priority, priority_from, resolved_priority },
   record,
   title,
 }: {
   issueKey: string;
+  priorities: IssuePriorities;
   record: string | undefined;
   title: string;
 }): ReactNode {
-  const issue = useMemo<IssueOfThreads>(() => ({ key: issueKey, title }), [issueKey, title]);
+  const issue = useMemo<IssueOfThreads>(
+    () => ({ key: issueKey, priority, priority_from, resolved_priority, title }),
+    [issueKey, priority, priority_from, resolved_priority, title]
+  );
   const location = useLocation();
   const view = threadsViewOf(location.search);
   const viewer = useQuery(whoAmIQuery()).data?.login;
@@ -523,7 +528,14 @@ export default function ThreadsTab({
   const opened = useIssueThread(issue, record, listed);
   const openedRow = opened?.kind === "row" ? opened.row : undefined;
   const openedThread = openedRow === undefined ? undefined : inboxThreadRow(openedRow);
-  const openedAsk = openedThread?.kind === "ask" ? openedThread : undefined;
+  const openedAsk = openedThread?.kind === "ask" ? openedThread.thread_id : undefined;
+  const headActs = useCallback(
+    (threadId: string, onMenuPress?: () => void) =>
+      threadId === openedAsk ? (
+        <ConversationPin id={threadId} issueKey={issueKey} kind="ask" onMenuPress={onMenuPress} />
+      ) : null,
+    [issueKey, openedAsk]
+  );
   const openedHandoff = opened?.kind === "handoff" ? opened.handoff : undefined;
   const openedShown = openedRow !== undefined || openedHandoff !== undefined;
   const [composing, setComposing] = useState(false);
@@ -660,7 +672,6 @@ export default function ThreadsTab({
     }
   );
   const [listWidth, setListWidth] = useListWidth();
-  const more = useRef<PhoneMore | null>(null);
   const navigate = useNavigate();
   const fromList = useRef(false);
   useLayoutEffect(() => {
@@ -892,28 +903,15 @@ export default function ThreadsTab({
     <HandoffPane handoff={openedHandoff} key={openedHandoff.id} />
   ) : openedRow === undefined ? (
     paneNote(opened, looped)
-  ) : openedAsk !== undefined ? (
-    <WithinIssueContext.Provider key={openedAsk.thread_id} value={issueKey}>
-      <AskThreadPane
-        frame={{
-          after: (
-            <p className="mt-3 flex items-center gap-2" data-issue-threads-ask-pin="">
-              <ConversationPin id={openedAsk.thread_id} issueKey={issueKey} kind="ask" />
-            </p>
-          ),
-          head: undefined,
-          label: "Selected thread",
-        }}
-        thread={openedAsk}
-      />
-    </WithinIssueContext.Provider>
   ) : (
-    <ThreadPane
-      key={openedRow.thread_id}
-      thread={openedRow}
-      turnActions={turnActions}
-      withinIssue={issueKey}
-    />
+    <HeadActsContext value={headActs}>
+      <ThreadPane
+        key={openedRow.thread_id}
+        thread={openedRow}
+        turnActions={turnActions}
+        withinIssue={issueKey}
+      />
+    </HeadActsContext>
   );
   const readingRow: InboxListRow | ReadingItem | undefined = composing
     ? { id: NEW_THREAD, kind: "item", owner: { issue: { key: issueKey, title } } }
@@ -980,7 +978,6 @@ export default function ThreadsTab({
             <PhoneReadingView
               backLabel="Back to the issue's threads"
               itemControlsHost={null}
-              more={more}
               onBack={composing ? () => setComposing(false) : back}
               row={readingRow}
               selectionShown={false}

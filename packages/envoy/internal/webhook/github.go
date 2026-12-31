@@ -1,7 +1,6 @@
 package webhook
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -219,18 +218,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		recorded := 0
 		var unread error
 		unreadAction := ""
-		var oversized *refusal
 		namedRecordFailed := func(action string, err error) bool {
-			switch {
-			case errors.Is(err, bus.ErrUnreadableSubject):
+			if errors.Is(err, bus.ErrUnreadableSubject) {
 				refusedBeside(action, err)
 				if unread == nil {
 					unread, unreadAction = err, action
-				}
-				return false
-			case errors.Is(err, bus.ErrTooLarge) && !errors.Is(err, contracts.ErrCIRecordBound):
-				if oversized == nil {
-					oversized = failures.logFailure(action, err, failedOn{delivery: delivery, event: event})
 				}
 				return false
 			}
@@ -316,10 +308,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		if unread != nil {
 			failures.deliveryFailed(w, unreadAction, unread, failedOn{delivery: delivery, event: event})
-			return
-		}
-		if oversized != nil {
-			cmp.Or(refused, oversized).write(w)
 			return
 		}
 		if notes != nil {

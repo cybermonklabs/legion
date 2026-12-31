@@ -1,0 +1,6 @@
+--- a/packages/envoy/cmd/listener/request_record.go
++++ b/packages/envoy/cmd/listener/request_record.go
+@@ -179,2 +179,2 @@
+-	if !rec.logged && errors.As(err, &finished) {
++	if !rec.logged && (errors.As(err, &finished) || errors.Is(err, bus.ErrTooLarge)) {
+ 		rec.finishedBodyRefused.Inc()

@@ -1,17 +1,18 @@
-import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { artifactBlocksQuery, referenceTargetsQuery } from "../../api/queries";
-import type { Artifact, ArtifactBlock, ReferenceTarget, StepRecord } from "../../api/types";
+import type { Artifact, ReferenceTarget, StepRecord } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { blockPointers } from "../doc/block-pointers";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
+import { addAskedReference } from "../refs/asked-references";
 import { withBlock } from "../refs/block-reference";
 import { postDeletion } from "../refs/post-marks";
 import { BlockReferences } from "../refs/ReferencedBy";
@@ -27,11 +28,6 @@ import {
 } from "../steps/StepsTab";
 import { stepVariant } from "../steps/steps-model";
 import { newestRun, planRuns } from "./plan-runs";
-
-function pointers(block: ArtifactBlock, name: string): readonly string[] {
-  const value = block.attributes?.find((attribute) => attribute.name === name)?.value;
-  return typeof value === "string" ? (parseBlockPointerValue(value) ?? []) : [];
-}
 
 function BlockLink({
   reference,
@@ -271,16 +267,20 @@ function Tasks({
               {
                 id: block.id,
                 reference: buildDispatchReference(route),
-                serves: pointers(block, "serves"),
-                needs: pointers(block, "needs"),
+                serves: blockPointers(block, "serves"),
+                needs: blockPointers(block, "needs"),
               },
             ];
       });
   }, [artifact, data]);
   const names = useMemo(() => {
-    const refs: string[] = [];
-    for (const task of tasks) refs.push(task.reference, ...task.serves, ...task.needs);
-    return referenceTargetsQuery(refs);
+    const asked = new Set<string>();
+    for (const task of tasks) {
+      for (const reference of [task.reference, ...task.serves, ...task.needs]) {
+        addAskedReference(asked, reference);
+      }
+    }
+    return referenceTargetsQuery([...asked]);
   }, [tasks]);
   const named = useQuery({ ...names, ...EVENT_FRESH }).data;
   const targets = useMemo(

@@ -3,7 +3,7 @@
 # must fail: TestTheTablesStandInTheOneSchemaOfTheAddress
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -293,7 +293,7 @@
+@@ -295,7 +295,7 @@
  func pinSchema(setting string, params map[string]string) (string, error) {
  	schema, named := defaultSchema, 0
  	for given, value := range params {

@@ -59,7 +59,6 @@ func newOwnDeliveriesRig(t *testing.T, names consumernames.Mode) ownDeliveriesRi
 	}
 	r.spec.AckWait = time.Hour
 	r.spec.HandoffIssue = func(_ context.Context, _ IssueHint, complete func(error)) bool { complete(nil); return true }
-	r.spec.DispatchGap = func() {}
 	r.spec.ReadDispatchProjectEvent = func(_ context.Context, _ string, id int64) (json.RawMessage, bool, error) {
 		return rankEvent(id), true, nil
 	}
@@ -269,101 +268,8 @@ func TestADeletedConsumerEndsItsReaderAndIsNotMadeAgain(t *testing.T) {
 	}
 }
 
-// countedLooks is a JetStream that counts the reads of a stream's info. While the intake reads, its
-// watcher of stream gaps alone makes them, one for each look.
-type countedLooks struct {
-	jetstream.JetStream
-	read func()
-}
-
-func (j countedLooks) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	j.read()
-	return j.JetStream.Stream(ctx, name)
-}
-
-func TestAForeignSequenceIsNoGapAndHidesNone(t *testing.T) {
-	t.Parallel()
-	r := newOwnDeliveriesRig(t, consumernames.ModeFixed)
-	const foreign = "FOREIGN"
-	if _, err := r.js.CreateStream(testwait.Context(t), jetstream.StreamConfig{Name: foreign, Subjects: []string{"foreign"}, FirstSeq: 1000}); err != nil {
-		t.Fatalf("make %s: %v", foreign, err)
-	}
-	if _, err := r.js.CreateConsumer(testwait.Context(t), foreign, jetstream.ConsumerConfig{Durable: otherReader, AckPolicy: jetstream.AckExplicitPolicy}); err != nil {
-		t.Fatalf("make %s on %s: %v", otherReader, foreign, err)
-	}
-	publish(t, r.js, "foreign", []byte("another stream's"))
-	var looks atomic.Int64
-	looked, reported := make(chan struct{}, 64), make(chan int64, 8)
-	r.js = countedLooks{JetStream: r.js, read: func() { looks.Add(1); looked <- struct{}{} }}
-	r.spec.DispatchGap = func() { reported <- looks.Load() }
-	ignored := make(chan struct{}, 1)
-	r.spec.Logger = slog.New(lineHook{Handler: r.spec.Logger.Handler(), line: natsconn.ForeignDeliveryLine, call: func() { ignored <- struct{}{} }})
-	conn := testnats.Connect(t, r.js.Conn().ConnectedUrl())
-	pulls, err := conn.SubscribeSync("$JS.API.CONSUMER.MSG.NEXT." + notificationStream + "." + dispatchConsumerName(r.spec.Project))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatal(err)
-	}
-	started := r.start(t, intakeReader, func(_ testing.TB, _ *nats.Conn, _, reader, _ string) *testforeigndelivery.Handed {
-		if paused, err := r.stream.PauseConsumer(testwait.Context(t), reader, time.Now().Add(time.Hour)); err != nil || !paused.Paused {
-			t.Fatalf("pause %s: %+v, %v", reader, paused, err)
-		}
-		publish(t, r.js, "notifications.nobody.reads", nil)
-		r.store(t, intakeReader, 1, nats.Header{"Nats-Pin-Id": {"x"}})
-		lost := publish(t, r.js, "notifications.nobody.reads", nil)
-		if err := r.stream.DeleteMsg(testwait.Context(t), lost.Sequence); err != nil {
-			t.Fatalf("delete message %d: %v", lost.Sequence, err)
-		}
-		return nil
-	})
-	pull, err := pulls.NextMsgWithContext(testwait.Context(t))
-	if err != nil {
-		t.Fatalf("wait for the intake's pull: %v", err)
-	}
-	before := looks.Load()
-	for len(looked) > 0 {
-		<-looked
-	}
-
-	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+foreign+"."+otherReader, pull.Reply, []byte(`{"batch":1}`)); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Receive(t, "the intake to ignore the other stream's message", ignored)
-	if _, err := r.stream.ResumeConsumer(testwait.Context(t), started.name); err != nil {
-		t.Fatalf("resume %s: %v", started.name, err)
-	}
-	if got := testwait.Receive(t, "the first message of the intake's own", started.applied); got != 1 {
-		t.Fatalf("the intake applied message %d, want 1", got)
-	}
-	testwait.Receive(t, "the look at the message before the first own one, which is stored", looked)
-	for next := pull; next.Reply == pull.Reply; {
-		if next, err = pulls.NextMsgWithContext(testwait.Context(t)); err != nil {
-			t.Fatalf("wait for the first pull of the intake's next handle: %v", err)
-		}
-	}
-	r.store(t, intakeReader, 2, nil)
-	if look := testwait.Receive(t, "the report of the message that is gone before the second own one", reported) - before; look < 2 {
-		t.Fatalf("the intake reported a gap at look %d, before its own message past the lost one was stored: the sequence of another stream is no gap", look)
-	}
-	if got := testwait.Receive(t, "the second message of the intake's own", started.applied); got != 2 {
-		t.Fatalf("the intake applied message %d, want 2", got)
-	}
-}
-
-// quickHeartbeat is a consumer whose reader notices within seconds that nobody answers its pulls, and
-// whose failed is told of each pull that failed.
-type quickHeartbeat struct {
-	jetstream.Consumer
-	failed func(error)
-}
-
-func (c quickHeartbeat) Consume(handler jetstream.MessageHandler, options ...jetstream.PullConsumeOpt) (jetstream.ConsumeContext, error) {
-	return c.Consumer.Consume(handler, append([]jetstream.PullConsumeOpt{
-		jetstream.PullHeartbeat(500 * time.Millisecond),
-		jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) { c.failed(err) }),
-	}, options...)...)
+func quickHeartbeat(consumer jetstream.Consumer) jetstream.Consumer {
+	return readsWith{consumer, []jetstream.PullConsumeOpt{jetstream.PullHeartbeat(500 * time.Millisecond)}}
 }
 
 func TestAConsumerDeletedDuringItsOwnMessageEndsItsReader(t *testing.T) {
@@ -375,7 +281,7 @@ func TestAConsumerDeletedDuringItsOwnMessageEndsItsReader(t *testing.T) {
 	}
 	r.store(t, intakeReader, 1, nil)
 	deleted := make(chan error, 1)
-	reading, err := consumeOwn(quickHeartbeat{reader, func(error) {}}, &fixedNaming{stream: r.stream}, r.spec, func(jetstream.Msg, *jetstream.MsgMetadata) {
+	reading, err := consumeOwn(quickHeartbeat(reader), &fixedNaming{js: r.js}, r.spec, func(jetstream.Msg, *jetstream.MsgMetadata) {
 		deleted <- r.stream.DeleteConsumer(testwait.Context(t), "reader")
 	})
 	if err != nil {
@@ -391,8 +297,8 @@ func TestAConsumerDeletedDuringItsOwnMessageEndsItsReader(t *testing.T) {
 	}
 }
 
-// The two answers after the restart are what a server sends for a pull that nobody serves, as while a
-// cluster elects the consumer's leader.
+// The answers after the restart are what a server sends for a pull that nobody serves, as while a
+// cluster elects the consumer's leader. After two of them the client asks for the consumer.
 func TestARestartOfTheServerEndsNoReader(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.StartInProcess(t)
@@ -417,12 +323,8 @@ func TestARestartOfTheServerEndsNoReader(t *testing.T) {
 	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	read, unserved := make(chan uint64, 2), make(chan struct{}, 8)
-	reading, err := consumeOwn(quickHeartbeat{reader, func(err error) {
-		if errors.Is(err, nats.ErrNoResponders) {
-			unserved <- struct{}{}
-		}
-	}}, &fixedNaming{stream: r.stream}, r.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
+	read, quick := make(chan uint64, 2), quickHeartbeat(reader)
+	reading, err := consumeOwn(quick, namesOf(quick, &fixedNaming{js: r.js}), r.spec, func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
 		if err := message.DoubleAck(testwait.Context(t)); err != nil {
 			t.Errorf("confirm message %d: %v", metadata.Sequence.Stream, err)
 		}
@@ -465,16 +367,36 @@ func TestARestartOfTheServerEndsNoReader(t *testing.T) {
 			t.Fatalf("flush after the restart: %v", err)
 		}
 	}
-	for range 2 {
-		if err := conn.PublishMsg(&nats.Msg{Subject: pull.Reply, Header: nats.Header{"Status": {"503"}}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	requireReading("the second answer that nobody serves its pull", func() bool { return len(unserved) == 2 })
 	r.store(t, intakeReader, 2, nil)
 	requireReading("the message after the restart", func() bool { return len(read) == 1 })
 	if got := <-read; got != 2 {
 		t.Fatalf("the reader read message %d after the restart, want 2", got)
+	}
+	for before := pull.Reply; pull.Reply == before; {
+		if pull, err = pulls.NextMsgWithContext(testwait.Context(t)); err != nil {
+			t.Fatalf("wait for the reader's pull after the restart: %v", err)
+		}
+	}
+	questions, err := conn.SubscribeSync("$JS.API.CONSUMER.INFO." + notificationStream + ".reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireReading("the client's question for the consumer that nobody serves", func() bool {
+		for range 2 {
+			if err := conn.PublishMsg(&nats.Msg{Subject: pull.Reply, Header: nats.Header{"Status": {"503"}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		asked, _, err := questions.Pending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return asked > 0
+	})
+	r.store(t, intakeReader, 3, nil)
+	requireReading("the message after the client's question", func() bool { return len(read) == 1 })
+	if got := <-read; got != 3 {
+		t.Fatalf("the reader read message %d after the client's question, want 3", got)
 	}
 }
 
@@ -510,7 +432,7 @@ func TestAStoppedReaderWaitsForItsLastHandler(t *testing.T) {
 	}
 	r.store(t, intakeReader, 1, nil)
 	entered, release := make(chan struct{}), make(chan struct{})
-	reading, err := consumeOwn(settledStop{reader, r.js.Conn()}, &fixedNaming{stream: r.stream}, r.spec, func(jetstream.Msg, *jetstream.MsgMetadata) {
+	reading, err := consumeOwn(settledStop{reader, r.js.Conn()}, &fixedNaming{js: r.js}, r.spec, func(jetstream.Msg, *jetstream.MsgMetadata) {
 		close(entered)
 		<-release
 	})
@@ -561,50 +483,62 @@ func TestAReaderOfAClosedGenerationOpensNoConnection(t *testing.T) {
 type stoppedInLookup struct {
 	consumerNaming
 	entered, stopped chan struct{}
+	after            func(context.Context) context.Context
 }
 
 func (n stoppedInLookup) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
-	close(n.entered)
+	select {
+	case n.entered <- struct{}{}:
+	default:
+	}
 	<-n.stopped
-	return n.consumerNaming.again(ctx, physical)
+	return n.consumerNaming.again(n.after(ctx), physical)
 }
 
 func TestAReaderStoppedWhileItLooksItsConsumerUpPullsNoMore(t *testing.T) {
 	t.Parallel()
-	r := newOwnDeliveriesRig(t, consumernames.ModeFixed)
-	reader, err := r.stream.CreateConsumer(testwait.Context(t), jetstream.ConsumerConfig{Durable: "reader", AckPolicy: jetstream.AckExplicitPolicy})
-	if err != nil {
-		t.Fatalf("make the reader's consumer: %v", err)
-	}
-	conn := r.js.Conn()
-	pulls, err := conn.SubscribeSync("$JS.API.CONSUMER.MSG.NEXT." + notificationStream + ".reader")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seen := func() int {
-		t.Helper()
-		if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
-			t.Fatal(err)
-		}
-		sent, _, err := pulls.Pending()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return sent
-	}
-	r.store(t, intakeReader, 1, nats.Header{"Nats-Pin-Id": {"x"}})
-	names := stoppedInLookup{consumerNaming: &fixedNaming{stream: r.stream}, entered: make(chan struct{}), stopped: make(chan struct{})}
-	reading, err := consumeOwn(reader, names, r.spec, func(message jetstream.Msg, _ *jetstream.MsgMetadata) { _ = message.Ack() })
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	testwait.Receive(t, "the reader to look its consumer up", names.entered)
-	before := seen()
-	reading.Stop()
-	close(names.stopped)
-	testwait.Receive(t, "the stopped reader to end", reading.closed)
-	if after := seen(); after != before {
-		t.Fatalf("the reader sent %d pulls after it was stopped, want none", after-before)
+	for name, after := range map[string]func(context.Context) context.Context{
+		"when the lookup still gets its answer": context.WithoutCancel,
+		"when the stop ends the lookup":         func(ctx context.Context) context.Context { return ctx },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newOwnDeliveriesRig(t, consumernames.ModeFixed)
+			reader, err := r.stream.CreateConsumer(testwait.Context(t), jetstream.ConsumerConfig{Durable: "reader", AckPolicy: jetstream.AckExplicitPolicy})
+			if err != nil {
+				t.Fatalf("make the reader's consumer: %v", err)
+			}
+			conn := r.js.Conn()
+			pulls, err := conn.SubscribeSync("$JS.API.CONSUMER.MSG.NEXT." + notificationStream + ".reader")
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := func() int {
+				t.Helper()
+				if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+					t.Fatal(err)
+				}
+				sent, _, err := pulls.Pending()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return sent
+			}
+			r.store(t, intakeReader, 1, nats.Header{"Nats-Pin-Id": {"x"}})
+			names := stoppedInLookup{consumerNaming: &fixedNaming{js: r.js}, entered: make(chan struct{}, 1), stopped: make(chan struct{}), after: after}
+			reading, err := consumeOwn(reader, names, r.spec, func(message jetstream.Msg, _ *jetstream.MsgMetadata) { _ = message.Ack() })
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			testwait.Receive(t, "the reader to look its consumer up", names.entered)
+			before := seen()
+			reading.Stop()
+			close(names.stopped)
+			testwait.Receive(t, "the stopped reader to end", reading.closed)
+			if after := seen(); after != before {
+				t.Fatalf("the reader sent %d pulls after it was stopped, want none", after-before)
+			}
+		})
 	}
 }
 
@@ -623,6 +557,7 @@ func TestALookupWithNoAnswerIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	for name, last := range map[string]error{
 		"until the server answers":       jetstream.ErrConsumerNotFound,
+		"until its stream is gone":       jetstream.ErrStreamNotFound,
 		"until its connection is closed": nats.ErrConnectionClosed,
 	} {
 		t.Run(name, func(t *testing.T) {

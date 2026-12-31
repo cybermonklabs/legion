@@ -306,11 +306,11 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 			r.takeTurn = false
 		}
 		r.report.ListingRequests++
-		page, err := r.s.GitHub.DeliveryPage(r.ctx, link)
+		page, err := r.s.GitHub.DeliveryPage(r.s.whileLeased(r.ctx), link)
 		if r.s.stoppedAtLimit(r.ctx, &r.report, err, r.dryRun) {
 			return true, nil
 		}
-		if err != nil && resuming && r.ctx.Err() == nil {
+		if err != nil && resuming && r.ctx.Err() == nil && !errors.Is(err, errLeaseLost) {
 			r.s.Logger.Warn("webhook redelivery cannot take up the listing an earlier sweep left unfinished; it reads on from the newest attempts instead",
 				append(r.s.hookAttrs(), "bound", seg.bound.Format(time.RFC3339), "error", err)...)
 			resuming = false

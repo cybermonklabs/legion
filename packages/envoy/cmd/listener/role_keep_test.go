@@ -471,7 +471,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		}
 		done := make(chan keepResult, 1)
 		go func() {
-			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, item, publish, bus.Keep{})
+			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, item, keptRoleMsgID(role, item), publish, bus.Keep{})
 			done <- keepResult{kept: kept, err: err}
 		}()
 		for refusal := 1; refusal <= 2; refusal++ {
@@ -526,7 +526,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			_, err := storeKeptRoleCopy(ctx, cfg, role, item, publish, bus.Keep{})
+			_, err := storeKeptRoleCopy(ctx, cfg, role, item, keptRoleMsgID(role, item), publish, bus.Keep{})
 			done <- err
 		}()
 		for {
@@ -575,7 +575,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 			}
 			return ack, err
 		}
-		kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, ownRole, item, publish, bus.Keep{})
+		kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, ownRole, item, keptRoleMsgID(ownRole, item), publish, bus.Keep{})
 		if err != nil {
 			t.Fatalf("a keep whose first send stored the copy unanswered: %v; want the copy", err)
 		}
@@ -1102,6 +1102,7 @@ func TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies(t *testing.T) 
 func TestAKeptRoleMessageCarriesTheSenderThePublishStamped(t *testing.T) {
 	t.Parallel()
 	d, client, _ := heldSessionKeptRoleDeps(t)
+	d.privateProjects = listedCopy()
 	uri := testnats.URL(t)
 	const (
 		role   = "kept-sender-stamp"

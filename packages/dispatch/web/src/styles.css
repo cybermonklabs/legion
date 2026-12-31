@@ -2,6 +2,10 @@
 @import "@legion/design/theme.css";
 @plugin "@tailwindcss/typography";
 
+/* The editor's theme package, @milkdown/theme-nord, puts this class on each document, and Tailwind reads no
+   package under node_modules. Without it a document's text is dark on dark. */
+@source inline("dark:prose-invert");
+
 @custom-variant narrow-or-short {
   @media (max-width: 767px), (max-height: 500px) {
     @slot;
@@ -18,6 +22,12 @@
 
 @custom-variant touch-floor {
   @media (width < 80rem) and (any-pointer: coarse) {
+    @slot;
+  }
+}
+
+@custom-variant ask-tight {
+  @container askhead (width < --theme(--container-card-head-tight)) {
     @slot;
   }
 }
@@ -87,6 +97,7 @@ a {
   --app-empty-state: var(--color-empty-state);
   --app-primary: var(--color-primary);
   --app-on-primary: var(--color-on-primary);
+  --app-link: var(--color-link);
   --app-success: var(--color-success);
 }
 
@@ -106,6 +117,7 @@ a {
   --color-empty-state: var(--color-page-quiet);
   --color-primary: var(--color-page-ink);
   --color-on-primary: var(--color-page-paper);
+  --color-link: var(--color-page-ink);
   --color-success: var(--color-page-passed);
 }
 
@@ -125,6 +137,7 @@ a {
   --color-empty-state: var(--app-empty-state);
   --color-primary: var(--app-primary);
   --color-on-primary: var(--app-on-primary);
+  --color-link: var(--app-link);
   --color-success: var(--app-success);
 }
 
@@ -159,9 +172,7 @@ html[data-issue-page-drawn] {
     font-size: 1rem;
   }
 
-  [data-issue-page]
-    [data-issue-header]
-    :is(select, textarea):not([role="menu"] *):not([role="dialog"] *) {
+  [data-issue-page] [data-issue-header] textarea:not([role="menu"] *):not([role="dialog"] *) {
     font-size: revert-layer;
   }
 }
@@ -193,7 +204,7 @@ html[data-issue-page-drawn] {
 
   [data-issue-page]
     [data-issue-header]
-    :is(button, a, select, textarea):not([role="menu"] *):not([role="dialog"] *) {
+    :is(button, a, textarea):not([role="menu"] *):not([role="dialog"] *) {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -238,12 +249,26 @@ html[data-issue-page-drawn] {
   }
 }
 
+@media (width >= 48rem) and (any-pointer: coarse) {
+  [data-ask-head-controls] [data-inbox-mark]::before {
+    content: "";
+    position: absolute;
+    inset: -15px 0 -15px -29px;
+  }
+
+  [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) .ds-control::before {
+    left: 0;
+    transform: translateY(-50%);
+  }
+}
+
 [data-ask-bullet] {
   margin-top: calc((var(--copy-box) - 1.5rem) / 2);
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
   .ds-control:is(button, select, textarea, label, [role]),
+  [data-head-assign] button,
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
   input.ds-control:not([type="checkbox"]):not([type="radio"]) {
     min-width: revert-layer;
@@ -272,6 +297,22 @@ html[data-issue-page-drawn] {
     width: max(100%, 44px);
     height: max(100%, 44px);
     transform: translate(-50%, -50%);
+  }
+
+  .ds-press-below :is(.ds-control, [data-head-assign] button):not([role="menu"] *)::before {
+    top: calc(50% + 4px);
+    z-index: var(--layer-rail-overlap);
+  }
+
+  .ds-press-down [data-byline-badge] > button {
+    position: relative;
+  }
+
+  .ds-press-down [data-byline-badge] > button::after {
+    content: "";
+    position: absolute;
+    inset: 100% 0 auto;
+    height: 8px;
   }
 
   .ds-control.border:is(a, button, label, [role])::before {
@@ -374,6 +415,15 @@ html[data-issue-page-drawn] {
     position: relative;
     z-index: var(--layer-rail-overlap);
   }
+
+  [data-ask-card-head]
+    :is([data-ask-more], [data-card-pin], [data-inbox-snooze], [data-inbox-unsnooze]) {
+    min-width: 44px;
+
+    @variant ask-tight {
+      min-width: 36px;
+    }
+  }
 }
 
 [data-inbox-phone-bar] button[data-design-focus]:not([data-control], [hidden]) {
@@ -431,13 +481,15 @@ html[data-issue-page-drawn] {
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
-  [data-node-row] button:is([data-node-bullet], .dispatch-inline-link),
+  [data-node-row]
+    button:is([data-node-bullet], .dispatch-inline-link, [data-design-inline="show-more"]),
   [data-node-words] a[data-row-reference][href] {
     min-width: 0;
     min-height: 0;
   }
 
-  [data-node-row] button.dispatch-inline-link:not([data-pick-option]) {
+  [data-node-row] button.dispatch-inline-link:not([data-pick-option]),
+  [data-node-row] button[data-design-inline="show-more"]:not([data-pick-option]) {
     display: inline-block;
   }
 
@@ -696,12 +748,15 @@ html[data-issue-page-drawn]
   border-bottom: 2px dashed var(--color-mark-compose-line);
 }
 
-.dispatch-doc .mark-insert {
+.dispatch-doc .mark-insert,
+:is(.dispatch-doc, .dispatch-markdown) span[data-proof="suggestion"][data-kind="insert"] {
   background-color: color-mix(in oklab, var(--color-mark-insert) 25%, transparent);
   border-bottom: 2px solid var(--color-mark-insert);
 }
 
-.dispatch-doc .mark-delete {
+.dispatch-doc .mark-delete,
+:is(.dispatch-doc, .dispatch-markdown)
+  span[data-proof="suggestion"]:is([data-kind="delete"], [data-kind="replace"]) {
   background-color: color-mix(in oklab, var(--color-mark-delete) 20%, transparent);
   color: var(--color-mark-delete-ink);
   text-decoration: line-through;
@@ -809,6 +864,10 @@ html[data-issue-page-drawn]
     )
     :is(button, select, summary, [role="button"]) {
     cursor: auto;
+  }
+
+  .ds-press-down + * a {
+    position: relative;
   }
 }
 
@@ -1271,4 +1330,31 @@ html[data-issue-page-drawn]
 .dispatch-doc code::before,
 .dispatch-doc code::after {
   content: none;
+}
+
+[data-ask-documents] .dispatch-doc :is([data-block-id], [data-proof-block-type]) {
+  margin-top: 24px;
+  margin-bottom: 8px;
+}
+
+[data-ask-documents] .dispatch-doc :is([data-block-id], [data-proof-block-type]):first-child {
+  margin-top: 0;
+}
+
+[data-ask-documents]
+  .dispatch-doc
+  :is([data-block-id], [data-proof-block-type]):not(h1, h2, h3, h4, h5, h6) {
+  font-size: 0.875rem;
+  line-height: 20px;
+}
+
+[data-ask-documents] section[aria-label^="Document version"] > h2 {
+  font-size: 0.875rem;
+  line-height: 20px;
+}
+
+[data-ask-documents] .proof-typed-block-ask {
+  border-left-width: 1px;
+  border-left-color: var(--color-line);
+  background-color: transparent;
 }

@@ -18,6 +18,7 @@ func otherProcess(t *testing.T, s Store) Store {
 }
 
 func TestARefusalThatEndsAMoveIsKept(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	there := change(session, 1, Legacy, Native)
 	onLegacy := func(t *testing.T, s Store) { connect(t, s, session, Legacy) }
@@ -66,6 +67,7 @@ func TestARefusalThatEndsAMoveIsKept(t *testing.T) {
 }
 
 func TestARefusalThatCanEndIsNotKept(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	there, back := change(session, 1, Legacy, Native), change(session, 1, Native, Legacy)
 	nobody := there
@@ -104,6 +106,7 @@ func TestARefusalThatCanEndIsNotKept(t *testing.T) {
 }
 
 func TestARefusedWayBackOfAMoveThatNeverChangedThePathEndsBothDirections(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	there, back := change(session, 1, Legacy, Native), change(session, 1, Native, Legacy)
 	s := fixture(t)
@@ -120,6 +123,7 @@ func TestARefusedWayBackOfAMoveThatNeverChangedThePathEndsBothDirections(t *test
 }
 
 func TestAKeptRefusalHidesNoChangeThatTheMoveMade(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	there, back := change(session, 1, Legacy, Native), change(session, 1, Native, Legacy)
 	s := fixture(t)
@@ -143,6 +147,7 @@ func TestAKeptRefusalHidesNoChangeThatTheMoveMade(t *testing.T) {
 }
 
 func TestARefusalOfOneSessionEndsNoMoveOfAnother(t *testing.T) {
+	t.Parallel()
 	const session, other = "example-session", "example-other"
 	s := fixture(t)
 	connect(t, s, session, Legacy)
@@ -155,6 +160,7 @@ func TestARefusalOfOneSessionEndsNoMoveOfAnother(t *testing.T) {
 }
 
 func TestARestoreAsksForNoKeptRefusal(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	connect(t, s, session, Legacy)
@@ -165,6 +171,7 @@ func TestARestoreAsksForNoKeptRefusal(t *testing.T) {
 }
 
 func TestDuringARestoreAMoveIsNeitherMadeNorRefused(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	there, back := change(session, 2, Legacy, Native), change(session, 1, Native, Legacy)
 	step := ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true}
@@ -216,6 +223,7 @@ func TestDuringARestoreAMoveIsNeitherMadeNorRefused(t *testing.T) {
 }
 
 func TestTheSameRequestInTwoProcessesAtOnceGetsOneAnswer(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	request := change(session, 1, Legacy, Native)
 	for _, row := range []struct {
