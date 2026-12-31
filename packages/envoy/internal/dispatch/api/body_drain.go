@@ -40,7 +40,8 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			handler(w, r)
 			return
 		}
-		body := &drainedBody{ReadCloser: fixedTextFor(form, r.Body), ask: s.lateBodyAsk(r)}
+		body := &drainedBody{ReadCloser: fixedTextFor(form, r.Body), ask: s.lateBodyAsk(r), enter: s.largeBodyEntry(r), leave: func() {}}
+		defer func() { body.leave() }()
 		r.Body = body
 		handler(&drainingWriter{
 			ResponseWriter: w,
@@ -52,6 +53,10 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			askedContinue:  expectsContinue(r),
 			readFor:        s.readFor,
 			refuse: func(refusal error) {
+				if errors.Is(refusal, core.ErrRequestBodiesBusy) {
+					s.WriteHandlerError(w, r, refusal)
+					return
+				}
 				core.ForgetEndedCaller(r.Context(), w.Header(), refusal)
 				s.WriteAuthenticationError(w, r, refusal)
 			},
@@ -74,6 +79,8 @@ func bodyBoundKeepsStatus(status int) bool {
 type drainedBody struct {
 	io.ReadCloser
 	ask     func() error
+	enter   func(size int64) (leave func(), err error)
+	leave   func()
 	refusal error
 	read    int64
 	touched bool
@@ -84,7 +91,16 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 	if b.refusal != nil {
 		return 0, b.refusal
 	}
+	ended := b.ended
 	n, err := b.receive(p)
+	if errors.Is(err, io.EOF) && !ended && b.read > core.LargeBodyBytes {
+		leave, refusal := b.enter(b.read)
+		if refusal != nil {
+			b.refusal = refusal
+			return 0, refusal
+		}
+		b.leave = leave
+	}
 	if n > 0 || err == nil || errors.Is(err, io.EOF) {
 		if b.refusal = b.ask(); b.refusal != nil {
 			return 0, b.refusal
@@ -106,6 +122,24 @@ func (b *drainedBody) receive(p []byte) (int, error) {
 type drainedRest struct{ *drainedBody }
 
 func (b drainedRest) Read(p []byte) (int, error) { return b.receive(p) }
+
+// largeBodyEntry counts a form as the longest JSON body: its files are not decoded, and its fields
+// are at most 11 MiB of text.
+func (s *server) largeBodyEntry(r *http.Request) func(size int64) (leave func(), err error) {
+	return func(size int64) (func(), error) {
+		counted := size
+		if core.JsonContentTypeRefusal(r) != nil {
+			counted = min(size, core.MaxJSONRequestBytes)
+		}
+		asked := s.Clock().Now()
+		leave, err := s.LargeBodies.Enter(r.Context(), counted)
+		if errors.Is(err, core.ErrRequestBodiesBusy) {
+			s.Log().Warn("dispatch: refuse a large request body, since others hold all the room for them",
+				"operation", core.RouteName(r.Context()), "bytes", size, "waited", s.Clock().Now().Sub(asked))
+		}
+		return leave, err
+	}
+}
 
 func (s *server) lateBodyAsk(r *http.Request) func() error {
 	asked := s.Clock().Now()

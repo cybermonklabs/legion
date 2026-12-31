@@ -1592,31 +1592,50 @@ func ReadJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 }
 
 func DecodeJSONValue(body io.Reader, value any, tooLarge *apicode.Refused) ([]byte, error) {
-	var read bytes.Buffer
-	decoder := json.NewDecoder(io.TeeReader(body, &read))
+	read, decoder, tooLong := readWholeJSON(body)
+	if tooLong {
+		return nil, tooLarge
+	}
 	if err := decoder.Decode(value); err != nil {
-		var maxBytes *http.MaxBytesError
-		if errors.As(err, &maxBytes) {
-			return nil, tooLarge
-		}
 		if naming, ok := value.(routing.JSONFaultNamer); ok {
-			err = naming.FirstJSONFault(read.Bytes(), err)
+			err = naming.FirstJSONFault(read, err)
 		}
 		return nil, InvalidJSONBody(err)
 	}
 	if checked, ok := value.(routing.JSONBodyValidator); ok {
-		if err := checked.ValidateJSONBody(read.Bytes()); err != nil {
+		if err := checked.ValidateJSONBody(read); err != nil {
 			return nil, err
 		}
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		var maxBytes *http.MaxBytesError
-		if errors.As(err, &maxBytes) {
-			return nil, tooLarge
-		}
 		return nil, Errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
-	return read.Bytes(), nil
+	return read, nil
+}
+
+// readWholeJSON reads body to its end before any of it is decoded, since a request waits for room
+// for a large body at the body's end (LargeBodies). The decoder it answers meets the error that ended
+// the read, if one did, where the bytes end.
+func readWholeJSON(body io.Reader) (read []byte, decoder *json.Decoder, tooLong bool) {
+	read, err := io.ReadAll(body)
+	if _, tooLong := errors.AsType[*http.MaxBytesError](err); tooLong {
+		return read, nil, true
+	}
+	return read, json.NewDecoder(io.MultiReader(bytes.NewReader(read), endsWith{err})), false
+}
+
+type endsWith struct{ err error }
+
+func (e endsWith) Read([]byte) (int, error) { return 0, cmp.Or(e.err, io.EOF) }
+
+// ReadPastForm reads what follows a form's last boundary, as readWholeJSON reads a body to its end.
+// Only a body past its limit fails it: the form is whole.
+func ReadPastForm(body io.Reader) error {
+	_, err := io.Copy(io.Discard, body)
+	if tooLong, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return tooLong
+	}
+	return nil
 }
 
 func InvalidJSONBody(err error) error {

@@ -570,6 +570,8 @@ var ServerSettleRequestKeyForTest = (*server).settleRequestKey
 
 type KeySettlementForTest = keySettlement
 
+func ServerLargeBodiesForTest(v *server) *core.LargeBodies { return &v.LargeBodies }
+
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 
 func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.SocketAccess }

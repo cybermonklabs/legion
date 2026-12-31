@@ -558,45 +558,89 @@ func readKeyedBody(body io.Reader, digest io.Writer, contentType string, limit i
 
 func bodyDigest(digest io.Writer, contentType string) (target io.Writer, flush func()) {
 	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err != nil || !strings.HasPrefix(mediaType, "multipart/") {
+	boundary, _ := core.MultipartBoundary(contentType)
+	if err != nil || !strings.HasPrefix(mediaType, "multipart/") || boundary == "" {
 		return digest, func() {}
 	}
-	boundary, err := core.MultipartBoundary(contentType)
-	if err != nil || boundary == "" {
-		return digest, func() {}
-	}
-	mask := &boundaryMask{w: digest, boundary: []byte(boundary)}
+	mask := newBoundaryMask(digest, boundary)
 	return mask, mask.flush
 }
 
+// boundaryMask replaces a form's boundary, which a client makes anew for each attempt, in the lines
+// that mime/multipart takes for delimiters. A file can hold the same bytes elsewhere, and its content
+// counts.
 type boundaryMask struct {
 	w        io.Writer
-	boundary []byte
-	pending  []byte
+	boundary int
+	// delimiter is what a delimiter line begins with, its line break included. The break is a bare line
+	// feed until the first delimiter line, whose own end decides which one the others need: in a form
+	// with crlf, a line of a file can begin as a delimiter after a bare line feed.
+	delimiter, crlf []byte
+	// first is whether no delimiter line has ended yet, and ending whether pending is in the blanks at
+	// the end of what can be the first one.
+	first, ending bool
+	// pending begins with a line feed that the form does not have, since a form can begin with a
+	// delimiter. unsent is how many such bytes it still holds.
+	pending []byte
+	unsent  int
+}
+
+func newBoundaryMask(w io.Writer, boundary string) *boundaryMask {
+	crlf := []byte("\r\n--" + boundary)
+	return &boundaryMask{w: w, boundary: len(boundary), delimiter: crlf[1:], crlf: crlf, first: true, pending: []byte("\n"), unsent: 1}
 }
 
 func (m *boundaryMask) Write(p []byte) (int, error) {
-	m.pending = append(m.pending, p...)
-	for {
-		at := bytes.Index(m.pending, m.boundary)
-		if at < 0 {
-			break
-		}
-		m.w.Write(m.pending[:at])
-		m.w.Write(maskedBoundary)
-		m.pending = m.pending[at+len(m.boundary):]
+	held := append(m.pending, p...)
+	m.pending = held
+	for m.passDelimiter() {
 	}
-	if keep := len(m.boundary) - 1; len(m.pending) > keep {
-		m.w.Write(m.pending[:len(m.pending)-keep])
-		m.pending = append(m.pending[:0], m.pending[len(m.pending)-keep:]...)
-	}
+	m.pending = append(held[:0], m.pending...)
 	return len(p), nil
 }
 
-func (m *boundaryMask) flush() {
-	m.w.Write(m.pending)
-	m.pending = nil
+func (m *boundaryMask) passDelimiter() bool {
+	if m.ending {
+		rest := bytes.TrimLeft(m.pending, " \t")
+		m.send(len(m.pending) - len(rest))
+		if len(rest) == 0 {
+			return false
+		}
+		m.ending = false
+		switch rest[0] {
+		case '\n':
+			m.first = false
+		case '\r':
+			m.first, m.delimiter = false, m.crlf
+		}
+	}
+	at := bytes.Index(m.pending, m.delimiter)
+	if at < 0 {
+		m.send(max(len(m.pending)-len(m.delimiter)+1, 0))
+		return false
+	}
+	end := at + len(m.delimiter)
+	switch rest := m.pending[end:]; {
+	case len(rest) == 0 || string(rest) == "-":
+		m.send(at)
+		return false
+	case bytes.IndexByte([]byte(" \t\r\n"), rest[0]) >= 0 || bytes.HasPrefix(rest, []byte("--")):
+		m.send(end - m.boundary)
+		m.w.Write(maskedBoundary)
+		m.pending, m.ending = m.pending[m.boundary:], m.first
+	default:
+		m.send(end)
+	}
+	return true
 }
+
+func (m *boundaryMask) send(n int) {
+	skipped := min(m.unsent, n)
+	m.w.Write(m.pending[skipped:n])
+	m.pending, m.unsent = m.pending[n:], m.unsent-skipped
+}
+
+func (m *boundaryMask) flush() { m.send(len(m.pending)) }
 
 const storedFilePickerUpload = core.StoredSuccessorValue + "file-picker upload"
 

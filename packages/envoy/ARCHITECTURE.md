@@ -752,6 +752,12 @@ The four share one module, which pins their dependency versions, and one image; 
   A new event stream, and a route outside the table that reads a body, has to ask for itself (`CallerStillResolves`, `routes/rum.go`).
   What was admitted whole and in time runs on: a download, a listing from one snapshot, a run already started.
 
+- The body of a route table's write that is longer than 64 KiB waits at its end for room beside the other large bodies of the process (`core.LargeBodies`, `internal/dispatch/api/body_drain.go`), which bounds the memory of request bodies.
+  The room is 8 MiB of bodies in each process, and a body keeps its part until its handler returns.
+  The wait comes before the request takes its key, a database connection or a lock, so a body that waits holds up none that has room.
+  After ten seconds the answer is 503 `REQUEST_BODIES_BUSY`, and the same request can be sent again.
+  So a handler reads its body to the end before it decodes any of it (`readWholeJSON`, `ReadPastForm`, `readUpload`).
+
 - The source issue owns task custody, confirmation, release, reports and failure rounds.
   A write that needs current authority from a different executing issue locks both owners in key order.
   A plan edit that changes the wait graph takes the deployment's dependency lock and locks the issue trees that it reads and changes, before it reads the plans or takes the affected issue locks.

@@ -288,22 +288,20 @@ func (s *Server) jsonArtifactUpload(r *http.Request) (input artifactUploadInput,
 }
 
 func ReadJSONArtifactUpload(source io.Reader) (body JsonArtifactUpload, raw []byte, err error) {
-	var read bytes.Buffer
-	decoder := json.NewDecoder(io.TeeReader(source, &read))
+	read, decoder, tooLong := readWholeJSON(source)
+	if tooLong {
+		return body, nil, ErrUploadTooLarge
+	}
 	if err := decoder.Decode(&body); err != nil {
-		var maxBytesError *http.MaxBytesError
-		if errors.As(err, &maxBytesError) {
-			return body, nil, ErrUploadTooLarge
-		}
 		return body, nil, Errorf(apicode.InvalidJSON, "invalid JSON body")
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return body, nil, Errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
-	if refusal := UnstorableJSON("", read.Bytes()); refusal != nil {
+	if refusal := UnstorableJSON("", read); refusal != nil {
 		return body, nil, refusal
 	}
-	return body, read.Bytes(), nil
+	return body, read, nil
 }
 
 func jsonUploadInput(body JsonArtifactUpload) (artifactUploadInput, error) {
@@ -353,6 +351,9 @@ func (s *Server) MultipartArtifactUpload(r *http.Request) (input artifactUploadI
 		queryErr = r.ParseForm()
 	}
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		return artifactUploadInput{}, nil, false, MultipartArtifactUploadError(err)
+	}
+	if err := ReadPastForm(r.Body); err != nil {
 		return artifactUploadInput{}, nil, false, MultipartArtifactUploadError(err)
 	}
 	input, header, actorRead, err := multipartArtifactUploadInput(r, queryErr)

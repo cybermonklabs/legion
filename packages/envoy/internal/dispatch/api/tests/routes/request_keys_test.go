@@ -968,6 +968,18 @@ func TestAMultipartRepeatIsKnownByTheBoundaryItsFormIsReadWith(t *testing.T) {
 			upload{"multipart/form-data; boundary=second; boundary*=utf-8''first", form("first", "notes.bin") + form("second", "other.bin")},
 			false,
 		},
+		{
+			"two files that each hold the boundary of their own form",
+			upload{"multipart/form-data; boundary=first", form("first", "see first")},
+			upload{"multipart/form-data; boundary=second", form("second", "see second")},
+			false,
+		},
+		{
+			"two files that each hold it as a delimiter after a line feed alone",
+			upload{"multipart/form-data; boundary=first", form("first", "see\n--first\nthere")},
+			upload{"multipart/form-data; boundary=second", form("second", "see\n--second\nthere")},
+			false,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -1000,20 +1012,65 @@ func TestAMultipartRepeatIsKnownByTheBoundaryItsFormIsReadWith(t *testing.T) {
 	}
 }
 
-func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
+// Saved answers carry the digest that their upload had while the mask took every occurrence, so a form
+// whose files do not hold its boundary keeps that digest.
+func TestTheBoundaryIsMaskedWhereAFormEndsAPartOnly(t *testing.T) {
 	t.Parallel()
-	body := "--BOUNDARY\r\nfield\r\n--BOUNDARY--\r\n"
-	want := strings.ReplaceAll(body, "BOUNDARY", string(api.MaskedBoundaryForTest))
-	for size := 1; size <= len(body); size++ {
-		var out bytes.Buffer
-		mask := api.NewBoundaryMaskForTest(api.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte("BOUNDARY")})
-		for at := 0; at < len(body); at += size {
-			_, _ = mask.Write([]byte(body[at:min(at+size, len(body))]))
-		}
-		api.BoundaryMaskFlushForTest(mask)
-		if out.String() != want {
-			t.Fatalf("writes of %d bytes masked %q, want %q", size, out.String(), want)
-		}
+	const boundary = "BOUNDARY"
+	const part = "\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\n"
+	for _, row := range []struct {
+		name string
+		// form has @ where a delimiter names the boundary and # where a file holds it.
+		form string
+	}{
+		{"two parts", "--@" + part + "one\r\n--@" + part + "two\r\n--@--\r\n"},
+		{"no line break at the end", "--@" + part + "one\r\n--@--"},
+		{"an empty file", "--@" + part + "\r\n--@--\r\n"},
+		{"blanks after a delimiter", "--@ \t" + part + "one\r\n--@\t" + part + "two\r\n--@-- \r\n"},
+		{"line feeds alone", strings.ReplaceAll("--@"+part+"one\r\n--@"+part+"two\r\n--@--\r\n", "\r\n", "\n")},
+		{"text before and after", "before\r\n--@" + part + "one\r\n--@--\r\nafter"},
+		{"text before line feeds alone", strings.ReplaceAll("before\r\n--@"+part+"one\r\n--@--\r\n", "\r\n", "\n")},
+		{"a file that holds the boundary", "--@" + part + "# --# \r\n-#\r\n#--\r\n--@--\r\n"},
+		{"a file whose line goes on after the boundary", "--@" + part + "\r\n--#x\r\n--#-\r\n--#-x\r\n--@--\r\n"},
+		{"a file with a delimiter after a line feed alone", "--@" + part + "one\n--#\r\ntwo\n--#--\n\r\n--@--\r\n"},
+		{"such a file after text", "before\n--@" + part + "one\n--#\r\ntwo\r\n--@--\r\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			body := strings.NewReplacer("@", boundary, "#", boundary).Replace(row.form)
+			want := strings.NewReplacer("@", string(api.MaskedBoundaryForTest), "#", boundary).Replace(row.form)
+
+			held := 0
+			for parts := multipart.NewReader(strings.NewReader(body), boundary); ; {
+				read, err := parts.NextPart()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatalf("mime/multipart refuses the form: %v", err)
+				}
+				content, err := io.ReadAll(read)
+				if err != nil {
+					t.Fatal(err)
+				}
+				held += strings.Count(string(content), boundary)
+			}
+			if written := strings.Count(row.form, "#"); held != written {
+				t.Fatalf("mime/multipart reads the boundary %d times in the files, and the row has %d", held, written)
+			}
+
+			for size := 1; size <= len(body); size++ {
+				var out bytes.Buffer
+				mask := api.NewBoundaryMaskForTest(api.BoundaryMaskFieldsForTest{W: &out, Boundary: []byte(boundary)})
+				for at := 0; at < len(body); at += size {
+					_, _ = mask.Write([]byte(body[at:min(at+size, len(body))]))
+				}
+				api.BoundaryMaskFlushForTest(mask)
+				if out.String() != want {
+					t.Fatalf("writes of %d bytes masked %q, want %q", size, out.String(), want)
+				}
+			}
+		})
 	}
 }
 

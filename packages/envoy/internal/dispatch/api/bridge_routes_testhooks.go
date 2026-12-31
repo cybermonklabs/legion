@@ -62,7 +62,7 @@ var LinkSuccessorForTest = linkSuccessor
 var MaskedBoundaryForTest = maskedBoundary
 
 func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
-	return &boundaryMask{boundary: f.Boundary, w: f.W}
+	return newBoundaryMask(f.W, string(f.Boundary))
 }
 
 var NewOpenAPIEmitterForTest = newOpenAPIEmitter

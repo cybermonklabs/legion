@@ -439,6 +439,9 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 			slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
 		}
 	}()
+	if core.ReadPastForm(r.Body) != nil {
+		return core.BodyLimitRefusal(limit)
+	}
 	body, err := decodeUploadForm(d.bodyType, form.Value)
 	if err != nil {
 		return err

@@ -15,6 +15,7 @@ type ServerWriteState struct {
 	ClaimWalkBound, GoingTurnLimit                         time.Duration                         `json:"-" dispatch:"private"`
 	RequestKeyLease, RequestKeyRenewal, RequestKeyRunLimit time.Duration                         `json:"-" dispatch:"private"`
 	Receiving                                              ReceivingBodies                       `json:"-" dispatch:"private"`
+	LargeBodies                                            LargeBodies                           `json:"-" dispatch:"private"`
 	RepeatFoundInFlight                                    func()                                `json:"-" dispatch:"private"`
 	NameSteps                                              NameSteps                             `json:"-" dispatch:"private"`
 	StatusChangeAfterStep                                  func(ctx context.Context, step int)   `json:"-" dispatch:"private"`

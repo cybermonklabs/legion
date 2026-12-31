@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch bounds the memory of request bodies. The bodies longer than 64 KiB that one process has
+  in use at one time share room for 8 MiB. A write whose body finds no room waits up to ten
+  seconds, and is then refused with `503 REQUEST_BODIES_BUSY` and `Retry-After: 5`. The refused
+  write did not run, so the same request can be sent again, also under its key.
+time: 2026-12-31T07:25:00Z
+custom:
+    Issue: INFRA-7364

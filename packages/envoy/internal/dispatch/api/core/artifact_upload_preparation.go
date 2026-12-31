@@ -42,7 +42,7 @@ func ArtifactUploadMediaType(r *http.Request) ArtifactUploadMedia {
 	return ArtifactUploadMedia{RequestType: requestType}
 }
 
-// MultipartBoundary is the boundary that net/http reads the first upload's form with.
+// MultipartBoundary is the boundary that net/http reads a multipart form with.
 // mime.ParseMediaType decodes boundary*= and boundary*0= into boundary, and net/http passes over both,
 // so each * is escaped, which makes them parameters of another name.
 func MultipartBoundary(contentType string) (string, error) {
