@@ -197,7 +197,8 @@ func asksShadow(cut string) string {
 		(s.payload->>'asked_of_at')::timestamptz as asked_of_at,
 		null::text as node_kind,
 		null::text as node_address,
-		a.project_key
+		a.project_key,
+		a.turn as turn
 	from public.asks a
 	cross join lateral (
 		select ev.payload from (` + askEvents("a.id") + `) ev

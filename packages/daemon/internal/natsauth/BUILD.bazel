@@ -44,7 +44,6 @@ go_test(
     tags = [],  # keep
     deps = [
         "//packages/daemon/internal/bootprobe",
-        "//packages/daemon/internal/notify",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",

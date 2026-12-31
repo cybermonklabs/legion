@@ -49,7 +49,7 @@ func TestThePushNamesTheRoleAndTheEpoch(t *testing.T) {
 
 // Every daemon reads the two public subjects, so none of them may name the role of a private project.
 func TestAWakeOfTheRoleGoesWhereItsProjectIsKnown(t *testing.T) {
-	const shared, own, private = "notifications.legion.wake", "notifications.legion.acme.wake", "private.ACME.notifications.legion.acme.wake"
+	const shared, own, private = "notifications.legion.wake", "notifications.legion.acme.wake", "private.ACME.notifications.legion.wake"
 	architect, reviewer := rolelease.Role{Project: "ACME", Name: "legion-acme-acme-12-architect"}, rolelease.Role{Project: "ACME", Name: "reviewer"}
 	for _, row := range []struct {
 		what     string

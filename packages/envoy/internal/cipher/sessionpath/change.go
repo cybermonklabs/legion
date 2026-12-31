@@ -138,7 +138,7 @@ func (s Store) judge(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeReques
 	}
 
 	to := Path(r.To)
-	next := Change{Place: 1, Link: newLink(), Transfer: r.Transfer, From: path, To: to, At: now, FromPathEnds: now.Add(fromPathLasts)}
+	next := Change{Place: 1, Link: logindb.NewID(), Transfer: r.Transfer, From: path, To: to, At: now, FromPathEnds: now.Add(fromPathLasts)}
 	if newest != nil {
 		next.Place = newest.Place + 1
 	}
@@ -388,7 +388,7 @@ func (s Store) mendAnUnknownPath(ctx context.Context, tx pgx.Tx, r ChangeRequest
 	case made != nil:
 		return true, s.setPath(ctx, tx, r.Session, made.To, made.Link, now)
 	case r.From == FromNone:
-		return true, s.setPath(ctx, tx, r.Session, Legacy, newLink(), now)
+		return true, s.setPath(ctx, tx, r.Session, Legacy, logindb.NewID(), now)
 	}
 	return false, nil
 }
@@ -421,7 +421,7 @@ func (s Store) storeWhereNone(ctx context.Context, tx pgx.Tx, session string) (C
 	tag, err := tx.Exec(ctx, `insert into `+s.table("session_paths")+` as p (session, path, link, set_at, used_at)
 		select $1, 'legacy', $2, clock_timestamp(), clock_timestamp()
 		where coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') = 'legacy'`+
-		overARowThatCountsAsNone, session, newLink())
+		overARowThatCountsAsNone, session, logindb.NewID())
 	if err != nil {
 		return Changed{}, false, fmt.Errorf("sessionpath: store the path of a session without one: %w", err)
 	}

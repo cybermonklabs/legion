@@ -257,7 +257,7 @@ func lineStartOf(value string, lineStart, offset int, char rune, escape, paragra
 
 func lineStartMarker(value string, offset int, char rune) bool {
 	if char == '[' {
-		return taskCheckboxText(value, offset)
+		return taskCheckboxText(value, offset) || !strings.Contains(value[offset:], "]")
 	}
 	return strings.ContainsRune("-*_=~:<|", char)
 }

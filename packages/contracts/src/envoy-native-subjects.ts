@@ -478,10 +478,10 @@ export function envoyNativeFamilies(): string[] {
 }
 
 export function projectWakeSubject(project: string, isPrivate: boolean): string {
-  const subject = legionWakeSubject(legionProjectToken(project, "project"));
-  if (!isPrivate) return subject;
+  const token = legionProjectToken(project, "project");
+  if (!isPrivate) return legionWakeSubject(token);
   if (!isSubjectToken(project)) refuse("not a private project of one subject token", project);
-  return bounded(`${PRIVATE_PROJECT_SUBJECT_PREFIX}${project}.${subject}`);
+  return bounded(`${PRIVATE_PROJECT_SUBJECT_PREFIX}${project}.${LEGION_NOTICE_TOPIC_PREFIX}wake`);
 }
 
 export const AGENT_INPUT_SEGMENT = "input" as const;

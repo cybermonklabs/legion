@@ -25,7 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -411,6 +413,26 @@ func TestAMessageThatFitsTheHandOverAndNotTheStreamIsRefusedAsTooLarge(t *testin
 	}
 }
 
+func TestASendHandedOverPastTheFinishedBodyLimitIsRefusedAndCountedOnce(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	met := metrics.New()
+	rig.deps.finishedBodyLimit, rig.deps.finishedBodyRefused = true, newFinishedBodyRefusedCounter(met)
+	item := passEnvelope(passRole, "agent", passSender, "finished-"+id.New(), "past the limit")
+	item.Payload = strings.Repeat("p", copyrules.MaxFinishedBody)
+	request := passOf(t, passSession(passSender, "INFRA"), item)
+	if size, limit := len(encodedPass(t, request)), int(rig.service.MaxPayload()); size > limit {
+		t.Fatalf("the hand-over has %d bytes, over the server's limit of %d", size, limit)
+	}
+	rig.send(t, request).require(t, "the message", http.StatusRequestEntityTooLarge)
+	if count := counterValue(t, string(met.Text(finishedBodyRefusedMetric)), finishedBodyRefusedMetric); count != 1 {
+		t.Errorf("%s reads %d, want 1", finishedBodyRefusedMetric, count)
+	}
+	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
+		t.Errorf("the lane holds %d messages, want none", len(copies))
+	}
+}
+
 func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t *testing.T) {
 	t.Parallel()
 	t.Run("two sessions under one id", func(t *testing.T) {
@@ -521,7 +543,7 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 			if err != nil {
 				t.Fatal(err)
 			}
-			if senderOf((&http.Request{}).WithContext(ctx), item).mayRead(held) {
+			if senderOf((&http.Request{}).WithContext(ctx), item).answer(held, item).EventID == held.EventID {
 				t.Errorf("the comment counts as the message of %s that names its key", name)
 			}
 		}
@@ -1194,7 +1216,9 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		if held := rig.one(t, contracts.LegacyAgentSubject(passHolder)); held.PayloadSummary != "the second sender's words" {
 			t.Fatalf("%s holds %q, want the send that was answered maybe_stored", passHolder, held.PayloadSummary)
 		}
-		takenFromTheHoldersMail := func(item contracts.Envelope) bool { return strings.HasPrefix(item.DedupeKey, takenFrameKeyPrefix) }
+		takenFromTheHoldersMail := func(item contracts.Envelope) bool {
+			return strings.HasPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix)
+		}
 		if sent := slices.DeleteFunc(rig.copies(t, bus.KeptRoleSubject(passRole)), takenFromTheHoldersMail); len(sent) != 1 || sent[0].PayloadSummary != "the first sender's words" {
 			t.Fatalf("the sends kept %+v, want the first sender's message alone", sent)
 		}
@@ -1227,8 +1251,9 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		request := passOf(t, passSession(passSender, "INFRA"), words("kept already"))
 		rig.send(t, request).require(t, "the first send", http.StatusAccepted)
 		rig.logsRead = rig.harness.logs.Len()
-		reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
+		rig.failRead(t, reads, bustest.SequenceRead, bus.KeptRoleSubject(passRole))
 		rig.requireMaybeStored(t, "the same send again", request, rig.send(t, request), outcomeStoredCopyUnreadable, sendFailed)
+		requireRefusedRead(t, reads)
 		reads.Heal()
 		rig.one(t, bus.KeptRoleSubject(passRole))
 	})

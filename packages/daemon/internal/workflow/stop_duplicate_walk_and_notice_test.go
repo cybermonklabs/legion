@@ -380,7 +380,7 @@ func TestAStopWithNoSequenceStillStopsAReadmittedRun(t *testing.T) {
 				summary := intake.DispatchIssue{Key: stopDescendant, Title: stopDescendant, Rank: "B", ResolvedRepo: stopRepo,
 					TaskRootHistory: &intake.TaskRootHistoryRead{After: stored.LastDispatchSeq, Through: laterNoticeSeq},
 					Seq:             laterNoticeSeq, Status: stored.DispatchStatus, StatusMoveSeq: resumeSeq, PersonActor: "alice", Listed: true}
-				_, err = admission.Reconcile(ctx, tx, []intake.DispatchIssue{summary}, 0, intake.DispatchConsumerPosition{})
+				_, err = admission.Reconcile(ctx, tx, []intake.DispatchIssue{summary}, intake.NoBarrier(), intake.DispatchConsumerPosition{})
 				return err
 			})
 		}},
@@ -744,7 +744,7 @@ func (r *duplicateStopRig) readmitFromListing(listed, stoppedAt int64) duplicate
 		if _, err := (stopHistory{r.records, stoppedAt}).Apply(ctx, tx, move); err != nil {
 			return err
 		}
-		_, err := admission.Reconcile(ctx, tx, []intake.DispatchIssue{summary}, 0, intake.DispatchConsumerPosition{})
+		_, err := admission.Reconcile(ctx, tx, []intake.DispatchIssue{summary}, intake.NoBarrier(), intake.DispatchConsumerPosition{})
 		return err
 	})
 	r.deliver(rankEvent, intake.RankOrder{Project: stopProject, Seq: 1, Revision: 1, Keys: []string{stopDescendant}}, false)

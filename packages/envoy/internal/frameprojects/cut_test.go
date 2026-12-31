@@ -130,11 +130,19 @@ func TestNoShapeOfAFieldStopsTheCutOrTakesAServersFieldThrough(t *testing.T) {
 
 func TestAPanicOfTheCutNamesItsEventAndShowsNothing(t *testing.T) {
 	t.Parallel()
-	data := stored(t, lane, "dispatch", issueEvent("issue.updated", `"id":7,"issue_key":"ACME-1",`, `{"blocked_by":["PRIV-2"]}`))
-	shown, err := Read(data).Cut(Reader{Sees: func(string) bool { panic("no answer") }})
-	failure, failed := errors.AsType[*Failure](err)
-	if !failed || shown != nil || failure.EventID != "7" || failure.Kind != "issue.updated" || len(failure.Stack) == 0 {
-		t.Errorf("the cut gives %s and %#v, want no text and the failure of the event 7, an issue.updated", shown, err)
+	for _, event := range []struct{ kind, id, wantID, wantKind string }{
+		{"issue.updated", "7", "7", "issue.updated"},
+		{"issue.updated", "7316529480137.25", "not-a-number", "issue.updated"},
+		{"issue.updated", `"41"`, "not-a-number", "issue.updated"},
+		{"issue.updated", "null", "not-a-number", "issue.updated"},
+		{"issue.reworded", "7", "7", "not-a-known-type"},
+	} {
+		data := stored(t, lane, "dispatch", issueEvent(event.kind, `"id":`+event.id+`,"issue_key":"ACME-1",`, `{"blocked_by":["PRIV-2"]}`))
+		shown, err := Read(data).Cut(Reader{Sees: func(string) bool { panic("no answer") }})
+		failure, failed := errors.AsType[*Failure](err)
+		if !failed || shown != nil || failure.EventID != event.wantID || failure.Kind != event.wantKind || len(failure.Stack) == 0 {
+			t.Errorf("the cut of the event %s, %s, gives %s and %#v, want no text and the failure of the event %s, %s", event.id, event.kind, shown, err, event.wantID, event.wantKind)
+		}
 	}
 }
 

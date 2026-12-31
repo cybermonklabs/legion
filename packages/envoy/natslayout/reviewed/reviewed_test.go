@@ -345,6 +345,7 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"notifications.envoy.kept.daemon.>":                    {"role-storage"},
 		"notifications.envoy.kept.unseen":                      {"dispatch-outbox"},
 		"notifications.envoy.github_rate.>":                    {"daemon", "dispatch-outbox"},
+		"notifications.envoy.notice.>":                         {"listener", "webhook-listener", "dispatch-listener", "catchup-store", "role-storage"},
 	} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {

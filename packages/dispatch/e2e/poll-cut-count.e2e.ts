@@ -9,7 +9,7 @@ import { seedCommentThread, sidebarInbox } from "./inbox-threads";
 import { watchFrameTexts } from "./live-socket-watch";
 import { expect, test } from "./test";
 import { asUser } from "./users";
-import { describeReads, INBOX, recordWireReads, WAITING_COUNT } from "./wire-reads";
+import { describeReads, INBOX, INBOX_COUNT, recordWireReads } from "./wire-reads";
 
 const asker = writer("poll-cut-count-asker", "Asker");
 
@@ -79,20 +79,23 @@ test("the sidebar's number, the margin's open asks and the project's pill read n
         { message: "step 2: the margin's open asks, in order" }
       )
       .toEqual([seed.unanchored, seed.anchored]);
-    await reads.settle([INBOX, WAITING_COUNT]);
+    await reads.settle([INBOX, INBOX_COUNT]);
     expect
       .soft(describeReads(reads.sent(INBOX)), `step 2: requests to ${INBOX} on the issue page`)
       .toBe("none");
-    const [counted] = reads.answers(WAITING_COUNT).filter((read) => read.status === 200);
+    const [counted] = reads.answers(INBOX_COUNT).filter((read) => read.status === 200);
     expect
       .soft(
         counted,
-        `UNKNOWN: step 2: no 200 answer on ${WAITING_COUNT} was recorded; sent:\n${describeReads(reads.sent(WAITING_COUNT))}`
+        `UNKNOWN: step 2: no 200 answer on ${INBOX_COUNT} was recorded; sent:\n${describeReads(reads.sent(INBOX_COUNT))}`
       )
       .toBeDefined();
     if (counted !== undefined) {
       console.log(`c-count step 2: the count read\n${describeReads([counted])}`);
-      expect.soft(await reads.body(counted), "step 2: the count read's body").toEqual({ count: 2 });
+      expect.soft(await reads.body(counted), "step 2: the count read's body").toMatchObject({
+        counts: { asks_waiting: 2, needs_you: 3, threads_unread: 1 },
+        items: [],
+      });
       expect.soft(counted.bytes, "step 2: the count read's wire bytes").toBeLessThan(1024);
     }
 

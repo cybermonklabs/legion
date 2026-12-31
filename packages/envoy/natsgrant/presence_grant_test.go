@@ -25,13 +25,13 @@ func TestEveryListenerPutsAndStopsPresenceAndHostAndDispatchCannotPut(t *testing
 		grant        natsgrant.Permissions
 		writes       bool
 	}{
-		{"Listener", "_INBOX", natsgrant.Listener(machine), true},
-		{"ListenerHost", "_INBOX", natsgrant.ListenerHost(machine), true},
-		{"WebhookListener", "_INBOX", natsgrant.WebhookListener(machine), true},
-		{"WebhookListenerHost", "_INBOX", natsgrant.WebhookListenerHost(machine), true},
+		{"Listener", "_INBOX", natsgrant.Listener(machine, storeWords), true},
+		{"ListenerHost", "_INBOX", natsgrant.ListenerHost(machine, storeWords), true},
+		{"WebhookListener", "_INBOX", natsgrant.WebhookListener(machine, storeWords), true},
+		{"WebhookListenerHost", "_INBOX", natsgrant.WebhookListenerHost(machine, storeWords), true},
 		{"Edge", natsgrant.EdgeInboxPrefix(machine), edge(t, machine, "PRIV"), true},
 		{"Host", "_INBOX", natsgrant.Host(machine), false},
-		{"Dispatch", "_INBOX", natsgrant.Dispatch(machine), false},
+		{"Dispatch", "_INBOX", natsgrant.Dispatch(machine, storeWords), false},
 	}
 	seeds := make([]string, len(users))
 	granted := make([]testnats.GrantedUser, len(users))
@@ -120,7 +120,7 @@ func requirePublishRefused(t *testing.T, refusal error, subject string) {
 
 func TestDispatchReadsPresenceAndHoldsNoOtherCallOnIt(t *testing.T) {
 	t.Parallel()
-	grant := natsgrant.Dispatch("example-dispatch")
+	grant := natsgrant.Dispatch("example-dispatch", storeWords)
 	stream := "KV_" + native.PresenceBucket
 	reads := []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.MSG.GET." + stream, "$JS.API.DIRECT.GET." + stream}
 	var named []string

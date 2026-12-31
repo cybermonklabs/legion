@@ -179,7 +179,7 @@ func newFenceFailure(t *testing.T, sessionName, topic, role string) *fenceFailur
 	t.Helper()
 	url := testnats.URL(t)
 	reads := &knownLeaderReads{}
-	c := newCauseCaseOn(t, url, causeRigConfig{knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(reads.wrap)}, debugLogs: true})
+	c := newCauseCaseOn(t, url, causeRigConfig{knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(reads.wrap)}})
 	reads.open(t, url)
 	s := newCauseSession(t, sessionName, topic)
 	s.body = s.body.with("client_instance_id", holdingProcess)

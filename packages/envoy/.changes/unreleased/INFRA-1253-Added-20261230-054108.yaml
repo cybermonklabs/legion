@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The conversation read (`GET /api/v2/issues/{key}/tree?view=conversation`) gives an answered ask's
+  answer `first_at` beside `at`: the time of the first answer the ask holds since it last held none.
+  A change of the answer moves `at` and leaves `first_at`; an ask that opened again and was answered
+  anew starts `first_at` at its new answer. It equals `at` where the answer never changed.
+time: 2026-12-30T05:41:08Z
+custom:
+  Issue: INFRA-1253

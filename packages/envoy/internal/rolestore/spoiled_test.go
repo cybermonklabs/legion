@@ -344,18 +344,26 @@ func copyHasTheLastGood(t *testing.T, r *rig, client *nats.Conn) {
 		}
 	}
 
-	reads, err := r.conn.SubscribeSync("$JS.API.STREAM.MSG.GET." + leasesStream)
+	beside := testnats.Connect(t, client.ConnectedUrl())
+	reads, err := beside.SubscribeSync("$JS.API.STREAM.MSG.GET." + leasesStream)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := beside.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	r.put(t, bus.RoleLeasesBucket, "ACME.tester", storetest.Record("four"))
+	rolestoretest.Put(t, beside, bus.RoleLeasesBucket, "ACME.tester", storetest.Record("four"))
 	if again := whole(follow()); string(again["ACME.tester"]) != string(storetest.Record("four")) || len(again) != len(want) {
 		t.Errorf("the next connection's copy is %q", again)
 	}
-	if err := r.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	testwait.Until(t, "two questions to the leader", func() (int, bool) {
+		n, _, err := reads.Pending()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n, n >= 2
+	})
+	if err := beside.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
 	if n, _, err := reads.Pending(); err != nil || n != 2 {
@@ -492,6 +500,10 @@ func (r *rig) plant(t *testing.T, subject string, asked answer, revision uint64,
 	if err := r.js.DeleteStream(planted); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
 		t.Fatal(err)
 	}
+	testwait.Until(t, "no server to route the subject of the stream deleted before", func() (int, bool) {
+		routing := len(r.cluster.Servers) - len(r.cluster.WithoutInterest(subject))
+		return routing, routing == 0
+	})
 	config := nats.StreamConfig{Name: planted, Subjects: []string{"planted.>"}, Replicas: 1, Storage: nats.MemoryStorage,
 		AllowDirect: true, AllowRollup: true, AllowMsgTTL: true, FirstSeq: max(revision, 1)}
 	r.cluster.CreateStream(t, config)
@@ -504,6 +516,7 @@ func (r *rig) plant(t *testing.T, subject string, asked answer, revision uint64,
 	if _, err := r.js.UpdateStream(&config); err != nil {
 		t.Fatal(err)
 	}
+	r.cluster.AwaitInterest(t, subject)
 	before := r.last(t, planted)
 	header := fmt.Sprintf("NATS/1.0\r\n%s\r\n%s: %d\r\n\r\n%s", asked.header, nats.ExpectedLastSubjSeqHdr, revision, asked.after)
 	testnats.PublishHeaderBlock(t, r.cluster.Servers[0].URL(), "", subject, []byte(header), record)

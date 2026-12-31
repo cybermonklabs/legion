@@ -181,7 +181,7 @@ func TestARegistrationWritesOnePresenceRecord(t *testing.T) {
 
 func presenceRowRegistrations(t *testing.T) {
 	reads := &knownLeaderReads{}
-	p := newPresenceCase(t, grantOf(natsgrant.Listener("test-machine")), causeRigConfig{knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(reads.wrap)}}, presenceSubjects+">")
+	p := newPresenceCase(t, grantOf(natsgrant.Listener("test-machine", storeWords)), causeRigConfig{knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(reads.wrap)}}, presenceSubjects+">")
 	reads.open(t, p.hub.AdminURL)
 	p.makeBucket(t)
 	s := newCauseSession(t, "presence", "notifications.team.presence")
@@ -239,19 +239,19 @@ func presenceRowRegistrations(t *testing.T) {
 }
 
 func presenceRowNoBucket(t *testing.T) {
-	p := newPresenceCase(t, grantOf(natsgrant.Listener("test-machine")), causeRigConfig{})
+	p := newPresenceCase(t, grantOf(natsgrant.Listener("test-machine", storeWords)), causeRigConfig{})
 	unwrittenThenWritten(t, p, func(s *causeSession, what string, want causeWant) { p.register(t, s, what, want) }, func() { p.makeBucket(t) })
 }
 
 func presenceRowNoRight(t *testing.T) {
-	grant := grantOf(natsgrant.Listener("test-machine"))
+	grant := grantOf(natsgrant.Listener("test-machine", storeWords))
 	grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool { return slices.Contains(natsgrant.Presence(), subject) })
 	p := newPresenceCase(t, grant, causeRigConfig{})
 	p.makeBucket(t)
 	unwrittenThenWritten(t, p, func(s *causeSession, what string, want causeWant) {
 		p.registerWhileThePutWaits(t, s, what, want, nil)
 	}, func() {
-		p.hub.Regrant(t, testnats.GrantedUser{Public: p.hub.public, Grant: grantOf(natsgrant.Listener("test-machine"))})
+		p.hub.Regrant(t, testnats.GrantedUser{Public: p.hub.public, Grant: grantOf(natsgrant.Listener("test-machine", storeWords))})
 	})
 }
 
@@ -290,7 +290,7 @@ func unwrittenThenWritten(t *testing.T, p *presenceCase, fail func(s *causeSessi
 
 func presenceRowOneUnanswered(t *testing.T) {
 	refused, other := newCauseSession(t, "refused", "notifications.team.refused"), newCauseSession(t, "other", "notifications.team.other")
-	grant := grantOf(natsgrant.Listener("test-machine"))
+	grant := grantOf(natsgrant.Listener("test-machine", storeWords))
 	grant.Publish.Deny = append(grant.Publish.Deny, presenceSubjects+refused.id+".*")
 	p := newPresenceCase(t, grant, causeRigConfig{}, presenceSubjects+">")
 	p.makeBucket(t)
@@ -315,7 +315,7 @@ func presenceRowOneUnanswered(t *testing.T) {
 
 func presenceRowWindow(t *testing.T) {
 	unanswered, hungUp := newCauseSession(t, "window", "notifications.team.window"), newCauseSession(t, "hang_up", "notifications.team.window")
-	grant := grantOf(natsgrant.Listener("test-machine"))
+	grant := grantOf(natsgrant.Listener("test-machine", storeWords))
 	grant.Publish.Deny = append(grant.Publish.Deny, presenceSubjects+unanswered.id+".*")
 	p := newPresenceCase(t, grant, causeRigConfig{})
 	p.makeBucket(t)
@@ -359,7 +359,7 @@ func presenceRowWindow(t *testing.T) {
 }
 
 func presenceRowStops(t *testing.T) {
-	hub := startPresenceHub(t, grantOf(natsgrant.Listener("test-machine")))
+	hub := startPresenceHub(t, grantOf(natsgrant.Listener("test-machine", storeWords)))
 	rig := hub.rig(t, relayRigClient(t, hub.URL(), hub.asListener()), []bus.ConnectOption{hub.asListener()})
 	records := presenceWithoutBucket(rig, hub.js)
 	records.makeBucket(t)
@@ -474,13 +474,13 @@ func presenceRowGrants(t *testing.T) {
 		options []bus.ConnectOption
 		writes  bool
 	}{
-		{name: "Listener", grant: natsgrant.Listener(machine), writes: true},
-		{name: "ListenerHost", grant: natsgrant.ListenerHost(machine), writes: true},
-		{name: "WebhookListener", grant: natsgrant.WebhookListener(machine), writes: true},
-		{name: "WebhookListenerHost", grant: natsgrant.WebhookListenerHost(machine), writes: true},
+		{name: "Listener", grant: natsgrant.Listener(machine, storeWords), writes: true},
+		{name: "ListenerHost", grant: natsgrant.ListenerHost(machine, storeWords), writes: true},
+		{name: "WebhookListener", grant: natsgrant.WebhookListener(machine, storeWords), writes: true},
+		{name: "WebhookListenerHost", grant: natsgrant.WebhookListenerHost(machine, storeWords), writes: true},
 		{name: "Edge", grant: edge, options: []bus.ConnectOption{bus.WithInboxPrefix(natsgrant.EdgeInboxPrefix(machine)), bus.WithStreamMessageReads()}, writes: true},
 		{name: "Host", grant: natsgrant.Host(machine)},
-		{name: "Dispatch", grant: natsgrant.Dispatch(machine)},
+		{name: "Dispatch", grant: natsgrant.Dispatch(machine, storeWords)},
 	}
 	seeds, granted := make([]string, len(users)), make([]testnats.GrantedUser, len(users))
 	for i, user := range users {
@@ -589,7 +589,7 @@ func presenceRowUnknownKeys(t *testing.T) {
 
 func presenceRowHeldHandshake(t *testing.T) {
 	const sessionID = "ses_presence_reconnect"
-	hub := startPresenceHub(t, grantOf(natsgrant.Listener("test-machine")))
+	hub := startPresenceHub(t, grantOf(natsgrant.Listener("test-machine", storeWords)))
 	hold := testnats.StartHandshakeHold(t, hub.URL())
 	client := relayRigClient(t, hold.URL(), hub.asListener(), bus.WithPromptReconnect())
 	t.Cleanup(hold.Restore)
@@ -756,7 +756,7 @@ func TestAFailedPresenceDeleteChangesNoStopsAnswer(t *testing.T) {
 	})
 	t.Run("no right to read", func(t *testing.T) {
 		t.Parallel()
-		grant := grantOf(natsgrant.Listener("test-machine"))
+		grant := grantOf(natsgrant.Listener("test-machine", storeWords))
 		grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool {
 			return slices.Contains(natsgrant.KVRead(native.PresenceBucket), subject)
 		})

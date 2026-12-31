@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
@@ -115,7 +116,7 @@ func TestARoleSendGetsItsAnswerUnderItsReplyPrefix(t *testing.T) {
 			}
 			seed, public := testnats.User(t)
 			serviceSeed, servicePublic := testnats.User(t)
-			hub := testnats.StartGranted(t, grantedBy(public, natsgrant.Dispatch(id), sends), grantedBy(servicePublic, natsgrant.RoleService()))
+			hub := testnats.StartGranted(t, grantedBy(public, natsgrant.Dispatch(id, natslayout.StoreAccountWords()), sends), grantedBy(servicePublic, natsgrant.RoleService()))
 
 			serving, err := bus.Dial("envoy-role-service", []string{hub.URL()}, testnats.SeedOnly(serviceSeed), bus.WithInboxPrefix(natsgrant.RoleServiceInbox))
 			if err != nil {

@@ -571,6 +571,7 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
+			w.Header().Set(dispatch.IdempotencyKeyHeader, key)
 			_ = json.NewEncoder(w).Encode(report.Receipt{ID: receipt, Issue: issue, Run: attempt, Launch: 3,
 				Session: session, Status: report.Accepted, Facts: facts})
 		default:
@@ -996,6 +997,7 @@ func continueEarlierTester(t *testing.T, verdict string) {
 				t.Errorf("wrong original tester report: %+v, %v", got, err)
 			}
 			reports++
+			w.Header().Set(dispatch.IdempotencyKeyHeader, r.Header.Get(dispatch.IdempotencyKeyHeader))
 			_ = json.NewEncoder(w).Encode(report.Receipt{ID: "df8c2618-bb97-419a-a437-19a0e137701f", Issue: issue, Run: id, Session: session, Launch: 3, Facts: facts, Status: report.Accepted})
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)

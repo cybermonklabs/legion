@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -60,12 +61,12 @@ import (
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second
 // (defaultSocketCheckBound says what that gives a sign-in and a personal token). A broker token's
 // live socket and document socket close later: the answer each check reuses holds until its
-// introspection's send plus the validity the broker stated (ciphertoken.ValidFor, at most eight
-// seconds), and that send comes no later than the revoke. The check at that answer's end asks the
+// introspection's send plus the validity the broker stated, of which at most six seconds count
+// (ciphertoken.ValidFor), and that send comes no later than the revoke. The check at that answer's end asks the
 // broker again (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a
 // not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
-// which asks the broker afresh (brokerTokenStillLive). So it closes within about eight seconds of
-// the revoke when the broker answers at once, and at most about nine seconds after it. An upgrade
+// which asks the broker afresh (brokerTokenStillLive). So it closes within about six seconds of
+// the revoke when the broker answers at once, and at most about seven seconds after it. An upgrade
 // the live socket's sight gate holds in its viewer read is checked so too, since its checks run
 // from its resolution on, beside that read (liveSocketViewer): the gate's wait adds nothing to
 // either figure.
@@ -173,8 +174,8 @@ type DepsInput struct {
 	// caller runs the hub after it builds the server, since a hub takes no registration once it
 	// runs (pglisten.Hub).
 	Notices *pglisten.Hub
-	// CredentialCheck replaces how often the document and live sockets resolve their caller again
-	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
+	// CredentialCheck replaces how often the document and live sockets, and a write's late body,
+	// resolve their caller again (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
 	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, in dispatchd-test).
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces the five seconds a stored listener answer serves issue reads and
@@ -340,10 +341,9 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	return deps, nil
 }
 
-// RouteMux is what Register mounts the routes on: an *http.ServeMux in a server, and in the routes
-// package's TestAKeyedWriteNeverRunsUnkeyed one that also keeps the pattern of each, so the test
-// reads every route the router mounts from the mounting itself rather than from a list kept beside
-// it, and finds a write mounted beside the table, which runs outside keyedWrites.
+// RouteMux is what Register mounts the routes on: an *http.ServeMux in a server, and in tests a
+// routing.RecordingMux, which also keeps the pattern of each. A write mounted beside the table runs
+// outside keyedWrites.
 type RouteMux interface {
 	Handle(pattern string, handler http.Handler)
 	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
@@ -400,8 +400,9 @@ type RouteMux interface {
 // Wait blocks until every keyed write's handler, every delivery a handler detached from its
 // request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists) have
 // settled, and until the hub, every live socket (and every subscription it ran), the relay, the
-// horizon's observer (StartHorizonObserver) and the test hooks' listener have ended. Call it only
-// after lifetime has been cancelled and before the database pool closes.
+// horizon's observer (StartHorizonObserver), the refresh of the sockets' access
+// (StartSocketAccessRefresh) and the test hooks' listener have ended. Call it only after lifetime
+// has been cancelled and before the database pool closes.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -431,10 +432,14 @@ func (s *server) background() Background {
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
+		RunChangePlanner: func(ctx context.Context) {
+			s.Detached.Go(func() { s.RunChangePlanner(ctx) })
+		},
 		WarmCommentLists: func() {
 			s.Detached.Go(func() { s.warmCommentLists(s.Lifetime, commentListWarm) })
 		},
-		StartHorizonObserver: s.startHorizonObserver,
+		StartHorizonObserver:     s.startHorizonObserver,
+		StartSocketAccessRefresh: s.startSocketAccessRefresh,
 	}
 }
 
@@ -460,7 +465,7 @@ type Background struct {
 	// presents, which must act for a person. signIn says the credential is the browser's sign-in.
 	// A refusal is written, and ok is false. Only a missing sign-in can include formerHostOrigins.
 	PageLogin func(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool)
-	// EventHorizon answers the server's one events.Horizon (horizon(), event_stream_relay.go),
+	// EventHorizon answers the server's one events.Horizon (core.Server.Horizon),
 	// built on the first call: the safe horizon every reader that pages the event log by a global
 	// id cursor reads up to. The suggestion outcome sweep takes it (RunSuggestionOutcomeSweep) so
 	// it trails that horizon as the live event feed does, rather than observing on a Horizon of
@@ -502,7 +507,8 @@ type Background struct {
 	// /auth routes that resolve one, the RUM forward and the GitHub proxy) so each request carries
 	// an authentication-time accumulator observed once the handler
 	// returns, on the server's envoy_dispatch_auth_duration_seconds histogram (timeAuth). A
-	// request whose handler resolves no credential (TimeSignIn) records nothing.
+	// request whose handler neither resolves a credential (TimeSignIn) nor names the one it
+	// refuses (NameCredential) records nothing.
 	TimeAuth func(http.HandlerFunc) http.HandlerFunc
 	// RunGitHubSnippetEvictions removes the GitHub snippet route's hot copies of each repository
 	// whose durable invalidation generation moved, on each signal of wake, until ctx ends
@@ -512,6 +518,9 @@ type Background struct {
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
+	// RunChangePlanner starts planning the queued command-bar runs and carrying out the approved
+	// ones, until ctx ends (core.Server.RunChangePlanner). Wait joins it.
+	RunChangePlanner func(ctx context.Context)
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
@@ -520,6 +529,11 @@ type Background struct {
 	// Only a process whose roles open the horizon's pool calls it, once, on a server registered
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()
+	// StartSocketAccessRefresh starts the loop that asks, every socketAccessRefreshInterval while a
+	// live socket is open, whether anything is restricted, and if so has each socket read its reader
+	// again. It ends with the server's lifetime. Each process that serves live sockets calls it once,
+	// on a server registered with a Store.
+	StartSocketAccessRefresh func()
 }
 
 func (s *server) waitBackground() {
@@ -531,6 +545,7 @@ func (s *server) waitBackground() {
 	s.DeliveryHub.Wait()
 	s.EventRelay.Wait()
 	s.HorizonObserver.Wait()
+	s.SocketAccessRefresh.Wait()
 	s.waitTestHooks()
 }
 
@@ -579,11 +594,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		liveEventsView: {Resumes: true, Start: s.startEventsView},
 		liveAgentView:  {Start: s.startAgentView},
 	}
-	s.EventRelay = newEventStreamRelay(s, lifetime)
 	s.EscapeNoticeParties = text.EscapeNoticeParties
 	if set.Has(roles.API) {
 		s.takeBootMark()
 	}
+	s.EventRelay = newEventStreamRelay(s, lifetime)
 	// The relay's settle notices the waiting requests of this process read (R5,
 	// delivery_intent_wait.go): one handler for the channel the relay's settle notifies and one
 	// callback for each new connection of the hub, registered here, before cmd/dispatch runs the
@@ -595,6 +610,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		deps.Notices.OnConnected(s.SettleNotices.Connected)
 		invalidate := func(string) { s.SocketAccess.Invalidate() }
 		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
+		s.AccessWake = deps.Notices.Wake(store.AccessChangedChannel)
 		// A tie any process writes may make a session another person's, so the sessions this
 		// process remembers tying are tied again on their next proof (sessionRecords).
 		deps.Notices.Handle(events.SessionAccessChannel, func(string) {
@@ -608,6 +624,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.wireDeliveryCommitHook()
 	registerDocumentsState(s, deps)
 	registerResultsMetrics(s, deps)
+	s.TreeLocks = registerTreeLockSeries(deps.Metrics)
 	s.AuthSeconds = registerAuthSeconds(deps.Metrics)
 	registerSearchMetrics(s, deps)
 	registerDeliveryAcceptState(s, deps)
@@ -732,8 +749,9 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 		served = timedAnswersReads(s.Deps.AnswersLatency, served)
 	}
 	served = accesslog.HandlerFuncOn(route.Pattern, served, s.Clock(), s.Deps.Logger, s.Deps.Shares)
-	// Just outside the access-log line, so the request's time on authentication is observed as
-	// its line is written, once, however many layers inside resolved its caller (timeAuth).
+	// Just outside the access-log line, so the request's time on authentication is observed once,
+	// however many layers inside resolved its caller: as its line is written (timeAuth), or, for an
+	// event stream, as its admission ends (observeAndClearAuthTime).
 	served = s.timeAuth(served)
 	if route.Version == core.ApiV1 {
 		// Outermost of the writers but the caller's, so the Link it sets when the status is
@@ -759,6 +777,9 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {
 	handler := s.routeOwnHandler(route)
+	if route.RefusalFormForAPI() == apirefusal.V2Problem {
+		handler = withinHandlerScope(handler)
+	}
 	for _, layer := range layers {
 		if layer.applies(route) {
 			handler = layer.wrap(s, route, handler)
@@ -888,35 +909,28 @@ func everyRoute(core.ApiRoute) bool { return true }
 
 func routeWrites(route core.ApiRoute) bool { return route.Method != http.MethodGet }
 
-func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
+func (s *server) liveSocketHandler(open http.HandlerFunc) http.Handler {
+	serve := func(w http.ResponseWriter, r *http.Request) {
+		open(w, core.ObserveAndClearAuthTime(r))
+	}
 	admitted := s.RefuseLimitedToken(core.SocketRoute(core.LiveSocketPattern), trackTransactions(s.socketGate(core.LiveSocketPattern,
-		s.holdUntilPrivate("GET "+core.LiveSocketPattern, s.liveSocketViewer, s.WriteAuthenticationError,
+		s.holdUntilPrivate("GET "+core.LiveSocketPattern, s.liveSocketViewer, s.writeSocketRefusal,
 			s.refuseUnstorableParameters(core.LiveSocketPattern, serve)))))
 	return NameCaller(accesslog.HandlerOn(core.LiveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
-		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.Clock(), s.Deps.Logger, s.Deps.Shares))
+		s.CallerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.Clock(), s.Deps.Logger, s.Deps.Shares))
 }
 
 // liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). The
-// caller gate in front of it has resolved the caller (socketGate), and nothing behind it resolves
-// the caller again, so it observes the upgrade's time on authentication, signals the resolution
+// caller gate in front of it has resolved the caller (socketGate), so it signals the resolution
 // (liveUpgradeResolved), so the socket's checks start, and then reads the admitted caller's viewer
 // (liveSocketViewerOf). An upgrade the caller gate refuses signals nothing and ends its checks'
-// wait with its request.
-//
-// A check that closes the socket while that read waits cancels the read with the socket's context
-// (whileCallerResolves). The upgrade then answers what the check found (socketCheckRefusal), not
-// the read it cut. With no check's end held, as when the client went away, the read's own error
-// stands.
+// wait with its request. A check that closes the socket while that read waits cancels it with the
+// socket's context (whileCallerResolves), and the gate answers what the check found, not the read
+// it cut (writeSocketRefusal). With no check's end held, as when the client went away, the read's
+// own error stands.
 func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
-	core.AuthTimeOf(r.Context()).Observe()
 	liveUpgradeResolved(r)
-	r, viewer, resolved, err := s.liveSocketViewerOf(r)
-	if err != nil && r.Context().Err() != nil {
-		if ended := socketCheckEndOf(r); ended != nil {
-			return r, viewer, resolved, socketCheckRefusal(ended)
-		}
-	}
-	return r, viewer, resolved, err
+	return s.liveSocketViewerOf(r)
 }
 
 // socketCheckRefusal is the answer to an upgrade whose socket's check ended with ended before
@@ -930,6 +944,22 @@ func socketCheckRefusal(ended error) error {
 		return refusal
 	}
 	return ended
+}
+
+func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bool {
+	ended := socketCheckEndOf(r)
+	if ended == nil {
+		return false
+	}
+	s.WriteAuthenticationError(w, r, socketCheckRefusal(ended))
+	return true
+}
+
+func (s *server) writeSocketRefusal(w http.ResponseWriter, r *http.Request, err error) {
+	if s.refusedBySocketCheck(w, r) {
+		return
+	}
+	s.WriteAuthenticationError(w, r, err)
 }
 
 // liveUpgradeResolvedKey carries, on a live socket's request, the channel the sight gate's viewer
@@ -967,7 +997,7 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 // own calls narrower (ResultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx := githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), core.GitHubCaller)
+		ctx := githubrate.WithCaller(store.WithTurnRequest(poolguard.WithTransactionTracking(r.Context())), core.GitHubCaller)
 		handler(w, r.WithContext(webcaps.WithRequest(ctx, r)))
 	}
 }
@@ -1006,8 +1036,9 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // reads the process's identity cache and a broker token's kept answer, so it costs no statement
 // and no introspection while the entry it reads stands. The document socket's read of its
 // credential's project (readsRoom), which is statements, runs on a timer of its own, once each
-// roomReadInterval from the admission's hand-off (seenDocumentSocket, roomReadsFrom), after the
-// upgrade's own read of the project, on a goroutine of its own and at most one at a time. The
+// roomReadInterval from the admission's hand-off (seenDocumentSocket, roomReadsFrom), so none waits
+// beside the upgrade's own read of the project, on the same tables, and refuses a sound upgrade at
+// its bound. It runs on a goroutine of its own and at most one at a time. The
 // checks go on each second while it runs, and the wake at a broker token's kept answer's end too,
 // and a check that is held delays neither its start nor its answer, which closes the socket as a
 // check's refusal would. One check runs at a time: while a check's answer is pending the loop takes
@@ -1084,7 +1115,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
 		end := &socketCheckEnd{}
-		check := r.WithContext(core.WithHeldCaller(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)), nil))
+		check := r.WithContext(core.WithHeldCaller(poolguard.ForConcurrentWorker(accesslog.EndsWithItsClient(accesslog.Detached(ctx))), nil))
 		closeFor := func(err error) {
 			// Only a close the loop decides is held: a check the client's own close cut answers
 			// as one with no answer in time would, which is no answer to give that client.
@@ -1099,6 +1130,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			}
 		}
 		go func() {
+			check = check.WithContext(core.WithoutAuthTime(check.Context()))
 			// The check runs on the server's clock, so a test that drives a fake decides when
 			// the caller is resolved again rather than shortening the interval.
 			kept, _ := check.Context().Value(core.BrokerSocketKeptKey{}).(*core.BrokerSocketKept)
@@ -1110,24 +1142,13 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				case <-resolved:
 				}
 			}
-			// next is when the next check falls, and checkedFrom when the check last taken
-			// began, the zero time before the first.
 			var next, checkedFrom time.Time
 			if kept != nil {
 				next = s.Clock().Now().Add(s.Deps.CredentialCheck)
 			}
-			// The project read counts from the admission's hand-off (roomReadsFrom), so none waits
-			// beside the admission's own read on the same tables and refuses a sound upgrade at its
-			// bound; a request that carries no hand-off reads no project. readAt is when the next
-			// read is due, the zero time until the hand-off. A read due by a check's moment starts
-			// before that check where no read is in flight, whatever order their timers fired in;
-			// one due while a read runs starts once that read answers (the tick below).
-			var handOff *roomHandOff
-			var handedOn <-chan struct{}
+			var handedOn <-chan time.Time
 			if readsRoom != nil {
-				if handOff = roomReadsFrom(check); handOff != nil {
-					handedOn = handOff.done
-				}
+				handedOn = roomReadsFrom(check)
 			}
 			var readAt time.Time
 			var reads clock.Timer
@@ -1137,12 +1158,6 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 					reads.Stop()
 				}
 			}()
-			takeHandOff := func() {
-				handedOn = nil
-				readAt = handOff.at.Add(roomReadInterval)
-				reads = s.Clock().NewTimerAt(readAt)
-				readDue = reads.C()
-			}
 			checks := s.Clock().NewTimer(s.Deps.CredentialCheck)
 			defer checks.Stop()
 			wakeAtKeptEnd := func() {
@@ -1177,12 +1192,30 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			// only while no check is, so a timer that fires during a read starts the next read as
 			// soon as that one has answered.
 			var roomRead <-chan error
+			takeHandOff := func(at time.Time) {
+				handedOn = nil
+				readAt = at.Add(roomReadInterval)
+				reads = s.Clock().NewTimerAt(readAt)
+				readDue = reads.C()
+			}
 			readIsDue := func() {
 				readAt = s.Clock().Now().Add(roomReadInterval)
 				reads.ResetAt(readAt)
 				s.RoomReadsStarted.Add(1)
 				// A mark of its own for the pool, since the checks go on beside it.
 				roomRead = s.startBoundedCheck(check.WithContext(poolguard.ForConcurrentWorker(check.Context())), readsRoom)
+			}
+			// A read due by a check's moment starts before that check where no read is in flight,
+			// whatever order their timers fired in.
+			startDueRoomRead := func() {
+				select {
+				case at := <-handedOn:
+					takeHandOff(at)
+				default:
+				}
+				if roomRead == nil && !readAt.IsZero() && !s.Clock().Now().Before(readAt) {
+					readIsDue()
+				}
 			}
 			// checked is the answer of the check in flight, nil while none is.
 			var checked <-chan error
@@ -1198,8 +1231,8 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				select {
 				case <-ctx.Done():
 					return
-				case <-handedOn:
-					takeHandOff()
+				case at := <-handedOn:
+					takeHandOff(at)
 				case <-due:
 					readIsDue()
 				case err := <-roomRead:
@@ -1210,16 +1243,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 						return
 					}
 				case <-tick:
-					// A read due by this check's moment starts before the check where no read
-					// is in flight; one due while a read runs starts once that read answers.
-					select {
-					case <-handedOn:
-						takeHandOff()
-					default:
-					}
-					if roomRead == nil && !readAt.IsZero() && !s.Clock().Now().Before(readAt) {
-						readIsDue()
-					}
+					startDueRoomRead()
 					checkedFrom = s.Clock().Now()
 					next = checkedFrom.Add(s.Deps.CredentialCheck)
 					// The check resolves the admission's credential from a detached copy of
@@ -1254,12 +1278,10 @@ type socketCheckEndKey struct{}
 
 // socketCheckEnd is the error of the check that closed a socket (whileCallerResolves' closeFor),
 // held only where the socket's context was still live, so a close the client caused holds none.
-// The live socket's sight gate reads it once its viewer read has failed (liveSocketViewer), and
-// serveLiveSocket once its read of the page's build has returned (retiredBuild), before it
-// upgrades; the document socket's gate reads it once its viewer read has failed
-// (documentSocketViewer), and seenDocumentSocket once its room's reads have returned, before it
-// hands the socket on. A check that closes the socket while any of those reads waits cancels that
-// read, and the upgrade answers the check.
+// Both sockets' sight gates read it through writeSocketRefusal, serveLiveSocket through
+// refusedBySocketCheck after retiredBuild, and seenDocumentSocket through refusedBySocketCheck
+// after its room reads and before handing the socket on. A check that closes the socket while any
+// of those reads waits cancels that read, and the upgrade answers the check.
 type socketCheckEnd struct {
 	mu  sync.Mutex
 	err error
@@ -1320,7 +1342,7 @@ func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) er
 const roomReadInterval = 15 * time.Second
 
 func refusedStatus(refused *apicode.Refused, r *http.Request) int {
-	_, status, _ := core.CodePair(core.RequestAPIVersion(r), refused.Code)
+	_, status, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), refused.Code)
 	return status
 }
 
@@ -1585,17 +1607,3 @@ func fieldScopeRefusal(credential *model.Credential, scope string) error {
 	return core.MissingScopeError(scope, fmt.Sprintf(
 		"this request's credential does not hold the %s scope, which this field requires", scope))
 }
-
-// The reasons a route's DecisionBlockExempt gives for leaving an ask block in its body unrefused.
-// The ask writes are left alone by one decision: the same card is drawn for an ask block written
-// in an ask's question, an option's label, an answer's text or a resolution's reason, and none of
-// those writes is refused, because an ask already reaches a person, so a block inside one is ugly
-// rather than silent; because that wording is held by the ask's own check
-// (asking.RefuseLongWording) and not by the body bound the rule sits beside; and because refusing a
-// person's answer text would stop the person answering the ask, which the rule exists to keep
-// possible. Each /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
-const (
-	askEditExemption = "an edit's question and options are held by asking.RefuseLongWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"
-	reviewExemption  = "while an approval request is open this route answers it, closing the ask with asking.Asks.AnswerRequest, and the decision that leaves an ask's own wording alone leaves an answer's text alone too; the same reason text reaches the stored review unchecked through POST /api/v1/asks/{id}/answer (asks/routes/end.go), so refusing one side would be inconsistent rather than protective. An ask block written there still draws a card nobody can answer on the approval chip"
-	handoffExemption = "the body is one JSON object, held to contracts.DispatchHandoffBodyMax and stored as sent with each CR LF and lone CR of its whitespace written as a line feed (handoffs.go); every reader is given its fields as JSON and none of it as Markdown, so no decision card is ever drawn from it"
-)

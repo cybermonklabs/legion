@@ -19,13 +19,6 @@ export function unreadRepliesLabel(count: number): string {
   return count === 1 ? "New reply 1" : `New replies ${count}`;
 }
 
-export function totalUnreadReplies(states: UserAgentStates | undefined): number {
-  return Object.values(states ?? {}).reduce(
-    (total, state) => total + (state.unread_replies ?? 0),
-    0
-  );
-}
-
 function newestSessionReply(
   exchanges: readonly MessageRead[],
   sessionId: string

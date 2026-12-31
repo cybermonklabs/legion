@@ -71,11 +71,11 @@ func TestEarlyFamilyServer(t *testing.T) {
 	listener := func(grant natsgrant.Permissions) natsgrant.Permissions {
 		return natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantListener)
 	}
-	add("Listener", listener(natsgrant.Listener(machine)))
-	add("ListenerHost", listener(natsgrant.ListenerHost(machine)))
-	add("WebhookListener", listener(natsgrant.WebhookListener(machine)))
-	add("WebhookListenerHost", listener(natsgrant.WebhookListenerHost(machine)))
-	add("Dispatch", listener(natsgrant.Dispatch(machine)))
+	add("Listener", listener(natsgrant.Listener(machine, storeWords)))
+	add("ListenerHost", listener(natsgrant.ListenerHost(machine, storeWords)))
+	add("WebhookListener", listener(natsgrant.WebhookListener(machine, storeWords)))
+	add("WebhookListenerHost", listener(natsgrant.WebhookListenerHost(machine, storeWords)))
+	add("Dispatch", listener(natsgrant.Dispatch(machine, storeWords)))
 	add("Host", natsgrant.FamilyDeny(natsgrant.Host(machine), natsgrant.FamilyGrantHost))
 	six := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "Host"}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
@@ -205,7 +205,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 		"OperatorHeldIn": {"notifications.envoy.agentinput.cut", "notifications.envoy.hold.barrier"},
 		"kind:" + natsgrant.KindRoleStorage: {
 			"notifications.envoy.mailbox.role.INFRA.r.c", "notifications.envoy.kept.daemon.a.b", notice,
-			"notifications.legion.INFRA.wake", "private.INFRA.notifications.legion.INFRA.wake",
+			"notifications.legion.INFRA.wake",
 			"$KV.envoy_role_leases.INFRA.r", "$KV.envoy_role_succession.INFRA.r", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_outcomes.o",
 		},
 	} {

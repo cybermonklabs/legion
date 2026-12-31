@@ -214,7 +214,7 @@ func (d *onceDispatch) event(t *testing.T, issue onceIssue) model.Event {
 	t.Helper()
 	event := appendEvent(t, d.store, d.broker, model.Event{
 		IssueKey: new(issue.key), Type: contracts.DispatchChildStatus, Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{contracts.DispatchChildKeyField: "KID-7", "from": "todo", "to": "done", "title": "A child"},
+		Payload: model.ChildStatusEventPayload{ChildKey: "KID-7", From: "todo", To: "done"},
 	})
 	d.exec(t, `update events set notify = true where id = $1`, event.ID)
 	return event

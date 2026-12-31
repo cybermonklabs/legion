@@ -35,7 +35,7 @@ func TestARoleMessageArrivesOnce(t *testing.T) {
 	t.Run("turn", p.turn)
 }
 
-func commentOf(t *testing.T, item contracts.Envelope) string {
+func commentIDIn(t *testing.T, item contracts.Envelope) string {
 	t.Helper()
 	type shownEvent struct {
 		Type    string `json:"type"`
@@ -62,7 +62,7 @@ func contentsOf(t *testing.T, items []contracts.Envelope) []string {
 	t.Helper()
 	names := make([]string, 0, len(items))
 	for _, item := range items {
-		name := commentOf(t, item)
+		name := commentIDIn(t, item)
 		if name == "" {
 			name = eventName(item.SourceEventID)
 		}
@@ -235,7 +235,7 @@ func (p *oncePrograms) olderBuild(t *testing.T) {
 		"topic": "notifications.role." + issue.role, "keep": true, "dispatch_post": map[string]any{"kind": "comment", "id": comment},
 	}), &stored))
 	lane := "notifications.envoy.kept.role." + issue.role
-	payload := fmt.Sprintf(`{"id":%d,"issue_key":%q,"artifact_id":null,"project":"TT","seq":%d,"type":"child.status","actor":{"kind":"user","id":"alice"},"notify":true,"created_at":%q,"payload":{"child_key":"KID-7","from":"todo","title":"A child","to":"done"},"quiet":false}`,
+	payload := fmt.Sprintf(`{"id":%d,"issue_key":%q,"artifact_id":null,"project":"TT","seq":%d,"type":"child.status","actor":{"kind":"user","id":"alice"},"notify":true,"created_at":%q,"payload":{"child_key":"KID-7","from":"todo","to":"done"},"quiet":false}`,
 		sent.ID, routed.key, sent.Seq, sent.CreatedAt.Format(time.RFC3339Nano))
 	p.store(t, lane, fmt.Sprintf("dispatch-%d:%s", sent.ID, lane), fmt.Sprintf(
 		`{"event_id":"dispatch-%[1]d","source":"dispatch","source_event_id":"%[1]d","topic":"notifications.role.%[2]s","dedupe_key":"dispatch-%[1]d","issued_at":%[3]d,"payload_summary":"%[4]s child status","payload":%[5]q,"trace_id":"dispatch-%[1]d"}`,
