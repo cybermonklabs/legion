@@ -321,6 +321,7 @@ var goingHiddenRowNamesSQL = `/* going rows hidden */ with pairs as (
 	union select '' from hidden`
 
 func (s *Server) goingHiddenNames(ctx context.Context, viewer model.Viewer, names, sessions []string) ([]string, bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := s.Deps.Store.Pool.Query(ctx, goingHiddenRowNamesSQL, names, sessions, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, false, fmt.Errorf("read which projects and sessions of a read its person may not see: %w", err)
