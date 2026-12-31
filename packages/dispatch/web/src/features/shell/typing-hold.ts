@@ -4,16 +4,29 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { appKeymap, MODIFIER_KEYS, takesText } from "./keymap";
 
 export const DOCUMENT_PLACE = "data-document-place";
+export const HELD_KEYS_LINE = "data-held-keys";
 
 const EDITOR = ".ProseMirror";
 const LINK_BOX = ".proof-link-box";
+const QUESTION = "data-dispatch-ask-block";
 const CONTROL = "a, button, input, label, select, summary, textarea";
 const TAKES_FOCUS = `${CONTROL}, [contenteditable], [tabindex]`;
-const TAB_IS_TYPING = "li, td, th";
-const LISTED_LINE = /^[ \t>]*(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/;
+const NATIVE_MODAL = "dialog[open]";
+const OWN_MODAL = '[aria-modal="true"]';
 
 const MOVES_OR_DELETES = /^(?:Arrow\w+|Backspace|Delete|Enter| )$/;
 const THE_EDITORS_KEYS = /^(?:[abeikxyz/[\]]|Shift\+[bz])$/;
+
+export interface LeftCursor {
+  readonly at: { readonly left: number; readonly top: number } | undefined;
+}
+
+export interface HeldKeys {
+  readonly at: LeftCursor["at"];
+  readonly document: string;
+  /** The block of the question whose answer box had the cursor. */
+  readonly question: string | undefined;
+}
 
 interface Page {
   readonly address: string;
@@ -23,17 +36,36 @@ interface Page {
 type Phase = "typing" | "sent" | "Escape" | "Tab" | "lost" | "lost, Tab leaves";
 
 interface Typing {
+  readonly document: string;
   readonly field: Element;
+  readonly question: string | undefined;
   readonly text: Element;
   readonly place: HTMLElement | undefined;
+  cursor: LeftCursor | undefined;
   phase: Phase;
-  tabIsTyping: boolean;
 }
 
 let typing: Typing | undefined;
+let heldKeys: HeldKeys | undefined;
+const listeners = new Set<() => void>();
 let lastPlace: HTMLElement | undefined;
 let pressing = false;
 const pages = new WeakMap<Element, Page>();
+
+function tell(next: HeldKeys | undefined): void {
+  heldKeys = next;
+  for (const listener of [...listeners]) listener();
+}
+
+function setTyping(next: Typing | undefined): void {
+  const holdEnds = typing !== undefined && isLost(typing);
+  typing = next;
+  if (holdEnds) tell(undefined);
+}
+
+function showHeldKeys({ cursor, document, question }: Typing): void {
+  if (heldKeys === undefined) tell({ at: cursor?.at, document, question });
+}
 
 function pageNow(): Page {
   const { history, location } = window;
@@ -44,25 +76,6 @@ function wentElsewhere(text: Element): boolean {
   const then = pages.get(text);
   const now = pageNow();
   return then !== undefined && now.address !== then.address && now.entry !== then.entry;
-}
-
-function tabIsTypingAt(field: Element): boolean {
-  if (field instanceof HTMLTextAreaElement) {
-    const { selectionStart: at, value } = field;
-    const [before = ""] = value.slice(0, at).split("\n").slice(-1);
-    const [after = ""] = value.slice(at).split("\n", 1);
-    return LISTED_LINE.test(before + after);
-  }
-  const selection = document.getSelection();
-  if (selection === null || !field.contains(selection.anchorNode)) return false;
-  for (const node of [selection.anchorNode, selection.focusNode]) {
-    const at = node instanceof Element ? node : node?.parentElement;
-    const item = at?.closest(TAB_IS_TYPING);
-    if (item != null && field.contains(item)) return true;
-  }
-  if (selection.isCollapsed) return false;
-  const range = selection.getRangeAt(0);
-  return Array.from(field.querySelectorAll("li")).some((item) => range.intersectsNode(item));
 }
 
 function typingAt(field: Element | null): Typing | undefined {
@@ -76,10 +89,12 @@ function typingAt(field: Element | null): Typing | undefined {
   lastPlace = place;
   if (!pages.has(text)) pages.set(text, pageNow());
   return {
+    cursor: undefined,
+    document: place?.getAttribute(DOCUMENT_PLACE) ?? "",
     field,
     phase: "typing",
     place,
-    tabIsTyping: tabIsTypingAt(field),
+    question: field.closest(`[${QUESTION}]`)?.getAttribute(QUESTION) ?? undefined,
     text,
   };
 }
@@ -105,10 +120,11 @@ function leftByThePerson(at: Typing): boolean {
   );
 }
 
-function held(): boolean {
+/** Whether the next key is held, since the text that had the cursor takes none. */
+export function held(): boolean {
   if (typing === undefined || holdsCursor(typing)) return false;
   if (leftByThePerson(typing)) {
-    typing = undefined;
+    setTyping(undefined);
     return false;
   }
   if (!isLost(typing)) typing.phase = "lost";
@@ -120,7 +136,7 @@ function readAfterTheAct(): void {
     pressing = false;
     if (held()) return;
     if (typing === undefined || typing.phase === "Escape" || typing.phase === "Tab") {
-      typing = typingAt(document.activeElement);
+      setTyping(typingAt(document.activeElement));
     }
   }, 0);
 }
@@ -142,7 +158,7 @@ function readTheKey(event: KeyboardEvent, modified: boolean): void {
   const { key } = event;
   const leaves = !modified && (key === "Escape" || key === "Tab") ? key : undefined;
   const sent = typing?.phase === "sent" ? typing.field : undefined;
-  typing = typingAt(document.activeElement);
+  setTyping(typingAt(document.activeElement));
   if (typing === undefined) return;
   if (!modified && leaves === undefined) pages.set(typing.text, pageNow());
   if (leaves !== undefined) {
@@ -156,6 +172,11 @@ function readTheKey(event: KeyboardEvent, modified: boolean): void {
   }
 }
 
+function modalOver(target: EventTarget | null): "native" | "own" | undefined {
+  if (document.querySelector(NATIVE_MODAL) !== null) return "native";
+  return target instanceof Element && target.closest(OWN_MODAL) !== null ? "own" : undefined;
+}
+
 function onKey(event: KeyboardEvent): void {
   const { altKey, ctrlKey, key, metaKey, type } = event;
   if (MODIFIER_KEYS[key]) return;
@@ -165,15 +186,20 @@ function onKey(event: KeyboardEvent): void {
     if (down) readTheKey(event, modified);
     return;
   }
-  if (down && key === "Tab" && !modified) {
-    if (!typing.tabIsTyping || typing.phase === "lost, Tab leaves") {
-      typing = undefined;
-      return;
-    }
+  const modal = modalOver(event.target);
+  if (modal !== undefined) {
+    if (modal === "native") event.stopImmediatePropagation();
+    return;
+  }
+  if (down && key === "Tab" && !modified && typing.phase === "lost, Tab leaves") {
+    setTyping(undefined);
+    return;
   }
   if (down) typing.phase = armsListTabExit(event) ? "lost, Tab leaves" : "lost";
   event.stopImmediatePropagation();
-  if (!theBrowsersOwn(event)) event.preventDefault();
+  if (theBrowsersOwn(event)) return;
+  event.preventDefault();
+  if (down) showHeldKeys(typing);
 }
 
 function onWritten({ target }: Event): void {
@@ -181,7 +207,8 @@ function onWritten({ target }: Event): void {
 }
 
 function onInput(event: Event): void {
-  if (!held()) return;
+  if (!held() || typing === undefined || modalOver(event.target) !== undefined) return;
+  showHeldKeys(typing);
   event.stopImmediatePropagation();
   event.preventDefault();
   if (
@@ -192,16 +219,22 @@ function onInput(event: Event): void {
   }
 }
 
+/** The copy of a document that a person can see, since a page keeps others of it hidden. */
+export function shownPlaceOf(artifactId: string): HTMLElement | undefined {
+  const places = document.querySelectorAll<HTMLElement>(
+    `[${DOCUMENT_PLACE}="${CSS.escape(artifactId)}"]`
+  );
+  return [...places].find((place) => place.checkVisibility?.() !== false);
+}
+
 function pressesTheLostText(
   place: HTMLElement,
   { clientX, clientY }: MouseEvent,
   target: Element
 ): boolean {
-  const id = place.getAttribute(DOCUMENT_PLACE) ?? "";
-  const now = place.isConnected
-    ? place
-    : document.querySelector(`[${DOCUMENT_PLACE}="${CSS.escape(id)}"]`);
-  if (now === null) return false;
+  if (target.closest(`[${HELD_KEYS_LINE}]`) !== null) return true;
+  const now = place.isConnected ? place : shownPlaceOf(place.getAttribute(DOCUMENT_PLACE) ?? "");
+  if (now === undefined) return false;
   const text = now.querySelector<HTMLElement>(EDITOR);
   if (now.contains(target)) {
     return text?.isContentEditable !== true && target.closest(CONTROL) === null;
@@ -218,16 +251,17 @@ function onPress(event: MouseEvent): void {
   if (!(event.target instanceof Element)) return;
   const text = event.target.closest(EDITOR);
   if (text !== null) pages.set(text, pageNow());
-  if (typing === undefined) return;
+  if (typing === undefined || (lost && modalOver(event.target) === "native")) return;
   const { field, place } = typing;
   const stays = lost
     ? place !== undefined && pressesTheLostText(place, event, event.target)
     : field.contains(event.target);
-  if (!stays) typing = undefined;
+  if (!stays) setTyping(undefined);
 }
 
 function onPressEnd(event: MouseEvent): void {
-  if (event.type === "click" && event.isTrusted && !pressing) onPress(event);
+  const withNoPointer = event.type === "click" && event.isTrusted && !pressing;
+  if (withNoPointer && modalOver(event.target) === undefined) onPress(event);
   readAfterTheAct();
 }
 
@@ -235,7 +269,7 @@ function onFocus({ target }: Event): void {
   if (!(target instanceof Element)) return;
   const next = typingAt(target);
   if (typing === undefined || next !== undefined || (!isLost(typing) && stands(typing))) {
-    typing = next;
+    setTyping(next);
   } else {
     held();
   }
@@ -246,10 +280,21 @@ function onFocusLost({ relatedTarget }: FocusEvent): void {
   if (relatedTarget === null) queueMicrotask(held);
 }
 
-function onSelection(): void {
-  if (typing !== undefined && holdsCursor(typing)) {
-    typing.tabIsTyping = tabIsTypingAt(typing.field);
+export function leaveCursor(text: Element, read: (field: Element) => LeftCursor): void {
+  if (typing?.place?.contains(text) && typing.cursor === undefined && stands(typing)) {
+    typing.cursor = read(typing.field);
   }
+}
+
+export function onHeldKeys(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function heldKeysNow(): HeldKeys | undefined {
+  return heldKeys;
 }
 
 export function holdKeysOfALostText(): () => void {
@@ -267,10 +312,9 @@ export function holdKeysOfALostText(): () => void {
   window.addEventListener("click", onPressEnd, capture);
   window.addEventListener("focusin", onFocus, capture);
   window.addEventListener("focusout", onFocusLost, capture);
-  window.addEventListener("selectionchange", onSelection, capture);
   return () => {
     listening.abort();
-    typing = undefined;
+    setTyping(undefined);
     lastPlace = undefined;
     pressing = false;
   };
