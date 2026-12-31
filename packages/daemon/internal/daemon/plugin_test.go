@@ -57,7 +57,7 @@ func pluginTestLocator(token claim.Token) *runtime.Locator {
 	return &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
 }
 
-func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *testing.T) {
+func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootOnlyForWorkItOwesChargingNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	cfg := testConfig(t)
@@ -87,7 +87,7 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 			PluginContract: contracts[architect], Locator: pluginTestLocator(architect)},
 		supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: sessionFiles[implementer],
-			PluginContract: contracts[implementer], Locator: pluginTestLocator(implementer)},
+			PluginContract: contracts[implementer], Locator: pluginTestLocator(implementer), Pending: owedTask(implementer)},
 	)
 	rt := fake.NewRuntime()
 	rt.RefuseRunningPrevious = true
@@ -96,40 +96,35 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
 
-	for _, token := range []claim.Token{architect, implementer} {
-		stale := *pluginTestLocator(token)
-		testwait.Eventually(t, "the stale-plugin relaunch of "+string(token), func() bool {
-			loc := d.claim(token).Locator
-			return loc != nil && loc.Incarnation != stale.Incarnation
-		})
-		resumes := resumesOf(rt, token)
-		if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != sessionFiles[token] || resumes[0].Spec.Generation != 2 {
-			t.Fatalf("resumed %+v, want one resume of %s's recorded session at generation 2", resumes, token)
-		}
-		if c := d.claim(token); c.Generation != 2 || c.Budgets.LaunchFailures != 0 || c.Budgets.Deaths != 0 {
-			t.Fatalf("%s after the stale-plugin relaunch is at generation %d with budgets %+v, want generation 2 and zero budgets",
-				token, c.Generation, c.Budgets)
-		}
-		wantStoppedBeforeResumed(t, rt, stale)
+	stale := *pluginTestLocator(implementer)
+	testwait.Eventually(t, "the stale-plugin relaunch of "+string(implementer), func() bool {
+		loc := d.claim(implementer).Locator
+		return loc != nil && loc.Incarnation != stale.Incarnation
+	})
+	resumes := resumesOf(rt, implementer)
+	if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != sessionFiles[implementer] || resumes[0].Spec.Generation != 2 {
+		t.Fatalf("resumed %+v, want one resume of %s's recorded session at generation 2", resumes, implementer)
+	}
+	if c := d.claim(implementer); c.Generation != 2 || c.Budgets.LaunchFailures != 0 || c.Budgets.Deaths != 0 {
+		t.Fatalf("%s after the stale-plugin relaunch is at generation %d with budgets %+v, want generation 2 and zero budgets",
+			implementer, c.Generation, c.Budgets)
+	}
+	wantStoppedBeforeResumed(t, rt, stale)
+
+	if c := d.claim(architect); c.Generation != 1 || c.Locator == nil || c.Locator.Incarnation != pluginTestLocator(architect).Incarnation {
+		t.Fatalf("the idle %s owing no work = generation %d on %+v, want its process kept at generation 1", architect, c.Generation, c.Locator)
+	}
+	if resumes := resumesOf(rt, architect); len(resumes) != 0 {
+		t.Fatalf("resumed %+v, want no relaunch of %s: an older plugin alone restarts no agent", resumes, architect)
 	}
 	lines := loggedLines(t, logs.String(), "supervise: the process speaks another plugin contract; relaunching it onto the current plugin")
-	if len(lines) != 2 {
-		t.Fatalf("relaunch log lines = %d, want one per claim (log: %s)", len(lines), logs.String())
-	}
-	seen := map[claim.Token]bool{}
-	for _, line := range lines {
-		token := claim.Token(line["claim"].(string))
-		if line["pluginContract"] != float64(contracts[token]) || line["daemonApiVersion"] != float64(api.DaemonAPIVersion()) || line["trigger"] != "boot" {
-			t.Fatalf("relaunch log line of %s = %+v, want pluginContract %d, daemonApiVersion %d, trigger boot",
-				token, line, contracts[token], api.DaemonAPIVersion())
-		}
-		seen[token] = true
-	}
-	if !seen[architect] || !seen[implementer] {
-		t.Fatalf("relaunch log lines = %+v, want one naming each claim", lines)
+	if len(lines) != 1 || lines[0]["claim"] != string(implementer) || lines[0]["pluginContract"] != float64(contracts[implementer]) ||
+		lines[0]["daemonApiVersion"] != float64(api.DaemonAPIVersion()) || lines[0]["trigger"] != "boot" {
+		t.Fatalf("relaunch log lines = %+v, want one naming %s, pluginContract %d, daemonApiVersion %d, trigger boot",
+			lines, implementer, contracts[implementer], api.DaemonAPIVersion())
 	}
 	if calls := rt.CallsOf("Spawn"); len(calls) != 0 {
-		t.Fatalf("spawned %v, want every relaunch to resume the recorded session instead", calls)
+		t.Fatalf("spawned %v, want the relaunch to resume the recorded session instead", calls)
 	}
 }
 
@@ -245,7 +240,7 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 			PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(current)},
 		supervise.Claim{Token: stale, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateReady, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"),
-			PluginContract: 0, Locator: pluginTestLocator(stale)},
+			PluginContract: 0, Locator: pluginTestLocator(stale), Pending: owedTask(stale)},
 	)
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})
@@ -353,7 +348,7 @@ func TestStaleKubernetesPluginRefreshFollowsTheLaunchBackend(t *testing.T) {
 				t.Fatalf("admit %s through the production admission recorder: %v", issue, err)
 			}
 			c := previousClaim(t, cfg, issue, issue, tc.role, supervise.StateReady)
-			c.PluginContract = api.DaemonAPIVersion() - 1
+			c.PluginContract, c.Pending = api.DaemonAPIVersion()-1, owedTask(c.Token)
 			c.SessionRun.Backend = tc.recorded
 			if tc.recorded == runtime.BackendCodex {
 				c.Session = "1fb92f99-dfff-49ec-ac68-fec98eb307eb"
@@ -618,7 +613,7 @@ func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 	putClaim(t, cfg, supervise.Claim{
 		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer,
 		Generation: 1, State: supervise.StateReady, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl",
-		PluginContract: 1, Locator: pluginTestLocator(token),
+		PluginContract: 1, Locator: pluginTestLocator(token), Pending: owedTask(token),
 	})
 
 	d := startDaemonLogging(t, cfg, o, jsonLogger(logs))
@@ -814,11 +809,11 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	}
 	wantStale(register())
 	failed := machine.Claim()
-	if failed.State != supervise.StateFailed {
-		t.Fatalf("after its relaunches ran out the planner is %s, want failed", failed.State)
+	if failed.State != supervise.StateExhausted {
+		t.Fatalf("after its relaunches ran out the planner is %s, want exhausted", failed.State)
 	}
 	if calls := rt.CallsOf("Resume"); len(calls) != 2 {
-		t.Fatalf("Resume calls = %d, want 2: the first stale registration's uncharged relaunch and the second's charged one; the third's charge ends the claim in failed instead", len(calls))
+		t.Fatalf("Resume calls = %d, want 2: the first stale registration's uncharged relaunch and the second's charged one; the third's charge ends the claim in exhausted instead", len(calls))
 	}
 
 	died := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing,

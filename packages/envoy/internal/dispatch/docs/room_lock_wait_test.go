@@ -281,3 +281,45 @@ func TestEightRetryingRoomsLeaveALockPlaceForANewRoom(t *testing.T) {
 		}
 	}
 }
+
+func TestARetryingRoomDoublesItsLockWaitUpToTheLongest(t *testing.T) {
+	t.Parallel()
+	locks := newRoomLockWaits(storetest.Open(t))
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	refused := &pgconn.PgError{Code: pgerrcode.LockNotAvailable}
+	nothing := func(pgx.Tx) error { return nil }
+	front := make(chan struct{})
+	var waiting sync.WaitGroup
+	defer waiting.Wait()
+	defer cancel()
+	waiting.Go(func() {
+		first := true
+		_ = locks.underLock(ctx, func(pgx.Tx) error {
+			if first {
+				first = false
+				return refused
+			}
+			close(front)
+			<-ctx.Done()
+			return ctx.Err()
+		}, nothing)
+	})
+	testwait.Receive(t, "another room to retry at the front of the queue", front)
+	want := []int64{10, 20, 40, 80, 160, 320, 640, 1280, 2000, 2000}
+	var waits []int64
+	if err := locks.underLock(ctx, func(tx pgx.Tx) error {
+		var milliseconds int64
+		if err := tx.QueryRow(ctx, `select setting::bigint from pg_settings where name = 'lock_timeout'`).Scan(&milliseconds); err != nil {
+			return err
+		}
+		if waits = append(waits, milliseconds); len(waits) < len(want) {
+			return refused
+		}
+		return nil
+	}, nothing); err != nil {
+		t.Fatalf("take the lock after %d refused tries: %v", len(want)-1, err)
+	}
+	if !slices.Equal(waits, want) {
+		t.Errorf("the room's tries waited %v ms for the lock, want %v ms", waits, want)
+	}
+}

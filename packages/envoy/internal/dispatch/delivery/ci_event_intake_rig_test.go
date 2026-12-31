@@ -78,9 +78,9 @@ func newCIRigOn(t *testing.T, url string, registry *cievents.Registry, options c
 	r.tuning.retryLaterDelay, r.tuning.failureBackoff = time.Second, 10*time.Millisecond
 	r.tuning.log = slog.New(slog.NewJSONHandler(r.logs, nil))
 	fetched := func(int) { r.fetches.Add(1) }
-	r.tuning.fetched.Store(&fetched)
+	setFetched(t, r.tuning, &fetched)
 	watched := func() { r.watches.Add(1) }
-	r.tuning.watched.Store(&watched)
+	setWatched(t, r.tuning, &watched)
 	return r
 }
 
@@ -154,6 +154,16 @@ func (r *ciRig) makeDurable() {
 	}); err != nil {
 		r.t.Fatalf("make %s: %v", ciRigDurable, err)
 	}
+}
+
+func newCIIntake(tuning *ciIntakeTuning, client *envoybustest.Client, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, met *metrics.Registry) *CIIntake {
+	if met == nil {
+		met = metrics.New()
+	}
+	intake := newCILane(tuning, client, pool, leases, registry, testnatsstream.NotificationsStream, ciIntakeDurable, ciIntakeDurable)
+	intake.metrics = registerCIIntakeMetrics(met, intake.heldCount, intake.replayer.Attempts)
+	intake.windowFailures = ciIntakeWindowFailures(met)
+	return intake
 }
 
 func (r *ciRig) start() (*CIIntake, func()) {
@@ -611,6 +621,6 @@ func (r *ciRig) blockCommits(failWith error) (release func(), reached func() int
 		<-gate
 		return failWith
 	}
-	r.tuning.beforeCommit.Store(&hook)
+	setBeforeCommit(r.t, r.tuning, &hook)
 	return func() { once.Do(func() { close(gate) }) }, count.Load
 }
