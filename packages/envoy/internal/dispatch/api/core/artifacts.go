@@ -1877,7 +1877,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 			return
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
-			mutation.answerBody = GoingValue(editAnswer(removal, input.Precondition, responsePayload))
+			mutation.answerBody = GoingValue(responsePayload)
 			return mutation.Keep(ctx, tx, nil, http.StatusOK)
 		}
 	}
