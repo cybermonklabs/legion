@@ -291,10 +291,9 @@ func TestGitHubsWordsOnAWorkflowReadReachNeitherTheDeliverySettingsAnswerNorTheA
 	}
 }
 
-// A plain Rewrite whose body cannot be read answers 400 INVALID_JSON in Dispatch's words on
-// /api/v1 and /api/v2, and the read's error, which carries the canary, reaches neither the answer
-// nor the API's own log, whose line of the conversion names the code, the operation and the
-// error's structured fields.
+// A plain Rewrite whose body cannot be read answers 400 INVALID_JSON in Dispatch's words, and the
+// read's error, which carries the canary, reaches neither the answer nor the API's own log, whose
+// line of the conversion names the code, the operation and the error's structured fields.
 func TestAPlainRewritesUnreadableBodyErrorReachesNeitherTheAnswerNorTheAPILog(t *testing.T) {
 	t.Parallel()
 	canary := apitest.PlantedCanary()
@@ -306,17 +305,14 @@ func TestAPlainRewritesUnreadableBodyErrorReachesNeitherTheAnswerNorTheAPILog(t 
 	key := testserver.CreateTestIssue(t, handler, "TEST", "An issue with a question")
 	ask := apitest.CreateIssueAsk(t, handler, key, "Which store keeps the records?")
 
-	var operations []string
-	for _, version := range []string{"v1", "v2"} {
-		route := "/api/" + version + "/asks/" + ask + "/rewrites"
-		request := httptest.NewRequest(http.MethodPost, route, body)
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("X-Dispatch-User", "alice")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		requireFixedRefusal(t, "POST "+route, response, http.StatusBadRequest, "INVALID_JSON",
-			"POST /asks/{id}/rewrites takes no body, and this one could not be read", canary)
-		operations = append(operations, "POST /api/"+version+"/asks/{id}/rewrites")
-	}
-	apitest.RequireConversionLog(t, &logs, canary, "dispatch: the body of a plain rewrite could not be read", "INVALID_JSON", operations)
+	route := "/api/v2/asks/" + ask + "/rewrites"
+	request := httptest.NewRequest(http.MethodPost, route, body)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	requireFixedRefusal(t, "POST "+route, response, http.StatusBadRequest, "INVALID_JSON",
+		"POST /asks/{id}/rewrites takes no body, and this one could not be read", canary)
+	apitest.RequireConversionLog(t, &logs, canary, "dispatch: the body of a plain rewrite could not be read", "INVALID_JSON",
+		[]string{"POST /api/v2/asks/{id}/rewrites"})
 }

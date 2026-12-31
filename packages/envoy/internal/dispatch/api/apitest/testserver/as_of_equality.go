@@ -136,7 +136,7 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+question+"/answer", map[string]any{"selected": []string{"Yes"}}, "alice")
 	w.openQuestion = apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.Parent+"/asks",
 		map[string]any{"question": "Which cut do the reads test against?"})).ID
-	apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v1/me/asks/"+w.openQuestion+"/snooze",
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/me/marks/ask/"+w.openQuestion,
 		map[string]any{"snoozed_until": apitest.DatabaseClock(t, database).Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
 	summary := map[string]any{"summary": "Reads the past as it was."}
 	requested := apitest.DecodeBody[struct {

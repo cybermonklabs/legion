@@ -57,7 +57,7 @@ func writingSettingCases() map[string]func(t *testing.T) {
 			body   any
 			code   string
 		}{
-			{"/api/v1/asks/" + ask + "/rewrites", nil, "REWRITE_NO_MODEL"},
+			{"/api/v2/asks/" + ask + "/rewrites", nil, "REWRITE_NO_MODEL"},
 			{"/api/v1/definitions", map[string]any{"ask_id": ask, "words": []string{"the store"}}, "DEFINE_NO_MODEL"},
 		} {
 			response := serve(handler, personRequest(t, http.MethodPost, c.target, c.body, "alice"))
