@@ -595,6 +595,7 @@ func (w *window) batchGate(ctx context.Context, wait time.Duration) (uint64, err
 		served, err := readStreamServed(readCtx, w.conn, Stream)
 		eventline.APIError("window.batchGate", "STREAM.INFO", err)
 		cancel()
+		eventline.APIError("window.batchGate", "STREAM.INFO", err)
 		if err != nil && ctx.Err() != nil {
 			return 0, err
 		}
