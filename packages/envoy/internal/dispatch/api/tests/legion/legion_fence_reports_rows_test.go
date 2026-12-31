@@ -183,7 +183,7 @@ func TestAReportRefusedOnAClosedIssueKeepsNoRefusalAcrossARaise(t *testing.T) {
 	reached, release := rig.check.arm(t)
 	written := rig.sent(rig.reportsForwarded(t, launched, 2, key))
 	testwait.Receive(t, "the old leader's report to pass the first check", reached)
-	requireFenceAnswer(t, "the new leader's raise", rig.Serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
+	requireFenceAnswer(t, "the new leader's raise", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 	before := apitest.DatabaseFingerprint(t, rig.Database)
 	release()
 	requireFenceRefusal(t, "the old leader's report", testwait.Receive(t, "the old leader's report", written),
@@ -219,7 +219,7 @@ func TestARateLimitedReportLeavesItsKeyForTheRetry(t *testing.T) {
 				GithubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.Serve}),
 			})
 			if raised {
-				requireFenceAnswer(t, "the old leader's raise", rig.Serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
+				requireFenceAnswer(t, "the old leader's raise", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 			}
 			launched := rig.reportsLaunched(t, true)
 			repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
@@ -252,7 +252,7 @@ func TestARateLimitedReportLeavesItsKeyForTheRetry(t *testing.T) {
 				t.Errorf("the unavailable report left %d committed keys, %d reports and %d limits; want 0, 0 and 1", committed, reports, limits)
 			}
 			if raised {
-				requireFenceAnswer(t, "the new leader's raise", rig.Serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
+				requireFenceAnswer(t, "the new leader's raise", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 			}
 			ratelimittest.PassLimits(t, rig.Database)
 			testserver.TaskWorkflowRig{RouteTour: &testserver.RouteTour{Github: github}}.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull)

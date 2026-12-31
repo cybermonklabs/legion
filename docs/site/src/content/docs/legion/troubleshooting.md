@@ -100,8 +100,7 @@ legion config check --config legion.yaml
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …` (or `… is not among the items volume <name> projects …`) | As for a role's overlay: under Kubernetes an arm's overlay must be a file the operator's mounts carry, so mount the ConfigMap holding it, or add the item. It is refused at `mode: off` too, since a unit already drawn into the arm still names it. Mounting it replaces no running issue pod: a role in a pod that lacks the file runs without it until the issue's next pod. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files …` or `projects.<KEY>.experiments.<NAME>.variants.<ARM>.instructions …` (another refusal) | The message names the entry: an empty list, a relative or unclean path, a path holding `:`, which separates the overlays `PI_CONFIG_FILES` names, a path named twice, or, under tmux, an overlay no role drawn into the arm could read. |
 | `instructions file <path> of experiment <experiment> variant <variant> could not be read: …` or `instructions file <path> of experiment <experiment> variant <variant> is empty` (or, for a path the message does not print, `instructions of experiment <experiment> variant <variant> names a file that could not be read: …` or `instructions of experiment <experiment> variant <variant> names a file that is empty`) | Boot reads every declared arm's `instructions` from the daemon's own disk and puts its text in the prompt of every role of a unit drawn into that arm, so give it a readable file with text in it, or take the key out, which appends nothing. Boot reads it whatever the experiment's mode is, since a unit already drawn into the arm is given it. The path is printed as a memory block's is, and an experiment's or an arm's name that holds a token's run as `[a name that holds a token's run]`. |
-| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner or default (got "…")` | An arm's `plan` says how the issues drawn into it are done, `owner` or `default`. An issue of `owner` takes the plan its owner gives with `register_plan`. An issue of `default` runs the project's `default_steps`. Legion takes from its owner only a version that changes nothing but the text of its running task `default`. Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its owner are answered `409 PLAN_NOT_TAKEN`. |
-| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan is owner-alone: the owner doing the whole issue itself in one step. This release of Legion does not carry it out yet.` | This release takes `owner` and `default` alone: write one of them, or take `plan` out of every arm of the experiment. |
+| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner, default or owner-alone (got "…")` | An arm's `plan` says how the issues drawn into it are done: `owner`, `default` or `owner-alone`. An issue of `owner` takes the plan its owner gives with `register_plan`. An issue of `default` runs the project's `default_steps`. An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance. The owner of a `default` or `owner-alone` issue can change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record. `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch refuses it for the experiment group, the reason is "the recorded plan experiment allows only the default work task's text to change". |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM> names no plan: each variant of an experiment that sets plan names how its issues are done` | An experiment that names `plan` in one arm names it in every arm, so that each issue it draws is in a group: write `plan` in each arm, or in none. |
 | `projects.<KEY>.experiments.<NAME> sets plan and is unit <unit>: an experiment that sets how an issue is done draws for each issue, so write unit: issue` | Each issue keeps the group of its own draw for its whole life, so an experiment that sets `plan` draws for each issue: write `unit: issue`. |
 | `projects.<KEY>.experiments.<NAME> and projects.<KEY>.experiments.<NAME> both set plan: one experiment sets how an issue is done` | Each issue would hold two words on how it is done, which may disagree, and one experiment would be measured under the other's arms: keep `plan` in one experiment of the project. |
@@ -1540,7 +1539,14 @@ Each telling again writes one line to the daemon's log, `workflow: the owner of 
 An architect whose plugin was built before the daemon API contract entry that adds `POST /legion/v1/claims/task` does not ask: check its `pluginContract` as for a phase worker ([A worker that stopped taking turns](#a-worker-that-stopped-taking-turns)); the daemon relaunches it onto its own plugin with the step it owes.
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
-Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.
+If the child architect fails on each start, its managing architect can stop the local team by moving the active child to Backlog in Dispatch.
+From the managing architect's proven session, run `dispatch issue-update --issue <KEY> --status backlog`.
+The child stays open and its tasks stay in the plan.
+When the work meets the close requirements, request verified close with `close_root`.
+To cancel a task of a task-form plan when another authored task will remain, remove it from the next plan version and call `register_plan` with that version and the removed task's ID and reason in `cancellations`.
+A plan with ordered steps takes no cancellations; stop its work with the move to Backlog above.
+Dispatch requires an archive for cancelled unmerged implementation.
+If the entire unfinished child is no longer needed, the current managing architect can request a reasoned cancellation in Dispatch once the child has no open children.
 A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; where it fails at each start for a cause that stays, the controller asks whether to park the root.
 
 ## Which role made a commit
@@ -1783,7 +1789,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   not make, and for every failure that is no wait.
   If a required pull request or input revision is missing, tell the architect which task and revision it needs.
   The plan can give the reviewer a prerequisite that prepares the checkout. An assigned review can name an existing pull request.
-  If the task is already running, the architect uses `stop_task` before changing its prerequisites.
+  If changing the prerequisites requires stopping the local team first, have the managing architect move an active child to Backlog in Dispatch. For a root, ask a person or its project controller to make the move.
   For a task in the selected plan, a message to a role that has yet to start can wait for that role.
   Dispatch must confirm the task's launch before the daemon sends the task and any kept inputs to its session.
   If the issue leaves the workflow while a launch is queued, the daemon ends any session attached
@@ -2555,7 +2561,9 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
    The controller reads the counts in `read_state`'s summary, as
    `intake give-ups <consumer> open <n> newest seq <seq>`, and the record ids in the notice.
 2. **Find the cause in the last error.** An issue event uses `notifications.dispatch.issue.<KEY>.…`.
-   A wake report uses `notifications.legion.wake`.
+   A wake report uses `notifications.legion.wake`, which every project shares, or a subject of its
+   own project: `notifications.legion.<token>.wake`, where `<token>` is the project's letters and
+   digits in lower case, or the private `private.<PROJECT>.notifications.legion.wake`.
    A notice about a message to a role uses `notifications.envoy.kept.daemon.<PROJECT>.<role>`.
    To decode that notice, the daemon needs its `Nats-Msg-Id` header and a role-lane exception
    as a JSON object with fields of the expected types.
@@ -2580,6 +2588,10 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 
    Read the outcome of each record. Outcomes of `applied`, `already applied` and `no fact` close
    the record. A Dispatch event that Dispatch does not store is one example of `no fact`.
+   `no fact` can also mean that somebody discarded another copy of the same wake report: a replay of
+   a consumer's records skips it and closes its record as discarded, with a reason that names the
+   other give-up.
+   A replay by the id of either record applies the wake.
    `failed` leaves the record open with its error. A replay from the retired GitHub consumer
    fails with an unsupported durable subject.
    One call takes at most 100 records, the lowest stream sequences first, and `remaining` counts
@@ -2590,8 +2602,9 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 5. **Discard a message that can never apply**, with the reason: most often a payload that does
    not decode, which its producer should not have published. A discard applies nothing. Its record
    stays, with the time, who discarded it (`operator`, or `controller session <id>`) and the
-   reason, so a replay by its id undoes a wrong discard. A discard of a consumer's records passes
-   over a record that a running replay holds.
+   reason, so a replay by its id undoes a wrong discard. A discard of a wake report holds for its
+   copies on the other wake subjects too, until a replay by the id of one of its records. A discard of
+   a consumer's records passes over a record that a running replay holds.
 
    ```sh
    legion intake discard --config legion.yaml --operator-token-file operator-token --give-up 412 --reason 'the payload is not JSON, so no release can apply it'
@@ -2742,8 +2755,11 @@ A person can end the repeated line with an edit or move that writes the issue's 
   ([Intake events wait](#intake-events-wait)); a
   second delivery of an event that had already applied writes `an intake fact was delivered again
   and dropped as already applied` ([a handling that outlives its window](#a-handling-that-outlives-its-window)).
-  The Dispatch consumer can hold a status change, the wake consumer a wake report and the kept
-  consumer a notice of an unread role message.
+  The Dispatch consumer can hold a status change, each of the three wake consumers a wake report and
+  the kept consumer a notice of an unread role message.
+  A new or lost consumer of the project's own wakes (`legion-go-<project>-wake-project` or
+  `-private-wake`) reads its subject from the beginning, so the line that it is behind its stream is
+  no fault while it passes old wakes. In a measurement that took 4 to 5 s for each 1,000 wakes.
   `legion state` shows the count, the age of the oldest waiting message and whether the consumer
   has stalled ([Intake events wait](#intake-events-wait)).
 - **`admission: pass`** (an info line with `fact`, `owed`, `began`, `duration`, `paid`, `reads`, `paused`, `admitted` and `released`).
@@ -2923,19 +2939,17 @@ A person can end the repeated line with an edit or move that writes the issue's 
   `delivered` is the count the record kept. A `delivered` above 1 on a line with no `replay` is a
   JetStream redelivery of the same message. A `delivered` of 1 is a second reading of one fact.
   For example, the listener can publish a review or comment on each of its mention topics under
-  one dedupe key. A durable consumer created again at the last message it applied also reads that
-  message once more (see `intake: a missing durable consumer is created at the last message it
+  one dedupe key. The second copy of a wake report writes no line, since the listener stores each
+  report on more than one subject. A durable consumer created again at the last message it applied
+  also reads that message once more (see `intake: a missing durable consumer is created at the last message it
   applied` below).
   A stored role notice is a duplicate when the daemon has already applied its `Nats-Msg-Id`.
   [Notice identifiers](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver)
   A `delivered` of 0 is no reading of a drop at all: the daemon's read of the message's
   metadata failed, so the line carries five fields, with an empty `consumer` and no sequences.
-  The line asks nothing of an operator on its own. Two numbers are read from these lines. Their
-  total is this consumer's share of what `ApplyFact`'s order costs: every copy dropped here
-  took the fact lock before the deduplication found it applied, whichever reading it is, and
-  `ApplyFact`'s other callers drop duplicates the same way and write no line, so the total is
-  the intake consumer's part of what decides whether `processed_events` should be read before
-  the lock. The lines whose `delivered` is above 1 and that carry no `replay` are the rate at which
+  The line asks nothing of an operator on its own. The total of these lines is no count of fact
+  locks taken in vain: a copy of a wake report, or of a fact that this consumer applied a short time
+  ago, is found applied before the lock. The lines whose `delivered` is above 1 and that carry no `replay` are the rate at which
   JetStream delivers again a fact this consumer had already applied. The daemon writes a line only
   for a copy it finds already applied, so that rate counts no redelivery of an event that carries
   no fact, and none of an event not yet applied. A recreated consumer's delivery of its last
@@ -2993,13 +3007,17 @@ A person can end the repeated line with an edit or move that writes the issue's 
   its Dispatch consumer again, which repairs the issues' state. A wake report or a stored notice
   among those messages stays lost. A
   consumer the daemon has no applied message recorded for starts at the next message instead, with
-  no line. On fresh names (`consumer_names: fresh`) a missing consumer is made again under a
+  no line. The two readers of the project's own wakes, `legion-go-<project>-wake-project` and
+  `-private-wake`, start at the beginning of their subject instead, with no line: the daemon
+  acknowledges the wakes it applied and those somebody discarded, and applies none of them again.
+  On fresh names (`consumer_names: fresh`) every other missing consumer is made again under a
   new name at the start its `intake_consumers` row proves, never by time, with no line.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
-  each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept`, the
-  five more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch`,
-  `-private-project` and `-private-wake`) and the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
+  each of its durable consumers but the two readers of the project's own wakes, that is
+  `legion-go-<project>-dispatch`, `-wake`, `-kept`, the
+  four more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch` and
+  `-private-project`) and the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
   `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
   daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
   refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a

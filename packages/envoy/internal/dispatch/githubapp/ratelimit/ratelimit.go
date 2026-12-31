@@ -282,10 +282,11 @@ func heldByREST(newUntil string) string {
 // Record records that GitHub asked for wait before the next request under scope, from every
 // transport, for cause. The limit ends at the later of now() plus wait and a limit already
 // recorded: two processes meeting one limit moments apart never shorten it. It writes in a
-// transaction of its own without marking the request's Idempotency-Key committed: the limit
-// records why a GitHub call could not finish, not the request's own write. It returns the hold
-// that holds every transport, the one it set or extended, with the write's cause, process and
-// start where it sets that end (heldBy), whose hold its caller reports (HoldOf).
+// transaction of its own that takes none of the checks and before-commit steps of the request
+// whose GitHub call met the limit: that request can still be refused and store nothing, and its
+// Idempotency-Key must then stay free for a repeat. It returns the hold that holds every
+// transport, the one it set or extended, with the write's cause, process and start where it sets
+// that end (heldBy), whose hold its caller reports (HoldOf).
 //
 // Record, RecordRESTPrimary and Strike each add one to shared_until_writes. Migration
 // 20261222194400's trigger makes a write that does not, one of an earlier release that knows
@@ -320,6 +321,10 @@ func (s *Store) RecordRESTPrimary(ctx context.Context, scope string, wait time.D
 		returning `+columns)
 }
 
+// record runs statement, one write of a limit that returns its row, for Record and
+// RecordRESTPrimary. The rate limit is no part of the request's own change, so its transaction
+// takes neither the controller binding's check nor the step that marks the request's key committed:
+// a repeat under a marked key is told that the write landed, though the limit stopped it.
 func (s *Store) record(ctx context.Context, scope string, wait time.Duration, cause Cause, statement string) (Limit, error) {
 	ctx = store.WithoutBeforeCommit(ctx)
 	tx, err := s.pool.Begin(ctx)

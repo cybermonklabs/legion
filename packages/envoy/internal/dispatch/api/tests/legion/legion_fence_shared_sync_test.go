@@ -50,8 +50,8 @@ func TestASyncThatADeposedDaemonStartedAnswersNoOtherCaller(t *testing.T) {
 				rig := newFenceRigOn(t, serving)
 				testserver.PutSource(t, rig.Handler, fenceTestProject, repo, "main")
 				rig.makePrivate(t, fenceOtherProject)
-				requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, "v1", fenceOtherProject, 2)), fenceOtherProject, 2)
-				requireFenceAnswer(t, "the source's project's raise to 5", rig.Serve(rig.raiseBy(t, "v1", fenceTestProject, 5)), fenceTestProject, 5)
+				requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceOtherProject, 2)), fenceOtherProject, 2)
+				requireFenceAnswer(t, "the source's project's raise to 5", rig.Serve(rig.raiseBy(t, fenceTestProject, 5)), fenceTestProject, 5)
 
 				var stamped, taken atomic.Int32
 				lookAgain, releaseCallers := apitest.HeldUntilReleased(t)
@@ -72,7 +72,7 @@ func TestASyncThatADeposedDaemonStartedAnswersNoOtherCaller(t *testing.T) {
 						return false, false
 					}
 				})
-				requireFenceAnswer(t, "the raise to 3 while the run is held", rig.Serve(rig.raiseBy(t, "v1", fenceOtherProject, 3)), fenceOtherProject, 3)
+				requireFenceAnswer(t, "the raise to 3 while the run is held", rig.Serve(rig.raiseBy(t, fenceOtherProject, 3)), fenceOtherProject, 3)
 
 				callers := []struct {
 					name     string

@@ -15,11 +15,11 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -104,7 +104,7 @@ func fenceCloseAndWaitRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceR
 			}
 		}},
 		{route: "POST /api/v2/issues/{key}/workflow/prepared-pull-check", reads: true, request: checkPull, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
-			if answer := apitest.DecodeBody[api.PreparedPullCheckResultForTest](t, response); answer.Reason != "prepared" {
+			if answer := apitest.DecodeBody[apiMoveLegion.PreparedPullCheckResultForTest](t, response); answer.Reason != "prepared" {
 				t.Errorf("the admitted computation answered %q, want prepared", answer.Reason)
 			}
 		}},
@@ -122,7 +122,7 @@ func fenceCloseAndWaitRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceR
 func TestARaiseBetweenAVerifiedClosesTransactionsKeepsOnlyItsSettlement(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRigOn(t, testserver.TestServerOptions{Settle: time.Hour})
-	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
+	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 	issue := apitest.CreatedIssue(t, "file the issue a deposed daemon closes", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": fenceTestProject, "title": "An issue whose spec owes a settlement", "spec": "# Spec\n\nThe work.\n", "force": true,
 	}))
@@ -152,7 +152,7 @@ func TestARaiseBetweenAVerifiedClosesTransactionsKeepsOnlyItsSettlement(t *testi
 	checks := rig.checkCounts(t)
 	answered := rig.sent(rig.daemonWrite(t, http.MethodPost, path, 2, body))
 	testwait.Receive(t, "the close to reach its second transaction", reached)
-	requireFenceAnswer(t, "the raise to 3 between the transactions", rig.Serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
+	requireFenceAnswer(t, "the raise to 3 between the transactions", rig.Serve(rig.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 	before := apitest.DatabaseFingerprint(t, rig.Database)
 	release()
 	requireFenceRefusal(t, "the close once the fence stands at 3", testwait.Receive(t, "the close", answered), http.StatusConflict, contracts.StaleEpochCode, "")

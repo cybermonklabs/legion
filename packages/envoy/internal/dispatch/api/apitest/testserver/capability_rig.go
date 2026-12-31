@@ -6,12 +6,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -145,7 +146,7 @@ func NewCapabilityServingRig(t *testing.T, options TestServerOptions, cookie boo
 
 func fixedPersonalToken(name string) string {
 	random := sha256.Sum256([]byte("capability credential class " + name))
-	return api.PersonalAgentTokenPrefix + base64.RawURLEncoding.EncodeToString(random[:])
+	return apiMoveAccess.PersonalAgentTokenPrefix + base64.RawURLEncoding.EncodeToString(random[:])
 }
 
 var (
@@ -163,7 +164,7 @@ func WriteCredentialClassRows(ctx context.Context, database *store.Store) error 
 	}{{"agent_read_tokens", readOnlyPersonalToken, []string{model.ScopeRead}}, {"agent_tokens", WritingPersonalToken, []string{model.ScopePerson}}} {
 		hash := sha256.Sum256([]byte(token.plaintext))
 		if _, err := database.Pool.Exec(ctx, `insert into `+token.table+` (owner, name, token_hash, prefix, scopes) values ($1, $2, $3, $4, $5)`,
-			apitest.BrokerTestPerson, "credential class", hash[:], token.plaintext[len(api.PersonalAgentTokenPrefix):len(api.PersonalAgentTokenPrefix)+api.AgentTokenPrefixLengthForTest], token.scopes); err != nil {
+			apitest.BrokerTestPerson, "credential class", hash[:], token.plaintext[len(apiMoveAccess.PersonalAgentTokenPrefix):len(apiMoveAccess.PersonalAgentTokenPrefix)+apiMoveAccess.AgentTokenPrefixLengthForTest], token.scopes); err != nil {
 			return fmt.Errorf("write a personal token: %w", err)
 		}
 	}
@@ -295,6 +296,11 @@ func (rig CapabilityRig) TracedAsk(t *testing.T, class apitest.CredentialClass, 
 	return apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response)
 }
 
+func (rig CapabilityRig) recordFirstUse(t *testing.T, class apitest.CredentialClass) {
+	t.Helper()
+	rig.Check.Serve(class.Request(t, http.MethodGet, "/api/v1/whoami", nil))
+}
+
 func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass, body map[string]any) (*httptest.ResponseRecorder, []apitest.RequestTraceStatement) {
 	t.Helper()
 	return rig.tracedSend(t, class, body, nil)
@@ -310,15 +316,21 @@ func (rig CapabilityRig) BorrowedCheckFaults(t *testing.T, class apitest.Credent
 		if caller.borrowingProject == "" {
 			t.Fatalf("no Legion daemon borrowed %s's token", class.Name)
 		}
-		at := func(sql string) int {
-			return slices.IndexFunc(statements, func(statement apitest.RequestTraceStatement) bool {
+		after := func(start int, sql string) int {
+			found := slices.IndexFunc(statements[start:], func(statement apitest.RequestTraceStatement) bool {
 				return apitest.NormalizedStatement(statement.Sql) == sql
 			})
+			if found < 0 {
+				t.Fatalf("the check ran no %q at or after its statement %d: %+v", sql, start, statements)
+			}
+			return start + found
 		}
-		fence, record, step := at(apitest.FenceReadStatement), at(apitest.SessionTieWriteStatement), at(apitest.FenceStepReadStatement)
-		if fence < 0 || record < 0 || step < record {
-			t.Fatalf("the check ran no read of the fence, or no record of its session's person with the fence's step: %+v", statements)
-		}
+		_, _, use := store.SessionUseStatementsForTest()
+		fence := after(0, apitest.FenceReadStatement)
+		used := after(fence, apitest.NormalizedStatement(use))
+		usedStep := after(used, apitest.FenceStepReadStatement)
+		tied := after(usedStep, apitest.SessionTieWriteStatement)
+		tiedStep := after(tied, apitest.FenceStepReadStatement)
 		judge := func(change, borrowingProject string, statements []apitest.RequestTraceStatement, sent []storetest.SentStatement) {
 			caller := caller
 			caller.borrowingProject = borrowingProject
@@ -330,8 +342,10 @@ func (rig CapabilityRig) BorrowedCheckFaults(t *testing.T, class apitest.Credent
 		judge("another project's daemon borrowed the token", "OTHER", slices.Clone(statements), sent)
 		judge("a second read of the fence", caller.borrowingProject,
 			slices.Insert(slices.Clone(statements), fence, statements[fence]), slices.Insert(slices.Clone(sent), fence, sent[fence]))
-		judge("a record without the fence's step", caller.borrowingProject,
-			slices.Delete(slices.Clone(statements), record+1, step+1), slices.Delete(slices.Clone(sent), record+1, step+1))
+		judge("a record of the use without the fence's step", caller.borrowingProject,
+			slices.Delete(slices.Clone(statements), used+1, usedStep+1), slices.Delete(slices.Clone(sent), used+1, usedStep+1))
+		judge("a record of the person without the fence's step", caller.borrowingProject,
+			slices.Delete(slices.Clone(statements), tied+1, tiedStep+1), slices.Delete(slices.Clone(sent), tied+1, tiedStep+1))
 	})
 	return faults
 }
@@ -348,6 +362,10 @@ func (rig CapabilityRig) tracedSend(
 	wire := recorded.(*apitest.CapabilityWire)
 	wire.Mu.Lock()
 	defer wire.Mu.Unlock()
+	rig.recordFirstUse(t, class)
+	if judge != nil {
+		rig.Check.Served.SessionRecords.Forget()
+	}
 	request := class.Request(t, http.MethodPost, apitest.CapabilityChecksPath, body)
 	caller := capabilityRequestCaller(t, rig.Check, wire.Database, request)
 	AwaitQuietDatabase(t, wire.Database, false)
@@ -428,6 +446,12 @@ func (rig CapabilityRig) Send(t *testing.T, class apitest.CredentialClass, body 
 	return answered
 }
 
+var callRefusals struct {
+	mu       sync.Mutex
+	contract *TourContract
+	routes   map[string]core.ApiRouteForTest
+}
+
 func (rig CapabilityRig) MakeCall(t *testing.T, class apitest.CredentialClass, command string, arguments, added map[string]any) apitest.CallResult {
 	t.Helper()
 	call, err := GoingCallOf(api.ServerGoingV2ForTest(rig.Call.Served), command, arguments, class.Session)
@@ -442,9 +466,20 @@ func (rig CapabilityRig) MakeCall(t *testing.T, class apitest.CredentialClass, c
 	response := rig.Call.Serve(request)
 	result := apitest.CallResult{Status: response.Code, Body: response.Body.String(), Method: request.Method, Path: request.URL.EscapedPath()}
 	if response.Code >= http.StatusBadRequest {
-		var refusal apitest.RefusalAnswer
-		_ = json.Unmarshal(response.Body.Bytes(), &refusal)
-		result.Code = refusal.Code
+		result.Code = apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code
+		callRefusals.mu.Lock()
+		defer callRefusals.mu.Unlock()
+		if callRefusals.contract == nil {
+			callRefusals.contract, callRefusals.routes = NewTourContract(t), map[string]core.ApiRouteForTest{}
+			for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+				callRefusals.routes[route.Method+" "+route.Pattern] = route
+			}
+		}
+		route, served := callRefusals.routes[call.Route.Method+" "+call.Route.Pattern]
+		if !served {
+			t.Fatalf("%s calls %s %s, which the table does not hold", command, call.Route.Method, call.Route.Pattern)
+		}
+		callRefusals.contract.HoldStatusOrDefault(t, route, response)
 	}
 	return result
 }

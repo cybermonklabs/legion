@@ -174,6 +174,24 @@ tool_harness_test(
 )
 
 harness_test(
+    name = "actions_refusal_collector_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/actions-refusal-reader",
+        "test_collector",
+    ],
+    data = [
+        "actions-refusal-reader/actions_refusal_collector.py",
+        "actions-refusal-reader/actions_refusal_inputs.py",
+        "actions-refusal-reader/test_collector.py",
+        "//packages/envoy/cmd/event-jobs",
+    ],
+    env = {"ACTIONS_TEST_SCANNER_RUNFILE": "$(rlocationpath //packages/envoy/cmd/event-jobs)"},
+)
+
+harness_test(
     name = "dispatch_compose_credential_ownership_test",
     size = "small",
     timeout = "short",
@@ -441,6 +459,28 @@ harness_test(
         ":broker_link_runfiles",
         ":broker_role_runfiles",
         "//:.github/scripts/ci-required.py",
+    ],
+)
+
+harness_test(
+    name = "proof_selection_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts",
+        "proof_selection_test",
+    ],
+    data = [
+        "BUILD.bazel",
+        "proof-selection.tsv",
+        "proof_selection_test.py",
+        ":e2e_files",
+        "//packages/daemon/internal/daemon:all_files",
+        "//packages/daemon/internal/runtime/sandbox:all_files",
+        "//packages/daemon/internal/runtime/tmux:all_files",
+        "//packages/envoy/cmd/dispatch:all_files",
+        "//scripts/e2e/lib:all_files",
     ],
 )
 

@@ -452,24 +452,26 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 }
 
 // TestABorrowedTokensCheckPassesTheFenceBeforeItsTransaction judges one check of a token that a
-// Legion daemon borrowed. Its one read of that daemon's fence, and its record of the session's
-// person with the fence's step, belong to finding out who the caller is. Each change makes one of
-// the two, or both, a fault.
+// Legion daemon borrowed. Its one read of that daemon's fence, and its records of the session's use
+// and of the session's person, each with the fence's step, belong to finding out who the caller is.
+// Each change makes one or more of the three a fault.
 func TestABorrowedTokensCheckPassesTheFenceBeforeItsTransaction(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})
 	class := apitest.CredentialClassNamed(t, rig.Classes, "delegated")
 	targets, policy := titleUpdate(apitest.CapabilityTitled, "Renamed by the borrowed check")
 	faults := rig.BorrowedCheckFaults(t, class, apitest.CapabilityRequest(class, "dispatch_issue_update", targets, policy))
-	fence, record := "from legion_fences where project_key = $1\"", "insert into session_owners"
+	fence, use, person := "from legion_fences where project_key = $1\"", "insert into public.agent_sessions", "insert into session_owners"
 	for change, want := range map[string]map[string]bool{
-		"none":                         {fence: false, record: false},
-		"no daemon borrowed the token": {fence: true, record: true},
-		"another project's daemon borrowed the token": {fence: true, record: true},
-		"a second read of the fence":                  {fence: true, record: false},
-		"a record without the fence's step":           {fence: false, record: true},
+		"none":                         {fence: false, use: false, person: false},
+		"no daemon borrowed the token": {fence: true, use: true, person: true},
+		"another project's daemon borrowed the token":     {fence: true, use: true, person: true},
+		"a second read of the fence":                      {fence: true, use: false, person: false},
+		"a record of the use without the fence's step":    {fence: false, use: true, person: true},
+		"a record of the person without the fence's step": {fence: false, use: false, person: true},
 	} {
-		found := strings.Join(faults[change], "\n")
+		listsEveryStatement := func(fault string) bool { return strings.Contains(fault, ": [{Sql:") }
+		found := strings.Join(slices.DeleteFunc(slices.Clone(faults[change]), listsEveryStatement), "\n")
 		for statement, refused := range want {
 			if strings.Contains(strings.ToLower(found), statement) != refused {
 				t.Errorf("%s: a fault names %q is %t, want %t:\n%s", change, statement, !refused, refused, found)
@@ -775,7 +777,9 @@ func TestACapabilityCheckRequiresACommandBeforeItPlansTheCall(t *testing.T) {
 	}
 	t.Run("a command path no binding holds", func(t *testing.T) {
 		const command = "issue no-such-command"
-		answer := rig.Ask(t, writer, command, map[string]string{"issue": apitest.CapabilityTitled}, nil).Answer
+		answered := rig.Ask(t, writer, command, map[string]string{"issue": apitest.CapabilityTitled}, nil)
+		contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodPost, Pattern: apitest.CapabilityChecksPath}}, answered.Response)
+		answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, answered.Response)
 		if answer.Command != command || answer.Decision != "at-call" || len(answer.Steps) != 0 ||
 			len(answer.Gaps) != 1 || answer.Gaps[0].Reason != "NO_DECLARATION" || answer.Gaps[0].Input != command {
 			t.Errorf("%s answered %+v, want decision at-call and one NO_DECLARATION gap naming the command", command, answer)

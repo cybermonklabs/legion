@@ -8,13 +8,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type searchBootConfig struct {
 	SearchHedgeAfter         time.Duration
 	SearchAddedIssues        bool
-	MeaningVectorsFillPacing api.MeaningVectorsPacing
+	FileSearch               store.FileSearch
+	MeaningVectorsFillPacing search.FillPacing
 	SearchCoverageWindow     embedqueue.CoverageWindow
 }
 
@@ -29,6 +32,8 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	var err error
 	boot.SearchAddedIssues, err = settingOn(env, "DISPATCH_SEARCH_ADDED_ISSUES")
 	problems.invalid("DISPATCH_SEARCH_ADDED_ISSUES", err)
+	boot.FileSearch, err = fileSearch(env)
+	problems.invalid("DISPATCH_FILE_SEARCH", err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	boot.SearchCoverageWindow = searchCoverageWindow(env, problems)
 	return boot
@@ -46,11 +51,24 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 	return value, nil
 }
 
-func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.MeaningVectorsPacing {
-	pacing := api.DefaultMeaningVectorsPacing
+func fileSearch(env settingValues) (store.FileSearch, error) {
+	switch value := env.get("DISPATCH_FILE_SEARCH"); value {
+	case "", "off":
+		return store.FileSearchOff, nil
+	case "uploads":
+		return store.FileSearchUploads, nil
+	case "all":
+		return store.FileSearchAll, nil
+	default:
+		return store.FileSearchOff, fmt.Errorf("DISPATCH_FILE_SEARCH=%q (expected off, uploads or all)", value)
+	}
+}
+
+func meaningVectorsFillPacing(env settingValues, problems *settingProblems) search.FillPacing {
+	pacing := search.DefaultMeaningVectorsPacing
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
 		duty, err := strconv.ParseFloat(raw, 64)
-		if err != nil || !(duty >= api.MeaningVectorsMinDuty && duty <= 1) {
+		if err != nil || !(duty >= api.FillMinDuty && duty <= 1) {
 			problems.invalid("DISPATCH_MEANING_FILL_DUTY", fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw))
 		} else {
 			pacing.Duty = duty

@@ -547,8 +547,8 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 // as under request load, an observation - the shape of the batch events.Horizon sends, one short
 // transaction that takes a transaction id and then reads pg_locks for the event writers - and the
 // stall diagnosis's single-row read are still served. Queued behind the shared pool, the
-// observation holds back every live reader of the event log for as long as the requests ahead of
-// it take.
+// observation holds back the live stream and the other readers that read up to the safe horizon for
+// as long as the requests ahead of it take.
 func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -936,14 +936,87 @@ func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
 	ctx := WithBeforeCommit(context.Background(), step("ordinary"))
 	ctx = WithBeforeRequestWriteCommit(ctx, step("first"))
 	ctx = WithBeforeRequestWriteCommit(ctx, step("second"))
-	if err := beforeCommitOf(ctx)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
+	if err := beforeCommitOf(ctx, false)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
 		t.Fatalf("composed steps ran %q with error %v, want first, second, ordinary", ran, err)
 	}
 	ran = nil
-	if err := beforeCommitOf(WithoutRequestWriteCommit(ctx))(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"ordinary"}) {
+	if err := beforeCommitOf(WithoutRequestWriteCommit(ctx), false)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"ordinary"}) {
 		t.Fatalf("steps without request-write ran %q with error %v, want ordinary alone", ran, err)
 	}
-	if beforeCommitOf(WithoutBeforeCommit(ctx)) != nil {
+	if beforeCommitOf(WithoutBeforeCommit(ctx), false) != nil {
 		t.Fatal("WithoutBeforeCommit left a composed step")
+	}
+}
+
+// TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork catches a check moved
+// behind BEGIN, into a read-only transaction, or onto independent bookkeeping.
+func TestBeforeWriteRunsBeforeAcquisitionAndSkipsReadOnlyWork(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	refused := errors.New("refused before acquiring a connection")
+	var checks atomic.Int64
+	ctx := WithBeforeWrite(poolguard.WithTransactionTracking(t.Context()), func(ctx context.Context) (func(), error) {
+		if got := checks.Add(1); got > 3 {
+			t.Errorf("independent work re-entered the check at call %d", got)
+			return nil, refused
+		}
+		if poolguard.HoldsPooledConnection(ctx) {
+			t.Error("the check ran with a pooled connection held")
+		}
+		if acquired := database.Pool.Stat().AcquiredConns(); acquired != 0 {
+			t.Errorf("the check ran after %d connections were acquired, want none", acquired)
+		}
+		var one int
+		if err := database.Pool.QueryRow(ctx, `select 1`).Scan(&one); err != nil || one != 1 {
+			t.Errorf("the check could not use the pool before acquisition: %d, %v", one, err)
+		}
+		independent := WithoutBeforeCommit(ctx)
+		tx, err := database.Pool.Begin(independent)
+		if err != nil {
+			t.Fatalf("the check could not resolve through independent work: %v", err)
+		}
+		_ = tx.Rollback(independent)
+		return nil, refused
+	})
+	for _, begin := range []func() (pgx.Tx, error){
+		func() (pgx.Tx, error) { return database.Pool.Begin(ctx) },
+		func() (pgx.Tx, error) { return database.Pool.BeginTx(ctx, pgx.TxOptions{}) },
+		func() (pgx.Tx, error) { return database.Pool.BeginTxWithAcquireBound(ctx, ctx, pgx.TxOptions{}) },
+	} {
+		if tx, err := begin(); !errors.Is(err, refused) {
+			if tx != nil {
+				_ = tx.Rollback(ctx)
+			}
+			t.Errorf("write transaction answered %v, want the check's refusal", err)
+		}
+	}
+	if got := checks.Load(); got != 3 {
+		t.Fatalf("the three write entries made %d checks, want three", got)
+	}
+	for _, options := range []pgx.TxOptions{{AccessMode: pgx.ReadOnly}, {BeginQuery: "begin isolation level repeatable read read only"}} {
+		tx, err := database.Pool.BeginTx(ctx, options)
+		if err != nil {
+			t.Fatalf("open a read-only transaction: %v", err)
+		}
+		if err := tx.QueryRow(ctx, `select 1`).Scan(new(int)); err != nil {
+			t.Errorf("read the snapshot: %v", err)
+		}
+		if nested, err := database.Pool.Begin(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
+			if nested != nil {
+				_ = nested.Rollback(ctx)
+			}
+			t.Errorf("nested transaction answered %v, want the existing pool guard", err)
+		}
+		_ = tx.Rollback(ctx)
+	}
+	for _, independent := range []context.Context{t.Context(), WithoutRequestWriteCommit(ctx), WithoutBeforeCommit(ctx)} {
+		tx, err := database.Pool.Begin(independent)
+		if err != nil {
+			t.Fatalf("open independent work: %v", err)
+		}
+		_ = tx.Rollback(independent)
+	}
+	if got := checks.Load(); got != 3 {
+		t.Errorf("read-only, nested or independent work made %d additional checks, want none", got-3)
 	}
 }

@@ -13,7 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -57,7 +58,7 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunIndexRetirementOnForTest(taskCtx, fake, database.RetireIndexes, retry, serving)
+		platform.RunIndexRetirementOnForTest(taskCtx, fake, database.RetireIndexes, retry, serving)
 	}()
 	testwait.Span(t, 500*time.Millisecond, "the test's state cannot show a task that waits for serving: before serving closes it arms no clock wait, logs nothing and reads no catalog, so no later action's effect reaches it either, and only a span shows it tried nothing")
 	if messages := recordedMessages(records, slog.LevelInfo); len(messages) != 0 || !apitest.RetiredGraphStands(t, database) {
@@ -71,8 +72,8 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 			t.Fatalf("the task ended after try %d while the key was held; want it waiting to try again", try)
 		default:
 		}
-		if held := recordedMessages(records, slog.LevelInfo); len(held) != try || held[try-1] != api.IndexRetirementHeldLineForTest {
-			t.Fatalf("after try %d the task logged %q; want %d lines reading %q", try, held, try, api.IndexRetirementHeldLineForTest)
+		if held := recordedMessages(records, slog.LevelInfo); len(held) != try || held[try-1] != platform.IndexRetirementHeldLineForTest {
+			t.Fatalf("after try %d the task logged %q; want %d lines reading %q", try, held, try, platform.IndexRetirementHeldLineForTest)
 		}
 		if !apitest.RetiredGraphStands(t, database) {
 			t.Fatalf("after try %d with the key held the graph is gone; want it standing", try)
@@ -91,12 +92,12 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 	}
 	var retired []slog.Record
 	for _, record := range records.Records() {
-		if record.Message == api.IndexesRetiredLineForTest {
+		if record.Message == platform.IndexesRetiredLineForTest {
 			retired = append(retired, record)
 		}
 	}
 	if len(retired) != 1 {
-		t.Fatalf("the task logged %q %d times; want once", api.IndexesRetiredLineForTest, len(retired))
+		t.Fatalf("the task logged %q %d times; want once", platform.IndexesRetiredLineForTest, len(retired))
 	}
 	var dropped []string
 	retired[0].Attrs(func(attr slog.Attr) bool {

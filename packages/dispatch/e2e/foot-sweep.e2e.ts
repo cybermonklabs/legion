@@ -20,11 +20,13 @@ import {
   discardPending,
   dismissBanner,
   openWithFloats,
+  openWithRefusedMoves,
   refuseChanges,
   reloadWithBanner,
   routeFloats,
   seedFillers,
   seedRefusedMove,
+  seedRefusedMoves,
   updateBanner,
 } from "./foot-floats";
 import {
@@ -44,7 +46,12 @@ import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
 import { withIssuePage } from "./issue-page-option";
 import { pendingWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
-import { listedRequests, routeRows, waitForRouteSettled } from "./review-routes";
+import {
+  issueFileVideoRoute,
+  listedRequests,
+  routeRows,
+  waitForRouteSettled,
+} from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { settledValue } from "./settled";
 import { type Browser, expect, type Page, test } from "./test";
@@ -148,7 +155,10 @@ for (const routes of routeRows(ROUTES_PER_ROW)) {
   test(`both floats leave the foot clear on ${names} at desktop endpoints, and no end room once closed @foot`, async ({
     browser,
   }) => {
-    const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+    const seed = await seedReviewRoutes({
+      boundMs: expectTimeout,
+      includeVideo: routes.includes(issueFileVideoRoute),
+    });
     const refused = (await listIssues("CORE")).find((issue) => issue.title === REFUSED_TITLE);
     if (refused === undefined) throw new Error(`The review corpus holds no "${REFUSED_TITLE}"`);
     const context = await asUser(browser, "alice");
@@ -458,6 +468,43 @@ test("both floats leave the foot of the Inbox clear on a phone and wide desktop 
         await expect(inboxPane(page)).toContainText(APPROVAL_FOOT);
       },
     });
+  } finally {
+    await context.close();
+  }
+});
+
+const HELD_FOOT_SIZES: readonly Size[] = [
+  { width: 390, height: 844 },
+  { width: 1024, height: 768 },
+  { width: 1280, height: 800 },
+];
+
+test("Pending changes with three refused writes, then one, stands clear of the Inbox card's held foot on a phone, at 1024 and at 1280 px @foot", async ({
+  browser,
+}) => {
+  const [moves, approval] = await Promise.all([seedRefusedMoves(3), seedApprovalPlace()]);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const rows = await openWithRefusedMoves(
+      page,
+      moves.map(({ key }) => key),
+      inboxAt(approval.approvalAskId)
+    );
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", approval.approvalAskId);
+    await expect(inboxPane(page)).toContainText(APPROVAL_FOOT);
+    for (const left of [3, 1]) {
+      while ((await rows.count()) > left) {
+        const count = await rows.count();
+        await rows.first().getByRole("button", { name: "Discard", exact: true }).click();
+        await expect(rows).toHaveCount(count - 1);
+      }
+      for (const size of HELD_FOOT_SIZES) {
+        await page.setViewportSize(size);
+        await expect(page.locator("[data-held-foot]")).toBeVisible();
+        await expectFootClear(page, cellName(`inbox:${left} pending`, size, ["pending"]));
+      }
+    }
   } finally {
     await context.close();
   }

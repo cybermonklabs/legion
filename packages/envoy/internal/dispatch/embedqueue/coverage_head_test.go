@@ -387,7 +387,7 @@ func TestAStalledUpkeepRecountIsEndedByTheServer(t *testing.T) {
 			}
 			deps := CountsDeps{Store: db, recountBound: 5 * time.Second}
 			if stage.begin == 0 {
-				deps.measuring = stall
+				deps = withAfterRecountInputsLocked(t, deps, stall)
 			} else {
 				tracer := &recountBeginStall{at: stage.begin, stall: stall}
 				deps.Store = &store.Store{Pool: storetest.Traced(t, db.Pool, tracer, map[string]string{
