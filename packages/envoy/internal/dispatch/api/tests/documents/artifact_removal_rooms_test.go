@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -109,8 +110,11 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 
 	untouched := apitest.EmptyDocument(t, handler, issue.Key, "Notes a third process holds")
 	thirdStore := storetest.SecondProcess(t, database)
-	third := docs.New(docs.Deps{Store: thirdStore, Identity: apitest.HeaderIdentity(thirdStore), Settle: apitest.PastTheRun, Clock: clocktest.New(time.Now())})
+	third := docs.New(docs.Deps{Store: thirdStore, Identity: apitest.HeaderIdentity(thirdStore), Settle: apitest.PastTheRun})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), third) })
+	if err := third.SetRoomFaults(roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindSignal}, RereadTicksOff: true}); err != nil {
+		t.Fatal(err)
+	}
 	through := make(chan struct{})
 	var dials atomic.Int32
 	dial := apitest.DocumentListenerDial(thirdStore, third)
