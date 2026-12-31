@@ -140,7 +140,7 @@ func (b *PlanBackend) sayCallBeside(ctx context.Context, change agentwire.PlanCh
 	}
 	also := ""
 	switch {
-	case call.Method == http.MethodPost && strings.HasPrefix(call.Path, "/api/v2/issues/") && strings.HasSuffix(call.Path, "/comments"):
+	case call.Method == http.MethodPost && (strings.HasPrefix(call.Path, "/api/v2/issues/") || strings.HasPrefix(call.Path, "/api/v2/artifacts/")) && strings.HasSuffix(call.Path, "/comments"):
 		root, _ := call.Body["reply_to"].(string)
 		if root == "" {
 			return nil
