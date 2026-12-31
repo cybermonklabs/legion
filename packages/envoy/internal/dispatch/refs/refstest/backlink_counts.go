@@ -1,6 +1,7 @@
 package refstest
 
 import (
+	_ "github.com/sjawhar/envoy/internal/dispatch/auth"
 	"context"
 	"testing"
 

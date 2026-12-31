@@ -67,6 +67,7 @@ go_test(
     embed = [":duty"],
     services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/architecture",

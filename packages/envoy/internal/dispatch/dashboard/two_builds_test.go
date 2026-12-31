@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	_ "github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"bytes"
 	"context"
 	"encoding/json"
