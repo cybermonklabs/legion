@@ -62,13 +62,35 @@ func storedKeyExpr(column, value string) string {
 	return value
 }
 
+// copyWriteCountTriggersSQL lists the triggers that count the writes of embeddings. A server installs them
+// once it serves (store.InstallEmbeddingsWriteCountsTriggers) and no migration does, so a source can have none.
+const copyWriteCountTriggersSQL = `select c.relname::text as table_name, t.tgname::text as name, t.tgenabled::text as enabled
+	from pg_trigger t join pg_class c on c.oid = t.tgrelid
+	where c.relnamespace = 'public'::regnamespace and c.relname = 'embeddings' and not t.tgisinternal
+	  and t.tgname in ('embeddings_write_counts_insert', 'embeddings_write_counts_update', 'embeddings_write_counts_delete')`
+
+// setWriteCountTriggers turns those triggers off for the fill of the stored keys, or on in the normal mode,
+// in which a source has each (keyTriggersAmiss). The server's fill refuses a batch of its own that adds a
+// row to another table (store.ErrKeyFillStrayed), as each of them does.
+func setWriteCountTriggers(ctx context.Context, tx pgx.Tx, on bool) error {
+	action, set := "disable", "D"
+	if on {
+		action, set = "enable", "O"
+	}
+	if err := eachPausedTrigger(ctx, tx, "("+copyWriteCountTriggersSQL+") t where enabled <> '"+set+"'", func(pausedTrigger) string { return action }); err != nil {
+		return fmt.Errorf("%s the triggers that count the writes of embeddings: %w", action, err)
+	}
+	return nil
+}
+
 // openServerKeyFill ends the pause that the scrub left (emptyStoredKeys), once each step of the fill has
 // ended. A server takes the keys for whole only where its own fill is not paused (store.KeyFillsDone), and
-// the pause also holds its worker that repairs a session's keys.
+// the pause also holds its worker that repairs a session's keys. A try of the fill that was refused leaves
+// its reason in stopped_because, which holds the pause and says nothing more once every step has ended.
 func openServerKeyFill(ctx context.Context, pool *store.Pool) error {
 	if _, err := pool.Exec(ctx, `do $$ begin
 		if to_regclass('public.key_fill_control') is not null then
-			update key_fill_control set paused = false where exists (select from key_fills) and not exists (select from key_fills where done_at is null);
+			update key_fill_control set paused = false, stopped_because = null where exists (select from key_fills) and not exists (select from key_fills where done_at is null);
 		end if;
 	end $$`); err != nil {
 		return fmt.Errorf("end the pause of the server's key fill: %w", err)
@@ -162,6 +184,9 @@ func (mp *copyMultiplier) fillStoredKeys(ctx context.Context, logger *log.Logger
 		if _, err := mp.db.Pool.Exec(ctx, copyKeyFillMarksSQL, pgx.QueryExecModeSimpleProtocol); err != nil {
 			return fmt.Errorf("prepare to time the fill of the stored keys: %w", err)
 		}
+		if err := pgx.BeginFunc(ctx, mp.db.Pool, func(tx pgx.Tx) error { return setWriteCountTriggers(ctx, tx, false) }); err != nil {
+			return err
+		}
 		began := time.Now()
 		if err := mp.db.FillKeys(ctx, slog.New(slog.NewTextHandler(logger.Writer(), nil))); err != nil {
 			return fmt.Errorf("fill the stored keys: %w", err)
@@ -196,6 +221,9 @@ func (mp *copyMultiplier) endKeyFill(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("%s: %w", statement, err)
 		}
+	}
+	if err := setWriteCountTriggers(ctx, tx, true); err != nil {
+		return err
 	}
 	return mp.progress.mark(ctx, tx, copyStepCensus, "", 0, mp.rec)
 }
