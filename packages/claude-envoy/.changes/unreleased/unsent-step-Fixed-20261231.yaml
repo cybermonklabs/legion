@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A message no longer counts as read where Claude Code's last step of a turn ended before its request,
+  as in a compaction that fails. It then starts a turn of its own.
+time: 2026-12-31T06:10:00Z
+custom:
+  Issue: INFRA-8612
