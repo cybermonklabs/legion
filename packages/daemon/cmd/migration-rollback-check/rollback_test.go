@@ -272,6 +272,13 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		{"an enum the migration creates, after an index whose operator class can run a function that renames the enum and creates a domain in its place", "create type public.probe as enum ('ok'); create index probe_hash on issues using hash (title public.probe_hash_ops); alter table issues add column x public.probe;", "adds public.issues.x of type public.probe, and the rollback check does not read whether such a type is a domain whose constraints fail the value that an insert leaving the column out gives it"},
 		{"control: columns of built-in types and arrays", "alter table issues add column x jsonb default '{}', add column y uuid, add column z text[] default '{}', add column w pg_catalog.varchar(5) default 'abc', add column u positive_int[];", ""},
 		{"control: serial columns, which PostgreSQL makes integer columns before it looks up a type", "alter table issues add column s bigserial, add column t serial, add column u smallserial, add column v serial8;", ""},
+		{"ALTER TYPE adds an attribute to a composite type a previous release can cast a row to", "alter type retained_progress add attribute note text;", "cannot classify migration statement: alter type retained_progress add attribute note text;"},
+		{"ALTER TYPE drops an attribute of a composite type", "alter type retained_progress drop attribute note;", "cannot classify migration statement: alter type retained_progress drop attribute note;"},
+		{"ALTER TYPE changes the type of an attribute", "alter type retained_progress alter attribute note type varchar(5);", "cannot classify migration statement: alter type retained_progress alter attribute note type varchar(5);"},
+		{"control: a refcursor column", "alter table issues add column r refcursor;", ""},
+		{"a CHECK after a column of a type that can be a domain takes that statement's finding", "alter table issues add column x public.positive_int; alter table issues add column links_seq bigint default 0 check (links_seq >= 0);", "adds a CHECK constraint to public.issues.links_seq after the refused statement ALTER TABLE sha256:" + fileSum("alter table issues add column x public.positive_int;") + ", which can change how PostgreSQL reads the CHECK"},
+		{"control: a CHECK with <= that its default meets", "alter table claims add column n integer default 0 check (n <= 0);", ""},
+		{"control: a CHECK with NOT of NOT of an unknown result", "alter table claims add column n integer check (not (not (n > 0)));", ""},
 		{"add-only migration", "alter table outbox add column refusals integer not null default 0; alter table answer_questions add column forward_refusals integer not null default 0;", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
