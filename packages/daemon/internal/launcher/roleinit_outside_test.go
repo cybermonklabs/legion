@@ -8,21 +8,26 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
 	outsideRunnerEnv   = "LEGION_LAUNCHER_TEST_OUTSIDE_RUNNER"
 	outsideProbeRecord = "outside-probe-record"
+	outsideProbeHold   = "outside-probe-hold"
 	outsideToken       = "fixture-outside-repository-token"
 )
 
@@ -38,6 +43,7 @@ func init() {
 type outsideReading struct {
 	TokenFile string
 	Mode      os.FileMode
+	FileMode  os.FileMode
 	Holds     bool
 }
 
@@ -48,16 +54,31 @@ func outsideProbe(record string) {
 	if info, err := os.Stat(filepath.Dir(reading.TokenFile)); err == nil {
 		reading.Mode = info.Mode().Perm()
 	}
+	if info, err := os.Stat(reading.TokenFile); err == nil {
+		reading.FileMode = info.Mode().Perm()
+	}
 	if line, err := json.Marshal(reading); err == nil {
 		_ = os.WriteFile(record, line, 0o600)
+	}
+	if fileExists(filepath.Join(filepath.Dir(record), outsideProbeHold)) {
+		time.Sleep(time.Minute)
 	}
 	os.Exit(1)
 }
 
-type outsideRunnerPlan struct{ State, Workspace, Bin, Home, TempDir string }
+type outsideRunnerPlan struct {
+	State, Workspace, Bin, Home, TempDir, Memory string
+	Signalled                                    bool
+}
 
-func TestAnOutsideRepositorysTokenStaysOffTheRolesScratch(t *testing.T) {
-	t.Parallel()
+const (
+	memoryUsable   = "usable"
+	memoryReadOnly = "read-only"
+	memoryMissing  = "missing"
+)
+
+func runOutsideRunner(t *testing.T, memory string, signalled bool) (recorded []byte, output string) {
+	t.Helper()
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
 	if err != nil {
@@ -69,7 +90,7 @@ func TestAnOutsideRepositorysTokenStaysOffTheRolesScratch(t *testing.T) {
 	}
 	root := namespaceScratch(t, "")
 	plan := outsideRunnerPlan{State: filepath.Join(root, "state"), Bin: filepath.Join(root, "bin"),
-		Home: filepath.Join(root, "gh"), TempDir: filepath.Join(root, "tmp")}
+		Home: filepath.Join(root, "gh"), TempDir: filepath.Join(root, "tmp"), Memory: memory, Signalled: signalled}
 	for _, dir := range []string{plan.State, plan.Bin, plan.Home, plan.TempDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -83,6 +104,11 @@ func TestAnOutsideRepositorysTokenStaysOffTheRolesScratch(t *testing.T) {
 	record := filepath.Join(plan.Bin, outsideProbeRecord)
 	if err := os.WriteFile(record, nil, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if signalled {
+		if err := os.WriteFile(filepath.Join(plan.Bin, outsideProbeHold), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(plan.Home, ghconfig.HostsFile), []byte(ghconfig.Hosts(outsideToken)), 0o600); err != nil {
 		t.Fatal(err)
@@ -105,14 +131,19 @@ func TestAnOutsideRepositorysTokenStaysOffTheRolesScratch(t *testing.T) {
 		GidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
 		GidMappingsEnableSetgroups: false,
 	}
-	output, err := helper.CombinedOutput()
+	said, err := helper.CombinedOutput()
 	if err != nil {
-		t.Fatalf("the helper: %v\n%s", err, output)
+		t.Fatalf("the helper: %v\n%s", err, said)
 	}
-	recorded, err := os.ReadFile(record)
-	if err != nil {
+	if recorded, err = os.ReadFile(record); err != nil {
 		t.Fatal(err)
 	}
+	return recorded, string(said)
+}
+
+func TestAnOutsideRepositorysTokenStaysOffTheRolesScratch(t *testing.T) {
+	t.Parallel()
+	recorded, output := runOutsideRunner(t, memoryUsable, false)
 	var reading outsideReading
 	if err := json.Unmarshal(recorded, &reading); err != nil {
 		t.Fatalf("role-init ran no git for the outside repository: %v\n%s", err, output)
@@ -120,11 +151,47 @@ func TestAnOutsideRepositorysTokenStaysOffTheRolesScratch(t *testing.T) {
 	if !reading.Holds {
 		t.Fatalf("git was told the token file %q, which does not hold the role's token:\n%s", reading.TokenFile, output)
 	}
-	if !strings.HasPrefix(reading.TokenFile, "/dev/shm/") || reading.Mode != 0o700 {
-		t.Errorf("the token lay in %s, a directory of mode %o, want a directory of mode 700 in /dev/shm", reading.TokenFile, reading.Mode)
+	if !strings.HasPrefix(reading.TokenFile, roleMemoryDir+"/") || reading.Mode != 0o700 || reading.FileMode != 0o600 {
+		t.Errorf("the token lay in %s, mode %o in a directory of mode %o, want mode 600 in a directory of mode 700 in %s", reading.TokenFile, reading.FileMode, reading.Mode, roleMemoryDir)
 	}
-	if !strings.Contains(string(output), "helper left=0\n") {
+	if !strings.Contains(output, "helper left=0\n") {
 		t.Errorf("a failed git left something of the credential behind:\n%s", output)
+	}
+}
+
+func TestARoleThatSIGTERMEndsWhileItClonesAnOutsideRepositoryLeavesNoToken(t *testing.T) {
+	t.Parallel()
+	recorded, output := runOutsideRunner(t, memoryUsable, true)
+	var reading outsideReading
+	if err := json.Unmarshal(recorded, &reading); err != nil {
+		t.Fatalf("role-init ran no git for the outside repository: %v\n%s", err, output)
+	}
+	if !reading.Holds || strings.Contains(output, "helper role-init: <nil>") {
+		t.Fatalf("SIGTERM did not end role-init while git held the token (held: %t):\n%s", reading.Holds, output)
+	}
+	if !strings.Contains(output, "helper left=0\n") {
+		t.Errorf("SIGTERM left something of the credential behind:\n%s", output)
+	}
+}
+
+func TestARoleWithNoMemoryDirectoryStopsBeforeItWritesAnOutsideRepositorysToken(t *testing.T) {
+	t.Parallel()
+	for _, memory := range []string{memoryReadOnly, memoryMissing} {
+		t.Run(memory, func(t *testing.T) {
+			t.Parallel()
+			recorded, output := runOutsideRunner(t, memory, false)
+			if len(recorded) != 0 {
+				t.Errorf("role-init ran git with a credential, %s, though /dev/shm is %s:\n%s", recorded, memory, output)
+			}
+			_, line, _ := strings.Cut(output, "helper role-init: ")
+			line, _, _ = strings.Cut(line, "\n")
+			if !strings.Contains(line, "prepare the task's original repository: ") || !strings.Contains(line, "/dev/shm") {
+				t.Errorf("role-init said %q, want an error that names /dev/shm:\n%s", line, output)
+			}
+			if !strings.Contains(output, "helper left=0\n") {
+				t.Errorf("role-init left something of the credential behind:\n%s", output)
+			}
+		})
 	}
 }
 
@@ -145,8 +212,20 @@ func TestOutsideRunnerHelper(t *testing.T) {
 	if err := privateMounts(); err != nil {
 		fail(err)
 	}
-	if err := mountTmpfs("/dev/shm", "size=1m"); err != nil {
+	covered, flags := roleMemoryDir, uintptr(0)
+	switch plan.Memory {
+	case memoryReadOnly:
+		flags = unix.MS_RDONLY
+	case memoryMissing:
+		covered = filepath.Dir(roleMemoryDir)
+	}
+	if err := unix.Mount("tmpfs", covered, "tmpfs", flags, "size=1m"); err != nil {
 		fail(err)
+	}
+	if plan.Memory == memoryMissing {
+		if err := os.WriteFile(os.DevNull, nil, 0o600); err != nil {
+			fail(err)
+		}
 	}
 	virtualStateDir = plan.State
 	for name, value := range map[string]string{
@@ -158,15 +237,29 @@ func TestOutsideRunnerHelper(t *testing.T) {
 			fail(err)
 		}
 	}
-	fmt.Println("helper role-init:", roleWorkspace(context.Background()))
-	left := 0
-	for _, dir := range []string{"/dev/shm", plan.TempDir} {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			fail(err)
+	held := func() (count int) {
+		for _, dir := range []string{covered, plan.TempDir} {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				fail(err)
+			}
+			count += len(entries)
 		}
-		left += len(entries)
+		return count
 	}
-	fmt.Printf("helper left=%d\n", left)
+	before := held()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	if plan.Signalled {
+		go func() {
+			testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+				info, err := os.Stat(filepath.Join(plan.Bin, outsideProbeRecord))
+				return err == nil && info.Size() > 0
+			})
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		}()
+	}
+	fmt.Println("helper role-init:", roleWorkspace(ctx))
+	stop()
+	fmt.Printf("helper left=%d\n", held()-before)
 	os.Exit(0)
 }
