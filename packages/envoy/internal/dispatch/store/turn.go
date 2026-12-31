@@ -740,6 +740,8 @@ func turnOf(tx any) *turnTx {
 		return tx
 	case *turnSavepoint:
 		return tx.root
+	case interface{ Unwrap() pgx.Tx }:
+		return turnOf(tx.Unwrap())
 	}
 	return nil
 }
