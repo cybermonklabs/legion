@@ -2011,7 +2011,7 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 	}
 	requested := exemptWake(ev) || !m.claim.ProjectReleased()
 	admitted := m.takingReadmission(spawn.Readmission)
-	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, reviveSession{liftsStop: spawn.Exempt}, func() {
+	return m.revive(ctx, "spawn", exemptWake(ev), requested, spawn.Place, start, reviveSession{liftsStop: spawn.Exempt, release: spawn.ReleaseStart}, func() {
 		if admitted != nil {
 			admitted()
 		}
