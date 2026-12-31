@@ -354,26 +354,39 @@ func MultipartRequest(t testing.TB, handler http.Handler, target string, fields 
 
 func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
-	return databaseFingerprint(t, database, "hashtextextended(t::text, 0)")
+	return databaseFingerprint(t, database, "hashtextextended(t::text, 0)", false)
 }
 
 func DatabaseBinaryFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
-	return databaseFingerprint(t, database, "hashbyteaextended(record_send(t), 0)")
+	return databaseFingerprint(t, database, "hashbyteaextended(record_send(t), 0)", true)
 }
 
-func databaseFingerprint(t *testing.T, database *store.Store, rowDigest string) map[string]string {
+func databaseFingerprint(t *testing.T, database *store.Store, rowDigest string, projectEvents bool) map[string]string {
 	t.Helper()
 	ctx := context.Background()
+	const transientEventColumns = `'published_at', 'published_destinations', 'refused_destinations',
+			'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'`
 	rows, err := database.Pool.Query(ctx, `
-		select tablename from pg_tables
+		select tablename, case when $1 and tablename = 'events' then coalesce((
+			select string_agg(format('e.%I', attname), ', ' order by attnum)
+			from pg_attribute
+			where attrelid = 'public.events'::regclass and attnum > 0 and not attisdropped
+			  and attname not in (`+transientEventColumns+`)
+		), '') else '' end as event_columns
+		from pg_tables
 		where schemaname = 'public'
 		  and tablename not in ('duty_holds', 'duty_lease_generations')
-	`)
+	`, projectEvents)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
 	}
-	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type fingerprintTable struct{ name, eventColumns string }
+	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (fingerprintTable, error) {
+		var table fingerprintTable
+		err := row.Scan(&table.name, &table.eventColumns)
+		return table, err
+	})
 	if err != nil {
 		t.Fatalf("read table names: %v", err)
 	}
@@ -382,14 +395,20 @@ func databaseFingerprint(t *testing.T, database *store.Store, rowDigest string) 
 	}
 	digests := make([]string, len(tables))
 	for index, table := range tables {
-		rows := pgx.Identifier{table}.Sanitize() + " t"
-		switch table {
+		rows := pgx.Identifier{table.name}.Sanitize() + " t"
+		switch table.name {
 		case "events":
-			rows = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
-				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e) t`
+			if projectEvents {
+				if table.eventColumns == "" {
+					t.Fatal("the fingerprint found no retained event columns")
+				}
+				rows = `(select ` + table.eventColumns + ` from public.events e) t`
+			} else {
+				rows = `(select to_jsonb(e) - array[` + transientEventColumns + `] as written from events e) t`
+			}
 		case "comment_deliveries", "message_deliveries":
 			rows = `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
-				from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
+				from ` + pgx.Identifier{table.name}.Sanitize() + ` d) t`
 		case "delivery_intents":
 			rows = `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
 				'next_attempt_at'] else to_jsonb(i) end as written from delivery_intents i) t`
@@ -402,7 +421,7 @@ func databaseFingerprint(t *testing.T, database *store.Store, rowDigest string) 
 	}
 	fingerprint := make(map[string]string, len(tables))
 	for index, table := range tables {
-		fingerprint[table] = values[index]
+		fingerprint[table.name] = values[index]
 	}
 	return fingerprint
 }
