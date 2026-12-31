@@ -263,7 +263,7 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 	if err != nil {
 		return SearchItemsBatch{}, true, 0, fmt.Errorf("set the savepoint of a batch of the search items queue: %w", err)
 	}
-	batch, failed := DrainSearchItemsQueueIn(ctx, savepoint, form, true, ask)
+	batch, failed := DrainSearchItemsQueueIn(ctx, savepoint, form, s.FileSearch != FileSearchOff, ask)
 	switch {
 	case failed == nil:
 		if err := savepoint.Commit(ctx); err != nil {
@@ -335,9 +335,11 @@ func (b SearchItemsBatch) counted() int {
 // queue is almost empty most of the time, and with a plan from then PostgreSQL can read a joined list
 // of ids again for each row of a backlog.
 //
-// fileText says whether the schema holds file_text (migration 20261224024523), which a tool on an
-// older schema (dispatch-seed) reads from the catalogue: form came before it, so form cannot say.
-// Without it no row names a text file.
+// fileText says whether the batch reads file_text. It is false for a store with FileSearchOff, and on
+// a schema without that table (migration 20261224024523), which a tool on an older schema
+// (dispatch-seed) reads from the catalogue: form came before it, so form cannot say. Without it a
+// row that names a file counts as one of an item that is gone: the batch takes the row and deletes
+// the item that the file has.
 func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form, fileText bool, ask SearchItemsAsk) (batch SearchItemsBatch, err error) {
 	if err := lockSearchItems(ctx, tx); err != nil {
 		return batch, err
