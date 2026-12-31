@@ -225,7 +225,7 @@ func stagingCheckList(s mergewindow.Snapshot) []string {
 		}
 	}
 	for _, name := range s.RequiredChecks {
-		if name != checknames.MergeWindowCheck && name != checknames.MergeOrderCheck && !slices.Contains(list, name) {
+		if !slices.Contains(list, name) {
 			list = append(list, name)
 		}
 	}
