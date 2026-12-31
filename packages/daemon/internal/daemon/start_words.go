@@ -142,7 +142,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		if err != nil {
 			return err
 		}
-		if !leaves[token] {
+		if !leaves[token] && !ended {
 			return wait.Routine(wait.Errorf("the words of a start wait while claim %s, which is %s, still has work that can start it again", token, held.State))
 		}
 		if ended {
