@@ -3,9 +3,11 @@ package natscred_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/googleidentity"
@@ -41,29 +43,30 @@ func TestCredentialResolution(t *testing.T) {
 		{name: "a service token file", env: map[string]string{natscred.ServiceTokenFileEnvVar: tokenFile}, user: natscred.ServiceUser},
 		{name: "a Google audience", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: "envoy-nats"}, user: natscred.ServiceUser},
 		{name: "a token file beside an audience", env: map[string]string{natscred.ServiceTokenFileEnvVar: tokenFile, natscred.ServiceGoogleAudienceEnvVar: "envoy-nats"},
-			refuses: []string{natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar}},
+			refuses: []string{natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar, "are both set"}},
 		{name: "a token file beside a seed file", env: map[string]string{natscred.ServiceTokenFileEnvVar: tokenFile, natscred.NkeySeedFileEnvVar: seedFile},
-			refuses: []string{natscred.ServiceTokenFileEnvVar, natscred.NkeySeedFileEnvVar}},
+			refuses: []string{natscred.ServiceTokenFileEnvVar, natscred.NkeySeedFileEnvVar, "are both set"}},
 		{name: "an audience beside a seed", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: "envoy-nats", natscred.NkeySeedEnvVar: seed},
-			refuses: []string{natscred.ServiceGoogleAudienceEnvVar, natscred.NkeySeedEnvVar}},
-		{name: "an empty token file setting", env: map[string]string{natscred.ServiceTokenFileEnvVar: ""}, refuses: []string{natscred.ServiceTokenFileEnvVar}},
+			refuses: []string{natscred.ServiceGoogleAudienceEnvVar, natscred.NkeySeedEnvVar, "are both set"}},
+		{name: "an empty token file setting", env: map[string]string{natscred.ServiceTokenFileEnvVar: ""}, refuses: []string{natscred.ServiceTokenFileEnvVar + " is set but empty"}},
 		{name: "a token file setting of white space alone", env: map[string]string{natscred.ServiceTokenFileEnvVar: "  "},
 			refuses: []string{natscred.ServiceTokenFileEnvVar, "could not be read", "no such file or directory"}},
 		{name: "a token file that is not there", env: map[string]string{natscred.ServiceTokenFileEnvVar: filepath.Join(dir, "missing")},
 			refuses: []string{natscred.ServiceTokenFileEnvVar, "could not be read", "no such file or directory"}},
-		{name: "an empty audience", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: " "}, refuses: []string{natscred.ServiceGoogleAudienceEnvVar}},
+		{name: "an empty audience", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: " \t "}, refuses: []string{natscred.ServiceGoogleAudienceEnvVar + " is set but empty"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			option, keeper, err := natscred.FromEnvironment(func(name string) (string, bool) {
+			option, keeper, err := natscred.EnvironmentCredential(func(name string) (string, bool) {
 				value, set := row.env[name]
 				return value, set
-			})
+			}).Option()
 			if len(row.refuses) > 0 {
 				require.Error(t, err)
 				for _, name := range row.refuses {
 					require.Contains(t, err.Error(), name)
 				}
 				require.NotContains(t, err.Error(), seed)
+				require.NotContains(t, err.Error(), dir)
 				return
 			}
 			require.NoError(t, err)
@@ -81,6 +84,49 @@ func TestCredentialResolution(t *testing.T) {
 				require.Equal(t, row.user, user)
 				require.True(t, options.IgnoreAuthErrorAbort)
 			}
+		})
+	}
+}
+
+// A Credential whose caller read the seed itself, as Dispatch's settings do, is refused by the name
+// of the variable the seed came from: beside a service credential, with a seed that is no nkey seed,
+// and with an account's seed. No refusal holds the seed or a file's path.
+func TestTheRefusalOfAHandedSeedNamesItsVariableAlone(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	account, err := nkeys.CreateAccount()
+	require.NoError(t, err)
+	accountSeed, err := account.Seed()
+	require.NoError(t, err)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("a.b.c"), 0o600))
+	for _, row := range []struct {
+		name       string
+		credential natscred.Credential
+		refusal    string
+	}{
+		{"a bare seed beside a service token file",
+			natscred.Credential{Seed: seed, SeedVariable: natscred.NkeySeedEnvVar, ServiceTokenFile: tokenFile, ServiceTokenFileSet: true},
+			"NATS_SERVICE_TOKEN_FILE and NATS_NKEY_SEED are both set"},
+		{"a file's seed beside a Google audience",
+			natscred.Credential{Seed: seed, SeedVariable: natscred.NkeySeedFileEnvVar, ServiceGoogleAudience: "envoy-nats", ServiceGoogleAudienceSet: true},
+			"NATS_SERVICE_GOOGLE_AUDIENCE and NATS_NKEY_SEED_FILE are both set"},
+		{"a bare seed that is no nkey seed",
+			natscred.Credential{Seed: "hunter2", SeedVariable: natscred.NkeySeedEnvVar},
+			"NATS_NKEY_SEED does not hold a valid nkey seed"},
+		{"a file's seed that is no nkey seed",
+			natscred.Credential{Seed: "not-a-valid-seed", SeedVariable: natscred.NkeySeedFileEnvVar},
+			"NATS_NKEY_SEED_FILE does not hold a valid nkey seed"},
+		{"a file's seed of an account",
+			natscred.Credential{Seed: string(accountSeed), SeedVariable: natscred.NkeySeedFileEnvVar},
+			"NATS_NKEY_SEED_FILE holds an nkey seed that is not a user's"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, _, err := row.credential.Option()
+			require.Error(t, err)
+			require.Truef(t, strings.HasPrefix(err.Error(), row.refusal), "the refusal is %q, want it to open with %q", err, row.refusal)
+			require.NotContains(t, err.Error(), row.credential.Seed)
+			require.NotContains(t, err.Error(), "/")
 		})
 	}
 }
