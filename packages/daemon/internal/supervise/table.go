@@ -1741,6 +1741,9 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		err = m.sendPending(ctx)
 	default:
 		if err = m.settle(ctx); err == nil {
+			if p := m.claim.Pending; m.claim.State == StateIdle && p != nil && p.TaskLaunch != nil && !m.resultPending() {
+				m.report(m.current(), StateIdle)
+			}
 			err = m.afterTurn(ctx)
 		}
 	}
