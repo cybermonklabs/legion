@@ -1,0 +1,9 @@
+//packages/envoy/internal/sessionmove:sessionmove_test
+//packages/envoy/internal/sessionmove/live:live_test
+//packages/envoy/cmd/envoy-admin:envoy-admin_test
+//packages/envoy/listenerwire/native:native_natslive_test
+//packages/envoy/natsgrant:natsgrant_test
+//packages/envoy/marks/markstore:markstore_test
+//packages/envoy/internal/bus:bus_test_shard_10
+//packages/envoy/internal/roles:roles_test
+//packages/envoy/internal/contracts:contracts_test
