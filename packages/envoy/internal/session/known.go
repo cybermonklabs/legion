@@ -763,7 +763,9 @@ func (s *KnownSessions) replacedRecord(ctx context.Context, kv bus.KeyValue, ses
 // registration leaves such a record unwritten (writeWithin). So a claim that wrote reads the entry once
 // more, and where a registration or a later claim has written its own projects there, copies those.
 // Neither write touches a record of another person or key than the claim's check read: the registration
-// that made it so records itself.
+// that made it so records itself. The second one also leaves a record that names no person: a
+// registration has cleared it and records itself too, and until then the record names the entry that it
+// replaces (UnnamedRecord), which the claim must not take for the entry stored since.
 func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID string, projects TokenProjects, registration ClaimRegistration, live func(context.Context) (SessionEntry, bool, error), sent kvchunk.Sent) error {
 	checked := func(record KnownSession) bool {
 		return registration.authority == nil || *registration.authority == claimAuthorityOf(record)
@@ -790,7 +792,7 @@ func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID st
 		return nil
 	}
 	_, err = s.rewriteScopeWithin(ctx, sessionID, "the scope that replaced the claim's", false, live, func(record KnownSession, entry SessionEntry, found bool) (*KnownScope, bool) {
-		if !checked(record) {
+		if !record.PrincipalRecorded || !checked(record) {
 			return nil, false
 		}
 		return scopeOfEntry(record, entry, found)
