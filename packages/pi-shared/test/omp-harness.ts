@@ -855,7 +855,6 @@ export function isSummarization(request: Request): boolean {
   );
 }
 
-/** Calls a plugin's tool in the form its request offers: the tool itself, a write to `xd://`, or a command of `bash`. */
 export function pluginCall(request: Request, name: string, input: Record<string, unknown>): Block {
   const { tools } = request.body;
   if (Array.isArray(tools) && tools.some((tool) => tool?.name === name)) {
