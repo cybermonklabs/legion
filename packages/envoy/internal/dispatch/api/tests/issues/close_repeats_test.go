@@ -223,18 +223,21 @@ const (
 	closeTurnBranch = "5f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f"
 	closeTurnLanded = "5f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f"
 	closeTurnMerge  = "5f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f"
+	closeTurnLater  = "5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f"
 )
 
 type turningCloseRig struct {
 	testserver.CloseRig
-	pulls  *atomic.Pointer[string]
-	landed *atomic.Bool
+	pulls      *atomic.Pointer[string]
+	landed     *atomic.Bool
+	lacksMerge *atomic.Bool
 }
 
 // newTurningCloseRig is an issue whose checks pass until GitHub answers otherwise. k1 passed at
 // the head of its merged pull request and, earlier, at closeTurnOlder, a commit of no pull request
 // until pulls names one. d1 passed on main and then failed at closeTurnLanded, a commit that holds
-// the merge and is not on main until landed.
+// the merge and is not on main until landed. closeTurnLater holds the merge and is on main. While
+// lacksMerge is set, GitHub answers that main lacks the merge commit.
 func newTurningCloseRig(t *testing.T, project string) turningCloseRig {
 	t.Helper()
 	return newTurningCloseRigOf(t, project, apitest.CloseDocumentCheck)
@@ -242,7 +245,7 @@ func newTurningCloseRig(t *testing.T, project string) turningCloseRig {
 
 func newTurningCloseRigOf(t *testing.T, project, document string) turningCloseRig {
 	t.Helper()
-	rig := turningCloseRig{pulls: &atomic.Pointer[string]{}, landed: &atomic.Bool{}}
+	rig := turningCloseRig{pulls: &atomic.Pointer[string]{}, landed: &atomic.Bool{}, lacksMerge: &atomic.Bool{}}
 	rig.CloseRig = testserver.NewCloseRig(t, project, closeCommitList,
 		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", Handler: func(w http.ResponseWriter, r *http.Request) {
 			if pulls := rig.pulls.Load(); pulls != nil && r.PathValue("sha") == closeTurnOlder {
@@ -254,8 +257,12 @@ func newTurningCloseRigOf(t *testing.T, project, document string) turningCloseRi
 		apitest.GitHubRoute{Pattern: "GET /repos/" + apitest.CloseRepo + "/compare/{basehead}", Handler: func(w http.ResponseWriter, r *http.Request) {
 			status := "diverged"
 			switch r.PathValue("basehead") {
-			case "main..." + apitest.MergeCommit, closeTurnLanded + "..." + apitest.MergeCommit:
+			case closeTurnLanded + "..." + apitest.MergeCommit, closeTurnLater + "..." + apitest.MergeCommit, "main..." + closeTurnLater:
 				status = "behind"
+			case "main..." + apitest.MergeCommit:
+				if !rig.lacksMerge.Load() {
+					status = "behind"
+				}
 			case "main..." + closeTurnLanded:
 				if rig.landed.Load() {
 					status = "behind"
@@ -271,11 +278,16 @@ func newTurningCloseRigOf(t *testing.T, project, document string) turningCloseRi
 	rig.Record(t, "d1", "pass", apitest.MergeCommit)
 	rig.Record(t, "d1", "pass", apitest.MergeCommit)
 	rig.Record(t, "d1", "fail", closeTurnLanded)
+	rig.forgetsReads(t)
+	return rig
+}
+
+func (rig turningCloseRig) forgetsReads(t *testing.T) {
+	t.Helper()
 	testserver.AwaitBackgroundWrites(t, rig.Served)
 	apitest.SeedExec(t, rig.Database, "forget the branch answers the reads before the close stored", `delete from branch_commits`)
 	(*api.ServerBranchesForTest(rig.Served)) = delivery.Branches{}
 	testserver.ForgetCommitPullReads(t, rig.Served)
-	return rig
 }
 
 func (rig turningCloseRig) namesPulls(pulls ...string) {

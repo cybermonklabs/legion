@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -32,10 +31,7 @@ func newCheckDefectCloseRig(t *testing.T, project string) (turningCloseRig, stri
 	apitest.WantStatus(t, "register a task plan", rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("work", nil)}}), http.StatusOK)
 	rig.SeedAttempt(t, "work", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
 	rig.Record(t, "d1", "pass", apitest.MergeCommit)
-	testserver.AwaitBackgroundWrites(t, rig.Served)
-	apitest.SeedExec(t, rig.Database, "forget the branch answers the reads before the close stored", `delete from branch_commits`)
-	(*api.ServerBranchesForTest(rig.Served)) = delivery.Branches{}
-	testserver.ForgetCommitPullReads(t, rig.Served)
+	rig.forgetsReads(t)
 	var failed string
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from check_results
 		where check_issue_key = $1 and check_block_id = 'd1' and verdict = 'fail'`, rig.Issue).Scan(&failed); err != nil {
@@ -66,6 +62,48 @@ func TestAVerifiedCloseReadsAgainWhereALandingMakesAnOldFailureADefect(t *testin
 				t.Fatal("premise: the close confirmed no read, so nothing landed after one")
 			}
 			if !tc.lands {
+				testserver.WantClosed(t, answer, core.CloseOutcomeClosedForTest)
+				return
+			}
+			testserver.WantCloseRefused(t, answer, apicode.CloseDefectOpen, failed)
+			if rig.Status(t) == "done" {
+				t.Errorf("the refused close closed %s", rig.Issue)
+			}
+		})
+	}
+}
+
+func TestAVerifiedCloseReadsAgainWhereStorageAlonePlacesAFailureAtTheMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, project string
+		placed        bool
+	}{
+		{name: "storage learns that main holds the merge", project: "VCDF", placed: true},
+		{name: "control: storage learns nothing", project: "VCDG"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := newCheckDefectCloseRig(t, tc.project)
+			rig.Record(t, "d1", "fail", apitest.MergeCommit)
+			rig.Record(t, "d1", "pass", closeTurnLater)
+			rig.forgetsReads(t)
+			rig.lacksMerge.Store(true)
+			var failed string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from check_results
+				where check_issue_key = $1 and verdict = 'fail' and commit_sha = $2`, rig.Issue, apitest.MergeCommit).Scan(&failed); err != nil {
+				t.Fatalf("read the failure at the merge: %v", err)
+			}
+			confirmations := countVerifiedCloseConfirmations(rig.CloseRig, func() {
+				if tc.placed {
+					apitest.WriteBranchAnswer(t, rig.Database, apitest.CloseRepo, "main", apitest.MergeCommit, true)
+				}
+			})
+			answer := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+			if confirmations.Load() == 0 {
+				t.Fatal("premise: the close confirmed no read, so storage learnt nothing after one")
+			}
+			if !tc.placed {
 				testserver.WantClosed(t, answer, core.CloseOutcomeClosedForTest)
 				return
 			}
