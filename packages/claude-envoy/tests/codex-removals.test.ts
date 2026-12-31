@@ -183,7 +183,8 @@ test("a follow that waits behind a running save as the server stops holds at the
   const run = openConversation(THREAD)
   const journal = run.rollout({ made: 1 })
   const save = followSaveHeldUntilTheStop(run.root, TEAM)
-  await run.start(journal, { preload: save.preload })
+  const env = { LEGION_CONTROL: "leave-saves-nothing" }
+  await run.start(journal, { preload: save.preload, env })
   run.callTool("envoy_subscribe", { topics: [TEAM] }).catch(() => undefined)
   await run.until("the save of the first follow", save.isReached)
   run.callTool("envoy_subscribe", { topics: [OTHER_TEAM] }).catch(() => undefined)

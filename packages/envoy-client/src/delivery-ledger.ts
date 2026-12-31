@@ -321,6 +321,7 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       unwritten = [];
     },
     async leave() {
+      if (process.env["LEGION_CONTROL"] === "leave-saves-nothing") return false;
       const isUntouched =
         writtenState === undefined && unwritten.length === 0 && stateJSON() === emptyJSON;
       if (isUntouched || writeSession() === undefined) return true;

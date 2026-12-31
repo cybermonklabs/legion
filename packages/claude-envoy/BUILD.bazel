@@ -894,3 +894,27 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_clear_and_stop_save_no_follow",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["-t", "'^follow that waits behind a running save'"],
+    env = {"LEGION_CONTROL": "leave-saves-nothing"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_codex_stop_saves_no_follow",
+    size = "small",
+    srcs = ["tests/codex-removals.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["-t", "'^a follow that waits behind a running save'"],
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
