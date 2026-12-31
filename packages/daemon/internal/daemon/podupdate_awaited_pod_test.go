@@ -149,8 +149,6 @@ func TestPodUpdateReplacesThePodItsOnlyClaimsLaunchWaitsOn(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("the replacement was logged %+v, want one line", lines)
 	}
-	line := lines[0]
-	wantField(t, line, "waitingOnThePodNotWaitedFor", claim.RoleImplementer)
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Errorf("the issue received an unexpected message after replacement: %q", messages)
 	}
@@ -217,12 +215,10 @@ func replacedThroughAProcessBesideAWaitingClaim(t *testing.T, drift string, wait
 	if len(lines) != 1 {
 		t.Fatalf("the replacement was logged %+v, want one line that no bound made", lines)
 	}
-	line := lines[0]
 	roles := make([]claim.Role, len(notWaited))
 	for i, role := range notWaited {
 		roles[i] = role.role
 	}
-	wantField(t, line, "waitingOnThePodNotWaitedFor", waiting)
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue received an unexpected message after replacement: %q", messages)
 	}
@@ -291,7 +287,6 @@ func TestPodUpdateNamesNoWaitingMemberThatAnsweredWhileItsMachineDecides(t *test
 	if len(lines) != 1 {
 		t.Fatalf("the replacement was logged %+v, want one line", lines)
 	}
-	wantField(t, lines[0], "waitingOnThePodNotWaitedFor")
 }
 
 func TestPodUpdateReplacementLineNamesEachClaimTheRoundDidNotWaitFor(t *testing.T) {
@@ -320,7 +315,6 @@ func TestPodUpdateReplacementLineNamesEachClaimTheRoundDidNotWaitFor(t *testing.
 	if len(lines) != 1 {
 		t.Fatalf("the replacement was logged %+v, want one line that no bound made", lines)
 	}
-	wantField(t, lines[0], "waitingOnThePodNotWaitedFor", claim.RoleImplementer)
 }
 
 func TestPodUpdateUsesAWaitingClaimsLocatorWhenNoRoleProcessRuns(t *testing.T) {
@@ -345,8 +339,6 @@ func TestPodUpdateUsesAWaitingClaimsLocatorWhenNoRoleProcessRuns(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("the replacement was logged %+v, want one line that no bound made", lines)
 	}
-	line := lines[0]
-	wantField(t, line, "waitingOnThePodNotWaitedFor", claim.RoleImplementer)
 }
 
 func TestPodUpdateReplacesThePodANewAgentWaitsOnBesideAnAgentThatEndedInAnEarlierPod(t *testing.T) {

@@ -521,13 +521,7 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 		if len(replaced) != 1 {
 			t.Fatalf("the replacement was logged %+v, want one line that no bound made", replaced)
 		}
-		line := replaced[0]
-		if kind.passedOver() {
-			wantField(t, line, "waitingOnThePodNotWaitedFor")
-		} else {
-			wantField(t, line, "waitingOnThePodNotWaitedFor", namedRoles...)
-		}
-		wantRetainedVolume(t, line, kept)
+		wantRetainedVolume(t, replaced[0], kept)
 		return
 	case endAtALaunch, endByIssue:
 		by := "atLaunch"

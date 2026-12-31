@@ -244,6 +244,8 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 		rig := newPodUpdateRig(t, inRound(readyWorker(claim.RoleImplementer)))
 		image, account := driftOf(runtime.DriftImage), driftOf(runtime.DriftAccount)
 		rig.driftsBy(image, account)
+		// A running subagent holds the pod, so the round stays open through the sweeps.
+		rig.reportsBackgroundWork(claim.RoleImplementer, "subagent")
 		rig.sweepsSettled(2)
 		want := runtime.BreakingDrift + account.Text + ", " + image.Text
 		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want {

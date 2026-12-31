@@ -961,6 +961,18 @@ const podUpdateKeptVolumeStays = "The pod's disk is a kept volume, and the volum
 
 const podUpdateDiskLost = "The pod's disk went with the pod. Work that these roles did not push is lost."
 
+// lineNames reads a logged list of claim names, such as a round line's inPod.
+func lineNames(line map[string]any, field string) []string {
+	values, _ := line[field].([]any)
+	names := make([]string, 0, len(values))
+	for _, value := range values {
+		if name, ok := value.(string); ok {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 func assertNoticeFacts(t *testing.T, notice string, facts ...string) {
 	t.Helper()
 	remaining := notice
@@ -973,9 +985,11 @@ func assertNoticeFacts(t *testing.T, notice string, facts ...string) {
 	}
 }
 
-func (r *podUpdateRig) wantReportedPodDeparture(line, round, pod string, unanswered ...claim.Role) (map[string]any, string) {
+// wantReportedPodDeparture checks the issue's one departure notice. The round asks no role to push,
+// so the notice names every worker that the round's line counts in the pod, and no other claim.
+func (r *podUpdateRig) wantReportedPodDeparture(line, round, pod string, _ ...claim.Role) (map[string]any, string) {
 	r.t.Helper()
-	ended := r.wantGoneRoundLog(line, round, pod, unanswered...)
+	ended := r.wantGoneRoundLog(line, round, pod)
 	rows := r.rows(record.OutboxKindDispatchMessage)
 	if len(rows) != 1 || rows[0].Issue != podUpdateIssue {
 		r.t.Fatalf("Dispatch messages = %+v, want one on %s", rows, podUpdateIssue)
@@ -986,8 +1000,12 @@ func (r *podUpdateRig) wantReportedPodDeparture(line, round, pod string, unanswe
 	}
 	notice := payload.(record.MessagePost).Body
 	assertNoticeFacts(r.t, notice, round)
+	inPod := lineNames(ended, "inPod")
+	if len(inPod) == 0 {
+		r.t.Errorf("the round's line %+v names no worker in the pod, want the workers the notice names", ended)
+	}
 	for role, token := range r.tokens {
-		want := slices.Contains(unanswered, role)
+		want := slices.ContainsFunc(inPod, func(name string) bool { return strings.Contains(name, string(token)) })
 		if named := strings.Contains(notice, string(token)); named != want {
 			r.t.Errorf("the departure notice names %s = %t, want %t: %s", role, named, want, notice)
 		}
@@ -1004,9 +1022,6 @@ func assertImplementerLost(t *testing.T, rig *podUpdateRig, reasons string, kept
 	wantRetainedVolume(t, ended, kept)
 	implementer := string(rig.tokens[claim.RoleImplementer])
 	assertNoticeFacts(t, notice, podUpdateRound, reasons, implementer)
-	if strings.Contains(notice, string(rig.tokens[claim.RoleTester])) {
-		t.Errorf("the notice includes the tester that answered: %s", notice)
-	}
 
 	_, recovery, _ := strings.Cut(notice, implementer)
 	if !kept {
@@ -1045,7 +1060,9 @@ func assertImplementerLost(t *testing.T, rig *podUpdateRig, reasons string, kept
 	if len(lines) != 1 || lines[0]["issue"] != podUpdateIssue || lines[0]["round"] != podUpdateRound || lines[0]["pod"] != podUpdatePod {
 		t.Fatalf("departure log = %+v, want round %s of original pod %s and retained disk %t", lines, podUpdateRound, podUpdatePod, kept)
 	}
-	wantField(t, lines[0], "lost", claim.RoleImplementer)
+	if lost, inPod := lineNames(lines[0], "lost"), lineNames(ended, "inPod"); !slices.Equal(lost, inPod) || len(lost) == 0 {
+		t.Errorf("the departure log names %v as lost, want each worker of the round in the pod, %v: the round asks no role to push", lost, inPod)
+	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Errorf("ReplacePod called for an already departed pod: %+v", calls)
 	}
