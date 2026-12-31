@@ -381,7 +381,7 @@ github_fake_start() {
 
 replay_stand_ins() {
   local start end traffic
-  start=$(cat -- "$1/stand-ins-served-start.json" 2>/dev/null) || start='{}'
+  start=$(runner_exec cat "/work/steps/${1##*/}/stand-ins-served-start.json" 2>/dev/null) || start='{}'
   end=$(cat -- "$1/stand-ins-served-end.json" 2>/dev/null) || end='{}'
   traffic=null
   if [ -n "$(state '.session_list // empty')" ]; then
@@ -416,11 +416,22 @@ stand_in_served_rows() {
   [ -z "$(state '.session_list // empty')" ] || printf 'session_list http://%ssession-list.%s.svc:9020\n' "$P" "$NS"
 }
 
+stand_in_flag() {
+  local rows
+  STAND_IN_FLAG=()
+  rows=$(stand_in_served_rows) || {
+    note "replay-mix $1: reading the run's stand-ins from $STATE failed, so what they had served at the window's start is not read"
+    return 0
+  }
+  rows=${rows// /=}
+  STAND_IN_FLAG=(-stand-ins "${rows//$'\n'/,}")
+}
+
 stand_in_served() {
-  local name=$1 phase=$2 pod key url rows out n=0 filter='{}' args=()
+  local name=$1 pod key url rows out n=0 filter='{}' args=()
   local -A answers=()
   rows=$(stand_in_served_rows) || {
-    note "replay-mix $name: reading the run's stand-ins from $STATE failed, so what they served at the window's $phase is not read"
+    note "replay-mix $name: reading the run's stand-ins from $STATE failed, so what they served by the window's end is not read"
     return 0
   }
   pod=$(find_pod dispatch || true)
@@ -438,7 +449,7 @@ stand_in_served() {
   out=$(jq -nc "${args[@]}" 'def served($k; $a): ($a | try fromjson catch null) as $s
     | if ($s | type) == "object" and ($s[$k] | type) == "object" then $s[$k] | {alive: (.alive == true), answered, refused, abandoned, failed_publishes} + (if .published then {published} else {} end)
       else {alive: false, answered: 0, refused: 0, abandoned: 0, failed_publishes: 0} end; '"$filter")
-  printf '%s\n' "$out" >"$RUN_DIR/steps/$name/stand-ins-served-$phase.json"
+  printf '%s\n' "$out" >"$RUN_DIR/steps/$name/stand-ins-served-end.json"
 }
 
 file_store_rewrite() {

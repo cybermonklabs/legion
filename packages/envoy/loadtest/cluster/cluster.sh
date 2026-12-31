@@ -2115,7 +2115,8 @@
 # measured build) and window ({at, mode: legacy|serving,
 # check_runs}), which the report's ci_lane.mode line gives; ci-backfill.log, a switch's backfill
 # log, kept on the worker;
-# stand-ins.json, each stand-in's answer time and what it served in the window (replay_stand_ins:
+# stand-ins.json, each stand-in's answer time and what it served in the window, from the window's
+# opening (loadgen run -stand-ins) to the replay's end (stand_in_served) (replay_stand_ins:
 # merge_window, chat, model_gateway, identity, secrets_broker, embed, embed_documents, legion and
 # file_store, each {answer_time: "sample", day, source, answers, p50_seconds, p95_seconds} or
 # {answer_time: "fallback", latency, why}, with served: {alive, answered, refused, abandoned,
@@ -9840,21 +9841,21 @@ replay_mix_run() {
   : >"$dir/pods-watch.events"
   replay_deleted_watch_start "$name" "$dir"
   session_list_registry_live "$name"
-  stand_in_served "$name" start
+  stand_in_flag "$name"
   note "replay-mix $name: starting the replay (loadgen run -source mix)"
   REPLAY_START_S=$(now) REPLAY_STARTED_AT=$(utc_ms)
   REPLAY_WINDOW_START_S=$((REPLAY_START_S + warmup_s))
   [ -z "$REPLAY_WARMUP_FROM" ] || REPLAY_WINDOW_START_S=$((($(date -d "$REPLAY_WARMUP_FROM" +%s) + warmup_s) / 60 * 60 + 60))
   REPLAY_WINDOW_END_S=$((REPLAY_WINDOW_START_S + $(duration_seconds "$duration")))
   runner_start "$REPLAY_LOGIN" "$JOB_SECRETS" "replay-mix-$name" \
-    "${REPLAY_LOADGEN[@]}" -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 \
+    "${REPLAY_LOADGEN[@]}" -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 -live-resume \
     -mix "/work/steps/$name/$base" -copy /work/copy/copy.json -mix-hour "$hour" \
     "${REPLAY_CREDENTIAL_FLAGS[@]}" \
     ${REPLAY_SESSION_FLAGS[@]+"${REPLAY_SESSION_FLAGS[@]}"} \
     -rate-multiple "$rate" -session-multiple "$sess" ${OPT[registered-session-multiple]:+-registered-session-multiple "${OPT[registered-session-multiple]}"} -duration "$duration" ${window_end[@]+"${window_end[@]}"} -warmup "$warmup" ${warmup_end[@]+"${warmup_end[@]}"} -grace 20s \
     -rng-seed 1 -build-commit "$(state .dispatch_commit)" -step-parts "$step_parts" \
     -harness-image-ref "${LOADTEST_IMAGE_REF:-}" -harness-commit "${LOADTEST_CLUSTER_COMMIT:-}" \
-    ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
+    ${probe_args[@]+"${probe_args[@]}"} ${STAND_IN_FLAG[@]+"${STAND_IN_FLAG[@]}"} "${ENDPOINTS[@]}"
   [ -z "${OPT[webhook-rates]:-}" ] ||
     replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "/work/steps/$name/$base" "$hour" "$((warmup_s + full_minute_s + $(duration_seconds "$duration")))s" -rate-multiple "$rate" \
       ${OPT[share]:+-share "${OPT[share]}"}
@@ -9869,7 +9870,7 @@ replay_mix_run() {
     rc=$(runner_wait "webhooks-$name" "$run_seconds" "$dir")
     [ "$rc" = 0 ] || note "replay-mix $name: the webhook sender ended with exit $rc, and its record says what it sent (see $dir/webhooks-$name.log)"
   fi
-  stand_in_served "$name" end
+  stand_in_served "$name"
 
   note "replay-mix $name: stopping loadgen pg-statements at the window's end, before the drain"
   runner_stop "pg-$name" TERM || note "replay-mix $name: stopping pg-statements returned non-zero; it keeps whatever it wrote"
