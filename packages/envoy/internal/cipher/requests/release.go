@@ -969,13 +969,6 @@ func readReleaseVersions(ctx context.Context, q rowQuerier, grants map[string]st
 func (m *Machine) holdPersons(ctx context.Context, tx pgx.Tx, held releaseVersions) error {
 	reads := oauthstore.WithTx(ctx, tx)
 	for _, p := range held.persons {
-		locked, err := store.TryLockPersonShared(ctx, tx, p.person)
-		if err != nil {
-			return err
-		}
-		if !locked {
-			return errPersonKeyBusy
-		}
 		subject, err := m.Store.LiveVerifiedSubject(reads, p.person, p.issuer)
 		if err != nil {
 			return err
