@@ -64,7 +64,7 @@ GAZELLE_INPUTS = (
     )),
 )
 
-DEMOTION_EXCEPTIONS = set()
+DEMOTION_EXCEPTIONS = {'//scripts:demo_exception'}
 
 DISPATCH = 'packages/envoy/internal/dispatch'
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
@@ -90,6 +90,7 @@ ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squaw
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
 
 KNOWN_FAILURES = {
+    '//scripts:demo_known_failure',  # demo reason
 }
 
 
