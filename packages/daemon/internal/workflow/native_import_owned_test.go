@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"cmp"
 	"slices"
 	"testing"
 
@@ -62,7 +61,7 @@ func TestAFactThatWritesOnlyTheTitleOfAnIssueTheNativeImportOwnsStartsNoCarriedT
 
 			stored := issueOf(t, f.pool, f.engine, key)
 			applyFacts(t, f.pool, f.engine)("renamed", intake.DispatchIssue{Key: key, ResolvedRepo: stored.Repo, Seq: stored.LastDispatchSeq + 1,
-				Type: "issue.updated", Status: cmp.Or(stored.DispatchStatus, stored.Status), Title: "the renamed root", Rank: stored.Rank,
+				Type: "issue.updated", Status: stored.DispatchStatus, Title: "the renamed root", Rank: stored.Rank,
 				Priority: stored.Priority, Resolved: stored.Resolved, HandedOver: stored.HandedOver, TodoMoveSeq: stored.TodoMoveSeq})
 
 			if got := issueOf(t, f.pool, f.engine, key); got.Title != "the renamed root" {
