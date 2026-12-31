@@ -13,8 +13,8 @@
 // the same run (cutReadsCostProblems). It holds the fixtures each test adds, and the reads of each
 // side's statement those tests compare. cutMainMeaningBody holds a hit by meaning to its own
 // visibility and not to the projects its reader may read, which main's program and the head's hold
-// it to as well: TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow and
-// TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead hold a search to those.
+// it to as well: TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow holds a search to those with the
+// vector arms off, and TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers with them on.
 package search_test
 
 import (
