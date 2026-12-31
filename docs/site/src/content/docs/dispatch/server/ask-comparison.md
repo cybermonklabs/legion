@@ -54,7 +54,7 @@ Where the setting is too small, a comparison waits for its turn inside its 15 se
 
 ### How many searches run at one time
 
-A server process runs at most two searches for earlier questions at one time, so that they do not slow the creates of questions.
+A server process runs one search for earlier questions at a time, so that searches do not slow the creates of questions.
 A search takes longer the more answered questions a project has: about a third of a second for 6,000, and about 3 seconds for 57,000.
 One that has no turn within 3 seconds ends its comparison for the reason `time`, and the question is created.
 

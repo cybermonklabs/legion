@@ -449,13 +449,9 @@ func TestTheNearestReadsTakeTurns(t *testing.T) {
 		}()
 		return answer
 	}
-	var others []func()
-	for range core.NearestLimitForTest {
-		done, err := core.ServerNearestTurnForTest(server, t.Context())
-		if err != nil {
-			t.Fatalf("take a turn that is free: %v", err)
-		}
-		others = append(others, done)
+	done, err := core.ServerNearestTurnForTest(server, t.Context())
+	if err != nil {
+		t.Fatalf("take a turn that is free: %v", err)
 	}
 
 	late := read()
@@ -467,12 +463,11 @@ func TestTheNearestReadsTakeTurns(t *testing.T) {
 
 	next := read()
 	fake.AwaitArmedAt(t, "a second read that waits for its turn", start.Add(2*core.NearestWaitForTest))
-	others[0]()
+	done()
 	if got := <-next; got.err != nil || !slices.Equal(got.found, []string{near}) {
 		t.Errorf("a read whose turn came gives %v and %v, want %s", got.found, got.err, near)
 	}
 	if got := <-read(); got.err != nil {
 		t.Errorf("the read after one that ended gives %v, want its turn back", got.err)
 	}
-	others[1]()
 }

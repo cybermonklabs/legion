@@ -29,17 +29,11 @@ var _ compare.Finder = NearestAsks{}
 // NewNearestAsks returns a NearestAsks that reads the store of server and embeds with its embedder.
 func NewNearestAsks(server *Server) NearestAsks { return NearestAsks{server: server} }
 
-// nearestLimit is how many reads of the nearest questions a server process runs at one time. Each
-// reads every stored vector of its project, so many beside each other slow the creates of questions.
-const nearestLimit = 2
+const (
+	nearestLimit = 1
+	nearestWait  = 3 * time.Second
+)
 
-// nearestWait is how long a read waits for its turn. A read that began later would leave the model
-// too little of the comparison's time, and would hold up the reads behind it for nothing.
-const nearestWait = 3 * time.Second
-
-// nearestTurn waits up to nearestWait for one of the nearestLimit turns, and gives it back when done
-// is called. It fails with compare.ErrBusy where no turn came free, and with the error of ctx where
-// that ended first.
 func (s *Server) nearestTurn(ctx context.Context) (done func(), err error) {
 	s.NearestTurnsOnce.Do(func() { s.NearestTurns = semaphore.NewWeighted(nearestLimit) })
 	waiting, stop := s.Clock().WithTimeout(ctx, nearestWait)

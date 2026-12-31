@@ -87,8 +87,6 @@ var NearestAsksArgumentsForTest = nearestAsksArguments
 
 var NearestAsksSQLForTest = nearestAsksSQL
 
-const NearestLimitForTest = nearestLimit
-
 const NearestWaitForTest = nearestWait
 
 func NewNearCopyCheckForTest(f NearCopyCheckFieldsForTest) *nearCopyCheck {
