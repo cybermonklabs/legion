@@ -20,11 +20,10 @@ var RoutePostV1CommentsIdResolve = core.DeclareRoute(core.RouteDecl{
 	Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 		(&Server{Server: apiMoveServer}).rereadComment(arg0, arg1, arg2, arg3, arg4)
 	},
-	Successor:       core.SuccessorIs(http.MethodPut, "/comments/{id}/state"),
-	WriteClass:      core.ScopeProjectForAPI,
-	Delegation:      core.DelegationResolveForAPI,
-	DelegationState: "resolved",
-	ID:              &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
-	HidesRow:        core.MissingRowV1,
-	Shape:           core.RouteShape{Status: http.StatusOK, Response: displaymodel.ShapedComment{}, Request: core.ActorInput{}, OptionalRequest: true},
+	Successor:  core.SuccessorIs(http.MethodPut, "/comments/{id}/state"),
+	WriteClass: core.ScopeProjectForAPI,
+	Delegation: core.DelegationResolveForAPI,
+	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
+	HidesRow:   core.MissingRowV1,
+	Shape:      core.RouteShape{Status: http.StatusOK, Response: displaymodel.ShapedComment{}, Request: core.ActorInput{}, OptionalRequest: true},
 })
