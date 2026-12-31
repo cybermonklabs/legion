@@ -1393,10 +1393,12 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 	retainedOutside := workflow.RetainsOutsideLaunch(a, launch.Number)
 	historical := workflow.RevokedByFold(a) || launch.Retired || !workflow.Open && !(current && workflow.HeldRetro(a)) && !retainedOutside ||
 		slot != nil && (slot.ClosedAt != nil || slot.Cancelled)
-	if !historical && current && workflow.Open && !retainedOutside && (a.TeamIssue == "" || a.TeamIssue == write.Issue) {
-		// A stop Dispatch committed for the executing team ends its launch's authority to supply a
-		// current result at once, while the launch's process still runs (R34).
-		switch err := requireUnstoppedTaskLaunch(ctx, write.tx, core.RunReportTarget{Issue: write.Issue, Run: write.Run}, launch.Number, write.Issue); {
+	if !historical && current && !retainedOutside {
+		teamIssue := a.TeamIssue
+		if teamIssue == "" {
+			teamIssue = write.Issue
+		}
+		switch err := requireUnstoppedTaskLaunch(ctx, write.tx, core.RunReportTarget{Issue: write.Issue, Run: write.Run}, launch.Number, teamIssue); {
 		case errors.Is(err, core.ErrReportStale):
 			historical = true
 		case err != nil:

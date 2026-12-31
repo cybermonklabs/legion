@@ -20,17 +20,22 @@ import (
 // authority to supply a current result while its process still runs: the report Dispatch takes after
 // the commit is history only, and the task stays without a result, also after a later todo (R45). An
 // outside team that holds the issue's other task under a transfer is not the stopped team: its report
-// after the same park is the current result. The control takes the same held report with no stop.
+// after the same park is the current result. Where a person parks the outside team's own issue
+// instead, that team is the stopped one: its report is history only and the local report stays
+// current. The control takes the same held report with no stop.
 func TestAStopOfTheExecutingTeamEndsItsLaunchesReportAuthorityAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		moves []string
-		want  string
+		name         string
+		moves        []string
+		outsideMoves []string
+		want         string
+		wantOutside  string
 	}{
-		{name: "control: no stop", want: report.Accepted},
-		{name: "a person's backlog", moves: []string{"backlog"}, want: report.Historical},
-		{name: "a person's icebox, then todo", moves: []string{"icebox", "todo"}, want: report.Historical},
+		{name: "control: no stop", want: report.Accepted, wantOutside: report.Accepted},
+		{name: "a person's backlog", moves: []string{"backlog"}, want: report.Historical, wantOutside: report.Accepted},
+		{name: "a person's icebox, then todo", moves: []string{"icebox", "todo"}, want: report.Historical, wantOutside: report.Accepted},
+		{name: "a person's backlog of the outside team", outsideMoves: []string{"backlog"}, want: report.Accepted, wantOutside: report.Historical},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -57,6 +62,9 @@ func TestAStopOfTheExecutingTeamEndsItsLaunchesReportAuthorityAtOnce(t *testing.
 			for _, status := range tc.moves {
 				apitest.SetIssueStatus(t, rig.Handler, rig.Issue.Key, status)
 			}
+			for _, status := range tc.outsideMoves {
+				apitest.SetIssueStatus(t, rig.Handler, taker.Issue.Key, status)
+			}
 			receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "the held report after the moves", rig.Serve(pending), http.StatusOK))
 			current := apitest.TaskAttemptIn(t, taskWorkflowOf(t, rig), attempt).Report
 			if receipt.Status != tc.want || !receipt.ForLaunch(rig.Issue.Key, attempt, 1, worker.Token) || !receipt.Facts.SameAs(facts) {
@@ -70,11 +78,12 @@ func TestAStopOfTheExecutingTeamEndsItsLaunchesReportAuthorityAtOnce(t *testing.
 			held := report.Facts{Summary: "Finished the moved work", Commit: apitest.TaskWorkflowHead, Body: "{}"}
 			kept := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "the outside holder reports its task",
 				rig.Submit(t, grant.Attempt, holderBinding, holder, held), http.StatusOK))
-			if kept.Status != report.Accepted || !kept.ForLaunch(rig.Issue.Key, grant.Attempt, 1, holder.Token) {
-				t.Fatalf("the outside holder's report after %v = %+v, want its current result", tc.moves, kept)
+			if kept.Status != tc.wantOutside || !kept.ForLaunch(rig.Issue.Key, grant.Attempt, 1, holder.Token) {
+				t.Fatalf("the outside holder's report after %v and %v = %+v, want a %s receipt of its launch", tc.moves, tc.outsideMoves, kept, tc.wantOutside)
 			}
-			if got := apitest.TaskAttemptIn(t, taskWorkflowOf(t, rig), grant.Attempt).Report; got == nil || got.ID != kept.ID {
-				t.Fatalf("the outside holder's task has result %+v after its report, want receipt %s", got, kept.ID)
+			got := apitest.TaskAttemptIn(t, taskWorkflowOf(t, rig), grant.Attempt).Report
+			if tc.wantOutside == report.Historical && got != nil || tc.wantOutside == report.Accepted && (got == nil || got.ID != kept.ID) {
+				t.Fatalf("the outside holder's task has result %+v after its report, want it to be the %s receipt %s only when accepted", got, tc.wantOutside, kept.ID)
 			}
 		})
 	}
