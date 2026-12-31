@@ -1,0 +1,23 @@
+# nats-people-batch-on-one-snapshot: a statement of a batch does not see what was committed since its batch began.
+# package: ./internal/cipher/logindb/
+# must fail: TestEachStatementOfABatchSeesWhatWasCommittedBeforeItBegan
+--- a/packages/envoy/internal/cipher/logindb/writes.go
++++ b/packages/envoy/internal/cipher/logindb/writes.go
+@@ -190,13 +190,15 @@
+ 	slices.SortStableFunc(b.writes, func(one, other *waiting) int {
+ 		return cmp.Or(cmp.Compare(one.Table, other.Table), cmp.Compare(one.Session, other.Session))
+ 	})
+-	writes := []Write{{SQL: boundTheLocks, Read: func(results pgx.BatchResults) error {
++	done := func(results pgx.BatchResults) error {
+ 		_, err := results.Exec()
+ 		return err
+-	}}}
++	}
++	writes := []Write{{SQL: `begin isolation level repeatable read`, Read: done}, {SQL: boundTheLocks, Read: done}}
+ 	for _, one := range b.writes {
+ 		writes = append(writes, one.Write)
+ 	}
++	writes = append(writes, Write{SQL: `commit`, Read: done})
+ 	return finish(conn.SendBatch(b.ctx, together(writes...)), writes...)
+ }
+ 
