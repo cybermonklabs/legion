@@ -11,9 +11,9 @@ import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 const ENTRY = dispatchEntry();
 const PROJECTS = 4000;
 
-const PICTURE_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000003/versions/1";
+const PICTURE_VERSION = "/api/v2/artifacts/01234567-0000-4000-8000-000000000003/versions/1";
 const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe);
-const DATA_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000004/versions/1";
+const DATA_VERSION = "/api/v2/artifacts/01234567-0000-4000-8000-000000000004/versions/1";
 const DATA_JSON = new TextEncoder().encode('{"id":12345678901234567890,"ratio":1.10,"name":"x"}');
 
 const FILES: Readonly<

@@ -1,6 +1,5 @@
 import type {
   Actor,
-  ArtifactBlock,
   AskWithTrees,
   GraphEdge,
   GraphEdgeKind,
@@ -9,6 +8,7 @@ import type {
   IssueCoverage,
   IssueReferencesAnswer,
 } from "@legion/contracts";
+import type { ArtifactBlock } from "@legion/contracts/dispatch-api-v2";
 import { actorText, deletedMark, editedMark, withEditedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
 import type { DispatchClient, GraphReferencesQuery } from "../dispatch-http";
@@ -208,15 +208,11 @@ export async function typedBlockOf(
   ref: ParsedDispatchRef
 ): Promise<ArtifactBlock | undefined> {
   if (ref.item !== undefined || ref.block === undefined) return undefined;
-  try {
-    const blocks =
-      ref.owner.kind === "project"
-        ? await client.projectArtifactBlocks(ref.owner.project, ref.id)
-        : await client.issueArtifactBlocks(ref.owner.issue, ref.id);
-    return blocks.find((block) => block.id === ref.block);
-  } catch {
-    return undefined;
-  }
+  const blocks =
+    ref.owner.kind === "project"
+      ? await client.projectArtifactBlocks(ref.owner.project, ref.id)
+      : await client.issueArtifactBlocks(ref.owner.issue, ref.id);
+  return blocks?.find((block) => block.id === ref.block);
 }
 
 export function askPartNoun(

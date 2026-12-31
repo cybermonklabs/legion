@@ -132,7 +132,7 @@ describe("a card whose hand-over is saved first", () => {
           journal = kept;
           host = await bootRecordedHost("stop-at-picture", journal, { dispatch: nextDispatch });
           await host.startTurn();
-          const picture = holdRequest(nextDispatch, "/artifacts/");
+          const picture = holdRequest(nextDispatch, "/artifacts");
           release = picture.letGo;
           pictureAsked = picture.isAsked;
         }
@@ -226,7 +226,7 @@ describe("a card whose hand-over is saved first", () => {
               { status: 403 }
             );
           }
-          if (take !== "taken" || !url.pathname.includes("/artifacts/")) return answer(url, init);
+          if (take !== "taken" || !url.pathname.includes("/artifacts")) return answer(url, init);
           isAsked = true;
           return picture.promise.then(() => Response.json({ code: "NOT_FOUND" }, { status: 404 }));
         };

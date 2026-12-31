@@ -18,6 +18,7 @@ import type {
   ReasoningAuthor,
   RiskWritten,
 } from "@legion/contracts";
+import { goBlankPattern } from "@legion/contracts/go-blank";
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -283,6 +284,11 @@ function lensLines(lens: LensRead): string[] {
 
 export async function lensesCommand(context: SessionContext): Promise<DispatchToolResult> {
   const on = stringArg(context.args, "on");
+  if (goBlankPattern.test(on)) {
+    throw new Error(
+      "INVALID_QUERY: on is required: the dispatch:// address of the node whose lenses are read"
+    );
+  }
   let read: NodeLenses;
   try {
     read = await context.newClient().lenses(on);
