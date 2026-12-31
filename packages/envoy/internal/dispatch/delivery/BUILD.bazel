@@ -3,6 +3,9 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 
+# keep
+UNIQUE_STRINGS = ["TestUniqueStringsAnswersAsTheScanDid"]
+
 # Tests of a wall-clock bound that other tests' load could break, so they run in no shard.
 # keep
 WALL_CLOCK = [
@@ -423,7 +426,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD + WALL_CLOCK),
+        anchored(WINDOW_UNREAD + UNIQUE_STRINGS + WALL_CLOCK),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/tools:duckdb",  # keep
@@ -558,6 +561,20 @@ go_test_part(
     deadline = 60,
     shared = True,
     tools = ["git"],
+)
+
+# keep
+go_test_part(
+    name = "delivery_unique_strings_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored(UNIQUE_STRINGS),
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # keep
