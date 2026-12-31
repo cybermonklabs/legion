@@ -21,7 +21,7 @@ import { observeBrowserTimings } from "./lib/browser-timings";
 import { observeFirstLoadPresses } from "./lib/first-load";
 import { observeResourceReads } from "./lib/read-observation";
 import { loadRum, readRumConfig } from "./lib/rum";
-import { routeAt } from "./route-loaders";
+import { preloadRoute, routeAt } from "./route-loaders";
 import "./styles.css";
 
 const notifications = oneTaskNotifications();
@@ -38,6 +38,7 @@ if (root === null) {
   throw new Error("Dispatch could not find its root element.");
 }
 
+void preloadRoute(routeAt(window.location.pathname));
 installChunkFailureRecovery();
 
 if (routeAt(window.location.pathname)?.markdown) void warmMarkdownRenderer().catch(() => undefined);
