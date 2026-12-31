@@ -15,18 +15,18 @@ const closeBasisPreviewText = " A status change to done may carry external_links
 
 func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []core.StatusChangeStep) error {
 	for key, edit := range run.change.ClosingSteps(run.key, steps) {
+		if run.change.DryRun {
+			if err := run.previewClosingChecks(ctx, key, edit); err != nil {
+				return err
+			}
+			continue
+		}
 		read, err := run.server.ReadCloseChecks(ctx, key, edit, run.authority(key))
 		if err != nil {
 			return err
 		}
 		if read == nil {
 			continue
-		}
-		if read.Refusal != nil && run.change.DryRun {
-			if errors.Is(read.Refusal, core.ErrStaleCloseChecks) {
-				return core.CloseChecksChanged(key, read.Refusal)
-			}
-			return read.Refusal
 		}
 		if run.closeReads == nil {
 			run.closeReads = make(map[string]*core.CloseCheckRead)
@@ -37,11 +37,26 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []core.
 		}
 		counts := core.NewCloseWindowCounts()
 		counts.Refusal = read.Refusal
-		if err := run.confirmClosingChecks(ctx, []string{key}, counts); err != nil {
+		if err := run.confirmClosingChecks(ctx, []string{key}, counts); errors.Is(err, core.ErrStaleCloseChecks) {
+			return core.CloseChecksChanged(key, err)
+		} else if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (run *statusChangeRun) previewClosingChecks(ctx context.Context, key string, edit *delivery.CloseBasisEdit) error {
+	for range core.CloseCheckAttempts {
+		read, err := run.server.ReadCloseChecks(ctx, key, edit, run.authority(key))
+		if err != nil || read == nil {
+			return err
+		}
+		if !errors.Is(read.Refusal, core.ErrStaleCloseChecks) {
+			return read.Refusal
+		}
+	}
+	return core.CloseChecksChanged(key, core.ErrStaleCloseChecks)
 }
 
 func (run *statusChangeRun) closeEdit(key string) *delivery.CloseBasisEdit {
