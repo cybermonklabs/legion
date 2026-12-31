@@ -3,6 +3,7 @@
 package conversations_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
@@ -429,6 +433,37 @@ func TestAnAgentsAnswersGoOnWithoutTheRecordOfItsUseOnlyWhereTheyAreWhole(t *tes
 			}
 		})
 	}
+}
+
+func TestAnAgentsAnswersWaitForTheRecordOfItsUse(t *testing.T) {
+	t.Parallel()
+	const agent = apitest.AnswersSession
+	f, token := newPrivateAnswersFixture(t)
+	message := f.Direct(t, agent, map[string]any{"body": "Please check the server.", "delivery": "btw"}, "alice")
+	f.PublishOutbox(t)
+	testserver.SafeHorizon(t, f.Served)
+	hold, err := f.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = hold.Rollback(context.Background()) })
+	if _, err := store.RecordSessionUse(t.Context(), hold, store.SessionUse{Session: agent}); err != nil {
+		t.Fatalf("hold the first use of the agent: %v", err)
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v1/agents/"+agent+"/answers", nil, token)
+	}()
+	testwait.Quiet(t, "the answers of an agent whose first use is held", answered, time.Second,
+		"a first try that gives up after 200 ms leaves no lock or statement that tells it from the second one")
+	if err := hold.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	response := testwait.Receive(t, "the agent's answers once its use can be recorded", answered)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), message) {
+		t.Errorf("the agent's read answers %d %s once its use can be recorded, want the message %s", response.Code, response.Body, message)
+	}
+	testserver.WantSessionUse(t, f.Database, agent, "", "", "alice")
 }
 
 func TestAnAgentRepliesToItsDirectMessageOnceItReadItsAnswers(t *testing.T) {
