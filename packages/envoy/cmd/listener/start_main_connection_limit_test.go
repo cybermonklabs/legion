@@ -24,6 +24,7 @@ import (
 // NATS user, so an exit here would send each pod into a crash loop whose backoff delays recovery.
 func TestAListenerWhoseAccountRefusesItsMainConnectionWaitsForASlotThenServes(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
 	const limit = 8
 	config := `jetstream {}
 accounts {
@@ -50,6 +51,7 @@ accounts {
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "main-connection-refused")
 	const refusalWindow = 30 * time.Second
 	var failure string
+	windowBegan := time.Now()
 	if testwait.Holds(refusalWindow, 200*time.Millisecond, func() bool {
 		select {
 		case <-listener.Exited:
@@ -69,8 +71,14 @@ accounts {
 	}) {
 		t.Fatalf("while the account refused the main client's connection: %s:\n%s", failure, listener.Output.String())
 	}
+	windowEnded := time.Now()
 	for _, conn := range held {
 		conn.Close()
 	}
+	released := time.Now()
 	listener.waitHealthy(t)
+	t.Logf("account connection phases: setup %s, refusal window %s, slot release %s, ready after release %s",
+		windowBegan.Sub(began), windowEnded.Sub(windowBegan), released.Sub(windowEnded), time.Since(released))
+	t.Logf("main connection retry records: %v",
+		linesIn(listener.Output.String(), connectionLimitLine, map[string]any{"level": "ERROR"}))
 }
