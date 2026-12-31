@@ -907,4 +907,5 @@ def main():
         unknown("%s failed: %r" % (args.command, failed))
 
 
-main()
+if __name__ == "__main__":
+    main()
