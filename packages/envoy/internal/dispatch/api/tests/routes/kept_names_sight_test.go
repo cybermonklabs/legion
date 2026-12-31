@@ -107,7 +107,7 @@ func TestAKeptRefusalOfAResultTellsNoCheckOfAHiddenParent(t *testing.T) {
 	testserver.AwaitSettled(t, rig.Database, document)
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
 	ofParent := func(block string, pin int) string {
-		reference, ok := text.FormatBlockRef(text.Ref{Kind: "block", IssueKey: parent, ID: "verification.md", Block: block, Pin: pin})
+		reference, ok := text.FormatBlockRef(text.Ref{Kind: "block", IssueKey: parent, ID: "verification-md", Block: block, Pin: pin})
 		if !ok {
 			t.Fatalf("no reference names %s of %s", block, parent)
 		}

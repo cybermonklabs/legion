@@ -20,6 +20,7 @@ While any project is private, a repeat gets the kept answer only if its sender s
 A write whose path names an item answers as a new request does for an item that its sender doesn't see.
 A repeat of `POST /issues`, `POST /projects` or `POST /going-requests` answers `404` once its sender no longer sees the issue or the project that the first request made or named.
 An answer that names no project, such as a question asked of every project, a message or one's own marks, goes to the person at their own sign-in, and to an agent or a personal token only if it sent the first request itself.
+A repeated mark of a question answers `404` once its sender no longer sees the question.
 The same holds for a stored refusal of a write whose path names no item.
 Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first answer's status.
 Dispatch knows the first sender by its session or by its personal token.

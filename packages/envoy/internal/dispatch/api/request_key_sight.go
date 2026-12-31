@@ -117,8 +117,8 @@ var (
 // The sight gate in front has refused a caller who doesn't see the row of the path, except where it only marks that row
 // as hidden and leaves the refusal to the handler. There the handler answers the repeat too, in its own words for a
 // missing row. An answer to somebody who didn't see the row either goes back as it is, since the kept answer for a row
-// that doesn't exist does too, and any difference would tell the two apart. So does a kept 404 of the routes under /me,
-// which names the path's own id.
+// that doesn't exist does too, and any difference would tell the two apart. So does a kept 404 of a route whose target
+// that gate judges: it names the path's own id.
 func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey) bool {
 	missing := (&apiaccess.Server{Server: s.Server}).MissingTargetAnswer(mounted)
 	if missing != nil && !held.AnsweredBeforeReadCheck && hidesPathTarget(r) {
