@@ -393,6 +393,7 @@ func TestMeasureShapes(t *testing.T) {
 				{"page of 50, in, v2", v2 + "?relation=linked_from&limit=50"},
 				{"summary as built", v1 + "?versions=latest&form=summary"},
 				{"prototype", "/lean?issue=" + hub.Key},
+				{"set on purpose alone", "/lean?deliberate&issue=" + hub.Key},
 			}...)
 		}
 		for _, form := range forms {

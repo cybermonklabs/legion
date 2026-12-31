@@ -28,6 +28,7 @@ grep zz_measure "$into/hub.log"
 psql "$MEASURE_DSN" -Atc 'vacuum (analyze)' -c 'create extension if not exists pg_buffercache' -c 'checkpoint' -c 'select pg_size_pretty(pg_database_size(current_database()))' \
   -c "select relname, reltuples::bigint, pg_size_pretty(pg_total_relation_size(oid)) from pg_class where relkind='r' and relnamespace='public'::regnamespace order by pg_total_relation_size(oid) desc limit 12" \
   -c "copy (select 1) to program 'cat > /dev/null; sync'" -c "select name, setting from pg_settings where name in ('shared_buffers','effective_cache_size','random_page_cost','work_mem','track_io_timing')"
+(time pg_dump -Fc -Z 3 -f "$into/$db.dump" "$MEASURE_DSN") 2>&1 | grep real; ls -la "$into/$db.dump"
 psql "$admin" -qc 'alter system set track_io_timing = on' -c 'select pg_reload_conf()'
 for hub in $(python3 -c 'import json,os; print(*[s["Name"] for s in json.load(open(os.environ["MEASURE_SHAPES"]))])'); do
   for side in before summary; do

@@ -76,3 +76,37 @@ func LeanSummary(ctx context.Context, q store.Queryer, who model.Actor, issueKey
 	}
 	return sides, nil
 }
+
+var deliberateStatements = linkStatements{
+	out: func() string { return withoutMentions(newestLinksOutQuery()) }, in: func() string { return withoutMentions(newestLinksInQuery()) },
+	heldIn: func() string { return withoutMentions(newestHeldLinksInQuery()) }, read: readNewestLinkRows,
+}
+
+func withoutMentions(statement string) string {
+	for _, read := range []string{
+		"where r.to_kind = k.kind and", "where r.to_kind in ", "where r.from_kind = s.kind and", "where r.artifact_id = o.id",
+		"where r.ask_id = o.id", "where r.comment_id = o.id", "where r.message_id = o.id",
+	} {
+		statement = strings.ReplaceAll(statement, read, "where r.kind <> 'mentions' and"+strings.TrimPrefix(read, "where"))
+	}
+	return statement
+}
+
+// LeanDeliberate reads the links set on purpose alone, both ways, with no count of the mentions.
+func LeanDeliberate(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (sides [2][]model.ReferenceLink, err error) {
+	tagged := taggedQueryer{q}
+	outRows, inRows, err := readDirectionRows(ctx, tagged, who, issueKey, LinksOut|LinksIn, deliberateStatements)
+	if err != nil {
+		return sides, err
+	}
+	for index, rows := range [][]linkRow{outRows, inRows} {
+		links, err := admitLinks(ctx, tagged, who, rows)
+		if err != nil {
+			return sides, err
+		}
+		if sides[index], _, err = loadAdmittedPage(ctx, tagged, who, links, 0, len(links), origins); err != nil {
+			return sides, err
+		}
+	}
+	return sides, nil
+}

@@ -24,6 +24,21 @@ func init() {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			if r.URL.Query().Has("deliberate") {
+				var sides [2][]model.ReferenceLink
+				err = s.inClosureReadWith(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, q store.Queryer) error {
+					var err error
+					sides, err = refs.LeanDeliberate(ctx, q, who, issue, s.deps.Origins)
+					return err
+				})
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				encoded, _ := json.Marshal(sides)
+				_, _ = w.Write(encoded)
+				return
+			}
 			var sides [2]refs.LeanSide
 			err = s.inClosureReadWith(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, q store.Queryer) error {
 				var err error
