@@ -1484,6 +1484,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   All it has for the notice is 1 s (`knownRecordWriteBound`): where that runs out, the registration is answered without what the record holds, one WARN says so, and the session's next registration asks again.
 
 - **What lets the place pass a number that holds no message:** an answer of "no message" does not show that a message is gone, since the server gives it for a message that it cannot load too.
+  A newer nats-server can answer the read of such a message with 500 and `err_code` 10051, and the walk takes that as the same answer (`readExpiryAt`).
   So the walk reads on through such numbers, up to 256 in a row, and then proves them together (`sessionRelays.passGoneExpiry`).
   A number before the stream's first sequence, read after those answers, left unseen.
   One at or behind it is passed only where the stream lists it as deleted (`STREAM.INFO` with `deleted_details`, `bus.Client.DeletedSequences`), a list that names no message the server holds and cannot load.
@@ -1567,6 +1568,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Nobody can know what the lost record named, so the write that replaces it saves no boundary for the session's topics and leaves the session owed one notice (`session.DamagedRecordStream`).
   Before that write a frame can tell the stream's front as well, so the session is told of a damaged record twice at most.
   The notice also stands for mail that the walk passed while it could not read the record, even where the mail expires after the notice.
+  The walk also passes over a record whose read the server answers with 500 and `err_code` 10051 (`sessionRelays.recordOwed`).
+  That answer replaces no record: the session's registration is refused while it lasts, and once the record can be read again, no notice stands for the mail that the walk passed.
 
 - **What the record keeps:** the oldest owed message of each distinct set of access facts, by stream identity and sequence, and never its content.
   The facts are what the frame rules read of the message itself: its projects, its repository, its role or recipient and the subject it was first published on (`expiryCheckedAccessFacts`).
@@ -4267,8 +4270,9 @@ this assumes it has no per-subject limit, which would remove older messages mid-
 passed-over notice writes no row, so nothing is kept again and no comment is written.
 The outbox reads the copy by its sequence alone (`bus.Client.StoredMessageAt`), so it finds a copy
 on the default lane and on every keep-time lane. A search by a lane's subject from that sequence
-would hold every publish back until it met the lane's next copy. nats-server gives one answer for a
-message it removed and for one it holds and cannot read, so the stream leader's state judges a miss
+would hold every publish back until it met the lane's next copy. nats-server 2.15.4 gives one answer
+for a message it removed and for one it holds and cannot read, and a newer one can answer the second
+with 500 and `err_code` 10051. Both answers are a miss, and the stream leader's state judges a miss
 between the stream's first and last sequence. With `num_deleted` at 0 the message is there and
 unreadable. Above 0, it is absent only if the leader lists its sequence among the removed ones
 (`deleted_details`). nats-server lists all of them, however many, so the outbox asks for no list above
