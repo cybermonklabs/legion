@@ -9,6 +9,7 @@ import {
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Cookie } from "@playwright/test";
+import type { DeclineAskInput } from "../web/src/api/client";
 import {
   type Answer,
   type Body,
@@ -23,7 +24,7 @@ import {
   repoParams,
   routeUrl,
 } from "../web/src/api/paths";
-import type { Actor, AskRewriteAnswer, GatedStep } from "../web/src/api/types";
+import type { Actor, AnswerAskInput, AskRewriteAnswer, GatedStep } from "../web/src/api/types";
 import { recordRepositoryIds } from "./fake-github-helpers";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
@@ -638,15 +639,15 @@ export async function createIssue(input: Body<"/api/v1/issues", "post">, options
 
 export function createAsk(
   issue: string,
-  input: Body<"/api/v1/issues/{key}/asks", "post">,
+  input: Body<"/api/v2/issues/{key}/asks", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/issues/{key}/asks", { body: input, params: { key: issue } }, options);
+  return post("/api/v2/issues/{key}/asks", { body: input, params: { key: issue } }, options);
 }
 
 export async function seedAskWithQuestion(
   issue: string,
-  input: Body<"/api/v1/issues/{key}/asks", "post">,
+  input: Body<"/api/v2/issues/{key}/asks", "post">,
   options: ApiOptions = {},
   opening = "What should this test display?"
 ) {
@@ -746,10 +747,10 @@ export function getProjectArtifact(project: string, slug: string, options: ApiOp
 
 export function createArtifactAsk(
   artifactID: string,
-  input: Body<"/api/v1/artifacts/{id}/asks", "post">,
+  input: Body<"/api/v2/artifacts/{id}/asks", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/artifacts/{id}/asks", { body: input, params: { id: artifactID } }, options);
+  return post("/api/v2/artifacts/{id}/asks", { body: input, params: { id: artifactID } }, options);
 }
 
 export function createArtifactComment(
@@ -770,18 +771,22 @@ export function listArtifactComments(artifactID: string, options: ApiOptions = {
 
 export function editAsk(
   id: string,
-  input: Body<"/api/v1/asks/{id}", "patch">,
+  input: Body<"/api/v2/asks/{id}", "patch">,
   options: ApiOptions = {}
 ) {
-  return patch("/api/v1/asks/{id}", { body: input, params: { id } }, options);
+  return patch("/api/v2/asks/{id}", { body: input, params: { id } }, options);
 }
 
-export function answerAsk(
+function setAskState(
   id: string,
-  input: Body<"/api/v1/asks/{id}/answer", "post">,
-  options: ApiOptions = {}
+  body: Body<"/api/v2/asks/{id}/state", "put">,
+  options: ApiOptions
 ) {
-  return post("/api/v1/asks/{id}/answer", { body: input, params: { id } }, options);
+  return put("/api/v2/asks/{id}/state", { body, params: { id } }, options);
+}
+
+export function answerAsk(id: string, input: AnswerAskInput, options: ApiOptions = {}) {
+  return setAskState(id, { ...input, state: "answered" }, options);
 }
 
 export async function handAskOn(
@@ -790,7 +795,7 @@ export async function handAskOn(
   options: ApiOptions = {}
 ): Promise<void> {
   await userHeaders(login);
-  await put("/api/v1/asks/{id}/asked-of", { body: { asked_of: login }, params: { id } }, options);
+  await editAsk(id, { asked_of: login }, options);
 }
 
 export function rewriteAsk(id: string, options: ApiOptions = {}) {
@@ -835,18 +840,14 @@ export function openModelDraft(subject: "definition" | "rewrite", id: string, op
 
 export function resolveAsk(
   id: string,
-  input: Body<"/api/v1/asks/{id}/resolve", "post">,
+  { kind, reason }: { readonly kind: "resolved" | "retracted"; readonly reason: string },
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/asks/{id}/resolve", { body: input, params: { id } }, options);
+  return setAskState(id, { reason, state: kind }, options);
 }
 
-export function declineAsk(
-  id: string,
-  input: Body<"/api/v1/asks/{id}/decline", "post">,
-  options: ApiOptions = {}
-) {
-  return post("/api/v1/asks/{id}/decline", { body: input, params: { id } }, options);
+export function declineAsk(id: string, input: DeclineAskInput, options: ApiOptions = {}) {
+  return setAskState(id, { ...input, state: "declined" }, options);
 }
 
 export function keepDecision(
@@ -974,14 +975,14 @@ export function listAskFollowers(id: string, options: ApiOptions = {}) {
 
 export function followAsk(id: string, sessionID: string, actor: Actor) {
   return put(
-    "/api/v1/asks/{id}/followers/{session_id}",
+    "/api/v2/asks/{id}/followers/{session_id}",
     { body: {}, params: { id, session_id: sessionID } },
     { actor, as: "agent" }
   );
 }
 
 export function unfollowAsk(id: string, sessionID: string) {
-  return del("/api/v1/asks/{id}/followers/{session_id}", {
+  return del("/api/v2/asks/{id}/followers/{session_id}", {
     body: {},
     params: { id, session_id: sessionID },
   });

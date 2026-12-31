@@ -132,7 +132,7 @@ async function seedAsks() {
     { anchor: anchored("The owner signs"), question: "Who signs the release?" },
     asker
   );
-  await declineAsk(declined.id, { note: "Ask the release owner." });
+  await declineAsk(declined.id, { reason: "Ask the release owner." });
   return { answered, declined, issue, resolved, retracted, theirs, yours };
 }
 
@@ -527,7 +527,7 @@ test("a decision block's narrow headers hold their layout, open, answered, decli
   const answered = await indexedBlockAsk(open.key, "answered");
   await answerAsk(answered.id, { expected_edited_at: null, selected: ["Ship"], text: "Ship it." });
   const declined = await indexedBlockAsk(open.key, "declined");
-  await declineAsk(declined.id, { note: "Ask the release owner." });
+  await declineAsk(declined.id, { reason: "Ask the release owner." });
   const closed = await createIssue(
     { project: "CORE", spec: BLOCKS, title: "Closed blocks" },
     asker

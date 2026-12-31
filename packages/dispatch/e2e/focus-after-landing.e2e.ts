@@ -351,8 +351,8 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
     const dialog = page.getByRole("dialog", { name: "Decline to answer" });
     return {
       control: dialog.getByRole("button", { name: "Decline to answer" }),
-      method: "POST",
-      path: new RegExp(`/api/v1/asks/${askId}/decline$`),
+      method: "PUT",
+      path: new RegExp(`/api/v2/asks/${askId}/state$`),
     };
   }
 
@@ -363,8 +363,8 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
   return {
     control: write === "box" ? field : card.getByRole("button", { exact: true, name: "Answer" }),
     key: write === "box" ? "ControlOrMeta+Enter" : "Enter",
-    method: "POST",
-    path: new RegExp(`/api/v1/asks/${askId}/answer$`),
+    method: "PUT",
+    path: new RegExp(`/api/v2/asks/${askId}/state$`),
   };
 }
 
@@ -418,7 +418,7 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       const submit = head.getByRole("button", { exact: true, name: "Send request for changes" });
       const read = width === PHONE_LAYOUT_WIDTH && !another ? await holdInboxRead(page) : undefined;
       try {
-        await pressAndRelease(submit, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));
+        await pressAndRelease(submit, "PUT", new RegExp(`/api/v2/asks/${ask.id}/state$`));
         if (read === undefined) {
           await expectInboxLanding(page, ask.id, next?.ask.id, width);
         } else {
@@ -477,8 +477,8 @@ for (const verdict of ["Approve", "Request changes"] as const) {
     }
     await pressAndRelease(
       card.getByRole("button", { exact: true, name: "Answer" }),
-      "POST",
-      new RegExp(`/api/v1/(asks/${ask.id}/answer|artifacts/[^/]+/reviews)$`)
+      "PUT",
+      new RegExp(`/api/v2/asks/${ask.id}/state$`)
     );
     await expect(card, "the approval leaves the drawer").toHaveCount(0);
     await expectHandoff(
@@ -558,7 +558,7 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       await expect(search).toBeFocused();
       await search.pressSequentially("bob");
       await expect(handOnPerson(people, "bob")).toHaveCount(1);
-      const held = await holdRequests(page, "PUT", new RegExp(`/api/v1/asks/${ask.id}/asked-of$`));
+      const held = await holdRequests(page, "PATCH", new RegExp(`/api/v2/asks/${ask.id}$`));
       try {
         await page.keyboard.press("Enter");
         await expect.poll(held.count, { message: "Enter sends one hand-on" }).toBe(1);
@@ -588,7 +588,7 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
         .and(head.locator("[data-approval-request-approve]"));
       await expect(approve).toBeVisible();
       await expect(approve).not.toHaveAttribute("aria-disabled", "true");
-      await pressAndRelease(approve, "POST", new RegExp(`/api/v1/asks/${ask.id}/answer$`));
+      await pressAndRelease(approve, "PUT", new RegExp(`/api/v2/asks/${ask.id}/state$`));
 
       await expectInboxLanding(page, ask.id, next?.ask.id, width);
     });
@@ -609,8 +609,8 @@ function scrollPositions(page: Page): Promise<InboxScroll> {
 type ChangeIn = "done" | "inbox";
 
 function answerWrite(askId: string) {
-  const pathname = `/api/v1/asks/${askId}/answer`;
-  return { method: "POST", path: new RegExp(`${pathname}$`), pathname };
+  const pathname = `/api/v2/asks/${askId}/state`;
+  return { method: "PUT", path: new RegExp(`${pathname}$`), pathname };
 }
 
 interface ThreadChange {

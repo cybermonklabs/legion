@@ -907,7 +907,10 @@ export function useAskAnswerForm({
   const pressFailure =
     mutation.error === null || mutation.variables === undefined || isSpecFormRefusal(mutation.error)
       ? null
-      : answerFailure({ error: mutation.error, method: mutation.method }, findingsChoice);
+      : answerFailure(
+          { error: mutation.error, method: mutation.method, underKey: mutation.underKey },
+          findingsChoice
+        );
   const keptFailure =
     keptRefusal !== null && keptRefusal.askId === ask.id
       ? answerFailure({ error: keptRefusal.error, method: undefined }, findingsChoice)

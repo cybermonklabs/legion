@@ -9,7 +9,6 @@ export type {
   AgentToken,
   Anchor,
   AnchorInput,
-  AnswerAskInput,
   ApprovalGateLine,
   ApproverGrantResp,
   ApproverGrantsResponse,
@@ -315,6 +314,9 @@ export type {
 export type { ArtifactV2, Member, ProjectAccess } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+import type { AnswerAskStateInput } from "@legion/contracts/dispatch-api-v2";
+
+export type AnswerAskInput = Omit<AnswerAskStateInput, "state">;
 
 export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
   readonly legion: IssueCollaboratorLegion;

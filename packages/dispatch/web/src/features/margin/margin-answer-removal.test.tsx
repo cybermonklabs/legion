@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { nextFrame } from "../../__tests__/frames";
+import { answerAskAnswers } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { issueDocumentAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -74,7 +75,7 @@ function renderAnswerRemoval() {
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([otherRow]);
   const write = Promise.withResolvers<Ask>();
-  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(write.promise);
+  const answerAsk = answerAskAnswers().mockReturnValue(write.promise);
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={queryClient}>

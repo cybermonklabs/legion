@@ -14,7 +14,7 @@ import {
   useState,
 } from "react";
 
-import { api, type WriteRequest } from "../../api/client";
+import { api, retractAskRequest, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { useNearCards } from "../../lib/near-cards";
@@ -690,16 +690,11 @@ export default function ConversationTreeTab({
         return;
       }
       const key = encodeURIComponent(issueKey);
-      const own = encodeURIComponent(node.id);
       const place = standingPlace(row);
       const gone: WriteRequest =
         node.kind === "comment"
-          ? { body: {}, method: "DELETE", path: `/api/v2/comments/${own}` }
-          : {
-              body: { kind: "retracted", reason: TREE_WORDS.takenBack },
-              method: "POST",
-              path: `/api/v1/asks/${own}/resolve`,
-            };
+          ? { body: {}, method: "DELETE", path: `/api/v2/comments/${encodeURIComponent(node.id)}` }
+          : retractAskRequest(node.id, TREE_WORDS.takenBack);
       const read: Promise<Record<string, unknown> | undefined> =
         place === undefined
           ? Promise.resolve(undefined)

@@ -17,6 +17,7 @@ import {
   getIssueArtifactText,
 } from "./api";
 import { documentEditor, openSpec, pickVersion, typeAtEnd } from "./editor";
+import { answerTo } from "./keyed-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { pastePicture } from "./sends";
 import { sessionIds } from "./session-ids";
@@ -50,15 +51,15 @@ async function expectFullSize(page: Page, caption: string, src: string): Promise
 }
 
 function posted(page: Page, path: string) {
-  return page.waitForResponse(
-    (response) =>
-      response.request().method() === "POST" && new URL(response.url()).pathname === path
-  );
+  return answerTo(page, "POST", path);
 }
 
 async function expectSucceeded(answer: Promise<Response>): Promise<Response> {
   const response = await answer;
-  expect(response.status(), `POST ${new URL(response.url()).pathname}`).toBeLessThan(300);
+  expect(
+    response.status(),
+    `${response.request().method()} ${new URL(response.url()).pathname}`
+  ).toBeLessThan(300);
   return response;
 }
 
@@ -129,7 +130,7 @@ test("a picture pasted into an ask's answer shows inline in the answer", async (
     const syntax = `![screen.png](dispatch://${issue.key}/artifact/screen-png@v1)`;
     await expect(answer).toHaveValue(syntax);
 
-    const answered = posted(page, `/api/v1/asks/${ask.id}/answer`);
+    const answered = answerTo(page, "PUT", `/api/v2/asks/${ask.id}/state`);
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
     expect((await expectSucceeded(answered)).request().postDataJSON()).toMatchObject({
       text: syntax,

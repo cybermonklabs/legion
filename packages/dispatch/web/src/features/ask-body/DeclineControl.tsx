@@ -350,7 +350,7 @@ function DeclineView({
               held?.supersede();
               write.mutate({
                 ask,
-                input: note === "" ? {} : { note },
+                input: note === "" ? {} : { reason: note },
                 questionWords: question.line(),
               });
             })

@@ -926,7 +926,7 @@ export async function seedAskToday(): Promise<AskTodaySeed> {
     text: ASK_TODAY.changeAnswer,
   });
   const declined = await createAsk(key, { question: ASK_TODAY.declined }, asPlanner);
-  await declineAsk(declined.id, { note: "The release owner decides this one." });
+  await declineAsk(declined.id, { reason: "The release owner decides this one." });
   const questionShaped = await createAsk(key, { question: ASK_TODAY.questionShaped }, asPlanner);
 
   const words = seededDecisions(key, seed.asks.answered);

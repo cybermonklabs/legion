@@ -283,8 +283,8 @@ for (const width of WIDTHS) {
       let answers = 0;
       page.on("request", (request) => {
         if (
-          request.method() === "POST" &&
-          new URL(request.url()).pathname === `/api/v1/asks/${seeded.askId}/answer`
+          request.method() === "PUT" &&
+          new URL(request.url()).pathname === `/api/v2/asks/${seeded.askId}/state`
         )
           answers += 1;
       });
@@ -309,7 +309,7 @@ for (const width of WIDTHS) {
     await seedProject();
     const seeded = await seedSurface("reading pane");
     const note = "Run the ledger first; the rest can wait.";
-    const answerRoute = `**/api/v1/asks/${seeded.askId}/answer`;
+    const answerRoute = `**/api/v2/asks/${seeded.askId}/state`;
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
@@ -355,8 +355,8 @@ for (const width of WIDTHS) {
       await page.unroute(answerRoute);
       const sent = page.waitForRequest(
         (request) =>
-          request.method() === "POST" &&
-          new URL(request.url()).pathname === `/api/v1/asks/${seeded.askId}/answer`
+          request.method() === "PUT" &&
+          new URL(request.url()).pathname === `/api/v2/asks/${seeded.askId}/state`
       );
       await card.locator("[data-ask-action]").click();
       expect((await sent).postDataJSON()).toEqual(

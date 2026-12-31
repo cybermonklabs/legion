@@ -77,6 +77,7 @@ export interface OutstandingAnswerWrite<TVariables> extends SubjectWrites {
   readonly isPending: boolean;
   readonly isSuccess: boolean;
   readonly method: WriteMethod | undefined;
+  readonly underKey?: true;
   readonly mutate: (variables: TVariables) => void;
   readonly reset: () => void;
   readonly retry: () => void;
@@ -205,18 +206,20 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
       of: (askId: string): OutstandingAnswerShown => {
         const entry = writes.newest.get(askId);
         const failure = entry?.state === "failed" ? entry.failure : undefined;
+        const stopped =
+          failure instanceof SendStoppedError && entry !== undefined
+            ? made.get(entry.press)?.current.request(entry.press)
+            : undefined;
         return {
           error: failure ?? null,
           isError: failure !== undefined,
           isPending: entry?.state === "out",
           isSuccess: entry?.state === "landed",
-          method:
-            failure instanceof SendStoppedError && entry !== undefined
-              ? made.get(entry.press)?.current.request(entry.press).method
-              : undefined,
+          method: stopped?.method,
           scope: entry === undefined ? undefined : made.get(entry.press)?.current.scope,
           order: entry?.order,
           submittedAt: entry?.at ?? 0,
+          underKey: stopped?.underKey,
           variables: entry?.press,
         };
       },

@@ -191,7 +191,7 @@ async function changesNothing(page: Page, key: string, act: () => Promise<void>)
   await Promise.all(writes.map((request) => request.response()));
   const sent = writes.map((request) => `${request.method()} ${new URL(request.url()).pathname}`);
   expect(
-    sent.filter((write) => /\/(?:answer|reviews)$/u.test(write)),
+    sent.filter((write) => /\/(?:asks\/[^/]+\/state|reviews)$/u.test(write)),
     "the reviews and answers that the page sent"
   ).toEqual([]);
   expect(sent, "the page's writes").toEqual([]);
@@ -677,7 +677,7 @@ for (const { lose, name, words } of [
 
     let approved = false;
     page.on("request", (request) => {
-      if (request.method() === "POST" && /\/(?:answer|reviews)$/u.test(request.url())) {
+      if (request.method() !== "GET" && /\/(?:asks\/[^/]+\/state|reviews)$/u.test(request.url())) {
         approved = true;
       }
     });

@@ -93,7 +93,7 @@ function timingServer({
             headers: { "set-cookie": `${cookie}; Path=/`, location: "/" },
           });
         }
-        if (path === `/api/v1/issues/${issue}/asks` && request.method === "POST") {
+        if (path === `/api/v2/issues/${issue}/asks` && request.method === "POST") {
           expect(request.headers.get("authorization")).toBe("Bearer e2e-token");
           expect(request.headers.has("cookie")).toBe(false);
           const body = await request.json();
@@ -353,7 +353,7 @@ test("uses the preview agent token when a deployment token is set", async () => 
   const release = Promise.withResolvers<void>();
   const { server } = timingServer({
     hold: {
-      path: `/api/v1/issues/${issue}/asks`,
+      path: `/api/v2/issues/${issue}/asks`,
       arrived: (request) => arrived.resolve(request.headers.get("authorization")),
       release: release.promise,
     },

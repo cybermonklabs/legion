@@ -123,19 +123,22 @@ export function strings(value: unknown): string[] {
 export function sendTarget(world: BoxWorld, box: Box) {
   if (box === "ask answer" || box === "decline note") {
     return {
-      endpoint: `/asks/${world.ask}/${box === "ask answer" ? "answer" : "decline"}`,
+      endpoint: `/asks/${world.ask}/state`,
+      method: "PUT",
       readSent: async (): Promise<unknown[]> => strings(await getAsk(world.ask)),
     };
   }
   if (box === "broadcast" || box === "message" || box === "agent live composer") {
     return {
       endpoint: box === "broadcast" ? "/broadcasts" : "/messages",
+      method: "POST",
       readSent: async (): Promise<unknown[]> =>
         (await getSentMessages()).map((sent) => sent.message),
     };
   }
   return {
     endpoint: "/comments",
+    method: "POST",
     readSent: async (): Promise<unknown[]> => strings(await listComments(world.host)),
   };
 }
@@ -147,10 +150,10 @@ export async function expectSent(
   field: Locator,
   markdown: string
 ) {
-  const { endpoint, readSent } = sendTarget(world, box);
+  const { endpoint, method, readSent } = sendTarget(world, box);
   const response = page.waitForResponse(
     (answer) =>
-      answer.request().method() === "POST" && new URL(answer.url()).pathname.endsWith(endpoint)
+      answer.request().method() === method && new URL(answer.url()).pathname.endsWith(endpoint)
   );
   await field.press(sendsOnEnter(box) ? "Enter" : "ControlOrMeta+Enter");
   expect((await response).ok()).toBe(true);

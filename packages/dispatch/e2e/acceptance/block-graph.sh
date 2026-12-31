@@ -1206,14 +1206,14 @@ expect "R7 ask" "the named ask counts the question's link and the option's once 
   '.ask.referenced_by_count'
 
 if [[ -z "$dev_login" ]]; then
-  printf 'SKIP: R7 ask POST /api/v1/asks/{id}/answer needs the person scope, which this bearer does not hold, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to read the answer part and the third link\n'
+  printf 'SKIP: R7 ask PUT /api/v2/asks/{id}/state needs the person scope, which this bearer does not hold, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to read the answer part and the third link\n'
   run "R7 ask" "resolve the unanswered ask naming the target" resolve-ask --ask "$r7_ask" \
     --kind resolved --reason "block-graph.sh read this ask's parts; nothing waits on a person."
 else
   answer_text="Close with the check, since $named_ref closes when the check ends."
-  person_send POST "/api/v1/asks/$r7_ask/answer" \
+  person_send PUT "/api/v2/asks/$r7_ask/state" \
     "$(jq -cn --arg t "$answer_text" \
-      '{selected: ["Close with the check"], text: $t, expected_edited_at: null}')"
+      '{state: "answered", selected: ["Close with the check"], text: $t, expected_edited_at: null}')"
   want_status 200 "R7 ask" "answer the ask as $dev_login"
   ask_parts "R7 ask" "read the answered ask's parts" "$r7_ask"
   [[ -n "$answer_part" ]] ||
@@ -1444,14 +1444,14 @@ a14_question="$a14_head${a14_filler:0:$((2001 - ${#a14_head} - ${#a14_tail}))}$a
   fail A14 "the question is 2,001 characters" "it is ${#a14_question}"
 pass A14 "the question is 2,001 characters"
 
-send POST "/api/v1/issues/$child/asks" \
+send POST "/api/v2/issues/$child/asks" \
   "$(jq -cn --arg q "$a14_question" --argjson a "$agent_actor" '{question: $q, actor: $a}')"
 want_status 400 A14 "refuse a route question of 2,001 characters"
 expect A14 "the refusal tells the caller to shorten the question" '[true,true]' \
   '[.code == "CAP_EXCEEDED", (.error | contains("Shorten the question to 1,000 characters or fewer"))]'
 
 a14_route_question="$a14_head${a14_filler:0:$((1000 - ${#a14_head} - ${#a14_tail}))}$a14_tail"
-send POST "/api/v1/issues/$child/asks" \
+send POST "/api/v2/issues/$child/asks" \
   "$(jq -cn --arg q "$a14_route_question" --argjson a "$agent_actor" '{question: $q, actor: $a}')"
 want_status 201 A14 "open an ask whose question is 1,000 characters"
 a14_ask="$(jq -er '.id' "$work/body")" ||

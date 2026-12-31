@@ -50,7 +50,7 @@ async function askBack(user: UserEvent, container: HTMLElement) {
 
 test("a hand-on the reader stopped says what Retry does, not a message's words", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
-  const handAskTo = answerAskHandOns().mockRejectedValue(dropped("/api/v1/asks/ask-1/asked-of"));
+  const handAskTo = answerAskHandOns().mockRejectedValue(dropped("/api/v2/asks/ask-1"));
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
     { login: "bob" },
@@ -64,7 +64,7 @@ test("a hand-on the reader stopped says what Retry does, not a message's words",
 
     expect(card.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the hand-on of this question", "made", {
-        method: "PUT",
+        method: "PATCH",
         stopped: new SendStoppedError(),
       })
     );
@@ -96,14 +96,15 @@ async function answerOpenQuestion(
 
 test("an answer the reader stopped says Retry asks again under its key, not that it failed", async () => {
   const { card, queryClient, view } = await answerOpenQuestion(() =>
-    Promise.reject(dropped("/api/v1/asks/ask-1/answer"))
+    Promise.reject(dropped("/api/v2/asks/ask-1/state"))
   );
   try {
     await stopTheLateWrite(queryClient);
     expect(card.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("your answer", "saved", {
-        method: "POST",
+        method: "PUT",
         stopped: new SendStoppedError(),
+        underKey: true,
       })
     );
   } finally {
@@ -114,7 +115,7 @@ test("an answer the reader stopped says Retry asks again under its key, not that
 
 test("an answer stopped on a question that closed promises no Retry the card does not show", async () => {
   const { card, open, queryClient, view } = await answerOpenQuestion(() =>
-    Promise.reject(dropped("/api/v1/asks/ask-1/answer"))
+    Promise.reject(dropped("/api/v2/asks/ask-1/state"))
   );
   try {
     await stopTheLateWrite(queryClient);
@@ -224,7 +225,7 @@ function answersOnTheClock<T>(answer: T): () => Promise<T> {
 test("a stopped hand-on's Retry after the card moves to another ask hands on the ask it was pressed on", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const next = nextQuestion();
-  const handAskTo = answerAskHandOns().mockRejectedValue(dropped("/api/v1/asks/ask-1/asked-of"));
+  const handAskTo = answerAskHandOns().mockRejectedValue(dropped("/api/v2/asks/ask-1"));
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
     { login: "bob" },
@@ -257,7 +258,7 @@ test("a stopped hand-on's Retry after the card moves to another ask hands on the
 
 test("a stopped answer's Retry after the card moves to another ask answers the ask it was pressed on", async () => {
   const { answerAsk, open, queryClient, rerender, view } = await answerOpenQuestion(() =>
-    Promise.reject<Ask>(dropped("/api/v1/asks/ask-1/answer"))
+    Promise.reject<Ask>(dropped("/api/v2/asks/ask-1/state"))
   );
   try {
     await stopTheLateWrite(queryClient);

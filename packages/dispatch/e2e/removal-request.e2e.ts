@@ -780,7 +780,7 @@ for (const ending of ["its repeat is refused", "the reader stops it"] as const) 
     await withAlice(browser, async (page) => {
       const statuses: number[] = [];
       await page.route(
-        (url) => url.pathname === `/api/v1/asks/${seeded.askId}/followers/${ASKER.session_id}`,
+        (url) => url.pathname === `/api/v2/asks/${seeded.askId}/followers/${ASKER.session_id}`,
         async (route) => {
           if (route.request().method() !== "DELETE") return route.fallback();
           if (statuses.length > 0 && ending === "its repeat is refused") {
@@ -875,7 +875,7 @@ test("a Retry of a refused unfollow counts as done once the question's one follo
   await setInterests([]);
   await withAlice(browser, async (page) => {
     await page.route(
-      (url) => url.pathname === `/api/v1/asks/${seeded.askId}/followers/${ASKER.session_id}`,
+      (url) => url.pathname === `/api/v2/asks/${seeded.askId}/followers/${ASKER.session_id}`,
       async (route) => {
         if (route.request().method() !== "DELETE") return route.fallback();
         expect((await route.fetch()).status(), "the follower stopped following").toBe(204);
@@ -908,7 +908,7 @@ test("a question keeps the text and the Retry of a refused unsubscribe once its 
   const seeded = await seedQuestion();
   await withAlice(browser, async (page) => {
     const unfollowed = await page.request.delete(
-      `/api/v1/asks/${seeded.askId}/followers/${ASKER.session_id}`,
+      `/api/v2/asks/${seeded.askId}/followers/${ASKER.session_id}`,
       { headers: { Origin: dashboardOrigin } }
     );
     expect(unfollowed.status(), "the asker no longer follows its question").toBe(204);

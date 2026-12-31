@@ -21,7 +21,7 @@ import {
   dropFirstAnswer,
   firstWritePerKey,
   runClockUntil,
-  watchStoredPuts,
+  watchStoredWrites,
   watchWrites,
 } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
@@ -81,7 +81,7 @@ test("a person sets a project's default repository in Settings, a new issue of t
 
   try {
     const firstAnswer = dropFirstAnswer(page, `**${coreDefaultRepository}`, "PUT");
-    const writes = await watchStoredPuts(page, `**${coreDefaultRepository}`);
+    const writes = await watchStoredWrites(page, "PUT", `**${coreDefaultRepository}`);
     await page.clock.install();
     await page.goto("/settings");
     await expect(

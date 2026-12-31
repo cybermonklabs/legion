@@ -17,6 +17,7 @@ import type { Ask, DispatchEvent, InboxRow } from "../../api/types";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
+import { sameKeyRetryNote } from "../writes/write-words";
 import { issueAsk } from "./inbox-fixture";
 import { useAskHandOn } from "./useAskHandOn";
 
@@ -209,10 +210,8 @@ test("a settled hand-on reads the reader's ask counts again, taken or refused", 
   }
 });
 
-const S3_HAND_ON =
-  "Dispatch has not confirmed the hand-on of this question: it may have been made. A Retry sends the same change again, which is the same however often it is made.";
-const S4_HAND_ON =
-  "Not sent: this page was closed before the hand-on of this question went out. A Retry sends the same change again, which is the same however often it is made.";
+const S3_HAND_ON = `Dispatch has not confirmed the hand-on of this question: it may have been made. ${sameKeyRetryNote("made")}`;
+const S4_HAND_ON = `Not sent: this page was closed before the hand-on of this question went out. ${sameKeyRetryNote("made")}`;
 
 function handOnPage(client: QueryClient, ask: Ask): ReactNode {
   return (
@@ -309,7 +308,7 @@ test("unknown outcome: a hand-on a reload interrupted after its request went out
       await waitFor(() => expect(handedOn).toHaveBeenCalledTimes(1));
       key = handedOn.mock.calls[0]?.[2].key ?? "";
       kept = keptWriteOf(key);
-      expect(kept.carried).toBe("PUT");
+      expect(kept.carried).toBe("PATCH");
       expect(kept.subject).toBe("hand-on:ask-1");
     } finally {
       first.unmount();
@@ -403,9 +402,7 @@ test("a kept hand-on's refused own Retry is the control's one alert, in Dispatch
       expect(corner).not.toContainElement(alert);
       expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
       expect(
-        within(corner).getByText(
-          `Not confirmed: Ask handed to bob — it may have been made. Dispatch's last answer: "${words}". A Retry sends the same change again, which is the same however often it is made.`
-        )
+        within(corner).getByText(`Not saved: Ask handed to bob — ${words}`)
       ).toBeInTheDocument();
       expect(within(corner).queryByRole("alert")).toBeNull();
     } finally {

@@ -12,7 +12,7 @@ import type { AskPress } from "../inbox/ask-writes";
 import { ownerReadKeys } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { askRewriteWrite } from "./ask-rewrite-write";
+import { askRewriteWrite, returnedInstructionsKey } from "./ask-rewrite-write";
 import { useDraftReveal } from "./useDraftReveal";
 
 interface RewritePress extends AskPress {
@@ -112,6 +112,17 @@ export function useAskRewrite({
       void readAgain(press.ask);
     },
   });
+  const returned = useQuery<string | null>({
+    enabled: false,
+    queryFn: () => null,
+    queryKey: returnedInstructionsKey(ask.id),
+  }).data;
+  const boxIsEmpty = heldBox.text === "";
+  useLayoutEffect(() => {
+    if (returned == null || !boxIsEmpty) return;
+    queryClient.setQueryData(returnedInstructionsKey(ask.id), null);
+    setBox({ askId: ask.id, open: true, selectAll: false, text: returned });
+  }, [ask.id, boxIsEmpty, queryClient, returned]);
   const rewriteOfShown = rewriting.variables?.ask.id === ask.id;
   const rewritePending = rewriteOfShown && rewriting.isPending;
   const pressInstructions = rewriteOfShown ? rewriting.variables?.instructions : undefined;

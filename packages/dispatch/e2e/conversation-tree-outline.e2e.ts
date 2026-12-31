@@ -40,13 +40,18 @@ async function newIssue(title: string): Promise<string> {
   return (await createIssue({ project: PROJECT, title })).key;
 }
 
-async function send(path: string, body: object, as: "session" | string): Promise<Response> {
+async function send(
+  path: string,
+  body: object,
+  as: "session" | string,
+  method: "POST" | "PUT" = "POST"
+): Promise<Response> {
   const headers =
     as === "session" ? { Authorization: `Bearer ${e2eAgentToken}` } : await userHeaders(as);
   return fetch(new URL(path, baseUrl), {
     body: JSON.stringify(as === "session" ? { actor: SESSION, ...body } : body),
     headers: { ...headers, "Content-Type": "application/json" },
-    method: "POST",
+    method,
   });
 }
 
@@ -76,9 +81,10 @@ async function ask(key: string, under: string, question: string): Promise<string
 
 async function answer(id: string): Promise<void> {
   const response = await send(
-    `/api/v1/asks/${id}/answer`,
-    { expected_edited_at: null, selected: [], text: "The first, for now." },
-    "alice"
+    `/api/v2/asks/${id}/state`,
+    { expected_edited_at: null, selected: [], state: "answered", text: "The first, for now." },
+    "alice",
+    "PUT"
   );
   expect(response.ok, `an answer: ${await response.clone().text()}`).toBe(true);
 }

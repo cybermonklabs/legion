@@ -183,8 +183,8 @@ export function retryNote(
 }
 
 export type StoppedControl =
-  | { readonly method: WriteMethod; readonly stopped: Error }
-  | { readonly again: string; readonly method: WriteMethod; readonly stopped: Error }
+  | (SentRequest & { readonly stopped: Error })
+  | (SentRequest & { readonly again: string; readonly stopped: Error })
   | { readonly anew: string; readonly stopped?: SendStoppedError };
 
 export function stoppedWriteNote(what: string, made: string, control: StoppedControl): string {
@@ -196,7 +196,7 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
     return `${lead} ${control.anew}`;
   }
   const pressed = "again" in control ? ` Pressing ${control.again} again retries it.` : "";
-  const note = retryNote(goesUnderKey({ method: control.method }), control.stopped, made);
+  const note = retryNote(goesUnderKey(control), control.stopped, made);
   return `${lead}${pressed} ${note}`;
 }
 
