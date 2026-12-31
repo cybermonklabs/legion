@@ -23,6 +23,7 @@ export interface ProxyEntry extends Record<string, unknown> {
   mode?: "off" | "shadow" | "decide";
   state?: string;
   arrived?: string;
+  revision_arrived?: string;
 }
 
 const itemTypes = [
@@ -50,6 +51,7 @@ const itemTypes = [
 const proxyTypes = [
   "start",
   "stop",
+  "ledger_switch",
   "cursor",
   "wake",
   "report",
@@ -125,6 +127,7 @@ export function parseEntry(value: unknown): ProxyEntry {
   const actor = text(raw.actor, "actor");
   if (raw.project !== undefined) text(raw.project, "project");
   if (raw.arrived !== undefined) utcTime(raw.arrived, "arrived");
+  if (raw.revision_arrived !== undefined) utcTime(raw.revision_arrived, "revision_arrived");
   if (raw.state !== undefined) text(raw.state, "state");
   if (type === "cover_cutoff") {
     if (!KINDS.some((candidate) => candidate === kind))

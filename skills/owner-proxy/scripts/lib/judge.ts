@@ -14,6 +14,7 @@ interface JudgeCommandDependencies<WorkItem> {
 }
 
 async function startStandaloneJudge(ref: string, config: ProxyConfig, ledger: string) {
+  const started = new Date().toISOString();
   for (let attempt = 1; ; attempt++) {
     const item = await describeDispatchItem(ref);
     try {
@@ -21,7 +22,8 @@ async function startStandaloneJudge(ref: string, config: ProxyConfig, ledger: st
         { ...item, entry_id: null, free_at: null, mode: "shadow" },
         config,
         undefined,
-        ledger
+        ledger,
+        started
       );
     } catch (error) {
       if (!(error instanceof DispatchRevisionMoved) || attempt === 3) throw error;

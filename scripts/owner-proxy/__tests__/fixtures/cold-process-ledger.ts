@@ -3,8 +3,9 @@ import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const [judgeSource, coverSource, actSource] = Bun.argv.slice(2);
+const [judgeSource, coverSource, actSource, switchReceipt] = Bun.argv.slice(2);
 const judgeOnly = coverSource === "--judge-only";
+const receiptPath = judgeOnly ? actSource : switchReceipt;
 assert(
   judgeSource && (judgeOnly || (coverSource && actSource)),
   "Pass the judge skill directory with --judge-only, or pass the judge skill directory, cover.sh, and act skill directory"
@@ -13,9 +14,17 @@ const judgeSkill = resolve(judgeSource);
 const routes = judgeOnly ? (["judge"] as const) : (["judge", "recovery", "cover"] as const);
 const flock = Bun.which("flock");
 assert(flock);
-const history = await Bun.file(new URL("./cold-process-ledger.md", import.meta.url)).text();
+const handwritten = await Bun.file(new URL("./cold-process-ledger.md", import.meta.url)).text();
+assert.equal(handwritten.split("\n").filter((line) => line.startsWith("{")).length, 13);
+let history = handwritten;
+if (receiptPath) {
+  const row = (await Bun.file(receiptPath).text()).trim();
+  const entry = JSON.parse(row);
+  assert.equal(entry.type, "ledger_switch");
+  assert.equal(entry.kind, "proxy");
+  history += `\n# ${entry.at.slice(0, 10)}\n\n## proxy\n\n**proxy** \`ledger_switch\` · ledger_switch\n\n\`\`\`json\n${row}\n\`\`\`\n`;
+}
 const originalRows = history.split("\n").filter((line) => line.startsWith("{"));
-assert.equal(originalRows.length, 13);
 const run = await mkdtemp(join(tmpdir(), "owner-proxy-cold-processes-"));
 const judgeSession = "77792ab5-31e7-4756-b431-083bd4530020";
 const judgeItem = "dispatch://EXAMPLE-3/ask/54e1acf7-2641-4276-9310-f04f2b0e59ca";

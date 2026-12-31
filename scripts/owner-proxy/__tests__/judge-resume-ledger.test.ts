@@ -197,6 +197,7 @@ test("an approval resume binds a replacement packet to the saved request instanc
     const destination = join(directory, "resume");
     await mkdir(supplied);
     const arrived = "2026-04-01T01:00:00.123456Z";
+    const queuedAt = "2026-04-01T00:45:00Z";
     const documents = [{ artifact_id: "843b4aec-2804-42a5-9459-c60603000003", version: 6 }];
     const work = readWork({
       kind: "approvals",
@@ -204,7 +205,8 @@ test("an approval resume binds a replacement packet to the saved request instanc
       project: "EXAMPLE",
       entry_id: null,
       revision: { documents },
-      arrived,
+      arrived: queuedAt,
+      revision_arrived: arrived,
       request_seq: 42,
       free_at: null,
       mode: "shadow",
@@ -222,26 +224,52 @@ test("an approval resume binds a replacement packet to the saved request instanc
       standalone: false,
     };
     const factsPath = join(supplied, "facts.json");
-    const argument = { argument: "Keep the queue.", entries: [] };
+    const binding = {
+      kind: work.kind,
+      item: work.item,
+      project: work.project,
+      revision: work.revision,
+      arrived,
+      request_seq: work.request_seq,
+    };
+    const argument = { binding, argument: "Keep the queue.", entries: [] };
     await writeFile(join(supplied, "argument.json"), JSON.stringify(argument));
     const bind = () => prepareJudgePacket(job, "owner", destination, { boundArrival: true });
-    const writeFacts = (item: JudgeWork) =>
+    const writeFacts = (item: typeof binding) =>
       writeFile(factsPath, JSON.stringify({ item, facts: { evidence: [] }, withheld: [] }));
 
-    await writeFacts({ ...work, request_seq: 44 });
+    await writeFacts({ ...binding, request_seq: 44 });
     await expect(bind()).rejects.toThrow(
       "The replacement packet does not match the claimed arrival"
     );
-    await writeFacts({ ...work, arrived: "2026-04-01T01:00:00.123457Z" });
+    await writeFacts({ ...binding, arrived: "2026-04-01T01:00:00.123457Z" });
     await expect(bind()).rejects.toThrow(
       "The replacement packet does not match the claimed arrival"
     );
     expect(await Bun.file(join(destination, "packet/argument.json")).exists()).toBe(false);
 
-    await writeFacts({ ...work, arrived: "2026-04-01T01:00:00.123456+00:00" });
+    await writeFacts(binding);
+    for (const boundArrival of [false, true]) {
+      await writeFile(
+        join(supplied, "argument.json"),
+        JSON.stringify({
+          ...argument,
+          binding: { ...binding, revision: { documents: [{ ...documents[0], version: 7 }] } },
+          argument: "This is the argument for version 7.",
+        })
+      );
+      await expect(prepareJudgePacket(job, "owner", destination, { boundArrival })).rejects.toThrow(
+        /argument packet.*bind/i
+      );
+      expect(await Bun.file(join(destination, "packet/argument.json")).exists()).toBe(false);
+    }
+    await writeFile(join(supplied, "argument.json"), JSON.stringify(argument));
+
+    await writeFacts({ ...binding, arrived: "2026-04-01T01:00:00.123456+00:00" });
     await bind();
     expect(job.work.request_seq).toBe(42);
-    expect(job.work.arrived).toBe(arrived);
+    expect(job.work.arrived).toBe(queuedAt);
+    expect(job.work.revision_arrived).toBe(arrived);
     expect(await Bun.file(join(destination, "packet/argument.json")).json()).toEqual(argument);
   } finally {
     await rm(directory, { recursive: true });
@@ -396,46 +424,56 @@ test.each([
   });
 });
 
-test("a resumed act puts its disclosure on its own line and preserves the saved first verdict", async () => {
-  await withSavedJudge(async (fixture) => {
-    const verdict = {
-      verdict: "act",
-      action: "approve",
-      act_text: "Keep the queue. The owner's proxy wrote this.",
-      evidence: [{ link: "https://github.com/example/repo/pull/42", quote: "Keep the queue" }],
-    };
-    const before = newEntry({
-      ...fixture.claim,
-      type: "verdict_before",
-      verdict_before: verdict,
-      verdict_before_hash: hashVerdict(verdict),
-      verdict_before_at: fixture.claim.at,
-    });
-    const launcher = join(fixture.jobDir, "omp");
-    await Promise.all([
-      writeFile(
-        fixture.activeLedger,
-        insertInDay("", before.at.slice(0, 10), before.kind, renderEntry(before))
-      ),
-      writeFile(
-        fixture.jobPath,
-        JSON.stringify({ ...fixture.job, started: new Date().toISOString() })
-      ),
-      writeFile(
-        join(fixture.jobDir, "packet", "facts.json"),
-        JSON.stringify({
-          item: fixture.job.work,
-          facts: { subject: "Review", evidence: [] },
-          withheld: [],
-        })
-      ),
-      writeFile(
-        join(fixture.jobDir, "packet", "argument.json"),
-        JSON.stringify({ argument: "Leave the queue in place.", entries: [] })
-      ),
-      writeFile(
-        launcher,
-        `#!${process.execPath}
+test.each([false, true])(
+  "a resumed act checks its saved argument binding (swapped: %s)",
+  async (swapped) => {
+    await withSavedJudge(async (fixture) => {
+      const verdict = {
+        verdict: "act",
+        action: "approve",
+        act_text: "Keep the queue. The owner's proxy wrote this.",
+        evidence: [{ link: "https://github.com/example/repo/pull/42", quote: "Keep the queue" }],
+      };
+      const before = newEntry({
+        ...fixture.claim,
+        type: "verdict_before",
+        verdict_before: verdict,
+        verdict_before_hash: hashVerdict(verdict),
+        verdict_before_at: fixture.claim.at,
+      });
+      const launcher = join(fixture.jobDir, "omp");
+      const { kind, item, project, revision, arrived } = fixture.job.work;
+      const binding = {
+        kind,
+        item,
+        project,
+        revision: swapped ? "a".repeat(40) : revision,
+        arrived,
+      };
+      await Promise.all([
+        writeFile(
+          fixture.activeLedger,
+          insertInDay("", before.at.slice(0, 10), before.kind, renderEntry(before))
+        ),
+        writeFile(
+          fixture.jobPath,
+          JSON.stringify({ ...fixture.job, started: new Date().toISOString() })
+        ),
+        writeFile(
+          join(fixture.jobDir, "packet", "facts.json"),
+          JSON.stringify({
+            item: fixture.job.work,
+            facts: { subject: "Review", evidence: [] },
+            withheld: [],
+          })
+        ),
+        writeFile(
+          join(fixture.jobDir, "packet", "argument.json"),
+          JSON.stringify({ binding, argument: "Leave the queue in place.", entries: [] })
+        ),
+        writeFile(
+          launcher,
+          `#!${process.execPath}
 for await (const line of console) {
   const request = JSON.parse(line);
   if (!request.message.includes("Leave the queue in place.")) process.exit(1);
@@ -443,26 +481,39 @@ for await (const line of console) {
   console.log(JSON.stringify({type:"prompt_result",id:request.id,status:"completed"}));
 }
 `,
-        { mode: 0o700 }
-      ),
-    ]);
-    const result = await fixture.runResume(fixture.activeConfig, undefined, launcher);
-    expect(result.status, result.stderr).toBe(0);
-    const [saved, final, ...extra] = await openLedger(fixture.activeLedger).readDays();
-    expect(extra).toHaveLength(0);
-    expect(saved).toMatchObject({ type: "verdict_before", verdict_before: verdict });
-    expect(saved.verdict_before_hash).toMatch(/^[\da-f]{64}$/);
-    expect(saved.verdict_before_at).toBe(fixture.claim.at);
-    expect(final).toMatchObject({
-      type: "verdict",
-      verdict: "act",
-      act_text: "Keep the queue.\n\nThe owner's proxy wrote this.",
-      verdict_before: verdict,
-      verdict_before_hash: saved.verdict_before_hash,
-      verdict_before_at: saved.verdict_before_at,
+          { mode: 0o700 }
+        ),
+      ]);
+      const result = await fixture.runResume(fixture.activeConfig, undefined, launcher);
+      expect(result.status, result.stderr).toBe(0);
+      const [saved, final, ...extra] = await openLedger(fixture.activeLedger).readDays();
+      expect(extra).toHaveLength(0);
+      expect(saved).toMatchObject({ type: "verdict_before", verdict_before: verdict });
+      expect(saved.verdict_before_hash).toMatch(/^[\da-f]{64}$/);
+      expect(saved.verdict_before_at).toBe(fixture.claim.at);
+      if (swapped) {
+        expect(final).toMatchObject({
+          type: "verdict",
+          verdict: "cannot_judge",
+          cannot_judge_reason: "The late argument packet could not be read",
+          verdict_before: verdict,
+          verdict_before_hash: saved.verdict_before_hash,
+        });
+        expect(await Bun.file(join(fixture.jobDir, "reads.jsonl")).exists()).toBe(false);
+        expect(await Bun.file(join(fixture.jobDir, "omp.stderr")).exists()).toBe(false);
+        return;
+      }
+      expect(final).toMatchObject({
+        type: "verdict",
+        verdict: "act",
+        act_text: "Keep the queue.\n\nThe owner's proxy wrote this.",
+        verdict_before: verdict,
+        verdict_before_hash: saved.verdict_before_hash,
+        verdict_before_at: saved.verdict_before_at,
+      });
     });
-  });
-});
+  }
+);
 
 test.each([false, true])(
   "an expired saved question retries only if its facts were unsealed (%s)",

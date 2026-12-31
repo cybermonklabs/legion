@@ -41,6 +41,14 @@ function readEvidence(value: unknown): Evidence[] {
   });
 }
 
+function holdReason(raw: Record<string, unknown>, alwaysAsk: readonly string[]): string {
+  const reason = stringField(raw, "hold_reason");
+  if (alwaysAsk.includes(reason)) return reason;
+  const category = reason.trim().toLowerCase().replace(/\s+/g, "-");
+  if (HOLD_CATEGORIES.has(category)) return category;
+  throw new Error("A hold must name a mandatory category or an always_ask entry");
+}
+
 export function routeDeploymentRule(
   value: unknown,
   apply: (evidence: Evidence[]) => JudgeVerdict
@@ -80,13 +88,8 @@ export function parseVerdict(
         ...(selected === undefined ? {} : { selected: selected as string[] }),
       };
     }
-    case "hold": {
-      const hold_reason = stringField(raw, "hold_reason");
-      if (!HOLD_CATEGORIES.has(hold_reason) && !alwaysAsk.includes(hold_reason)) {
-        throw new Error("A hold must name a mandatory category or an always_ask entry");
-      }
-      return { verdict: "hold", hold_reason, evidence };
-    }
+    case "hold":
+      return { verdict: "hold", hold_reason: holdReason(raw, alwaysAsk), evidence };
     case "cannot_judge": {
       const cannot_judge_reason = stringField(raw, "cannot_judge_reason").trim();
       const confirmedReason = limitation?.deploymentRuleHasNoClause
@@ -114,15 +117,13 @@ export function parseLateVerdict(
     const quote = stringField(point, "quote");
     return quote.trim() && late.argument.includes(quote) ? [{ link: late.item, quote }] : [];
   });
-  const hold_reason = stringField(raw, "hold_reason").trim();
-  if (!hold_reason)
+  if (!stringField(raw, "hold_reason").trim())
     return {
       verdict: "cannot_judge",
       cannot_judge_reason: "The late hold response did not name a category or an always_ask entry",
       evidence,
     };
-  if (evidence.length > 0) return { verdict: "hold", hold_reason, evidence };
-  return parseVerdict({ ...raw, evidence }, alwaysAsk);
+  return { verdict: "hold", hold_reason: holdReason(raw, alwaysAsk), evidence };
 }
 
 export async function readFirstJudgement(

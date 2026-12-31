@@ -1,6 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field } from "./json.ts";
@@ -16,6 +15,7 @@ import {
   sameDispatchRevision,
 } from "./judge-packet.ts";
 import { JUDGE_TIMEOUT_MS, type JudgeJob } from "./judge-work.ts";
+import { matchesPacketBinding, type RequestBinding, requestBinding } from "./request-binding.ts";
 import { timestampMicros } from "./timestamp.ts";
 
 interface WithheldField {
@@ -41,6 +41,7 @@ interface FactsFile {
   withheld: WithheldField[];
 }
 interface ArgumentFile {
+  binding: RequestBinding;
   argument: string;
   entries: (WithheldField & { text: string })[];
 }
@@ -85,27 +86,19 @@ export async function prepareJudgePacket(
 ): Promise<void> {
   const packetDir = join(directory, "packet");
   if (job.work.packetDir) {
-    if (boundArrival && (job.work.kind === "questions" || job.work.kind === "approvals")) {
-      const { item } = await readJudgeFacts(job);
-      if (
-        (item.kind !== "questions" && item.kind !== "approvals") ||
-        !sameDispatchRevision(job.work, item)
-      ) {
-        throw new DispatchRevisionMoved(
-          "The replacement packet does not match the claimed arrival"
-        );
-      }
-    }
     const source = resolve(job.work.packetDir);
+    const [facts, argument] = await Promise.all([
+      readFile(join(source, "facts.json"), "utf8"),
+      readFile(join(source, "argument.json"), "utf8"),
+    ]);
+    parseJudgeFacts(facts, job.work, boundArrival);
+    parseJudgeArgument(argument, job.work);
     if (source !== packetDir) {
       await mkdir(packetDir, { recursive: true, mode: 0o700 });
-      await Promise.all(
-        ["facts.json", "argument.json"].map(async (name) => {
-          await writeFile(join(packetDir, name), await readFile(join(source, name)), {
-            mode: 0o600,
-          });
-        })
-      );
+      await Promise.all([
+        writeFile(join(packetDir, "facts.json"), facts, { mode: 0o600 }),
+        writeFile(join(packetDir, "argument.json"), argument, { mode: 0o600 }),
+      ]);
     }
     job.work.packetDir = packetDir;
     return;
@@ -114,8 +107,7 @@ export async function prepareJudgePacket(
     throw new Error("A GitHub judge needs version-bound packets from its parent");
   }
   const item = await describeDispatchItem(job.work.item);
-  const expected = boundArrival ? job.work : { ...job.work, arrived: item.arrived };
-  if (!sameDispatchRevision(expected, item)) {
+  if (!matchesPacketBinding(job.work, item)) {
     throw new DispatchRevisionMoved("The Dispatch item revision moved before judgement");
   }
   if (item.kind === "questions") item.evidence_at = decisionEvidenceCut(item);
@@ -135,6 +127,7 @@ export async function prepareJudgePacket(
   const binding = { source: item.item, id: item.id, field: "argument" };
   const packet: FactsFile = { item, facts, withheld: argument ? [binding] : [] };
   const late: ArgumentFile = {
+    binding: requestBinding(item),
     argument,
     entries: argument ? [{ ...binding, text: argument }] : [],
   };
@@ -143,30 +136,29 @@ export async function prepareJudgePacket(
     writeFile(join(packetDir, "facts.json"), JSON.stringify(packet), { mode: 0o600 }),
     writeFile(join(packetDir, "argument.json"), JSON.stringify(late), { mode: 0o600 }),
   ]);
-  if (!boundArrival) job.work.arrived = item.arrived;
-  if (item.request_seq !== undefined) job.work.request_seq = item.request_seq;
   job.work.packetDir = packetDir;
+}
+
+function parseJudgeFacts(text: string, work: JudgeJob["work"], boundArrival = false): FactsFile {
+  const packet: FactsFile = JSON.parse(text);
+  if (!matchesPacketBinding(work, packet?.item)) {
+    if (boundArrival && (work.kind === "questions" || work.kind === "approvals")) {
+      throw new DispatchRevisionMoved("The replacement packet does not match the claimed arrival");
+    }
+    throw new Error("The facts packet does not bind to the current work item and revision");
+  }
+  if (!Array.isArray(packet.facts?.evidence) || !Array.isArray(packet.withheld)) {
+    throw new Error("The facts packet is unreadable");
+  }
+  if (packet.item.kind === "questions") {
+    validateQuestionFacts(packet.facts, packet.item.arrived, packet.item.evidence_at);
+  }
+  return packet;
 }
 
 export async function readJudgeFacts(job: JudgeJob): Promise<FactsFile> {
   if (!job.work.packetDir) throw new Error("No private facts packet was supplied");
-  const packet: FactsFile = JSON.parse(
-    await readFile(join(job.work.packetDir, "facts.json"), "utf8")
-  );
-  if (
-    packet.item?.item !== job.work.item ||
-    packet.item.kind !== job.work.kind ||
-    packet.item.project !== job.work.project ||
-    !isDeepStrictEqual(packet.item.revision, job.work.revision) ||
-    !Array.isArray(packet.facts?.evidence) ||
-    !Array.isArray(packet.withheld)
-  ) {
-    throw new Error("The facts packet does not bind to the current work item and revision");
-  }
-  if (packet.item.kind === "questions") {
-    validateQuestionFacts(packet.facts, job.work.arrived, packet.item.evidence_at);
-  }
-  return packet;
+  return parseJudgeFacts(await readFile(join(job.work.packetDir, "facts.json"), "utf8"), job.work);
 }
 
 export async function prepareJudgeInputs(
@@ -204,13 +196,21 @@ export async function prepareJudgeInputs(
   return { item, facts };
 }
 
-export async function readJudgeArgument(job: JudgeJob): Promise<ArgumentFile> {
-  if (!job.work.packetDir) throw new Error("No private argument packet was supplied");
-  const packet: ArgumentFile = JSON.parse(
-    await readFile(join(job.work.packetDir, "argument.json"), "utf8")
-  );
-  if (typeof packet.argument !== "string" || !Array.isArray(packet.entries)) {
+function parseJudgeArgument(text: string, work: JudgeJob["work"]): ArgumentFile {
+  const packet: ArgumentFile = JSON.parse(text);
+  if (typeof packet?.argument !== "string" || !Array.isArray(packet.entries)) {
     throw new Error("The argument packet is unreadable");
   }
+  if (!matchesPacketBinding(work, packet.binding)) {
+    throw new Error("The argument packet does not bind to the current work item and revision");
+  }
   return packet;
+}
+
+export async function readJudgeArgument(job: JudgeJob): Promise<ArgumentFile> {
+  if (!job.work.packetDir) throw new Error("No private argument packet was supplied");
+  return parseJudgeArgument(
+    await readFile(join(job.work.packetDir, "argument.json"), "utf8"),
+    job.work
+  );
 }

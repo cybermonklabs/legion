@@ -80,7 +80,8 @@ export async function startJudge(
   input: unknown,
   config: ProxyConfig,
   preparePackets?: PreparePackets,
-  ledgerOverride?: string
+  ledgerOverride?: string,
+  started = new Date().toISOString()
 ): Promise<RunningJudge> {
   const work = readWork(input);
   if (work.kind === "approvals" || work.kind === "questions") {
@@ -125,10 +126,9 @@ export async function startJudge(
     ...(ledgerOverride !== undefined
       ? { standaloneLedgerBase: normalizeLedgerRef(config.ledger) }
       : {}),
-    started: new Date().toISOString(),
+    started,
   };
   await prepareJudgePacket(job, config.owner.email, judgeDirectory(job.session));
-  job.started = new Date().toISOString();
   await storeJob(job);
   const claim = await ledger.append(
     newEntry({ ...judgeFields(job), type: "judging", state: "judging", standalone }),
@@ -200,28 +200,26 @@ export async function resumeJudge(
   job.configPath = current.path;
   job.ledger = ledger;
   delete job.standaloneLedgerBase;
-  const expiredAfterFirstVerdict =
-    latest.type === "verdict_before" && Date.parse(job.started) + JUDGE_TIMEOUT_MS <= Date.now();
   if (
-    !expiredAfterFirstVerdict &&
+    Date.parse(job.started) + JUDGE_TIMEOUT_MS > Date.now() &&
     !stopIsCurrent(records) &&
     effectiveMode(current, records, work.kind, work.project) !== "off"
   ) {
-    const path = work.packetDir;
-    if (
-      !path ||
-      !(await Bun.file(join(path, "facts.json")).exists()) ||
-      !(await Bun.file(join(path, "argument.json")).exists())
-    ) {
-      try {
+    try {
+      const path = work.packetDir;
+      if (
+        !path ||
+        !(await Bun.file(join(path, "facts.json")).exists()) ||
+        !(await Bun.file(join(path, "argument.json")).exists())
+      ) {
         work.packetDir = await preparePackets?.();
-        await prepareJudgePacket(job, current.owner.email, judgeDirectory(session), {
-          boundArrival: true,
-        });
-      } catch (error) {
-        if (latest.type !== "verdict_before") throw error;
-        delete work.packetDir;
       }
+      await prepareJudgePacket(job, current.owner.email, judgeDirectory(session), {
+        boundArrival: true,
+      });
+    } catch (error) {
+      if (latest.type !== "verdict_before") throw error;
+      delete work.packetDir;
     }
   }
   await storeJob(job);

@@ -10,6 +10,7 @@ import {
 import { datedSection, markdownLines, readMarkedEntries } from "./entry-format.ts";
 import { type DispatchLedgerDeps, dispatchBackend } from "./ledger-dispatch.ts";
 import { fileBackend } from "./ledger-file.ts";
+import { sameRequestInstance } from "./request-binding.ts";
 
 export type { DispatchLedgerDeps };
 
@@ -73,10 +74,6 @@ function entriesOf(backend: LedgerBackend, snapshot: LedgerSnapshot, day: string
   });
 }
 
-function sameItem(a: ProxyEntry, b: ProxyEntry): boolean {
-  return a.item === b.item && a.kind === b.kind && isDeepStrictEqual(a.revision, b.revision);
-}
-
 function ordered(entries: ProxyEntry[]): ProxyEntry[] {
   return entries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
 }
@@ -103,7 +100,7 @@ export function createLedger(backend: LedgerBackend): Ledger {
     async append(input, options) {
       const entry = parseEntry(input);
       const history = entry.item ? await readDays() : [];
-      const first = history.find((record) => sameItem(record, entry));
+      const first = history.find((record) => sameRequestInstance(record, entry));
       const day = (first?.arrived ?? first?.at ?? entry.arrived ?? entry.at).slice(0, 10);
       for (let attempt = 0; attempt < 5; attempt++) {
         const snapshot = await backend.read(day);
@@ -118,7 +115,7 @@ export function createLedger(backend: LedgerBackend): Ledger {
           return existing;
         }
         if (options?.ifLatest !== undefined) {
-          const latest = ordered(records).findLast((record) => sameItem(record, entry));
+          const latest = ordered(records).findLast((record) => sameRequestInstance(record, entry));
           if ((latest?.id ?? null) !== options.ifLatest)
             throw new LedgerConflictError(`Ledger claim conflict for ${entry.item}`);
         }
@@ -151,7 +148,7 @@ export function createLedger(backend: LedgerBackend): Ledger {
       const latest: ProxyEntry[] = [];
       for (const entry of await readDays(undefined, new Date(cutoff).toISOString().slice(0, 10))) {
         if (!entry.item || Date.parse(entry.at) > cutoff) continue;
-        const index = latest.findIndex((older) => sameItem(older, entry));
+        const index = latest.findIndex((older) => sameRequestInstance(older, entry));
         if (index < 0) latest.push(entry);
         else latest[index] = entry;
       }

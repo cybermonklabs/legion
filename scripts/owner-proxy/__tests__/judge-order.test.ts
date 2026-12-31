@@ -345,7 +345,7 @@ test("a quoted late hold keeps the model's category spelling", async () => {
   const late = await readRevisionJudgement(async () => reply, [], { argument: quote, item });
   expect(late.verdict).toEqual({
     verdict: "hold",
-    hold_reason: "outside account",
+    hold_reason: "outside-account",
     evidence: [{ link: item, quote }],
   });
 });

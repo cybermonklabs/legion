@@ -30,6 +30,7 @@ const revisedQuestion = "Can we keep the existing queue after the capacity revie
 const sensitive = "The proposed step opens an outside account.";
 const title = "Build queue selection";
 const currentPrinciple = "Prefer the existing build queue while it has capacity.";
+const alwaysAsk = "approve a purchase over the configured limit";
 const answer = {
   verdict: "act",
   action: "answer",
@@ -50,8 +51,11 @@ const fixtures: {
   lateHold: boolean;
   holdQuote?: string;
   holdReason?: string;
+  alwaysAsk?: string[];
   lateFailureReason?: string;
   changeDuringFacts?: "edit" | "hand-back";
+  approvalScenario?: "intact" | "omitted" | "blank" | "hand-back-after-verdict";
+  measurePreparation?: boolean;
 }[] = [
   {
     name: "ordinary question",
@@ -82,6 +86,23 @@ const fixtures: {
     lateHold: false,
     changeDuringFacts: "hand-back",
   },
+  ...(["intact", "omitted", "blank", "hand-back-after-verdict"] as const).map(
+    (approvalScenario) => ({
+      name: `an approval with ${approvalScenario}`,
+      currentTitle: title,
+      createdAt: "2026-01-01T23:00:00.000Z",
+      label: "Keep the existing queue",
+      lateHold: false,
+      approvalScenario,
+    })
+  ),
+  {
+    name: "packet preparation in the deadline",
+    currentTitle: title,
+    label: "Keep the existing queue",
+    lateHold: false,
+    measurePreparation: true,
+  },
   { name: "option label", currentTitle: title, label: sensitive, lateHold: false },
   { name: "mandatory hold", currentTitle: title, label: "Keep the existing queue", lateHold: true },
   {
@@ -99,11 +120,36 @@ const fixtures: {
     holdQuote: "This sentence never appeared in the argument.",
   },
   {
-    name: "mandatory hold with an unmatched category",
+    name: "mandatory hold with a category written with spaces",
     currentTitle: title,
     label: "Keep the existing queue",
     lateHold: true,
     holdReason: "outside account",
+  },
+  {
+    name: "arbitrary hold reason with a real argument quote",
+    currentTitle: title,
+    label: "Keep the existing queue",
+    lateHold: true,
+    holdReason: "unfamiliar technology",
+    lateFailureReason: "The late judgement response was unreadable or incomplete",
+  },
+  {
+    name: "the exact configured hold reason with a real argument quote",
+    currentTitle: title,
+    label: "Keep the existing queue",
+    lateHold: true,
+    alwaysAsk: [alwaysAsk],
+    holdReason: alwaysAsk,
+  },
+  {
+    name: "a prefix of the configured hold reason with a real argument quote",
+    currentTitle: title,
+    label: "Keep the existing queue",
+    lateHold: true,
+    alwaysAsk: [alwaysAsk],
+    holdReason: "approve a purchase",
+    lateFailureReason: "The late judgement response was unreadable or incomplete",
   },
   ...[
     ["refused late response", "The late judgement response did not complete"],
@@ -134,7 +180,9 @@ test.each(fixtures)(
       const launcher = join(directory, "omp");
       const change = fixture.changeDuringFacts;
       const transition = join(directory, "dispatch-updated");
-      const approval = change === "hand-back";
+      const approvalScenario = fixture.approvalScenario;
+      const approval = change === "hand-back" || approvalScenario !== undefined;
+      const preparing = join(directory, "prepare-start");
       const lateQuestion = change === "edit" ? revisedQuestion : sensitive;
       const modelAnswer = approval
         ? { ...answer, action: "approve" }
@@ -154,6 +202,7 @@ test.each(fixtures)(
             deployments: "off",
           },
           ledger,
+          always_ask: fixture.alwaysAsk,
         })
       );
       const ask = {
@@ -179,11 +228,14 @@ const url = new URL(Bun.argv[Bun.argv.indexOf("--path") + 1], "http://localhost"
 const asOf = url.searchParams.get("as_of");
 const beforeOpening = asOf !== null && Date.parse(asOf) < Date.parse(${JSON.stringify(arrived)});
 const change = ${JSON.stringify(change)};
+const approvalScenario = ${JSON.stringify(approvalScenario)};
 const transition = Bun.file(${JSON.stringify(transition)});
-const moved = change !== undefined && await transition.exists();
+const moved = (change !== undefined || approvalScenario === "hand-back-after-verdict") && await transition.exists();
 const ask = ${JSON.stringify(ask)};
 let result;
 if (url.pathname === "/api/v1/asks/${askId}") {
+  if (asOf !== null && approvalScenario === "omitted") delete ask.question;
+  if (asOf !== null && approvalScenario === "blank") ask.question = "  ";
   const atChangedRequest = asOf === null || Date.parse(asOf) >= Date.parse(${JSON.stringify(movedAt)});
   result = { ask: moved && change === "edit" && atChangedRequest
     ? { ...ask, edited_at: ${JSON.stringify(movedAt)}, question: ${JSON.stringify(revisedQuestion)} }
@@ -209,6 +261,9 @@ else if (url.pathname === "/api/v1/issues/TEST-42/asks") result = [
 ];
 else if (url.pathname === "/api/v1/issues/TEST-42/comments") {
   const comment = ${JSON.stringify(newEvidence)};
+  if (${!!fixture.measurePreparation}) {
+    await Bun.write(${JSON.stringify(preparing)}, String(Date.now()));
+  }
   result = change && (asOf === null || Date.parse(asOf) >= Date.parse(comment.created_at))
     ? [comment] : [];
   if (change && !moved) await Bun.write(transition, "updated");
@@ -276,15 +331,18 @@ for await (const line of console) {
     for (const name of ["owner_proxy_facts", "dispatch_decision_support", "owner_proxy_instructions"])
       await tools.get(name).execute();
     if (scenario === "unreadable late packet") await Bun.write("packet/argument.json", "{");
-    if (scenario === "empty packet without a completed late response")
-      await Bun.write("packet/argument.json", JSON.stringify({argument:"",entries:[]}));
+    if (scenario === "empty packet without a completed late response") {
+      const { binding } = await Bun.file("packet/argument.json").json();
+      await Bun.write("packet/argument.json", JSON.stringify({binding,argument:"",entries:[]}));
+    }
     reply = ${JSON.stringify(modelAnswer)};
   } else {
     if (scenario === "refused late response" || scenario === "empty packet without a completed late response") {
       console.log(JSON.stringify({type:"response",id:request.id,success:false,error:"Synthetic refusal"}));
       continue;
     }
-    if (!request.message.includes(${JSON.stringify(lateQuestion)})) throw new Error("Missing late argument");
+    if (!["an approval with omitted", "an approval with blank"].includes(scenario) && !request.message.includes(${JSON.stringify(lateQuestion)}))
+      throw new Error("Missing late argument");
     if (scenario === "malformed late response") {
       console.log(JSON.stringify({type:"message_end",message:{role:"assistant",content:[{type:"text",text:'{"verdict":'}]}}));
       console.log(JSON.stringify({type:"prompt_result",id:request.id,status:"completed"}));
@@ -319,9 +377,9 @@ const config = loadConfig(${JSON.stringify(config)});
 const ledger = openLedger(config.ledger);
 const found = await ledger.append(newEntry({ type:"found", kind:"questions", item:${JSON.stringify(item)},
   project:"TEST", revision:${JSON.stringify(fixture.createdAt ? arrived : null)}, mode:"shadow",
-  arrived:${JSON.stringify(fixture.createdAt ?? arrived)}, state:"open",
+  arrived:${JSON.stringify(arrived)}, state:"open",
   session:"fixture-session", actor:"fixture-parent" }));
-const keepAlive = setTimeout(() => { throw new Error("Judge did not return"); }, 20_000);
+const keepAlive = setTimeout(() => { throw new Error("Judge did not return"); }, 55_000);
 try {
   const running = await startJudge({ ...found, entry_id:found.id, free_at:null }, config);
   const result = await running.completion;
@@ -333,21 +391,57 @@ try {
   clearTimeout(keepAlive);
 }
 `;
-      const command = change
-        ? [process.execPath, cli, "judge", "--config", config, "--item", item, "--ledger", ledger]
-        : [process.execPath, "--eval", code];
-      const child = Bun.spawnSync(command, {
-        env: {
-          ...process.env,
-          PATH: `${directory}:${process.env.PATH}`,
-          XDG_STATE_HOME: directory,
-          OWNER_PROXY_OMP: launcher,
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: 24_000,
-      });
+      const command =
+        change || approvalScenario
+          ? [process.execPath, cli, "judge", "--config", config, "--item", item, "--ledger", ledger]
+          : [process.execPath, "--eval", code];
+      function invoke() {
+        return Bun.spawnSync(command, {
+          env: {
+            ...process.env,
+            PATH: `${directory}:${process.env.PATH}`,
+            XDG_STATE_HOME: directory,
+            OWNER_PROXY_OMP: launcher,
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 60_000,
+        });
+      }
+      const child = invoke();
+      if (approvalScenario === "omitted" || approvalScenario === "blank") {
+        expect(child.exitCode, child.stdout.toString()).toBe(1);
+        expect(JSON.parse(child.stdout.toString()).error).toContain("has no readable wording");
+        expect(await openLedger(ledger).readDays()).toEqual([]);
+        return;
+      }
       expect(child.exitCode, `${child.stdout.toString()}\n${child.stderr.toString()}`).toBe(0);
+      if (approvalScenario) {
+        const first = JSON.parse(child.stdout.toString()).entry;
+        expect(first).toMatchObject({ type: "verdict", verdict: "act", request_seq: 2 });
+        if (approvalScenario === "hand-back-after-verdict") {
+          await Bun.write(transition, "handed back after first verdict");
+          const next = invoke();
+          expect(next.exitCode, `${next.stdout.toString()}\n${next.stderr.toString()}`).toBe(0);
+          const second = JSON.parse(next.stdout.toString()).entry;
+          expect(second).toMatchObject({
+            type: "verdict",
+            verdict: "act",
+            request_seq: 3,
+            arrived: movedAt,
+            revision: first.revision,
+          });
+          expect(second.judge_session).not.toBe(first.judge_session);
+          const rows = (await openLedger(ledger).readDays()).filter(
+            (row) => row.type === "verdict"
+          );
+          expect(rows.map((row) => [row.id, row.request_seq])).toEqual([
+            [first.id, 2],
+            [second.id, 3],
+          ]);
+        }
+        return;
+      }
       if (change) {
         const { entry } = JSON.parse(child.stdout.toString());
         const root = join(directory, "legion", "owner-proxy", "judges", entry.judge_session);
@@ -396,6 +490,13 @@ try {
       expect(before.verdict_before).toMatchObject(answer);
       expect(final.verdict_before_hash).toBe(before.verdict_before_hash);
       expect(final.arrived).toBe(arrived);
+      if (fixture.measurePreparation) {
+        const prepareStart = Number(await Bun.file(preparing).text());
+        const root = join(directory, "legion", "owner-proxy", "judges", final.judge_session);
+        const { deadline } = await Bun.file(join(root, "decision-request.json")).json();
+        expect(prepareStart).toBeGreaterThan(0);
+        expect(deadline - prepareStart).toBeLessThan(20 * 60_000);
+      }
       const firstPacket = reads.find(
         (read: { name: string }) => read.name === "owner_proxy_facts"
       ).value;
@@ -428,7 +529,7 @@ try {
         });
         expect(final).toMatchObject(
           fixture.holdQuote === undefined
-            ? { ...hold, hold_reason: fixture.holdReason ?? hold.hold_reason }
+            ? { ...hold, hold_reason: fixture.alwaysAsk?.[0] ?? hold.hold_reason }
             : {
                 verdict: "hold",
                 hold_reason: hold.hold_reason,
@@ -448,5 +549,5 @@ try {
       await rm(directory, { recursive: true, force: true });
     }
   },
-  30_000
+  125_000
 );

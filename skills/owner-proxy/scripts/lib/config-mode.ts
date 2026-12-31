@@ -19,16 +19,20 @@ export function effectiveModeResult(
   const mode = projectMode ?? config.kinds[kind];
   if (mode !== "decide") return { mode };
 
-  const modeProject = projectMode === undefined ? undefined : project;
-  let shadowRound: ProxyEntry | undefined;
+  let ownerRound: ProxyEntry | undefined;
+  let projectRound: ProxyEntry | undefined;
   let historicalRound: ProxyEntry | undefined;
   let ownerHold: ProxyEntry | undefined;
   let projectHold: ProxyEntry | undefined;
   for (const record of records) {
     if (record.kind !== kind) continue;
     if (record.type === "round") {
-      if (record.measurement === "shadow" && record.project === modeProject) {
-        shadowRound = latest(shadowRound, record);
+      if (record.measurement === "shadow") {
+        if (record.project === undefined) {
+          ownerRound = latest(ownerRound, record);
+        } else if (record.project === project) {
+          projectRound = latest(projectRound, record);
+        }
       }
       if (record.measurement === "historical" && record.project === undefined) {
         historicalRound = latest(historicalRound, record);
@@ -42,7 +46,7 @@ export function effectiveModeResult(
     }
   }
 
-  const round = shadowRound;
+  const round = projectRound ?? ownerRound;
   if (!round) return { mode: "shadow", reason: "No measured shadow round for this kind" };
   if (round.state !== "met") {
     return {
@@ -93,7 +97,7 @@ export function effectiveModeResult(
       reason: "Requires a met result from the latest owner-wide historical round",
     };
   }
-  return { mode: "decide", scope: modeProject === undefined ? "owner" : "project" };
+  return { mode: "decide", scope: projectRound ? "project" : "owner" };
 }
 
 export function effectiveMode(

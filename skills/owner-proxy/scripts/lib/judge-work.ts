@@ -1,8 +1,8 @@
-import { isDeepStrictEqual } from "node:util";
 import type { Mode } from "./config.ts";
 import { type ProxyEntry, utcTime } from "./entry.ts";
 import { asObject } from "./json.ts";
 import type { Revision } from "./judge-packet.ts";
+import { sameRequestInstance } from "./request-binding.ts";
 
 export { stopIsCurrent } from "./ledger.ts";
 
@@ -16,6 +16,7 @@ export interface JudgeWork {
   entry_id: string | null;
   revision: Revision;
   arrived: string;
+  revision_arrived?: string;
   request_seq?: number;
   free_at: string | null;
   project: string;
@@ -83,6 +84,9 @@ export function readWork(value: unknown): JudgeWork {
     project,
     mode,
     arrived: utcTime(arrived, "arrived"),
+    ...(raw.revision_arrived === undefined
+      ? {}
+      : { revision_arrived: utcTime(raw.revision_arrived, "revision_arrived") }),
     ...(typeof requestSeq === "number" ? { request_seq: requestSeq } : {}),
     free_at: free_at === null ? null : utcTime(free_at, "free_at"),
     ...(slot === undefined ? {} : { slot }),
@@ -91,11 +95,7 @@ export function readWork(value: unknown): JudgeWork {
 }
 
 export function matchesWork(entry: ProxyEntry, work: JudgeWork) {
-  return (
-    entry.kind === work.kind &&
-    entry.item === work.item &&
-    isDeepStrictEqual(entry.revision, work.revision)
-  );
+  return sameRequestInstance(entry, work);
 }
 
 export function judgeFields(job: JudgeJob): Record<string, unknown> {
@@ -107,6 +107,7 @@ export function judgeFields(job: JudgeJob): Record<string, unknown> {
     project,
     mode,
     arrived,
+    revision_arrived: job.work.revision_arrived,
     request_seq: job.work.request_seq,
     free_at,
     slot,

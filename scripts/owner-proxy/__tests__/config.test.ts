@@ -413,12 +413,15 @@ test("a shadow round and its acknowledgement must identify the report", () => {
   ).toBe("shadow");
 });
 
-test("an explicit decide override requires a project shadow round", () => {
+test("an explicit decide uses the owner round until a project round exists", () => {
   const owner = round();
   const local = round({ project: "LOCAL", state: "unmet" });
   const loaded = config(base + projects);
   const ownerRecords = [historicalRound(), owner, report(owner)];
-  expect(effectiveMode(loaded, ownerRecords, "approvals", "LOCAL")).toBe("shadow");
+  expect(effectiveModeResult(loaded, ownerRecords, "approvals", "LOCAL")).toStrictEqual({
+    mode: "decide",
+    scope: "owner",
+  });
   expect(effectiveMode(loaded, [...ownerRecords, local, report(local)], "approvals", "LOCAL")).toBe(
     "shadow"
   );
@@ -431,24 +434,24 @@ test("an explicit decide override requires a project shadow round", () => {
   expect(effectiveMode(loaded, ownerRecords, "approvals", "CLOSED")).toBe("off");
 });
 
-test("a project that inherits a kind's mode uses the owner shadow round", () => {
+test("a project round overrides the owner round even when the mode is inherited", () => {
   const owner = round();
   const local = round({ project: "INHERITED", state: "unmet" });
   const loaded = config(base + projects);
   const records = [historicalRound(), local, report(local), owner, report(owner)];
-  expect(effectiveModeResult(loaded, records, "approvals", "INHERITED")).toStrictEqual({
-    mode: "decide",
-    scope: "owner",
+  expect(effectiveModeResult(loaded, records, "approvals", "INHERITED")).toMatchObject({
+    mode: "shadow",
+    reason: "Latest shadow round is unmet",
   });
   const localOnly = round({ project: "INHERITED" });
   expect(
-    effectiveMode(
+    effectiveModeResult(
       loaded,
       [historicalRound(), localOnly, report(localOnly)],
       "approvals",
       "INHERITED"
     )
-  ).toBe("shadow");
+  ).toStrictEqual({ mode: "decide", scope: "project" });
 });
 
 test("a met project round can enable its own decide override while the owner is in shadow", () => {

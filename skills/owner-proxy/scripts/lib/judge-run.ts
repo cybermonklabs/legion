@@ -84,7 +84,9 @@ async function runJudge(session: string) {
       return;
     }
     let initialReads = stringField(first, "initial_reads");
-    if (first && work.kind === "questions") requireSavedQuestionFacts(initialReads, work.arrived);
+    if (first && work.kind === "questions") {
+      requireSavedQuestionFacts(initialReads, work.revision_arrived ?? work.arrived);
+    }
     const inputs =
       timeout() > 0 && work.packetDir
         ? await prepareJudgeInputs(directory, job, config, records)

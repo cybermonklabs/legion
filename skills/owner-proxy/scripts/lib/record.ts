@@ -2,14 +2,10 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { loadConfig } from "./config.ts";
 import { type ProxyEntry, parseEntry } from "./entry.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
+import { sameRequestInstance } from "./request-binding.ts";
 
 export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyEntry[]) {
-  const matching = records.filter(
-    (record) =>
-      record.item === entry.item &&
-      record.kind === entry.kind &&
-      isDeepStrictEqual(record.revision, entry.revision)
-  );
+  const matching = records.filter((record) => sameRequestInstance(record, entry));
   const session = entry.judge_session ?? entry.session;
   const first = matching.findLast(
     (record) =>
