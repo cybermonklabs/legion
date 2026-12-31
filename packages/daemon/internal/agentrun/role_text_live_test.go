@@ -1,6 +1,7 @@
 package agentrun_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,7 +16,8 @@ import (
 
 // TestAChangedRoleTextReachesARunningConversationOfCodex runs the real Codex behind its real adapter against a
 // model that only keeps what Codex asks: a release changes the text of a role, and the next start goes on in the
-// same conversation. It skips without LEGION_TEST_CODEX_ACP (TestOwnTurnsOnCodex).
+// same conversation. The adapter asks another model for the conversation's title, and that request has no role text.
+// It skips without LEGION_TEST_CODEX_ACP (TestOwnTurnsOnCodex).
 func TestAChangedRoleTextReachesARunningConversationOfCodex(t *testing.T) {
 	install := os.Getenv("LEGION_TEST_CODEX_ACP")
 	if install == "" {
@@ -45,7 +47,8 @@ func TestAChangedRoleTextReachesARunningConversationOfCodex(t *testing.T) {
 		}
 	}))
 	t.Cleanup(model.Close)
-	r := liveCodex(t, install, model.URL, "no-key", "gpt-5.4-nano")
+	const own = "gpt-5.4-nano"
+	r := liveCodex(t, install, model.URL, "no-key", own)
 	role := filepath.Join(r.dir, "role.md")
 	first, err := os.ReadFile(role)
 	if err != nil {
@@ -66,7 +69,11 @@ func TestAChangedRoleTextReachesARunningConversationOfCodex(t *testing.T) {
 		mu.Lock()
 		requests := 0
 		for _, request := range asked {
-			if !strings.Contains(request, question) {
+			var to struct{ Model string }
+			if err := json.Unmarshal([]byte(request), &to); err != nil {
+				t.Fatal(err)
+			}
+			if to.Model != own || !strings.Contains(request, question) {
 				continue
 			}
 			requests++
