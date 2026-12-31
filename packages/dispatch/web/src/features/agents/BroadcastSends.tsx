@@ -21,11 +21,18 @@ import {
 import { deliveryOutcomeState } from "../conversation/delivery";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
+import {
+  endedWithoutVerdict,
+  SendExpiredError,
+  SendInterruptedError,
+  SendStoppedError,
+  stoppedWriteNote,
+  type Unseen,
+} from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { EVERY_WRITE } from "../writes/write-groups";
 import { useWriteSelection, useWrites } from "../writes/write-store";
-import { DISCARD_LABEL } from "../writes/write-words";
+import { DISCARD_LABEL, SEND_KIND_WORDS } from "../writes/write-words";
 import {
   type BroadcastSend,
   type BroadcastSendRow,
@@ -101,17 +108,22 @@ function deliveriesText(states: readonly (DeliveryAttemptState | undefined)[]): 
   return "";
 }
 
+function lateText(unseen: Unseen | undefined, count: string): string {
+  const still = `Still sending to ${count} — Dispatch has not confirmed it yet. It keeps trying`;
+  return unseen === "elsewhere"
+    ? `${still}. The broadcast can be delivered a second time if the first try was.`
+    : `${still}, and the broadcast is made once.`;
+}
+
 function endedReason(error: Error, count: string): string {
-  if (error instanceof SendInterruptedError) {
-    return error.message;
-  }
-  if (error instanceof SendExpiredError) {
-    return `Sending to ${count} ended: ${error.message}`;
-  }
-  if (error instanceof SendStoppedError) {
-    return `Stopped sending to ${count}: ${error.message}`;
-  }
-  return `Could not send to ${count}: ${error.message}`;
+  const refused = `Could not send to ${count}: ${error.message}`;
+  if (!endedWithoutVerdict(error)) return refused;
+  const { made, what } = SEND_KIND_WORDS.message;
+  const note = stoppedWriteNote(what, made, { method: "POST", stopped: error });
+  if (error instanceof SendInterruptedError) return note;
+  if (error instanceof SendExpiredError) return `Sending to ${count} ended: ${note}`;
+  if (error instanceof SendStoppedError) return `Stopped sending to ${count}: ${note}`;
+  return `${refused}. ${note}`;
 }
 
 export function BroadcastSends({
@@ -158,7 +170,7 @@ export function BroadcastSends({
                 ) : row.status === "sending" ? (
                   `Sending to ${count}…`
                 ) : row.status === "late" ? (
-                  `Still sending to ${count} — Dispatch has not confirmed it yet. It keeps trying, and the broadcast is made once.`
+                  lateText(row.unseen, count)
                 ) : row.status === "failed" ? (
                   endedReason(row.error, count)
                 ) : (
@@ -230,7 +242,7 @@ export function BroadcastSends({
                   >
                     Restore draft
                   </Button>
-                  {row.error instanceof SendStoppedError ? (
+                  {endedWithoutVerdict(row.error) ? (
                     <Button
                       data-acts-at-once=""
                       onClick={(event) => {

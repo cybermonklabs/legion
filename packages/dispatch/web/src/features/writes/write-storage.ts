@@ -9,6 +9,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import {
+  isKeyOfAnotherRequest,
   keySpent,
   leftOpenBy,
   SendAnewError,
@@ -164,7 +165,8 @@ export function refusalFrom(
   unseen?: Unseen
 ): Error {
   const refusal = rebuiltRefusal(kept, key, carried, now, unseen);
-  return unseen === undefined ? refusal : leftOpenBy(refusal, unseen);
+  const open = isKeyOfAnotherRequest(refusal) ? "elsewhere" : unseen;
+  return open === undefined ? refusal : leftOpenBy(refusal, open);
 }
 
 function rebuiltRefusal(

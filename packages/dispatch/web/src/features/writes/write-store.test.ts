@@ -166,7 +166,10 @@ const spec = new File(["spec body"], "spec.md", { type: "text/markdown" });
 const once = new File(["spec body"], "once.bin", { type: "application/octet-stream" });
 
 const unavailable = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
-const verdict = new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
+const verdict = new ApiError(409, {
+  code: "STATUS_REFUSED",
+  error: "the status cannot change now",
+});
 
 function storeOf(tab = keptTab(), login = "alice", files = memoryFiles()) {
   return {
@@ -2122,17 +2125,21 @@ test("a resent DELETE that goes under its key is refused by a 404, since its key
 const forbidden = (beforeKey: boolean) =>
   new ApiError(403, { code: "FORBIDDEN", error: "not yours" }, undefined, undefined, beforeKey);
 
-test("only a send that got no answer leaves a write open, and only a refusal from before its key was looked up keeps it open", async () => {
+test("a write stays open after a send that got no answer, until a handler refuses it under its key, and after an answer that its key is another write's", async () => {
   await onFakeClock(async () => {
     const slowDown = new ApiError(429, { code: "RATE_LIMITED", error: "slow down" });
+    const keyReused = () =>
+      new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
     const cases = [
-      { answers: [dropped(), forbidden(true)], open: true },
-      { answers: [dropped(), forbidden(false)], open: false },
-      { answers: [unavailable, forbidden(true)], open: true },
-      { answers: [slowDown, forbidden(true)], open: false },
-      { answers: [slowDown, dropped(), forbidden(true)], open: true },
-    ];
-    for (const { answers, open } of cases) {
+      { answers: [dropped(), forbidden(true)], unseen: "under-key" },
+      { answers: [dropped(), forbidden(false)], unseen: undefined },
+      { answers: [unavailable, forbidden(true)], unseen: "under-key" },
+      { answers: [slowDown, forbidden(true)], unseen: undefined },
+      { answers: [slowDown, dropped(), forbidden(true)], unseen: "under-key" },
+      { answers: [keyReused()], unseen: "elsewhere" },
+      { answers: [dropped(), keyReused()], unseen: "elsewhere" },
+    ] as const;
+    for (const { answers, unseen } of cases) {
       const { writes } = storeOf();
       const left = [...answers];
       const ended = statusWrite(writes, () => Promise.reject(left.shift())).catch(
@@ -2140,8 +2147,9 @@ test("only a send that got no answer leaves a write open, and only a refusal fro
       );
       await tick(10_000);
       expect(left).toEqual([]);
-      expect(refusedByDispatch(await ended), JSON.stringify(answers)).toBe(!open);
-      expect(row(writes)?.unseen).toBe(open ? "under-key" : undefined);
+      const refused = refusedByDispatch(await ended);
+      expect(refused, JSON.stringify(answers)).toBe(unseen === undefined);
+      expect(row(writes)?.unseen).toBe(unseen);
     }
   });
 });

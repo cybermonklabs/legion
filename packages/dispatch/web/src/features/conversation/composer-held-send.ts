@@ -29,7 +29,7 @@ interface HeldSendInput {
   readonly formRef: RefObject<HTMLFormElement | null>;
   readonly inline: boolean;
   readonly onClose: (byReader: boolean) => void;
-  readonly onSent: (answer: unknown) => unknown;
+  readonly onSent: (answer: unknown, byReader: boolean) => unknown;
   readonly outgoing: ComposerSend;
   readonly outlined: boolean;
   readonly sending: boolean;
@@ -62,7 +62,7 @@ export function createHeldSend({
     }
     finishingRetry.current = null;
     clearDraft();
-    pressThroughReads(client, press, () => onSent(answer));
+    pressThroughReads(client, press, () => onSent(answer, press !== null));
     if (!inline && sentEdit === undefined && !outlined) onClose(false);
   };
   const stopHeldComposerInput = (event: SyntheticEvent) => {

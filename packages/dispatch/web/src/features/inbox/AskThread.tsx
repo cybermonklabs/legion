@@ -85,6 +85,7 @@ import {
 import { useQuestionLabel } from "./question-label";
 import {
   clearReplyDraft,
+  replyDraft,
   setReplyDraft,
   useReplyDraft,
   useReplyDraftSelected,
@@ -283,12 +284,14 @@ export function replyRefusal(reply: {
 
 export function AskReplyComposer({
   ask,
+  onSent,
   quoteKey,
   reaches,
   takeQuoteFocus,
   uploadOwner,
 }: {
   ask: Ask;
+  onSent?: (() => void) | undefined;
   quoteKey?: MutationKey;
   reaches?: { readonly thread: AskRead | undefined };
   takeQuoteFocus?: () => boolean;
@@ -328,16 +331,18 @@ export function AskReplyComposer({
     if (clearReplyDraft(press.ask.id, press.text)) {
       resetTextareaHistory(sharedDraftKey({ askId: press.ask.id, store: "reply" }), "");
     }
+    if (replyDraft(press.ask.id) === "") onSent?.();
     void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
   };
   const options: OutstandingAnswerWriteOptions<Comment, ReplyPress> = {
     drawnFor: replySubject(ask.id),
     label: (press) => `Reply on “${press.questionWords}”`,
     made: REPLY_WORDS.made,
-    onKeptSuccess: (comment) => {
+    onKeptSuccess: (comment, _write, retriedHere) => {
       if (comment !== null && clearReplyDraft(ask.id, comment.body)) {
         resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "reply" }), "");
       }
+      if (retriedHere !== undefined && replyDraft(ask.id) === "") onSent?.();
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
     },
     refreshesUnanswered: (press) => press.inboxSend,

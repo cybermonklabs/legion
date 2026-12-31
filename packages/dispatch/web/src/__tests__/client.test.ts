@@ -29,6 +29,7 @@ import {
   type UploadImplementation,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
+import type { BroadcastRead, BroadcastSummary } from "../api/types";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { readsInFlight } from "../lib/read-observation";
 import { onFakeClock, settle } from "./fake-clock";
@@ -1620,6 +1621,31 @@ test("API client reaches an agent conversation's artifacts under the agent's ses
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["POST", "/api/v1/agents/ses%2F1/artifacts"],
     ["GET", "/api/v1/agents/ses%2F1/artifacts/shot-png"],
+  ]);
+});
+
+test("API client reads the broadcasts' page as its rows, and one broadcast by its id", async () => {
+  const sent = {
+    author: { id: "alice", kind: "user" },
+    body: "The build is green.",
+    created_at: "2026-09-10T00:00:00Z",
+    delivery: "steer",
+    id: "broadcast-1",
+  };
+  const listed: BroadcastSummary = { ...sent, recipients: 2, replies: 1 };
+  const opened: BroadcastRead = { ...sent, recipients: [] };
+  const stub = stubFetch(({ path }) =>
+    Response.json(
+      path === "/api/v2/broadcasts" ? { items: [listed], total: 1, limit: 50, offset: 0 } : opened
+    )
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.listBroadcasts()).toEqual([listed]);
+  expect(await api.getBroadcast("broadcast-1")).toEqual(opened);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/broadcasts",
+    "/api/v2/broadcasts/broadcast-1",
   ]);
 });
 

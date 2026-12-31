@@ -17,6 +17,7 @@ import {
 import { boardMoveMutationKey, inboxKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Issue, IssuePriority } from "../../api/types";
+import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import type { BoardMoveVariables } from "../project/board-moves";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { KeyedPress } from "../writes/useKeyedWrite";
@@ -30,6 +31,7 @@ import {
 } from "../writes/write-store";
 import {
   answeredLooks,
+  answeredMoments,
   cachedLook,
   cacheOf,
   everyField,
@@ -300,19 +302,21 @@ function newestPicks(client: QueryClient, watch: Watch, issueKey?: string): Show
 let clock = 0;
 const sentAt = new WeakMap<Query, number>();
 
-interface Read {
-  readonly at: number;
-  readonly looks: ReadonlyMap<string, Look>;
-}
-
 interface Confirmed {
   readonly at: number;
   readonly look: Look;
+  readonly moment?: string | undefined;
+  readonly firstSeenAt: number;
+  readonly firstSeenByField?: Partial<Readonly<Record<IssueField, number>>>;
+}
+
+interface TimestampedAnswer extends Confirmed {
+  readonly moment: string;
 }
 
 interface Answers {
   readonly landings: Map<string, Confirmed>;
-  readonly reads: Map<string, Read>;
+  readonly reads: Map<string, ReadonlyMap<string, Confirmed>>;
   readonly shown: Map<string, Look>;
 }
 
@@ -329,13 +333,62 @@ function answersOf(client: QueryClient): Answers {
 
 function keepAnswer(client: QueryClient, query: Query): void {
   const at = sentAt.get(query) ?? 0;
+  const firstSeenAt = ++clock;
   const { reads } = answersOf(client);
   const { queryHash, queryKey } = query;
   void query.promise?.then((data) => {
     if (client.getQueryCache().get(queryHash) !== query) return;
+    const moments = answeredMoments(queryKey, data);
+    const current = new Map<string, Confirmed>();
+    for (const [issueKey, look] of answeredLooks(queryKey, data)) {
+      current.set(issueKey, { at, look, moment: moments.get(issueKey), firstSeenAt });
+    }
+    for (const [issueKey, held] of reads.get(queryHash) ?? []) {
+      if (!hasMoment(held)) continue;
+      const next = current.get(issueKey);
+      if (next === undefined || !hasMoment(next)) {
+        current.set(issueKey, held);
+        continue;
+      }
+      const order = compareTimestamps(next.moment, held.moment);
+      const newest = order < 0 || (order === 0 && next.at < held.at) ? held : next;
+      if (order !== 0) {
+        current.set(issueKey, newest);
+        continue;
+      }
+      const firstSeenByField = { ...newest.firstSeenByField };
+      for (const field of everyField) {
+        if (sameAnswerForField(field, held.look, next.look)) {
+          firstSeenByField[field] = Math.min(seenAt(held, field), seenAt(next, field));
+        }
+      }
+      current.set(issueKey, { ...newest, firstSeenByField });
+    }
     reads.delete(queryHash);
-    reads.set(queryHash, { at, looks: answeredLooks(queryKey, data) });
+    reads.set(queryHash, current);
   });
+}
+
+function hasMoment(answer: Confirmed | undefined): answer is TimestampedAnswer {
+  return answer?.moment !== undefined && isTimestamp(answer.moment);
+}
+
+function seenAt(answer: Confirmed, field: IssueField): number {
+  return answer.firstSeenByField?.[field] ?? answer.firstSeenAt;
+}
+
+function sameAnswerForField(field: IssueField, left: Look, right: Look): boolean {
+  return (
+    left.fields[field] === right.fields[field] &&
+    (field !== "priority" ||
+      (left.fields.priority_from === right.fields.priority_from &&
+        left.fields.resolved_priority === right.fields.resolved_priority)) &&
+    (field !== "repo" || left.fields.resolved_repo === right.fields.resolved_repo)
+  );
+}
+
+function compareVersions(left: TimestampedAnswer, right: TimestampedAnswer): number {
+  return compareTimestamps(left.moment, right.moment) || left.at - right.at;
 }
 
 function confirmedOf(
@@ -345,20 +398,53 @@ function confirmedOf(
   const kept = answers.get(client);
   if (kept === undefined) return undefined;
   const name = fieldName(of);
-  let newest = kept.landings.get(name);
+  const landed = kept.landings.get(name);
+  let timestamped = hasMoment(landed) ? landed : undefined;
+  let untimestamped: Confirmed | undefined;
+  const versions: TimestampedAnswer[] = timestamped === undefined ? [] : [timestamped];
   let inbox: Confirmed | undefined;
-  for (const { at, looks } of kept.reads.values()) {
-    const answered = looks.get(of.issueKey);
-    if (answered === undefined) continue;
-    const waits = of.field === "assignee" && answered.waiting !== undefined;
-    if (waits && (inbox === undefined || at >= inbox.at)) inbox = { at, look: answered };
-    if (newest !== undefined && at < newest.at) continue;
+  for (const read of kept.reads.values()) {
+    const answer = read.get(of.issueKey);
+    if (answer === undefined) continue;
+    const { at, look: answered } = answer;
+    if (
+      of.field === "assignee" &&
+      answered.waiting !== undefined &&
+      (inbox === undefined || at >= inbox.at)
+    ) {
+      inbox = answer;
+    }
+    if (landed !== undefined && at < landed.at) continue;
     const look = fieldLook(answered, of.field);
-    if (look !== undefined) newest = { at, look };
+    if (look === undefined) continue;
+    const picked = { ...answer, look };
+    if (hasMoment(picked)) {
+      versions.push(picked);
+      if (timestamped === undefined || compareVersions(picked, timestamped) >= 0) {
+        timestamped = picked;
+      }
+    } else if (untimestamped === undefined || at >= untimestamped.at) {
+      untimestamped = picked;
+    }
+  }
+  let newest: Confirmed | undefined = timestamped ?? untimestamped ?? landed;
+  if (timestamped !== undefined && untimestamped !== undefined) {
+    const version = timestamped;
+    const { field } = of;
+    const firstSeenAt = versions.reduce(
+      (first, each) => {
+        const sameVersion = compareTimestamps(each.moment, version.moment) === 0;
+        return sameVersion && sameAnswerForField(field, each.look, version.look)
+          ? Math.min(first, seenAt(each, field))
+          : first;
+      },
+      seenAt(version, field)
+    );
+    if (untimestamped.at > firstSeenAt) newest = untimestamped;
   }
   if (newest === undefined) {
     const shown = kept.shown.get(name);
-    return shown === undefined ? undefined : { at: 0, look: shown };
+    return shown === undefined ? undefined : { at: 0, look: shown, firstSeenAt: 0 };
   }
   if (
     inbox === undefined ||
@@ -382,17 +468,20 @@ function confirmLanding(
     for (const field of everyField) {
       if (!Object.hasOwn(issue, field)) continue;
       const name = fieldName({ field, issueKey: issue.key });
-      landings.set(name, { at, look: issueLook(field, issue) });
+      landings.set(name, {
+        at,
+        firstSeenAt: at,
+        look: issueLook(field, issue),
+        moment: issue.updated_at,
+      });
     }
   }
   return sets.map((pick) => {
     if (issue?.key === pick.issueKey) {
-      return Object.hasOwn(issue, pick.field)
-        ? { at, look: issueLook(pick.field, issue) }
-        : undefined;
+      return Object.hasOwn(issue, pick.field) ? landings.get(fieldName(pick)) : undefined;
     }
     const fields = { ...confirmedOf(client, pick)?.look.fields, ...pickLook(pick).fields };
-    const landing = { at, look: { fields } };
+    const landing = { at, look: { fields }, firstSeenAt: at };
     landings.set(fieldName(pick), landing);
     return landing;
   });
@@ -619,7 +708,9 @@ export const issueFieldWrite = defineWriteKind<IssueFieldPick>({
     watch.live.delete(write.id);
     const { detail } = write;
     const [landing] = confirmLanding(client, answer, [detail], ++clock);
-    if (answer !== null) asOwnWrite(() => mergeIssue(client, answer as Issue));
+    if (answer !== null && answer !== undefined) {
+      asOwnWrite(() => mergeIssue(client, answer as Issue));
+    }
     if (showNewestOr(client, watch, detail, landing?.look)) {
       if (landing !== undefined) holdReads(client, watch, detail, landing);
       readAgain(client, detail.issueKey);
