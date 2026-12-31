@@ -18,7 +18,7 @@ import (
 // A child's own done close writes one issue close for each of its claims at its generation. A restart
 // can leave those claims queued with their sessions kept, so the child's claims still stand when its
 // root closes done. The root's close then writes no second issue close for them: one issue close for
-// each claim at each generation. The linger still suspends the child.
+// each claim at each generation, and no second suspension, since the child's own close wrote it.
 func TestARootsDoneCloseWritesNoSecondIssueCloseForAChildItsOwnCloseClosed(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -75,7 +75,9 @@ func TestARootsDoneCloseWritesNoSecondIssueCloseForAChildItsOwnCloseClosed(t *te
 		t.Fatalf("leave the tester claim of %s queued as a restart leaves it: %v", child.Key, err)
 	}
 	mirrorChild(t, pool, child.Key, root.Key, record.DoneStatus, 2)
-	suspends := len(issueOutboxOf(t, pool, child.Key, string(record.OutboxKindIssueSuspend)))
+	if got := len(issueOutboxOf(t, pool, child.Key, string(record.OutboxKindIssueSuspend))); got != 1 {
+		t.Fatalf("issue_suspend rows of %s = %d after its own done close, want 1", child.Key, got)
+	}
 	closeOf(root)
 	if after := issueRecord(t, pool, root.Key); after.Phase != phase.Done || !after.Lingers() {
 		t.Fatalf("after Dispatch's close the root = phase %s linger %v, want done and lingering", after.Phase, after.LingerUntil)
@@ -84,8 +86,8 @@ func TestARootsDoneCloseWritesNoSecondIssueCloseForAChildItsOwnCloseClosed(t *te
 	if ends := superviseRowsOf(t, pool, child.Key, "end_session"); len(ends) != 0 {
 		t.Fatalf("%s got end_session rows %+v at its root's done close, want none: its own close closed its claims", child.Key, ends)
 	}
-	if got := len(issueOutboxOf(t, pool, child.Key, string(record.OutboxKindIssueSuspend))); got != suspends+1 {
-		t.Fatalf("issue_suspend rows of %s = %d after its root's done close, want %d: the linger suspends it", child.Key, got, suspends+1)
+	if got := len(issueOutboxOf(t, pool, child.Key, string(record.OutboxKindIssueSuspend))); got != 1 {
+		t.Fatalf("issue_suspend rows of %s = %d after its root's done close, want the 1 of its own close", child.Key, got)
 	}
 	assertOutboxCount(t, pool, "linger_close", 1)
 }
