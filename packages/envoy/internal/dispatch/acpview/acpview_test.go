@@ -849,10 +849,10 @@ user (message d2) (user ana@example.com)
 	want := `
 assistant
   text: One two.
-user (message d2) (user ana@example.com)
-  text: ` + report + `
 assistant
-  text: And more.`
+  text: And more.
+user (message d2) (user ana@example.com)
+  text: ` + report
 	v.waitFor("the command and the turn ended", page, func() bool {
 		return strings.Contains(page.text(), "exit status 1") && !strings.Contains(page.text(), "(streaming)")
 	})
@@ -864,6 +864,20 @@ assistant
 	newScreen(t).apply(watch(t, newSource(t, restarted, agentstream.NewMemory())).replay().Frames).want(`
 user (message d2) (system Unknown writer)
   text: !git status⏎⏎The result of the command is not known.`)
+}
+
+func TestACommandThatEndsInALaterTurnHasItsOutputOnEveryPage(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	command := func(kind, id, more string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"_shell_%s","messageId":%q,"command":"make %s"%s,"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"}}`, kind, id, id, more)
+	}
+	for i := range 6 {
+		turn, id := fmt.Sprint("t", i), fmt.Sprint("d", i)
+		l.say(programSession, turnStarted(turn), person("p"+turn, "Go on."), command("started", id, ""), said("m"+turn, "On it."), turnEnded(turn, "end_turn"),
+			turnStarted(turn+"b"), said("n"+turn, "Still on it."), command("ended", id, `,"output":"built","exitCode":0,"ended":"exit"`), said("o"+turn, "Done."), turnEnded(turn+"b", "end_turn"))
+	}
+	partsGiveTheWhole(t, l, 300)
 }
 
 func TestCorrectedWordsBelongToTheirMessage(t *testing.T) {

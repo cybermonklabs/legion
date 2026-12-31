@@ -660,7 +660,7 @@ export function AgentConversationPage({
           stored={stored.data}
           storedPending={stored.isPending}
           streamStatus={status}
-          takeBack={status === "live" ? takeBack : undefined}
+          takeBack={status === "live" && !silent ? takeBack : undefined}
           viewer={viewer?.kind === "user" ? viewer.login : undefined}
         />
       </ErrorBoundary>

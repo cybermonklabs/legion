@@ -7639,6 +7639,10 @@ test("a message that Dispatch stores can be taken back too, and only while the a
   await waitFor(() => expect(takeBackButtons()).toHaveLength(1));
   await waitFor(() => expect(screen.getAllByTestId("agent-message-user")).toHaveLength(1));
   expect(takeBackButtons()).toHaveLength(1);
+  view.frame({ ...RUNNING_TURN, silent: true });
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(0));
+  view.frame({ ...RUNNING_TURN, seq: RUNNING_TURN.seq + 1 });
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(1));
   view.respond(false);
   await waitFor(() => expect(takeBackButtons()).toHaveLength(0));
 });
