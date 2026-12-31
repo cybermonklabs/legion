@@ -238,6 +238,10 @@ func TestTheLauncherMakesADirectoryOfTheRolesEnvironmentOnlyWhereTheRoleItselfCa
 					t.Fatal(err)
 				}
 			}
+			roleText := filepath.Join(volume, "role.md")
+			if err := os.WriteFile(roleText, []byte("You implement."), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			scratch := filepath.Join(volume, "scratch")
 			if err := os.Symlink(target, scratch); err != nil {
 				t.Fatal(err)
@@ -248,7 +252,7 @@ func TestTheLauncherMakesADirectoryOfTheRolesEnvironmentOnlyWhereTheRoleItselfCa
 			ran := errors.New("the runner ran")
 			heldRunner(r.m, func(context.Context, agentrun.Host, agentrun.Daemon) error { return ran })
 			started := r.m.startAgentRun(t.Context(), shimwire.LauncherStart{ID: "start-5", Generation: 5, Argv: []string{"/bin/true"},
-				Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: r.role, RoleType: "implementer", Directory: volume}},
+				Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: r.role, RoleType: "implementer", Directory: volume, RoleTextFile: roleText}},
 				env, dir, active, startMark{stopped: make(chan struct{})})
 			if errors.Is(started, ran) == tc.linked {
 				t.Errorf("the start answered %v, want the runner to run only where the role has its directory", started)
