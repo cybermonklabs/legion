@@ -52,7 +52,7 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 			_, _ = r.readQueueForCoverage(ctx, repo, cost)
 		}},
 		{name: "open pages", variables: []string{`{"cursor":null,"name":"widgets","owner":"acme"}`, `{"cursor":"next","name":"widgets","owner":"acme"}`}, first: `{"data":{"repository":{"nameWithOwner":"acme/widgets","pullRequests":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[]}}}}`, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
-			_, _ = r.readOpen(ctx, repo, nil, cost)
+			_, _ = r.readOpen(ctx, repo, cost)
 		}},
 		{name: "direct batch", variables: []string{numbered}, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
 			_ = r.readDirect(ctx, repo, numbers, cost)
