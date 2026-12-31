@@ -1288,7 +1288,7 @@ func (mp *copyMultiplier) shiftTable(ctx context.Context, table string) (bool, e
 		col := quoteIdent(c.Name)
 		switch out, origin, timed := copyShifted(table, c, col, bound); {
 		case timed && c.TimeTZ && rule.OwnTimes:
-			sets = append(sets, col+" = case when "+col+" > $2 then "+col+" else "+out+" end")
+			sets = append(sets, col+" = "+mp.rec.ownTimeSQL(col, out))
 		case timed:
 			sets = append(sets, col+" = "+out)
 		case origin != "":
@@ -1301,7 +1301,7 @@ func (mp *copyMultiplier) shiftTable(ctx context.Context, table string) (bool, e
 	}
 	args := []any{shift}
 	if rule.OwnTimes {
-		args = append(args, mp.rec.Clone.RecoveryPoint)
+		args = append(args, mp.rec.ownTimeArgs()...)
 	}
 	return mp.runStep(ctx, copyStepShift, table, 0, func(tx pgx.Tx) error {
 		if table == "delivery_session_groups" {
@@ -1783,9 +1783,9 @@ func (mp *copyMultiplier) roomShard(ctx context.Context, r, shard int) error {
 		}
 		persist := docs.NewPgVersioned(mp.db)
 		for _, x := range seeds {
-			seed, err := docs.CopySeedUpdate(x.markdown)
+			seed, err := copyDocumentSeed(x.id, x.markdown)
 			if err != nil {
-				return fmt.Errorf("CopySeedUpdate for %s: %w", x.id, err)
+				return err
 			}
 			if err := reseedOneDocumentRoomTx(ctx, tx, persist, x.id, seed); err != nil {
 				return fmt.Errorf("seed room of %s: %w", x.id, err)
@@ -2199,7 +2199,7 @@ func copyIDFor(recoveryPoint time.Time, multiple int) string {
 	if multiple > 0 {
 		m = strconv.Itoa(multiple)
 	}
-	return fmt.Sprintf("copy-%s-m%s", recoveryPoint.UTC().Format("20060102T150405Z"), m)
+	return scrubOnlyCopyID(recoveryPoint) + "-m" + m
 }
 
 func countCopySide(ctx context.Context, pool *store.Pool, rec *copyRecord) error {

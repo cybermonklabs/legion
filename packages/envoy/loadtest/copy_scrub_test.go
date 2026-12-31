@@ -1121,33 +1121,38 @@ func TestTheCopyRenamesAPrivateKeyThatIsAWordToAKeyNoProjectHolds(t *testing.T) 
 // the public project PUBGO and one under no project, each stored as the server stores a run: its
 // going_requests row; its interaction node, with its words, its end and its source, and the value
 // tuples of its words and its source; and three frames of its answer, each a going_events row and a
-// value tuple. One run of PUBGO is swept, as an hour old run is: its node is gone, its request and
-// its events are deleted, and its tuples stay. A run is read by its author alone, so after the
-// private scrub, with no private project, no row of any table holds what was written, each question
-// keeps its byte length wherever it stands, and each run's node and its source tuple still name the
-// source by which the hour's sweep removes a run (graphstore.SourceGoingRequests).
+// value tuple; and one search hit that it answered from. One run of PUBGO is swept, as an hour old run
+// is: its node is gone, its request and its events are deleted, and its tuples stay. A run is read by
+// its author alone, so after the private scrub, with no private project, no row of any table holds what
+// was written, no request and no row that hangs on one is left, each question keeps its byte length in
+// its node and its tuple, and each run's node and its source tuple still name the source by which the
+// hour's sweep removes a run (graphstore.SourceGoingRequests). Each answer also has a word of the server's
+// own vocabulary, which the pass over private words keeps, so that only the scrub of a frame's text
+// takes it away.
 func TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	const marker, lower = "GoingSentinelQuokka", "goingsentinelquokka"
+	const marker, lower, serverWord = "GoingSentinelQuokka", "goingsentinelquokka", "budget"
+	if !copyServerVocabulary[serverWord] {
+		t.Fatalf("the server's vocabulary lacks %q, so a frame that the scrub leaves out would lose it too", serverWord)
+	}
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, visibility) values ('PUBGO', 'Public', 'alice', 'public')`); err != nil {
 		t.Fatal(err)
 	}
 	questions := map[string]string{}
-	swept := map[string]bool{}
 	for _, asked := range []struct {
 		project string
 		swept   bool
 	}{{project: "PUBGO"}, {project: ""}, {project: "PUBGO", swept: true}} {
 		project := asked.project
-		question, answer := "Where does "+marker+" ship from in "+project+"?", "It ships from "+marker+"."
+		question, answer := "Where does "+marker+" ship from in "+project+"?", "It ships from "+marker+" within its "+serverWord+"."
 		var run string
 		if err := database.Pool.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
 			values ('{"kind":"user","id":"alice"}'::jsonb, $1, $2, now() + interval '1 hour') returning id::text`, project, question).Scan(&run); err != nil {
 			t.Fatalf("ask under the project %q: %v", project, err)
 		}
-		questions[run], swept[run] = question, asked.swept
+		questions[run] = question
 		for _, stmt := range []struct {
 			sql  string
 			args []any
@@ -1167,6 +1172,7 @@ func TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject(t *testing.T) {
 				select 'interaction', e.request_id::text, 'frame', 'value', ` + graphstore.FrameValueSQL("e.sequence", "e.name", "e.data") + `,
 					e.created_at, '{"kind":"system","id":"going"}', 0, true
 				from going_events e where e.request_id = $1::uuid`, []any{run}},
+			{`insert into going_request_sources (request_id, kind, item_id) values ($1::uuid, 'document', $2)`, []any{run, marker}},
 		} {
 			if _, err := database.Pool.Exec(ctx, stmt.sql, stmt.args...); err != nil {
 				t.Fatalf("store the run %s (%s): %v", run, stmt.sql, err)
@@ -1196,6 +1202,13 @@ func TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject(t *testing.T) {
 			t.Errorf("a row holds %s after the scrub: %s => %s", marker, table, line)
 		}
 	}
+	var kept int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_tuples where kind = 'frame' and strpos(to_id, $1) > 0`, serverWord).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != 0 {
+		t.Errorf("%d frames hold %q of an answer after the scrub, want none", kept, serverWord)
+	}
 	for run, question := range questions {
 		var nodeWords, wordsTuple, source, sourceTuple string
 		var frameTuples int
@@ -1215,26 +1228,14 @@ func TestAnAuthorOnlyGoingRunIsReplacedWhateverItsProject(t *testing.T) {
 		if source != graphstore.SourceGoingRequests || sourceTuple != graphstore.SourceGoingRequests {
 			t.Errorf("the run %s names the source %q in its node and %q in its tuple after the scrub, want %s, which the hour's sweep reads", run, source, sourceTuple, graphstore.SourceGoingRequests)
 		}
-		if swept[run] {
-			continue
+	}
+	for _, table := range []string{"going_requests", "going_events", "going_request_posts", "going_request_sources"} {
+		var rows int
+		if err := database.Pool.QueryRow(ctx, "select count(*) from "+table).Scan(&rows); err != nil {
+			t.Fatal(err)
 		}
-		var words string
-		var frames []string
-		if err := database.Pool.QueryRow(ctx, `select r.words,
-				coalesce((select array_agg(e.data::text order by e.sequence) from going_events e where e.request_id = r.id), '{}')
-			from going_requests r where r.id = $1::uuid`, run).Scan(&words, &frames); err != nil {
-			t.Fatalf("read the run %s after the scrub: %v", run, err)
-		}
-		if strings.Contains(strings.ToLower(words), lower) || len(words) != len(question) {
-			t.Errorf("the run %s asks %q after the scrub, want %d bytes without %s", run, words, len(question), marker)
-		}
-		if len(frames) != 3 {
-			t.Errorf("the run %s holds %d frames after the scrub, want its 3", run, len(frames))
-		}
-		for _, frame := range frames {
-			if strings.Contains(strings.ToLower(frame), lower) {
-				t.Errorf("a frame of the run %s holds %s after the scrub: %s", run, marker, frame)
-			}
+		if rows != 0 {
+			t.Errorf("%s holds %d rows after the scrub, want none", table, rows)
 		}
 	}
 }

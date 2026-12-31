@@ -30,8 +30,9 @@ insert into issue_continuation_keys values (md5('{P}/list')::uuid, 0, '{{P}-1}')
 // one of its own. Its step order holds each run once, by the task its node names, with each task's
 // earliest run and each issue's number of runs. It holds no kept list. The sweep starts again and the
 // fill stands where it stood. A mark and the sweep's count that the server stamped after the recovery
-// point keep their times, and a mark from before it moves with the shift. Settled a second time, the
-// step order counts no run twice, and a sweep that finished stays finished.
+// point keep their times, and a mark from before it moves with the shift. The fill of the attempts'
+// keys, part way too, starts again. Settled a second time, the step order counts no run twice, and a
+// sweep and a fill that finished stay finished.
 func TestTheCopyHoldsTheIssueListsTheVersionPassAndTheStepOrder(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -56,6 +57,8 @@ func TestTheCopyHoldsTheIssueListsTheVersionPassAndTheStepOrder(t *testing.T) {
 	}
 	exec(`update artifact_version_pass_sweep set after_artifact = 'ffffffff-ffff-ffff-ffff-ffffffffffff', marked = 7, left_rows = 2, left_at = now()`)
 	exec(`update artifact_version_pass_owed set owed_at = now() - interval '4 days' where artifact_id = (select id from artifacts where issue_key = 'OPEN-1' and is_primary)`)
+	const place = `after_issue_key = 'SHUT-1', after_id = 'ffffffff-ffff-ffff-ffff-ffffffffffff', ceiling_issue_key = 'SHUT-1', ceiling_id = 'ffffffff-ffff-ffff-ffff-ffffffffffff'`
+	exec(`update workflow_task_attempt_keys_fill set done = false, ` + place)
 	const stamps = `select concat_ws(' ', max(owed_at), (select left_at from artifact_version_pass_sweep)) from artifact_version_pass_owed`
 	stamped := read(stamps)
 	exec(`update workflow_step_fill set after_id = (select min(id) from workflow_nodes where made_by->>'id' = 'ses-OPEN')`)
@@ -115,6 +118,12 @@ func TestTheCopyHoldsTheIssueListsTheVersionPassAndTheStepOrder(t *testing.T) {
 		t.Errorf("the step order's fill stands at %q after the copy, want %q as in its source", got, filled)
 	}
 
+	const attempts = `select concat_ws(' ', coalesce(after_issue_key, 'start'), coalesce(ceiling_issue_key, 'no end'), num_nonnulls(after_id, ceiling_id), done) from workflow_task_attempt_keys_fill`
+	if got := read(attempts); got != "start no end 0 f" {
+		t.Errorf("the unfinished fill of the attempts' keys stands at %q after the copy, want it to start again", got)
+	}
+
+	exec(`update workflow_task_attempt_keys_fill set done = true, ` + place)
 	exec(`update artifact_version_pass_sweep set after_artifact = 'ffffffff-ffff-ffff-ffff-ffffffffffff', marked = 7, finished_at = now()`)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error { return settleNewerTables(ctx, tx) }); err != nil {
 		t.Fatalf("settle the copy a second time: %v", err)
@@ -122,6 +131,9 @@ func TestTheCopyHoldsTheIssueListsTheVersionPassAndTheStepOrder(t *testing.T) {
 	requireHeld("settled a second time,")
 	if got := read(sweep); got != "ffffffff-ffff-ffff-ffff-ffffffffffff 7 t" {
 		t.Errorf("the finished sweep stands at %q after a second settling, want it as it finished", got)
+	}
+	if got := read(attempts); got != "SHUT-1 SHUT-1 2 t" {
+		t.Errorf("the finished fill of the attempts' keys stands at %q after a second settling, want it as it finished", got)
 	}
 }
 

@@ -90,6 +90,12 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"checksum", "applied_checksum"},
 		Why:          "migration version ledger, kept once",
 	},
+	"index_build_declarations": {
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"schema", "table_name", "index_name"},
+		PKCols:       []string{"schema", "index_name"},
+		Why:          "the indexes that a release declared (store.DeclaredIndexes), kept once; whether one is built stands in pg_index",
+	},
 	"projects": {
 		Table:         copyRuleGlobal,
 		ProjectKeyCol: "key",
@@ -683,11 +689,10 @@ var copyRules = map[string]copyTableRule{
 	},
 	"search_items_queue": {
 		Table: copyRuleOmit,
-		Why: "queue of items owed a search_items write, filled by 20261201082432's six triggers inside " +
-			"each write; the copy writes with triggers on, so its own inserts queue every copied item here, " +
-			"and the copy empties the queue in its rebuild step as it empties every queue. Its search-items " +
-			"step then writes every item's row, and the triggers on later live writes fill the queue again " +
-			"for the server's worker",
+		Why: "queue of items owed a search_items write, filled inside each write by the triggers of migrations " +
+			"20261201082432 and 20261229151922; the copy empties the queue in its rebuild step as it empties " +
+			"every queue. Its search-items step then writes every item's row, and the triggers on later live " +
+			"writes fill the queue again for the server's worker",
 	},
 	"search_items_bm25_terms": {
 		Table: copyRuleOmit,
@@ -722,6 +727,10 @@ var copyRules = map[string]copyTableRule{
 	"server_processes": {
 		Table: copyRuleOmit,
 		Why:   "process rows: live server process heartbeats",
+	},
+	"server_process_session_recording": {
+		Table: copyRuleOmit,
+		Why:   "whether each process of the omitted server_processes records its sessions",
 	},
 	"text_tree_rebuild": {
 		Table: copyRuleOmit,
@@ -822,6 +831,14 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"head_sha"},
 		MetaTextCols: []string{"settlement", "failed_checks"},
 		Why:          "merge-window check state by repo, number and head, read by the merge window",
+	},
+	"pull_request_window_check_first_reads": {
+		Table:        copyRuleGlobal,
+		RepoCols:     []string{"repo"},
+		IDCols:       []string{"head_sha"},
+		MetaTextCols: []string{"records"},
+		PKCols:       []string{"repo", "number", "head_sha"},
+		Why:          "when the server first read each check of a head, by the check's name (mergewindow.CheckReads), kept once beside pull_request_window_checks, which holds the same names",
 	},
 	"pull_request_window_facts": {
 		Table:    copyRuleGlobal,
@@ -1041,22 +1058,12 @@ var copyRules = map[string]copyTableRule{
 		Why:          "the pull request closer's record of each close it made or held back (internal/dispatch/prclose), keyed by repo, number and issue; a replica holds no pull request of its own, so the copy keeps each row once, attributed to the clone's issue; it holds no free text",
 	},
 	"going_requests": {
-		Table:             copyRuleGlobal,
-		ProjectKeyCol:     "project",
-		MetaTextCols:      []string{"author"},
-		IDCols:            []string{"card_person"},
-		TextCols:          []string{"words"},
-		PKCols:            []string{"id"},
-		PrivateScrubWhere: `true`,
-		Why:               "'going' prompt requests, read by the going routes (api/going.go); a run is read by the credential that asked it alone, whatever its project, so every run's words are replaced here; the run's search keeps its words in search_records, which every open reader may read unless the search names a project hidden from them",
+		Table: copyRuleOmit,
+		Why:   "the command bar's requests (api/going.go): the server holds each row equal to its run's interaction node, and each of going_events to a frame of that node (graphcensus), and the copy scrubs and shifts the two apart; the nodes stay once, and the server reads a node without its row as a run that is over",
 	},
 	"going_events": {
-		Table:             copyRuleGlobal,
-		MetaTextCols:      []string{"name"},
-		TextCols:          []string{"data"},
-		PKCols:            []string{"request_id", "sequence"},
-		PrivateScrubWhere: `true`,
-		Why:               "the going request streams, read by GET /api/v2/going-requests/{id}/stream by the run's author alone, so every frame is replaced",
+		Table: copyRuleOmit,
+		Why:   "the streams of the omitted going_requests; the fields named here are the server's own words in a frame, which the scrub keeps in each frame that graph_tuples holds of a run",
 		KeptJSONFields: map[string]copyKeptField{
 			"kind":  {Why: "an item frame's item kind or a block frame's kind (packages/contracts' going.ts)"},
 			"state": {Why: "an end frame's run state or a plan frame's state (goingrun's endRun, goingplan.Plan)"},
@@ -1064,16 +1071,12 @@ var copyRules = map[string]copyTableRule{
 		},
 	},
 	"going_request_posts": {
-		Table: copyRuleGlobal,
-		Why:   "the posts a going request made, read by the going routes",
+		Table: copyRuleOmit,
+		Why:   "which run of the omitted going_requests made a post; the copy keeps the post",
 	},
 	"going_request_sources": {
-		Table:             copyRuleGlobal,
-		MetaTextCols:      []string{"kind"},
-		IDCols:            []string{"item_id"},
-		PKCols:            []string{"request_id", "kind", "item_id"},
-		PrivateScrubWhere: `true`,
-		Why:               "the search-hit identities recordGoingSources stores before a short card's model call; canReplayShortCard checks each kind and item_id before streaming its going_requests row, kept once with that author-only request",
+		Table: copyRuleOmit,
+		Why:   "the search hits that a run of the omitted going_requests answered from",
 	},
 	"legion_event_parts": {
 		Table:             copyRuleGlobal,
@@ -1265,8 +1268,8 @@ var copyRules = map[string]copyTableRule{
 	},
 	"search_upkeep_window_slots": {
 		Table: copyRuleGlobal,
-		Why: "the 65,536 rows that writers of one issue or window owner lock to wait for each other, which only a migration inserts; where one is missing its writers do not wait, " +
-			"and nothing says so",
+		Why: "the rows that writers of one issue or window owner lock to wait for each other; a writer makes the row that it lacks (migration 20261230073259), but the writers " +
+			"of an older server do not wait where one is missing, and nothing says so, so the copy keeps each row that the clone holds",
 	},
 	"search_coverage_deltas": {
 		Table:        copyRuleGlobal,
@@ -1832,7 +1835,7 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"block_id", "node_address"},
 		TextCols:     []string{"question", "options", "anchor", "answer", "resolution", "approval"},
 		ActorCols:    []string{"author"},
-		MetaTextCols: []string{"urgency", "state", "kind", "search", "asked_of", "asked_of_by", "node_kind"},
+		MetaTextCols: []string{"urgency", "state", "kind", "search", "asked_of", "asked_of_by", "node_kind", "turn"},
 		PKCols:       []string{"id"},
 		Why: "an answer's act (answer.act.session) and a resolution's actor (resolution.actor) sit in TextCols, which a replica maps through ids, " +
 			"and keep the session they name: the answers read takes the answer's user and the decline's actor, each a person, and no read joins either to a session",
@@ -2608,13 +2611,32 @@ var copyRules = map[string]copyTableRule{
 			"saves the rows it owes beside the snapshot's, owed at the clone's recovery point (copyMultiplier.finishSeed)" + copyOwedWhy,
 	},
 	"file_text": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		TextCols:     []string{"text"},
+		MetaTextCols: []string{"state"},
+		PKCols:       []string{"artifact_id"},
+		PrivateScrubWhere: `exists (
+			select 1 from artifacts a left join issues i on i.key = a.issue_key
+			where a.id = t.artifact_id and (
+				coalesce(a.project_key, i.project_key) = any($1::text[])
+				or ` + hiddenFileWhere("a") + `
+				or exists (select 1 from graph_nodes gn where gn.kind = 'artifact' and gn.id = a.ref_key and gn.visibility = 'author')
+				or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = a.issue_key and gn.visibility = 'author')
+			)
+		)`,
+		Why: "the text of each uploaded file's latest version, which the copy's search-items step reads; the server writes no row for a file " +
+			"that an agent session owns (artifact_versions_file_text)",
+	},
+	"file_text_search_owed": {
 		Table: copyRuleOmit,
-		Why: "the text of each uploaded file's latest version and the extractor's queue of the versions owed it (migration 20261224024523), private text " +
-			"of the file's project; no reader of this build reads the text: an upload writes it in its own transaction, the extractor fills a pending row " +
-			"from the file store, and a file made a document deletes its row (api/artifacts.go, store/file_text.go). The copy carries none, and its " +
-			"truncate after the replicas' inserts drops the pending rows the trigger made for them (migration 20261224024627), so the copy owes the " +
-			"extractor nothing, as production owes it nothing once its backfill of the files stored before the trigger is done; the run's uploads " +
-			"write their own text",
+		Why: "the text files that search_items lacked when a server started, which its backlog lane queues one at a time (migration 20261229151922); " +
+			"the copy's search-items step writes the row of every text file, and a server with DISPATCH_FILE_SEARCH=all lists here what is missing",
+	},
+	"file_text_backlog_turn": {
+		Table:  copyRuleGlobal,
+		PKCols: []string{"one"},
+		Why:    "the one row that says when the file text extractor's backlog lanes may run their next batch (migration 20261229151922)",
 	},
 	"push_subscriptions": {
 		Table: copyRuleOmit,
@@ -3188,6 +3210,24 @@ var copyRules = map[string]copyTableRule{
 		Why: "each immutable task attempt belongs to its replica's team, plan and previous attempt; its task's team_issue, which bounds the launches of the attempt " +
 			"(record_launch_team_lifecycle), and child_issue stay issue keys in a private attempt, and each replica's name its own issues",
 	},
+	"workflow_task_attempt_keys": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key", "team_project"},
+		UUIDCols:    []string{"id", "plan_id"},
+		IDCols:      []string{"task_key", "task_id"},
+		PKCols:      []string{"issue_key", "id"},
+		KeptBy:      "workflow_task_attempt_keys_insert, workflow_task_attempt_keys_update, workflow_task_attempt_keys_delete",
+		Why:         "the columns of each attempt by which the issue lists pick one, which the triggers of workflow_task_attempts write for each replica as the copy writes its attempt",
+	},
+	"workflow_task_attempt_keys_fill": {
+		Table:    copyRuleGlobal,
+		KeyCols:  []string{"after_issue_key", "ceiling_issue_key"},
+		UUIDCols: []string{"after_id", "ceiling_id"},
+		PKCols:   []string{"singleton"},
+		Why: "how far the server's fill of workflow_task_attempt_keys has come, one row, which only its migration inserts; a fill that has not ended starts again " +
+			"(settleNewerTables), since its place is in the order of the issue keys, and the copy renames some",
+	},
 	"workflow_task_carried_heads": {
 		Table:        copyRuleReplicate,
 		IssueKeyCol:  "issue_key",
@@ -3332,7 +3372,7 @@ var copyRules = map[string]copyTableRule{
 	},
 	"agent_sessions": {
 		Table: copyRuleOmit,
-		Why:   "each agent session's project and who used it; no session of production goes on in the copy, and a server writes the row of each session that the load starts itself",
+		Why:   "each agent session's project and who used it, which the server's key fill writes again from the events; no session of production goes on in the copy, and a server writes the row of each session that the load starts itself",
 	},
 	"session_history_complete": {
 		Table: copyRuleOmit,
@@ -3345,7 +3385,14 @@ var copyRules = map[string]copyTableRule{
 	},
 	"key_fills": {
 		Table: copyRuleOmit,
-		Why:   "how far the server's fill of each table's stored keys has come; the copy empties those keys (copyEmptyColumns), so there no fill has begun",
+		Why:   "how far the server's fill of each table's stored keys has come; the scrub empties those keys (copyEmptyColumns), so a fill of the copy begins at its first step",
+	},
+	"key_fill_control": {
+		Table:        copyRuleGlobal,
+		MetaTextCols: []string{"stopped_because", "last_repair", "waits_for", "rest_by"},
+		PKCols:       []string{"singleton"},
+		Why: "the one row that pauses and paces the server's own fill of the stored keys, which only its migration inserts; the scrub pauses it and forgets " +
+			"production's run (emptyStoredKeys), so no server on the copy begins a fill by itself",
 	},
 	"question_document_removals": {
 		Table:    copyRuleReplicate,

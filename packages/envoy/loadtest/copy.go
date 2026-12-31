@@ -48,8 +48,10 @@ type copyRecord struct {
 	CopyID            string                `json:"copy_id"`
 	ImageMigrated     bool                  `json:"image_migrated,omitempty"`
 	WriteDisplayTrees bool                  `json:"write_display_trees,omitempty"`
+	FileSearch        string                `json:"file_search,omitempty"`
 	SearchSources     map[string]int64      `json:"search_sources,omitempty"`
 	StartedAt         time.Time             `json:"started_at"`
+	ScrubStartedAt    *time.Time            `json:"scrub_started_at,omitempty"`
 	FinishedAt        time.Time             `json:"finished_at"`
 	Clone             copyClone             `json:"clone"`
 	Multiple          int                   `json:"multiple"`
@@ -102,16 +104,17 @@ const (
 )
 
 type copySource struct {
-	Kind                 string     `json:"kind"`
-	SnapshotTime         time.Time  `json:"snapshot_time"`
-	BuildStartedAt       time.Time  `json:"build_started_at"`
-	DumpPrefix           string     `json:"dump_prefix,omitempty"`
-	ManifestSHA256       string     `json:"manifest_sha256,omitempty"`
-	ReleaseLastMigration string     `json:"release_last_migration,omitempty"`
-	SeedDumpSHA256       string     `json:"seed_dump_sha256,omitempty"`
-	SeedManifest         string     `json:"seed_manifest,omitempty"`
-	SeedIssue            string     `json:"seed_issue,omitempty"`
-	RestoredAt           *time.Time `json:"restored_at,omitempty"`
+	Kind                 string        `json:"kind"`
+	SnapshotTime         time.Time     `json:"snapshot_time"`
+	BuildStartedAt       time.Time     `json:"build_started_at"`
+	DumpPrefix           string        `json:"dump_prefix,omitempty"`
+	ManifestSHA256       string        `json:"manifest_sha256,omitempty"`
+	ReleaseLastMigration string        `json:"release_last_migration,omitempty"`
+	SeedDumpSHA256       string        `json:"seed_dump_sha256,omitempty"`
+	SeedManifest         string        `json:"seed_manifest,omitempty"`
+	SeedIssue            string        `json:"seed_issue,omitempty"`
+	RestoredAt           *time.Time    `json:"restored_at,omitempty"`
+	AcceptedDump         *acceptedDump `json:"accepted_dump,omitempty"`
 }
 
 type copyMultipleRule struct {

@@ -48,6 +48,7 @@
 2029
 23505
 24
+25P04
 28Z
 3
 300ms
@@ -55,12 +56,15 @@
 31
 32MB
 38
+39
 4
 40
 400
+40001
 408
 409
 40P01
+4294967295
 4410
 4m59s
 5
@@ -94,6 +98,7 @@ ACTIONED
 ACTIONS
 ACTIVE
 ACTOR
+ADDED
 ADDRESS
 ADMIN
 ADMISSION
@@ -143,6 +148,7 @@ Absent
 AbsentFields
 AccessAccounts
 AccessAccountsReach
+AccessExclusiveLock
 ActingSession
 Action
 Additions
@@ -188,6 +194,7 @@ Attester
 Attests
 Attributor
 Authorities
+Authority
 AuthorizeBeforeRun
 AuthorizeRequestKey
 AuthorizeStoredSuccess
@@ -316,6 +323,8 @@ CallerIntrospection
 Cancels
 Canonical
 Capabilities
+Change
+ChangeWriter
 ChangesRequested
 CheckApps
 CheckRepository
@@ -351,6 +360,7 @@ CredentialCheck
 CrossProject
 CrossRepository
 Cut
+D
 DAEMON
 DASHBOARD
 DATABASE
@@ -453,6 +463,7 @@ EXIT
 EXPECTED
 EXPIRED
 EXTERNAL
+EeFf
 EmbedKeepWarmIdentity
 EmbedKeepWarmInterval
 EmbeddedTextVersion
@@ -583,6 +594,7 @@ IN
 INBOX
 INDEX
 INFO
+INFORMED
 INPUT
 INSERT
 INSTALLED
@@ -595,6 +607,7 @@ IS
 ISSUE
 ISSUER
 ITS
+ITSELF
 Id
 Idempotency
 Identity
@@ -613,6 +626,7 @@ IssueCreate
 IssueCreateScope
 IssueKey
 IssueStreamBound
+IssuedProjects
 Issuer
 ItemID
 JOBS
@@ -662,6 +676,7 @@ LIVE
 LIVED
 LOADS
 LOCATIONS
+LOCK
 LOGIN
 LOGS
 LONG
@@ -718,6 +733,7 @@ MISSING
 MODE
 MODEL
 MODELS
+MODIFIED
 MOVE
 MOVED
 MOVING
@@ -806,6 +822,7 @@ OPENED
 OPERATION
 OPERATOR
 OR
+ORDER
 ORIGIN
 ORIGINS
 ORPHANED
@@ -837,6 +854,7 @@ Output
 OutsideTeam
 OverallStatus
 OwnProjectOnly
+OwnerRules
 Owners
 PAGE
 PAIRS
@@ -921,6 +939,7 @@ ProjectRepositoryReaders
 ProjectScope
 ProjectScopedCallers
 Projects
+ProjectsCheckedAt
 Publication
 Published
 PublisherReads
@@ -966,6 +985,7 @@ REFUSAL
 REFUSED
 REGISTERED
 REGISTRY
+RELEASE
 REMOTE
 REMOVABLE
 RENDER
@@ -1023,12 +1043,14 @@ Reads
 Reason
 Receipt
 Receipts
+Recorded
 Records
 Redacted
 Ref
 ReferenceReadGate
 RefsDeletedAt
 Refusal
+RefusalForm
 Refusals
 RefuseKey
 RefuseReadOnly
@@ -1041,6 +1063,7 @@ Repo
 Report
 Repository
 Request
+RequiredCheckStart
 RequiredChecks
 RequiredReviewers
 RequiresRequestKey
@@ -1069,7 +1092,12 @@ RouteRosterTTL
 Routes
 Rules
 Run
+Running
 RunningChecks
+RunningHolderEnded
+RunningHolderLimit
+S
+SAVEPOINT
 SCHEMA
 SCOPE
 SCOPES
@@ -1156,9 +1184,11 @@ Service
 ServiceAccount
 ServiceAccountIssuer
 Session
+SessionCopyForm
 SessionMoveConsumers
 SessionPath
 Shape
+ShareUpdateExclusiveLock
 Shares
 Shown
 Sight
@@ -1169,6 +1199,7 @@ Since
 Slug
 Snapshot
 Snippet
+SocketAccessClock
 Source
 SourceArtifact
 SourceHead
@@ -1186,6 +1217,7 @@ State
 Statement
 Status
 StatusChangeForm
+Statuses
 Step
 Store
 Stored
@@ -1261,6 +1293,7 @@ UNAVAILABLE
 UNCHECKABLE
 UNCONFIGURED
 UNDECLARED
+UNDER
 UNKNOWN
 UNLISTED
 UNLOADABLE
@@ -1304,6 +1337,7 @@ Versions
 View
 Visibility
 Visible
+W
 WAIT
 WAITS
 WAKE
@@ -1385,6 +1419,7 @@ admission
 admitted
 adopted
 advances
+advisory
 after
 again
 against
@@ -1426,6 +1461,7 @@ answers
 anthropic
 any
 anyone
+apart
 api
 app
 append
@@ -1451,6 +1487,8 @@ archived
 archives
 arguments
 array
+arrayType
+arrayValues
 arrows
 artifact
 artifactId
@@ -1503,6 +1541,7 @@ azure
 b
 b64
 b75680b6aee3ca1c4f266effe1ebbb6c
+bC
 back
 backed
 backfill
@@ -1533,6 +1572,7 @@ behavior
 behind
 below
 bep
+beside
 better
 between
 beyond
@@ -1567,6 +1607,7 @@ branch
 branches
 broadcast
 broadened
+broken
 broker
 brokerwake
 browser
@@ -1597,6 +1638,7 @@ called
 caller
 callers
 calls
+can
 cancel
 canceled
 cancellations
@@ -1630,7 +1672,9 @@ chain
 chains
 challenge
 change
+changeType
 changed
+changedFiles
 changes
 channels
 chart
@@ -1682,6 +1726,7 @@ cloud
 cluster
 cmdLine
 code
+codeowners
 cognitiveservices
 cognito
 cohere
@@ -1816,6 +1861,7 @@ decided
 decider
 decision
 decisions
+declarations
 declared
 declined
 dedupe
@@ -1863,6 +1909,7 @@ detail
 details
 dev
 device
+diagnostic
 diagnostics
 did
 diff
@@ -1910,6 +1957,7 @@ drift
 drill
 drop
 dropped
+drops
 dry
 dsession
 dsp
@@ -2170,6 +2218,7 @@ heads
 health
 healthy
 heap
+hears
 heartbeat
 held
 hello
@@ -2206,6 +2255,7 @@ https
 htu
 hub
 human
+i
 iam
 iamcredentials
 iap
@@ -2222,6 +2272,7 @@ ids
 ietf
 if
 ignored
+ijk
 image
 imdsv2
 impersonation
@@ -2244,6 +2295,7 @@ indexed
 indexes
 infinity
 info
+informed
 infra
 infrastructure
 inherited
@@ -2329,8 +2381,10 @@ killed
 kills
 kind
 kinds
+knew
 known
 kubernetes
+lN
 label
 labeled
 labels
@@ -2366,6 +2420,7 @@ leases
 leaves
 leaving
 left
+leftBehind
 leg
 legacy
 legend
@@ -2381,11 +2436,14 @@ level
 levels
 lid
 lifetime
+lift
+lifted
 likely
 limit
 limited
 limits
 line
+lineage
 lines
 link
 linked
@@ -2409,6 +2467,7 @@ logical
 login
 logins
 logs
+look
 lookup
 loop
 loss
@@ -2421,6 +2480,7 @@ machine
 made
 mail
 mailbox
+mailboxes
 main
 maintenance
 malformed
@@ -2428,6 +2488,7 @@ managed
 managing
 manifest
 many
+mapping
 maps
 mark
 markdown
@@ -2439,6 +2500,7 @@ marks
 matches
 matrix
 max
+maxResults
 may
 maybe
 md
@@ -2508,6 +2570,7 @@ multiple
 mutable
 mux
 n
+nOPp
 nak
 name
 nameWithOwner
@@ -2530,6 +2593,7 @@ newer
 newest
 next
 no
+nobody
 node
 nodes
 nominalization
@@ -2556,6 +2620,7 @@ nullable
 num
 number
 numnode
+o
 oa
 oauth
 object
@@ -2624,6 +2689,7 @@ over
 overallStatus
 overdue
 overflowed
+overload
 overtaken
 owed
 own
@@ -2652,6 +2718,9 @@ paired
 pairs
 pane
 paragraph
+parameterMode
+parameterType
+parameterValue
 parameters
 params
 parent
@@ -2743,6 +2812,7 @@ preloads
 preparation
 prepare
 prepared
+prepares
 preparing
 presence
 present
@@ -2754,6 +2824,7 @@ previous
 prewarm
 primary
 principal
+principals
 print
 prior
 priorities
@@ -2814,6 +2885,7 @@ q
 qm3
 qualified
 query
+queryParameters
 question
 questions
 queue
@@ -2842,6 +2914,7 @@ reachable
 reached
 read
 readAt
+readable
 reader
 readiness
 readinessHead
@@ -2916,6 +2989,7 @@ relayedAt
 release
 released
 remaining
+remote
 removable
 removals
 remove
@@ -2969,6 +3043,7 @@ resource
 resources
 responder
 responding
+responds
 responses
 rest
 restart
@@ -3057,6 +3132,7 @@ runs
 runtime
 s
 s1
+sTt
 same
 sample
 sampled
@@ -3072,6 +3148,9 @@ scopes
 score
 screenshots
 sd
+seal
+sealed
+seals
 search
 searchHighlight
 searched
@@ -3122,6 +3201,7 @@ settled
 settlement
 several
 sha
+sha1
 sha256
 shadow
 shape
@@ -3132,6 +3212,7 @@ short
 shown
 side
 sign
+signal
 signature
 signed
 signin
@@ -3147,6 +3228,7 @@ skill
 skills
 skipped
 slack
+slash
 slot
 slots
 slowest
@@ -3166,6 +3248,7 @@ space
 spawn
 spec
 spend
+split
 splits
 spread
 sql
@@ -3204,6 +3287,8 @@ step
 stepRole
 stepdown
 steps
+still
+stood
 stop
 stopped
 stopping
@@ -3212,6 +3297,7 @@ storage
 store
 stored
 stores
+strayed
 stream
 streams
 string
@@ -3228,6 +3314,7 @@ submitted
 submittedAt
 subscribe
 subscribed
+subscription
 subtree
 succeeded
 success
@@ -3275,6 +3362,8 @@ tags
 takeable
 taken
 takenSearchItems
+takeover
+takes
 target
 targetCompleted
 targetUrl
@@ -3312,6 +3401,7 @@ timed
 timeline
 timelineItems
 timeout
+timeoutMs
 times
 timestamp
 timestamptz
@@ -3339,6 +3429,7 @@ trace
 tracked
 trailers
 transaction
+transcript
 transfer
 transfers
 transition
@@ -3370,6 +3461,7 @@ typ
 type
 typename
 types
+u
 uid
 unanswered
 unassigned
@@ -3419,6 +3511,7 @@ unresolved
 unresponsive
 unsafe
 unscoped
+unseen
 unsent
 unsettle
 unsettled
@@ -3441,6 +3534,7 @@ upload
 upper
 upsert
 urgency
+urgent
 uri
 url
 urn
@@ -3448,10 +3542,12 @@ us
 usage
 usd
 use
+useLegacySql
 used
 user
 username
 users
+uses
 using
 uuid
 v
@@ -3506,6 +3602,7 @@ webhook
 week
 well
 went
+were
 when
 where
 whole

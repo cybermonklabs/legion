@@ -231,14 +231,6 @@ func (m *dumpManifest) checkMaskedColumns() error {
 	return nil
 }
 
-func checkBuildFresh(snapshot, buildStart time.Time) error {
-	if age := buildStart.Sub(snapshot); age > buildMaxAge {
-		return fmt.Errorf("the source's snapshot (%s) is %s before the copy's build started (%s), more than %s",
-			snapshot.UTC().Format(time.RFC3339Nano), age.Round(time.Second), buildStart.UTC().Format(time.RFC3339Nano), buildMaxAge)
-	}
-	return nil
-}
-
 func verifyDumpParts(dir string, m *dumpManifest) error {
 	for _, p := range m.Parts {
 		f, err := os.Open(filepath.Join(dir, filepath.FromSlash(p.Name)))
@@ -275,8 +267,9 @@ func verifyDumpParts(dir string, m *dumpManifest) error {
 }
 
 type restoreTarget struct {
-	database string
-	env      []string
+	database  string
+	env       []string
+	outputDir string
 }
 
 func newRestoreTarget(dsn string) (restoreTarget, error) {
@@ -309,7 +302,14 @@ func dsnSSLMode(dsn string) string {
 
 var restorePGOptions = "-c max_parallel_maintenance_workers=0"
 
+// run runs program on the target. A server's answer quotes the row that it refuses, so the
+// program's output goes whole into a file of t.outputDir that only its owner may read, and the log
+// gets what restoreFaults takes from it.
 func (t restoreTarget) run(ctx context.Context, logger *log.Logger, program string, args ...string) error {
+	if program == "pg_restore" {
+		// pg_restore names the TOC entry that fails only where it is verbose.
+		args = append([]string{"--verbose"}, args...)
+	}
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Env = append(os.Environ(), t.env...)
 	if program == "pg_restore" {
@@ -318,8 +318,16 @@ func (t restoreTarget) run(ctx context.Context, logger *log.Logger, program stri
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
-	if s := strings.TrimSpace(out.String()); s != "" {
-		logger.Printf("%s: %s", program, s)
+	if out.Len() > 0 {
+		exit := "exit status 0"
+		if err != nil {
+			exit = err.Error()
+		}
+		faults := ""
+		if named := restoreFaults(program, args, out.String()); len(named) > 0 {
+			faults = ": " + strings.Join(named, "; ")
+		}
+		logger.Printf("%s: %s, %d lines of output in %s%s", program, exit, bytes.Count(out.Bytes(), []byte("\n")), t.keepOutput(program, out.Bytes()), faults)
 	}
 	if err != nil {
 		return fmt.Errorf("%s %s: %w", program, strings.Join(args, " "), err)
@@ -327,11 +335,78 @@ func (t restoreTarget) run(ctx context.Context, logger *log.Logger, program stri
 	return nil
 }
 
+// keepOutput returns the name of the file it writes. A restore of hours does not end because its
+// output found no room, so the name says why there is no file.
+func (t restoreTarget) keepOutput(program string, output []byte) string {
+	f, err := os.CreateTemp(t.outputDir, "loadgen-"+program+"-*.log")
+	if err != nil {
+		return "no file (" + err.Error() + ")"
+	}
+	_, err = f.Write(output)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return f.Name() + ", which is not whole (" + err.Error() + ")"
+	}
+	return f.Name()
+}
+
+// restoreKnownFaults are faults whose words are the same whatever the row holds. pg_restore prints
+// no SQLSTATE, so only these say in the log why it failed.
+var restoreKnownFaults = []string{
+	"parallel index build: could not launch any workers",
+	"canceling statement due to statement timeout",
+	"server closed the connection unexpectedly",
+	"No space left on device",
+	"out of memory",
+}
+
+var (
+	restoreFailedEntry = regexp.MustCompile(`(?m)^pg_restore: from TOC entry (\d+);`)
+	restoreListEntry   = regexp.MustCompile(`(?m)^(\d+); \d+ \d+ (.*) \S*$`)
+)
+
+// restoreFaults names where and why program failed, from output in which a row's text can stand
+// anywhere, even as a line that reads as the program's own. So it takes from pg_restore's output only
+// the numbers of TOC entries, whose names it reads in the list that pg_restore was given, and from
+// psql's output the line and the SQLSTATE of the first error, at which ON_ERROR_STOP ends the script.
+func restoreFaults(program string, args []string, output string) []string {
+	var faults []string
+	switch program {
+	case "pg_restore":
+		names := map[string]string{}
+		for _, arg := range args {
+			if list, ok := strings.CutPrefix(arg, "--use-list="); ok {
+				entries, _ := os.ReadFile(list)
+				for _, entry := range restoreListEntry.FindAllStringSubmatch(string(entries), -1) {
+					names[entry[1]] = "at " + entry[2]
+				}
+			}
+		}
+		for _, failed := range restoreFailedEntry.FindAllStringSubmatch(output, -1) {
+			if name := names[failed[1]]; name != "" && !slices.Contains(faults, name) {
+				faults = append(faults, name)
+			}
+		}
+	case "psql":
+		script := regexp.QuoteMeta(args[len(args)-1])
+		if failed := regexp.MustCompile(`(?m)^psql:` + script + `:(\d+): (?:ERROR|FATAL|PANIC):  ([0-9A-Z]{5}):`).FindStringSubmatch(output); failed != nil {
+			faults = append(faults, "at line "+failed[1]+" of the script (SQLSTATE "+failed[2]+")")
+		}
+	}
+	for _, fault := range restoreKnownFaults {
+		if strings.Contains(output, fault) {
+			faults = append(faults, fault)
+		}
+	}
+	return faults
+}
+
 type restoreOptions struct {
 	Dir        string
 	DumpPrefix string
 	Start      time.Time
 	Jobs       int
+	OutputDir  string
+	Accept     *acceptedDump
 }
 
 func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *log.Logger) (copySource, error) {
@@ -344,8 +419,12 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	}
 	logger.Printf("the dump's snapshot is at %s; the restore, which starts the copy's build, starts at %s",
 		m.snapshot.Format(time.RFC3339Nano), opts.Start.UTC().Format(time.RFC3339Nano))
-	if err := checkBuildFresh(m.snapshot, opts.Start); err != nil {
+	source := copySource{SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC()}
+	if err := source.checkFresh(opts.Accept); err != nil {
 		return copySource{}, err
+	}
+	if a := source.AcceptedDump; a != nil {
+		logger.Printf("accepted the dump by -%s, %.2f hours old at the build's start: %s", acceptDumpFlag, a.AgeHours, a.Reason)
 	}
 	if err := verifyDumpParts(opts.Dir, m); err != nil {
 		return copySource{}, err
@@ -354,6 +433,7 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	if err != nil {
 		return copySource{}, err
 	}
+	target.outputDir = opts.OutputDir
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return copySource{}, fmt.Errorf("connect to the target: %w", err)
@@ -414,7 +494,7 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 			}
 			err = target.run(ctx, logger, "pg_restore", append(args, "--dbname="+target.database, path)...)
 		case strings.HasSuffix(step.Part, ".sql"):
-			err = target.run(ctx, logger, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", path)
+			err = target.run(ctx, logger, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "-f", path)
 		default:
 			err = copyPartInto(ctx, conn, path, step)
 		}
@@ -431,6 +511,7 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	src := copySource{
 		Kind: copySourceDump, SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC(), DumpPrefix: opts.DumpPrefix,
 		ManifestSHA256: hex.EncodeToString(sum[:]), ReleaseLastMigration: m.Release.LastMigration, RestoredAt: &restored,
+		AcceptedDump: source.AcceptedDump,
 	}
 	if err := writeRestoreSource(ctx, conn, src); err != nil {
 		return copySource{}, err
@@ -532,8 +613,10 @@ func copyPartInto(ctx context.Context, conn *pgx.Conn, path string, step dumpLoa
 		cols[i] = pgx.Identifier{c}.Sanitize()
 	}
 	sql := fmt.Sprintf("copy %s (%s) from stdin", pgx.Identifier{"public", step.Table}.Sanitize(), strings.Join(cols, ", "))
-	_, err = conn.PgConn().CopyFrom(ctx, f, sql)
-	return err
+	if _, err = conn.PgConn().CopyFrom(ctx, f, sql); err != nil {
+		return withoutRowText(err)
+	}
+	return nil
 }
 
 func writeRestoreSource(ctx context.Context, conn *pgx.Conn, src copySource) error {
@@ -583,7 +666,7 @@ func readRestoreSource(ctx context.Context, q interface {
 }
 
 func runRestore(args []string) error {
-	flags := newCommandFlagSet("restore", "-dump <dir> -dump-prefix <prefix> -dsn-file <file> [-jobs <n>] | -seed-manifest <replay manifest> -seed-issue <key> -seed-dir <dir> -dsn-file <file> [-seed-wait <d>] [-jobs <n>]",
+	flags := newCommandFlagSet("restore", "-dump <dir> -dump-prefix <prefix> [-accept-dump <snapshot time> -accept-dump-reason <text>] -dsn-file <file> [-jobs <n>] | -seed-manifest <replay manifest> -seed-issue <key> -seed-dir <dir> -dsn-file <file> [-seed-wait <d>] [-jobs <n>]",
 		`Restores a dump of production's dispatch database into an empty database, and records the dump
 as the copy's source (copy.json's source), with the restore's start as the start of the copy's
 build (its build_started_at). The dump is one prefix of the dump's bucket, mounted or copied: its
@@ -592,12 +675,15 @@ manifest.json and every part it lists.
 Before it loads anything, it refuses a manifest that lacks a field, has another format or does not
 name each column of the masking decision as masked, while more masked columns are taken; a part
 whose SHA-256 or size differs, naming it;
-a dump whose snapshot is more than 24 hours before the restore's own start, printing both times;
+a dump whose snapshot is more than 24 hours before the restore's own start, printing both times,
+unless -accept-dump names that snapshot;
 and an extension the dump creates that the target's server does not offer, naming it. It then
 makes the roles of Dispatch's migrations that the target's server lacks, creates the dump's
 extensions from its custom-format parts, leaving out their comments, and loads the parts in the
 manifest's load order: pg_restore --section for a custom-format part, psql -v ON_ERROR_STOP=1 for a
-.sql part, and COPY ... FROM STDIN for a .copy part.
+.sql part, and COPY ... FROM STDIN for a .copy part. What pg_restore or psql prints can quote a row,
+so it goes into a file beside -dsn-file that only its owner may read; the log names the file, the
+number of its lines and what failed.
 
 With -seed-manifest it restores a replay manifest's seed in place of a dump: the custom-format
 dump the manifest names by seed.dump_sha256, whose parts are file artifacts of -seed-issue, which
@@ -618,6 +704,7 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 	seedWait := flags.Duration("seed-wait", time.Hour, "the most the restore waits for the carrier's ready in -seed-dir")
 	dsnFile := flags.String("dsn-file", "", "file holding the target database's DSN; the database must hold no table in public (required)")
 	jobs := flags.Int("jobs", 4, "pg_restore's parallel jobs for each custom-format section")
+	acceptDumpFlags(flags)
 	if err := parseCommandFlags(flags, args); err != nil {
 		return err
 	}
@@ -641,6 +728,13 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 	case *jobs < 1:
 		return fmt.Errorf("-jobs must be at least 1, not %d", *jobs)
 	}
+	accept, err := acceptedDumpOf(flags)
+	switch {
+	case err != nil:
+		return err
+	case accept != nil && *dir == "":
+		return errors.New("-accept-dump goes with -dump: a seed is taken at any age")
+	}
 	start := time.Now().UTC()
 	raw, err := os.ReadFile(*dsnFile)
 	if err != nil {
@@ -655,10 +749,10 @@ window as its snapshot, and the restore's start as the copy's build's start.`)
 	var src copySource
 	if *seedManifestPath != "" {
 		if src, err = restoreSeed(ctx, dsn, restoreSeedOptions{Manifest: *seedManifestPath, Issue: *seedIssue, Dir: *seedDir, Wait: *seedWait,
-			Poll: 10 * time.Second, Start: start, Jobs: *jobs}, logger); err != nil {
+			Poll: 10 * time.Second, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile)}, logger); err != nil {
 			return err
 		}
-	} else if src, err = restoreDump(ctx, dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs}, logger); err != nil {
+	} else if src, err = restoreDump(ctx, dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs, OutputDir: filepath.Dir(*dsnFile), Accept: accept}, logger); err != nil {
 		return err
 	}
 	record, err := json.Marshal(src)

@@ -119,7 +119,7 @@ func planCopyPaths(in copyPathInput) (*copyPathPlan, error) {
 		}
 		for path := range files[repo] {
 			if !sameCopyOwners(p.before[repo].Owners(path), owners(in.names(p.path(path))), in.names) {
-				return nil, copyPathRefusal("merge_window_code_owners", repo)
+				return nil, copyPathRefusal("merge_window_code_owners", repo, path)
 			}
 		}
 	}
@@ -130,8 +130,8 @@ func sameCopyOwners(before, after []string, names func(string) string) bool {
 	return slices.EqualFunc(before, after, func(before, after string) bool { return names(before) == after })
 }
 
-func copyPathRefusal(table, owner string) error {
-	return fmt.Errorf("%s: a file path of %s has no name in the copy that keeps the file's owners", table, owner)
+func copyPathRefusal(table, owner, path string) error {
+	return fmt.Errorf("%s: the file path %s of %s has no name in the copy that keeps the file's owners", table, rowTextHash(path), rowTextHash(owner))
 }
 
 func copyPathFolders(path string) []string {
@@ -254,7 +254,7 @@ func (p *copyPathPlan) replace(private map[string]copyPathHeld, keeps func(path,
 			image, ok = p.deeper(path, rank, keeps)
 		}
 		if !ok {
-			return copyPathRefusal(private[path].table, private[path].owner)
+			return copyPathRefusal(private[path].table, private[path].owner, path)
 		}
 		p.paths[path] = image
 	}
@@ -881,7 +881,7 @@ func keepCopyOwners(ctx context.Context, tx pgx.Tx, names func(string) string) e
 		for _, path := range files {
 			image := names(path)
 			if (renamed != content || image != path) && !sameCopyOwners(before.Owners(path), after.Owners(image), names) {
-				return copyPathRefusal("merge_window_code_owners", repo)
+				return copyPathRefusal("merge_window_code_owners", repo, path)
 			}
 		}
 		return nil

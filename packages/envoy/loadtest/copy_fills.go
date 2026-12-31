@@ -24,7 +24,7 @@ const (
 	copyStepSearchFillFailed = "search-fill-failed"
 )
 
-var copyStateSteps = []string{copyStepSearchServing, copyStepSearchFillFailed}
+var copyStateSteps = []string{copyStepSearchServing, copyStepSearchFillFailed, copyStepFileLeftOut}
 
 const copySearchFillDDL = `create schema if not exists loadtest_fills;
 create table if not exists loadtest_fills.search_items_fill (
@@ -52,6 +52,8 @@ type copySearchFillRecord struct {
 	EndedAt             time.Time          `json:"ended_at"`
 	RowsPerSecond       float64            `json:"rows_per_second"`
 	RowsPerSecondByKind map[string]float64 `json:"rows_per_second_by_kind"`
+	// FilesLeftOut counts the text files that PostgreSQL refused to index. Expected counts none of them.
+	FilesLeftOut int64 `json:"files_left_out,omitempty"`
 }
 
 func runCopyFills(args []string) error {
@@ -174,7 +176,12 @@ func runCopySearchFill(ctx context.Context, db *store.Store, copyID, out string)
 	if err != nil {
 		return err
 	}
-	live, err := copySearchExpectedCounts(ctx, db.Pool)
+	rec, err := progress.savedRecord(ctx)
+	if err != nil {
+		return err
+	}
+	files := rec.FileSearch == copyFileSearchAll
+	live, err := copySearchExpectedCounts(ctx, db.Pool, files)
 	if err != nil {
 		return err
 	}
@@ -202,10 +209,15 @@ func runCopySearchFill(ctx context.Context, db *store.Store, copyID, out string)
 		if err := setKeyTriggers(ctx, db.Pool, false); err != nil {
 			return err
 		}
-		if err := fillCopySearchItems(ctx, db); err != nil {
+		if err := fillCopySearchItems(ctx, db, progress, files); err != nil {
 			return fmt.Errorf("fill search_items: %w", err)
 		}
 	}
+	leftOut, err := copyFilesLeftOut(ctx, db.Pool, copyID)
+	if err != nil {
+		return err
+	}
+	expected["document"] -= int64(len(leftOut))
 	actual, err := copySearchActualCounts(ctx, db.Pool)
 	if err != nil {
 		return err
@@ -213,7 +225,7 @@ func runCopySearchFill(ctx context.Context, db *store.Store, copyID, out string)
 	if err := copySearchCountDifference("search_items counts differ", expected, actual); err != nil {
 		return invalidateCopySearchFill(ctx, progress, out, err)
 	}
-	record := copySearchFillRecord{CopyID: copyID, Fill: "search_items", Source: source, Multiple: multiple, Live: live, Expected: expected, Actual: actual}
+	record := copySearchFillRecord{CopyID: copyID, Fill: "search_items", Source: source, Multiple: multiple, Live: live, Expected: expected, Actual: actual, FilesLeftOut: int64(len(leftOut))}
 	if finished {
 		var saved []byte
 		if err := db.Pool.QueryRow(ctx, `select record from public.loadtest_copy_progress where copy_id=$1 and step=$2 and table_name='' and replica=0`, copyID, copyStepSearchFill).Scan(&saved); err != nil {
@@ -294,7 +306,7 @@ func invalidateCopySearchFill(ctx context.Context, progress copyProgress, out st
 			where copy_id=$1 and step=$2 and table_name='' and replica=0`, progress.copyID, copyStepSearchFill); err != nil {
 			return err
 		}
-		raw, err := json.Marshal(refusal.Error())
+		raw, err := json.Marshal(withoutRowText(refusal).Error())
 		if err != nil {
 			return err
 		}
@@ -344,24 +356,29 @@ type copySearchFillStep struct {
 	rows              int
 	finished, newKind bool
 	held              time.Duration
+	leftOut           map[string]string
 }
 
-func fillCopySearchItems(ctx context.Context, db *store.Store) error {
+func fillCopySearchItems(ctx context.Context, db *store.Store, progress copyProgress, files bool) error {
 	form, err := versions.ReadForm(ctx, db.Pool)
 	if err != nil {
 		return err
 	}
-	sources := copySearchSources(form)
+	sources := copySearchSources(form, files)
 	logger := newLogger("copy-fills")
 	for size := 1; ; {
 		var step copySearchFillStep
 		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) (err error) {
-			step, err = fillCopySearchBatch(ctx, tx, form, sources, size)
-			return err
+			step, err = fillCopySearchBatch(ctx, tx, form, sources, files, size)
+			if err != nil {
+				return err
+			}
+			return progress.markFilesLeftOut(ctx, tx, step.leftOut)
 		}); err != nil {
 			return err
 		}
 		logger.Printf("batch committed kind=%s cursor=%s rows=%d seconds=%.6f", step.kind, step.id, step.rows, step.held.Seconds())
+		logFilesLeftOut(logger, step.leftOut)
 		if step.finished {
 			return nil
 		}
@@ -371,8 +388,9 @@ func fillCopySearchItems(ctx context.Context, db *store.Store) error {
 
 // fillCopySearchBatch hands the next keys to the server's queue worker code, which is what writes a
 // search item. The worker takes the lowest ids first, so the keys go in below every row that already
-// waits: the batch takes its own keys and leaves the others queued.
-func fillCopySearchBatch(ctx context.Context, tx pgx.Tx, form versions.Form, sources []copySearchSource, size int) (copySearchFillStep, error) {
+// waits: the batch takes its own keys and leaves the others queued. Whatever their ids, it takes text
+// files after every other row unless the ask puts them first.
+func fillCopySearchBatch(ctx context.Context, tx pgx.Tx, form versions.Form, sources []copySearchSource, files bool, size int) (copySearchFillStep, error) {
 	started := time.Now()
 	var step copySearchFillStep
 	if err := tx.QueryRow(ctx, `select kind,id,done from loadtest_fills.search_items_fill for update`).Scan(&step.kind, &step.id, &step.finished); err != nil {
@@ -381,39 +399,49 @@ func fillCopySearchBatch(ctx context.Context, tx pgx.Tx, form versions.Form, sou
 	if step.finished {
 		return step, nil
 	}
-	at := max(0, slices.IndexFunc(sources, func(s copySearchSource) bool { return s.kind == step.kind }))
+	at := max(0, slices.IndexFunc(sources, func(s copySearchSource) bool { return s.label() == step.kind }))
 	source := sources[at]
-	step.kind = source.kind
+	step.kind = source.label()
 	predicate, args := "true", []any{size}
 	if step.id != "" {
 		predicate, args = fmt.Sprintf("%s > $2::%s", source.key, source.keyType), append(args, step.id)
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`select %s::text from %s where %s order by %s limit $1`, source.key, source.from, predicate, source.key), args...)
 	if err != nil {
-		return step, fmt.Errorf("read the next %s keys: %w", source.kind, err)
+		return step, fmt.Errorf("read the next %s keys: %w", step.kind, err)
 	}
 	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return step, fmt.Errorf("read the next %s keys: %w", source.kind, err)
+		return step, fmt.Errorf("read the next %s keys: %w", step.kind, err)
 	}
 	if len(keys) > 0 {
 		if _, err := tx.Exec(ctx, `delete from public.search_items_queue where kind=$1 and item_id=any($2::text[])`, source.kind, keys); err != nil {
-			return step, fmt.Errorf("clear the filled %s items from the search queue: %w", source.kind, err)
+			return step, fmt.Errorf("clear the filled %s items from the search queue: %w", step.kind, err)
 		}
-		if _, err := tx.Exec(ctx, `insert into public.search_items_queue (id,kind,item_id)
-			select (select coalesce(min(id),0) from public.search_items_queue)-k.n,$1,k.id from unnest($2::text[]) with ordinality as k(id,n)`,
-			source.kind, keys); err != nil {
-			return step, fmt.Errorf("queue the next %s items: %w", source.kind, err)
+		write := func(ctx context.Context, tx pgx.Tx, keys []string) error {
+			if _, err := tx.Exec(ctx, `insert into public.search_items_queue (id,kind,item_id)
+				select (select coalesce(min(id),0) from public.search_items_queue)-k.n,$1,k.id from unnest($2::text[]) with ordinality as k(id,n)`,
+				source.kind, keys); err != nil {
+				return fmt.Errorf("queue the next %s items: %w", step.kind, err)
+			}
+			ask := store.SearchItemsAsk{Rows: len(keys), Files: len(keys), FilesFirst: source.files}
+			_, err := store.DrainSearchItemsQueueIn(ctx, tx, form, files, ask)
+			return err
 		}
-		if _, err := store.DrainSearchItemsQueueIn(ctx, tx, form, false, store.SearchItemsAsk{Rows: len(keys)}); err != nil {
+		if source.files {
+			step.leftOut, err = writeTextFiles(ctx, tx, keys, write)
+		} else {
+			err = write(ctx, tx, keys)
+		}
+		if err != nil {
 			return step, err
 		}
-		step.rows, step.id = len(keys), keys[len(keys)-1]
+		step.rows, step.id = len(keys)-len(step.leftOut), keys[len(keys)-1]
 	}
 	nextKind, nextID := step.kind, step.id
 	if len(keys) < size {
 		if at+1 < len(sources) {
-			nextKind, nextID, step.newKind = sources[at+1].kind, "", true
+			nextKind, nextID, step.newKind = sources[at+1].label(), "", true
 		} else {
 			step.finished = true
 		}

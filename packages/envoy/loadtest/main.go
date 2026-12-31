@@ -228,7 +228,11 @@ func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 			help.flags.Usage()
 			return 0, help.flags
 		}
-		status, message := 1, err.Error()
+		status, message := 1, withoutRowText(err).Error()
+		switch cmd.name {
+		case "copy", "copy-fills", "restore":
+			message = onOneLine(message)
+		}
 		var badFlags commandFlagError
 		if errors.As(err, &badFlags) {
 			message = safeFlagDiagnostic(message)

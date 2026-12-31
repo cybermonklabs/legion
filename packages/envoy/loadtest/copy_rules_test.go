@@ -275,12 +275,21 @@ func emptySearchTables(t *testing.T, ctx context.Context, pool *store.Pool, word
 	}
 }
 
+func serversSearchSources(t *testing.T, ctx context.Context, pool *store.Pool) []copySearchSource {
+	t.Helper()
+	var files bool
+	if err := pool.QueryRow(ctx, copySearchFilesTable).Scan(&files); err != nil {
+		t.Fatal(err)
+	}
+	return copySearchSources(versions.HeadForm, files)
+}
+
 func requireServersSearchItems(t *testing.T, ctx context.Context, database *store.Store, wrote map[string]string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, `truncate search_items cascade`); err != nil {
 		t.Fatal(err)
 	}
-	for _, source := range copySearchSources(versions.HeadForm) {
+	for _, source := range serversSearchSources(t, ctx, database.Pool) {
 		if _, err := database.Pool.Exec(ctx, "insert into search_items_queue (kind, item_id) select $1, "+source.key+"::text from "+source.from, source.kind); err != nil {
 			t.Fatalf("queue every %s: %v", source.kind, err)
 		}
@@ -329,6 +338,11 @@ func requireCopyWritesServersSearch(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	writeResumeCopySource(t, database)
+	t.Run("upload text files", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		uploadTextFile(t, handler, "/api/v1/issues/RES-1/artifacts", "Survey_Log.sql", "select 1 -- the survey of RES-1\n")
+		uploadTextFile(t, handler, "/api/v1/projects/RES/artifacts", "empty.log", "")
+	})
 	for _, change := range []string{
 		`update comments set body = repeat('a long comment of many words ', 400), edited_at = created_at + interval '1 minute' where id = (select id from comments order by id limit 1)`,
 		`update asks set edited_at = created_at + interval '1 minute' where id = (select id from asks order by id limit 1)`,
@@ -398,8 +412,8 @@ func requireCopyWritesServersSearch(t *testing.T, database *store.Store) {
 				shards++
 			}
 		}
-		if shards != len(searchKinds) {
-			t.Errorf("%s the steps record holds %d rows of the shards, want one for each of the %d kinds", when, shards, len(searchKinds))
+		if sources := serversSearchSources(t, ctx, database.Pool); shards != len(sources) {
+			t.Errorf("%s the steps record holds %d rows of the shards, want one for each of the %d sources", when, shards, len(sources))
 		}
 	}
 	requireServers := func(when string) {

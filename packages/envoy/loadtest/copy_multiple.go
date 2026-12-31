@@ -115,7 +115,7 @@ func copyDataEnd(ctx context.Context, pool *store.Pool, src copySource) (time.Ti
 	return newest.UTC().Add(time.Microsecond), nil
 }
 
-func readCopySource(ctx context.Context, database *store.Store, target copyTarget, recoveryPoint, buildStart time.Time) (copySource, error) {
+func readCopySource(ctx context.Context, database *store.Store, target copyTarget, recoveryPoint, buildStart time.Time, accept *acceptedDump) (copySource, error) {
 	src, restored, err := readRestoreSource(ctx, database.Pool)
 	if err != nil {
 		return copySource{}, err
@@ -145,10 +145,15 @@ func readCopySource(ctx context.Context, database *store.Store, target copyTarge
 		}
 		src = copySource{Kind: kind, SnapshotTime: recoveryPoint.UTC(), BuildStartedAt: buildStart.UTC()}
 	}
-	if restored && src.Kind == copySourceSeed {
-		return src, nil
+	if accept == nil {
+		if restored && src.Kind == copySourceSeed {
+			return src, nil
+		}
+		if taken, err := sourceTaken(ctx, database.Pool, src); err != nil || taken {
+			return src, err
+		}
 	}
-	if err := checkBuildFresh(src.SnapshotTime, src.BuildStartedAt); err != nil {
+	if err := src.checkFresh(accept); err != nil {
 		return copySource{}, err
 	}
 	return src, nil
@@ -199,6 +204,9 @@ func logCopyTimes(logger *log.Logger, rec *copyRecord) {
 	logger.Printf("source %s, snapshot at %s; the copy's build started at %s (%s after the snapshot); the copy is ready: %s",
 		rec.Source.Kind, rec.Source.SnapshotTime.UTC().Format(time.RFC3339Nano), rec.Source.BuildStartedAt.UTC().Format(time.RFC3339Nano),
 		rec.Source.BuildStartedAt.Sub(rec.Source.SnapshotTime).Round(time.Second), ready)
+	if a := rec.Source.AcceptedDump; a != nil {
+		logger.Printf("the source was accepted by -%s, %.2f hours old at the build's start: %s", acceptDumpFlag, a.AgeHours, a.Reason)
+	}
 }
 
 func logCopyMultiple(logger *log.Logger, rec *copyRecord) {

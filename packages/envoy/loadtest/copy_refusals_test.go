@@ -509,14 +509,14 @@ func TestTheCopyRefusesABuildThatStarts25HoursAfterItsSnapshot(t *testing.T) {
 	}
 
 	seed := newStoreTestCopyTarget(t, database)
-	src, err := readCopySource(ctx, database, seed, snapshot, snapshot.Add(24*time.Hour))
+	src, err := readCopySource(ctx, database, seed, snapshot, snapshot.Add(24*time.Hour), nil)
 	if err != nil || !src.BuildStartedAt.Equal(snapshot.Add(24*time.Hour)) {
 		t.Errorf("a build 24 hours after the snapshot: %+v, %v; want it taken with that start", src, err)
 	}
-	if src, err := readCopySource(ctx, database, seed, snapshot, time.Time{}); err != nil || src.Kind != copySourceSeed || !src.BuildStartedAt.Equal(snapshot) {
+	if src, err := readCopySource(ctx, database, seed, snapshot, time.Time{}, nil); err != nil || src.Kind != copySourceSeed || !src.BuildStartedAt.Equal(snapshot) {
 		t.Errorf("a seed with no build start: %+v, %v; want its build started at its snapshot %s", src, err, snapshot)
 	}
-	if _, err := readCopySource(ctx, database, cloudSQLCopyTarget{}, snapshot, time.Time{}); err == nil || !strings.Contains(err.Error(), "-build-start") {
+	if _, err := readCopySource(ctx, database, cloudSQLCopyTarget{}, snapshot, time.Time{}, nil); err == nil || !strings.Contains(err.Error(), "-build-start") {
 		t.Errorf("a database outside the pod with no build start answered %v, want a refusal naming -build-start", err)
 	}
 }

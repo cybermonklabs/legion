@@ -28,7 +28,7 @@ var copyEmptyColumns = []struct{ columns, tables []string }{
 		"comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions",
 		"comment_thread_follows", "comment_watermarks", "comments", "design_gate_changes", "design_gate_publications", "design_gates",
 		"embedding_issue_sources", "event_write_ids", "handoffs", "issue_components", "issue_external_links", "issue_resolved",
-		"issue_role_holders", "issue_role_session_holders", "issue_sessions", "issue_task_progress_rules", "issues_never_appended",
+		"issue_role_holder_revisions", "issue_role_holders", "issue_role_session_holders", "issue_sessions", "issue_task_progress_rules", "issues_never_appended",
 		"project_access_changes", "push_waits", "search_coverage_issues", "search_text_versions_spec", "user_ask_snooze", "user_issue_state",
 		"workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports",
 	}},
@@ -73,6 +73,8 @@ var copyEmptyColumns = []struct{ columns, tables []string }{
 	{slices.Concat(copyEmptyReaders, []string{"deploy_id", "deploy_merge_sha", "deploy_attributed_at", "source_rule_required", "words_unread", "item_claim_issue_keys", "item_claims_unread", "item_own_claimed", "item_words_unread"}), []string{"delivery_pull_requests"}},
 	{slices.Concat(copyEmptyReaders, copyEmptyWriter, []string{"subject_project", "owner", "parties", "source_rule_required", "words_unread"}), []string{"events"}},
 	{slices.Concat(copyEmptyReaders, []string{"subject_project", "owner", "subject_parties"}), []string{"graph_nodes"}},
+	{[]string{"project_key", "owner_key", "parties"}, []string{"doc_room_state"}},
+	{[]string{"filter_project_keys", "filter_projects_truncated", "names_project", "maker_key", "maker_project_key"}, []string{"search_opened_hits", "search_records"}},
 	{[]string{"projects"}, []string{"legion_reads"}},
 	{[]string{"entries"}, []string{"merge_bot_queue_reads"}},
 	{slices.Concat(copyEmptyReaders, []string{"source_rule_required", "words_unread", "named_pull_requests"}), []string{"merge_bot_staging_left"}},
@@ -95,7 +97,8 @@ func copyEmptyOf(table string) []string {
 }
 
 // copyKeyTriggers holds for a trigger t that only fills columns of copyEmptyColumns.
-const copyKeyTriggers = `(t.tgname like 'zz\_row\_security\_%' or t.tgname = 'session_titles_writer_source')`
+const copyKeyTriggers = `(t.tgname like 'zz\_row\_security\_%' or t.tgname in ('session_titles_writer_source',
+	'dispatch_stamp_search_record', 'dispatch_stamp_search_opened_hit', 'dispatch_search_record_changes'))`
 
 // copyKeyTriggersSQL lists the key triggers. One that runs before the write fills columns of its own table.
 const copyKeyTriggersSQL = `select c.relname::text as table_name, t.tgname::text as name, t.tgenabled::text as enabled, t.tgtype & 2 <> 0 as fills
@@ -146,6 +149,11 @@ func copyFilledColumns(ctx context.Context, pool *store.Pool, except []string) (
 	return filled, nil
 }
 
+// copyKeyFillPausedSQL keeps a server from filling keys on the copy by itself, and takes away what the
+// row says of production's fill, some of it in an operator's words.
+const copyKeyFillPausedSQL = `update key_fill_control set paused = true, go_on = 0, stopped_because = null, last_repair = null, watched_until = null,
+	first_started_at = null, size_at_first_start = null, graph_tuples_paused_at = null, waits_for = null, rest_until = null, rest_by = null`
+
 // emptyStoredKeys empties the columns of copyEmptyColumns in each table that has a key trigger and
 // whose rows the copy keeps, and writes nothing to a table where they are empty. The key triggers are
 // off by then, and stay off until multiplyCopy ends, since the scrub, the multiply and the steps after
@@ -174,6 +182,11 @@ func emptyStoredKeys(ctx context.Context, pool *store.Pool, colTypes map[string]
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if colTypes["key_fill_control"] != nil {
+		if _, err := tx.Exec(ctx, copyKeyFillPausedSQL); err != nil {
+			return fmt.Errorf("pause the server's fill of the stored keys: %w", err)
+		}
+	}
 	return checkpoint.commitStage(ctx, tx, stage, nil)
 }
 

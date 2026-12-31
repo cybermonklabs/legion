@@ -84,6 +84,11 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 	}
 	need(copyStepCensus, "", 0)
 	need(copyStepScrub, "", 0)
+	if missing == nil {
+		if err := requireMultipleChosen(rec); err != nil {
+			return err
+		}
+	}
 	need(copyStepMaps, "", 0)
 	need(copyStepDropIndex, "", 0)
 	if multiple >= 2 {
@@ -124,6 +129,24 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 	if rec != nil && rec.ImageMigrated {
 		if err := checkCopyRequiredBehavior(ctx, database.Pool); err != nil {
 			return fmt.Errorf("copy %q is not complete: %w", copyID, err)
+		}
+	}
+	if rec != nil && rec.FileSearch == copyFileSearchAll {
+		leftOut, err := copyFilesLeftOut(ctx, database.Pool, copyID)
+		if err != nil {
+			return err
+		}
+		files, err := copyTextFiles(ctx, database.Pool, leftOut)
+		if err != nil {
+			return err
+		}
+		if files.Unsearched > 0 {
+			return fmt.Errorf("copy %q is not complete: %d of its %d text files have no row of search_items, its record's file_search says that each has one, and no step recorded that PostgreSQL refused them",
+				copyID, files.Unsearched, files.Texts)
+		}
+		if logger != nil {
+			logger.Printf("copy %s: each of its %d text files has a row of search_items, except %d that PostgreSQL refused; the texts of %d more files are still pending",
+				copyID, files.Texts, files.LeftOut, files.Pending)
 		}
 	}
 	if logger != nil {

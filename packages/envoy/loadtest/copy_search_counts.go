@@ -16,7 +16,33 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func copySearchExpectedCounts(ctx context.Context, pool *store.Pool) (map[string]int64, error) {
+// copyTextFileCounts counts the text files that a server with DISPATCH_FILE_SEARCH=all gives a row of
+// search_items, and those of them that have neither the row nor a queued write of it: LeftOut holds the
+// ones that the copy recorded as refused by PostgreSQL, Unsearched every other. Pending counts the files
+// that still wait for their text.
+type copyTextFileCounts struct{ Texts, Unsearched, LeftOut, Pending int64 }
+
+func copyTextFiles(ctx context.Context, pool *store.Pool, leftOut []string) (copyTextFileCounts, error) {
+	var out copyTextFileCounts
+	if err := pool.QueryRow(ctx, `select count(*),
+	 count(*) filter (where s.id is null and q.item_id is null and l.id is null),
+	 count(*) filter (where s.id is null and q.item_id is null and l.id is not null),
+	 (select count(*) from public.file_text where state='pending')
+	 from public.artifacts a join public.projects p on p.key=a.project_key
+	 join public.file_text f on f.artifact_id=a.id and f.state='text'
+	 join public.artifact_versions v on v.artifact_id=a.id and v.number=f.number
+	 left join public.search_items s on s.kind='document' and s.id=a.id::text
+	 left join (select distinct item_id from public.search_items_queue where kind='document') q on q.item_id=a.id::text
+	 left join unnest($1::text[]) l (id) on l.id=a.id::text
+	 where a.kind='file'`, leftOut).Scan(&out.Texts, &out.Unsearched, &out.LeftOut, &out.Pending); err != nil {
+		return out, fmt.Errorf("count the text files without a row of search_items: %w", err)
+	}
+	return out, nil
+}
+
+// copySearchExpectedCounts counts the live items by kind, and with files the text files among the
+// documents.
+func copySearchExpectedCounts(ctx context.Context, pool *store.Pool, files bool) (map[string]int64, error) {
 	rows, err := pool.Query(ctx, `select 'issue',count(*) from public.issues
 	 union all select 'document',count(*) from public.artifacts a join public.projects p on p.key=a.project_key
 	 join public.document_search d on d.artifact_id=a.id join public.artifact_versions v on v.artifact_id=a.id and v.number=d.number where a.kind='doc'
@@ -26,7 +52,16 @@ func copySearchExpectedCounts(ctx context.Context, pool *store.Pool) (map[string
 	if err != nil {
 		return nil, err
 	}
-	return collectCopySearchCounts(rows)
+	counts, err := collectCopySearchCounts(rows)
+	if err != nil || !files {
+		return counts, err
+	}
+	texts, err := copyTextFiles(ctx, pool, nil)
+	if err != nil {
+		return nil, err
+	}
+	counts["document"] += texts.Texts
+	return counts, nil
 }
 
 // copySearchBefore is what search_items holds before the multiply, by kind, beside the items that
@@ -38,6 +73,10 @@ type copySearchBefore struct {
 	Rows      map[string]int64 `json:"rows,omitempty"`
 	Eligible  map[string]int64 `json:"eligible,omitempty"`
 	Queued    map[string]int64 `json:"queued,omitempty"`
+	// Eligible counts no text file, since only a server with DISPATCH_FILE_SEARCH at all gives each one a
+	// row. TextFilesUnsearched has neither the row nor a queued write of it.
+	TextFiles           int64 `json:"text_files,omitempty"`
+	TextFilesUnsearched int64 `json:"text_files_unsearched,omitempty"`
 }
 
 func readCopySearchBefore(ctx context.Context, pool *store.Pool) (copySearchBefore, error) {
@@ -51,7 +90,7 @@ func readCopySearchBefore(ctx context.Context, pool *store.Pool) (copySearchBefo
 		return out, nil
 	}
 	var err error
-	if out.Eligible, err = copySearchExpectedCounts(ctx, pool); err != nil {
+	if out.Eligible, err = copySearchExpectedCounts(ctx, pool, false); err != nil {
 		return out, err
 	}
 	if out.Rows, err = copySearchActualCounts(ctx, pool); err != nil {
@@ -61,7 +100,15 @@ func readCopySearchBefore(ctx context.Context, pool *store.Pool) (copySearchBefo
 	if err != nil {
 		return out, err
 	}
-	out.Queued, err = collectCopySearchCounts(rows)
+	if out.Queued, err = collectCopySearchCounts(rows); err != nil {
+		return out, err
+	}
+	var files bool
+	if err := pool.QueryRow(ctx, copySearchFilesTable).Scan(&files); err != nil || !files {
+		return out, err
+	}
+	texts, err := copyTextFiles(ctx, pool, nil)
+	out.TextFiles, out.TextFilesUnsearched = texts.Texts, texts.Unsearched
 	return out, err
 }
 
@@ -69,7 +116,7 @@ func readCopySearchBefore(ctx context.Context, pool *store.Pool) (copySearchBefo
 // multiply nothing can tell: copy-fills counts the kinds that it writes, and passes one that it lacks.
 func (b copySearchBefore) unfilled() string {
 	filled := map[string]bool{}
-	for _, source := range copySearchSources(versions.HeadForm) {
+	for _, source := range copySearchSources(versions.HeadForm, true) {
 		filled[source.kind] = true
 	}
 	var kinds []string

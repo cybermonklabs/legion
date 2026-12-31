@@ -295,6 +295,7 @@ go_library(
         "accesslog_issuelist.go",
         "accesslog_v1forms.go",
         "afterhour.go",
+        "age_exception.go",
         "api.go",
         "attribution_pass.go",
         "background.go",
@@ -380,6 +381,7 @@ go_library(
         "copy_rules.go",
         "copy_schema.go",
         "copy_scrub.go",
+        "copy_scrub_only.go",
         "copy_scrub_rules.go",
         "copy_search_counts.go",
         "copy_search_items.go",
@@ -606,6 +608,7 @@ go_library(
         "routecensus.go",
         "routecost.go",
         "routes.go",
+        "row_text.go",
         "run.go",
         "sample.go",
         "sample_filter.go",
@@ -1030,6 +1033,7 @@ go_test(
         "accesslog_test.go",
         "accesslog_v1forms_test.go",
         "afterhour_test.go",
+        "age_exception_test.go",
         "api_transport_test.go",
         "background_inventory_test.go",
         "background_judge_test.go",
@@ -1140,6 +1144,7 @@ go_test(
         "route_counts_test.go",
         "routecensus_test.go",
         "routecost_test.go",
+        "row_text_test.go",
         "run_minutes_test.go",
         "run_test.go",
         "scrape_processes_test.go",
@@ -1314,6 +1319,7 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_reearth_ygo//encoding",
@@ -1753,7 +1759,10 @@ go_test(
 # gazelle:exclude bootwork_named_test.go
 # gazelle:exclude copy_boot_rows_test.go
 # gazelle:exclude copy_multiple_test.go
+# gazelle:exclude copy_row_text_test.go
 # gazelle:exclude copy_seed_test.go
+# gazelle:exclude restore_accept_dump_test.go
+# gazelle:exclude restore_output_test.go
 # gazelle:exclude restore_seed_test.go
 # gazelle:exclude restore_test.go
 # keep
@@ -1764,12 +1773,15 @@ go_test(
         "bootwork_named_test.go",
         "copy_boot_rows_test.go",
         "copy_multiple_test.go",
+        "copy_row_text_test.go",
         "copy_seed_test.go",
         "copy_settle_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
         "copy_tree_fill_test.go",
         "own_postgres_test.go",
+        "restore_accept_dump_test.go",
+        "restore_output_test.go",
         "restore_seed_test.go",
         "restore_test.go",
         "shape_fixture_test.go",
@@ -1805,6 +1817,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 
@@ -1941,6 +1954,35 @@ go_test(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_scrub_only_test.go
+# keep
+go_test(
+    name = "loadtest_copy_scrub_only_test",
+    size = "medium",
+    srcs = [
+        "copy_scrub_only_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -2254,6 +2296,38 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
+    ],
+)
+
+# gazelle:exclude copy_file_text_test.go
+# keep
+go_test(
+    name = "loadtest_copy_file_text_test",
+    size = "small",
+    srcs = [
+        "copy_file_text_test.go",
+        "copy_reserved_kinds_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 

@@ -331,6 +331,10 @@ On a machine for heavy runs the manual target `loadtest_restore_proof_run` runs 
 each replica holds its own workflow plans and runs. *copy.json* records the dump, restore start, multiple and its rule, and ready time.
 On an unrestored database outside the pod, `--recovery-point` and `--build-start` supply the snapshot and build start;
 `start --reuse-copy` restarts a finished copy.
+`loadgen copy -scrub-only` ends a copy after its scrub, before a multiple is chosen, so one scrub serves several copies of the database's disk.
+Finish each of them with the same `-copy-id` and its own `-multiple N` (1 or more, once), by a build with the same scrub, before a server runs on it.
+Its times count from the start of that second run; *copy.json* keeps the scrub's start as `scrub_started_at`.
+Until that run ends, the database still holds production's session titles, session group names and origin directories: keep it and each copy of its disk as closed as the dump.
 Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
 A resumed or reused copy whose scrub left no such record, or was made with others, is refused: restore the dump afresh and copy it under a new copy id.
 Any change to the scrub's code, paused triggers or kept words, other than to a comment, makes earlier copies refuse.
@@ -389,6 +393,7 @@ Before the multiply, after migrations and the scrub, this mode saves `search_sou
 A resumed copy keeps that baseline instead of counting already-multiplied rows.
 Before the multiply, `cluster.sh prepare` runs `loadgen copy-fills -before-multiply`, which counts by kind the rows of the dump's own `search_items`, the eligible items and the items still in `search_items_queue`, and writes the counts into *prepare.json* as `search_items_before_multiply`.
 A kind with no row counts 0, and for a database with no `search_items` the field says so.
+The eligible documents leave out uploaded files: `text_files` counts those, and `text_files_unsearched` those of them with neither a row nor a queued write of it, which are all of them where production runs with `off`.
 Rows that differ from the eligible items stop nothing: the dump's index can be stale, and the copy's is written anew.
 Only a kind that `search_items` holds and the copy does not fill stops `prepare` before the multiply, because the copy would lack that part of production's search.
 A stopped multiply accepts disabled triggers only from its own unfinished pause record, with the same copy ID and multiple.
@@ -400,6 +405,17 @@ It then refuses missing trees among that fill's eligible texts, using its record
 Document versions are outside that fill; their first display reads store their trees.
 The check logs the native parser version, cutoff and eligible text counts by kind.
 
+The copy holds the text of each uploaded text file (`file_text`), with made-up words where the file is private.
+A file whose text the source still owes is owed in each replica too. Where its bytes are only in production's file store, a server on the copy cannot read them: the text stays owed, and the server tries again after waits that grow to a day.
+In a replica the issue keys in a file's text are the replica's own, while the stored file keeps those of its source.
+By default it also holds the file's row of `search_items`, as a server with `DISPATCH_FILE_SEARCH=all` writes it.
+For a copy of a production that stays at `off`, give the multiply `-file-search off`, and it writes none; a schema whose server cannot search files gets none either.
+*copy.json* records `all` or `off` as `file_search`, a resumed multiply with the other value is refused, and `-check-complete` refuses a text file without its row only in a copy that records `all`.
+PostgreSQL can refuse to index a file's text (an error of class 54), and the server then writes no row for that file either. The multiply and `copy-fills` leave such a file out, log its id with the error's code, and record it. `-check-complete` accepts exactly the recorded files, and prints how many they are, how many files hold a text and how many still wait for theirs.
+Run each server of a copy that records `all` with `DISPATCH_FILE_SEARCH=all`, or with `uploads`: with `off`, its default, a server deletes the row of each file that is changed, renamed or moved.
+Run each server of a copy that records `off` with `off`: with `all` it writes the missing rows in the background for days.
+A server built before cybermonklabs/legion#17938 has no such setting and searches files always, so it fills a copy that records `off` by itself: make a copy for it with `all`.
+
 Keep Dispatch stopped after the multiply, then run `loadgen copy-fills -dsn-file FILE -target cloudsql|incluster -copy-id ID -out DIR -image-migrated -after-copy-fill search_items` with the same target guard flags as `copy`.
 The command runs the harness's compiled search fill in bounded transactions, with its cursor in `loadtest_fills`, and prints each committed batch.
 Each batch commits its rows, cursor and removal of those items from `search_items_queue` together.
@@ -407,7 +423,7 @@ It leaves other queued work and entries for items it did not write for the serve
 The target's insert triggers maintain word counts and long-text BM25 terms.
 The command compares all five counts from live source tables with the recorded source times the multiple and with `search_items`.
 Only equal counts produce the `search-fill` success step and remove the cursor schema.
-`copy-fills.json` records these counts, start and end times, and measured rows per second overall and by kind.
+`copy-fills.json` records these counts, start and end times, and measured rows per second overall and by kind, uploaded files apart from documents as `file`.
 Before any server starts on the database, run the same guarded command with `-mark-serving` instead of `-copy-id ID -out DIR`; the cluster scripts do this for each start path.
 The mark follows the database's newest image-copy census, requires that copy's successful fill, and survives cloning. Before a census exists, it does nothing.
 The serving mark checks the target guard, the newest image-copy census and its matching success record, but does not recheck the older build's migration ledger.
