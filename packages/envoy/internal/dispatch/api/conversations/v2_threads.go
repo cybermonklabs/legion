@@ -3,6 +3,7 @@ package conversations
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -132,10 +133,12 @@ type postCorrectionsV2 struct {
 	core.Page[postCorrectionV2] `dispatch:"private"`
 }
 
-type acceptDeliveryStateInput struct {
-	State         string       `json:"state"`
-	Actor         *model.Actor `json:"actor"`
-	FirstHandling string       `json:"first_handling,omitempty"`
+type AcceptDeliveryStateInput struct {
+	State                   string          `json:"state"`
+	Actor                   *model.Actor    `json:"actor"`
+	EnvoyStoredAt           json.RawMessage `json:"envoy_stored_at,omitempty"`
+	PluginReceiptToAcceptMS json.RawMessage `json:"plugin_receipt_to_accept_ms,omitempty"`
+	FirstHandling           string          `json:"first_handling,omitempty"`
 }
 
 type MessageRepliesV2Query struct {
@@ -609,7 +612,7 @@ func (s *Server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	body := core.V2Body[acceptDeliveryStateInput](r)
+	body := core.V2Body[AcceptDeliveryStateInput](r)
 	if !s.requireAnsweredMessageV2(w, r, id, body.Actor) {
 		return
 	}
@@ -638,7 +641,8 @@ func (s *Server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.acceptDeliveryAs(w, r, actor, time.Time{}, 0, body.FirstHandling)
+	storedAt, elapsedMs := acceptTimingOf(body.EnvoyStoredAt, body.PluginReceiptToAcceptMS)
+	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, body.FirstHandling)
 }
 
 func (s *Server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messageID, number string) (model.MessageDelivery, bool) {
@@ -661,8 +665,13 @@ func (s *Server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 }
 
 func (s *Server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
-	body := core.V2Body[MessageReplyInput](r)
-	if !s.requireAnsweredMessageV2(w, r, r.PathValue("id"), body.Actor) {
+	id, body := r.PathValue("id"), core.V2Body[MessageReplyInput](r)
+	asked, err := s.definitionAsksCaller(r, id, body.Actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !asked && !s.requireAnsweredMessageV2(w, r, id, body.Actor) {
 		return
 	}
 	s.answerMessageDelivery(w, r, body, core.V2Query[MessageRepliesV2Query](r).FollowUp, nil)
