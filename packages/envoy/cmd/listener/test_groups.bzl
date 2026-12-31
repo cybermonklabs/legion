@@ -12,7 +12,7 @@ CI jobs.
 
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test_part")
 
-def listener_test_parts(name, cases, parts, services = None, case_caps = None):
+def listener_test_parts(name, cases, parts, services = None, case_caps = None, **kwargs):
     for index in range(parts):
         label = name if index == 0 else "%s_shard_%d" % (name, index + 1)
         go_test_part(
@@ -22,6 +22,7 @@ def listener_test_parts(name, cases, parts, services = None, case_caps = None):
             args = ["-test.run", anchored(cases[index::parts])],
             services = services,
             shared = True,
+            **kwargs
         )
 
 def listener_notice_previous(name):

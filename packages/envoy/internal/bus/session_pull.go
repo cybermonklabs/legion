@@ -99,6 +99,7 @@ type SessionPull struct {
 	logger                       *slog.Logger
 	remaining                    int
 	heartbeat                    time.Duration
+	stall                        time.Duration
 	clock                        clock.Clock
 	wake                         chan struct{}
 	beforeWait                   func()
@@ -269,7 +270,7 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, bou
 	p := &SessionPull{
 		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
 		request: sessionPullRequest{Batch: 1, Expires: s.pullExpires, Heartbeat: s.pullHeartbeat},
-		bound:   bound, logger: s.logger, heartbeat: s.pullHeartbeat,
+		bound:   bound, logger: s.logger, heartbeat: s.pullHeartbeat, stall: cmp.Or(s.pullStall, 2*s.pullHeartbeat),
 		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull,
 		observer: observer,
 		stands: func(ctx context.Context) error {
@@ -685,7 +686,7 @@ func (p *SessionPull) take(ctx context.Context) (*nats.Msg, error) {
 			p.mu.Unlock()
 			return msg, nil
 		}
-		stalled := p.heard.Add(2 * p.heartbeat).Sub(p.clock.Now())
+		stalled := p.heard.Add(p.stall).Sub(p.clock.Now())
 		p.mu.Unlock()
 		boundEnds, stopBound, past := p.boundTimer()
 		if past {

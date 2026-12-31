@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -16,581 +15,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/attributiontext"
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const (
-	listedMember  = "listed@example.com"
-	outsideMember = "outside@example.com"
-	secondOutside = "outside-too@example.com"
-	newcomer      = "newcomer@example.com"
-
-	vaultSession = "019a1c0b-7777-7000-8000-000000000001"
-	hubSession   = "019a1c0b-7777-7000-8000-000000000002"
-	crewSession  = "019a1c0b-7777-7000-8000-000000000003"
-	loneSession  = "019a1c0b-7777-7000-8000-000000000004"
-
-	outsiderLeavingPull = 9084
-)
-
-var outsiderViews = map[string]string{
-	"timeline": core.DeliveryLiveTimelineForTest,
-	"measures": core.DeliveryLiveMeasuresForTest,
-	"pipeline": core.DeliveryLivePipelineForTest,
-}
-
-var vaultSessionWords = []string{"Okapi", "Numbat", "Civet", "Genet"}
-
-type outsiderViewWorld struct {
-	rig                         *testserver.LiveSocketRig
-	hub                         *testserver.HubRig
-	notices                     *apitest.NoticeHub
-	broker                      *ciphertokentest.StubBroker
-	vault, outage, plum         string
-	agentToken                  string
-	vaultMarkers, shownToListed []string
-	vaultJobs                   []string
-}
-
-func newOutsiderViewWorld(t *testing.T) *outsiderViewWorld {
-	t.Helper()
-	return newOutsiderViewWorldOn(t, storetest.Open(t))
-}
-
-func newOutsiderViewWorldOn(t *testing.T, database *store.Store) *outsiderViewWorld {
-	t.Helper()
-	clock := clocktest.New(core.NextUTCMidnightForTest(time.Now()).Add(-12 * time.Hour))
-	notices := apitest.NewNoticeHub(database)
-	broker := ciphertokentest.NewStubBroker(t)
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Store: database, Notices: notices.Hub, Clock: clock,
-		BrokerTokens: apitest.StubBrokerTokens(t, broker)}, nil)
-	world := &outsiderViewWorld{rig: rig, hub: rig.HubOnClock(clock), notices: notices, broker: broker}
-	apitest.SeedHubSettings(t, database)
-	apitest.SeedLegionProjects(t, rig.Handler, "HUB", "VAULT")
-	testserver.SeedMember(t, database, world.hub.Deps, listedMember, "full", "")
-	testserver.SeedMember(t, database, world.hub.Deps, outsideMember, "full", "")
-	testserver.SeedMember(t, database, world.hub.Deps, secondOutside, "full", "")
-	testserver.SeedMember(t, database, world.hub.Deps, newcomer, "full", "")
-	for project, component := range map[string]string{"HUB": "Orchard", "VAULT": "Pangolin burrow"} {
-		apitest.SeedExec(t, database, project+"'s architecture source", `insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
-			values ($1, 1, 'acme/' || lower($1), 'main', 1, '{"kind":"system","id":"test"}')`, project)
-		apitest.SeedExec(t, database, project+"'s architecture snapshot", `insert into architecture_snapshots (id, project_key, commit, files)
-			values (case $1 when 'HUB' then 901 else 902 end, $1, 'c1', '{}')`, project)
-		apitest.SeedExec(t, database, project+"'s component", `insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
-			values ($1, 'part', $2, '', null, case $1 when 'HUB' then 901 else 902 end, 1)`, project, component)
-	}
-	world.entitle(t, "VAULT", vaultSession, "Okapi notes")
-	world.entitle(t, "HUB", hubSession, "Plum notes")
-	world.entitle(t, "HUB", crewSession, "Medlar notes")
-	world.entitle(t, "HUB", loneSession, "Bullace notes")
-	apitest.SeedExec(t, database, "the projects that the sessions work for", `insert into session_projects (session_id, project_key)
-		values ($1, 'VAULT'), ($1, 'HUB'), ($2, 'HUB'), ($3, 'HUB'), ($4, 'HUB') on conflict do nothing`, vaultSession, hubSession, crewSession, loneSession)
-	apitest.SeedExec(t, database, "the mark that every session's projects are recorded", `insert into session_projects_filled default values on conflict do nothing`)
-	person := model.Actor{Kind: "user", ID: listedMember}
-	hidden := func(title string) model.Actor {
-		agent := sessionTitled(vaultSession, title)
-		agent.Owner, agent.Project = new(listedMember), new("VAULT")
-		return agent
-	}
-	seen := sessionTitled(hubSession, "Mirabelle notes")
-	world.group(t, "Numbat crew", []string{vaultSession, crewSession}, person, person)
-	world.group(t, "Damson crew", []string{hubSession}, hidden("Civet notes"), seen)
-	world.group(t, "Bullace crew", []string{loneSession}, seen, hidden("Genet notes"))
-
-	world.vault = world.file(t, "VAULT", "Quokka ledger", nil)
-	world.outage = world.file(t, "VAULT", "Axolotl outage", map[string]any{"priority": 0})
-	world.plum = world.file(t, "HUB", "Plum harvest", nil)
-	world.file(t, "HUB", "Cherry outage", map[string]any{"priority": 0})
-	fig := world.file(t, "HUB", "Fig repair", map[string]any{"parent": world.outage})
-
-	vaultWaits, hubWaits := world.file(t, "VAULT", "Potoroo backlog", nil), world.file(t, "HUB", "Sorrel backlog", nil)
-
-	for _, pull := range []outsiderMerge{
-		{number: 9071, ago: 9 * time.Hour, title: "feat: narwhal export", delivered: world.vault, head: world.vault, session: vaultSession},
-		{number: 9072, ago: 8 * time.Hour, title: "feat: plum jam", delivered: world.plum, head: world.plum},
-		{number: 9073, ago: 7 * time.Hour, title: "feat: wombat import", branch: "legion/wombat-import", head: world.vault},
-		{number: 9074, ago: 6 * time.Hour, title: "feat: tapir index", delivered: world.vault},
-		{number: 9075, ago: 5 * time.Hour, title: "feat: fig repair", delivered: fig, head: fig},
-		{number: 9077, ago: 3 * time.Hour, title: "chore: kiwi bump"},
-		{number: 9078, ago: 10 * time.Hour, title: "feat: serval audit", delivered: world.vault, head: world.plum},
-		{number: 9079, ago: 11 * time.Hour, title: "feat: dingo audit", delivered: world.plum, head: world.vault},
-		{number: 9080, ago: 12 * time.Hour, title: "fix: the tayra wording of " + world.vault, delivered: world.plum, head: world.plum},
-		{number: 9081, ago: 13 * time.Hour, title: "feat: fossa wording", branch: "legion/" + world.vault + "-wording"},
-		{number: 9085, ago: 14 * time.Hour, title: "feat: margay link", delivered: world.plum, head: world.plum},
-		{number: 9086, ago: 15 * time.Hour, title: "feat: medlar jelly", branch: "legion/medlar-jelly", delivered: world.plum, head: world.plum, session: crewSession},
-		{number: 9087, ago: 16 * time.Hour, title: "feat: caracal link"},
-		{number: 9088, ago: 17 * time.Hour, title: "feat: quoll link"},
-		{number: 9089, ago: 18 * time.Hour, title: "feat: loquat link"},
-		{number: 9090, ago: 19 * time.Hour, title: "feat: rowan jelly", delivered: world.plum, head: world.plum, session: vaultSession},
-		{number: 9091, ago: 20 * time.Hour, title: "fix: the ocelot wording of VAULT-999"},
-		{number: 9092, ago: 21 * time.Hour, title: "feat: coypu wording", branch: "legion/" + strings.ToLower(world.vault) + "-wording"},
-		{number: 9082, ago: 200 * time.Hour, title: "feat: potoroo", delivered: vaultWaits, head: vaultWaits},
-		{number: 9083, ago: 201 * time.Hour, title: "feat: sorrel", delivered: hubWaits, head: hubWaits},
-		{number: outsiderLeavingPull, ago: 7*24*time.Hour - 10*time.Minute, title: "feat: sloe wine", delivered: world.plum, head: world.plum},
-	} {
-		world.merge(t, pull)
-	}
-	for issue, linked := range map[string][]string{world.vault: {"pull/9085", "pull/9087", "pull/9088"}, world.plum: {"issues/9088", "pull/9081", "pull/9089", "pull/9098"}} {
-		apitest.SeedExec(t, database, "the links of "+issue, `insert into issue_external_links (issue_key, url, kind)
-			select $1, 'https://github.com/acme/widgets/' || page, 'url' from unnest($2::text[]) as linked(page)`, issue, linked)
-	}
-	now := world.hub.Clock.Now()
-	upsertDeploy(t, database, 500, now.Add(-time.Hour), now.Add(-50*time.Minute))
-	deliverytest.ShipAsALinearHistory(t, database.Pool)
-	for _, run := range []outsiderRun{
-		{id: outsiderPlumRun, number: 9072, ago: 3 * time.Hour, jobs: []string{"plum suite"}},
-		{id: outsiderMedlarRun, commitOf: 9086, branch: "scratch", ago: 3 * time.Hour, jobs: []string{"medlar suite"}},
-		{id: outsiderQuandongRun, commitOf: 9998, branch: "legion/medlar-jelly", ago: 3 * time.Hour, jobs: []string{"quandong suite"}},
-		{id: 7101, number: 9071, ago: 2 * time.Hour, jobs: []string{"echidna suite", "plum suite"}},
-		{id: 7102, commitOf: 9081, branch: "scratch", ago: 2 * time.Hour, jobs: []string{"kinkajou suite"}},
-		{id: 7103, commitOf: 9999, branch: "scratch", ago: 2 * time.Hour, jobs: []string{"bilby suite"}},
-		{id: 7105, commitOf: 9072, branch: "legion/" + world.vault + "-export", ago: 2 * time.Hour, jobs: []string{"jerboa suite"}},
-		{id: 7106, number: 9098, branch: "legion/" + world.vault + "-import", ago: 2 * time.Hour, jobs: []string{"degu suite"}},
-		{id: 7107, commitOf: 9997, branch: "legion/wombat-import", ago: 2 * time.Hour, jobs: []string{"jackal suite"}},
-		{id: 7108, commitOf: 9081, branch: "legion/medlar-jelly", ago: 2 * time.Hour, jobs: []string{"tarsier suite"}},
-		{id: 7110, commitOf: 9072, branch: "legion/wombat-import", ago: 2 * time.Hour, jobs: []string{"potto suite"}},
-		{id: 7109, number: 9996, branch: "scratch-import", ago: 2 * time.Hour, jobs: []string{"wallaby suite"}},
-	} {
-		world.failRun(t, run)
-	}
-	world.fail(t, "record issue.deployed for acme/widgets#9071 on "+world.vault+": no such session")
-	world.agentToken = apitest.MintListingToken(t, rig.Handler, listedMember, "an agent of the listed member's", []string{"HUB"})
-
-	names := []string{"VAULT", "Quokka", "narwhal", "wombat", "tapir", "serval", "dingo", "tayra", "fossa", "margay", "caracal", "quoll", "ocelot", "coypu", "Pangolin", "Axolotl", "Potoroo",
-		"#9071", "#9073", "#9074", "#9078", "#9079", "#9080", "#9081", "#9085", "#9087", "#9088", "#9091", "#9092"}
-	names = append(names, vaultSessionWords...)
-	world.vaultJobs = []string{"echidna", "kinkajou", "bilby", "jerboa", "degu", "jackal", "tarsier", "wallaby", "potto",
-		"runs/7101", "runs/7102", "runs/7103", "runs/7105", "runs/7106", "runs/7107", "runs/7108", "runs/7109", "runs/7110"}
-	world.vaultMarkers = slices.Concat([]string{"no such session"}, names, world.vaultJobs)
-	world.shownToListed = append([]string{vaultSession}, names...)
-	return world
-}
-
-func (world *outsiderViewWorld) file(t *testing.T, project, title string, fields map[string]any) string {
-	t.Helper()
-	body := map[string]any{"project": project, "title": title, "force": true}
-	for name, value := range fields {
-		body[name] = value
-	}
-	return apitest.CreatedIssue(t, "file "+title, apitest.DispatchRequest(t, world.rig.Handler, http.MethodPost, "/api/v1/issues", body, listedMember)).Key
-}
-
-func (world *outsiderViewWorld) entitle(t *testing.T, project, session, title string) {
-	t.Helper()
-	testserver.AppendHubEvent(t, world.hub, core.OwnerEventForTest(core.ProjectOwnerForTest(project), "user_state.updated",
-		model.Actor{Kind: "session", ID: session, Origin: &model.ActorOrigin{SessionTitle: title}}, model.UserStateEventPayload{}))
-}
-
-func sessionTitled(session, title string) model.Actor {
-	return model.Actor{Kind: "session", ID: session, Origin: &model.ActorOrigin{SessionTitle: title}}
-}
-
-func (world *outsiderViewWorld) group(t *testing.T, name string, sessions []string, createdBy, updatedBy model.Actor) {
-	t.Helper()
-	if err := pgx.BeginFunc(t.Context(), world.rig.Database.Pool, func(tx pgx.Tx) error {
-		group, err := delivery.CreateSessionGroup(t.Context(), tx, name+" at first", sessions, createdBy)
-		if err != nil {
-			return err
-		}
-		_, err = delivery.UpdateSessionGroup(t.Context(), tx, group.ID, delivery.SessionGroupUpdate{Name: &name}, updatedBy)
-		return err
-	}); err != nil {
-		t.Fatalf("make the group %s: %v", name, err)
-	}
-}
-
-const (
-	outsiderPlumRun     = 7001
-	outsiderMedlarRun   = 7002
-	outsiderQuandongRun = 7004
-)
-
-type outsiderRun struct {
-	id               int64
-	number, commitOf int
-	branch           string
-	ago              time.Duration
-	jobs             []string
-}
-
-func outsiderRunURL(id int64) string {
-	return fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id)
-}
-
-func (world *outsiderViewWorld) failRun(t *testing.T, failed outsiderRun) {
-	t.Helper()
-	started := world.hub.Clock.Now().Add(-failed.ago)
-	ended := started.Add(20 * time.Minute)
-	run := delivery.DeliveryRun{
-		Repo: "acme/widgets", RunID: failed.id, Kind: delivery.DeliveryRunKindPRChecks, HeadSHA: fmt.Sprintf("%040d", cmp.Or(failed.commitOf, failed.number)),
-		HeadCommitAt: started, StartedAt: started, CompletedAt: &ended, Conclusion: new(delivery.DeliveryRunConclusionFailure),
-		URL: outsiderRunURL(failed.id), HeadBranch: new(cmp.Or(failed.branch, "legion/work")), Event: new("pull_request"),
-	}
-	if failed.number != 0 {
-		run.PRNumber = &failed.number
-	}
-	if err := delivery.UpsertRun(t.Context(), world.rig.Database.Pool, run); err != nil {
-		t.Fatalf("store run %d: %v", failed.id, err)
-	}
-	jobs := make([]delivery.DeliveryRunJob, len(failed.jobs))
-	for i, name := range failed.jobs {
-		jobs[i] = delivery.DeliveryRunJob{Repo: run.Repo, RunID: run.RunID, Name: name, StartedAt: &started, CompletedAt: &ended,
-			Conclusion: new(delivery.DeliveryJobConclusionFailure)}
-	}
-	if err := delivery.UpsertRunJobs(t.Context(), world.rig.Database.Pool, run.Repo, run.RunID, nil, jobs, delivery.ListedAfterEnd(nil)); err != nil {
-		t.Fatalf("store the jobs of run %d: %v", failed.id, err)
-	}
-}
-
-type outsiderMerge struct {
-	number                   int
-	ago                      time.Duration
-	title, branch            string
-	delivered, head, session string
-}
-
-func (world *outsiderViewWorld) merge(t *testing.T, pull outsiderMerge) {
-	t.Helper()
-	pr := apitest.HubPR(pull.number, world.hub.Clock.Now().Add(-pull.ago))
-	pr.Title, pr.Sessions = pull.title, []string{cmp.Or(pull.session, hubSession)}
-	if pull.delivered != "" {
-		pr.IssueKey = &pull.delivered
-	}
-	if pull.branch != "" {
-		pr.Attribution = &delivery.AttributionInputs{BranchKeys: attributiontext.Keys(strings.ToUpper(pull.branch))}
-	}
-	apitest.UpsertPR(t, world.rig.Database, pr)
-	if pull.head != "" || pull.branch != "" {
-		apitest.WriteHeadOnBase(t, world.rig.Database, pr.Repo, pull.number, fmt.Sprintf("%040d", pull.number), "merged", pull.head, "main")
-		apitest.SeedExec(t, world.rig.Database, "the pull request's own title and branch", `update pull_request_heads
-			set title = $1, head_ref = coalesce(nullif($2, ''), head_ref) where number = $3`, pull.title, pull.branch, pull.number)
-	}
-}
-
-func (world *outsiderViewWorld) fail(t *testing.T, message string) {
-	t.Helper()
-	apitest.SeedExec(t, world.rig.Database, "the last error of the deliveries", `update delivery_settings set last_error = $1`, message)
-}
-
-func (world *outsiderViewWorld) makeVault(t *testing.T, visibility string) {
-	t.Helper()
-	by := model.Actor{Kind: "user", ID: listedMember}
-	if err := pgx.BeginFunc(t.Context(), world.rig.Database.Pool, func(tx pgx.Tx) error {
-		if _, _, err := access.SetOwner(t.Context(), tx, world.hub.Deps.Events, "VAULT", listedMember, by); err != nil {
-			return err
-		}
-		_, _, err := access.SetVisibility(t.Context(), tx, world.hub.Deps.Events, "VAULT", visibility, by)
-		return err
-	}); err != nil {
-		t.Fatalf("make VAULT %s: %v", visibility, err)
-	}
-}
-
-func (world *outsiderViewWorld) turnVault(t *testing.T, visibility string) {
-	t.Helper()
-	world.checked(t, "VAULT's change", func() { world.makeVault(t, visibility) })
-}
-
-func (world *outsiderViewWorld) views() int {
-	core.DeliveryHubMuForTest(world.hub.Hub).Lock()
-	defer core.DeliveryHubMuForTest(world.hub.Hub).Unlock()
-	return len(core.HubGenerationViewsForTest(core.DeliveryHubGenerationForTest(world.hub.Hub)))
-}
-
-func (world *outsiderViewWorld) checked(t *testing.T, change string, write func()) {
-	t.Helper()
-	epoch, mark := api.ServerSocketAccessForTest(world.rig.Served).Epoch(), world.hub.Mark()
-	write()
-	testwait.Receive(t, "the access notice to invalidate the socket epoch", epoch)
-	world.hub.WaitFor(t, mark, "the check that "+change+" owes", testserver.NoteIs("access checked"))
-}
-
-func (world *outsiderViewWorld) hearNotices(t *testing.T) {
-	t.Helper()
-	epoch := api.ServerSocketAccessForTest(world.rig.Served).Epoch()
-	world.notices.Run(t)
-	testwait.Receive(t, "the notices' first connection to invalidate the socket epoch", epoch)
-}
-
-func (world *outsiderViewWorld) addNest(t *testing.T) func(tx pgx.Tx) error {
-	return func(tx pgx.Tx) error {
-		_, _, err := access.CreateProject(t.Context(), tx, world.hub.Deps.Events,
-			access.NewProject{Key: "NEST", Name: "Nest", DefaultAssignee: secondOutside}, model.Actor{Kind: "user", ID: secondOutside})
-		return err
-	}
-}
-
-func (world *outsiderViewWorld) hideNest(t *testing.T) func(tx pgx.Tx) error {
-	return func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(t.Context(), tx, world.hub.Deps.Events, "NEST", model.ProjectPrivate, model.Actor{Kind: "user", ID: secondOutside})
-		return err
-	}
-}
-
-func (world *outsiderViewWorld) listForVault(t *testing.T, person string) {
-	t.Helper()
-	apitest.AccessWrite(t, world.rig.Database, "put "+person+" on VAULT's list", func(tx pgx.Tx) error {
-		_, _, err := access.AddPrincipal(t.Context(), tx, world.hub.Deps.Events, "VAULT", access.PrincipalPerson, person, model.Actor{Kind: "user", ID: listedMember})
-		return err
-	})
-}
-
-func (world *outsiderViewWorld) dropFromVault(t *testing.T, person string) {
-	t.Helper()
-	world.checked(t, person+"'s leave from VAULT", func() {
-		apitest.AccessWrite(t, world.rig.Database, "take "+person+" off VAULT's list", func(tx pgx.Tx) error {
-			_, _, err := access.RemovePrincipal(t.Context(), tx, world.hub.Deps.Events, "VAULT", access.PrincipalPerson, person, model.Actor{Kind: "user", ID: listedMember})
-			return err
-		})
-	})
-}
-
-func (world *outsiderViewWorld) linkFromVault(t *testing.T, title string, pull int) {
-	t.Helper()
-	issue, address := world.file(t, "VAULT", title, nil), fmt.Sprintf("https://github.com/acme/widgets/pull/%d", pull)
-	if response := apitest.DispatchRequest(t, world.rig.Handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
-		"external_links": []map[string]string{{"url": address, "kind": "github_pr"}},
-	}, listedMember); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), address) {
-		t.Fatalf("link %s from %s: %d %s", address, issue, response.Code, response.Body)
-	}
-	world.hub.WaitForEventCursor(t, apitest.EventHead(t, world.rig.Database), title+"'s link to "+address)
-	world.hub.SettlePastQuiet(t)
-}
-
-type outsiderPage struct {
-	who    string
-	client *testserver.SocketClient
-	bodies map[string]json.RawMessage
-	frames map[string]int
-
-	taken []outsiderFrame
-}
-
-func (world *outsiderViewWorld) open(t *testing.T, who string, as http.Header) *outsiderPage {
-	t.Helper()
-	page := &outsiderPage{who: who, client: world.rig.DialBuild(t, "dev", as), bodies: map[string]json.RawMessage{}, frames: map[string]int{}}
-	page.client.Send(t, testserver.DeliverySubscribe("timeline", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
-	page.client.Send(t, testserver.DeliverySubscribe("measures", testserver.PresetView(core.DeliveryLiveMeasuresForTest, 7, "")))
-	page.client.Send(t, testserver.DeliverySubscribe("pipeline", testserver.LivePipelineView(nil)))
-	for len(page.bodies) < len(outsiderViews) {
-		page.take(t, who+"'s first snapshot of each view")
-	}
-	return page
-}
-
-func (world *outsiderViewWorld) openListed(t *testing.T) *outsiderPage {
-	t.Helper()
-	return world.open(t, "the listed member", apitest.AsUser(listedMember))
-}
-
-func (world *outsiderViewWorld) openSession(t *testing.T, session, title string) *outsiderPage {
-	t.Helper()
-	caller := testserver.NewBrokerCaller(t)
-	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.Session, answer.Person, answer.Projects = session, listedMember, []string{"HUB"}
-	token := "the-token-of-" + session
-	world.broker.Says(token, answer)
-	return world.open(t, "the session of the "+title, apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, "/ws/live", token, nil)))
-}
-
-func (world *outsiderViewWorld) openOutsiders(t *testing.T) []*outsiderPage {
-	t.Helper()
-	pages := []*outsiderPage{
-		world.open(t, "the outsider", apitest.AsUser(outsideMember)),
-		world.open(t, "the listed member's agent", apitest.WithBearer(world.agentToken)),
-	}
-	for _, page := range pages {
-		page.takeFirstVerdicts(t)
-	}
-	return pages
-}
-
-func (world *outsiderViewWorld) openAll(t *testing.T) (listed *outsiderPage, outsiders []*outsiderPage) {
-	t.Helper()
-	world.hearNotices(t)
-	listed = world.openListed(t)
-	world.hub.Settle(t)
-	world.hub.SettlePastQuiet(t)
-	return listed, world.openOutsiders(t)
-}
-
-type outsiderFrame struct {
-	sent  []byte
-	view  string
-	whole bool
-}
-
-func (page *outsiderPage) take(t *testing.T, what string) outsiderFrame {
-	t.Helper()
-	taken, refused := page.next(t, what)
-	if refused != nil {
-		t.Fatalf("waiting for %s: the socket sent %+v", what, *refused)
-	}
-	return taken
-}
-
-func (page *outsiderPage) next(t *testing.T, what string) (outsiderFrame, *dispatchwire.LiveError) {
-	t.Helper()
-	taken := outsiderFrame{sent: page.client.Take(t, what)}
-	switch frame := testserver.DecodeSocketFrame(t, taken.sent).(type) {
-	case core.LiveHeartbeat:
-		return page.next(t, what)
-	case core.DeliveryLiveSnapshot:
-		page.bodies[frame.Sub], taken.view, taken.whole = frame.Body, frame.Sub, true
-	case core.DeliveryLiveDelta:
-		page.bodies[frame.Sub], taken.view = testserver.ApplyLiveDelta(t, outsiderViews[frame.Sub], page.bodies[frame.Sub], frame), frame.Sub
-	case dispatchwire.LiveError:
-		return taken, &frame
-	}
-	page.frames[taken.view]++
-	page.taken = append(page.taken, taken)
-	return taken, nil
-}
-
-func (page *outsiderPage) takeUntil(t *testing.T, what string, reached func(page *outsiderPage) bool) {
-	t.Helper()
-	for !reached(page) {
-		page.take(t, page.who+"'s "+what)
-	}
-}
-
-func (page *outsiderPage) takeWithout(t *testing.T, markers []string, what string, reached func(page *outsiderPage) bool) (frames []outsiderFrame) {
-	t.Helper()
-	for !reached(page) {
-		frame := page.take(t, page.who+"'s "+what)
-		if requireNothingOfVault(t, "a frame to "+page.who+" on the way to the "+what, frame.sent, markers); t.Failed() {
-			t.FailNow()
-		}
-		frames = append(frames, frame)
-	}
-	return frames
-}
-
-func (page *outsiderPage) takeUntilError(t *testing.T, words string) {
-	t.Helper()
-	for !strings.Contains(string(page.take(t, page.who+"'s freshness with the error "+words).sent), words) {
-	}
-}
-
-func (page *outsiderPage) takeFirstVerdicts(t *testing.T) {
-	t.Helper()
-	page.takeUntil(t, "the freshness of each view it opened", func(page *outsiderPage) bool {
-		return page.frames[""] >= len(outsiderViews)
-	})
-	clear(page.frames)
-}
-
-func (page *outsiderPage) takeWhatWasSent(t *testing.T) {
-	t.Helper()
-	page.client.Send(t, testserver.DeliverySubscribe("fence", core.DeliveryLiveView{Kind: "a view that no socket serves"}))
-	for refused := (*dispatchwire.LiveError)(nil); refused == nil; {
-		_, refused = page.next(t, "the refusal behind the frames that "+page.who+" was sent so far")
-	}
-	clear(page.frames)
-}
-
-func (page *outsiderPage) shows(view, words string) bool {
-	return strings.Contains(string(page.bodies[view]), words)
-}
-
-func cameEach(page *outsiderPage) bool {
-	return page.frames["timeline"] > 0 && page.frames["measures"] > 0 && page.frames["pipeline"] > 0
-}
-
-func showsP0(title string) func(page *outsiderPage) bool {
-	return func(page *outsiderPage) bool { return page.shows("timeline", title) && page.shows("measures", title) }
-}
-
-func requireNothingOfVault(t *testing.T, what string, body []byte, markers []string) {
-	t.Helper()
-	if fields := apitest.LeakedFields(string(body), markers, apitest.SightCall{}); len(fields) > 0 {
-		t.Errorf("%s holds %q of the private project in %s", what,
-			apitest.HeldMarkers(markers, apitest.SightCall{}, string(body)), strings.Join(fields, ", "))
-	}
-}
-
-func (page *outsiderPage) requireNothingOfVaultSoFar(t *testing.T, when string, markers []string) {
-	t.Helper()
-	for _, frame := range page.taken {
-		requireNothingOfVault(t, "a frame of the "+cmp.Or(frame.view, "freshness")+" to "+page.who+" "+when, frame.sent, markers)
-		if frame.view == "" {
-			requireTheFixedError(t, "a freshness frame to "+page.who+" "+when, frame.sent)
-		}
-	}
-}
-
-func requireAllOf(t *testing.T, what string, body []byte, words []string) {
-	t.Helper()
-	held := apitest.HeldMarkers(words, apitest.SightCall{}, string(body))
-	if missing := slices.DeleteFunc(slices.Clone(words), func(word string) bool { return slices.Contains(held, word) }); len(missing) > 0 {
-		t.Errorf("%s lacks %q: %s", what, missing, body)
-	}
-}
-
-func requireChecks(t *testing.T, what string, body json.RawMessage, wantRuns int, wantFailing, wantSlowest []string) {
-	t.Helper()
-	var view struct {
-		Checks struct {
-			Run struct {
-				Total struct {
-					N int `json:"n"`
-				} `json:"total"`
-			} `json:"run"`
-			Slowest []struct {
-				Name string `json:"name"`
-			} `json:"slowest_jobs"`
-			Failing []struct {
-				Name     string `json:"name"`
-				Failures int    `json:"failures"`
-				Results  int    `json:"results"`
-				URL      string `json:"last_run_url"`
-			} `json:"failing_jobs"`
-		} `json:"pr_checks"`
-	}
-	if err := json.Unmarshal(body, &view); err != nil {
-		t.Fatalf("read the checks of %s: %v: %s", what, err, body)
-	}
-	failing, slowest := []string{}, []string{}
-	for _, job := range view.Checks.Failing {
-		failing = append(failing, fmt.Sprintf("%s: %d of %d, last in %s", job.Name, job.Failures, job.Results, job.URL))
-	}
-	for _, job := range view.Checks.Slowest {
-		slowest = append(slowest, job.Name)
-	}
-	slices.Sort(failing)
-	if view.Checks.Run.Total.N != wantRuns || !slices.Equal(failing, wantFailing) || !slices.Equal(slowest, wantSlowest) {
-		t.Errorf("%s counts %d runs, the failing jobs %q and the slowest %q, want %d, %q and %q", what,
-			view.Checks.Run.Total.N, failing, slowest, wantRuns, wantFailing, wantSlowest)
-	}
-}
-
-func requireTheFixedError(t *testing.T, what string, body json.RawMessage) {
-	t.Helper()
-	var view struct {
-		Freshness struct {
-			LastError string `json:"last_error"`
-		} `json:"freshness"`
-	}
-	if err := json.Unmarshal(body, &view); err != nil || view.Freshness.LastError != "The last delivery reconcile failed." {
-		t.Errorf("%s gives the last error as %q (%v), want the fixed sentence that there is one", what, view.Freshness.LastError, err)
-	}
-}
 
 // TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews: VAULT is private to one full member.
 // That member and another hold the timeline, the measures and the pipeline over real sockets, and so
@@ -603,8 +38,9 @@ func requireTheFixedError(t *testing.T, what string, body json.RawMessage) {
 // the pull request's own title or branch, also one that no issue has, in small letters in a branch, or
 // beside a link of HUB's. Its pipeline counts the runs of three of those, by the run's pull request
 // number, by its commit alone, by its branch alone, or by one of these beside the other of a pull
-// request of HUB's; two of no known pull request, by the commit and by the number; and two whose own
-// branch names VAULT's issue: on the commit of a pull request of HUB's, and with the number of one
+// request of HUB's, one of the three with its head stored under other letters of the repository's
+// name; two of no known pull request, by the commit and by the number; and two whose own branch names
+// VAULT's issue: in small letters on the commit of a pull request of HUB's, and with the number of one
 // that is not stored and that HUB's issue links. Each view tells the listed member the last error,
 // which names VAULT's issue. The outsider's and the agent's views show none of that, nor the key of
 // the VAULT parent that HUB's Fig repair has its priority from: they keep what HUB holds or alone
@@ -629,6 +65,9 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 	requireAllOf(t, "the listed member's timeline", listed.bodies["timeline"], append([]string{"no such session", "Mirabelle notes", `"priority_from":"` + world.outage + `"`}, world.shownToListed...))
 	requireAllOf(t, "the listed member's measures", listed.bodies["measures"], []string{`"key":"` + world.outage + `"`, "Axolotl", "no such session"})
 	requireAllOf(t, "the listed member's pipeline", listed.bodies["pipeline"], []string{"no such session"})
+	for view, body := range listed.bodies {
+		requireAllOf(t, "the listed member's "+view, body, []string{`"last_event_at":"`})
+	}
 	requireChecks(t, "the listed member's pipeline", listed.bodies["pipeline"], 2*measures.SlowestMinResults+12, []string{
 		"bilby suite: 1 of 1, last in " + outsiderRunURL(7103),
 		"degu suite: 1 of 1, last in " + outsiderRunURL(7106),
@@ -738,19 +177,45 @@ func TestAnErrorOfAProjectThatStartsWhileAPageIsOpenReachesNoOneOutsideIt(t *tes
 	}
 }
 
+func TestAReaderWhoSeesEveryProjectKeepsTheEventTimeWhileTheirAccessIsReadAgain(t *testing.T) {
+	t.Parallel()
+	world := newOutsiderViewWorld(t)
+	checks := pauseNotes(world.hub.Hub)
+	listed, _ := world.openAll(t)
+	world.hub.SettlePastQuiet(t)
+	listed.takeWhatWasSent(t)
+
+	check := checks.At(testserver.NoteIs("access check begin"))
+	world.makeVault(t, model.ProjectPrivate)
+	check.Wait(t, "of the check that VAULT's change owes")
+	apitest.SeedExec(t, world.rig.Database, "a GitHub event, and no error any more", `update delivery_settings set last_error = null, last_event_at = now()`)
+	listed.takeUntil(t, "freshness without the error", func(page *outsiderPage) bool { return page.frames[""] > 0 })
+	requireAllOf(t, "the listed member's freshness without the error", listed.taken[len(listed.taken)-1].sent, []string{`"last_event_at":"`, `"last_error":null`})
+	check.proceed()
+}
+
 // TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen: the members and the listed member's
 // agent hold the three views while VAULT is public, and all see it. VAULT then turns private to the
 // listed member, and no later frame to the two others holds anything of it, a removed row's key
 // included: each of the three views is sent whole, without VAULT. That is so where another error of
 // VAULT's, a P0 of VAULT's and one of HUB's follow, and where nothing is written and only the clock
-// moves on, until a pull request of HUB's leaves the window.
+// moves on, until a pull request of HUB's leaves the window. It is so too where the check of the open
+// pages that VAULT's change owes loses its connection, and where that check is still to come as the
+// clock moves on and the one of a view that the pull request leaves loses its own: each view is then
+// read again, and that read checks its readers. In the last of these, the pages are sent their views
+// while the check that VAULT's change owes still waits. What HUB holds stays in each view.
 func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 	t.Parallel()
+	turned := func(t *testing.T, world *outsiderViewWorld, _ *storetest.StatementGate, _ *notePause, _ []*outsiderPage) {
+		world.turnVault(t, model.ProjectPrivate)
+	}
 	for name, follows := range map[string]struct {
+		turn    func(t *testing.T, world *outsiderViewWorld, gate *storetest.StatementGate, notes *notePause, outsiders []*outsiderPage)
 		drive   func(t *testing.T, world *outsiderViewWorld, listed *outsiderPage)
 		reached func(page *outsiderPage) bool
 	}{
 		"a write follows": {
+			turn: turned,
 			drive: func(t *testing.T, world *outsiderViewWorld, listed *outsiderPage) {
 				world.fail(t, "record issue.deployed for acme/widgets#9071 on "+world.vault+": the ibis session ended")
 				listed.takeUntilError(t, "the ibis session ended")
@@ -762,18 +227,47 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 			reached: showsP0("Quince outage"),
 		},
 		"only the clock moves on": {
+			turn: turned,
 			drive: func(t *testing.T, world *outsiderViewWorld, _ *outsiderPage) {
 				world.hub.Settle(t)
 				world.hub.Clock.Advance(11 * time.Minute)
 			},
-			reached: func(page *outsiderPage) bool {
-				return !page.shows("timeline", "sloe wine") && page.frames["measures"] > 0
+			reached: withoutTheLeavingPull,
+		},
+		"the check of the change fails": {
+			turn: func(t *testing.T, world *outsiderViewWorld, gate *storetest.StatementGate, _ *notePause, _ []*outsiderPage) {
+				lost := testserver.LoseNextAccessCheck(gate)
+				world.turnVault(t, model.ProjectPrivate)
+				testwait.Receive(t, "the check of VAULT's change to lose its connection", lost)
 			},
+			drive:   func(t *testing.T, world *outsiderViewWorld, _ *outsiderPage) { world.hub.SettlePastQuiet(t) },
+			reached: cameEach,
+		},
+		"the clock moves on and the check then fails": {
+			turn: func(t *testing.T, world *outsiderViewWorld, gate *storetest.StatementGate, notes *notePause, outsiders []*outsiderPage) {
+				change := notes.At(testserver.NoteIs("access check begin"))
+				world.makeVault(t, model.ProjectPrivate)
+				change.Wait(t, "of the check that VAULT's change owes")
+				expiry := notes.At(testserver.RecomputeBegin(core.DeliveryCauseExpiryForTest))
+				world.hub.Clock.Advance(11 * time.Minute)
+				expiry.Wait(t, "of a view that its oldest pull request leaves")
+				lost := testserver.LoseNextAccessCheck(gate)
+				expiry.proceed()
+				testwait.Receive(t, "the check of that view's readers to lose its connection", lost)
+				for _, page := range outsiders {
+					page.takeWithout(t, world.vaultMarkers, "views read again while the check that VAULT's change owes waits", withoutTheLeavingPull)
+				}
+				change.proceed()
+			},
+			drive:   func(t *testing.T, world *outsiderViewWorld, _ *outsiderPage) { world.hub.SettlePastQuiet(t) },
+			reached: withoutTheLeavingPull,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			world := newOutsiderViewWorld(t)
+			gate := storetest.NewStatementGate()
+			world := newOutsiderViewWorldOn(t, apitest.TracePublicSocketStore(t, storetest.Open(t), gate))
+			notes := pauseNotes(world.hub.Hub)
 			listed, outsiders := world.openAll(t)
 			for _, page := range outsiders {
 				requireAllOf(t, page.who+"'s timeline while VAULT is public", page.bodies["timeline"], append([]string{"sloe wine"}, world.shownToListed...))
@@ -781,15 +275,19 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 				requireAllOf(t, page.who+"'s pipeline while VAULT is public", page.bodies["pipeline"], world.vaultJobs)
 			}
 			clear(listed.frames)
-			world.turnVault(t, model.ProjectPrivate)
+			for _, page := range outsiders {
+				page.taken = nil
+			}
+			follows.turn(t, world, gate, notes, outsiders)
 			follows.drive(t, world, listed)
 			listed.takeUntil(t, "views once "+name, follows.reached)
 			requireAllOf(t, "the listed member's timeline", listed.bodies["timeline"], world.shownToListed)
 			for _, page := range outsiders {
-				came := map[string]bool{"": true}
-				for _, frame := range page.takeWithout(t, append([]string{"Ibex", "ibis"}, world.vaultMarkers...), "views once "+name+" and a pipeline without VAULT", func(page *outsiderPage) bool {
+				page.takeWithout(t, append([]string{"Ibex", "ibis"}, world.vaultMarkers...), "views once "+name+" and a pipeline without VAULT", func(page *outsiderPage) bool {
 					return follows.reached(page) && !page.shows("pipeline", "echidna")
-				}) {
+				})
+				came := map[string]bool{"": true}
+				for _, frame := range page.taken {
 					if !came[frame.view] && !frame.whole {
 						t.Errorf("the first %s that %s is sent after VAULT turned private is no snapshot: %.300s", frame.view, page.who, frame.sent)
 					}
@@ -798,6 +296,9 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 				for view, body := range page.bodies {
 					requireNothingOfVault(t, page.who+"'s "+view+" once "+name, body, world.vaultMarkers)
 				}
+				for view, ofHub := range map[string]string{"timeline": "#9072", "measures": "Cherry outage", "pipeline": "plum suite"} {
+					requireAllOf(t, page.who+"'s "+view+" once "+name, page.bodies[view], []string{ofHub})
+				}
 			}
 		})
 	}
@@ -805,7 +306,8 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 
 // TestAPageThatResumesAfterAProjectTurnedPrivateGetsTheViewWhole: the outsider's page has the timeline of
 // a public VAULT and loses its socket. VAULT turns private, and the page comes back with what it holds.
-// It gets the timeline whole and without VAULT: a delta would say which of its rows went.
+// It gets the timeline whole, with HUB's rows and without VAULT's: a delta would say which of its rows
+// went.
 func TestAPageThatResumesAfterAProjectTurnedPrivateGetsTheViewWhole(t *testing.T) {
 	t.Parallel()
 	world := newOutsiderViewWorld(t)
@@ -815,6 +317,14 @@ func TestAPageThatResumesAfterAProjectTurnedPrivateGetsTheViewWhole(t *testing.T
 	client.Send(t, subscribe)
 	before := client.Snapshot(t, "timeline")
 	requireAllOf(t, "the timeline while VAULT is public", before.Body, world.shownToListed)
+	revisions := func(snapshot core.DeliveryLiveSnapshot) []byte {
+		encoded, err := json.Marshal(snapshot.Revs)
+		if err != nil {
+			t.Fatalf("write the revisions of the timeline: %v", err)
+		}
+		return encoded
+	}
+	requireAllOf(t, "the revisions of the timeline while VAULT is public", revisions(before), []string{"#9071", "#9080"})
 	_ = client.Conn.Close()
 	world.makeVault(t, model.ProjectPrivate)
 
@@ -824,7 +334,11 @@ func TestAPageThatResumesAfterAProjectTurnedPrivateGetsTheViewWhole(t *testing.T
 	}
 	client = world.rig.DialBuild(t, "dev", apitest.AsUser(outsideMember))
 	client.Send(t, subscribe)
-	requireNothingOfVault(t, "the answer to the resume", client.Snapshot(t, "timeline").Body, world.vaultMarkers)
+	after := client.Snapshot(t, "timeline")
+	requireNothingOfVault(t, "the answer to the resume", after.Body, world.vaultMarkers)
+	requireNothingOfVault(t, "what the answer to the resume says of its rows' revisions", revisions(after), world.vaultMarkers)
+	requireAllOf(t, "the answer to the resume", after.Body, []string{"#9072"})
+	requireAllOf(t, "what the answer to the resume says of its rows' revisions", revisions(after), []string{"#9072"})
 }
 
 // TestAReaderWhoJoinsWhileAViewIsMadeWaitsForItsOwnRead: VAULT is private, and the outsider's timeline

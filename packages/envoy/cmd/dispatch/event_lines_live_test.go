@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
@@ -233,7 +234,7 @@ func (r *eventLinesRig) skippedForItsMention(t *testing.T, name, role string) {
 	fact := routeFact{name: name, role: role, eventID: eventID, actor: dispatchTestLogin}
 	r.run.route(fact)
 	r.awaitEvent(t, eventID, "published with its route skipped, the role's topic not reached",
-		fmt.Sprintf("published_at is not null and not (%s = any(coalesce(published_destinations, '{}')))", quoteSQL(contracts.RoleTopicPrefix+role)))
+		fmt.Sprintf("published_at is not null and not (%s = any(coalesce(published_destinations, '{}')))", quoteSQL(subjectnamestest.RoleTopic(role))))
 	published := time.Now()
 	r.requireRoleSend(t, fact, "its event is published with its route skipped")
 	r.run.mark(name+" published", r.linesBefore(t, published))
@@ -273,7 +274,7 @@ func (r *eventLinesRig) twin(t *testing.T) {
 	fact := routeFact{name: "twin", role: twinRole, eventID: eventID, actor: dispatchTestLogin}
 	r.run.route(fact)
 	r.awaitEvent(t, eventID, "its role route reached while the event waits on its claimant's mention",
-		fmt.Sprintf("published_at is null and %s = any(published_destinations)", quoteSQL(contracts.RoleTopicPrefix+twinRole)))
+		fmt.Sprintf("published_at is null and %s = any(published_destinations)", quoteSQL(subjectnamestest.RoleTopic(twinRole))))
 	forwarded := time.Now()
 	r.requireRoleSend(t, fact, "its route is forwarded while its event waits on a mention")
 	if r.published(t, eventID) {

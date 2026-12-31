@@ -624,8 +624,10 @@ func (r *packageRun) selectedAncestorProblem(target testID) (observedTerminal, b
 			return observedTerminal{}, ancestorProblem
 		}
 		name = name[:slash]
+		topLevel := !strings.Contains(name, "/")
 		o := r.tests[name]
 		if o == nil || !r.selected[testID{target.pkg, name}] {
+			ancestorProblem = ancestorProblem || started && topLevel
 			continue
 		}
 		if started && o.ambiguous {
@@ -633,7 +635,10 @@ func (r *packageRun) selectedAncestorProblem(target testID) (observedTerminal, b
 			continue
 		}
 		if started && (o.start >= leaf.start || o.end != 0 && o.end <= leaf.start) {
-			continue
+			if !topLevel {
+				continue
+			}
+			ancestorProblem = true
 		}
 		if o.problem() != "" {
 			ancestorProblem = ancestorProblem || started
