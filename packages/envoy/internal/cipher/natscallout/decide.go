@@ -244,6 +244,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.CatchupStore()
 	case config.NATSCatchupAnswer:
 		return natsgrant.CatchupAnswer()
+	case config.NATSFanout:
+		return natsgrant.Fanout()
+	case config.NATSFanoutAnswer:
+		return natsgrant.FanoutAnswer()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
 	case config.NATSRoleStorage:
@@ -293,6 +297,8 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.OSSVFindConsumersOwner()
 	case config.NATSTopology:
 		return natsgrant.TopologyOwner()
+	case config.NATSFanout:
+		return natsgrant.FanoutOwner()
 	default:
 		return natsgrant.ConsumerOwner{}
 	}
@@ -326,6 +332,8 @@ func longestLogin(kind config.NATSServiceKind) time.Duration {
 	case config.NATSRoleStorage:
 		return natsgrant.MailLoginLife
 	case config.NATSCatchupStore, config.NATSCatchupAnswer:
+		return natsgrant.MailLoginLife
+	case config.NATSFanout, config.NATSFanoutAnswer:
 		return natsgrant.MailLoginLife
 	default:
 		return longestServiceToken
