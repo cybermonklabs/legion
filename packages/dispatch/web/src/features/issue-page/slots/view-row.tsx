@@ -78,6 +78,7 @@ function ViewRowControls({
   if (route === undefined) return null;
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const active = press?.preset ?? address.preset;
+  const outlined = !contentsPaned && active === "conversation";
   return (
     <div
       className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-[19]`}
@@ -85,16 +86,14 @@ function ViewRowControls({
     >
       <IssuePresets
         active={active}
+        asMenu={outlined}
         issueKey={issue.key}
-        outline={
-          contentsPaned || active !== "conversation" ? undefined : (
-            <OutlineSheet slot={{ issue, route }} />
-          )
-        }
         signals={signals}
         takePress={takePress}
         threads={threads}
-      />
+      >
+        {outlined ? <OutlineSheet slot={{ issue, route }} /> : null}
+      </IssuePresets>
     </div>
   );
 }

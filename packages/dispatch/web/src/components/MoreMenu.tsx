@@ -1,4 +1,4 @@
-import { ToolbarGlyph } from "@legion/design/ui";
+import { Icon, ToolbarGlyph } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, useState } from "react";
 
 import { roveFocus } from "../features/shell/roving";
@@ -62,8 +62,8 @@ function Item({ action, close }: { action: BarActionProps; close: () => void }):
         {...described}
         {...heldPress(refusal !== undefined, onPress)}
       >
-        <span aria-hidden="true" className={checked ? undefined : "invisible"}>
-          ✓
+        <span className={checked ? undefined : "invisible"}>
+          <Icon name="check" />
         </span>
         <ToolbarGlyph glyph={icon} />
         {words(action)}

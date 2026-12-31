@@ -392,7 +392,7 @@ export function ChartBlock({ block }: { readonly block: BlockOf<"chart"> }): Rea
         {tipPoint === undefined || shown === null ? null : (
           <div
             aria-hidden="true"
-            className={`pointer-events-none absolute top-1 z-10 rounded border px-2 py-1 text-xs break-words ${card}`}
+            className={`pointer-events-none absolute top-1 rounded-md border px-2 py-1 text-xs break-words ${card}`}
             data-testid="going-block-chart-tip"
             style={tipPlace(centre(shown), reach, width)}
           >
@@ -407,7 +407,7 @@ export function ChartBlock({ block }: { readonly block: BlockOf<"chart"> }): Rea
   return (
     <div>
       <div
-        className={`relative w-full rounded border ${borderDefault}`}
+        className={`relative w-full rounded-lg border ${borderDefault}`}
         data-chart-drawn={layout === undefined ? "false" : "true"}
         data-testid="going-block-chart"
         ref={host}

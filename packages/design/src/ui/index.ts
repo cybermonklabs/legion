@@ -83,10 +83,13 @@ export {
   ListboxOption,
   type ListboxOptionProps,
   type ListboxProps,
+  ListboxRow,
+  type ListboxRowProps,
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export { NOTICE_LAYER, POPUP_IN_MODAL, usePopupLayer } from "./layers";
+export { isPopupStop, NOTICE_LAYER, POPUP_IN_MODAL, usePopupLayer } from "./layers";
+export { POPUP_SURFACE } from "./list-row";
 export {
   Menu,
   MenuCheckboxItem,
@@ -114,7 +117,7 @@ export {
   type MenuTriggerProps,
 } from "./Menu";
 export { holdModal, innermostModal, moveAcrossModal, watchModals } from "./modals";
-export { PaletteScope, type PaletteScopeProps } from "./PaletteScope";
+export { PaletteEnd, PaletteScope, type PaletteScopeProps, usePaletteMark } from "./PaletteScope";
 export {
   Popover,
   type PopoverChangeEventDetails,
@@ -126,6 +129,7 @@ export {
   PopoverTrigger,
   type PopoverTriggerProps,
 } from "./Popover";
+export { PreviewCard, type PreviewCardProps } from "./PreviewCard";
 export {
   scrollPanelToShow,
   scrollToShow,
@@ -133,6 +137,7 @@ export {
   stuckSide,
   uncoveredSpan,
 } from "./panel-scroll";
+export { useAnchorWatch, useFocusShown } from "./popup-rules";
 export { hearPresses } from "./presses";
 export { Radio, RadioGroup, type RadioGroupProps, type RadioProps } from "./Radio";
 export {

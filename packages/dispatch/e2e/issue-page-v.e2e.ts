@@ -199,8 +199,8 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       if (width > 760) {
         expect(
           [frame.body.top, frame.body.bottom],
-          `the body's top and bottom margins are not 22 and 120 px at ${width} px`
-        ).toEqual([22, 120]);
+          `the body's top and bottom margins are not 22 and 32 px at ${width} px`
+        ).toEqual([22, 32]);
       } else {
         expect(frame.body.top, `the body's top margin is not 10 px at ${width} px`).toBe(10);
         expect(

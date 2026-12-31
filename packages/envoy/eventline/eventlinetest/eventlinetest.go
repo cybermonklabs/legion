@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"maps"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,9 +17,10 @@ import (
 
 // Lines is what a Log that Install installed has written: one JSON object a line.
 type Lines struct {
-	log *eventline.Log
-	mu  sync.Mutex
-	buf bytes.Buffer
+	log   *eventline.Log
+	ended atomic.Bool
+	mu    sync.Mutex
+	buf   bytes.Buffer
 }
 
 // Write takes what the Log writes, which is one whole line at each call.
@@ -29,9 +31,12 @@ func (l *Lines) Write(p []byte) (int, error) {
 }
 
 // Bytes is a copy of everything written so far, every line written before the call among it: the
-// Log's writer has written its queue up to the call first.
+// Log's writer has written its queue up to the call first, or up to its end where the Log has ended
+// (Install).
 func (l *Lines) Bytes() []byte {
-	l.log.Flush()
+	if !l.ended.Load() {
+		l.log.Flush()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return bytes.Clone(l.buf.Bytes())
@@ -119,6 +124,9 @@ func Install(t testing.TB, program eventline.Program, replica string, markEvery 
 	opts = append([]eventline.Option{eventline.MarkEvery(markEvery)}, opts...)
 	log, restore := eventline.InstallForTest(program, replica, lines, opts...)
 	lines.log = log
-	t.Cleanup(restore)
+	t.Cleanup(func() {
+		restore()
+		lines.ended.Store(true)
+	})
 	return lines
 }
