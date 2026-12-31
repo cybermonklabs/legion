@@ -26,6 +26,18 @@ func waiting(t *testing.T, s *scene) int {
 	return len(subjects)
 }
 
+func TestASendThatItsListenerMayNotPassOnCostsTheSenderNothing(t *testing.T) {
+	s, through := plainScene(t), sender
+	through.Ceiling = rolelease.Visibility{Known: true, Projects: []string{"CORE"}}
+	s.world.Exhaust(7 * time.Second)
+	if got := s.send(through, "m-1", nil); got.Result != rolelease.SendRefused || got.Reason != rolelease.SendNotInProject {
+		t.Errorf("Send = %+v, want it refused for its project", got)
+	}
+	if stored, charged := waiting(t, s), s.world.Taken(sender.Session); stored != 0 || charged != 0 {
+		t.Errorf("%d copies stored and %d sends charged, want none", stored, charged)
+	}
+}
+
 func TestWhatASendIsAnswered(t *testing.T) {
 	large := func(ask *roleservice.SendRequest) {
 		ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) { item.Payload = strings.Repeat("x", 1<<20) })
