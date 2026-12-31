@@ -1,14 +1,16 @@
 import { expect, onTestFinished, test } from "bun:test";
 import { appendFileSync, copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 const repo = "example/widget";
 const owner = "owner@example.invalid";
 const old = "2020-01-01T00:00:00.000Z";
+const fixtureRoot = temporaryDirectory("owner-recorder", { root: memoryRoot() });
 
 function fixture(signal?: AbortSignal) {
-  const dir = mkdtempSync(join(tmpdir(), "owner-recorder-"));
+  const dir = mkdtempSync(join(fixtureRoot, "record-"));
   const output = join(dir, "evidence.jsonl");
   const configPath = join(dir, "config.json");
   const streamPath = join(dir, "github.jsonl");

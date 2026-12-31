@@ -1,12 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect, onTestFinished, test } from "bun:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readFileSync, watch } from "node:fs";
 import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { type AddressInfo, connect } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { declaredOperations } from "./declared-operations";
 import { requestLogFetch } from "./request-log";
 
@@ -30,6 +31,7 @@ const workers = [
 ];
 
 const loopback = { hostname: "127.0.0.1", port: 0 } as const;
+const fixtureRoot = temporaryDirectory("owner-proxy-request-log", { root: memoryRoot() });
 
 interface RunningRecorder {
   cli: Bun.Subprocess<"ignore", "pipe", "pipe">;
@@ -40,12 +42,15 @@ interface RunningRecorder {
 async function launch(
   upstreams: Record<string, { origin: string; proxyEnv?: string; caFileEnv?: string }>,
   extra = {},
-  environment: Record<string, string> = {}
+  environment: Record<string, string> = {},
+  signal?: AbortSignal
 ): Promise<RunningRecorder> {
-  const scratch = await mkdtemp(join(tmpdir(), "owner-proxy-request-log-"));
+  signal?.throwIfAborted();
+  const scratch = await mkdtemp(join(fixtureRoot, "request-log-"));
   const log = join(scratch, "requests.jsonl");
   const config = join(scratch, "config.json");
   await writeFile(config, JSON.stringify({ log, upstreams, workers, credentials, ...extra }));
+  signal?.throwIfAborted();
   const cli = Bun.spawn(
     [process.execPath, join(import.meta.dir, "request-log.ts"), "--config", config],
     {
@@ -56,6 +61,7 @@ async function launch(
         FIXTURE_BEARER: authorization.slice(7),
         ...environment,
       },
+      signal,
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -67,6 +73,7 @@ async function launch(
   try {
     while (!ready.includes("\n")) {
       const chunk = await reader.read();
+      signal?.throwIfAborted();
       if (chunk.done) break;
       ready += decoder.decode(chunk.value, { stream: true });
     }
@@ -168,6 +175,9 @@ const credentialBatches = (["dispatch", "broker"] as const).flatMap((service) =>
 test.each(credentialBatches)(
   "CLI names %s credential routes without retaining their inputs (batch %d)",
   async (service, _batch, cases) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    onTestFinished(() => controller.abort());
     const numericCode = "97412345678913";
     const query = `?code=${queryToken}&after=${numericCode}`;
     const responseBody = JSON.stringify({ state: "pending", private: responsePayload });
@@ -185,26 +195,35 @@ test.each(credentialBatches)(
     });
     let run: RunningRecorder | undefined;
     try {
-      run = await launch({ [service]: { origin: upstream.url.origin } }, { credentials: [] });
+      run = await launch(
+        { [service]: { origin: upstream.url.origin } },
+        { credentials: [] },
+        {},
+        signal
+      );
       const { url, log } = run;
       const receipts = await Promise.all(
         cases.map(async ({ method, path }) => {
           const read = method === "GET" || method === "HEAD";
           const response = await through(url, keyA, `/${service}${path}${query}`, {
             method,
+            signal,
             ...(read ? {} : { body: requestPayload }),
-          });
+          }).finally(() => signal.throwIfAborted());
           expect(response.status, `${method} ${path}`).toBe(200);
-          expect(await response.text()).toBe(method === "HEAD" ? "" : responseBody);
+          const body = await response.text().finally(() => signal.throwIfAborted());
+          expect(body).toBe(method === "HEAD" ? "" : responseBody);
           return response.headers.get("x-request-log-id");
         })
       );
-      const ordinary = await through(url, keyA, `/${service}${ordinaryPath}${query}`);
+      const ordinary = await through(url, keyA, `/${service}${ordinaryPath}${query}`, {
+        signal,
+      }).finally(() => signal.throwIfAborted());
       expect(ordinary.status).toBe(200);
-      await ordinary.text();
+      await ordinary.text().finally(() => signal.throwIfAborted());
       const ordinaryReceipt = ordinary.headers.get("x-request-log-id");
       expect([...pending]).toEqual([]);
-      const evidence = await readFile(log, "utf8");
+      const evidence = await readFile(log, "utf8").finally(() => signal.throwIfAborted());
       const rows = evidence
         .trim()
         .split("\n")
@@ -271,6 +290,8 @@ test.each(credentialBatches)(
       ]) {
         expect(evidence).not.toContain(secret);
       }
+    } catch (error) {
+      if (!signal.aborted || error !== signal.reason) throw error;
     } finally {
       run?.cli.kill();
       await run?.cli.exited;

@@ -1,8 +1,11 @@
 import { expect, onTestFinished, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { DispatchRecorder } from "./record-dispatch.ts";
+
+const directory = temporaryDirectory("dispatch-answer-replacements", { root: memoryRoot() });
 
 const issue = "CHECK-14";
 const owner = "owner@example.invalid";
@@ -117,7 +120,7 @@ function request(id: string, judge_session: string, at: string) {
 }
 
 test("captures an exact native replacement without changing the waiting-item lifecycle", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "dispatch-answer-replacements-"));
+  const dir = directory;
   const configPath = join(dir, "recorder.json");
   const before = [
     opened(101, 1, item, "2026-01-01T00:00:01Z"),

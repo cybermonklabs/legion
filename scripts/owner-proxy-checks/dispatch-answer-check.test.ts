@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+
+const fixtureRoot = temporaryDirectory("dispatch-answer-check", { root: memoryRoot() });
 
 const owner = "owner@example.invalid";
 const cover = "00000000-0000-4000-8000-000000000001";
@@ -161,7 +164,7 @@ function writeRows(path: string, rows: object[]) {
 
 for (const sample of cases) {
   test(`Dispatch answer attribution: ${sample.name}`, async () => {
-    const dir = mkdtempSync(join(tmpdir(), "dispatch-answer-check-"));
+    const dir = mkdtempSync(join(fixtureRoot, "case-"));
     const configPath = join(dir, "identities.json");
     const sourcePath = join(dir, "source.jsonl");
     const requestPath = join(dir, "requests.jsonl");
