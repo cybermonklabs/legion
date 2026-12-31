@@ -158,7 +158,7 @@ func (s *laneStateSender) Request(string, contracts.Envelope, envoybustest.Reque
 	return slot.answer
 }
 
-func (s *laneStateSender) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
+func (s *laneStateSender) PublishStoredAsync(string, contracts.Envelope, string, *envoybustest.KeptCopyIdentity) <-chan error {
 	slot := s.slot()
 	s.mu.Lock()
 	defer s.mu.Unlock()

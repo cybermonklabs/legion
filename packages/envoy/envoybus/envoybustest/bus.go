@@ -25,6 +25,7 @@ type (
 	RequestOptions          = bus.RequestOptions
 	Keep                    = bus.Keep
 	KeptCopyExpiry          = bus.KeptCopyExpiry
+	KeptCopyIdentity        = bus.KeptCopyIdentity
 	KeptRoleCursor          = bus.KeptRoleCursor
 	KeptSearch              = bus.KeptSearch
 	StoredKeptRoleCursor    = bus.StoredKeptRoleCursor
@@ -66,6 +67,8 @@ const (
 	PublishDedupePrefix           = bus.PublishDedupePrefix
 	KeptCopyDispatchDelivery      = bus.KeptCopyDispatchDelivery
 	KeptExpiredSubjectPrefix      = bus.KeptExpiredSubjectPrefix
+	KeptKeepKeyHeader             = bus.KeptKeepKeyHeader
+	MessageIDKeyFileEnvVar        = bus.MessageIDKeyFileEnvVar
 	NotificationTopicPrefix       = bus.NotificationTopicPrefix
 	ReplyConfirmed                = bus.ReplyConfirmed
 	ReplyNotSubscribed            = bus.ReplyNotSubscribed
@@ -266,6 +269,18 @@ func KeptAttemptMsgID(dedupeKey string, role string, attempt int) string {
 
 func KeptCopyAttempt(msgID string, dedupeKey string, role string) int {
 	return bus.KeptCopyAttempt(msgID, dedupeKey, role)
+}
+
+func ValidatedKeptAttempt(stored StoredMessage, item contracts.Envelope, role string) (attempt int, after uint64, known bool) {
+	return bus.ValidatedKeptAttempt(stored, item, role)
+}
+
+func TakenFrameDedupeKey(key string, source string, seq uint64) string {
+	return bus.TakenFrameDedupeKey(key, source, seq)
+}
+
+func LoadMessageIDKey(lookup func(string) (string, bool)) (*bus.MessageIDKey, error) {
+	return bus.LoadMessageIDKey(lookup)
 }
 
 func NewKeyValue(kv nats.KeyValue, watch jetstream.KeyValue, streams jetstream.JetStream) KeyValue {
