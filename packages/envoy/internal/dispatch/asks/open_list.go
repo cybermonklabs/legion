@@ -92,6 +92,7 @@ func (r *Reads) ListOpen(ctx context.Context, credential []byte, scope OpenScope
 			`+clock+`,
 			`+anySince+`,
 			coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb)
+		where (select count(*) from search_items_queue) >= 0
 	`, args...).Scan(&list.AsOf, &list.OpenedSince, &list.Asks); err != nil {
 		return OpenList{}, fmt.Errorf("list the open asks: %w", err)
 	}
