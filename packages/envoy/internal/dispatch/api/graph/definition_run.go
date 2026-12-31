@@ -32,7 +32,16 @@ func (s *Server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 	statement := `
 		select draft, ` + core.PendingDefinition + `, (` + core.PendingDefinition + ` and ` + core.StoppedRun("d", options.Bound) + `)
 		from definitions d where id = $1 and person = $2 and ` + core.DefinitionVisible("d", "$3")
+	var claimed chan error
 	draftstream.Serve(w, r, options, s.WhileCallerStands(r, func(ctx context.Context) (json.RawMessage, bool, error) {
+		select {
+		case err := <-claimed:
+			if err != nil {
+				return nil, false, err
+			}
+			claimed = nil
+		default:
+		}
 		var draft json.RawMessage
 		var pending, stopped bool
 		viewer, err := s.ViewerOf(ctx, caller)
@@ -44,8 +53,19 @@ func (s *Server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !pending {
 			return nil, !pending, err
 		}
-		if stopped {
-			return nil, false, s.ResumeDefinition(ctx, id, person.ID)
+		if stopped && claimed == nil {
+			if err := s.CallerStillResolves(r); err != nil {
+				return nil, false, err
+			}
+			claim := make(chan error, 1)
+			claimed = claim
+			s.Detached.Go(func() {
+				err := s.ResumeDefinition(ctx, id, person.ID)
+				if err != nil && ctx.Err() == nil && s.PostContext().Err() == nil {
+					s.Log().Warn("dispatch: resume a stopped Define for its stream", "definition", id, "error", err)
+				}
+				claim <- err
+			})
 		}
 		return draft, false, nil
 	}))

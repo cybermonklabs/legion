@@ -73,11 +73,7 @@ func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Ac
 }
 
 func (k AskKit) ChargeActing(r *http.Request, session string) error {
-	caller, _, ok := AdmittedCallerOf(r)
-	if !ok {
-		return ErrNoAdmittedCaller
-	}
-	return k.actThroughSession(r, caller, session)
+	return k.ActThroughSession(r, session)
 }
 
 func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {
@@ -89,7 +85,7 @@ func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {
 }
 
 func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
-	return k.mayNameSession(ctx, person, session)
+	return PathSessionPersonRefusal(ctx, k.Database(), person, session)
 }
 
 func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error) {

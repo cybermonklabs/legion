@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
@@ -37,6 +38,7 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 	rig.deps.known = openKnownSessionsOn(t, client.Conn, fake.Now)
 	holdRouteBounds(rig.deps)
 	rig.deps.clock = clocktest.WithNow(rig.deps.clock, fake.Now)
+	keepPresence(t, rig)
 	holdRigDeliveryBounds(t, rig)
 	relay := relayRigOver(t, rig, url, relayPauseFirst, relayPauseMax, nil)
 	relay.relays.clock = newRelayBounds()
@@ -55,10 +57,10 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 		}
 		return info.State.LastSeq
 	}
-	type bucketWrites struct{ sessions, interests, known, roles uint64 }
+	type bucketWrites struct{ sessions, interests, known, roles, presence uint64 }
 	written := func() bucketWrites {
 		t.Helper()
-		return bucketWrites{lastSeq(bus.SessionBucket), lastSeq(bus.InterestBucket), lastSeq(bus.KnownSessionBucket), lastSeq(bus.RoleClaimBucket)}
+		return bucketWrites{lastSeq(bus.SessionBucket), lastSeq(bus.InterestBucket), lastSeq(bus.KnownSessionBucket), lastSeq(bus.RoleClaimBucket), lastSeq(native.PresenceBucket)}
 	}
 	type answer struct {
 		sessionID string
@@ -109,14 +111,14 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 		fake.Advance(heartbeat)
 		round()
 		after := written()
-		moved := bucketWrites{after.sessions - before.sessions, after.interests - before.interests, after.known - before.known, after.roles - before.roles}
+		moved := bucketWrites{after.sessions - before.sessions, after.interests - before.interests, after.known - before.known, after.roles - before.roles, after.presence - before.presence}
 		since := fake.Now().Sub(registered)
-		t.Logf("round %s after the first registration: session writes=%d interest writes=%d known-session writes=%d role writes=%d",
-			since, moved.sessions, moved.interests, moved.known, moved.roles)
-		if moved.sessions != sessionCount || moved.interests != 0 || moved.known != 0 {
-			deviations = append(deviations, fmt.Sprintf("%s: %d session, %d interest, %d known-session writes", since, moved.sessions, moved.interests, moved.known))
+		t.Logf("round %s after the first registration: session writes=%d interest writes=%d known-session writes=%d role writes=%d presence writes=%d",
+			since, moved.sessions, moved.interests, moved.known, moved.roles, moved.presence)
+		if moved.sessions != sessionCount || moved.interests != 0 || moved.known != 0 || moved.presence != sessionCount {
+			deviations = append(deviations, fmt.Sprintf("%s: %d session, %d interest, %d known-session, %d presence writes", since, moved.sessions, moved.interests, moved.known, moved.presence))
 		}
-		total = bucketWrites{total.sessions + moved.sessions, total.interests + moved.interests, total.known + moved.known, total.roles + moved.roles}
+		total = bucketWrites{total.sessions + moved.sessions, total.interests + moved.interests, total.known + moved.known, total.roles + moved.roles, total.presence + moved.presence}
 		rounds++
 		before = after
 	}
@@ -130,10 +132,14 @@ func TestHeartbeatKVWritesPerHeartbeat(t *testing.T) {
 	sessionRate := float64(total.sessions) / counted
 	knownRate := float64(total.known) / counted
 	roleRate := float64(total.roles) / counted
-	t.Logf("over %d rounds: interest writes/heartbeat=%.2f session writes/heartbeat=%.2f known-session writes/heartbeat=%.2f role writes/heartbeat=%.2f (%.2f per held role) total=%.2f",
-		rounds, interestRate, sessionRate, knownRate, roleRate, float64(total.roles)/float64(roleHolders*rounds), interestRate+sessionRate+knownRate+roleRate)
+	presenceRate := float64(total.presence) / counted
+	t.Logf("over %d rounds: interest writes/heartbeat=%.2f session writes/heartbeat=%.2f known-session writes/heartbeat=%.2f role writes/heartbeat=%.2f (%.2f per held role) presence writes/heartbeat=%.2f total=%.2f",
+		rounds, interestRate, sessionRate, knownRate, roleRate, float64(total.roles)/float64(roleHolders*rounds), presenceRate, interestRate+sessionRate+knownRate+roleRate+presenceRate)
 	if total.sessions != uint64(counted) {
 		t.Errorf("session bucket took %d writes over %v heartbeats, want one per heartbeat; rounds that moved otherwise: %v", total.sessions, counted, deviations)
+	}
+	if total.presence != uint64(counted) {
+		t.Errorf("presence bucket took %d writes over %v heartbeats, want one per heartbeat; rounds that moved otherwise: %v", total.presence, counted, deviations)
 	}
 	if total.interests != 0 {
 		t.Errorf("interest bucket took %d writes over %v identical heartbeats, want none: a heartbeat that changes nothing writes no interest row, even past store.InterestRefreshAge (%v); rounds that moved otherwise: %v",

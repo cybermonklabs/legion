@@ -14,6 +14,8 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -54,10 +56,14 @@ type checkMux interface {
 	http.Handler
 }
 
-func NewCheckProcessOn(t *testing.T, database *store.Store, check time.Duration, mux checkMux) *checkProcess {
+func NewCheckProcessOn(t *testing.T, database *store.Store, check time.Duration, mux checkMux, queryTracers ...pgx.QueryTracer) *checkProcess {
 	t.Helper()
 	counter := &apitest.StatementCounter{}
-	traced := storetest.TracedStore(t, database, counter)
+	var tracer pgx.QueryTracer = counter
+	if len(queryTracers) > 0 {
+		tracer = multitracer.New(append([]pgx.QueryTracer{counter}, queryTracers...)...)
+	}
+	traced := storetest.TracedStore(t, database, tracer)
 	fake := clocktest.New(time.Now())
 	reads := &apitest.VerifierClock{Fake: fake}
 	cache := identity.NewCache(apitest.CacheClock{Fake: fake, Reads: reads})
@@ -152,10 +158,10 @@ func NewCheckPair(t *testing.T, check time.Duration) *CheckPair {
 	return NewCheckPairOn(t, database, database, check)
 }
 
-func NewCheckPairOn(t *testing.T, database, b *store.Store, check time.Duration) *CheckPair {
+func NewCheckPairOn(t *testing.T, database, b *store.Store, check time.Duration, queryTracers ...pgx.QueryTracer) *CheckPair {
 	t.Helper()
 	return &CheckPair{
-		A: NewCheckProcess(t, database, check), B: NewCheckProcess(t, b, check), Database: database,
+		A: NewCheckProcess(t, database, check), B: NewCheckProcessOn(t, b, check, http.NewServeMux(), queryTracers...), Database: database,
 		Cookie: apitest.SeedCheckCookie(t, database),
 	}
 }
