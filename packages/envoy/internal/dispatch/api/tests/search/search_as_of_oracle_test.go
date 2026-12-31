@@ -254,7 +254,9 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // is among the hundred of its kind that a page can show. The rest reach the page as a number.
 func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	counts := cutReadsCounts.scaled(0.25)
+	counts.projects, counts.asks = cutReadsCounts.projects, cutReadsCounts.asks/2
+	built := newCutReadsCorpus(t, counts, cutReadsCorpusOptions{})
 	ctx, database := t.Context(), built.database
 	var at time.Time
 	if err := database.Pool.QueryRow(ctx, `select percentile_disc(0.85) within group (order by created_at) from corpus.events`).Scan(&at); err != nil {
@@ -271,13 +273,13 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 	if changed == 0 || replaced == 0 {
 		t.Fatalf("after the time asked for %d issues change and %d texts get a newer version, want some of both", changed, replaced)
 	}
-	for _, few := range []bool{false, true} {
-		if few {
-			cutReadsFewItems(t, database, true)
+	for _, half := range []bool{false, true} {
+		if half {
+			cutReadsShowOneItemIn(t, database, 2)
 		}
 		raw := map[string]map[string]map[string]int{}
 		for _, project := range []string{"", built.project} {
-			label := fmt.Sprintf("a search of project %q by a reader who may see few items %t:", project, few)
+			label := fmt.Sprintf("a search of project %q by a reader who may see half the items %t:", project, half)
 			search := cutSearchAt(t, database, cut, (&apitest.FakeEmbedder{}).Identity(), "", raw,
 				*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "absentword OR -otherabsentword", Project: project,
 					Limit: apiMoveSearch.SearchMaxLimitForTest, Who: model.BrowserActor("alice"), Viewer: apitest.EveryProjectViewer}))
@@ -291,7 +293,7 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 				beyond[others.kind] += len(others.ids)
 			}
 			for _, kind := range core.SearchIndexedKindsForTest {
-				if want := !few || kind == "document"; want && beyond[kind] == 0 {
+				if want := !half || kind == "document" || kind == "issue"; want && beyond[kind] == 0 {
 					t.Errorf("%s every text of kind %s can reach the page, want more of one rank than it takes: %v", label, kind, beyond)
 				}
 			}
@@ -988,24 +990,32 @@ func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMes
 
 func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 	t.Helper()
-	if !few {
-		if _, err := database.Pool.Exec(t.Context(), `delete from graph_nodes where source_event = -7`); err != nil {
+	if few {
+		cutReadsShowOneItemIn(t, database, 10)
+		return
+	}
+	if _, err := database.Pool.Exec(t.Context(), `delete from graph_nodes where source_event = -7`); err != nil {
+		t.Fatal(err)
+	}
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func cutReadsShowOneItemIn(t *testing.T, database *store.Store, items int) {
+	t.Helper()
+	for _, part := range []struct{ kind, from string }{
+		{"issue", "select key as id from public.issues"},
+		{"artifact", "select ref_key as id from public.artifacts"},
+		{"comment", "select id::text from public.comments"},
+		{"ask", "select id::text from public.asks"},
+		{"message", "select id::text from public.messages"},
+	} {
+		if _, err := database.Pool.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			select $1, s.id, $1, case when hashtext('visibility:' || s.id) % $2 = 0 then 'project' else 'author' end,
+			       'live', now(), '{"kind":"user","id":"carol"}'::jsonb, -7
+			  from (`+part.from+`) s on conflict (kind, id) do nothing`, part.kind, items); err != nil {
 			t.Fatal(err)
-		}
-	} else {
-		for _, part := range []struct{ kind, from string }{
-			{"issue", "select key as id from public.issues"},
-			{"artifact", "select ref_key as id from public.artifacts"},
-			{"comment", "select id::text from public.comments"},
-			{"ask", "select id::text from public.asks"},
-			{"message", "select id::text from public.messages"},
-		} {
-			if _, err := database.Pool.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-				select $1, s.id, $1, case when hashtext('visibility:' || s.id) % 10 = 0 then 'project' else 'author' end,
-				       'live', now(), '{"kind":"user","id":"carol"}'::jsonb, -7
-				  from (`+part.from+`) s on conflict (kind, id) do nothing`, part.kind); err != nil {
-				t.Fatal(err)
-			}
 		}
 	}
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
