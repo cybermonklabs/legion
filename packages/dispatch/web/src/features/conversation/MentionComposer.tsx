@@ -283,6 +283,11 @@ function keptCheckLine(refusal: Error): string {
     : KEPT_EDIT_WORDS.stopped;
 }
 
+function stoppedSendNote(stopped: SendStoppedError, request: SentRequest): string {
+  const words = SEND_KIND_WORDS[sendKind(request)];
+  return stoppedWriteNote(words.what, words.made, { method: sendMethod(request), stopped });
+}
+
 function refusalMessage(
   refusal: Error,
   request: SentRequest | undefined,
@@ -298,11 +303,7 @@ function refusalMessage(
     refusal instanceof SendStoppedError &&
     !(refusal instanceof SendMovedError)
   ) {
-    const words = SEND_KIND_WORDS[sendKind(request)];
-    return stoppedWriteNote(words.what, words.made, {
-      method: sendMethod(request),
-      stopped: refusal,
-    });
+    return stoppedSendNote(refusal, request);
   }
   return anchorMissing ||
     refusal instanceof SendMovedError ||
@@ -387,6 +388,9 @@ function outlineRefusalMessage(
   if (refusal instanceof SendMovedError) {
     const { after, before } = answers.stopped.moved[sendKind(refusal.stopped)];
     return `${before}${addressWords(refusal.stopped, "to")}${after}`;
+  }
+  if (request?.edit !== undefined && refusal instanceof SendStoppedError) {
+    return stoppedSendNote(refusal, request);
   }
   if (refusal instanceof SendExpiredError) return answers.stopped.expired;
   if (request !== undefined && refusal instanceof SendInterruptedError)
