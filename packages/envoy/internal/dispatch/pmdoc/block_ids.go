@@ -83,7 +83,7 @@ func withBlockIDs(node *Node, seen map[string]struct{}) *Node {
 		return nil
 	}
 	out := node
-	if id := blockIDToStamp(node, seen, mintBlockID); id != "" {
+	if id := blockIDToStamp(node, seen, MintBlockID); id != "" {
 		copied := *node
 		copied.Attrs = copied.Attrs.withID(id)
 		out = &copied
