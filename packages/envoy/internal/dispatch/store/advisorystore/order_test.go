@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore/lockrecords"
 )
 
 const packagesEnv = "DISPATCH_LOCK_ORDER_PACKAGES"
@@ -16,7 +18,7 @@ func recordedGraph(t *testing.T) Graph {
 	if dir == "" {
 		t.Skipf("%s is unset: the records come from the test binaries that run with it set", RecordEnv)
 	}
-	records, binaries, err := ReadRecords(dir)
+	records, binaries, err := lockrecords.Read[Record](dir)
 	if err != nil {
 		t.Fatalf("read the lock-order records of %s: %v", dir, err)
 	}

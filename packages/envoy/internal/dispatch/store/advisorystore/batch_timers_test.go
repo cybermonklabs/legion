@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore/lockrecords"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -83,7 +84,7 @@ func recordTakes(t *testing.T) func() []Taken {
 	dir := recordInto(t)
 	return func() []Taken {
 		t.Helper()
-		records, _, err := ReadRecords(dir)
+		records, _, err := lockrecords.Read[Record](dir)
 		must(t, err)
 		var takes []Taken
 		for _, record := range records {

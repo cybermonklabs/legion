@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore/lockrecords"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -37,7 +38,7 @@ func TestCheckedDeploysTakeAllProgramSetsBeforePrograms(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	records, _, err := advisorystore.ReadRecords(os.Getenv(advisorystore.RecordEnv))
+	records, _, err := lockrecords.Read[advisorystore.Record](os.Getenv(advisorystore.RecordEnv))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -192,15 +192,13 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &PersonMarks:
 		return LockPersonMarks(in["login"], mode)
 	case &TestHook:
-		return LockTestHook(conn)
+		return take(&TestHook, Tried, Session, "", TestHookNamespace, int32(conn.PgConn().PID()))
 	case &StoretestTemplateBuild:
-		return LockStoretestTemplateBuild(in["class"])
+		return TakeOf(&StoretestTemplateBuild, Exclusive, Session, in["class"])
 	case &StoretestTemplateHold:
-		return LockStoretestTemplateHold(in["class"], in["template"], mode)
+		return TakeOf(&StoretestTemplateHold, mode, Session, in["class"], in["template"])
 	case &StoretestRun:
-		key, err := strconv.ParseInt(in["key"], 10, 64)
-		must(t, err)
-		return LockStoretestRun(key)
+		return TakeOf(&StoretestRun, Tried, Session, in["key"])
 	case &DashboardAssets:
 		return LockDashboardAssets(mode)
 	case &DeployProgram:

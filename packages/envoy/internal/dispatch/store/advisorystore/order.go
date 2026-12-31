@@ -1,13 +1,9 @@
 package advisorystore
 
 import (
-	"bufio"
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -391,43 +387,6 @@ func (g Graph) TopologicalOrder(classes []string, skip map[Edge]bool) ([]string,
 		}
 	}
 	return order, len(order) == len(all)
-}
-
-// ReadRecords reads every record file (*.jsonl) of dir, and names the test binaries that wrote one
-// (the base name before the -<pid> of each file).
-func ReadRecords(dir string) ([]Record, map[string]bool, error) {
-	files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
-	if err != nil {
-		return nil, nil, err
-	}
-	var records []Record
-	binaries := map[string]bool{}
-	for _, path := range files {
-		name := strings.TrimSuffix(filepath.Base(path), ".jsonl")
-		if i := strings.LastIndexByte(name, '-'); i > 0 {
-			binaries[name[:i]] = true
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return nil, nil, err
-		}
-		scanner := bufio.NewScanner(f)
-		scanner.Buffer(make([]byte, 64<<10), 4<<20)
-		for n := 1; scanner.Scan(); n++ {
-			var r Record
-			if err := json.Unmarshal(scanner.Bytes(), &r); err != nil {
-				_ = f.Close()
-				return nil, nil, fmt.Errorf("%s:%d: %w", path, n, err)
-			}
-			records = append(records, r)
-		}
-		err = scanner.Err()
-		_ = f.Close()
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", path, err)
-		}
-	}
-	return records, binaries, nil
 }
 
 // Order is the published lock order, every row of the registry once each: a transaction takes a

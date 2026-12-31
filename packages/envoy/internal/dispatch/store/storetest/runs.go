@@ -68,6 +68,10 @@ func runKey(run string) int64 {
 	return int64(binary.BigEndian.Uint64(key[:]))
 }
 
+func runLock(run string) advisorystore.Take {
+	return advisorystore.TakeOf(&advisorystore.StoretestRun, advisorystore.Tried, advisorystore.Session, strconv.FormatInt(runKey(run), 10))
+}
+
 // claimRun opens this binary's owner connection to server's postgres database, its connect bounded
 // by end as connectPostgres bounds one, and takes on it the session advisory lock of a new run
 // (takeRunLock), before any private database of the run exists (openAdmin). The binary holds the
@@ -107,7 +111,7 @@ func takeRunLock(owner *pgx.Conn) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		took, err := advisorystore.LockStoretestRun(runKey(run)).Try(context.Background(), owner)
+		took, err := runLock(run).Try(context.Background(), owner)
 		if err != nil {
 			return "", fmt.Errorf("take the lock of run %s: %w", run, err)
 		}
@@ -181,7 +185,7 @@ func sweepOrphans(ctx context.Context, conn *pgx.Conn, ownRun string, w io.Write
 		byRun[run] = append(byRun[run], name)
 	}
 	for _, run := range runs {
-		lock := advisorystore.LockStoretestRun(runKey(run))
+		lock := runLock(run)
 		took, err := lock.Try(ctx, conn)
 		if err != nil {
 			fmt.Fprintf(w, "storetest: could not take the lock of run %s, so this sweep ends here: %v\n", run, err)

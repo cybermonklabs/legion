@@ -3,6 +3,7 @@ package advisorystore
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,6 +67,53 @@ func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
 		}
 	}
 	panic("advisorystore: unsupported take of " + row.Name)
+}
+
+// TakeOf is the take of row's statement of mode and scope for the row's key inputs, given in the
+// order of its key form's parts: for a taker outside the registry, such as storetest, and for the
+// registry's own constructors whose statements bind their key inputs alone. It builds the key from
+// the key form. It panics where the row lists no statement of that mode and scope, where inputs
+// are not one for each input part of the key form, where a part folds its input in Postgres, and
+// where the statement binds anything but those inputs.
+func TakeOf(row *Row, mode Mode, scope Scope, inputs ...string) Take {
+	t := take(row, mode, scope, strings.Join(inputs, ":"))
+	parts := []KeyPart{row.Key.First, row.Key.Second}
+	for _, part := range parts {
+		if part.Transform != 0 {
+			panic("advisorystore: a take of " + row.Name + " folds its input in Postgres; build it by its own constructor")
+		}
+		switch part.Form {
+		case HashInput, ExtendedHashInput:
+			if len(t.args) == len(inputs) {
+				panic("advisorystore: a take of " + row.Name + " has more input parts than inputs")
+			}
+			t.args = append(t.args, inputs[len(t.args)])
+		case InputNumber:
+			if len(t.args) == len(inputs) {
+				panic("advisorystore: a take of " + row.Name + " has more input parts than inputs")
+			}
+			number, err := strconv.ParseInt(inputs[len(t.args)], 10, 64)
+			if err != nil {
+				panic("advisorystore: a take of " + row.Name + " has a number input that is no number: " + inputs[len(t.args)])
+			}
+			t.args = append(t.args, number)
+		}
+	}
+	if len(t.args) != len(inputs) || placeholders(t.statement.sql) != len(inputs) {
+		panic("advisorystore: a take of " + row.Name + " binds other arguments than its key inputs; build it by its own constructor")
+	}
+	return t
+}
+
+var placeholder = regexp.MustCompile(`\$([0-9]+)`)
+
+func placeholders(sql string) int {
+	highest := 0
+	for _, match := range placeholder.FindAllStringSubmatch(sql, -1) {
+		n, _ := strconv.Atoi(match[1])
+		highest = max(highest, n)
+	}
+	return highest
 }
 
 // Embed times a statement that uses the take's statement (Fragment) as a fragment. Bind the full
@@ -169,7 +217,7 @@ func LockMachineLoginApprovals(email string, mode Mode) Take {
 }
 
 func LockAccessGroupName(name string) Take {
-	return take(&AccessGroupName, Exclusive, Transaction, name, name)
+	return TakeOf(&AccessGroupName, Exclusive, Transaction, name)
 }
 
 func LockSlackChannels() Take { return take(&SlackChannels, Exclusive, Transaction, "") }
@@ -216,37 +264,14 @@ func TryIssueRanks(projects []string) Take {
 	return t
 }
 
-func LockSpecTerms(root string) Take { return take(&SpecTerms, Exclusive, Transaction, root, root) }
+func LockSpecTerms(root string) Take { return TakeOf(&SpecTerms, Exclusive, Transaction, root) }
 
 // LockLensKind takes the lock of lens kind id, as the catalogue's add does before it reads
 // whether it holds that id (graphstore.AddLensKind).
-func LockLensKind(id string) Take { return take(&LensKind, Exclusive, Transaction, id, id) }
+func LockLensKind(id string) Take { return TakeOf(&LensKind, Exclusive, Transaction, id) }
 
 func LockPersonMarks(login string, mode Mode) Take {
 	return take(&PersonMarks, mode, Transaction, login, PersonMarksNamespace, login)
-}
-
-func LockTestHook(conn *pgx.Conn) Take {
-	return take(&TestHook, Tried, Session, "", TestHookNamespace, int32(conn.PgConn().PID()))
-}
-
-// LockStoretestTemplateBuild takes the build lock of class, a storetest template scheme's, on a
-// connection to the server's postgres database.
-func LockStoretestTemplateBuild(class string) Take {
-	return take(&StoretestTemplateBuild, Exclusive, Session, class, class)
-}
-
-// LockStoretestTemplateHold takes the hold key of template under class, shared (a test process's
-// hold) or tried (a sweep's), on a connection to the server's postgres database.
-func LockStoretestTemplateHold(class, template string, mode Mode) Take {
-	return take(&StoretestTemplateHold, mode, Session, class+":"+template, class, template)
-}
-
-// LockStoretestRun takes the key of a storetest run, key being the run's 64 bits (storetest's
-// runKey), tried, on a connection to the server's postgres database: by the binary that claims the
-// run, on its owner connection, and by a sweep before it drops the run's databases.
-func LockStoretestRun(key int64) Take {
-	return take(&StoretestRun, Tried, Session, strconv.FormatInt(key, 10), key)
 }
 
 func LockDashboardAssets(mode Mode) Take {

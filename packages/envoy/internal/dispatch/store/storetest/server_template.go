@@ -224,7 +224,7 @@ func serverTemplate(c *templateConn, s scheme, digest, from string, migrate func
 	}
 	name = s.templateName(digest, login)
 	if !c.held[name] {
-		if _, err := advisorystore.LockStoretestTemplateHold(s.holdClass, name, advisorystore.Shared).Exec(ctx, c.conn); err != nil {
+		if _, err := templateHold(s, name, advisorystore.Shared).Exec(ctx, c.conn); err != nil {
 			return "", false, nil, fmt.Errorf("take the hold on the template %s, pg_advisory_lock_shared(hashtext('%s'), hashtext('%s')): %w", name, s.holdClass, name, err)
 		}
 		c.held[name] = true
@@ -324,8 +324,16 @@ func buildLock(s scheme) string {
 	return fmt.Sprintf("class %q", s.buildClass)
 }
 
+func templateBuild(s scheme) advisorystore.Take {
+	return advisorystore.TakeOf(&advisorystore.StoretestTemplateBuild, advisorystore.Exclusive, advisorystore.Session, s.buildClass)
+}
+
+func templateHold(s scheme, name string, mode advisorystore.Mode) advisorystore.Take {
+	return advisorystore.TakeOf(&advisorystore.StoretestTemplateHold, mode, advisorystore.Session, s.holdClass, name)
+}
+
 func (c *templateConn) releaseBuildLock(s scheme) error {
-	if _, err := advisorystore.LockStoretestTemplateBuild(s.buildClass).Unlock().Try(context.Background(), c.conn); err != nil {
+	if _, err := templateBuild(s).Unlock().Try(context.Background(), c.conn); err != nil {
 		return fmt.Errorf("release the template build lock %s: %w", buildLock(s), err)
 	}
 	return nil
@@ -342,7 +350,7 @@ func (c *templateConn) waitForBuildLock(s scheme, end time.Time, bounded bool) e
 		}
 	}
 	began := time.Now()
-	_, err := advisorystore.LockStoretestTemplateBuild(s.buildClass).Exec(ctx, c.conn)
+	_, err := templateBuild(s).Exec(ctx, c.conn)
 	waited := time.Since(began)
 	if bounded {
 		if _, resetErr := c.conn.Exec(ctx, "reset lock_timeout"); resetErr != nil && err == nil {
@@ -425,7 +433,7 @@ func (c *templateConn) sweepEach(s scheme, names []string, key string) []string 
 		if !s.namesTemplate(other, key) || c.held[other] {
 			continue
 		}
-		hold := advisorystore.LockStoretestTemplateHold(s.holdClass, other, advisorystore.Tried)
+		hold := templateHold(s, other, advisorystore.Tried)
 		free, err := hold.Try(ctx, c.conn)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "storetest: could not sweep %s: take its hold key: %v\n", other, err)
