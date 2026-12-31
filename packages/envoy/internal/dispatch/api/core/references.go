@@ -204,39 +204,13 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 		if err != nil {
 			return model.GraphNode{}, err
 		}
-		answer, err := PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
-		if err != nil {
-			return model.GraphNode{}, err
-		}
-		pinned := answer.Pin.Text
-		answer.Pin.Text, err = s.visiblePlanMarkdown(ctx, pool, pinned)
-		if err != nil {
-			return model.GraphNode{}, err
-		}
-		if answer.Text == pinned {
-			answer.Text = answer.Pin.Text
-		} else {
-			answer.Text, err = s.visiblePlanMarkdown(ctx, pool, answer.Text)
-			if err != nil {
-				return model.GraphNode{}, err
-			}
-		}
-		return answer, nil
+		return PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
 	}
 	node, current, err := s.blockWithText(ctx, who, query.ID)
-	if err != nil {
+	if err != nil || current {
 		return node, err
 	}
-	if !current {
-		node, err = s.movedBlockNode(ctx, who, query.ID, ref, document)
-		if err != nil {
-			return node, err
-		}
-	}
-	if _, documentBlock := refs.GraphDocumentBlock(node, ""); documentBlock {
-		node.Text, err = s.visiblePlanMarkdown(ctx, pool, node.Text)
-	}
-	return node, err
+	return s.movedBlockNode(ctx, who, query.ID, ref, document)
 }
 
 func (s *Server) savedQuoteBlockNode(ctx context.Context, document model.GraphNode, nodeID string, ref text.Ref) (model.GraphNode, error) {
@@ -248,11 +222,7 @@ func (s *Server) savedQuoteBlockNode(ctx context.Context, document model.GraphNo
 	if err != nil || stored == nil {
 		return model.GraphNode{}, err
 	}
-	markdown, err := s.visiblePlanMarkdown(ctx, pool, stored.Text)
-	if err != nil {
-		return model.GraphNode{}, err
-	}
-	body, found, err := pmdoc.SavedQuoteBlockText(markdown, ref.Block)
+	body, found, err := pmdoc.SavedQuoteBlockText(stored.Text, ref.Block)
 	if err != nil || !found {
 		return model.GraphNode{}, err
 	}
