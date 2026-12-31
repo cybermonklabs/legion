@@ -6,6 +6,7 @@ F=D+'store/migrations/20261229081258_search_texts_nearest.up.sql'
 A=D+'docs/copied_asks.go'
 ISS="ofItsOwner = ` and a.issue_key = $3`"; PRO="ofItsOwner = ` and a.artifact_id = any(array(select d.id from artifacts d where ` + documents + `))`"
 NEAR="            from public.search_texts_nearest('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector) e` + filter + `"
+NODES='packages/envoy/internal/dispatch/api/core/search_as_of.go'
 C={
  'texts-join-their-issues':[(S,"""    cross join lateral (select (select k.issues from text_issues_by_key k) -> ` + row + `.issue_key as at_cut offset 0) held
     cross join lateral (select held.at_cut ->> 0 as project_key, held.at_cut ->> 1 as title, held.at_cut ->> 2 as status,
@@ -22,6 +23,7 @@ C={
  'ended-small-read-500':[(G,"\t\terr = s.searchReadFailed(ctx, err)\n\t\ttrace.settle(ctx, response, err)","\t\ttrace.settle(ctx, response, err)")],
  'zero-vector-kept':[(F,"     where compared.distance < 'NaN'","     where compared.distance is not null")],
  'message-readable-by-all':[(B,'+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author")','+searchAuthorFilter("m.author")')],
+ 'hidden-nodes-ignored':[(NODES,"""                      and not ` + refs.VisibleKindRow(kind, "item_node", searchParam(seen))""","""                      and false and not ` + refs.VisibleKindRow(kind, "item_node", searchParam(seen))""")],
  'hidden-asks-shown':[(B,'searchAsOfVisibleItem("ask", windowItemUUID+"::text", seen)','"true or "+searchAsOfVisibleItem("ask", windowItemUUID+"::text", seen)')],
  'message-deleted-kept':[(B,"and m.deleted_at is null and m.created_at <= `+cut+`","and m.created_at <= `+cut+`")],
  'embedded-later-kept':[(F,"x.model = p_model and x.embedded_at <= p_by","x.model = p_model")],
