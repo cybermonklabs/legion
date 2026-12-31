@@ -14,7 +14,9 @@ import type { Scenarios } from "./host-records-scenarios";
 import { addSecondPlugin } from "./host-records-second-plugin";
 
 const COMES_MS = 10_000;
-const LINE_MS = 5_000;
+/** A card comes within 0.1 s. Claude Code goes on without a plugin that keeps a turn's start for 3 s. */
+const LINE_MS = 700;
+const KEPT_MS = 900;
 const TAKEN_MS = 1_500;
 /** Longer than the plugin waits before it takes a request that it was not told of as sent. */
 const STEP_WAITS_MS = 500;
@@ -116,7 +118,7 @@ async function broughtAt(
       all.every((each) => told("line", ({ door, text }) => door === "note" && String(text).includes(each)));
     const wasCardInTime = await soon(areCards, LINE_MS);
     seen.wasCardInTime = wasCardInTime;
-    await Bun.sleep(TAKEN_MS);
+    await Bun.sleep(KEPT_MS);
     if (ofTheAgent(asked).length > 0) throw new Refusal(`The hold ended by itself: ${name}`);
     const letGoAt = Date.now();
     letGo();
