@@ -1543,7 +1543,7 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *api
 		t.Fatalf("commit the windows' write: %v", err)
 	}
 	stop()
-	fillMeaningVectors(t, ctx, database)
+	apitest.FillMeaningVectors(t, ctx, database)
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
 		t.Fatalf("count the windows' copies: %v", err)

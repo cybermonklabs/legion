@@ -62,6 +62,17 @@ func MaintainAfter(h http.Handler, repo string, units int64) error {
 	return nil
 }
 
+// ReachOriginThrough makes the handler's git reach its origin through the proxy at relayURL (Relay).
+// A request that names a proxy of its own keeps that one.
+func ReachOriginThrough(h http.Handler, relayURL string) error {
+	wh, ok := h.(*handler)
+	if !ok {
+		return fmt.Errorf("%T is not a handler NewHandler or NewUnchangedHandler made", h)
+	}
+	wh.relay = relayURL
+	return nil
+}
+
 func WaitMaintenance(h http.Handler) {
 	wh, ok := h.(*handler)
 	if !ok {

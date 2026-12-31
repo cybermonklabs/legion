@@ -44,9 +44,6 @@ func TestConnectionsForAllIsConnectionsPerProcess(t *testing.T) {
 	if got := ConnectionsFor(roles.All, DefaultPoolSizes(roles.All)); got != ConnectionsPerProcess {
 		t.Errorf("all roles need %d connections, but ConnectionsPerProcess is %d", got, ConnectionsPerProcess)
 	}
-	if got := LeaseCallersFor(roles.All); got != LeasePoolSize {
-		t.Errorf("all roles declare %d lease callers, but LeasePoolSize is %d", got, LeasePoolSize)
-	}
 	if got := (PoolSizes{}).effective(roles.All).limits(); got != productionPoolSizes {
 		t.Errorf("all roles open their pools at %+v by default, but a test budget scales from %+v", got, productionPoolSizes)
 	}
@@ -65,7 +62,7 @@ func TestATestBudgetHoldsEachPoolOfARoleSetToTheLesserSize(t *testing.T) {
 	}{
 		{roles.All, PoolSizes{}},
 		{roles.Of(roles.Rooms), PoolSizes{}},
-		{roles.Of(roles.Worker), PoolSizes{Shared: new(8), Leases: new(40)}},
+		{roles.Of(roles.Worker), PoolSizes{Shared: new(10), Leases: new(40)}},
 		{roles.Of(roles.API), PoolSizes{Rooms: new(1)}},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {

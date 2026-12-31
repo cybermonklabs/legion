@@ -203,6 +203,7 @@ type handler struct {
 	deadlineWork   sync.WaitGroup
 	clock          deadlineClock
 	stall          time.Duration
+	relay          string
 	workerHooks
 }
 

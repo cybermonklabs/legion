@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+var StartRelayWithin = startRelay
+
 func SetGitVolumeStat(h http.Handler, statfs func(string, *syscall.Statfs_t) error) {
 	worker := h.(*handler)
 	worker.gitSpace = func() error { return checkGitVolume(worker.gitDir, statfs) }
