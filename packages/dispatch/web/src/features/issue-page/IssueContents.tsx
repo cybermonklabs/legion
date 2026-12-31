@@ -100,11 +100,11 @@ const ROW = {
   dot: 7,
   gap: 8,
   indent: 16,
-  inset: 4,
-  margins: 16,
+  inset: 8,
+  margins: 8,
   markGap: 8,
   markGlyph: 12,
-  markInner: 4,
+  markInner: 0,
   paddingRight: 4,
   twisty: 12,
   waiting: 8,
@@ -264,8 +264,7 @@ export function ContentsList({
 
   return (
     <>
-      {/* biome-ignore lint/plugin: main's existing inset, which INFRA-8370's shared switch does not change */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 pt-2.5 pr-2.5 pb-0.5 pl-3.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 pt-2 pr-2 pb-1 pl-3">
         <h2 className={CAP} {...pageChrome}>
           {CONTROL_LABELS.contents}
         </h2>
@@ -295,7 +294,7 @@ export function ContentsList({
               aria-expanded={holds ? !folded.has(node.id) : undefined}
               aria-level={depth + 1}
               aria-selected={isCurrent}
-              className={`relative mx-2 flex ${
+              className={`relative mx-1 flex ${
                 under ? "min-h-8 flex-wrap gap-x-2 pb-1" : "h-8 gap-2"
               } cursor-pointer items-center rounded-md pr-1 text-sm whitespace-nowrap select-none ${focusVisibleRing} ${
                 isCurrent
@@ -376,7 +375,7 @@ export function ContentsList({
                 <span className="flex shrink-0 gap-2">
                   {marks.map(({ glyph, mark, tone }) => (
                     <span
-                      className={`inline-flex items-center gap-1 text-xs font-semibold ${tone}`}
+                      className={`inline-flex items-center text-xs font-semibold ${tone}`}
                       data-contents-mark={mark}
                       key={mark}
                     >

@@ -152,7 +152,7 @@ export const AxisHead = memo(function AxisHead({
         </span>
       )}
       <span
-        className={`${words} top-[19px] font-semibold ${pageInkText}`}
+        className={`${words} top-[calc(1lh+0.1875rem)] font-semibold ${pageInkText}`}
         data-at={iso(now)}
         data-plan-now=""
         style={endsAt(axis, now)}
