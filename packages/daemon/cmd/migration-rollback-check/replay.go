@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -226,17 +228,63 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 		return err
 	}
 	tree := filepath.Join(previousTree, daemon)
+	build := []string{"test", "-c", "-o", base, "-overlay", overlay}
+	for _, pkg := range replayPackages {
+		build = append(build, "./"+strings.TrimPrefix(pkg, replayModule))
+	}
+	cmd := exec.Command("go", build...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = tree, out, out
+	fmt.Fprintln(out, "Compile previous daemon database tests")
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("compile previous daemon database tests: %w", err)
+	}
+
+	// Some previous-release tests observe sessions across the shared PostgreSQL server.
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
-	baseline, baselineErr := runReplayTests(out, tree, overlay, binary, "", pending)
+	baseline, baselineErr := runReplayTests(out, tree, base, binary, "", pending)
 	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
-	migrated, migratedErr := runReplayTests(out, tree, overlay, binary, migrationsDir, pending)
+	migrated, migratedErr := runReplayTests(out, tree, base, binary, migrationsDir, pending)
 	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated))
 }
 
-func runReplayTests(out io.Writer, tree, overlay, binary, migrationsDir string, pending int) (replaySuite, error) {
-	// These two tests compare the original release's exact catalog, even when later migrations exist.
-	cmd := exec.Command("go", "test", "-json", "-timeout=30m", "-count=1", "-skip", replayTestSkip, "-overlay", overlay, "./internal/store", "./internal/record")
-	cmd.Dir = tree
+func runReplayTests(out io.Writer, tree, buildDir, binary, migrationsDir string, pending int) (replaySuite, error) {
+	type result struct {
+		suite replaySuite
+		log   bytes.Buffer
+		err   error
+	}
+	results := make([]result, len(replayPackages))
+	var packages sync.WaitGroup
+	for i, pkg := range replayPackages {
+		p := &results[i]
+		packages.Go(func() {
+			p.suite, p.err = runReplayPackage(&p.log, tree, buildDir, binary, migrationsDir, pkg, pending)
+		})
+	}
+	packages.Wait()
+
+	suite := newReplaySuite()
+	var problems []error
+	for i := range results {
+		p := &results[i]
+		_, logErr := p.log.WriteTo(out)
+		maps.Copy(suite.cases, p.suite.cases)
+		maps.Copy(suite.packages, p.suite.packages)
+		maps.Copy(suite.databases, p.suite.databases)
+		if p.err != nil {
+			problems = append(problems, fmt.Errorf("run replay tests in %s: %w", replayPackages[i], p.err))
+		}
+		problems = append(problems, logErr)
+	}
+	return suite, errors.Join(problems...)
+}
+
+func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg string, pending int) (replaySuite, error) {
+	const timeout = 30 * time.Minute
+	const waitDelay = timeout / 10
+	ctx, cancel := context.WithTimeout(context.Background(), timeout+waitDelay)
+	defer cancel()
+
 	databases, err := os.CreateTemp("", "rollback-replay-databases-")
 	if err != nil {
 		return replaySuite{}, err
@@ -245,9 +293,35 @@ func runReplayTests(out io.Writer, tree, overlay, binary, migrationsDir string, 
 	if err := databases.Close(); err != nil {
 		return replaySuite{}, err
 	}
-	cmd.Env = append(os.Environ(), "LEGION_ROLLBACK_APPLIER="+binary, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir,
+	test := exec.CommandContext(ctx, filepath.Join(buildDir, filepath.Base(pkg)+".test"),
+		"-test.v=test2json", "-test.paniconexit0", "-test.timeout="+timeout.String(), "-test.count=1", "-test.skip", replayTestSkip)
+	test.Dir = filepath.Join(tree, strings.TrimPrefix(pkg, replayModule))
+	test.Env = append(test.Environ(), "LEGION_ROLLBACK_APPLIER="+binary, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir,
 		"LEGION_ROLLBACK_EXPECTED="+strconv.Itoa(pending), replayDatabases+"="+databases.Name())
-	cmd.Stderr = out
+	test.WaitDelay = waitDelay
+	var raw bytes.Buffer
+	test.Stdout, test.Stderr = &raw, &raw
+	started := time.Now()
+	testErr := test.Run()
+	if testErr != nil {
+		// go test adds abnormal exits to the diagnostic before test2json reads it.
+		var exit *exec.ExitError
+		if ctx.Err() != nil {
+			fmt.Fprintf(&raw, "*** Test killed: ran too long (%v).\n", timeout+waitDelay)
+		} else if errors.Is(testErr, exec.ErrWaitDelay) {
+			fmt.Fprintf(&raw, "*** Test I/O incomplete %v after exiting.\n", waitDelay)
+		}
+		if !errors.As(testErr, &exit) || !exit.Exited() || raw.Len() == 0 {
+			fmt.Fprintln(&raw, testErr)
+		} else if raw.Bytes()[raw.Len()-1] != '\n' {
+			raw.WriteByte('\n')
+		}
+		fmt.Fprintf(&raw, "\x16FAIL\t%s\t%.3fs\n", pkg, time.Since(started).Seconds())
+	}
+	cmd := exec.Command("go", "tool", "test2json", "-p", pkg, "-t")
+	cmd.Dir, cmd.Stdin = test.Dir, &raw
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return replaySuite{}, err
@@ -257,11 +331,12 @@ func runReplayTests(out io.Writer, tree, overlay, binary, migrationsDir string, 
 	}
 	suite, readErr := readReplayOutput(out, stdout)
 	waitErr := cmd.Wait()
+	_, logErr := stderr.WriteTo(out)
 	var exit *exec.ExitError
-	if errors.As(waitErr, &exit) && exit.ExitCode() == 1 && suite.hasTestFailures() {
-		waitErr = nil
+	if errors.As(testErr, &exit) && suite.hasTestFailures() {
+		testErr = nil
 	}
-	return suite, errors.Join(readErr, waitErr, readReplayDatabases(databases.Name(), suite.databases))
+	return suite, errors.Join(readErr, waitErr, logErr, testErr, readReplayDatabases(databases.Name(), suite.databases))
 }
 
 func readReplayDatabases(path string, databases map[string]bool) error {
@@ -872,8 +947,12 @@ func compareReplayRecords(out io.Writer, pkg string, baseline, migrated replaySu
 	return errors.Join(append([]error{errors.New(refusal.String())}, outcomes...)...)
 }
 
+func newReplaySuite() replaySuite {
+	return replaySuite{cases: map[string]*replayCase{}, packages: map[string]*replayCase{}, databases: map[string]bool{}}
+}
+
 func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
-	suite := replaySuite{cases: map[string]*replayCase{}, packages: map[string]*replayCase{}, databases: map[string]bool{}}
+	suite := newReplaySuite()
 	var problems []error
 	scan := bufio.NewScanner(stream)
 	scan.Buffer(make([]byte, 4096), 1<<20)

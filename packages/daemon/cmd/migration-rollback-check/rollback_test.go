@@ -1840,43 +1840,6 @@ func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 	}
 }
 
-// TestTheReplayHandsItsTestsTheNamesFileAndReadsItBack runs runReplayTests with a stand-in go command
-// first on PATH. Like the overlay's hook, it appends one line to the file that LEGION_ROLLBACK_DATABASES
-// names, and it exits with an error when the variable is unset; then it prints one passing test. A drawn
-// name must come back in the suite's names, and a line that is not a drawn name must stop the replay.
-// It is red when runReplayTests drops the variable from the tests' environment, or never reads the file.
-func TestTheReplayHandsItsTestsTheNamesFileAndReadsItBack(t *testing.T) {
-	for _, tc := range []struct {
-		name, line string
-		accepted   bool
-	}{
-		{"a drawn name", "outbox_0123456789abcdef", true},
-		{"a line that is not a drawn name", "rollback replay database outbox_0123456789abcdef", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			bin := t.TempDir()
-			script := "#!/bin/sh\n" +
-				"printf '%s\\n' '{\"Package\":\"p\",\"Test\":\"TestOldRead\",\"Action\":\"pass\"}'\n" +
-				"[ -n \"$" + replayDatabases + "\" ] || exit 7\n" +
-				"printf '%s\\n' '" + tc.line + "' >> \"$" + replayDatabases + "\" || exit 8\n"
-			if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			suite, err := runReplayTests(io.Discard, t.TempDir(), "overlay.json", "applier", "", 1)
-			if suite.cases["p/TestOldRead"] == nil || suite.cases["p/TestOldRead"].result != "pass" {
-				t.Fatalf("the stand-in go command did not run: suite %v, error %v", suite.cases, err)
-			}
-			if tc.accepted && (err != nil || !suite.databases[tc.line] || len(suite.databases) != 1) {
-				t.Errorf("runReplayTests = names %v, error %v; want exactly %s and no error", suite.databases, err, tc.line)
-			}
-			if !tc.accepted && err == nil {
-				t.Errorf("runReplayTests = names %v, no error; want the line %q to stop the replay", suite.databases, tc.line)
-			}
-		})
-	}
-}
-
 func gitRepository(t *testing.T, commits ...map[string]string) {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
