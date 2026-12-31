@@ -3,9 +3,12 @@
 package access_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -29,6 +33,8 @@ var sightKnownLeaks = map[string][]string{
 	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
 	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
 }
+
+var sightEchoedProject = []string{"GET /api/v1/near-copy-checks", "GET /api/v2/related-check-stats"}
 
 var sightBlindExempt = map[string]string{
 	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
@@ -64,6 +70,8 @@ var sightBlindExempt = map[string]string{
 		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
 	"GET /api/v1/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
 	"GET /api/v2/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
+	"GET /api/v2/projects/{key}/exclusion-roster": "read by the one service DISPATCH_EXCLUSION_ROSTER_READERS names for the project: the control viewer is refused 403 " +
+		"SERVICE_CALLER_REQUIRED; TestProjectExclusionRosterAdmitsOnlyTheProjectReader reads it as that service while the project is private",
 	"GET /api/v2/projects/{key}/outside-task-grants": "the path project's own proven daemon's alone: every person, the control viewer among them, " +
 		"is refused 403 RUN_REPORT_FORBIDDEN before anything is read (gateRunReport); TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants " +
 		"uses that daemon as the control and holds a grant withheld from it once the grant's source project is private",
@@ -193,7 +201,7 @@ func sightRunReportRow(route core.ApiRouteForTest) bool {
 func holdSightWalkPart(t *testing.T) {
 	t.Parallel()
 	part := testPartOf(t, sightWalkParts, sightWalkTests())
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	var seenChild, reportIssue string
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), func(f *testserver.SightFixture) {
 		seedHiddenReads(t, tour, f)
@@ -217,14 +225,22 @@ func holdSightWalkPart(t *testing.T) {
 	}
 	testserver.AwaitBackgroundWrites(t, f.Rig.Served)
 	markers := f.HiddenMarkers()
-	routes := api.ServerRoutesForTest(f.Rig.Served)
+	routes := testserver.ServedRoutes(f.Rig.Served)
 	mounted := len(api.ServerRouteIndexForTest(f.Rig.Served)) + len(api.ServerRouteIndexV2ForTest(f.Rig.Served))
-	if len(routes) != mounted {
-		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
-	}
 	names := make([]string, len(routes))
 	for at, route := range routes {
 		names[at] = route.Method + " " + route.Pattern
+	}
+	mine := map[string]bool{}
+	// No part is dealt a composed route that the server's list lacks, so every part counts it as missed.
+	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
+		name := apptest.RouteName(route)
+		return (mine[name] || !slices.Contains(names, name)) &&
+			(route.Method == http.MethodGet || answersEveryBrowserItsRule(route) ||
+				sightWalkWant(route, apitest.SightRestricted, true) || sightWalkWant(route, apitest.SightOutsider, true))
+	})
+	if len(routes) != mounted {
+		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
 	}
 	dealt := sightWalkDeal(names, routes)
 	if problems := dealProblems(names, dealt, sightWalkParts, sightPartName); len(problems) != 0 {
@@ -233,7 +249,6 @@ func holdSightWalkPart(t *testing.T) {
 	if problems := sightDealShape(dealt, names, routes); len(problems) != 0 {
 		t.Fatalf("the shape of the deal: %s", strings.Join(problems, "; "))
 	}
-	mine := map[string]bool{}
 	for _, name := range dealt[part] {
 		mine[name] = true
 	}
@@ -270,7 +285,7 @@ func holdSightWalkPart(t *testing.T) {
 	workflowReads := 0
 	checkLeaks := func(route core.ApiRouteForTest, call apitest.SightCall, login string, response *httptest.ResponseRecorder) {
 		name := route.Method + " " + route.Pattern
-		for _, field := range apitest.LeakedFields(response.Body.String(), markers, call) {
+		for _, field := range apitest.LeakedFields(pastSentProject(t, name, call, response), markers, call) {
 			if !slices.Contains(sightKnownLeaks[name], field) {
 				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d %.600s", name,
 					route.Sight, call.Target, login, field, response.Code, response.Body.String())
@@ -299,6 +314,7 @@ func holdSightWalkPart(t *testing.T) {
 			for _, login := range []string{apitest.SightRestricted, apitest.SightOutsider} {
 				if answersEveryBrowserItsRule(route) {
 					response := f.Serve(route, call, login)
+					visits.Add(route)
 					if !apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
 						t.Errorf("%s at %s as %s answered %d %.600s, want its caller rule's refusal, %s", name, call.Target, login,
 							response.Code, response.Body.String(), core.CallerRuleRefusalCodeForTest(route.Caller))
@@ -321,6 +337,7 @@ func holdSightWalkPart(t *testing.T) {
 					continue
 				}
 				response := f.Serve(route, call, login)
+				visits.Add(route)
 				if route.Sight == core.SightUntilPrivateForTest && !refused {
 					if testserver.RefusedByTheGate(route, response) {
 						t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate to admit a full member", name, route.Sight,
@@ -389,7 +406,7 @@ func holdSightWalkPart(t *testing.T) {
 				seen = seen || response.Code == http.StatusOK
 				continue
 			}
-			held := apitest.HeldMarkers(markers, call, response.Body.String())
+			held := apitest.HeldMarkers(markers, call, pastSentProject(t, name, call, response))
 			switch route.Sight {
 			case core.SightOwnForTest, core.SightDeploymentForTest:
 				if len(held) > 0 {
@@ -487,4 +504,30 @@ func holdSightWalkPart(t *testing.T) {
 		part+1, sightWalkParts, reportReads)
 	t.Logf("part %d of %d walked %d rows, left out %d test hooks of the %d dealt to it; %d blind; %d held by no statement yet, whose answer to a full member may name HIDDEN",
 		part+1, sightWalkParts, walked, hooks, len(dealt[part]), blind, len(unheld))
+}
+
+func pastSentProject(t *testing.T, name string, call apitest.SightCall, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	body := response.Body.String()
+	if !slices.Contains(sightEchoedProject, name) || response.Code != http.StatusOK {
+		return body
+	}
+	target, err := url.Parse(call.Target)
+	if err != nil {
+		t.Fatalf("parse %s: %v", call.Target, err)
+	}
+	fields := apitest.DecodeBody[map[string]any](t, response)
+	project := fields["project"]
+	if single, held := project.(string); held {
+		project = []any{single}
+	}
+	if fmt.Sprint(project) != fmt.Sprint(target.Query()["project"]) {
+		return body
+	}
+	delete(fields, "project")
+	rest, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("write the rest of %s: %v", body, err)
+	}
+	return string(rest)
 }

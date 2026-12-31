@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -69,8 +68,12 @@ func (s *server) actsAsSession(r *http.Request, supplied *model.Actor) bool {
 	if !ok || human {
 		return false
 	}
-	_, err := s.BearerSessionActor(r, caller, supplied)
-	return err == nil
+	_, noted, err := s.ResolveBearerSession(r, caller, supplied)
+	if err != nil {
+		return false
+	}
+	core.NoteActorSession(r, noted, supplied)
+	return true
 }
 
 func (s *server) answerMessageIDAsMissing(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -111,7 +114,7 @@ func answerAsUnheldID(w http.ResponseWriter, r *http.Request, requested string, 
 	unheld := unheldIDLike(requested)
 	missing := r.Clone(r.Context())
 	missing.SetPathValue("id", unheld)
-	answer := &heldAnswer{header: w.Header().Clone()}
+	answer := &heldAnswer{outer: w, header: w.Header().Clone()}
 	handler(answer, missing)
 	header := w.Header()
 	clear(header)
@@ -128,9 +131,7 @@ func answerAsUnheldID(w http.ResponseWriter, r *http.Request, requested string, 
 	if answer.status == 0 {
 		answer.status = http.StatusOK
 	}
-	if answer.refusal != "" {
-		accesslog.NoteRefusal(w, answer.refusal)
-	}
+	answer.NoteRefusal(w)
 	w.WriteHeader(answer.status)
 	_, _ = w.Write(body)
 }
@@ -155,17 +156,16 @@ func unheldIDLike(requested string) string {
 }
 
 type heldAnswer struct {
-	header  http.Header
-	status  int
-	body    bytes.Buffer
-	refusal string
+	core.HeldRefusal `dispatch:"private"`
+	outer            http.ResponseWriter
+	header           http.Header
+	status           int
+	body             bytes.Buffer
 }
 
-// HoldRefusal keeps the name of the refusal the handler wrote, so that it implements
-// accesslog.RefusalHolder: answerAsUnheldID names it on the request's line once the answer goes out.
-func (a *heldAnswer) HoldRefusal(name string) { a.refusal = name }
-
 func (a *heldAnswer) Header() http.Header { return a.header }
+
+func (a *heldAnswer) Unwrap() http.ResponseWriter { return a.outer }
 
 func (a *heldAnswer) WriteHeader(status int) {
 	if a.status == 0 {

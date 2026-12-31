@@ -6,6 +6,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -34,6 +35,15 @@ var ErrSocketNotAdmittedForTest = errSocketNotAdmitted
 
 var FileObjectOpenerForTest = fileObjectOpener
 
+const FileTextBacklogItemWaitForTest = fileTextBacklogItemWait
+
+var FileTextExtractorBacklogForTest = (*fileTextExtractor).backlog
+
+var FileTextExtractorFreshForTest = (*fileTextExtractor).fresh
+
+// kept for one release: file-search-roll-repair
+const FileTextRollRetryForTest = fileTextRollRetry
+
 var GoingItemTextQueryForTest = goingItemTextQuery
 
 func IndexedCheckApprovalCandidateForTest(v *indexedCheck) int { return v.approvalCandidate }
@@ -45,6 +55,10 @@ var JudgeSuggestionPageInTransactionForTest = judgeSuggestionPageInTransaction
 var MarkRequestKeyCommittedForTest = markRequestKeyCommitted
 
 const MaxApprovalVersionForTest = maxApprovalVersion
+
+func NewFileTextExtractorForTest(database *store.Store, commit string, c clock.Clock) *fileTextExtractor {
+	return &fileTextExtractor{database: database, commit: commit, clock: c}
+}
 
 var ReadArtifactMultipartHeaderForTest = readArtifactMultipartHeader
 

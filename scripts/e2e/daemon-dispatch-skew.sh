@@ -75,6 +75,11 @@ add_worktree() {
   git -C "$root" -c core.hooksPath=/dev/null worktree add --quiet --detach "$1" "$2" || die "could not make a worktree of $2 at $1"
 }
 
+stamp_flags() {
+  [ ! -f "$daemon_tree/packages/envoy/scripts/nats-server-stamp.sh" ] ||
+    "$daemon_tree/packages/envoy/scripts/nats-server-stamp.sh"
+}
+
 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 start_seconds=$SECONDS
 echo "daemon   $daemon_ref = $daemon_commit"
@@ -121,7 +126,7 @@ if [ "$job" = true ]; then
     mapfile -t names < "$expected"
   else
     add_worktree "$daemon_tree" "$daemon_commit"
-    listed=$(cd "$daemon_tree/packages/daemon" && go test -list "$pattern" ./internal/daemon) || die "go test -list could not list the daemon ref's tests"
+    listed=$(cd "$daemon_tree/packages/daemon" && go test $(stamp_flags) -list "$pattern" ./internal/daemon) || die "go test -list could not list the daemon ref's tests"
     mapfile -t names < <(grep -E '^Test[A-Za-z0-9_]*$' <<< "$listed" || true)
     [ "${#names[@]}" -gt 0 ] || die "UNKNOWN: -run $pattern names no top-level test of internal/daemon at $daemon_commit"
     echo "tests    ${#names[@]} names: ${names[*]}"
@@ -273,7 +278,7 @@ set +e
   unset LEGION_TEST_BUILD_BAZEL LEGION_E2E_PREBUILT_ENVOY
   LEGION_E2E_REPO_ROOT=$dispatch_tree LEGION_TEST_PG_DSN=$dsn DISPATCH_TEST_DATABASE_URL=$dsn \
     BROKER_TEST_DATABASE_URL=$dsn LEGION_E2E_PG_DSN=$dsn LEGION_TEST_OMP=$omp \
-    go test ./internal/daemon -json -race -count="$count" -timeout "$((60 * count))m" -run "$pattern"
+    go test $(stamp_flags) ./internal/daemon -json -race -count="$count" -timeout "$((60 * count))m" -run "$pattern"
 ) 2> "$log_dir/go-test.stderr.log" | tee "$log_dir/go-test.json" | python3 -c "$report_py" "$expected" "$log_dir/verdict.tsv" "$count"
 statuses=("${PIPESTATUS[@]}")
 set -e

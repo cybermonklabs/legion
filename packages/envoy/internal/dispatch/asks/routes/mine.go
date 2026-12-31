@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -256,10 +257,10 @@ type MyAgreementV2 struct {
 	ThroughToken *model.MyAgreementToken  `json:"through_token"`
 }
 
-var myAnswerArms = map[string]any{"answer": MyAnswerV2{}, "reply": MyReplyV2{}}
+var myAnswerArms = map[string]reflect.Type{"answer": reflect.TypeFor[MyAnswerV2](), "reply": reflect.TypeFor[MyReplyV2]()}
 
 // MyAnswerArms gives the schema type for each kind of answer history item.
-func MyAnswerArms() map[string]any {
+func MyAnswerArms() map[string]reflect.Type {
 	return maps.Clone(myAnswerArms)
 }
 
@@ -296,8 +297,8 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query M
 		if row.WaitingOnPerson != "" {
 			waiting = &row.WaitingOnPerson
 		}
-		switch myAnswerArms[row.Kind].(type) {
-		case MyAnswerV2:
+		switch myAnswerArms[row.Kind] {
+		case reflect.TypeFor[MyAnswerV2]():
 			var agreement *MyAgreementV2
 			if mark, marked := marks[*row.EventID]; marked {
 				agreement = &MyAgreementV2{AgreedAt: mark.AgreedAt, Change: mark.Change, ThroughToken: mark.ThroughToken}
@@ -306,7 +307,7 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query M
 				MyAnswerAsk: row.MyAnswerAsk, Answer: *row.Answer, Current: row.Current, NamedDocument: row.NamedDocument,
 				EventID: *row.EventID, ThroughToken: row.ThroughToken, Agreement: agreement, WaitingOnPerson: waiting,
 			}
-		case MyReplyV2:
+		case reflect.TypeFor[MyReplyV2]():
 			items[index].arm = MyReplyV2{
 				MyAnswerAsk: row.MyAnswerAsk, Current: row.Current, Reply: *row.Reply, NamedDocument: row.NamedDocument, WaitingOnPerson: waiting,
 			}

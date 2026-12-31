@@ -240,7 +240,7 @@ func walkStoredTexts(row reflect.Type, steps []string, index map[reflect.Type]ma
 		walkStoredTexts(field.Type, at, index, walking, found)
 	}
 	for _, arm := range api.ItemUnionArmsForTest(row) {
-		walkStoredTexts(reflect.TypeOf(arm), steps, index, walking, found)
+		walkStoredTexts(arm, steps, index, walking, found)
 	}
 }
 

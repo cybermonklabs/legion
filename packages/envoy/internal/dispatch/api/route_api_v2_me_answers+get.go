@@ -26,9 +26,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			(&server{Server: s}).askRoutes().ListMyAnswersV2(w, r, core.V2Query[askroutes.MyAnswersV2Query](r))
 		},
 		Resource: "answers", Kind: core.KindCollectionForAPI,
-		Query:    askroutes.MyAnswersV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[askroutes.MyAnswerItemV2]{}},
-		List:     core.ListBoundsForAPI{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
-		Refusals: core.ListRefusals(),
+		Query:       askroutes.MyAnswersV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[askroutes.MyAnswerItemV2]{}},
+		List:        core.ListBoundsForAPI{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
+		Refusals:    core.ListRefusals(),
+		RefusalForm: core.RefusalProblem,
 	}
 })

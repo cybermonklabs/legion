@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const webhookTestSecret = "webhook-test-secret"
@@ -256,9 +257,11 @@ func TestEveryWebhookRouteReadsAgainstTheListenersOneBodyBudget(t *testing.T) {
 
 func wantWebhookBodyRefusal(t *testing.T, delivery string, answer webhookAnswer) {
 	t.Helper()
-	if answer.status != http.StatusServiceUnavailable || answer.retryAfter == "" || answer.body != "webhook body budget full\n" {
-		t.Fatalf("%s: status %d, Retry-After %q, body %q; want the body-room refusal (503 with Retry-After)",
-			delivery, answer.status, answer.retryAfter, answer.body)
+	var refusal listenerwire.APIError
+	if answer.status != http.StatusServiceUnavailable || answer.retryAfter == "" || json.Unmarshal([]byte(answer.body), &refusal) != nil ||
+		refusal.Error != "webhook body budget full" || refusal.Code != listenerwire.CodeBodyBudgetFull {
+		t.Fatalf("%s: status %d, Retry-After %q, body %q; want the body-room refusal (503 with Retry-After, the error %q and the code %s)",
+			delivery, answer.status, answer.retryAfter, answer.body, "webhook body budget full", listenerwire.CodeBodyBudgetFull)
 	}
 }
 

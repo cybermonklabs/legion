@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/staticcensus"
 )
 
@@ -376,7 +377,7 @@ accounts { CLIENTS { mappings: {}, imports: [
 func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 	t.Parallel()
 	const mailbox, notice = "notifications.envoy.mailbox.>", "notifications.envoy.notice.>"
-	undenied := natsgrant.Listener("example-host")
+	undenied := natsgrant.Listener("example-host", natslayout.StoreAccountWords())
 	denied := natsgrant.FamilyDeny(undenied, natsgrant.FamilyGrantListener)
 	for _, c := range []struct {
 		name, user, captured string
