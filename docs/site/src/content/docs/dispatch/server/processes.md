@@ -28,7 +28,7 @@ Where no release with #6846 serves, this rule forbids none of these builds.
 Do not deploy a release from `legion-envoy-v64.7.0` on that lacks `pmdoc.AsServed`, `legion-envoy-v65.5.0` and each release before it included, and do not roll back to one on a database that `20261229064000_graph_supertags_linked_images` has raised.
 Such a build creates an element from the store's number alone, and the store holds at 26 the elements that builds with `pmdoc.AsServed` hold back until block schema 27, so it would write what they do not.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
-A priority change of an existing issue must take the deployment's dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
+A priority change of an existing issue must take the deployment's dependency lock and its issue tree's lock as well as its owner lock: without the first a writer of an earlier build, and without the second one of its own build, can change the dependency graph while the priority write decides.
 
 The qualified-need floor requires every serving process to support block schema 25.
 The deployment owner confirms that a compatible process is ready, fences incompatible registrations, and verifies the departure of every incompatible listener in its serving inventory, including any whose registry rows were pruned.
@@ -76,7 +76,9 @@ What several processes share, and what each keeps of its own:
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
   A process that finds the lease held waits for its next poll, so no process has to stop for another to take over.
   A process that stops in order ends its step, whose join then starts again from the beginning.
-  If a process is killed in a step, PostgreSQL runs the step to its end, at most 4 minutes, and the join stands.
+  A process that is killed in a step before it has sent the join to PostgreSQL leaves nothing joined.
+  If it is killed after that, PostgreSQL goes on with the join, which stands only if PostgreSQL finishes it within the step's 4 minutes.
+  Otherwise the join starts again from the beginning.
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
@@ -403,6 +405,12 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - `envoy-dispatch keyword-versions-restore` writes the narrowed versions whole again and deletes their marks.
   Every version is whole only once it exits 0 with `failed=0`: a version that it cannot write keeps its narrowed vector and its mark, and the run exits 1.
   Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
+
+- **Writes of the wait graph.**
+  This build's write of a parent, a blocker, a plan's needs, a create, a close, a reopen or a priority locks the issue trees that it reads and changes, and holds the deployment's dependency lock shared.
+  An earlier build takes that lock exclusive, so its write waits for every open graph write of this build, and this build's writes wait for it.
+  Two builds that serve together therefore commit no ring of waits together, and writes on unrelated trees stop waiting for each other's dependency locks once no process of an earlier build is left.
+  Keep the shared take while a build that takes the lock exclusive can still serve, a rollback included; the database functions that confirm or fence a rollout take it exclusive too.
 
 - **Owner locks.**
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.
