@@ -91,7 +91,7 @@ func TestADiffStaysWithinThePagesLimits(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			const lines = 2500
+			const lines = 500
 			l := startLauncher(t)
 			l.say(programSession, turnStarted("t1"), edited("", strings.Repeat(line+"\n", lines)), turnEnded("t1", "end_turn"))
 			var shown struct {

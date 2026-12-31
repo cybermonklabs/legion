@@ -48,6 +48,7 @@ go_test(
     data = ["//packages/contracts:fixtures/acp-tool-calls.json"],  # keep
     embed = [":acpview"],
     race = "on",
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/acprelay",
         "//packages/envoy/clock/clocktest",

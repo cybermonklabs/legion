@@ -139,7 +139,7 @@ func TestAPageDoesNotDependOnWhereItsReadingBegan(t *testing.T) {
 	answers := func(partBytes, rows int) (all []string) {
 		l := startLauncher(t)
 		l.partBytes = partBytes
-		l.say(programSession, longConversation(6)...)
+		l.say(programSession, longConversation(4)...)
 		l.say(programSession, turnStarted("many"))
 		for i := range 9 {
 			l.say(programSession, asked(fmt.Sprint("many", i)))

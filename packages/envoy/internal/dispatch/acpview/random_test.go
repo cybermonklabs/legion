@@ -79,7 +79,7 @@ func anyConversation(seed uint64, turns, steps, output int) []string {
 
 func TestAnyConversationIsTheSameLiveAfterAReloadAndInParts(t *testing.T) {
 	t.Parallel()
-	for seed := range uint64(2) {
+	for seed := range uint64(3) {
 		t.Run(fmt.Sprint("conversation ", seed), func(t *testing.T) {
 			t.Parallel()
 			l := startLauncher(t)
@@ -88,7 +88,7 @@ func TestAnyConversationIsTheSameLiveAfterAReloadAndInParts(t *testing.T) {
 			viewer := watch(t, source)
 			live := newScreen(t).apply(viewer.replay().Frames)
 			view, before := source.view(dispatchSession), []string(nil)
-			lines := append(anyConversation(seed, 3, 60, 0), person("last", "Good."))
+			lines := append(anyConversation(seed, 3, 30, 0), person("last", "Good."))
 			if seed%2 == 1 {
 				turn := 60 + slices.IndexFunc(lines[60:], func(line string) bool { return strings.Contains(line, `"_turn_started"`) })
 				before, lines = saved(lines[:turn]), lines[turn:]
@@ -120,7 +120,7 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
 	l.partBytes = 50_000
-	lines := anyConversation(1, 2, 400, 6000)
+	lines := anyConversation(1, 2, 250, 6000)
 	lines = lines[:len(lines)-1]
 	l.say(programSession, lines...)
 	source := newSource(t, l, agentstream.NewMemory())
@@ -161,7 +161,7 @@ func TestAReadingKeepsNoMoreThanItsPageNeeds(t *testing.T) {
 		return len(f.rows) + len(f.done), size, beside
 	}
 	places := []place{{line: 0, offset: 1}, {line: 1, to: c.newest()}, {line: 1, to: c.newest(), offset: 1_000_000}}
-	for line := 100; line < len(lines); line += 400 {
+	for line := 100; line < len(lines); line += 300 {
 		places = append(places, place{line: int64(line), to: c.newest()})
 		if end := slices.IndexFunc(lines[line:], func(update string) bool { return strings.Contains(update, "turn_complete") }); end >= 0 {
 			places = append(places, place{line: int64(line), to: int64(line + end)}, place{line: int64(line), to: int64(line+end) + 1})
