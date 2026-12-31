@@ -20,6 +20,8 @@ import {
   seedMessageThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -136,6 +138,7 @@ function readingOf(page: Page, surface: Surface, seeded: Seeded): Promise<Readin
           return "nothing";
         }
         if (active.matches("[data-control='search-box']")) return "search box";
+        if (active.closest("[data-inbox-snooze]") !== null) return "snooze";
         if (paneBox?.contains(active) === true) {
           if (active.closest("[data-ask-answer]") !== null) return "answer box";
           if (active.matches("textarea")) return "reply box";
@@ -237,6 +240,13 @@ function clickRow(name: ThreadName): Act {
 function clickWords(name: ThreadName): Act {
   return async (page, surface) => {
     await page.locator(surface.pane).first().getByText(WORDS[name]).first().click();
+  };
+}
+
+function retype(text: string): Act {
+  return async (page) => {
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type(text);
   };
 }
 
@@ -342,6 +352,16 @@ const WALK: readonly Step[] = [
     name: "Escape from the answer box",
   },
   {
+    act: press("h"),
+    inbox: at("question", "snooze", { search: SEARCHED }),
+    name: "h on the question",
+  },
+  {
+    act: press("Escape"),
+    inbox: at("question", "row question", { search: SEARCHED }),
+    name: "Escape from the Snooze",
+  },
+  {
     act: press("Escape"),
     inbox: at("question", "nothing", { search: SEARCHED }),
     name: "Escape from the row",
@@ -351,6 +371,36 @@ const WALK: readonly Step[] = [
     inbox: at("message", "nothing", { reply: TYPED, search: SEARCHED }),
     name: "j with the focus on nothing",
   },
+  {
+    act: press("f"),
+    inbox: at("message", "search box", { reply: TYPED, search: SEARCHED }),
+    name: "f with the message open",
+  },
+  {
+    act: retype("clock"),
+    inbox: at("none", "search box", { reply: TYPED, search: "clock", shows: "message" }),
+    name: "a search for clock that hides the open thread",
+  },
+  {
+    act: press("Escape"),
+    inbox: at("none", "row clock", { reply: TYPED, search: "clock", shows: "message" }),
+    name: "Escape from the search that hid the open thread",
+  },
+  {
+    act: press("f"),
+    inbox: at("none", "search box", { reply: TYPED, search: "clock", shows: "message" }),
+    name: "f again",
+  },
+  {
+    act: retype(SEARCHED),
+    inbox: at("message", "search box", { reply: TYPED, search: SEARCHED }),
+    name: `the search back to ${SEARCHED}`,
+  },
+  {
+    act: press("Escape"),
+    inbox: at("message", "row message", { reply: TYPED, search: SEARCHED }),
+    name: "Escape from the search box again",
+  },
   { act: showMore, name: "a click on Show more" },
   { act: narrow, name: "the window narrowed to 800 px" },
   {
@@ -359,19 +409,49 @@ const WALK: readonly Step[] = [
     name: "a click on Back to the list",
   },
   {
+    act: press("k"),
+    inbox: at("none", "row question", { search: SEARCHED }),
+    name: "k in the single list",
+  },
+  {
+    act: press("h"),
+    inbox: at("none", "snooze", { search: SEARCHED, shows: "question" }),
+    name: "h on the question's row in the single list",
+  },
+  {
+    act: press("Escape"),
+    inbox: at("none", "row question", { search: SEARCHED }),
+    name: "Escape from the Snooze in the single layout",
+  },
+  {
+    act: press("Enter"),
+    inbox: at("none", "answer box", { search: SEARCHED, shows: "question" }),
+    name: "Enter on the question's row in the single list",
+  },
+  {
+    act: press("Escape"),
+    inbox: at("none", "answer box", { search: SEARCHED, shows: "question" }),
+    name: "Escape in the answer box in the single layout",
+  },
+  {
+    act: clickBack,
+    inbox: at("none", "row question", { search: SEARCHED }),
+    name: "a click on Back to the list from the question",
+  },
+  {
     act: press("j"),
-    inbox: at("none", "row clock", { search: SEARCHED }),
+    inbox: at("none", "row message", { search: SEARCHED }),
     name: "j in the single list",
   },
   {
     act: press("Enter"),
-    inbox: at("none", "open thread", { search: SEARCHED, shows: "clock" }),
-    name: "Enter on the clock's row",
+    inbox: at("none", "open thread", { reply: TYPED, search: SEARCHED, shows: "message" }),
+    name: "Enter on the message's row",
   },
   {
     act: clickBack,
-    inbox: at("none", "row clock", { search: SEARCHED }),
-    name: "a click on Back to the list again",
+    inbox: at("none", "row message", { search: SEARCHED }),
+    name: "a click on Back to the list from the message",
   },
 ];
 
@@ -493,13 +573,14 @@ async function expectAt(page: Page, path: string): Promise<void> {
   await expect.poll(() => new URL(page.url()).pathname + new URL(page.url()).search).toBe(path);
 }
 
-// SLOW(>=2s): it seeds four threads, loads the issue twice and leaves for a thread's own page and back.
-test("arriving on the Threads tab by a click with nothing open, j opens the first thread with the focus on its row, after a reload j moves on from the open thread, and o opens the thread's own page that Back leaves at the same thread", async ({
+// SLOW(>=2s): it seeds 52 threads, loads the issue three times and steps Back and Forward.
+test("arriving on the Threads tab by a click with nothing open, j opens the first thread with the focus on its row, after a reload j moves on from the open thread without a step in the history, and r puts the caret in the reply box of a thread opened by its address that the list has not loaded", async ({
   page,
 }) => {
-  const seeded = await seed({ more: false });
+  const seeded = await seed({ more: true });
+  const conversation = `${buildIssuePath({ key: seeded.key, kind: "conversation" })}?threads=1`;
   await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto(`${buildIssuePath({ key: seeded.key, kind: "conversation" })}?threads=1`);
+  await page.goto(conversation);
   await page
     .getByRole("tablist", { name: "Issue detail" })
     .getByRole("tab", { name: "Threads" })
@@ -510,6 +591,7 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
     "columns"
   );
   await expect(threadsRow(page, seeded.rows.checkpoint)).toBeVisible();
+  await expect(page.locator(THREADS.list).locator("[data-inbox-row]")).toHaveCount(20);
   await expect(threadsPane(page)).toHaveCount(0);
 
   await page.keyboard.press("j");
@@ -530,22 +612,28 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
   await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
   await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();
 
-  const loads: string[] = [];
-  page.on("request", (request) => {
-    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
-      loads.push(new URL(request.url()).pathname);
-    }
-  });
-  await page.keyboard.press("o");
-  await expect
-    .poll(() => loads, "o loaded the thread's own page")
-    .toContain(buildIssuePath({ id: seeded.ids.message, key: seeded.key, kind: "message" }));
   await page.goBack();
+  await expectAt(page, conversation);
+  await page.goForward();
   await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
   await expect(threadsPane(page).getByText(WORDS.message).first()).toBeVisible();
   await page.keyboard.press("j");
   await expectAt(page, threadsAt(seeded.key, seeded.ids.clock));
   await expect(threadsPane(page).getByText(WORDS.clock).first()).toBeVisible();
+
+  const far = (
+    await sql(
+      `select id from comments where issue_key = ${sqlLiteral(seeded.key)} and body = 'Mirror root 48'`
+    )
+  ).trim();
+  await page.goto(threadsAt(seeded.key, far));
+  await expect(threadsPane(page).getByText("Mirror reply 48").first()).toBeVisible();
+  await expect(threadsRow(page, replyRowId(far)), "the list draws the far thread").toHaveCount(0);
+  await page.keyboard.press("r");
+  await expect(
+    threadsPane(page).getByRole("textbox", { name: "Reply" }),
+    "r put no caret in the reply box of the far thread"
+  ).toBeFocused();
 });
 
 // SLOW(>=2s): it seeds four threads and opens three of them from the keyboard.
