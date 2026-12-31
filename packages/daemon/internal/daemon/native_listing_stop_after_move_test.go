@@ -315,3 +315,79 @@ func TestAListingReplayOwedAgainIsOwedOnceByIssueAndEvent(t *testing.T) {
 			writeChild, len(q.retryReplays), events, writeChild, q.retryReplays[0].listed.Revision, writeChild, writeRoot)
 	}
 }
+
+func listedSessionMove(seq int64, actor dispatch.Actor, status, role string) json.RawMessage {
+	payload := map[string]any{"key": writeChild, "status": status, "title": writeChild, "external_links": []any{}, "changed": []string{"status"}}
+	if role != "" {
+		payload["status_role"] = role
+	}
+	return issueEvent(writeChild, seq, "issue.updated", actor, payload)
+}
+
+// TestAListingReplaysASessionsOwnTodoOfAChildItParked: session A parks writeChild at 2, and the
+// listing takes that park. The daemon misses A's todo at 3 and a backlog at 4, and a listing shows
+// backlog at 4. The listing replays A's todo through the custody write the issue worker runs for it
+// (record.ResumeOwnStop), so A's stop ends at 3 and the hold the listing then takes is the park at 4
+// in its mover's name, as the delivered events give it. Session B's own todo at 5 resumes the child.
+// A person's or the controller's backlog at 4 still holds after the same listing, and B's todo at 5
+// does not clear it.
+func TestAListingReplaysASessionsOwnTodoOfAChildItParked(t *testing.T) {
+	t.Parallel()
+	sessionA, sessionB := dispatch.Actor{Kind: "session", ID: "ses_a"}, dispatch.Actor{Kind: "session", ID: "ses_b"}
+	for _, tc := range []struct {
+		name    string
+		parks   dispatch.Actor
+		role    string
+		actor   string
+		resumed bool
+	}{
+		{name: "a second session's park and its own todo", parks: sessionB, actor: "session:ses_b", resumed: true},
+		{name: "a person's park after the session's todo", parks: listedProofPerson, actor: "user:a-person"},
+		{name: "the controller's park after the session's todo", parks: dispatch.Actor{Kind: "session", ID: "ses_controller"},
+			role: "controller", actor: record.StopActorController},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, client, _ := writeBoard(t, "backlog", 2, []json.RawMessage{listedSessionMove(2, sessionA, "backlog", "")}, nil)
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if hold := backlogStopHoldOf(t, w.pool, writeChild); hold.by != writeChild || hold.actor != "session:ses_a" || hold.seq != 2 {
+				t.Fatalf("the listing at 2 held %s by %q as %q at %d, want by itself as session:ses_a at 2", writeChild, hold.by, hold.actor, hold.seq)
+			}
+
+			// The rig's Dispatch hands out its stored log itself, which a listing may reorder in place:
+			// each step stores the whole log afresh, as Dispatch answers it.
+			moves := func(later ...json.RawMessage) []json.RawMessage {
+				return append([]json.RawMessage{listedSessionMove(2, sessionA, "backlog", ""), listedSessionMove(3, sessionA, "todo", ""),
+					listedSessionMove(4, tc.parks, "backlog", tc.role)}, later...)
+			}
+			client.logs[writeChild] = moves()
+			client.listed[1].LastSeq = 4
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if hold := backlogStopHoldOf(t, w.pool, writeChild); hold.by != writeChild || hold.actor != tc.actor || hold.seq != 4 {
+				t.Fatalf("the listing at 4 held %s by %q as %q at %d, want by itself as %q at 4", writeChild, hold.by, hold.actor, hold.seq, tc.actor)
+			}
+
+			client.logs[writeChild] = moves(listedSessionMove(5, sessionB, "todo", ""))
+			client.listed[1].LastSeq, client.listed[1].Status = 5, "todo"
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			hold, child := backlogStopHoldOf(t, w.pool, writeChild), readIssue(t, w.pool, writeChild)
+			if tc.resumed {
+				if hold.by != "" || child.DispatchStatus != "todo" || child.LastDispatchSeq != 5 {
+					t.Fatalf("session B's todo at 5 left %s held by %q as %q at %d, at %s revision %d; want no hold, at todo revision 5",
+						writeChild, hold.by, hold.actor, hold.seq, child.DispatchStatus, child.LastDispatchSeq)
+				}
+				return
+			}
+			if hold.by != writeChild || hold.actor != tc.actor || hold.seq != 4 {
+				t.Fatalf("session B's todo at 5 left %s held by %q as %q at %d, want the park at 4 by %q still holding",
+					writeChild, hold.by, hold.actor, hold.seq, tc.actor)
+			}
+		})
+	}
+}
