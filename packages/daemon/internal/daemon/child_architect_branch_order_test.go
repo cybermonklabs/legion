@@ -20,9 +20,10 @@ func TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest(t *te
 	called := len(rig.rt.Calls())
 	reopenTheRoot(rig, token)
 	resumeTheChild(rig)
+	registerTheRootsGateAgain(rig)
 	wantAdmittedChild(rig)
 	wantSlot(rig, doorChild, true)
-	wantQueuedReadmittedChildArchitect(rig)
+	wantOneStartOfTheChildsRun(rig)
 	wantTheWaitingStartToAct(rig, token, called)
 
 	if got := gh.created(); len(got) != 0 {
