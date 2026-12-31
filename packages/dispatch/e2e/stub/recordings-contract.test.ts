@@ -144,6 +144,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "CommentThreadLogItemV2.body",
   "CommentWriteResponseWithWriteAdvice.body",
   "GoingRequest.words",
+  "GoingRunWithPlan.words",
   "IssueMessageResponseWithWriteAdvice.body",
   "IssueTreeAnswer.text",
   "IssueTreeNode.text",
