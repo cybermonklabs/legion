@@ -204,6 +204,7 @@ go_library(
         "named_person_restricted.go",
         "no_reach.go",
         "node_address.go",
+        "node_routes.go",
         "node_state.go",
         "node_state_settle.go",
         "node_visibility.go",
