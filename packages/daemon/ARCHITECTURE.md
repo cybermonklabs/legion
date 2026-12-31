@@ -598,6 +598,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Unconfirmed history, linked repositories and start or delivery payloads authorize no exclusion.
   A head of another object format cannot consume the workspace's merged-head slots or reach its Git traversal.
   A first read retries an older reader once only on its exact refusal of a supported 64-digit merged head in the read's own result frame, retaining 40-digit heads and the same reader and budget.
+  Where a read lists a commit or a changed working copy, the daemon reads `origin`'s branches, tags and notes of the pod's repository as they stand (`workspace.NewOriginTips`).
+  It then reads the workspace again, leaving out each listed commit that `origin` names, and the commit of a changed working copy where `origin` names it, each with its ancestors (`leaveOutOriginHeld`).
+  A read of `origin` that fails leaves the read's count as it is, except where only the read of its notes failed: the branches and tags it read are still weighed.
 
 - A tmux pane's worker shim adopts its detached descendants and stops them before it reports the session ended.
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
@@ -668,9 +671,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
-  A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
+  A round its `replace_pod` opens asks the pod's roles to push first and does not read its workspace.
   A replacement check that finds the project paused holds the round.
-  The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
+  The sweep checks the pause again when it reaches the replacement; a launch checks it once, before it records the replacement, and does not repeat the check afterward.
   An architect's operations name a task or an issue, and some reach its agents that way: `stop_task` stops the worker of the task's running step, and an operation that ends an issue's work, such as `close_root`, stops the issue's agents, except those that a retro or a production check keeps.
 
 - A failed role-lane delivery starts no worker recovery task.
