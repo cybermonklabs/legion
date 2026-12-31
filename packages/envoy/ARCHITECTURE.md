@@ -658,10 +658,13 @@ The three share one module, which pins their dependency versions, and one image;
 - The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
   A push to such a pull request's head or base and a new subscription owe a read.
   A push uses the index of open pull requests only after the listener has read the whole bucket once and caught up with the stream leader.
-  On an ordinary push, one leader reply confirms both the sequence already applied and the number of stored keys.
-  A count mismatch requires confirming which keys JetStream still holds, because a physical purge can remove a record without a watch update.
-  If the listener cannot establish that the index is current, it scans the repository's records in the bucket.
-  It reads each selected record from the bucket again before marking it.
+  The listener copies the selected pull requests, applied sequence, and count of all watched subjects before asking the leader.
+  When the leader confirms the sequence, each stored subject also appears in the watch, and the bucket holds one message per subject, including delete markers.
+  Equal counts prove that the watch holds the same subjects, so an ordinary push needs one leader reply.
+  A physical purge sends no watch entry and can leave an extra subject in the watch.
+  A count mismatch starts one key listing at a time, and the listener removes absent subjects only if the stream and watch stayed at the sampled revision.
+  If writes interrupt reconciliation, the listener starts a fresh watch.
+  The listener scans the repository's records whenever it cannot prove the index current, and rereads each selected record before marking it.
   Each delivery lease holder refreshes subscribed records when its term starts.
   Any pod that accepted a delivery before its merge-state store opened also refreshes those records once after opening, whether active or standby.
   Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.

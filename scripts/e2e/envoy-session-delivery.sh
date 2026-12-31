@@ -7,8 +7,8 @@
 # The stack runs in the pod, every part of it built from a checkout, by this script or, for a part
 # one of the prebuilt inputs below names, by its caller: natsd
 # (packages/envoy/internal/testnats/cmd/natsd, JetStream on a store directory of the run's own),
-# fixturebuckets (packages/envoy/internal/testnats/cmd/fixturebuckets, which provisions the buckets
-# a listener copies in that natsd before either listener starts),
+# fixturebuckets (packages/envoy/internal/testnats/cmd/fixturebuckets, which provisions the
+# operator-managed buckets in that natsd before either listener starts),
 # two Envoy listeners (machine id `shared`, where both sessions register, and `dispatch`, the one
 # Dispatch sends through), Dispatch (`envoy-dispatch`) on a database of the run's own in the
 # loopback Postgres LEGION_TEST_PG_DSN names, and two sessions:

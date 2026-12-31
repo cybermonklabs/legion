@@ -20,9 +20,12 @@ type pushBase struct {
 }
 
 type pushIndex struct {
-	watcher *kvwatch.Watcher
-	conn    *nats.Conn
-	changed <-chan struct{}
+	watcher    *kvwatch.Watcher
+	conn       *nats.Conn
+	changed    <-chan struct{}
+	refill     chan struct{}
+	refillOnce sync.Once
+	repair     sync.Mutex
 
 	mu      sync.RWMutex
 	read    uint64
@@ -62,7 +65,7 @@ func (l *Listener) WatchPushes(ctx context.Context, client Watched) {
 }
 
 func (l *Listener) followPushIndex(ctx context.Context, kv bus.KeyValue, conn *nats.Conn, changed <-chan struct{}) {
-	i := &pushIndex{conn: conn, changed: changed}
+	i := &pushIndex{conn: conn, changed: changed, refill: make(chan struct{})}
 	i.watcher = kvwatch.New("merge-state push index", kv, i, kvwatch.WithLogger(l.log()))
 	l.pushes.Store(i)
 	i.watcher.Start()
@@ -81,6 +84,8 @@ func (l *Listener) followPushIndex(ctx context.Context, kv bus.KeyValue, conn *n
 			return
 		case <-changed:
 			return
+		case <-i.refill:
+			return
 		case <-repair.C:
 			if i.watcher.NeedsRead() {
 				return
@@ -93,6 +98,8 @@ func (i *pushIndex) following() bool {
 	select {
 	case <-i.changed:
 		return false
+	case <-i.refill:
+		return false
 	default:
 		return i.conn.IsConnected() && i.watcher.Following()
 	}
@@ -104,22 +111,49 @@ func (i *pushIndex) pulls(ctx context.Context, repository, branch string) ([]Pul
 	}
 	waiting, cancel := context.WithTimeout(ctx, pushCatchUpWait)
 	defer cancel()
-	i.mu.RLock()
-	read, before := i.read, i.applied
-	i.mu.RUnlock()
 	for range 2 {
+		i.mu.RLock()
+		read, before, held := i.read, i.applied, uint64(len(i.held))
+		pulls := i.candidates(repository, branch)
+		i.mu.RUnlock()
 		progress, err := i.watcher.WaitCaughtUp(waiting, pushCatchUpWait)
-		if err != nil || !progress.CaughtUp || !progress.State.OneMessagePerKey {
+		state := progress.State
+		if !progress.CaughtUp && state.OneMessagePerKey && progress.Applied < state.LastSeq && ctx.Err() == nil {
+			i.refillRead(read)
+		}
+		if err != nil || !progress.CaughtUp || !state.OneMessagePerKey {
 			return nil, false
 		}
-		if before == progress.LastSeq || progress.State.Msgs == 0 && before < progress.LastSeq {
-			return i.pullsAt(waiting, read, before, progress.State, repository, branch)
+		if before != state.LastSeq && (state.Msgs != 0 || before > state.LastSeq) {
+			continue
 		}
-		i.mu.RLock()
-		before = i.applied
-		i.mu.RUnlock()
+		if held == state.Msgs {
+			// The candidates and key count were captured before the sample.
+			// Later writes do not invalidate the selection at that sequence.
+			i.mu.RLock()
+			current := i.read == read && i.following()
+			i.mu.RUnlock()
+			return pulls, current
+		}
+		if !i.repair.TryLock() {
+			return nil, false
+		}
+		pulls, current := i.pullsAt(waiting, read, before, state, repository, branch)
+		if !current {
+			i.refillRead(read)
+		}
+		i.repair.Unlock()
+		return pulls, current
 	}
 	return nil, false
+}
+
+func (i *pushIndex) refillRead(read uint64) {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	if i.read == read {
+		i.refillOnce.Do(func() { close(i.refill) })
+	}
 }
 
 func (i *pushIndex) current(read, applied uint64) bool {
@@ -194,7 +228,11 @@ func (i *pushIndex) BeginRead(read kvwatch.Read) {
 	i.byBase = make(map[pushBase]map[string]PullRequest)
 }
 
-func (i *pushIndex) CompleteRead(kvwatch.Read) {}
+func (i *pushIndex) CompleteRead(read kvwatch.Read) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.applied = max(i.applied, read.LastSeq)
+}
 
 func (i *pushIndex) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	var open bool

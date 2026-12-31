@@ -93,10 +93,10 @@ type Server struct {
 	http    *http.Client
 }
 
-// Start starts the listener on a NATS server of its own, provisioned with the stream and the
-// buckets a listener copies, behind its shared token (SharedToken) and a projected-token verifier
-// over an issuer of its own that lists Dispatch's account (DispatchPrincipal) alone, and returns
-// once the listener answers /healthz healthy. The listener stops when the test ends.
+// Start provisions the operator-managed buckets on a NATS server of its own, then starts the
+// listener with its shared token (SharedToken) and a projected-token verifier over an issuer
+// that lists Dispatch's account (DispatchPrincipal) alone. It returns once the listener answers
+// /healthz healthy. The listener stops when the test ends.
 func Start(t *testing.T, options ...Option) *Server {
 	t.Helper()
 	var set settings

@@ -212,7 +212,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - Three listeners keep their own addresses, each for its own reason.
   Outside Bazel, `internal/smoke`'s NATS and listener containers run on a Docker network of the test's own and publish no port:
-  the listener reaches NATS by its alias, and the test process dials NATS at its address on that network (`testbridge.Address`) before the listener starts, to provision the buckets the listener copies (`startSmokeNATS`).
+  The listener reaches NATS by its alias, and the test process dials NATS at its address on that network (`testbridge.Address`) to provision the operator-managed buckets with `bustest.ProvisionURL` before `startSmoke` starts the listener.
   The Bazel suite takes its address from the declared JetStream service on loopback.
   `infra/core`'s `nats_monitor_test.go` server keeps the address its start script binds, which is what that test checks.
   `infra/host/heldportwrapper`'s test address accepts no connection, so a stranger changes nothing it checks.

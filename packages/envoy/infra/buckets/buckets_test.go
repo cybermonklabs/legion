@@ -419,12 +419,17 @@ func TestTheCommandNeedsAnInventory(t *testing.T) {
 			t.Fatalf("%v with no inventory = %d: %s", args, code, stderr)
 		}
 	}
-	code, _, stderr := runCommand(t, &world{}, nil, "check", "--nats", uri, "--host", "box-1", "--bucket", "legion_agents")
-	if code != 2 || !strings.Contains(stderr, "legion_agents is no bucket a listener copies") {
-		t.Fatalf("check of a bucket no listener copies = %d: %s", code, stderr)
+	const rejected = "legion_agents"
+	rejectedInventory := &world{}
+	code, stdout, stderr := runCommand(t, rejectedInventory, nil, "check", "--nats", uri, "--host", "box-1", "--bucket", rejected)
+	if code != 2 || stdout != "" || len(rejectedInventory.calls) != 0 {
+		t.Fatalf("check --bucket %s = %d, stdout %q, inventory calls %v, stderr %q", rejected, code, stdout, rejectedInventory.calls, stderr)
+	}
+	if !strings.Contains(stderr, rejected) || !strings.Contains(stderr, "envoy_interests") {
+		t.Fatalf("check --bucket %s did not identify the input and suggest a valid bucket: %s", rejected, stderr)
 	}
 	w := &world{hostAnswers: map[string][]string{here: {clean(150)}}}
-	code, stdout, stderr := runCommand(t, w, nil, "check", "--nats", uri, "--this-machine")
+	code, stdout, stderr = runCommand(t, w, nil, "check", "--nats", uri, "--this-machine")
 	if code != 0 || !strings.Contains(stdout, "proven: this machine:") || len(w.hostAnswers[here]) != 0 {
 		t.Fatalf("check --this-machine = %d, want a proof from the local inventory:\n%s%s", code, stdout, stderr)
 	}

@@ -902,7 +902,7 @@ func main() {
 	registerListGauges(met, &v1Deps)
 	brokerTokenAuth.registerGauges(met)
 	missing := &missingBuckets{}
-	met.NewGaugeFunc("envoy_kv_buckets_missing", "Copied KV buckets the listener last found missing; no listener creates one", func() int64 { return int64(missing.count()) })
+	met.NewGaugeFunc("envoy_kv_buckets_missing", "Operator-managed KV buckets the listener last found missing", func() int64 { return int64(missing.count()) })
 
 	mux := http.NewServeMux()
 

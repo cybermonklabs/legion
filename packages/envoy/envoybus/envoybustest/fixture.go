@@ -70,8 +70,8 @@ func Close(t testing.TB, client *Client) {
 	bustest.Close(t, client)
 }
 
-// ConnectFixture is internal/bus/bustest.Connect: a connection marked as a fixture's, on which the
-// bus creates the buckets a listener copies.
+// ConnectFixture wraps internal/bus/bustest.Connect, which marks the connection so the bus can
+// create a missing operator-managed bucket when it opens it.
 func ConnectFixture(t testing.TB, uri string) *natsgo.Conn {
 	t.Helper()
 	return bustest.Connect(t, uri)

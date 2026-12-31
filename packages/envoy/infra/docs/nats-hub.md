@@ -1565,11 +1565,9 @@ Three inputs work otherwise:
   Until the rename, `natsUrl` names the old, offline node, so the hub's clients reconnect only
   after it, to the new VM's empty stream.
 
-A hub that comes up on a new, empty data disk (a new `hostname` or `zone` above) holds no key-value
-bucket, and no listener creates one ([the module README](../README.md#envoy-infra-buckets)).
-Every listener that reaches it answers 503 to each write and names the missing buckets on
-`/healthz` until the operator creates them: a running one as 200 `degraded`, and one that starts
-meanwhile as 503 `waiting`, since its start serves no route, so its health check fails.
+A hub that comes up on a new, empty data disk (a new `hostname` or `zone` above) needs the operator-managed key-value buckets ([the module README](../README.md#envoy-infra-buckets)).
+While a required bucket is missing, an already running listener answers 503 to writes that need it and reports 200 `degraded` on `/healthz` if its other checks pass.
+A listener starting up waits for its required buckets and reports 503 `waiting` on `/healthz`.
 
 The steps below are for a `gcp:NatsHub` that its clients still use. A deployment that has moved
 its clients to [the clustered hub](#the-clustered-hub-gcpclusterednatshub) creates a missing bucket
@@ -3144,11 +3142,9 @@ writes one copy can trail another by a few messages in a single scrape: give the
 duration longer than a few scrapes. A stream whose every server is down has no series at all,
 which the pod-down alert covers.
 
-A key-value bucket a listener copies that is missing has no series either, while the pods serve:
-no listener creates one, so every write that needs it answers 503 until
-the operator creates it ([`envoy-infra buckets`](../README.md#envoy-infra-buckets), with
-`--break-glass` until the auth service's cutover, as
-its runbook line says).
+A missing operator-managed key-value bucket has no series while the pods serve.
+Writes that need a missing required bucket answer 503 until the operator creates it ([`envoy-infra buckets`](../README.md#envoy-infra-buckets)).
+Use `--break-glass` until the auth service's cutover, as that runbook describes.
 Alert on each bucket's absence, with a `for` of a few scrapes and the pod-down alert's silence
 while a pod is down:
 

@@ -211,7 +211,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 	}
 	for _, bucket := range buckets {
 		if _, ok := bus.CopiedBucketConfig(bucket, 1); !ok {
-			stderrf(stderr, "envoy-infra buckets: %s is no bucket a listener copies (%s)\n", bucket, strings.Join(bus.CopiedBuckets(), ", "))
+			stderrf(stderr, "envoy-infra buckets: --bucket %q is outside the operator-managed set (%s)\n", bucket, strings.Join(bus.CopiedBuckets(), ", "))
 			return 2
 		}
 	}

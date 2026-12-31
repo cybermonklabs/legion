@@ -121,6 +121,105 @@ func TestABasePushDoesNotReadAPurgedMergedPullRequest(t *testing.T) {
 	requirePushReads(t, counted, 0, 0, 0)
 }
 
+func TestABasePushUsesTheIndexAfterTheStreamTailWasPurgedBeforeTheWatch(t *testing.T) {
+	t.Parallel()
+	listener, counted, bucket, client := newPushTestListener(t)
+	createPushRecord(t, bucket, Record{PullRequest: testPR, Base: "release"})
+	tail := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "19"}
+	createPushRecord(t, bucket, Record{PullRequest: tail, Base: "main"})
+	_, revision, err := bucket.Get(Key(tail))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bucket.Delete(Key(tail), revision); err != nil {
+		t.Fatal(err)
+	}
+	info, err := client.JS().StreamInfo(mergeStateStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.State.Msgs != 1 || info.State.LastSeq != revision || info.State.FirstSeq >= revision {
+		t.Fatalf("the stream after purging its tail at sequence %d has state %+v", revision, info.State)
+	}
+	startTestPushWatch(t, listener, client)
+	waitForPushIndex(t, listener)
+
+	if err := observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "main"); err != nil {
+		t.Fatal(err)
+	}
+	requirePushOwed(t, bucket, testPR, 0)
+	requirePushReads(t, counted, 0, 0, 0)
+}
+
+func TestABasePushRefillsAfterTheStreamTailWasPurgedBeforeDelivery(t *testing.T) {
+	t.Parallel()
+	listener, counted, bucket, client := newPushTestListener(t)
+	createPushRecord(t, bucket, Record{PullRequest: testPR, Base: "release"})
+	startTestPushWatch(t, listener, client)
+	before := waitForPushIndex(t, listener)
+	resume := pausePushWatch(t, before)
+	tail := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "19"}
+	createPushRecord(t, bucket, Record{PullRequest: tail, Base: "main"})
+	_, revision, err := bucket.Get(Key(tail))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bucket.Delete(Key(tail), revision); err != nil {
+		t.Fatal(err)
+	}
+	resume()
+
+	if err := observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "main"); err != nil {
+		t.Fatal(err)
+	}
+	requirePushReads(t, counted, 1, 1, 0)
+	waitForRefilledPushIndex(t, listener, before)
+	if err := observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "main"); err != nil {
+		t.Fatal(err)
+	}
+	requirePushOwed(t, bucket, testPR, 0)
+	requirePushReads(t, counted, 1, 1, 0)
+}
+
+func TestABasePushRefillsAfterAWriteInterruptsPurgeReconciliation(t *testing.T) {
+	t.Parallel()
+	listener, counted, bucket, client := newPushTestListener(t)
+	proxy := testnats.StartProxy(t, client.Connection().ConnectedUrl())
+	watcher := connect(t, proxy.URL(), noEnvironment)
+	createPushRecord(t, bucket, Record{PullRequest: testPR, Base: "main"})
+	purged := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "19"}
+	createPushRecord(t, bucket, Record{PullRequest: purged, Base: "release"})
+	startTestPushWatch(t, listener, watcher)
+	before := waitForPushIndex(t, listener)
+	_, revision, err := bucket.Get(Key(purged))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bucket.Delete(Key(purged), revision); err != nil {
+		t.Fatal(err)
+	}
+	listing := proxy.WithholdDelivery("", `"subjects":{`)
+	defer listing.Drop()
+	pushed := make(chan error, 1)
+	go func() { pushed <- observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "main") }()
+	testwait.Receive(t, "the leader's key listing to be held", listing.Held())
+	other := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "20"}
+	createPushRecord(t, bucket, Record{PullRequest: other, Base: "release"})
+	listing.Release()
+
+	if err := testwait.Receive(t, "the first push to finish", pushed); err != nil {
+		t.Fatal(err)
+	}
+	requirePushOwed(t, bucket, testPR, 1)
+	requirePushReads(t, counted, 1, 2, 1)
+	waitForRefilledPushIndex(t, listener, before)
+
+	if err := observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "elsewhere"); err != nil {
+		t.Fatal(err)
+	}
+	requirePushReads(t, counted, 1, 2, 1)
+}
+
 func TestABasePushReadsAMergedPullRequestWhileItsRecordIsHeld(t *testing.T) {
 	t.Parallel()
 	listener, counted, bucket, client := newPushTestListener(t)
@@ -290,6 +389,40 @@ func TestABasePushCatchesUpWithAWriteFromAnotherConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	requirePushOwed(t, bucket, last, 1)
+	requirePushReads(t, counted, 0, 0, 1)
+}
+
+func TestABasePushUsesItsProvenSelectionWhenAnotherWriteFollowsTheLeaderSample(t *testing.T) {
+	t.Parallel()
+	listener, counted, bucket, client := newPushTestListener(t)
+	proxy := testnats.StartProxy(t, client.Connection().ConnectedUrl())
+	watcher := connect(t, proxy.URL(), noEnvironment)
+	createPushRecord(t, bucket, Record{PullRequest: testPR, Base: "main"})
+	startTestPushWatch(t, listener, watcher)
+	index := waitForPushIndex(t, listener)
+
+	reply := proxy.WithholdDelivery("", `"type":"io.nats.jetstream.api.v1.stream_info_response"`)
+	defer reply.Drop()
+	pushed := make(chan error, 1)
+	go func() { pushed <- observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "main") }()
+	testwait.Receive(t, "the leader to sample the stream before the new write", reply.Held())
+	other := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "19"}
+	createPushRecord(t, bucket, Record{PullRequest: other, Base: "release"})
+	_, revision, err := bucket.Get(Key(other))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the watch to apply the write after the leader sample", func() (uint64, bool) {
+		index.mu.RLock()
+		defer index.mu.RUnlock()
+		return index.applied, index.applied == revision
+	})
+	reply.Release()
+	if err := testwait.Receive(t, "the push to finish", pushed); err != nil {
+		t.Fatal(err)
+	}
+	requirePushOwed(t, bucket, testPR, 1)
+	requirePushOwed(t, bucket, other, 0)
 	requirePushReads(t, counted, 0, 0, 1)
 }
 
@@ -610,6 +743,15 @@ func waitForPushIndex(t *testing.T, listener *Listener) *pushIndex {
 	return testwait.Until(t, "merge-state push watch to complete its read", func() (*pushIndex, bool) {
 		index := listener.pushes.Load()
 		return index, index != nil && index.following()
+	})
+}
+
+func waitForRefilledPushIndex(t *testing.T, listener *Listener, before *pushIndex) {
+	t.Helper()
+	testwait.Until(t, "the merge-state push watch to start and finish a fresh read", func() (bool, bool) {
+		after := listener.pushes.Load()
+		refilled := after != nil && after != before && after.following()
+		return refilled, refilled
 	})
 }
 
