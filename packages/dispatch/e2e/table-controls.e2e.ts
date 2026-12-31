@@ -2126,6 +2126,7 @@ async function openSeededDrawer(page: Page, phone: boolean) {
   const chips = page
     .getByRole("dialog", { name: "Filter" })
     .getByRole("button", { name: REMOVE_CHIP });
+  const lineChips = control(controlRow(peek), CONTROL.chip);
   const drawerTrigger = control(controlRow(peek), CONTROL.panelTrigger);
   const rowOf = (id: string) => peek.locator(`[data-inbox-row="${id}"]`);
   const idsOf = (match: (row: ViewRow) => boolean) =>
@@ -2187,6 +2188,7 @@ async function openSeededDrawer(page: Page, phone: boolean) {
     copied,
     drawerTrigger,
     idsOf,
+    lineChips,
     listed,
     peek,
     rowOf,
@@ -2344,10 +2346,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key 
 test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Clear filters and stored choice it had, and its e and o keys @phone", async ({
   page,
 }, testInfo) => {
-  const { bar, chips, drawerTrigger, listed, peek, rowOf, search, seeded } = await openSeededDrawer(
-    page,
-    isPhoneProject(testInfo)
-  );
+  const { bar, drawerTrigger, lineChips, listed, peek, rowOf, search, seeded } =
+    await openSeededDrawer(page, isPhoneProject(testInfo));
   await displayChoice(await openDisplayMenu(page, "View", peek), "Group by", "none").click();
   await displayChoice(await openDisplayMenu(page, "View", peek), "Sort by", "newest").click();
   await shutDisplay(peek);
@@ -2436,8 +2436,8 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
   await page.setViewportSize({ height: 900, width: 720 });
   await expect(
     control(controlRow(peek), CONTROL.displayMenu),
-    "View in More where the drawer is 720 px wide"
-  ).toHaveCount(0);
+    "View in the bar's line"
+  ).toBeVisible();
   await search.fill("rule");
   const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
@@ -2447,17 +2447,8 @@ test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Cl
     await displayChoice(menu, section, value).click();
   }
   await shutDisplay(peek);
-  await openFilterPanel(page, peek);
-  await expect(chips, "the narrowing Clear filters is to take off").toHaveText([/Type: Question/]);
-  await closeControlPanel(peek);
-  await more.click();
-  await page
-    .getByRole("menu", { name: "More" })
-    .getByRole("menuitem", { exact: true, name: "Clear filters" })
-    .click();
-  await openFilterPanel(page, peek);
-  await expect(chips, "Clear filters left a narrowing on").toHaveCount(0);
-  await closeControlPanel(peek);
+  await controlRow(peek).getByRole("button", { exact: true, name: "Clear filters" }).click();
+  await expect(lineChips, "Clear filters left a narrowing on").toHaveCount(0);
   await expect(drawerTrigger, "Clear filters left a narrowing on").toHaveAccessibleName("Filter");
   await expect(search, "Clear filters took the words").toHaveValue("rule");
   await expect(blocked, "Clear filters took Blocked on you off").toHaveAttribute(

@@ -16,7 +16,6 @@ package apivalidation
 
 import (
 	"context"
-	"github.com/sjawhar/legion/atefake/internal/fork/preview"
 	"github.com/sjawhar/legion/atefake/internal/fork/resources"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -30,28 +29,6 @@ import (
 // code calls by name; it delegates to resources.DeepEqual.
 func ateDeepEqual[T any](a, b T) bool {
 	return resources.DeepEqual(a, b)
-}
-
-// MakeCreateOp returns an operation.Operation for a create operation with the
-// preview gates in gates. If ctx has opted out of preview features, all gates
-// are disabled (see preview.Header).
-func MakeCreateOp(ctx context.Context, gates *preview.Gates) operation.Operation {
-	return operation.Operation{Type: operation.Create, OptionGetter: optionsFor(ctx, gates)}
-}
-
-// MakeUpdateOp returns an operation.Operation for an update operation with the
-// preview gates in gates. If ctx has opted out of preview features, all gates
-// are disabled (see preview.Header).
-func MakeUpdateOp(ctx context.Context, gates *preview.Gates) operation.Operation {
-	return operation.Operation{Type: operation.Update, OptionGetter: optionsFor(ctx, gates)}
-}
-
-// optionsFor returns a getter for the preview gates enabled for ctx.
-func optionsFor(ctx context.Context, gates *preview.Gates) operation.OptionGetter {
-	if preview.IsOptedOut(ctx) {
-		return gates.DisabledOptionGetter()
-	}
-	return gates.OptionGetter()
 }
 
 // ValidateCustom_ResourceMetadata checks the server-stamped timestamps: each,

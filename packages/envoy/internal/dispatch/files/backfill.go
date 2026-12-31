@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -24,6 +23,8 @@ type Querier interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
 
+const backfillLock = 0x4c45_4749_4f4e_3532
+
 var ErrAnotherPassRunning = errors.New("another backfill-files pass holds the lock; wait for it to finish")
 
 func acquire(ctx context.Context, pool Querier) (func(), error) {
@@ -31,9 +32,8 @@ func acquire(ctx context.Context, pool Querier) (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("take a connection for the backfill lock: %w", err)
 	}
-	lock := advisorystore.LockFilesBackfill()
-	held, err := lock.Try(ctx, conn)
-	if err != nil {
+	var held bool
+	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, backfillLock).Scan(&held); err != nil {
 		conn.Release()
 		return nil, fmt.Errorf("take the backfill lock: %w", err)
 	}
@@ -42,7 +42,7 @@ func acquire(ctx context.Context, pool Querier) (func(), error) {
 		return nil, ErrAnotherPassRunning
 	}
 	return func() {
-		if err := duty.FreeSessionUnlock(conn, lock.Unlock()); err != nil {
+		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1)`, backfillLock); err != nil {
 			slog.Warn("dispatch: free the backfill lock", "error", err)
 		}
 	}, nil

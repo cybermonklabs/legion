@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // MaxGroupMembers is how many people a group holds at most.
@@ -135,7 +134,7 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 }
 
 func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
-	if _, err := advisorystore.LockGroupOwner(owner).Exec(ctx, tx); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-group-owner'), hashtext($1))`, owner); err != nil {
 		return fmt.Errorf("lock the groups of the owner: %w", err)
 	}
 	var held int

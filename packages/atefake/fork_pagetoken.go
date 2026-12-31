@@ -18,8 +18,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-
-	"github.com/sjawhar/legion/atefake/internal/fork/store"
 )
 
 const pageTokenVersion = 1
@@ -50,23 +48,23 @@ func decodePageToken(tokenStr string, wantKind resourceKind, wantScope string, w
 	}
 	b, err := base64.StdEncoding.DecodeString(tokenStr)
 	if err != nil {
-		return pageToken{}, fmt.Errorf("%w: %v", store.ErrInvalidPageToken, err)
+		return pageToken{}, fmt.Errorf("%w: %v", errInvalidPageToken, err)
 	}
 	var token pageToken
 	if err := json.Unmarshal(b, &token); err != nil {
-		return pageToken{}, fmt.Errorf("%w: %v", store.ErrInvalidPageToken, err)
+		return pageToken{}, fmt.Errorf("%w: %v", errInvalidPageToken, err)
 	}
 	if token.Version != pageTokenVersion {
-		return pageToken{}, fmt.Errorf("%w: unsupported version %d", store.ErrInvalidPageToken, token.Version)
+		return pageToken{}, fmt.Errorf("%w: unsupported version %d", errInvalidPageToken, token.Version)
 	}
 	if token.Kind != wantKind {
-		return pageToken{}, fmt.Errorf("%w: for %q, used with %q", store.ErrInvalidPageToken, token.Kind, wantKind)
+		return pageToken{}, fmt.Errorf("%w: for %q, used with %q", errInvalidPageToken, token.Kind, wantKind)
 	}
 	if token.Scope != wantScope {
-		return pageToken{}, fmt.Errorf("%w: for scope %q, used with scope %q", store.ErrInvalidPageToken, token.Scope, wantScope)
+		return pageToken{}, fmt.Errorf("%w: for scope %q, used with scope %q", errInvalidPageToken, token.Scope, wantScope)
 	}
 	if len(token.Last) != wantKeyParts {
-		return pageToken{}, fmt.Errorf("%w: got %d key parts, want %d", store.ErrInvalidPageToken, len(token.Last), wantKeyParts)
+		return pageToken{}, fmt.Errorf("%w: got %d key parts, want %d", errInvalidPageToken, len(token.Last), wantKeyParts)
 	}
 	return token, nil
 }

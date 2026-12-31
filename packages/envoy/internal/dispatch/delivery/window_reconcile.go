@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // WindowReconcileInterval is the default period (Run) of the merge window's bounded repair pass. A
@@ -1909,8 +1908,7 @@ const parkableLinkReads = `
 			where lower(h.repo) = l.repo and h.number = l.number and ` + linkReadHeadState + `)`
 
 func lockParkableLinkReadsOf(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
-	_, err := advisorystore.LockPullRequestLinkReads(repo, numbers).Exec(ctx, tx)
-	return err
+	return store.ExecLockWait(ctx, tx, store.PullRequestHeadsLock, repo, numbers)
 }
 
 func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) error {

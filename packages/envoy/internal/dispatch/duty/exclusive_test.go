@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -191,7 +190,7 @@ func TestExclusiveTakesALeaseWhoseHolderDiedWithoutUnlocking(t *testing.T) {
 		t.Fatalf("acquire the dying holder's connection: %v", err)
 	}
 	var locked bool
-	if err := holder.QueryRow(ctx, duty.TakeLease, advisorystore.LeaseNamespace, name).Scan(&locked); err != nil || !locked {
+	if err := holder.QueryRow(ctx, duty.TakeLease, duty.LeaseNamespace, name).Scan(&locked); err != nil || !locked {
 		holder.Release()
 		t.Fatalf("hold the lease: %v (%t)", err, locked)
 	}
@@ -215,11 +214,11 @@ func waitForRelease(t *testing.T, database *store.Store, name string) {
 		t.Fatalf("acquire a connection to wait on the lease: %v", err)
 	}
 	defer waiter.Release()
-	if _, err := waiter.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, name); err != nil {
+	if _, err := waiter.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, name); err != nil {
 		t.Fatalf("wait for the dead holder's %q lease: %v", name, err)
 	}
 	var freed bool
-	if err := waiter.QueryRow(ctx, duty.FreeLease, advisorystore.LeaseNamespace, name).Scan(&freed); err != nil || !freed {
+	if err := waiter.QueryRow(ctx, duty.FreeLease, duty.LeaseNamespace, name).Scan(&freed); err != nil || !freed {
 		t.Fatalf("give the waited-for lease back: %v (%t)", err, freed)
 	}
 }

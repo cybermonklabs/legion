@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -127,14 +126,13 @@ func isBeginSQL(sql string) bool {
 	return strings.EqualFold(strings.TrimSpace(sql), "begin")
 }
 
-func opensATake(sql string) bool {
+func isLockWaitLift(sql string) bool {
 	line := oneLine(sql)
-	return line == oneLine(store.SaveStatementTimeout) || line == oneLine(store.LiftDefaultStatementTimeout+", clock_timestamp()") ||
-		line == "select clock_timestamp()"
+	return line == oneLine(store.SaveStatementTimeout) || line == oneLine(store.LiftDefaultStatementTimeout)
 }
 
 func isLockWaitSetting(sql string) bool {
-	return opensATake(sql) || oneLine(sql) == oneLine(store.RestoreStatementTimeout)
+	return isLockWaitLift(sql) || oneLine(sql) == oneLine(store.RestoreStatementTimeout)
 }
 
 func isCommitSQL(sql string) bool {
@@ -200,9 +198,9 @@ func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatemen
 func assertRoomTxWriterLock(t *testing.T, what string, stmts []backendStatement, room, wantPool string, wantTry, wantOwnership bool) {
 	t.Helper()
 	assertNoPooledSessionLock(t, what, stmts)
-	wantLock := oneLine(queuedStatement(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction)))
+	wantLock := "select pg_advisory_xact_lock(hashtext($1))"
 	if wantTry {
-		wantLock = oneLine(queuedStatement(advisorystore.LockDocumentRoom("", advisorystore.Tried, advisorystore.Transaction)))
+		wantLock = "select pg_try_advisory_xact_lock(hashtext($1))"
 	}
 	byBackend := make(map[*pgx.Conn][]backendStatement)
 	for _, s := range stmts {
@@ -219,7 +217,7 @@ func assertRoomTxWriterLock(t *testing.T, what string, stmts []backendStatement,
 						what, wantLock, s.pool, s.dedicated, s.pid, wantPool)
 				}
 				opened := i - 1
-				for opened >= 0 && opensATake(seq[opened].sql) {
+				for opened >= 0 && isLockWaitLift(seq[opened].sql) {
 					opened--
 				}
 				if opened < 0 || !isBeginSQL(seq[opened].sql) {
@@ -227,7 +225,7 @@ func assertRoomTxWriterLock(t *testing.T, what string, stmts []backendStatement,
 					if opened >= 0 {
 						prev = strings.TrimSpace(seq[opened].sql)
 					}
-					t.Fatalf("%s: %s on pool=%q pid=%d was preceded by %q, want `begin` before it, with nothing between but the statements the registry sends before a take (advisorystore.Batch.Send)",
+					t.Fatalf("%s: %s on pool=%q pid=%d was preceded by %q, want `begin` before it, with nothing between but the lock wait's statement_timeout settings (store.ExecLockWait)",
 						what, wantLock, s.pool, s.pid, prev)
 				}
 				found = true
@@ -461,7 +459,6 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 		var pid uint32
 		var locked, inTransaction, checked, wroteCheckpoint, deletedUpdates bool
 		var locks, unlocks, commits int
-		sessionLock := strings.ToLower(oneLine(sentStatement(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Session))))
 		for _, s := range stmts {
 			if !s.dedicated || s.pool != wantApp {
 				if s.names(artifactID) && !ownershipSQL.MatchString(s.sql) {
@@ -479,7 +476,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 			}
 			sql := strings.ToLower(oneLine(s.sql))
 			switch {
-			case sql == sessionLock && len(s.args) == 1 && s.args[0] == artifactID:
+			case sql == "select pg_advisory_lock(hashtext($1))" && len(s.args) == 1 && s.args[0] == artifactID:
 				if locked || inTransaction || commits != 0 {
 					t.Fatalf("prune took its session lock with locked=%t inTransaction=%t commits=%d, want it before both transactions", locked, inTransaction, commits)
 				}

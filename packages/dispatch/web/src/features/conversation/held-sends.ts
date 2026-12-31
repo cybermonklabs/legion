@@ -598,34 +598,21 @@ function heldUnder(
   return primary ?? movedPrimary;
 }
 
-function addressedAs(
-  { stoppedSend, ...detail }: ComposerSend,
-  refusal: Error,
-  request: SentRequest
-): ComposerSend {
-  const stopped = stoppedSend ?? (refusal instanceof SendStoppedError ? detail.request : undefined);
-  if (stopped === undefined) return { ...detail, request };
-  if (sameAddress(stopped, request)) return { ...detail, request: stopped };
-  return {
-    ...detail,
-    request: { ...request, sendKey: stoppedSend === undefined ? newSendKey() : request.sendKey },
-    stoppedSend: stopped,
-  };
-}
-
 function carriedTo(
-  detail: ComposerSend,
+  { stoppedSend, ...detail }: ComposerSend,
   refusal: Error,
   to: CarriedAddress,
   at?: Pick<SentRequest, "anchor" | "kind">
 ): ComposerSend {
-  return addressedAs(detail, refusal, {
-    ...detail.request,
-    ...to,
-    seeds: undefined,
-    statement: to.statement,
-    ...at,
-  });
+  const carried = { ...detail.request, ...to, seeds: undefined, statement: to.statement, ...at };
+  const stopped = stoppedSend ?? (refusal instanceof SendStoppedError ? detail.request : undefined);
+  if (stopped === undefined) return { ...detail, request: carried };
+  if (sameAddress(stopped, carried)) return { ...detail, request: stopped };
+  return {
+    ...detail,
+    request: { ...carried, sendKey: stoppedSend === undefined ? newSendKey() : carried.sendKey },
+    stoppedSend: stopped,
+  };
 }
 
 function holdsAlready(held: HeldSend, { ask, draft }: HeldDraft): boolean {
@@ -768,9 +755,6 @@ export class HeldSends {
       if (!sameAddress(held.request, request)) return false;
       retry = held;
       takesPlaceOf = held.id;
-      if (sendKind(request) === "comment") {
-        wire = this.#writes.requestUnderKey(held.id, request.sendKey);
-      }
     }
     const method = sendMethod(request);
     const { edit, owner } = request;
@@ -835,9 +819,7 @@ export class HeldSends {
   readdress(mutationKey: MutationKey, request: SentRequest): void {
     const held = this.get(mutationKey);
     if (held?.status === "refused") {
-      this.#writes.amend(held.id, composerSend, (detail) =>
-        addressedAs(detail, held.refusal, request)
-      );
+      this.#writes.amend(held.id, composerSend, (detail) => ({ ...detail, request }));
     }
   }
 

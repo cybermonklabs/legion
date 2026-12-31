@@ -82,9 +82,8 @@ func TestConnectSourceWaitsForAFreeConnectionOfItsLogin(t *testing.T) {
 	})
 
 	t.Run("a database that does not exist ends it at the first try", func(t *testing.T) {
-		fresh := repackReaderURL(t, source, nil)
-		missing := *fresh
-		missing.Path = "/no_such_database_" + fresh.User.Username()
+		missing := *login
+		missing.Path = "/no_such_database_" + login.User.Username()
 		var errOut strings.Builder
 		conn, err := connectSource(ctx, missing.String(), 10*time.Second, wait, &errOut)
 		if err == nil {

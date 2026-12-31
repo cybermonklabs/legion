@@ -14,29 +14,26 @@ import (
 )
 
 var forkCopies = map[string]string{
-	"fork_actor.go":                                          "cmd/ateapi/internal/controlapi/actor.go",
-	"fork_actor_template.go":                                 "cmd/ateapi/internal/controlapi/actor_template.go",
-	"fork_egress_policy.go":                                  "cmd/ateapi/internal/controlapi/egress_policy.go",
 	"fork_pagetoken.go":                                      "cmd/ateapi/internal/store/atepg/pagetoken.go",
 	"fork_pagination.go":                                     "cmd/ateapi/internal/controlapi/pagination.go",
-	"fork_preconditions.go":                                  "cmd/ateapi/internal/controlapi/preconditions.go",
 	"fork_server.go":                                         "cmd/ateapi/internal/server/server.go",
 	"fork_validate.go":                                       "cmd/ateapi/internal/controlapi/validate.go",
 	"internal/fork/apierror/apierror.go":                     "internal/apierror/apierror.go",
+	"internal/fork/ateinterceptors/rejectunknown.go":         "internal/ateinterceptors/rejectunknown.go",
 	"internal/fork/apivalidation/actor.go":                   "cmd/ateapi/internal/apivalidation/actor.go",
 	"internal/fork/apivalidation/common.go":                  "cmd/ateapi/internal/apivalidation/common.go",
 	"internal/fork/apivalidation/egress_policy.go":           "cmd/ateapi/internal/apivalidation/egress_policy.go",
 	"internal/fork/apivalidation/worker.go":                  "cmd/ateapi/internal/apivalidation/worker.go",
 	"internal/fork/apivalidation/zz_generated.validation.go": "cmd/ateapi/internal/apivalidation/zz_generated.validation.go",
-	"internal/fork/ateinterceptors/rejectunknown.go":         "internal/ateinterceptors/rejectunknown.go",
 	"internal/fork/defaults/defaults.go":                     "cmd/ateapi/internal/defaults/defaults.go",
 	"internal/fork/egresspolicy/egresspolicy.go":             "internal/egresspolicy/egresspolicy.go",
 	"internal/fork/preview/preview.go":                       "internal/preview/preview.go",
-	"internal/fork/preview/request.go":                       "internal/preview/request.go",
 	"internal/fork/protoredact/protoredact.go":               "internal/protoredact/protoredact.go",
-	"internal/fork/resources/resourceref.go":                 "internal/resources/resourceref.go",
 	"internal/fork/resources/validate.go":                    "internal/resources/validate.go",
-	"internal/fork/store/store.go":                           "cmd/ateapi/internal/store/store.go",
+}
+
+var forkRenames = map[string]*strings.Replacer{
+	"fork_pagetoken.go": strings.NewReplacer("store.ErrInvalidPageToken", "errInvalidPageToken"),
 }
 
 func forkRoot(t *testing.T) string {
@@ -52,7 +49,7 @@ func forkRoot(t *testing.T) string {
 	return strings.TrimSpace(string(out))
 }
 
-func declarations(t *testing.T, path string, exact bool) map[string]string {
+func declarations(t *testing.T, path string, rename *strings.Replacer, exact bool) map[string]string {
 	t.Helper()
 	src, err := os.ReadFile(path)
 	must(t, err)
@@ -94,6 +91,9 @@ func declarations(t *testing.T, path string, exact bool) map[string]string {
 				}
 			}
 			text = strings.Join(lines, "")
+		}
+		if rename != nil {
+			text = rename.Replace(text)
 		}
 		out[name] = text
 	}
@@ -162,8 +162,8 @@ func TestCopiesMatchTheFork(t *testing.T) {
 	for local, upstream := range forkCopies {
 		t.Run(local, func(t *testing.T) {
 			exact := strings.HasPrefix(local, "internal/fork/")
-			ours := declarations(t, local, exact)
-			theirs := declarations(t, filepath.Join(root, upstream), exact)
+			ours := declarations(t, local, nil, exact)
+			theirs := declarations(t, filepath.Join(root, upstream), forkRenames[local], exact)
 			if len(ours) == 1 {
 				t.Fatalf("%s declares nothing beyond its file header", local)
 			}

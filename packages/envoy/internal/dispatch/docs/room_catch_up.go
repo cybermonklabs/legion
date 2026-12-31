@@ -215,7 +215,9 @@ func (s *Service) catchUpRoomLocked(ctx context.Context, room string, live *crdt
 	}
 	through, above := instance.cursor.held()
 	bounds, rows, err := read(through)
-	s.catchUps.noteRead(room)
+	if s.catchUps.afterRead != nil {
+		s.catchUps.afterRead(room)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -339,10 +341,11 @@ const (
 )
 
 type roomCatchUps struct {
-	catchUpSeams
-	service *Service
-	now     func() time.Time
-	ownHead string
+	service   *Service
+	now       func() time.Time
+	decided   func(room string)
+	afterRead func(room string)
+	ownHead   string
 
 	mu       sync.Mutex
 	lane     *roomSyncLane
@@ -460,6 +463,12 @@ func (c *roomCatchUps) changed(_ context.Context, room string) {
 		return
 	}
 	c.request(room, catchUpNotified)
+}
+
+func (c *roomCatchUps) noteDecided(room string) {
+	if c.decided != nil {
+		c.decided(room)
+	}
 }
 
 func (c *roomCatchUps) woke(ctx context.Context) {

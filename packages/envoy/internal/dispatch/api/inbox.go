@@ -87,7 +87,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	}
 	reads := make([]core.InboxAskRead, len(shown.Asks))
 	for index, read := range shown.Asks {
-		ask := core.InboxAskOf(ctx, read)
+		ask := core.InboxAskOf(read)
 		if ask.Issue != nil {
 			ask.ApprovalGate = gates[ask.Issue.Key]
 		}

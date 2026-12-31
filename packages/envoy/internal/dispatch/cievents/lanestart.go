@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func init() {
@@ -25,9 +24,10 @@ const (
 	laneStartCoverEffect = "ci_lane_start_cover"
 )
 
+const laneControlLock = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
+
 func lockLaneControls(ctx context.Context, tx pgx.Tx) error {
-	_, err := advisorystore.LockCILaneControls().Exec(ctx, tx)
-	return err
+	return store.ExecLockWait(ctx, tx, laneControlLock)
 }
 
 const latestControl = `select generation, op, digest from ci_lane_controls order by generation desc limit 1`

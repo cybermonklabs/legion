@@ -18,7 +18,6 @@ import (
 	"context"
 	"fmt"
 	"github.com/sjawhar/legion/atefake/internal/fork/egresspolicy"
-	"github.com/sjawhar/legion/atefake/internal/fork/preview"
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"k8s.io/apimachinery/pkg/api/operation"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -26,31 +25,6 @@ import (
 	"net/url"
 	"strings"
 )
-
-func ValidateCreateActorEgressPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.CreateActorEgressPolicyRequest) field.ErrorList {
-	op := MakeCreateOp(ctx, gates)
-	return Validate_CreateActorEgressPolicyRequest(ctx, op, nil, req, nil)
-}
-
-func ValidateGetActorEgressPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.GetActorEgressPolicyRequest) field.ErrorList {
-	op := MakeCreateOp(ctx, gates)
-	return Validate_GetActorEgressPolicyRequest(ctx, op, nil, req, nil)
-}
-
-func ValidateUpdateActorEgressPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.UpdateActorEgressPolicyRequest) field.ErrorList {
-	op := MakeCreateOp(ctx, gates)
-	return Validate_UpdateActorEgressPolicyRequest(ctx, op, nil, req, nil)
-}
-
-func ValidateDeleteActorEgressPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.DeleteActorEgressPolicyRequest) field.ErrorList {
-	op := MakeCreateOp(ctx, gates)
-	return Validate_DeleteActorEgressPolicyRequest(ctx, op, nil, req, nil)
-}
-
-func ValidateEgressPolicyUpdate(ctx context.Context, gates *preview.Gates, p *field.Path, newVal, oldVal *ateapi.EgressPolicy) field.ErrorList {
-	op := MakeUpdateOp(ctx, gates)
-	return Validate_EgressPolicy(ctx, op, p, newVal, oldVal)
-}
 
 func ValidateCustom_CreateActorEgressPolicyRequest(_ context.Context, _ operation.Operation, p *field.Path, req, _ *ateapi.CreateActorEgressPolicyRequest) field.ErrorList {
 	return validateEgressPolicyParentAtespace(req.GetActor(), req.GetEgressPolicy(), p)

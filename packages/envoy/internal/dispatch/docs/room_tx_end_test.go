@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -56,13 +55,8 @@ func (e *contextEnder) TraceBatchEnd(_ context.Context, conn *pgx.Conn, _ pgx.Tr
 	}
 }
 
-var (
-	roomTxLock = queuedStatement(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction))
-	roomTxTry  = queuedStatement(advisorystore.LockDocumentRoom("", advisorystore.Tried, advisorystore.Transaction))
-)
-
 func opensTheRoomTx(sql string) bool {
-	return sql == roomTxLock || sql == roomTxTry
+	return sql == `select pg_advisory_xact_lock(hashtext($1))` || sql == tryLockRoomTxStatement
 }
 
 // A room writer's transaction holds the document's lock until it ends, so its end - the rollback

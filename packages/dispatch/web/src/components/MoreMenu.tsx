@@ -1,5 +1,5 @@
 import { Icon, ToolbarGlyph } from "@legion/design/ui";
-import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useState } from "react";
 
 import { roveFocus } from "../features/shell/roving";
 import { surfaceMutedHoverBg } from "../theme/classes";
@@ -105,11 +105,6 @@ export interface MoreMenuProps {
 
 export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuProps): ReactNode {
   const [open, setOpen] = useState(false);
-  const displayOpen = useRef(false);
-  useLayoutEffect(() => {
-    if (display === undefined && displayOpen.current) setOpen(false);
-    displayOpen.current = display?.open === true;
-  });
   return (
     <PanelTrigger
       align="right"

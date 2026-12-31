@@ -8,8 +8,6 @@ import (
 
 	"github.com/sjawhar/legion/atefake/internal/fork/apierror"
 	"github.com/sjawhar/legion/atefake/internal/fork/apivalidation"
-	"github.com/sjawhar/legion/atefake/internal/fork/resources"
-	"github.com/sjawhar/legion/atefake/internal/fork/store"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -34,13 +32,12 @@ func (a *localActor) setState(state ateapi.ActorState) {
 	}
 }
 
-func (s *Server) checkedActor(id actorID, precondition store.Precondition) (*localActor, error) {
+func (s *Server) checkedActor(id actorID, uid string, version int64) (*localActor, error) {
 	a, err := s.find(id)
 	if err != nil {
 		return nil, err
 	}
-	ref := resources.ActorRef{Atespace: id.space, Name: id.name}
-	if err := checkActorPreconditions(ref, precondition, a.record); err != nil {
+	if err := guard(a.record.Metadata, uid, version); err != nil {
 		return nil, err
 	}
 	return a, nil
@@ -58,11 +55,13 @@ func (a *localActor) begin(from, interim, to ateapi.ActorState) error {
 }
 
 type actorLease struct {
-	canceled <-chan struct{}
+	generation uint64
+	canceled   <-chan struct{}
+	active     bool
 }
 
 func (l *actorLease) held() bool {
-	if l == nil {
+	if !l.active {
 		return false
 	}
 	select {
@@ -73,53 +72,35 @@ func (l *actorLease) held() bool {
 	}
 }
 
-func (s *Server) acquireActorLease(ctx context.Context, id actorID) (*actorLease, error) {
-	if s.actorLeases[id].held() {
-		return nil, status.Error(codes.Aborted, "another operation is in progress for this actor")
+func (l *actorLease) acquire(ctx context.Context) (uint64, error) {
+	if l.held() {
+		return 0, status.Error(codes.Aborted, "another operation is in progress for this actor")
 	}
-	lease := &actorLease{canceled: ctx.Done()}
-	s.actorLeases[id] = lease
-	return lease, nil
+	l.generation++
+	l.canceled, l.active = ctx.Done(), true
+	return l.generation, nil
 }
 
-func (s *Server) releaseActorLease(id actorID, lease *actorLease) {
-	if lease == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.actorLeases[id] == lease {
-		delete(s.actorLeases, id)
-	}
-}
-
-func lifecycle[T any](ctx context.Context, s *Server, method string, id actorID,
-	load func() (*localActor, error), preflight func(*localActor) (T, bool, error),
-	prepare func(*localActor) error, commit func(*localActor) (T, error),
-) (T, error) {
+func lifecycle[T any](ctx context.Context, s *Server, method string, id actorID, uid string, version int64, prepare func(*localActor) error, commit func(*localActor) (T, error)) (T, error) {
 	var a *localActor
 	var rev int64
-	var lease *actorLease
-	var result T
-	var done bool
-	defer func() { s.releaseActorLease(id, lease) }()
-	return call(ctx, s, method, func() error {
-		var err error
-		if preflight != nil {
-			a, err = load()
-			if err != nil {
-				return err
-			}
-			result, done, err = preflight(a)
-			if done || err != nil {
-				return err
+	var lease uint64
+	defer func() {
+		if lease != 0 {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if a.lease.generation == lease {
+				a.lease.canceled, a.lease.active = nil, false
 			}
 		}
-		lease, err = s.acquireActorLease(ctx, id)
+	}()
+	return call(ctx, s, method, func() error {
+		var err error
+		a, err = s.checkedActor(id, uid, version)
 		if err != nil {
 			return err
 		}
-		a, err = load()
+		lease, err = a.lease.acquire(ctx)
 		if err != nil {
 			return err
 		}
@@ -129,11 +110,8 @@ func lifecycle[T any](ctx context.Context, s *Server, method string, id actorID,
 		rev = a.record.Metadata.Version
 		return nil
 	}, func() (T, error) {
-		if done {
-			return result, nil
-		}
 		var zero T
-		if s.actors[id] != a || s.actorLeases[id] != lease || a.record.Metadata.Version != rev {
+		if s.actors[id] != a || a.lease.generation != lease || a.record.Metadata.Version != rev {
 			return zero, status.Error(codes.Aborted, "actor changed during lifecycle call")
 		}
 		return commit(a)
@@ -141,35 +119,13 @@ func lifecycle[T any](ctx context.Context, s *Server, method string, id actorID,
 }
 
 func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) (*ateapi.ResumeActorResponse, error) {
-	if err := checkRequest(ctx, s.gates, ateapi.Control_ResumeActor_FullMethodName, apivalidation.ValidateResumeActorRequest, r, nil); err != nil {
+	if err := checkRequest(ctx, apivalidation.Validate_ResumeActorRequest, r, nil); err != nil {
 		return nil, err
 	}
-	id := refID(r.GetActor())
-	ref := resources.ActorRefFromObjectRef(r.GetActor())
-	precondition := toPreconditions(r.GetOptions())
-	load := func() (*localActor, error) {
-		a, err := s.checkedActor(id, precondition)
-		return a, actorWriteError(ref, precondition.UID, err)
-	}
-	cannotResume := func(state ateapi.ActorState) error {
-		return apierror.FailedPrecondition("Actor %s cannot be resumed from %v", ref, state)
-	}
-	preflight := func(a *localActor) (*ateapi.ResumeActorResponse, bool, error) {
-		switch state := a.record.GetStatus().GetState(); state {
-		case running:
-			return &ateapi.ResumeActorResponse{Actor: proto.CloneOf(a.record)}, true, nil
-		case crashed, deleting:
-			return nil, false, cannotResume(state)
-		default:
-			return nil, false, nil
-		}
-	}
 	var slot *worker
-	return lifecycle(ctx, s, "ResumeActor", id, load, preflight, func(a *localActor) error {
+	return lifecycle(ctx, s, "ResumeActor", refID(r.GetActor()), r.GetOptions().GetUid(), r.GetOptions().GetVersion(), func(a *localActor) error {
 		st := a.record.Status
 		switch st.State {
-		case running:
-			return nil
 		case suspended:
 			slot = s.chooseWorker(a)
 			if slot == nil {
@@ -191,9 +147,8 @@ func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) 
 			var err error
 			slot, err = s.validateAssignedWorker(a)
 			return err
-		default:
-			return cannotResume(st.State)
 		}
+		return a.begin(suspended, resuming, running)
 	}, func(a *localActor) (*ateapi.ResumeActorResponse, error) {
 		st := a.record.Status
 		if st.State == running {
@@ -291,17 +246,10 @@ func (s *Server) detachFromNode(ctx context.Context, a *localActor, target strin
 }
 
 func (s *Server) SuspendActor(ctx context.Context, r *ateapi.SuspendActorRequest) (*ateapi.SuspendActorResponse, error) {
-	if err := checkRequest(ctx, s.gates, ateapi.Control_SuspendActor_FullMethodName, apivalidation.ValidateSuspendActorRequest, r, nil); err != nil {
+	if err := checkRequest(ctx, apivalidation.Validate_SuspendActorRequest, r, nil); err != nil {
 		return nil, err
 	}
-	id := refID(r.GetActor())
-	ref := resources.ActorRefFromObjectRef(r.GetActor())
-	precondition := toPreconditions(r.GetOptions())
-	load := func() (*localActor, error) {
-		a, err := s.checkedActor(id, precondition)
-		return a, actorWriteError(ref, precondition.UID, err)
-	}
-	return lifecycle(ctx, s, "SuspendActor", id, load, nil, func(a *localActor) error {
+	return lifecycle(ctx, s, "SuspendActor", refID(r.GetActor()), r.GetOptions().GetUid(), r.GetOptions().GetVersion(), func(a *localActor) error {
 		return a.begin(running, suspending, suspended)
 	}, func(a *localActor) (*ateapi.SuspendActorResponse, error) {
 		st := a.record.Status
@@ -339,7 +287,7 @@ func (s *Server) CompleteSnapshot(ref *ateapi.ObjectRef) error {
 	defer s.mu.Unlock()
 	a, err := s.find(refID(ref))
 	if err != nil {
-		return grpcError(actorReadError(refID(ref), err))
+		return err
 	}
 	snap := latestLocal(a.record.Status)
 	if snap == nil {
@@ -351,16 +299,10 @@ func (s *Server) CompleteSnapshot(ref *ateapi.ObjectRef) error {
 }
 
 func (s *Server) RevertActor(ctx context.Context, r *ateapi.RevertActorRequest) (*ateapi.RevertActorResponse, error) {
-	if err := checkRequest(ctx, s.gates, ateapi.Control_RevertActor_FullMethodName, apivalidation.ValidateRevertActorRequest, r, nil); err != nil {
+	if err := checkRequest(ctx, apivalidation.Validate_RevertActorRequest, r, nil); err != nil {
 		return nil, err
 	}
-	id := refID(r.GetActor())
-	precondition := toPreconditions(r.GetOptions())
-	load := func() (*localActor, error) {
-		a, err := s.checkedActor(id, precondition)
-		return a, actorReadError(id, err)
-	}
-	return lifecycle(ctx, s, "RevertActor", id, load, nil, func(a *localActor) error {
+	return lifecycle(ctx, s, "RevertActor", refID(r.GetActor()), r.GetOptions().GetUid(), r.GetOptions().GetVersion(), func(a *localActor) error {
 		st := a.record.Status
 		switch st.State {
 		case running, crashed, reverting:
@@ -456,27 +398,12 @@ func canDetachWithoutWorker(ctx context.Context, st *ateapi.ActorStatus, err err
 }
 
 func (s *Server) DeleteActor(ctx context.Context, r *ateapi.DeleteActorRequest) (*ateapi.Actor, error) {
-	if err := checkRequest(ctx, s.gates, ateapi.Control_DeleteActor_FullMethodName, apivalidation.ValidateDeleteActorRequest, r, nil); err != nil {
+	if err := checkRequest(ctx, apivalidation.Validate_DeleteActorRequest, r, nil); err != nil {
 		return nil, err
 	}
 	id := refID(r.GetActor())
-	ref := resources.ActorRefFromObjectRef(r.GetActor())
-	precondition := toPreconditions(r.GetOptions())
-	load := func() (*localActor, error) {
-		a, err := s.find(id)
-		if err != nil {
-			return nil, actorReadError(id, err)
-		}
-		if err := precondition.Check(a.record.GetMetadata()); err != nil {
-			return nil, actorWriteError(ref, precondition.UID, err)
-		}
-		return a, nil
-	}
-	return lifecycle(ctx, s, "DeleteActor", id, load, nil, func(a *localActor) error {
+	return lifecycle(ctx, s, "DeleteActor", id, r.GetOptions().GetUid(), r.GetOptions().GetVersion(), func(a *localActor) error {
 		a.setState(deleting)
-		if a.record.Metadata.DeleteTime == nil {
-			a.record.Metadata.DeleteTime = proto.CloneOf(a.record.Metadata.UpdateTime)
-		}
 		return nil
 	}, func(a *localActor) (*ateapi.Actor, error) {
 		node := s.nodes[a.record.Status.AssignedNode]
@@ -503,10 +430,9 @@ func (s *Server) DeleteActor(ctx context.Context, r *ateapi.DeleteActorRequest) 
 func (s *Server) Crash(ref *ateapi.ObjectRef, uid string) (*ateapi.Actor, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	id := refID(ref)
-	a, err := s.checkedActor(id, store.Precondition{UID: uid})
+	a, err := s.checkedActor(refID(ref), uid, 0)
 	if err != nil {
-		return nil, grpcError(actorReadError(id, err))
+		return nil, err
 	}
 	if err := a.crash("injected crash"); err != nil {
 		return nil, status.Error(codes.Internal, err.Error())

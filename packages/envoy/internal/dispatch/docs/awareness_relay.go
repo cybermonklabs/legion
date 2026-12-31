@@ -120,6 +120,15 @@ const (
 	ownRemoval
 )
 
+type awarenessWindows struct {
+	beforeWatch        func(room string, aw *awareness.Awareness)
+	beforeSnapshot     func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeRecord       func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeAnswerRecord func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeResolve      func(room string, batch map[uint64]awarenessEntry)
+	beforeRaise        func(room string, batch map[uint64]awarenessEntry)
+}
+
 type heardClient struct {
 	sender string
 	client uint64
@@ -338,7 +347,9 @@ func awarenessClientStanding(logger *slog.Logger, aw *awareness.Awareness, clien
 
 func (r *awarenessRelay) flush(room string) {
 	for batch := r.takeBatch(room); batch != nil; batch = r.nextBatch(room) {
-		r.host.awarenessWindows().onResolve(room, batch)
+		if ahead := r.host.awarenessWindows().beforeResolve; ahead != nil {
+			ahead(room, batch)
+		}
 		r.resolve(room, batch)
 		if len(batch) == 0 {
 			continue
@@ -423,7 +434,9 @@ func (r *awarenessRelay) resolve(room string, batch map[uint64]awarenessEntry) {
 		}
 		return
 	}
-	r.host.awarenessWindows().onRaise(room, batch)
+	if ahead := r.host.awarenessWindows().beforeRaise; ahead != nil {
+		ahead(room, batch)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	clients := r.local[room]
@@ -883,15 +896,21 @@ func (r *awarenessRelay) answer(room string) {
 	if len(entries) == 0 {
 		return
 	}
-	r.host.awarenessWindows().onAnswerRecord(room, aw, entries)
+	if ahead := r.host.awarenessWindows().beforeAnswerRecord; ahead != nil {
+		ahead(room, aw, entries)
+	}
 	r.record(room, aw, entries)
 }
 
 func (r *awarenessRelay) watchRoomAwareness(room string, aw *awareness.Awareness) {
-	r.host.awarenessWindows().onWatch(room, aw)
+	if ahead := r.host.awarenessWindows().beforeWatch; ahead != nil {
+		ahead(room, aw)
+	}
 	aw.OnUpdate(func(event awareness.UpdateEvent) {
 		entries := r.touched(room, aw, event)
-		r.host.awarenessWindows().onRecord(room, aw, entries)
+		if ahead := r.host.awarenessWindows().beforeRecord; ahead != nil {
+			ahead(room, aw, entries)
+		}
 		r.record(room, aw, entries)
 		if len(event.Removed) > 0 {
 			reclaimAwarenessSlots(r.host.log(), room, aw)
@@ -923,7 +942,9 @@ func (r *awarenessRelay) touched(room string, aw *awareness.Awareness, event awa
 		}
 	}
 	r.mu.Unlock()
-	r.host.awarenessWindows().onSnapshot(room, aw, entries)
+	if ahead := r.host.awarenessWindows().beforeSnapshot; ahead != nil {
+		ahead(room, aw, entries)
+	}
 	for i, entry := range entries {
 		if meta, known := aw.Meta(entry.client); known {
 			entries[i].clock = meta.Clock
@@ -1061,6 +1082,15 @@ func (s *Service) countAwarenessChange(room string, client uint64, change awaren
 
 func (s *Service) coalesceAwareness(flush func()) {
 	time.AfterFunc(awarenessCoalesceWindow, flush)
+}
+
+func (s *Service) awarenessWindows() awarenessWindows {
+	return awarenessWindows{
+		beforeWatch:        s.beforeAwarenessWatch,
+		beforeRecord:       s.beforeAwarenessRecord,
+		beforeAnswerRecord: s.beforeAwarenessAnswerRecord,
+		beforeResolve:      s.beforeAwarenessResolve,
+	}
 }
 
 func (s *Service) removeLocalAwareness(room string) {

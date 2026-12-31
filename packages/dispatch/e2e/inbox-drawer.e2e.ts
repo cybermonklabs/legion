@@ -9,7 +9,7 @@ import {
   patchIssue,
   setAgentStreamResponder,
 } from "./api";
-import { control, controlRow, listOf, listTrigger, pickFromList, shutMore } from "./filters";
+import { control, controlRow, listOf, listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
 import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
@@ -95,13 +95,9 @@ test("with a filter on and a reply unread, every control of the Inbox drawer's b
     await pickInboxField(page, "project", /^CORE,/, drawer(page));
     await readMark;
     expect(await unreadThreadRows()).toBe(1);
-    await expect(control(bar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 1");
+    await expect(bar.getByRole("button", { name: "1 more filter" })).toBeVisible();
     await expect(bar.getByRole("button", { name: /^Blocked on you: 12 items/ })).toBeVisible();
-    await control(bar, CONTROL.moreMenu).click();
-    await expect(
-      page.getByRole("menu", { name: "More" }).getByRole("menuitem", { name: "Mark all read" })
-    ).toBeVisible();
-    await shutMore(drawer(page));
+    await expect(control(bar, CONTROL.moreMenu)).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     await nextFrames(page);
     expect(

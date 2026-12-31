@@ -108,7 +108,9 @@ func (p *PgVersioned) markRunReplaced(room string, cursor *roomCursor, flush *Ro
 	if cursor != nil {
 		cursor.markReplaced()
 	}
-	p.persistenceSeams.onHistoryHeld(room)
+	if p.storedHistoryHeld != nil {
+		p.storedHistoryHeld(room)
+	}
 }
 
 var appendUpdatesStatement = `

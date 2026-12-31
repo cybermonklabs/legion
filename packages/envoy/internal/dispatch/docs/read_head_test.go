@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package docs
 
 import (
@@ -408,4 +406,13 @@ func TestTheTokenOfARoomBehindTheHeadHoldingItsOwnUpdateIsTheWholeDocuments(t *t
 	if outcome.Token != token {
 		t.Fatalf("the token of the document the conditional edit met = %s, want the token read while the room was behind the head %s", outcome.Token, token)
 	}
+}
+
+func tokenOfStored(t *testing.T, database *store.Store, artifactID string) string {
+	t.Helper()
+	_, token, err := renderTokenTree(persistedProofTree(t, database, artifactID))
+	if err != nil {
+		t.Fatalf("render the stored document's token: %v", err)
+	}
+	return token
 }

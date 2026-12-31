@@ -259,12 +259,3 @@ func TestACursorSaysWhatItsDocumentHoldsWhileAWriteWaitsToPublish(t *testing.T) 
 	takeUnpublishedVersion(cursor, 6)
 	require("with a version taken that the room holds", 6, 6)
 }
-
-func tokenOfStored(t *testing.T, database *store.Store, artifactID string) string {
-	t.Helper()
-	_, token, err := renderTokenTree(persistedProofTree(t, database, artifactID))
-	if err != nil {
-		t.Fatalf("render the stored document's token: %v", err)
-	}
-	return token
-}

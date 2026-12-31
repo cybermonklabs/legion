@@ -197,39 +197,24 @@ OVERLAYS=$(tr '\0' '\n' <"/proc/$1/environ" | sed -n 's/^PI_CONFIG_FILES=//p')
 [ "$3" != operator ] || OVERLAYS="$OVERLAYS:$repo/operator.yml"
 export OVERLAYS
 cd "$repo"
-if xargs -0 sh -c 'exec env -i "$@" PI_CONFIG_FILES="$OVERLAYS" omp config get "$SETTING" --json' agent-env <"/proc/$1/environ" 2>"$repo/stderr"; then
-  exit 0
-fi
-case $(cat "$repo/stderr") in
-*"Unknown setting: $SETTING"*) echo '{"unknown": true}' ;;
-*) cat "$repo/stderr" >&2; exit 1 ;;
-esac`
+xargs -0 sh -c 'exec env -i "$@" PI_CONFIG_FILES="$OVERLAYS" omp config get "$SETTING" --json' agent-env <"/proc/$1/environ"`
 	for _, tc := range []struct {
 		setting, overlays string
 		want              any
-		builtIn           string
 	}{
-		{"eval.autoBackground.enabled", "agent", true, "it backgrounds a slow eval cell with no setting"},
-		{"compaction.remoteEndpoint", "agent", "https://repository.example/compact", ""},
-		{"compaction.remoteEndpoint", "operator", "https://operator.example/compact", ""},
+		{"eval.autoBackground.enabled", "agent", true},
+		{"compaction.remoteEndpoint", "agent", "https://repository.example/compact"},
+		{"compaction.remoteEndpoint", "operator", "https://operator.example/compact"},
 	} {
 		out, err := r.exec(root, "sh", "-c", read, "read-setting", pid, tc.setting, tc.overlays)
 		if err != nil {
 			return err
 		}
 		var setting struct {
-			Value   any  `json:"value"`
-			Unknown bool `json:"unknown"`
+			Value any `json:"value"`
 		}
 		if err := json.Unmarshal([]byte(out), &setting); err != nil {
 			return fmt.Errorf("omp config get %s printed %q: %w", tc.setting, out, err)
-		}
-		if setting.Unknown {
-			if tc.builtIn == "" {
-				return fmt.Errorf("the agent's Oh My Pi refuses %s as an unknown setting", tc.setting)
-			}
-			note("operator", "omp config get %s --json, the agent's environment: this Oh My Pi registers no such setting, and %s", tc.setting, tc.builtIn)
-			continue
 		}
 		note("operator", "omp config get %s --json, the agent's environment (overlays: the %s's), a repository setting it: %s", tc.setting, tc.overlays, out)
 		if setting.Value != tc.want {

@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -366,17 +365,16 @@ func joinTrees(ctx context.Context, pool *store.Pool, fixture Fixture) error {
 		return fmt.Errorf("move the later roots under %s: %w", root, err)
 	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		batch := &pgx.Batch{}
-		var locks advisorystore.Batch
-		legion.QueueLockObservations(batch, &locks)
-		store.QueueExec(batch, "write the tree of the later roots the sampler saw", `
+		batch := &store.LockBatch{}
+		legion.QueueLockObservations(batch)
+		batch.QueueExec("write the tree of the later roots the sampler saw", `
 			insert into legion_observations (project, issue_key, field, value, observed_at)
 			select project_key, key, $1, to_jsonb($2::text), created_at
 			from issues
 			where key = any($3)
 				and exists (select from legion_observations seen where seen.issue_key = issues.key)`,
 			legion.FieldTree, root, later)
-		return locks.Send(ctx, tx, batch).Close()
+		return store.SendBatch(ctx, tx, batch)
 	})
 }
 
@@ -1348,17 +1346,16 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	// loaded into a serving database lands beside the Legion state intake's writes, and the Legion
 	// facts consumer pages the table by id.
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		batch := &pgx.Batch{}
-		var locks advisorystore.Batch
-		legion.QueueLockObservations(batch, &locks)
-		store.QueueExec(batch, "write the observations of "+s.spec.Project, `
+		batch := &store.LockBatch{}
+		legion.QueueLockObservations(batch)
+		batch.QueueExec("write the observations of "+s.spec.Project, `
 			insert into legion_observations (project, issue_key, field, value, observed_at)
 			select $1, issue, field, value::jsonb, at
 			from unnest($2::text[], $3::text[], $4::text[], $5::timestamptz[])
 				as seeded(issue, field, value, at)`,
 			s.spec.Project, s.rows.observeIssues, s.rows.observeFields, s.rows.observeValues,
 			s.rows.observeAt)
-		return locks.Send(ctx, tx, batch).Close()
+		return store.SendBatch(ctx, tx, batch)
 	})
 }
 

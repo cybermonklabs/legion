@@ -19,12 +19,8 @@
 package preview
 
 import (
-	"fmt"
-	"k8s.io/apimachinery/pkg/api/operation"
-	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 )
 
 // Gate identifies a gate-controlled preview feature.  Preview gates are
@@ -96,9 +92,6 @@ const (
 	// --snapshot-location.
 	GatePerTemplateSnapshotLocation Gate = "PerTemplateSnapshotLocation"
 )
-
-// All is the pseudo-gate name that enables every known gate.
-const All = "ALL"
 
 // realGates maps all declared preview gates to their metadata. Run
 // hack/update/codegen.sh after changing this map to update
@@ -186,103 +179,4 @@ func KnownGates() []GateInfo {
 		out[i] = g
 	}
 	return out
-}
-
-// Gates holds the state of each known preview gate. Build one with New. It is
-// immutable, so one value may be shared freely.
-type Gates struct {
-	known    []Gate
-	enabled  map[string]bool // all gate-names -> enabled?
-	disabled map[string]bool // all gate-names -> false
-}
-
-// New returns the preview gates set by the --preview flag values, and logs
-// their state. The special value All enables all known gates. With no values,
-// all gates are disabled.
-func New(values ...string) (*Gates, error) {
-	g, err := newGates(realKnownGates, values...)
-	if err != nil {
-		return nil, err
-	}
-	slog.Info("initializing preview gates", slog.String("state", g.String()))
-	return g, nil
-}
-
-// newGates is New with the known gates as a parameter, so tests can use fake
-// gates.
-func newGates(knownGates []Gate, values ...string) (*Gates, error) {
-	knownGates = slices.Sorted(slices.Values(knownGates))
-	m, err := newGateMap(knownGates, values...)
-	if err != nil {
-		return nil, err
-	}
-	return &Gates{known: knownGates, enabled: m, disabled: newDisabledMap(knownGates)}, nil
-}
-
-// String returns the state of every known gate, like "[A=on, B=off]".
-func (g *Gates) String() string {
-	en := make([]string, 0, len(g.known))
-	for _, k := range g.known {
-		v := "off"
-		if g.enabled[string(k)] {
-			v = "on"
-		}
-		en = append(en, fmt.Sprintf("%s=%s", k, v))
-	}
-	return fmt.Sprintf("[%s]", strings.Join(en, ", "))
-}
-
-// newGateMap creates a map of the gate states, or returns an error if any
-// value is not a known gate.
-func newGateMap(knownGates []Gate, values ...string) (map[string]bool, error) {
-	tmpMap := make(map[string]bool, len(knownGates))
-	all := false
-	// add all the specified gates
-	for _, v := range values {
-		if v == All {
-			all = true
-		} else if slices.Contains(knownGates, Gate(v)) {
-			tmpMap[string(v)] = true
-		} else {
-			return nil, fmt.Errorf("unknown preview gate %q: supported gates: %q", v, append([]Gate{All}, knownGates...))
-		}
-	}
-	// add the rest
-	for _, g := range knownGates {
-		s := string(g)
-		tmpMap[s] = tmpMap[s] || all
-	}
-	return tmpMap, nil
-}
-
-func newDisabledMap(knownGates []Gate) map[string]bool {
-	m := make(map[string]bool, len(knownGates))
-	for _, g := range knownGates {
-		m[string(g)] = false
-	}
-	return m
-}
-
-// implement operation.OptionGetter
-type optionGetter struct {
-	gates map[string]bool
-}
-
-func (o optionGetter) Get(gate string) (enabled, defined bool) {
-	enabled, defined = o.gates[gate]
-	return enabled, defined
-}
-
-var _ operation.OptionGetter = optionGetter{}
-
-// OptionGetter returns an operation.OptionGetter that can be used to query
-// the enabled state of preview gates.
-func (g *Gates) OptionGetter() operation.OptionGetter {
-	return optionGetter{g.enabled}
-}
-
-// DisabledOptionGetter returns an operation.OptionGetter that can be used to
-// report all preview gates as disabled.
-func (g *Gates) DisabledOptionGetter() operation.OptionGetter {
-	return optionGetter{g.disabled}
 }
