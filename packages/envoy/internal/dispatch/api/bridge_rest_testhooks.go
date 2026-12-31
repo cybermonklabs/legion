@@ -111,6 +111,14 @@ const IndexRetirementFailedLineForTest = indexRetirementFailedLine
 
 const IndexRetirementHeldLineForTest = indexRetirementHeldLine
 
+const UpkeepRetiredLineForTest = upkeepRetiredLine
+
+const UpkeepRetirementWaitsLineForTest = upkeepRetirementWaitsLine
+
+const UpkeepRetirementDeferredLineForTest = upkeepRetirementDeferredLine
+
+const UpkeepRetirementFailedLineForTest = upkeepRetirementFailedLine
+
 const IndexesRetiredLineForTest = indexesRetiredLine
 
 func InvocationRefusalWriterBodyForTest(v *invocationRefusalWriter) []byte { return v.body }
@@ -258,6 +266,8 @@ func RouteLayerWrapForTest(v *routeLayer) func(*server, core.ApiRoute, http.Hand
 }
 
 var RunIndexRetirementOnForTest = runIndexRetirementOn
+
+var RunUpkeepRetirementOnForTest = runUpkeepRetirementOn
 
 type SendOutcomeFieldsForTest struct {
 	EnvelopeID *string

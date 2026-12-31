@@ -105,7 +105,12 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 		}
 		return true
 	})
-	if !slices.Equal(dropped, store.RetiredIndexes()) {
-		t.Fatalf("the removal's line names %q dropped; want %q", dropped, store.RetiredIndexes())
+	leaves, err := store.RetiredUpkeepStanding(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := slices.DeleteFunc(store.RetiredIndexes(), func(name string) bool { return slices.Contains(leaves, name) })
+	if !slices.Equal(dropped, want) || len(want) == len(store.RetiredIndexes()) {
+		t.Fatalf("the removal's line names %q dropped; want %q, without the older search upkeep's indexes", dropped, want)
 	}
 }

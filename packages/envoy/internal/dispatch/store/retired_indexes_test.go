@@ -128,7 +128,8 @@ func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 			t.Errorf("IndexRetired(%q) = true; want false", name)
 		}
 	}
-	want := []string{retiredGraph, "public.embeddings_window_embedded", "public.embeddings_window_unembedded", "public.delivery_run_jobs_failed", "public.issues_in_flight", "public.user_threads_unread", "public.user_threads_dismissed"}
+	want := []string{retiredGraph, "public.embeddings_window_embedded", "public.embeddings_window_unembedded", "public.delivery_run_jobs_failed", "public.issues_in_flight", "public.user_threads_unread", "public.user_threads_dismissed",
+		"public.embeddings_pending", "public.embeddings_window_unembedded_since", "public.embeddings_window_embedded_since", "public.embeddings_dead_model"}
 	listed := RetiredIndexes()
 	if !slices.Equal(listed, want) {
 		t.Fatalf("RetiredIndexes() = %q; want %q", listed, want)

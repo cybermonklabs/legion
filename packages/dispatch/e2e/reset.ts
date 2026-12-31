@@ -114,11 +114,9 @@ const tables = [
   "search_items_queue",
   "file_text_search_owed",
   "search_term_queue",
-  "search_coverage_issues",
   "document_search",
   "search_records",
   "embeddings",
-  "embedding_issue_sources",
   "embedding_window_states",
   "embedding_window_membership_owed",
   "embeddings_write_counts",
@@ -223,6 +221,8 @@ const tables = [
 ];
 
 const tablesIfPresent = [
+  "search_coverage_issues",
+  "embedding_issue_sources",
   "agent_activity",
   "agent_roster",
   "agent_roster_state",
@@ -335,7 +335,7 @@ const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/leased_fill.go)";
 const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
 const keptCoverageCounts =
-  "the search coverage counts (migration 20261124011834): until the database first switches to search upkeep, the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed. Once it has switched (search_upkeep_switched), those triggers write nothing, and no server folds or reads either table";
+  "the search coverage counts (migration 20261124011834): until the database switches to search upkeep, the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed. Once it has switched (search_upkeep_switched), those triggers write nothing, no server reads either table, and the worker drops both (store.RetireSearchUpkeep)";
 const keptWordCounts =
   "the search word counts and their list (migration 20261219040000_search_word_counts): the reset's own delete of search_items fires the counts' three statement triggers, which take each project's counts down by the rows it removed, so search_word_counts comes out empty and each project's row of search_word_projects holds no item and its place on the list as before, which the triggers and the walk split by its cursor (search_word_counts_hold); a delete of either in the same statement would meet the triggers' changes as counts below zero, and the triggers would list every such project again and log a warning for it";
 const keptQuestionRevisions =
@@ -410,8 +410,6 @@ const kept: Readonly<Record<string, string>> = {
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",
   release_pass_receipts:
     "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",
-  search_coverage_counts: keptCoverageCounts,
-  search_coverage_deltas: keptCoverageCounts,
   search_word_counts: keptWordCounts,
   search_word_projects: keptWordCounts,
   text_trees:
@@ -446,6 +444,8 @@ const kept: Readonly<Record<string, string>> = {
 };
 
 const keptIfPresent: Readonly<Record<string, string>> = {
+  search_coverage_counts: keptCoverageCounts,
+  search_coverage_deltas: keptCoverageCounts,
   index_build_declarations:
     "the runner's declaration of each marked build it recorded, built or owed, which the step writes in the transaction that records the build's version (internal/dispatch/store/index_builds.go): rows of the schema, as schema_migrations' are; emptied, the database would keep each version and lose the declarations every server's overdue check reads, and no boot writes them again, since it applies no version it holds",
   agent_activity_fill: keptFillOwed,
