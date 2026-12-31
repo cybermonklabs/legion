@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func TestAProjectReleasesEndOfAClaimInATurnWaitsForItsBoundThenCutsTheTurn(t *testing.T) {
@@ -707,4 +708,56 @@ func TestAReleaseRestartRefusedAtItsTurnGivesBackItsStartRowAndAPersonsStopHolds
 	if len(handed) != 1 || !handed[0].StopHolds() || handed[0].LastStartRow != before.LastStartRow {
 		t.Fatalf("the roster was given %+v, want one claim whose stop holds at start row %d", handed, before.LastStartRow)
 	}
+}
+
+// A release restart the machine finds no longer holding its claim starts nothing. Where the claim's launch waits out
+// the window after a refused claim write for its admission, the restart answers that wait, so its caller retries it
+// when the window's launch is made or refused; otherwise it finishes and logs why.
+func TestAReleaseRestartThatNoLongerHoldsItsClaimWaitsForItsAdmissionOrSaysWhyItFinishes(t *testing.T) {
+	t.Parallel()
+	t.Run("the claim's launch waits for its admission", func(t *testing.T) {
+		t.Parallel()
+		h, s := refusingHarness(t, rootClaim())
+		s.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
+		if err := h.handle(RequestSpawn{Claim: h.token}); err == nil {
+			t.Fatal("fixture: the store took the launching write it refuses")
+		}
+		if err := h.handle(RequestSpawn{Claim: h.token}); err != nil {
+			t.Fatalf("fixture: the start in the window after the refused write answered %v", err)
+		}
+		if got := h.state(); got != StateLaunching || h.m.SpawnAdmissionWait() == nil {
+			t.Fatalf("fixture: the start in the window left the claim %s, want its launch waiting out the window for its admission", got)
+		}
+		err := h.handle(RequestSpawn{Claim: h.token, CallerRetriesAdmission: true, ReleaseStart: &ReleaseStart{Row: 12}})
+		if !wait.OnlyRoutine(err) || !errors.Is(err, errSpawnAdmissionWaiting) {
+			t.Fatalf("the release restart of the claim whose launch waits for its admission answered %v, want that routine wait", err)
+		}
+		h.wantStarts(h.token, 0)
+		if dropped := h.records.of(releaseStartDroppedLine); len(dropped) != 0 {
+			t.Fatalf("the release restart that waits logged %d drops, want none", len(dropped))
+		}
+	})
+	t.Run("the row is before the claim's start row", func(t *testing.T) {
+		t.Parallel()
+		c := rootClaim()
+		c.LastStartRow = 20
+		h := newHarnessOf(t, c)
+		if err := h.handle(RequestSpawn{Claim: h.token, CallerRetriesAdmission: true, ReleaseStart: &ReleaseStart{Row: 12}}); err != nil {
+			t.Fatalf("the release restart of an earlier row answered %v, want it finished", err)
+		}
+		h.wantStarts(h.token, 0)
+		if stored := h.store.load(h.token); stored.State != StateQueued || stored.LastStartRow != 20 {
+			t.Fatalf("the release restart of an earlier row left %+v, want the claim queued at start row 20", stored)
+		}
+		dropped := h.records.of(releaseStartDroppedLine)
+		if len(dropped) != 1 {
+			t.Fatalf("the release restart of an earlier row logged %d drops, want one", len(dropped))
+		}
+		for key, want := range map[string]string{"claim": string(h.token), "row": "12", "state": string(StateQueued), "generation": "0",
+			"release_generation": "0", "last_start_row": "20", "stopped_start_row": "0"} {
+			if got, ok := dropped[0].attr(key); !ok || got.String() != want {
+				t.Errorf("the drop's line carries %s=%v (%t), want %q", key, got, ok, want)
+			}
+		}
+	})
 }

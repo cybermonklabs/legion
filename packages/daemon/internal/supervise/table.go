@@ -246,6 +246,8 @@ func (r ReleaseStart) Holds(c Claim) bool {
 		r.Row > c.StoppedStartRow && r.Row >= c.LastStartRow
 }
 
+const releaseStartDroppedLine = "supervise: the release restart no longer holds its stopped claim; finished without acting"
+
 type RequestRegister struct {
 	Claim          claim.Token
 	Generation     uint64
