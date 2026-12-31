@@ -57,6 +57,7 @@ type RouteTour struct {
 	Statements                  *apitest.StatementCounter
 	Keys                        atomic.Int32
 	RouteRequests               *apitest.RouteRequests
+	SettleIssueFixturesNow      bool
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {
@@ -250,6 +251,13 @@ func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 		t.Fatalf("create issue: %d %s", created.Code, created.Body.String())
 	}
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
+	if tour.SettleIssueFixturesNow {
+		documents, ok := api.ServerDepsForTest(tour.Served).Docs.(interface{ SettleNow(string) })
+		if !ok {
+			t.Fatal("the issue fixture's document service cannot start a settlement on demand")
+		}
+		documents.SettleNow(issue.Document)
+	}
 	AwaitSettled(t, tour.Database, issue.Document)
 	return issue
 }

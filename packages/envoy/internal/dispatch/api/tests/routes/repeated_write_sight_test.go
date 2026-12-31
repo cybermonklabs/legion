@@ -180,6 +180,7 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	begin := time.Now()
 	fixture := testwait.RepeatCost(t, "fixture")
 	tour := witnessedTour(t)
+	tour.SettleIssueFixturesNow = true
 	fixture.End()
 	t.Logf("repeat-phase fixture=%s", time.Since(begin))
 	totals := map[string]time.Duration{}
