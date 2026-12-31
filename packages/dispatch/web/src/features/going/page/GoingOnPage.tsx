@@ -12,7 +12,7 @@ import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
-import { askOpenRun } from "../open-ask";
+import { askOpenRun, runGoingOn } from "../open-ask";
 import { usePanelCovers } from "../panel/panel-covers";
 import { panelRun, panelState, subscribePanel } from "../panel/panel-store";
 import { choicesFit, type Ticks } from "../plan-card/plan-review";
@@ -129,6 +129,13 @@ function RunOnPage({
   const panelOpen = useSyncExternalStore(subscribePanel, () => panelState().open);
   const kindNow = run === undefined || seen ? undefined : chipKind(run);
   const notice = useEndNotice(id, kindNow, hidden || barOpen || panelOpen);
+  const atPanel =
+    id !== undefined && atSide !== undefined && (atSide.id === id || atSide.earlier.includes(id));
+  const goesOn = !atPanel && (kindNow === "working" || kindNow === "approval") ? id : undefined;
+  useEffect(() => {
+    runGoingOn(goesOn);
+    return () => runGoingOn(undefined);
+  }, [goesOn]);
   const ticks = ticksOf(id, plan);
   useEffect(() => {
     setPagePlan(id === undefined || plan === undefined ? undefined : { plan, runId: id, ticks });

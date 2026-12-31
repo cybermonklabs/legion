@@ -9,6 +9,7 @@ import {
   closeBar,
   needsStandIns,
   openBar,
+  openSearchOverRun,
   planRow,
   priorityOf,
 } from "./going-plan-helpers";
@@ -45,7 +46,7 @@ test("a follow-up on a reopened earlier result plans on that result's run", asyn
     "Approve once the newer plan can be read"
   ).toBeEnabled();
   await closeBar(page);
-  await openBar(page);
+  await openSearchOverRun(page);
 
   const kept = bar(page).getByTestId("kept-run").filter({ hasText: earlierWords });
   await expect(kept, "the kept line of the earlier result").toHaveCount(1);

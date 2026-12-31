@@ -54,6 +54,7 @@ import { NO_MODEL_WORDS } from "../going/answer-status";
 import { HISTORY_PATH } from "../going/history/history-route";
 import { askInPanel, keepAtSide } from "../going/panel/panel-store";
 import { StepWords } from "../going/plan-card/DoRow";
+import { NewReply } from "../going/plan-card/NewReply";
 import { Spinner } from "../going/plan-card/plan-parts";
 import { RunHead } from "../going/plan-card/RunHead";
 import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
@@ -1310,7 +1311,10 @@ function PaletteDialog({
           )}
           {runOpen ? null : boxBlock}
           {changeBar.view === undefined || runView === undefined ? null : (
-            <runView.RunView {...changeBar.view} />
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              <runView.RunView {...changeBar.view} />
+              <NewReply onClick={changeBar.newReply} />
+            </div>
           )}
           {runOpen ? boxBlock : null}
           {changeBar.kept === undefined || runView === undefined ? null : (

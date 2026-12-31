@@ -7,7 +7,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { holdStreams } from "../../../__tests__/held-streams";
 import { api } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
-import { forgetOpenAsk, openRunAsked } from "../open-ask";
+import { forgetOpenAsk, openGoingRun, openRunAsked } from "../open-ask";
 import { keepAtSide, resetPanel } from "../panel/panel-store";
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
 import { choicePlan } from "../plan-card/plan-review";
@@ -408,4 +408,19 @@ test("a run that had already ended when the page came shows the chip, with no no
   open = showPage({ run: changeRun({ state: "done" }) });
   await chip();
   expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
+});
+
+test("Ctrl-K opens the conversation of a run that works or whose plan waits, and the search otherwise", async () => {
+  open = showPage({ run: changeRun({}) });
+  await chip();
+  openGoingRun();
+  expect(openRunAsked("bar")).toBe("run-1");
+  forgetOpenAsk();
+  await open.end(changeRun({ plan: waitingPlan(), state: "waiting" }));
+  openGoingRun();
+  expect(openRunAsked("bar")).toBe("run-1");
+  forgetOpenAsk();
+  await open.end(changeRun({ state: "done" }));
+  openGoingRun();
+  expect(openRunAsked("bar")).toBeUndefined();
 });

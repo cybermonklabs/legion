@@ -162,6 +162,7 @@ export interface PlanBar {
   readonly askBelow: StepRow | undefined;
   readonly foot: StepRow | undefined;
   readonly fresh: (() => void) | undefined;
+  readonly newReply: (() => void) | undefined;
   readonly handOff: (() => StoredRun | undefined) | undefined;
   readonly kept: KeptRun | undefined;
   readonly lead: StepRow | undefined;
@@ -394,6 +395,22 @@ function newestOffset(view: HTMLElement): number | undefined {
 
 function showNewest(view: HTMLElement): void {
   view.scrollTop += newestOffset(view) ?? 0;
+}
+
+function followGrowth(view: HTMLElement, follow: () => void): () => void {
+  if (typeof ResizeObserver === "undefined") return () => undefined;
+  const sizes = new ResizeObserver(() => follow());
+  const watch = () => {
+    sizes.disconnect();
+    for (const part of view.children) sizes.observe(part);
+  };
+  watch();
+  const parts = new MutationObserver(watch);
+  parts.observe(view, { childList: true });
+  return () => {
+    sizes.disconnect();
+    parts.disconnect();
+  };
 }
 
 type Read = "none" | "some" | "all";
@@ -798,8 +815,30 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     if (turnKey === undefined) return;
     following.current = true;
     placedAt.current = undefined;
+    setBehind(false);
     followNewest();
   }, [followNewest, turnKey]);
+  const watched = useRef<{ readonly stop: () => void; readonly view: HTMLElement } | undefined>(
+    undefined
+  );
+  const [behind, setBehind] = useState(false);
+  const grew = useCallback(() => {
+    if (following.current) followNewest();
+    else setBehind(true);
+  }, [followNewest]);
+  const catchUp = useCallback(() => {
+    following.current = true;
+    placedAt.current = undefined;
+    setBehind(false);
+    followNewest();
+  }, [followNewest]);
+  useEffect(() => {
+    const view = viewRef.current;
+    if (watched.current?.view === view) return;
+    watched.current?.stop();
+    watched.current = view === null ? undefined : { stop: followGrowth(view, grew), view };
+  });
+  useEffect(() => () => watched.current?.stop(), []);
   const live = useRun(id, input.login);
   const { approve, ended, failure, gone, local, phase, plan, reject, run, undoRun } = live;
   if (run !== undefined && run.id !== levelOf) {
@@ -1412,6 +1451,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       controls: input.canChange ? controls : undefined,
       lead: onTop,
       marked: doLeads || (ask !== undefined && chosen === "ask"),
+      newReply: undefined,
       onKeyDown,
       place: undefined,
       stop: undefined,
@@ -1698,6 +1738,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     controls,
     lead: undefined,
     marked: false,
+    newReply: behind ? catchUp : undefined,
     onKeyDown,
     place: shown.place,
     stop: working && startFailed === undefined ? stopWorking : undefined,
