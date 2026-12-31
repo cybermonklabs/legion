@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -348,5 +350,56 @@ func TestHealthzReportsTheSessionMaxAgeInUseAndFollowsAChangeWithinOnePass(t *te
 	d.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{})
 	if got, want := maxAge(), (90 * time.Minute).String(); got != want {
 		t.Fatalf("session_max_age after one pass = %s, want the %s another process set", got, want)
+	}
+}
+
+func TestRound3LegacySessionResponseBytes(t *testing.T) {
+	t.Parallel()
+	d, now := stalledSessionsRig(t)
+	now.mu.Lock()
+	now.at = time.Unix(1700000000, 0)
+	now.mu.Unlock()
+	register(t, d, "ses_b", session.SessionEntry{MachineID: "machine", Host: "host", Title: "review", Dir: "/tree/b", SelfSubscribed: true})
+	now.advance(90 * time.Second)
+	register(t, d, "ses_a", session.SessionEntry{MachineID: "machine", Title: "build", Dir: "/tree/a", Capabilities: []string{"probe"}})
+	server := httptest.NewServer(v1Routes(t, d))
+	defer server.Close()
+	for _, tc := range []struct {
+		name, query string
+		ids         []string
+	}{
+		{"default", "", []string{"ses_a"}},
+		{"include", "?include=unresponsive", []string{"ses_a", "ses_b"}},
+		{"legacy_selectors", "?ids=ses_b,ses_a,ses_a&title=rev&dir=%2Ftree&include=unresponsive", []string{"ses_b"}},
+		{"empty_ids", "?ids=", []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, err := server.Client().Get(server.URL + "/v1/sessions" + tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if response.StatusCode != 200 || response.Header.Values("Envoy-Total") != nil || response.Header.Values("Link") != nil {
+				t.Fatalf("status %d, headers %v, body %s", response.StatusCode, response.Header, body)
+			}
+			var rows []struct {
+				ID string `json:"session_id"`
+			}
+			if err := json.Unmarshal(body, &rows); err != nil || rows == nil {
+				t.Fatalf("expected JSON array, received %s (%v)", body, err)
+			}
+			var got []string
+			for _, row := range rows {
+				got = append(got, row.ID)
+			}
+			if !slices.Equal(got, tc.ids) {
+				t.Fatalf("got sessions %v, want %v", got, tc.ids)
+			}
+			t.Logf("legacy-body %s %q", tc.name, body)
+		})
 	}
 }
