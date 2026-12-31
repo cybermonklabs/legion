@@ -201,9 +201,7 @@ func (r *reading) release() {
 }
 
 func turnEnd(raw json.RawMessage, session string) int64 {
-	if !slices.ContainsFunc([]string{legionacp.UpdateTurnComplete, legionacp.UpdateSessionEnded, legionacp.UpdateSessionRewound}, func(kind string) bool {
-		return bytes.Contains(raw, []byte(kind))
-	}) {
+	if !bytes.Contains(raw, []byte(legionacp.UpdateTurnComplete)) && !bytes.Contains(raw, []byte(legionacp.UpdateSessionEnded)) {
 		return 0
 	}
 	if l, ok := readLine(raw); ok && l.session == session && l.update.endsTurn() {

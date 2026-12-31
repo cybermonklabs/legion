@@ -202,6 +202,23 @@ assistant
 result c-1 failed: Stopped before it ended.`)
 }
 
+func TestAnOpenPageLearnsThatAMessageCanBeTakenBack(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	got := newScreen(t).apply(v.replay().Frames)
+	cursor := func() string {
+		for _, row := range got.rows {
+			return row.Message.TakeBack
+		}
+		return "no row"
+	}
+	l.say(programSession, turnStarted("t1"), person("m-1", "First"))
+	v.waitFor("the message", got, func() bool { return cursor() == "" })
+	l.say(programSession, canBeTakenBack("m-1", "before:1"))
+	v.waitFor("the message's cursor", got, func() bool { return cursor() == "before:1" })
+}
+
 func TestTheRowOfAMessageSaysThatItCanBeTakenBack(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)

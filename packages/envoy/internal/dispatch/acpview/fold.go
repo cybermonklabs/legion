@@ -468,7 +468,7 @@ func (u update) ends() bool {
 }
 
 func (u update) endsTurn() bool {
-	return u.Kind == legionacp.UpdateTurnComplete || u.Kind == legionacp.UpdateSessionEnded || u.Kind == legionacp.UpdateSessionRewound
+	return u.Kind == legionacp.UpdateTurnComplete || u.Kind == legionacp.UpdateSessionEnded
 }
 
 func (u update) stops() bool {
