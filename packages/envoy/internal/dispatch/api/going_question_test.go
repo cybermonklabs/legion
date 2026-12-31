@@ -329,6 +329,9 @@ func lineAndChoice(t *testing.T, w commandWitness, answer func(questions map[str
 		}
 		_ = json.NewEncoder(rw).Encode(map[string]any{"model": "jev-test", "usage": map[string]int{"input_tokens": 1, "output_tokens": 1},
 			"answers": answer(asked.Questions)})
+		if _, reads := asked.Questions[question.WritesID]; reads {
+			pages.Store("read", time.Now())
+		}
 	}))
 	testcleanup.Add(t, func() {
 		close(ended)
@@ -428,17 +431,23 @@ func TestALineThatNamesNoChangeDoesNotWaitForTheChoice(t *testing.T) {
 		waits        bool
 	}{{question.WritesNothing, question.LineSearch, false}, {question.WritesOther, question.LineDo, true}} {
 		w := newCommandWitness(t)
-		lineAndChoice(t, w, func(map[string]agentloop.Question) map[string]agentloop.Decision { return lineAnswers(row.writes) }, choosing)
+		pages := lineAndChoice(t, w, func(map[string]agentloop.Question) map[string]agentloop.Decision { return lineAnswers(row.writes) }, choosing)
 		started := time.Now()
 		res := dispatchRequest(t, w.alice, http.MethodPost, commandBarLines, goingLineInput{Words: "close FERRY-1"}, "")
-		took := time.Since(started)
+		done := time.Now()
 		requireCommandStatus(t, "read the first line", res, http.StatusOK)
 		got := decodeBody[goingLine](t, res)
 		if got.Line != row.line || len(got.Changes) != 0 || got.Planner {
 			t.Errorf("a choice that never comes gives %+v; want the line %s with no change named", got, row.line)
 		}
-		if row.waits && (took < goingChangesTime || took > goingLineTime+time.Second) || !row.waits && took >= goingChangesTime {
-			t.Errorf("the %s line answered after %s; want it after the choice's 450 ms only for a do line", row.line, took)
+		read, ok := pages.Load("read")
+		if !ok {
+			t.Fatalf("the %s line was answered without its reading", row.line)
+		}
+		took, after := done.Sub(started), done.Sub(read.(time.Time))
+		if row.waits && (took < goingChangesTime || took > goingLineTime+time.Second) || !row.waits && after >= goingChangesTime/2 {
+			t.Errorf("the %s line answered after %s, %s after its reading; want a do line to wait for the choice's 450 ms and another line to answer once it is read",
+				row.line, took, after)
 		}
 	}
 }

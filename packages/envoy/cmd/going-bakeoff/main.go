@@ -44,6 +44,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -57,14 +58,39 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
-const warmUp = "open the connection to the decision model"
+const (
+	coldWords = "close DEMO-1, it shipped"
+	warmUp    = "open the connection to the decision model"
+)
 
 type savedRun struct {
 	Model    string           `json:"model"`
 	Endpoint string           `json:"endpoint"`
 	Started  time.Time        `json:"started"`
 	Repeats  int              `json:"repeats"`
+	Cold     *coldLine        `json:"cold,omitempty"`
 	Answers  []bakeoff.Answer `json:"answers"`
+}
+
+type coldLine struct {
+	Words    string  `json:"words"`
+	Millis   float64 `json:"ms"`
+	Answered bool    `json:"answered"`
+}
+
+func firstLine(ctx context.Context, decider *api.Decider, catalogue goingapi.Catalogue) *coldLine {
+	started := time.Now()
+	reading, _ := api.ReadGoingLine(ctx, decider, catalogue, coldWords, nil)
+	_, decided := question.FirstLine(reading)
+	return &coldLine{Words: coldWords, Millis: float64(time.Since(started).Microseconds()) / 1000, Answered: decided}
+}
+
+func warm(ctx context.Context, choices decisions, catalogue goingapi.Catalogue) {
+	var both sync.WaitGroup
+	for range 2 {
+		both.Go(func() { _, _ = choices.choose(ctx, bakeoff.Case{Words: warmUp}, catalogue) })
+	}
+	both.Wait()
 }
 
 func main() {
@@ -150,8 +176,9 @@ func measure(ctx context.Context, cases []bakeoff.Case, endpoint, model, keyFile
 		return savedRun{}, err
 	}
 	choices := decisions{decider: decider}
-	api.ReadGoingLine(ctx, decider, catalogue, warmUp, nil)
-	saved := savedRun{Model: model, Endpoint: endpoint, Started: time.Now().UTC(), Repeats: repeats}
+	cold := firstLine(ctx, decider, catalogue)
+	warm(ctx, choices, catalogue)
+	saved := savedRun{Model: model, Endpoint: endpoint, Started: time.Now().UTC(), Repeats: repeats, Cold: cold}
 	for repeat := 1; repeat <= repeats; repeat++ {
 		for i, c := range cases {
 			if ctx.Err() != nil {
@@ -164,7 +191,7 @@ func measure(ctx context.Context, cases []bakeoff.Case, endpoint, model, keyFile
 			answer.Line, answer.Decided = question.FirstLine(reading)
 			answer.Asks = reading.Asks
 			if named != nil {
-				answer.Named, answer.NamedPlanner = named.Operations, named.Planner
+				answer.Named, answer.NamedPlanner, answer.NamedAsked = named.Operations, named.Planner, named.Asked
 			}
 			switch {
 			case !answer.Decided:
@@ -179,7 +206,7 @@ func measure(ctx context.Context, cases []bakeoff.Case, endpoint, model, keyFile
 			started = time.Now()
 			chosen, err := choices.choose(ctx, c, catalogue)
 			answer.ActionMillis = float64(time.Since(started).Microseconds()) / 1000
-			answer.Operations, answer.Planner = chosen.Operations, chosen.Planner
+			answer.Operations, answer.Planner, answer.Asked = chosen.Operations, chosen.Planner, chosen.Asked
 			answer.Chose = err == nil
 			if err != nil {
 				answer.ActionError = err.Error()
@@ -201,6 +228,14 @@ func printReport(w io.Writer, run savedRun, r bakeoff.Report) {
 	fmt.Fprintf(w, "right line: %s, floor %.0f%%\n", share(r.RightLine), 100*bakeoff.RightFloor)
 	fmt.Fprintf(w, "right line in under 500 ms: %s, floor %.0f%%; p50 %.0f ms, p95 %.0f ms\n", share(r.InTime), 100*bakeoff.InTimeFloor, r.P50, r.P95)
 	fmt.Fprintf(w, "do lines, with their wait for the changes they name: p50 %.0f ms, p95 %.0f ms\n", r.DoP50, r.DoP95)
+	switch {
+	case run.Cold == nil:
+		fmt.Fprintln(w, "first line on a cold server: not measured in this run")
+	case run.Cold.Answered:
+		fmt.Fprintf(w, "first line on a cold server: %.0f ms, answered (measured on its own, outside the score)\n", run.Cold.Millis)
+	default:
+		fmt.Fprintf(w, "first line on a cold server: %.0f ms, not answered (measured on its own, outside the score)\n", run.Cold.Millis)
+	}
 	fmt.Fprintf(w, "right line unanswered: %d, each a wrong line\n", r.Unanswered)
 	fmt.Fprintf(w, "right action: %s, floor %.0f%%\n", share(r.RightAction), 100*bakeoff.RightFloor)
 	fmt.Fprintf(w, "right action handed to the planner: %d of %d handed, each right only with more changes asked than chosen and every chosen write right\n", r.RightPlanner, r.Planner)
@@ -209,8 +244,8 @@ func printReport(w io.Writer, run savedRun, r bakeoff.Report) {
 	if r.Many == 0 {
 		fmt.Fprintf(w, "right action, %d or more changes: no such case, so not measured\n", bakeoff.ManyChanges)
 	} else {
-		fmt.Fprintf(w, "right action, %d or more changes: every one chosen %d of %d (%.1f%%), beside the floor of %.0f%%; %d handed rightly to the planner; writes chosen %d of %d\n",
-			bakeoff.ManyChanges, r.RightMany, r.Many, 100*float64(r.RightMany)/float64(r.Many), 100*bakeoff.RightFloor, r.HandedMany, r.ManyWritesMade, r.ManyWrites)
+		fmt.Fprintf(w, "right action, %d or more changes: a do line that says nothing wrong %d of %d (%.1f%%), floor %.0f%%; %d of them name every change, %d name some and the planner; writes named %d of %d, no floor\n",
+			bakeoff.ManyChanges, r.RightMany, r.Many, 100*float64(r.RightMany)/float64(r.Many), 100*bakeoff.RightFloor, r.EveryNamed, r.HandedMany, r.WritesNamed, r.ManyWrites)
 	}
 	for _, each := range r.Repeats {
 		fmt.Fprintf(w, "repeat %d: right line %d and right action %d of %d, in under 500 ms %d, unanswered %d and %d, p95 %.0f ms, do lines p95 %.0f ms, meets %t\n",
@@ -228,6 +263,9 @@ func printReport(w io.Writer, run savedRun, r bakeoff.Report) {
 			got := "[" + strings.Join(m.GotOperations, "; ") + "]"
 			if m.GotPlanner {
 				got += " and the planner"
+			}
+			if m.Stated {
+				got = "the " + m.GotLine + " line names " + got
 			}
 			if m.ActionError != "" {
 				got = m.ActionError

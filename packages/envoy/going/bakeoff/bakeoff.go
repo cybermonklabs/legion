@@ -5,9 +5,12 @@
 // the words, against the operations the case names: nothing for a case whose action is none. A
 // choice that the planner hands to its full run, as the words ask for more writes than it chose, is
 // right only when the case asks for more changes than were chosen and each write chosen makes one
-// of them. An unanswered line or action is a wrong one. Beside the floors, a report counts the do
-// lines that name the changes they will plan, and how many answers to cases of ManyChanges or more
-// changes chose every one of them, which no floor holds.
+// of them. For a case of ManyChanges or more changes, the right action is the first line's own
+// statement instead (RightStatement): a do line, whose Enter hands the whole request to the planner,
+// that names no part of the request as if it were the whole. An unanswered line or action is a wrong
+// one. Beside the floors, a report counts the do lines that name the changes they will plan, and how
+// often the first line of a case of ManyChanges or more changes names each of them, which no floor
+// holds.
 package bakeoff
 
 import (
@@ -30,6 +33,7 @@ const (
 	InTimeFloor = 0.95
 	LineTime    = 500 * time.Millisecond
 	ManyChanges = 3
+	FourOrMore  = 4
 )
 
 const (
@@ -158,6 +162,25 @@ func (c Case) RightHandoff(chosen []string) bool {
 	return len(chosen) > 0 && len(chosen) < len(c.Changes()) && c.fits(chosen)
 }
 
+// RightStatement reports whether the first line of a case of ManyChanges or more changes, a line of
+// the kind line that names the operations named and, when planner, as many more changes as asked
+// counts beside them (asked minus the ones named), states nothing wrong and hands the whole request
+// to the planner. It must be a do line, and each operation it names must make a change of its own.
+// Then it names no change, or every change and no planner, or fewer than every change with the
+// planner and a count of changes that is the case's own, or FourOrMore for a case of as many or more.
+func (c Case) RightStatement(line string, named []string, planner bool, asked int) bool {
+	changes := len(c.Changes())
+	if line != LineDo || !c.fits(named) {
+		return false
+	}
+	switch {
+	case !planner:
+		return len(named) == 0 || len(named) == changes
+	default:
+		return len(named) > 0 && len(named) < changes && (asked == changes || asked == FourOrMore && changes >= FourOrMore)
+	}
+}
+
 func (c Case) fits(chosen []string) bool {
 	return c.made(chosen) == len(chosen)
 }
@@ -207,8 +230,10 @@ type Answer struct {
 	Planner      bool     `json:"planner,omitempty"`
 	ActionMillis float64  `json:"action_ms,omitempty"`
 	ActionError  string   `json:"action_error,omitempty"`
+	Asked        int      `json:"asked,omitempty"`
 	Named        []string `json:"named,omitempty"`
 	NamedPlanner bool     `json:"named_planner,omitempty"`
+	NamedAsked   int      `json:"named_asked,omitempty"`
 }
 
 type Miss struct {
@@ -225,6 +250,7 @@ type Miss struct {
 	Error         string   `json:"error,omitempty"`
 	GotOperations []string `json:"got_operations,omitempty"`
 	GotPlanner    bool     `json:"got_planner,omitempty"`
+	Stated        bool     `json:"stated,omitempty"`
 	ActionError   string   `json:"action_error,omitempty"`
 }
 
@@ -253,8 +279,9 @@ type Report struct {
 	Many             int      `json:"many"`
 	RightMany        int      `json:"right_many"`
 	HandedMany       int      `json:"handed_many"`
+	EveryNamed       int      `json:"every_named"`
 	ManyWrites       int      `json:"many_writes"`
-	ManyWritesMade   int      `json:"many_writes_made"`
+	WritesNamed      int      `json:"writes_named"`
 	Misses           []Miss   `json:"misses,omitempty"`
 	Repeats          []Report `json:"repeats,omitempty"`
 }
@@ -357,8 +384,12 @@ func Score(cases []Case, answers []Answer) (Report, error) {
 		answered := a.Decided && a.Error == "" && a.Line != ""
 		writesRight, lineOnTop := answered && a.Writes == c.Writes(), answered && a.Line == c.Line()
 		chose := a.Chose && a.ActionError == ""
+		many := len(c.Changes()) >= ManyChanges
 		actionRight := chose && c.RightAction(a.Operations)
-		if chose && a.Planner {
+		switch {
+		case many:
+			actionRight = answered && c.RightStatement(a.Line, a.Named, a.NamedPlanner, a.NamedAsked)
+		case chose && a.Planner:
 			actionRight = c.RightHandoff(a.Operations)
 			report.Planner++
 			if actionRight {
@@ -379,11 +410,15 @@ func Score(cases []Case, answers []Answer) (Report, error) {
 			report.RightAction++
 		}
 		if !lineRight || !actionRight {
-			report.Misses = append(report.Misses, Miss{Case: a.Case, Repeat: a.Repeat, Words: c.Words, Changes: c.Changes(),
+			miss := Miss{Case: a.Case, Repeat: a.Repeat, Words: c.Words, Changes: c.Changes(),
 				RightLine: lineRight, RightAction: actionRight, WantWrites: c.Writes(), WantLine: c.Line(),
-				GotWrites: a.Writes, GotLine: a.Line, Error: a.Error, GotOperations: a.Operations, GotPlanner: a.Planner, ActionError: a.ActionError})
+				GotWrites: a.Writes, GotLine: a.Line, Error: a.Error, GotOperations: a.Operations, GotPlanner: a.Planner, ActionError: a.ActionError}
+			if many {
+				miss.GotOperations, miss.GotPlanner, miss.Stated, miss.ActionError = a.Named, a.NamedPlanner, true, ""
+			}
+			report.Misses = append(report.Misses, miss)
 		}
-		report.tally(c, a, answered, chose)
+		report.tally(c, a, answered)
 		if chose {
 			actionTimes = append(actionTimes, a.ActionMillis)
 		} else {
@@ -424,7 +459,7 @@ func Score(cases []Case, answers []Answer) (Report, error) {
 	return report, nil
 }
 
-func (r *Report) tally(c Case, a Answer, answered, chose bool) {
+func (r *Report) tally(c Case, a Answer, answered bool) {
 	if answered && a.Line == LineDo {
 		r.DoLines++
 		if len(a.Named) > 0 {
@@ -439,14 +474,19 @@ func (r *Report) tally(c Case, a Answer, answered, chose bool) {
 	}
 	r.Many++
 	r.ManyWrites += len(c.Changes())
-	if !chose {
+	if !answered || a.Line != LineDo {
 		return
 	}
-	r.ManyWritesMade += c.made(a.Operations)
-	if c.RightAction(a.Operations) {
-		r.RightMany++
+	r.WritesNamed += c.made(a.Named)
+	if !c.RightStatement(a.Line, a.Named, a.NamedPlanner, a.NamedAsked) {
+		return
 	}
-	if a.Planner && c.RightHandoff(a.Operations) {
+	r.RightMany++
+	switch len(a.Named) {
+	case len(c.Changes()):
+		r.EveryNamed++
+	case 0:
+	default:
 		r.HandedMany++
 	}
 }

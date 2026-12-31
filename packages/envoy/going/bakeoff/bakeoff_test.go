@@ -278,21 +278,33 @@ func TestAReportCountsTheDoLinesThatNameTheChangesTheActionChose(t *testing.T) {
 	}
 }
 
-func TestAReportCountsTheCasesOfThreeChangesThatChoseThemAll(t *testing.T) {
+func TestACaseOfThreeChangesIsRightWhenItsLineSaysNothingWrongAndGoesToThePlanner(t *testing.T) {
 	three := Case{Words: "set P1, comment and claim", Context: Context{Path: "/"}, Action: Action{patch, statuses}, Also: []Action{{comment}, {claim}}, Asks: no()}
 	two := Case{Words: "set P1 and comment", Context: Context{Path: "/"}, Action: Action{patch}, Also: []Action{{comment}}, Asks: no()}
 	for _, row := range []struct {
-		name                  string
-		bend                  func(*Answer)
-		right, handed, writes int
+		name                         string
+		bend                         func(*Answer)
+		right, every, handed, writes int
 	}{
-		{"all three", func(*Answer) {}, 1, 0, 3},
-		{"two to the planner", func(a *Answer) { a.Operations, a.Planner = []string{claim, statuses}, true }, 0, 1, 2},
-		{"two and no planner", func(a *Answer) { a.Operations = []string{claim, statuses} }, 0, 0, 2},
-		{"one right and one wrong", func(a *Answer) { a.Operations, a.Planner = []string{claim, "PUT /api/v2/asks/{id}/state"}, true }, 0, 0, 1},
-		{"one route twice", func(a *Answer) { a.Operations = []string{claim, claim, comment} }, 0, 0, 2},
-		{"both routes of one change and another", func(a *Answer) { a.Operations = []string{patch, statuses, comment} }, 0, 0, 2},
-		{"a failed choice", func(a *Answer) { a.Chose, a.ActionError = false, "the model failed" }, 0, 0, 0},
+		{"no change named", func(*Answer) {}, 1, 0, 0, 0},
+		{"every change named", func(a *Answer) { a.Named = []string{statuses, comment, claim} }, 1, 1, 0, 3},
+		{"two named and one more", func(a *Answer) { a.Named, a.NamedPlanner, a.NamedAsked = []string{claim, statuses}, true, 3 }, 1, 0, 1, 2},
+		{"one named and one more of three", func(a *Answer) { a.Named, a.NamedPlanner, a.NamedAsked = []string{claim}, true, 2 }, 0, 0, 0, 1},
+		{"one named and four or more", func(a *Answer) { a.Named, a.NamedPlanner, a.NamedAsked = []string{claim}, true, FourOrMore }, 0, 0, 0, 1},
+		{"two named as the whole", func(a *Answer) { a.Named = []string{claim, statuses} }, 0, 0, 0, 2},
+		{"every change named and more", func(a *Answer) {
+			a.Named, a.NamedPlanner, a.NamedAsked = []string{statuses, comment, claim}, true, FourOrMore
+		}, 0, 0, 0, 3},
+		{"a wrong write beside a right one", func(a *Answer) {
+			a.Named, a.NamedPlanner, a.NamedAsked = []string{claim, "PUT /api/v2/asks/{id}/state"}, true, 3
+		}, 0, 0, 0, 1},
+		{"one route twice", func(a *Answer) { a.Named = []string{claim, claim, comment} }, 0, 0, 0, 2},
+		{"both routes of one change and another", func(a *Answer) { a.Named = []string{patch, statuses, comment} }, 0, 0, 0, 2},
+		{"a file line", func(a *Answer) {
+			a.Line, a.Writes, a.Named = LineFile, WritesCreate, []string{statuses, comment, claim}
+		}, 0, 0, 0, 0},
+		{"an unanswered line", func(a *Answer) { a.Named, a.Decided = []string{statuses, comment, claim}, false }, 0, 0, 0, 0},
+		{"the action's own choice of none", func(a *Answer) { a.Operations = nil }, 1, 0, 0, 0},
 	} {
 		cases := []Case{three, two}
 		answers := rightAnswers(cases)
@@ -301,9 +313,29 @@ func TestAReportCountsTheCasesOfThreeChangesThatChoseThemAll(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if report.Many != 1 || report.ManyWrites != 3 || report.RightMany != row.right || report.HandedMany != row.handed || report.ManyWritesMade != row.writes {
-			t.Errorf("%s: %d of %d cases of three changes chose them all, %d handed rightly, %d of %d writes made; want %d of 1, %d, %d of 3",
-				row.name, report.RightMany, report.Many, report.HandedMany, report.ManyWritesMade, report.ManyWrites, row.right, row.handed, row.writes)
+		if report.Many != 1 || report.ManyWrites != 3 || report.RightMany != row.right || report.EveryNamed != row.every || report.HandedMany != row.handed ||
+			report.WritesNamed != row.writes || report.RightAction != 1+row.right {
+			t.Errorf("%s: %d of %d right, %d naming every change, %d handed, %d of %d writes named, right action %d; want %d of 1, %d, %d, %d of 3, %d",
+				row.name, report.RightMany, report.Many, report.EveryNamed, report.HandedMany, report.WritesNamed, report.ManyWrites, report.RightAction,
+				row.right, row.every, row.handed, row.writes, 1+row.right)
+		}
+		if row.right == 0 && (len(report.Misses) != 1 || !report.Misses[0].Stated || !slices.Equal(report.Misses[0].GotOperations, answers[0].Named) ||
+			report.Misses[0].GotPlanner != answers[0].NamedPlanner) {
+			t.Errorf("%s: the misses are %+v; want the line's own statement, %v with the planner %t", row.name, report.Misses, answers[0].Named, answers[0].NamedPlanner)
+		}
+	}
+}
+
+func TestAPlannerLineOfFourOrMoreCountsAsTheCaseOfFourOrMoreChanges(t *testing.T) {
+	five := Case{Words: "five things", Context: Context{Path: "/"}, Action: Action{patch}, Also: []Action{{comment}, {claim}, {statuses}, {"POST /api/v2/asks"}}, Asks: no()}
+	three := Case{Words: "three things", Context: Context{Path: "/"}, Action: Action{patch}, Also: []Action{{comment}, {claim}}, Asks: no()}
+	for _, row := range []struct {
+		c     Case
+		asked int
+		right bool
+	}{{five, FourOrMore, true}, {five, 3, false}, {three, FourOrMore, false}, {three, 3, true}} {
+		if got := row.c.RightStatement(LineDo, []string{patch}, true, row.asked); got != row.right {
+			t.Errorf("%q, one named and %d counted: RightStatement = %t, want %t", row.c.Words, row.asked, got, row.right)
 		}
 	}
 }

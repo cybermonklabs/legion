@@ -355,17 +355,19 @@ func TestTheCasesOfThreeChangesAreCountedBesideTheFloor(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		counts string
+		stops  bool
 		said   string
 	}{
-		{"all three chosen", "3", "every one chosen 1 of 1 (100.0%), beside the floor of 95%; 0 handed rightly to the planner; writes chosen 3 of 3\n"},
-		{"two chosen of the two counted", "2", "every one chosen 0 of 1 (0.0%), beside the floor of 95%; 0 handed rightly to the planner; writes chosen 2 of 3\n"},
-		{"two chosen of more counted", "4", "every one chosen 0 of 1 (0.0%), beside the floor of 95%; 1 handed rightly to the planner; writes chosen 2 of 3\n"},
+		{"all three named", "3", false, "a do line that says nothing wrong 1 of 1 (100.0%), floor 95%; 1 of them name every change, 0 name some and the planner; writes named 3 of 3, no floor\n"},
+		{"two named as the whole", "2", false, "a do line that says nothing wrong 0 of 1 (0.0%), floor 95%; 0 of them name every change, 0 name some and the planner; writes named 2 of 3, no floor\n"},
+		{"two named of the three counted", "3", true, "a do line that says nothing wrong 1 of 1 (100.0%), floor 95%; 0 of them name every change, 1 name some and the planner; writes named 2 of 3, no floor\n"},
+		{"two named of four or more counted", "4", true, "a do line that says nothing wrong 0 of 1 (0.0%), floor 95%; 0 of them name every change, 0 name some and the planner; writes named 2 of 3, no floor\n"},
 	} {
 		model := newStandIn(t, 0, func(c bakeoff.Case, id string, offered map[string]string) agentloop.Decision {
 			switch {
 			case id == "count":
 				return pick(row.counts)
-			case id == "more" && row.counts == "4":
+			case id == "more" && row.stops:
 				return pick("none")
 			}
 			return labelled(c, id, offered)
