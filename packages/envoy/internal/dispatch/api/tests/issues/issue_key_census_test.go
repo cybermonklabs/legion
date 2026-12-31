@@ -322,7 +322,9 @@ func (u *unbornIssues) reachingCaller(t *testing.T, caller testserver.TourCaller
 func (u *unbornIssues) RunOnBase(t *testing.T, row issueKeyRow) {
 	t.Helper()
 	route := u.tour.MountedRoute(t, row.route)
+	started := time.Now()
 	project, accepted := row.base(t, u.tour, route)
+	t.Logf("issue-key profile: route setup %s", time.Since(started))
 	if project == "" {
 		project = u.tour.Project(t)
 	}
@@ -347,12 +349,18 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	if row.status >= http.StatusBadRequest && row.code == "" {
 		t.Fatalf("the row of %s names no code for its %d refusal", row.Name(), row.status)
 	}
+	started := time.Now()
 	call, handler, pid := testserver.OneConnectionServerOn(t, (*api.ServerDepsForTest(served)), api.ServerDepsForTest(served).Store.Pool.Config())
+	t.Logf("issue-key profile: isolated connection %s", time.Since(started))
+	started = time.Now()
 	window := openKeyWindow(t, unborn, row.writes, served, call)
+	t.Logf("issue-key profile: open window %s", time.Since(started))
+	started = time.Now()
 	defer window.hold.Release()
 	sending := u.tour.Request(t, route, request, "")
 	what := row.Name() + " naming " + unborn
 	answer := apitest.AnsweredAtOnce(t, window.hold, handler, pid, sending, what)
+	t.Logf("issue-key profile: request observed %s", time.Since(started))
 	var answered struct {
 		Code  string `json:"code"`
 		Error string `json:"error"`
@@ -369,7 +377,9 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	if slices.Contains(row.writes, "going_runs") {
 		keptRun = answered.ID
 	}
+	started = time.Now()
 	problems, after := window.Problems(t, sending, u.tour.WriterSession(request), u.tour.ExpectedTie(request.As.Token), keptRun)
+	t.Logf("issue-key profile: window problems %s", time.Since(started))
 	if len(problems) > 0 {
 		t.Fatalf("%s %s", what, strings.Join(problems, "; "))
 	}
