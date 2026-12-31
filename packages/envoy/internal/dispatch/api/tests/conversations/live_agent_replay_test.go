@@ -272,18 +272,19 @@ func openHeld(t *testing.T, rig *replayRig) (*testserver.GatedStream, time.Time)
 	if data := agentFrameOf(t, view, access.AgentEventResponderForTest); data != `{"v":1,"responding":true}` {
 		t.Fatalf("the view's first frame has data %s, want the responder verdict of a session that answers", data)
 	}
-	return view, rig.fake.Now().Add(access.AgentStreamWatchIntervalForTest)
+	testwait.Receive(t, "the session's stand-in to get the view's second replay request", rig.session.asked)
+	return view, rig.fake.Now().Add(access.AgentStreamReplayTimeoutForTest)
 }
 
 func noReplayInTime(t *testing.T, rig *replayRig) {
 	t.Helper()
 	const replay = `{"v":1,"kind":"replay","n":2}`
 	const frame = `{"v":1,"kind":"message","seq":1}`
-	view, rearm := openHeld(t, rig)
+	view, nextAsk := openHeld(t, rig)
 	rig.publishHeld(t, agentstream.Frame(frame))
 	rig.session.Answer(replay)
-	rig.fake.AwaitArmedAt(t, "the view's next re-arm of the session", rearm)
-	rig.fake.Set(rearm)
+	rig.fake.AwaitArmedAt(t, "the end of the view's second replay request", nextAsk)
+	rig.fake.Set(nextAsk)
 	switch first := view.Next(t, "the view's frame after its responder").(type) {
 	case access.LiveEnded:
 		if first.Sub != "agent" {
@@ -333,29 +334,12 @@ func emptyHistory(t *testing.T, rig *replayRig) {
 
 func sessionLeaves(t *testing.T, rig *replayRig) {
 	t.Helper()
-	view, rearm := openHeld(t, rig)
+	view, nextAsk := openHeld(t, rig)
 	rig.publishHeld(t, agentstream.Frame(`{"v":1,"kind":"message","seq":1}`))
 	rig.session.leave(t)
-	rig.fake.AwaitArmedAt(t, "the view's next re-arm of the session", rearm)
-	next := rearm.Add(access.AgentStreamWatchIntervalForTest)
-	before := armedCountAt(rig.fake, next)
-	rig.fake.Set(rearm)
-	first := testwait.Until(t, "the view's frame after the re-arm that found nobody listening, or its next re-arm armed",
-		func() (any, bool) {
-			select {
-			case frame := <-view.Frames:
-				return frame, true
-			default:
-			}
-			return nil, armedCountAt(rig.fake, next) > before
-		})
-	if first == nil {
-		select {
-		case first = <-view.Frames:
-		default:
-			t.Fatalf("the held view was not ended at the re-arm that found nobody listening on the session's control subject")
-		}
-	}
+	rig.fake.AwaitArmedAt(t, "the end of the view's second replay request", nextAsk)
+	rig.fake.Set(nextAsk)
+	first := view.Next(t, "the end of the held view at the replay request that found nobody listening")
 	ended, ok := first.(access.LiveEnded)
 	if !ok || ended.Sub != "agent" {
 		t.Fatalf("frame = %+v, want the end of agent", first)

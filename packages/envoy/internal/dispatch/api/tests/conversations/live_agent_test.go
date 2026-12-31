@@ -683,7 +683,7 @@ func TestAgentStreamHoldsLiveFramesWhileATimedOutReplayIsRetriedOffItsLoop(t *te
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{AgentStream: source, Clock: fake}, nil)
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 
-	retrying := func(sub string) (*heldReplay, time.Time) {
+	retrying := func(sub string) *heldReplay {
 		t.Helper()
 		client.SubscribeAgent(t, sub, apitest.PlannerSessionID)
 		initial := testwait.Receive(t, "the first replay request of "+sub, source.asked)
@@ -694,15 +694,12 @@ func TestAgentStreamHoldsLiveFramesWhileATimedOutReplayIsRetriedOffItsLoop(t *te
 		if err := initial.endedWith(); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("the first replay of %s ended with %v, want its deadline", sub, err)
 		}
-		retryAt := fake.Now().Add(access.AgentStreamWatchIntervalForTest)
-		fake.AwaitArmedAt(t, "the first re-arm of "+sub+" after the timeout", retryAt)
-		fake.Set(retryAt)
-		retry := testwait.Receive(t, "the replay retry on that re-arm of "+sub, source.asked)
+		retry := testwait.Receive(t, "the replay retry of "+sub+" once its first request timed out", source.asked)
 		memory.Publish(apitest.PlannerSessionID, agentstream.Frame(liveFrame))
-		return retry, retryAt
+		return retry
 	}
 
-	cut, _ := retrying("cut")
+	cut := retrying("cut")
 	memory.Drop(apitest.PlannerSessionID)
 	if reason := client.EndedAs(t, "cut"); reason != access.LiveEndedDroppedForTest {
 		t.Fatalf("the view dropped while its retry waited ended %q, want dropped", reason)
@@ -713,22 +710,81 @@ func TestAgentStreamHoldsLiveFramesWhileATimedOutReplayIsRetriedOffItsLoop(t *te
 	}
 	apitest.WaitUntil(t, "the dropped view leaves the session's frames", func() bool { return memory.Viewers(apitest.PlannerSessionID) == 0 })
 
-	retry, retryAt := retrying("agent")
-	nextWatch := retryAt.Add(access.AgentStreamWatchIntervalForTest)
-	early := armedCountAt(fake, nextWatch)
-	fake.Set(retryAt.Add(access.AgentStreamReplayTimeoutForTest))
-	fake.AwaitArmedCountAt(t, "the next re-arm, once the loop has the timed-out retry's reply", nextWatch, early+1)
+	retry := retrying("agent")
+	fake.Set(fake.Now().Add(access.AgentStreamReplayTimeoutForTest))
+	testwait.Receive(t, "another replay retry once the first one timed out", source.asked)
 	if err := retry.endedWith(); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the retry ended with %v, want its deadline", err)
 	}
-	fake.Set(nextWatch)
-	testwait.Receive(t, "another replay retry on the next re-arm", source.asked)
 	close(source.release)
 	if data := client.AgentFrame(t, "agent", "replay"); data != replayFrame {
 		t.Fatalf("the held view's frame after its responder has data %s, want the session's replay %s before any frame it held", data, replayFrame)
 	}
 	if data := client.AgentFrame(t, "agent", "frame"); data != liveFrame {
 		t.Fatalf("the frame after the replay has data %s, want the frame the view held while its retries waited", data)
+	}
+}
+
+func TestAnAgentViewAsksAgainAtOnceWhenItsReplayGetsNoAnswerInTime(t *testing.T) {
+	t.Parallel()
+	const replayFrame = `{"v":1,"kind":"late-replay"}`
+	const liveFrame = `{"v":1,"kind":"message","seq":7}`
+	memory := agentstream.NewMemory()
+	memory.SetReplay(apitest.PlannerSessionID, agentstream.Frame(replayFrame))
+	source := &heldReplaySource{Memory: memory, held: apitest.PlannerSessionID, asked: make(chan *heldReplay, 4), release: make(chan struct{})}
+	fake := clocktest.New(time.Now())
+	registry := metrics.New()
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, Clock: fake, Metrics: registry})
+	stream := testserver.NewGatedStream()
+	close(stream.Gate)
+	stopOnCleanup(t, "agent", api.ServerStartAgentSubscriptionForTest(served, t.Context(), stream, "agent", apitest.PlannerSessionID))
+
+	testwait.Receive(t, "the view's first replay request", source.asked)
+	memory.Publish(apitest.PlannerSessionID, agentstream.Frame(liveFrame))
+	fake.Set(fake.Now().Add(access.AgentStreamReplayTimeoutForTest))
+	agentFrameOf(t, stream, access.AgentEventResponderForTest)
+	nextWatch := fake.Now().Add(access.AgentStreamWatchIntervalForTest)
+	asked := testwait.Until(t, "the view to ask the session again, or to wait for its next watch", func() (asked, done bool) {
+		select {
+		case <-source.asked:
+			return true, true
+		default:
+			return false, armedCountAt(fake, nextWatch) > 0
+		}
+	})
+	if !asked {
+		t.Fatalf("the view asks a session that gave no replay in time again only after %s, and holds the session's frames until then", access.AgentStreamWatchIntervalForTest)
+	}
+	close(source.release)
+	if data := agentFrameOf(t, stream, access.AgentEventReplayForTest); data != replayFrame {
+		t.Fatalf("the held view's replay has data %s, want %s", data, replayFrame)
+	}
+	if data := agentFrameOf(t, stream, access.AgentEventFrameForTest); data != liveFrame {
+		t.Fatalf("the frame after the replay has data %s, want the one published while the view waited", data)
+	}
+	if samples := apitest.Scrape(t, registry); !strings.Contains(samples, "\nenvoy_dispatch_agent_replays_unanswered_total 1\n") {
+		t.Fatalf("the registry must count the one replay request that got no answer in time:\n%s", samples)
+	}
+}
+
+func TestAnAgentViewAsksASilentSessionOneRequestAtATimeAndLessOften(t *testing.T) {
+	t.Parallel()
+	source := &heldReplaySource{Memory: agentstream.NewMemory(), held: apitest.PlannerSessionID, asked: make(chan *heldReplay, 4), release: make(chan struct{})}
+	fake := clocktest.New(time.Now())
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, Clock: fake})
+	stream := testserver.NewGatedStream()
+	close(stream.Gate)
+	stopOnCleanup(t, "agent", api.ServerStartAgentSubscriptionForTest(served, t.Context(), stream, "agent", apitest.PlannerSessionID))
+
+	const shortest, longest = access.AgentStreamReplayTimeoutForTest, access.AgentStreamWatchIntervalForTest
+	for index, limit := range []time.Duration{shortest, shortest, 2 * shortest, 4 * shortest, longest, longest} {
+		request := testwait.Receive(t, fmt.Sprintf("replay request %d", index+1), source.asked)
+		end := fake.Now().Add(limit)
+		fake.AwaitArmedAt(t, fmt.Sprintf("the end of replay request %d", index+1), end)
+		if ended, more := request.endedWith(), len(source.asked); ended != nil || more != 0 {
+			t.Fatalf("before its limit, replay request %d ended with %v and %d more were open, want it alone and waiting", index+1, ended, more)
+		}
+		fake.Set(end)
 	}
 }
 

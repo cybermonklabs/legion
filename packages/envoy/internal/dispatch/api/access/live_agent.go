@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchwire"
@@ -189,15 +190,16 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 		replay AgentStreamReplay
 		err    error
 	}
-	askReplay := func(ctx context.Context) replayReply {
+	askReplay := func(ctx context.Context, limit time.Duration) replayReply {
 		readerCtx, _, err := s.socketViewContext(ctx, stream)
 		if err != nil {
 			return replayReply{err: err}
 		}
-		return replayReply{replay: s.ReplayAgentStream(readerCtx, source, sessionID)}
+		return replayReply{replay: s.ReplayAgentStream(readerCtx, source, sessionID, limit)}
 	}
 	const readReader = "read the socket's reader before a replay"
-	first := askReplay(ctx)
+	limit, asked := agentStreamReplayTimeout, clk.Now()
+	first := askReplay(ctx, limit)
 	if first.err != nil {
 		stopRelay()
 		return s.agentViewFailed(ctx, readReader, first.err)
@@ -247,7 +249,15 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 		defer cancelRetry()
 		replies = make(chan replayReply, 1)
 	}
-	rearm := clock.NewTicker(clk, agentStreamWatchInterval, false)
+	// A session that has not answered is asked again as soon as an ask reaches its limit, so an ask is open
+	// whenever a busy session gets to answer. The limits grow, so few asks wait at such a session.
+	nextRearm := func() time.Time {
+		if state == replayUnanswered {
+			return asked.Add(limit)
+		}
+		return clk.Now().Add(agentStreamWatchInterval)
+	}
+	rearm := clk.NewTimerAt(nextRearm())
 	defer rearm.Stop()
 	for {
 		var frames []agentstream.Frame
@@ -269,7 +279,6 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 		case reply = <-replies:
 			gotReply = true
 		case <-rearm.C():
-			rearm.Took()
 			if endedBy() != "" {
 				break
 			}
@@ -278,9 +287,10 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 				return s.agentViewFailed(ctx, "re-arm the session", err)
 			}
 			if state == replayAnswered {
-				rearm.Next()
+				rearm.ResetAt(nextRearm())
 			} else {
-				go func(out chan<- replayReply) { out <- askReplay(retryCtx) }(replies)
+				asked = clk.Now()
+				go func(out chan<- replayReply, limit time.Duration) { out <- askReplay(retryCtx, limit) }(replies, limit)
 			}
 			continue
 		}
@@ -295,7 +305,10 @@ func (s *Server) relayAgentConversation(ctx context.Context, stream core.LiveStr
 			if reason, goesOn := answer(reply.replay); !goesOn {
 				return reason
 			}
-			rearm.Next()
+			rearm.ResetAt(nextRearm())
+			if state == replayUnanswered {
+				limit = min(2*limit, agentStreamWatchInterval)
+			}
 			continue
 		}
 		for _, frame := range frames {
