@@ -140,14 +140,14 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		}
 		idle := message.State == "idle" && !(c.owed && c.worked)
 		c.owed = false
-		if idle { // The model gets no request any more for what has ended.
-			c.unread = nil
+		if idle { // The model gets no request any more for what had ended before the result.
+			c.unread, c.missed = c.unread[c.missed:], 0
 		}
 		return agentrun.Signal{Running: message.State == "running", Idle: idle}
 	case message.Subtype == "status" && message.Phase == "requesting":
 		// A subagent's requests are not here. A request in the turn of a prompt names it, also after a stop has ended that
 		// turn. One of Claude Code's own turns names nothing, and begins it.
-		c.unread, c.worked = nil, true
+		c.unread, c.missed, c.worked = nil, 0, true
 		return agentrun.Signal{Running: len(message.Prompts) == 0}
 	case message.Type == "command_lifecycle" && message.State == "started":
 		return agentrun.Signal{Took: message.Command}
@@ -183,7 +183,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		c.spent = max(c.spent, ended.Cost)
 		c.over = append(c.over, c.turn)
 		c.turn = turn{}
-		c.owed, c.worked = !c.subagents, false
+		c.owed, c.worked, c.missed = !c.subagents, false, len(c.unread)
 		return agentrun.Signal{Took: ended.prompt(), Result: true}
 	}
 	return agentrun.Signal{}

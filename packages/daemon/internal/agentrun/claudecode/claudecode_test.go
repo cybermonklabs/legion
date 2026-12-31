@@ -210,18 +210,31 @@ func TestTheBackgroundJobsAreThoseOfTheLastList(t *testing.T) {
 // Without a request after its end, a job would count as running for good.
 func TestAnIdleEndsAJobThatTheModelNeverHearsOf(t *testing.T) {
 	t.Parallel()
-	claude, _ := prepare(t)
-	for _, message := range []string{
-		`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"btcmzsq2v","task_type":"local_bash","description":"Sleep"}]}`,
-		`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`,
-		`{"type":"system","subtype":"session_state_changed","state":"running"}`,
-		`{"type":"result","subtype":"success","num_turns":0,"origin":{"kind":"task-notification"}}`,
-		`{"type":"system","subtype":"session_state_changed","state":"idle"}`,
+	const (
+		starts  = `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"btcmzsq2v","task_type":"local_bash","description":"Sleep"}]}`
+		ends    = `{"type":"system","subtype":"background_tasks_changed","tasks":[]}`
+		running = `{"type":"system","subtype":"session_state_changed","state":"running"}`
+		result  = `{"type":"result","subtype":"success","num_turns":0,"origin":{"kind":"task-notification"}}`
+		idle    = `{"type":"system","subtype":"session_state_changed","state":"idle"}`
+	)
+	for name, tc := range map[string]struct {
+		messages []string
+		want     int
+	}{
+		"it ends before the last result":                           {[]string{starts, ends, running, result, idle}, 0},
+		"it ends between the result and the idle, and is due next": {[]string{starts, running, result, ends, idle}, 1},
+		"and the idle after that one":                              {[]string{starts, running, result, ends, idle, running, result, idle}, 0},
 	} {
-		raw(claude, message)
-	}
-	if got := claude.Background(); len(got) != 0 {
-		t.Errorf("Claude Code is idle after the job's end, and the jobs are %+v", got)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			claude, _ := prepare(t)
+			for _, message := range tc.messages {
+				raw(claude, message)
+			}
+			if got := claude.Background(); len(got) != tc.want {
+				t.Errorf("Claude Code is idle, and the jobs are %+v, want %d", got, tc.want)
+			}
+		})
 	}
 }
 

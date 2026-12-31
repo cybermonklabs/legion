@@ -64,6 +64,7 @@ type Claude struct {
 	spent   float64
 	jobs    []agentrun.Job
 	unread  []agentrun.Job // those that ended after the agent's last request to the model
+	missed  int            // how many of unread had ended before the last result
 
 	// An idle names no turn. That of a result can come after the first output of the next turn, and then it ends
 	// nothing. While a subagent runs, a result has no idle of its own.
