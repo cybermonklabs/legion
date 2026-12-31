@@ -464,6 +464,12 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	if slices.Contains(row.writes, "going_runs") {
 		keptRun = answered.ID
 	}
+	if row.route == "POST /api/v2/going-runs" && row.field == "context.issue" {
+		tag, err := window.database.Pool.Exec(t.Context(), `update going_runs set words = $1 where id::text = $2`, "planted &"+unborn, keptRun)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("plant the unborn key in its run words: %s, %v", tag, err)
+		}
+	}
 	problems, after := window.Problems(t, sending, u.tour.WriterSession(request), u.tour.ExpectedTie(request.As.Token), keptRun)
 	if len(problems) > 0 {
 		t.Fatalf("%s %s", what, strings.Join(problems, "; "))
