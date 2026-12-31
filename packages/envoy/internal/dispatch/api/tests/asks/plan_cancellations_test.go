@@ -325,13 +325,13 @@ func TestAPlanVersionStartsItsAddedAndChangedTasksAndLeavesRunningAttemptsAlone(
 		running[id] = rig.Worker(t, "session-running-"+id)
 		rig.Confirm(t, attempts[id], team, running[id])
 	}
-	before := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the first version",
+	before := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the first version",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	apitest.WantStatus(t, "select the version that adds f, changes g and removes k", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon,
 		map[string]any{"source": "default", "generation": 2, "tasks": []any{
 			task("a", "model-one"), task("unrelated", "model-one"), task("g", "model-two"), task("f", "model-one"),
 		}}), http.StatusOK)
-	after := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the second version",
+	after := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the second version",
 		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	for _, id := range []string{"a", "unrelated"} {
 		was, is := apitest.TaskAttemptIn(t, *before.TaskWorkflow, attempts[id]), apitest.TaskAttemptIn(t, *after.TaskWorkflow, attempts[id])
