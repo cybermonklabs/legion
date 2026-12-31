@@ -765,7 +765,7 @@ oslogin_key_left() {
 
 secrets_ready() {
   SECRETS=$(cat -- "$RUN_DIR/secrets" 2>/dev/null || true)
-  if [ -n "$SECRETS" ] && [ -d "$SECRETS" ]; then return 0; fi
+  if [[ $SECRETS =~ ^/dev/shm/"$RUN"\.[A-Za-z0-9]+$ && -d $SECRETS && ! -L $SECRETS && -O $SECRETS ]]; then return 0; fi
   SECRETS=$(mktemp -d -p /dev/shm "$RUN.XXXXXX") ||
     die "could not make a private directory in /dev/shm for the run's credentials"
   printf '%s\n' "$SECRETS" >"$RUN_DIR/secrets" || die "recording $SECRETS in $RUN_DIR/secrets failed"

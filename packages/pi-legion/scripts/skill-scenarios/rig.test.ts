@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -221,6 +222,7 @@ describe("a setup that fails after install_model_route", () => {
         "on_exit",
         "off_exit",
         "finalize_exit",
+        "key_directory",
         "drop_unready_keys",
         "install_model_route",
         "route_model_line",
@@ -277,6 +279,7 @@ describe("a setup that fails after install_model_route", () => {
           "on_exit",
           "off_exit",
           "finalize_exit",
+          "key_directory",
           "drop_unready_keys",
           "install_model_route",
           "route_model_line",
@@ -321,6 +324,68 @@ describe("a setup that fails after install_model_route", () => {
     expect(existsSync(ended.cache)).toBe(false);
   });
 
+  describe("a label that was built earlier", () => {
+    const load = (cache: (dir: string) => void) => {
+      const work = freshDir("load-work");
+      const dir = path.join(work, "maps/profiles/probe");
+      mkdirSync(dir, { recursive: true });
+      for (const file of ["checkout", "pin", "pin-sha256", "profile", "ready"])
+        writeFileSync(path.join(dir, file), `${file}\n`);
+      cache(path.join(dir, "cache"));
+      const functions = ["fail", "label_dir", "key_directory", "restore_key_cache", "load_label"];
+      return bash(
+        [
+          "set -euo pipefail",
+          ...functions.map(fn),
+          "work=$1 maps=$1/maps; load_label probe; echo loaded",
+        ].join("\n"),
+        [work]
+      );
+    };
+
+    test("gets its key directory again where a restart emptied /dev/shm", () => {
+      const keys = mkdtempSync("/dev/shm/skill-scenarios-key.");
+      rmSync(keys, { recursive: true });
+      try {
+        const loaded = load((cache) => symlinkSync(keys, cache));
+        expect(loaded).toMatchObject({ code: 0, stderr: "", stdout: "loaded\n" });
+        expect(lstatSync(keys).mode & 0o777).toBe(0o700);
+      } finally {
+        rmSync(keys, { recursive: true, force: true });
+      }
+    });
+
+    test("is refused when it keeps the gateway's key in the work directory", () => {
+      const refused = load((cache) => mkdirSync(cache));
+      expect(refused).toMatchObject({ code: 1, stdout: "" });
+      expect(refused.stderr).toContain("label probe keeps the gateway's key in ");
+    });
+
+    test("is refused when its cache names a directory that is not the rig's", () => {
+      const elsewhere = path.join(freshDir("elsewhere"), "keys");
+      const refused = load((cache) => symlinkSync(elsewhere, cache));
+      expect(refused).toMatchObject({ code: 1, stdout: "" });
+      expect(existsSync(elsewhere)).toBe(false);
+    });
+  });
+
+  test("a setup that fails removes no directory that is not the rig's", () => {
+    const dir = freshDir("unready");
+    const elsewhere = freshDir("elsewhere");
+    symlinkSync(elsewhere, path.join(dir, "cache"));
+    const { code } = bash(
+      ["set -euo pipefail", ...["key_directory", "drop_unready_keys"].map(fn)]
+        .concat('drop_unready_keys "$1/ready" "$1/cache" "$1/model-key"')
+        .join("\n"),
+      [dir]
+    );
+    expect({ code, left: readdirSync(dir), kept: existsSync(elsewhere) }).toEqual({
+      code: 0,
+      left: [],
+      kept: true,
+    });
+  });
+
   test("the judge's private key directory is gone when SIGTERM ends the judge", () => {
     const makesKeys = fn("cmd_judge_omp").match(/^ {2}keys=\$\(mktemp[^]*?^ {2}on_exit .*$/m)?.[0];
     if (!makesKeys) throw new Error("cmd_judge_omp makes no private key directory");
@@ -342,12 +407,42 @@ describe("a setup that fails after install_model_route", () => {
 
   const judgeProfiles = [
     "set -euo pipefail",
-    ...["fail", "on_exit", "off_exit", "finalize_exit", "drop_unready_keys", "judge_profiles"].map(
-      fn
-    ),
+    ...[
+      "fail",
+      "on_exit",
+      "off_exit",
+      "finalize_exit",
+      "key_directory",
+      "drop_unready_keys",
+      "judge_profiles",
+    ].map(fn),
     "checkout_commit() { printf 'fixture parents=base\\n'; }",
     "root=$1; work=$2; judge_model=fixture; judge_thinking=high; judge_profiles",
   ].join("\n");
+
+  test("judge_profiles builds again the profiles that keep a gateway key in the work directory", () => {
+    const co = checkout();
+    writeFileSync(path.join(co, "scripts/e2e/lib/install-model-gateway.sh"), "exit 0\n");
+    const work = freshDir("judge-old-work");
+    const dir = path.join(work, "judge-profiles");
+    const cacheOf = (kind: string) => path.join(dir, kind, "cache");
+    mkdirSync(cacheOf("ste"), { recursive: true });
+    writeFileSync(path.join(cacheOf("ste"), "hawk-token.key"), "an old key\n");
+    writeFileSync(path.join(dir, "ready"), "");
+    const script = [fn("install_model_route"), judgeProfiles].join("\n");
+    const { code, stderr } = bash(script, [co, work], { LEGION_E2E_MODEL_ROUTE: "gateway" });
+    try {
+      expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+      expect(existsSync(path.join(dir, "ready"))).toBe(true);
+      for (const kind of ["ste", "bare"]) {
+        expect(readlinkSync(cacheOf(kind))).toStartWith("/dev/shm/skill-scenarios-key.");
+        expect(readdirSync(cacheOf(kind))).toEqual([]);
+      }
+    } finally {
+      for (const kind of ["ste", "bare"])
+        rmSync(realpathSync(cacheOf(kind)), { recursive: true, force: true });
+    }
+  });
 
   test("judge_profiles removes both profiles' model-key and marks nothing ready", () => {
     const work = freshDir("judge-route-work");
@@ -568,6 +663,7 @@ test("rig.sh profile installs prebuilt plugins for the current checkout alone", 
           "finalize_exit",
           "prebuilt_tree_key",
           "prebuilt_tree_unchanged",
+          "key_directory",
           "drop_unready_keys",
           "worker_omp_digest",
           "current_prebuilt",
@@ -2136,7 +2232,7 @@ describe("judge-omp without Docker", () => {
       `#!/bin/bash
 a=$HOME/.omp/profiles/$OMP_PROFILE/agent
 [ -f "$a/config.yml" ] && [ -f "$a/skills/asd-ste100/SKILL.md" ] || exit 98
-grep -q '!exec /opt/key/anthropic-key' "$a/models.yml" || exit 99
+grep -q '!exec /bin/sh /opt/key/anthropic-key"' "$a/models.yml" || exit 99
 printf '%s\\n' "$@" >answer.json
 env >>answer.json
 echo judged
@@ -2203,7 +2299,7 @@ exec "\${argv[@]}"
     const keys = existsSync(made)
       ? readFileSync(made, "utf8")
           .split("\n")
-          .filter((name) => name.startsWith("/dev/shm/"))
+          .filter((name) => name.startsWith("/dev/shm/skill-scenarios-judge."))
       : [];
     return { ...result, read, dir, parent, rigWork, agent, keys, key, ompBin };
   }
@@ -2510,7 +2606,6 @@ sleep() { open_gate; command sleep 0.05; }`;
       "view_tool",
       "provider_key_file",
       "key_command_file",
-      "restore_key_cache",
       "fresh_gateway_key",
       "agent_view",
       "view_check_checkouts",
@@ -2551,9 +2646,8 @@ sleep() { open_gate; command sleep 0.05; }`;
     });
   });
 
-  test("launch binds the gateway's key cache from /dev/shm, made again where a restart emptied it", () => {
-    const cache = mkdtempSync("/dev/shm/rig-test-key.");
-    rmSync(cache, { recursive: true });
+  test("launch binds the gateway's key directory of /dev/shm that the label's cache names", () => {
+    const cache = mkdtempSync("/dev/shm/skill-scenarios-key.");
     try {
       const { code, read } = launchRun("", {}, ({ profile }) => {
         mkdirSync(path.join(profile, "key"), { recursive: true });
@@ -2570,7 +2664,6 @@ sleep() { open_gate; command sleep 0.05; }`;
         source: cache,
         dest: cache,
       });
-      expect(lstatSync(cache).mode & 0o777).toBe(0o700);
     } finally {
       rmSync(cache, { recursive: true, force: true });
     }

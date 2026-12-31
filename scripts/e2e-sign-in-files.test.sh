@@ -10,15 +10,7 @@ root=$(cd -- "$here/.." && pwd)
 test_dir=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/sign-in-files.XXXXXXXX")
 trap 'rm -rf -- "$test_dir"' EXIT
 
-lines() {
-  local text
-  text=$(sed -n "/$2/,/$3/p" "$here/e2e/$1")
-  [ -n "$text" ] || {
-    echo "FAIL: $1 holds no lines from /$2/ to /$3/" >&2
-    exit 1
-  }
-  printf '%s\n' "$text"
-}
+lines() { lines_of "$here/e2e/$1" "/$2/,/$3/" || exit 1; }
 
 lines_run() {
   local script=$1 cleaners=$2 from=$3 name
@@ -53,9 +45,9 @@ daemon_writes() {
 }
 pass() { [ "$(model_get "$model_base_url" "$key_file" /dev/null)" = 200 ] || fail "the gateway refuses the token"; }
 PREAMBLE
-    [ "$script" = none ] || sed -n '/^secrets=.*mktemp/p' "$here/e2e/$script"
+    [ "$script" = none ] || lines_of "$here/e2e/$script" '/^secrets=.*mktemp/' || exit 1
     for name in $cleaners; do lines "$from" "^$name() {\$" '^}$'; done
-    sed -n '/^trap .* \(EXIT\|TERM\)$/p; /^arm_signal_traps$/p' "$here/e2e/$from"
+    lines_of "$here/e2e/$from" '/^trap .* \(EXIT\|TERM\)$\|^arm_signal_traps$/' || exit 1
     while (($#)); do
       if [ "$1" = call ]; then
         printf '%s\n' "$2"
@@ -115,7 +107,7 @@ approved_version_news() {
 multi_repo_state() {
   MULTIREPO_EVIDENCE_DIR=$watch/kept/work LEGION_E2E_DAEMON_URL=http://daemon.example.test \
     dispatch_token=$(<"$watch/given/token") daemon_token=$(<"$watch/given/token") last_line='state_raw first >/dev/null' lines_run none 'arm_signal_traps cleanup' multi-repo-acceptance.sh \
-    multi-repo-acceptance.sh '^curl_configs=.*mktemp\|^dispatch_curl_config=.*mktemp' '^)$\|^printf .*"$daemon_token"' \
+    multi-repo-acceptance.sh '^curl_configs=.*mktemp' '^)$\|^printf .*"$daemon_token"' \
     multi-repo-acceptance.sh '^raw_fetch() {$' '^}$' \
     multi-repo-acceptance.sh '^state_raw() {$' '^}$'
 }
@@ -154,19 +146,9 @@ esac
 STANDIN
 }
 
-run_one() (
-  local run=$1 code=$2 want=0 status=0 term='' what program
-  what="${run//_/-}, answered $code"
-  case $code in
-    200) ;;
-    TERM) code=200 want=143 term=1 what="${run//_/-}, ended by SIGTERM" ;;
-    *) want=1 ;;
-  esac
-  watch_also='/tmp/envoy-codex.*'
-  watch_sign_in "$test_dir/$run-$2"
+prepare() {
+  local program
   cp "$watch/given/token" "$watch/given/agent-token"
-  : >"$watch/given/refuse-unsigned"
-  echo "$code" >"$watch/given/status"
   cat >"$watch/given/answer" <<'ANSWER'
 {"status": "completed", "data": [{"id": "model"}], "error": null, "output": [
   {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ready"}]}]}
@@ -175,38 +157,28 @@ ANSWER
   stand_in_bun
   for program in gh tq; do stand_in "$program" <<<''; done
   export LEGION_E2E_ANTHROPIC_KEY_FILE=$watch/given/token
-  case $run in
+  case $1 in
     approved_version_news)
       sign_in=$sign_in.$sign_in.$sign_in
       printf '%s' "$sign_in" | tee "$watch/given/token" >"$watch/given/answer"
       ;;
     forward_count) : >"$watch/given/collect" ;;
     multi_repo_*)
-      rm "$watch/given/refuse-unsigned"
-      echo 200 >"$watch/given/status"
       echo '{"status": "ok"}' >"$watch/given/answer"
+      return
       ;;
   esac
-  "$run" >"$watch/output" 2>&1 || status=$?
-  FAIL=0
-  [ -n "$term" ] || status=$((status != 0))
-  check "$what: it ended as the answer says" "$(is "$status" "$want")"
-  [ -z "$term" ] || want_ended_by_term "$what"
-  want_no_sign_in_kept "$what" folder
-  [ "$FAIL" -eq 0 ] || sed 's/^/    /' "$watch/output"
-  exit "$FAIL"
-)
-
-count() { if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi; }
+  : >"$watch/given/refuse-unsigned"
+}
 
 for run in claude_backend_tmux workflow_production multi_task_release single_node_acceptance clean_session_stop_tmux \
   envoy_session_states nats_callout_sessions envoy_session_delivery approved_version_news operator_dispatch forward_count; do
-  for code in 200 401; do count run_one "$run" "$code"; done
+  for code in 200 401; do count watched_run "$run" "$code" folder "$run"; done
 done
 for run in claude_backend_tmux workflow_production multi_task_release single_node_acceptance clean_session_stop_tmux \
   envoy_session_states nats_callout_sessions envoy_session_delivery multi_repo_state; do
-  count run_one "$run" TERM
+  count watched_run "$run" TERM folder "$run"
 done
-count run_one multi_repo_state 200
-count run_one multi_repo_acceptance 401
+count watched_run multi_repo_state 200 folder multi_repo_state
+count watched_run multi_repo_acceptance unusable folder multi_repo_acceptance
 summary "no end-to-end run keeps a sign-in in a saved folder"

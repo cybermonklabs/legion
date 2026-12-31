@@ -117,9 +117,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 work_root=${TMPDIR:-/tmp}
 longest_socket="$work_root/outside-agent-tailnet.XXXXXX/peer-tmux.sock"
-case $OSTYPE in linux*) socket_limit=107 ;; *) socket_limit=103 ;; esac
-if [ "${#longest_socket}" -gt "$socket_limit" ]; then
-  say "$longest_socket is ${#longest_socket} bytes, past the $socket_limit a unix socket path holds; the scratch directory goes under /tmp"
+if [ "${#longest_socket}" -gt 107 ]; then
+  say "$longest_socket is ${#longest_socket} bytes, past the 107 a unix socket path holds; the scratch directory goes under /tmp"
   work_root=/tmp
 fi
 secrets=$(mktemp -d -p /dev/shm outside-agent-tailnet.XXXXXX) || secrets=''
@@ -174,7 +173,7 @@ pin_names='broker dispatch edge-listener'
 want_pins="the broker's pin holds ${commit:-<OUTSIDE_ENROLL_REFUSAL_COMMIT>}; Dispatch serves its pin's build on every process (/healthz commit and fleet_commit), and that build holds ${dispatch_commits:-<OUTSIDE_DISPATCH_COMMITS>}; the pins printed"
 problem=$(lacking OUTSIDE_PINS OUTSIDE_ENROLL_REFUSAL_COMMIT OUTSIDE_DISPATCH_COMMITS OUTSIDE_TAILNET_DISPATCH_URL)
 [ -n "$project" ] || problem="${problem:+$problem; }the project key (\$1) is not given"
-[ -n "$work" ] || problem="${problem:+$problem; }mktemp -d made no scratch directory"
+[ -n "$work" ] || problem="${problem:+$problem; }mktemp -d made no scratch directory, or none in /dev/shm for the sign-ins"
 [ -z "$tools_problem" ] || problem="${problem:+$problem; }$tools_problem"
 if [ -z "$problem" ] && [ ! -r "$OUTSIDE_PINS" ]; then
   problem="OUTSIDE_PINS names $OUTSIDE_PINS, which cannot be read"
@@ -546,7 +545,7 @@ if [ "$outside_gate" = browser ]; then
     problem=$(owner_input "$each")
     [ -z "$problem" ] || link_problem="${link_problem:+$link_problem; }$problem"
   done
-  [ -n "$link_problem" ] || [ -n "$work" ] || link_problem='mktemp -d made no scratch directory'
+  [ -n "$link_problem" ] || [ -n "$work" ] || link_problem='mktemp -d made no scratch directory, or none in /dev/shm for the sign-ins'
   if [ -z "$link_problem" ]; then
     listed=$(owner_lists "$person")
     case $listed in
@@ -589,7 +588,7 @@ if [ "$outside_gate" = browser ]; then
   unlisted=${OUTSIDE_UNLISTED_PERSON:-outside-e2e-unlisted-$nonce@example.com}
   want_unlisted="the owner's invite for $unlisted, an address on no access list of $project, refused 409 PERSON_NOT_LISTED, beside the owner's invite for ${person:-<OUTSIDE_PERSON>} answered with a link; a link made reads FAIL, any other answer UNKNOWN"
   problem=$(owner_input OUTSIDE_OWNER_INVITE_COMMAND)
-  [ -n "$problem" ] || [ -n "$work" ] || problem='mktemp -d made no scratch directory'
+  [ -n "$problem" ] || [ -n "$work" ] || problem='mktemp -d made no scratch directory, or none in /dev/shm for the sign-ins'
   if [ -n "$problem" ]; then
     row unlisted "$want_unlisted" "$problem" UNKNOWN
   else
@@ -879,7 +878,7 @@ if [ -n "${control_helper_pid:-}" ]; then
     2??) control_credential='' ;;
     *) say "the full member's helper's machine login was not revoked ($revoked); the leg's cleanup asks again" ;;
   esac
-  case $dropped in 2??) ;; *) say "the control's agent token was not revoked ($dropped)" ;; esac
+  case $dropped in 2??) ;; *) say "the control's agent token outside-e2e-control-$nonce was not revoked ($dropped)" ;; esac
   [ -z "$p7_control" ] || p7_control="$p7_control (revoked: $revoked)"
 fi
 

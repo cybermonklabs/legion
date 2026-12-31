@@ -70,14 +70,20 @@ readonly message="smoke-${mode}-payload-${hex}"
 workdir=""
 secretdir=""
 dispatch_header_file=""
+request_file=""
+response_file=""
 session_created=0
 
 cleanup() {
   if (( session_created )); then tmux kill-session -t "$session" 2>/dev/null || true; fi
   if [[ -n "$workdir" ]]; then rm -rf "$workdir"; fi
   if [[ -n "$secretdir" ]]; then rm -rf "$secretdir"; fi
+  if [[ -n "$request_file" ]]; then rm -f "$request_file"; fi
+  if [[ -n "$response_file" ]]; then rm -f "$response_file"; fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 http_status() {
   local output="$1"
@@ -179,7 +185,6 @@ wait_for_sleep_running || fail "session ${session} never started the sleep: $(tm
 
 request_file="$(mktemp)"
 response_file="$(mktemp)"
-trap 'rm -f "$request_file" "$response_file"; cleanup' EXIT INT TERM
 jq -nc --arg body "$message" --arg target "session:${target_session}" --arg delivery "$mode" --arg actor "$actor_session" \
   '{body: $body, target: $target, delivery: $delivery} + (if $actor == "" then {} else {actor: {kind: "session", id: $actor}} end)' >"$request_file"
 status="$(http_status "$response_file" -H "@${dispatch_header_file}" -X POST -H 'Content-Type: application/json' \

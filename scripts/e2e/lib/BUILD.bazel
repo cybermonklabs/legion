@@ -601,6 +601,7 @@ filegroup(
         "dispatch-read.sh",
         "model-endpoint.sh",
         "operator-dispatch.sh",
+        "role-namespaces.sh",
         "tmux-deployment.sh",
         "tmux-proof.sh",
     ],

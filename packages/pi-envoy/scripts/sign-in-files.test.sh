@@ -7,19 +7,9 @@ root=$(cd -- "$here/../../.." && pwd)
 . "$root/bazel/sh/test-lib.sh"
 # shellcheck source=bazel/sh/sign-in-watch.sh
 . "$root/bazel/sh/sign-in-watch.sh"
+watch_also='/tmp/legion-smoke-*'
 test_dir=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/sign-in-files.XXXXXXXX")
 trap 'rm -rf -- "$test_dir"' EXIT
-
-btw_ended_by_term() (
-  eval "jq() {
-    [[ \$* != *'.replies | length'* ]] || {
-      $(end_by_term)
-    }
-    command jq \"\$@\"
-  }"
-  export -f jq
-  btw
-)
 
 btw() {
   local plugin=$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy
@@ -41,12 +31,21 @@ case " $* " in
   *" kill-session "*) echo '[]' >"$watch/given/sessions" ;;
 esac
 STANDIN
+  if [ -n "$term" ]; then
+    eval "jq() {
+      [[ \$* != *'.replies | length'* ]] || {
+        $(end_by_term)
+      }
+      command jq \"\$@\"
+    }"
+    export -f jq
+  fi
   env -u DISPATCH_AUTH_HEADER DISPATCH_SMOKE_ISSUE=CORE-1 ENVOY_URL=http://listener.example.test bash "$here/smoke-btw.sh"
 }
 
 registration_stall() {
   {
-    printf 'set -euo pipefail\nwatch=%q token_file=%q\n' "$watch" "$watch/given/token"
+    printf 'set -euo pipefail\ntoken_file=%q\n' "$watch/given/token"
     echo 'arm=list envoy_url=http://listener.example.test curl_connect_timeout=1 curl_max_time=1'
     echo 'listener_gets=0 listener_deletes=0'
     sed -n '/^scratch="$(mktemp/,/^fi$/p; /^list_sessions() {$/,/^}$/p; /^delete_session() {$/,/^}$/p' "$here/smoke-registration-stall.sh"
@@ -55,14 +54,9 @@ registration_stall() {
   bash "$watch/requests.sh"
 }
 
-for smoke in btw btw_ended_by_term registration_stall; do
-  for code in 200 401; do
-    [ "$smoke-$code" != btw_ended_by_term-401 ] || continue
-    watch_also='/tmp/legion-smoke-*'
-    watch_sign_in "$test_dir/$smoke-$code"
-    echo '[]' >"$watch/given/sessions"
-    echo "$code" >"$watch/given/status"
-    stand_in curl <<'STANDIN'
+prepare() {
+  echo '[]' >"$watch/given/sessions"
+  stand_in curl <<'STANDIN'
 code=$(<"$watch/given/status") out=/dev/stdout body='{}' args="$*"
 while (($#)); do
   case $1 in
@@ -84,13 +78,8 @@ esac
 printf '%s' "$body" >"$out"
 [[ $args != *'%{http_code}'* ]] || printf '%s' "$code"
 STANDIN
-    status=0
-    "$smoke" >"$watch/output" 2>&1 || status=$?
-    before=$FAIL
-    check "$smoke, answered $code: it ended as the answer says" "$(is "$((status != 0))" "$([ "$smoke-$code" = btw_ended_by_term-200 ] && echo 1 || echo "$((code != 200))")")"
-    [ "$smoke" != btw_ended_by_term ] || want_ended_by_term "$smoke"
-    want_no_sign_in_kept "$smoke, answered $code" "$([ "$smoke" = registration_stall ] && echo none || echo folder)"
-    [ "$FAIL" = "$before" ] || sed 's/^/    /' "$watch/output"
-  done
-done
+}
+
+for answer in 200 401 TERM; do count watched_run btw "$answer" folder btw; done
+for answer in 200 401; do count watched_run registration_stall "$answer" none registration_stall; done
 summary "no smoke keeps a sign-in in a saved folder"

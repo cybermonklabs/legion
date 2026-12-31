@@ -49,12 +49,15 @@ readonly fake=$tmp/fake bin=$tmp/bin
 export FAKE_DIR=$fake
 export LOADTEST_VM_ROOT=$tmp/root
 
+note_private() { cat "$tmp"/root/*/secrets >>"$tmp/private" 2>/dev/null || true; }
+
 cleanup() {
   pkill -f "$tmp/" 2>/dev/null || true
-  local kept
-  for kept in "$tmp"/root/*/secrets; do
-    [ ! -f "$kept" ] || "$REAL_RM" -rf -- "$(<"$kept")"
-  done
+  local private
+  note_private
+  while read -r private; do
+    [[ $private != /dev/shm/vm-* ]] || "$REAL_RM" -rf -- "$private"
+  done <"$tmp/private"
   "$REAL_RM" -rf -- "$tmp"
 }
 trap cleanup EXIT
@@ -768,6 +771,7 @@ write_fixtures() {
 }
 
 reset_fake() {
+  note_private
   rm -rf -- "$fake" "$tmp/root" "$remote"
   mkdir -p "$fake/db" "$tmp/root" "$remote"
   : >"$fake/actions.log"
@@ -831,6 +835,7 @@ restore_up() {
     mkdir -- "$tmp/snap"
     cp -a -- "$fake" "$tmp/root" "$remote" "$tmp/out" "$tmp/snap/"
   fi
+  note_private
   rm -rf -- "$fake" "$tmp/root" "$remote"
   cp -a -- "$tmp/snap/fake" "$tmp/snap/root" "$tmp/snap/remote" "$tmp/snap/out" "$tmp/"
   RC=0
@@ -969,6 +974,13 @@ run_vm down --config "$config"
 [ ! -e "$run_secrets" ] ||
   fail "down left the run's own directory on the load machine: $(ls -A "$run_secrets" | tr '\n' ' ')"
 pass "the step's tunnel presents the run's own OS Login key, put on the load machine at mode 600 before the tunnel started and removed from it by down, and takes the host key into the run's own known_hosts there"
+
+mkdir "$tmp/elsewhere"
+printf '%s\n' "$tmp/elsewhere" >"$(run_dir)/secrets"
+run_vm down --config "$config"
+((RC == 0)) || fail "down failed where the run's secrets file names a directory that vm.sh did not make: see the output above"
+[ -d "$tmp/elsewhere" ] || fail "down removed $tmp/elsewhere, a directory that vm.sh did not make"
+pass "down removes no directory that vm.sh did not make"
 }
 
 part_oslogin() {

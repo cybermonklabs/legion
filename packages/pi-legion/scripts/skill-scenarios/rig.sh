@@ -745,6 +745,9 @@ load_label() {
   [ -f "$P/pin-sha256" ] ||
     fail "label $1 has no pin-sha256, the digest of the archive its .omp-pin names, which rig_omp holds SKILL_SCENARIOS_OMP to: remove $P and run \`rig.sh profile $1 <checkout>\` again"
   pin_sha256=$(<"$P/pin-sha256")
+  [ ! -d "$P/cache" ] || [ -L "$P/cache" ] ||
+    fail "label $1 keeps the gateway's key in $P/cache, a directory that is saved with the work directory: remove $P and run \`rig.sh profile $1 <checkout>\` again"
+  restore_key_cache
   profile=$(<"$P/profile")
   RIG_TEXTS_BIN=${SKILL_SCENARIOS_TEXTS_BIN:-$work/label-texts/$(printf '%s' "$co" | sha256sum | cut -c1-16)}
   export RIG_TEXTS_BIN
@@ -885,12 +888,20 @@ route_model_standin() {
   mv "$file.new" "$file"
 }
 
+key_directory() {
+  local target
+  target=$(readlink -- "$1") && [[ $target =~ ^/dev/shm/skill-scenarios-key\.[A-Za-z0-9]+$ ]] && printf '%s\n' "$target"
+}
+
 # shellcheck disable=SC2329 # on_exit's trap runs it
 drop_unready_keys() {
-  local ready=$1 keys
+  local ready=$1 keys target
   shift
   [ ! -f "$ready" ] || return 0
-  for keys in "$@"; do rm -rf -- "$(readlink -f -- "$keys")" "$keys"; done
+  for keys in "$@"; do
+    ! target=$(key_directory "$keys") || rm -rf -- "$target"
+    rm -rf -- "$keys"
+  done
 }
 
 checkout_commit() {
@@ -1235,13 +1246,14 @@ key_command_file() {
 }
 
 restore_key_cache() {
-  [ ! -L "$P/cache" ] || mkdir -p -m 0700 -- "$(readlink -- "$P/cache")" ||
+  local target
+  [ -L "$P/cache" ] || return 0
+  target=$(key_directory "$P/cache") && mkdir -p -m 0700 -- "$target" ||
     fail "could not make the private directory in /dev/shm that $P/cache names for the gateway's key"
 }
 
 fresh_gateway_key() {
   local cache=$P/cache/hawk-token.key kept_until='' deadline=$((EPOCHSECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
-  restore_key_cache
   "$P/key/hawk-token" >/dev/null || fail "the gateway's key command gave no key; see $P/key/hawk-token.log"
   [ ! -s "$cache" ] || read -r kept_until _ <"$cache"
   [ "${kept_until:-0}" -lt "$deadline" ] || return 0
@@ -2128,6 +2140,9 @@ judge_profiles() {
   mkdir -p "$dir"
   exec 9>"$dir.lock"
   flock 9
+  for kind in ste bare; do
+    [ ! -d "$dir/$kind/cache" ] || [ -L "$dir/$kind/cache" ] || rm -f -- "$dir/ready"
+  done
   if [ ! -f "$dir/ready" ]; then
     on_exit "$(printf 'drop_unready_keys %q %q %q %q %q' "$dir/ready" "$dir"/{ste,bare}/{model-key,cache})"
     [ -f "$root/skills/asd-ste100/SKILL.md" ] || fail "$root has no skills/asd-ste100, the judge's one skill"
@@ -2193,9 +2208,8 @@ judge_keys() {
   fi
   # shellcheck disable=SC2016 # the key command's own text, which expands when it runs
   (umask 077 && printf '#!/bin/sh\nkey=$(cat %s) && [ -n "$key" ] && printf "%%s\\n" "$key"\n' "$read_from" >"$keys/anthropic-key")
-  chmod 0700 "$keys/anthropic-key"
-  sed "s#!exec $host_command\"#!exec /opt/key/anthropic-key\"#g" "$agent/models.yml" >"$keys/models.yml"
-  if ! grep -q '!exec /opt/key/anthropic-key"' "$keys/models.yml" || grep -qF "$host_command" "$keys/models.yml"; then
+  sed "s#!exec $host_command\"#!exec /bin/sh /opt/key/anthropic-key\"#g" "$agent/models.yml" >"$keys/models.yml"
+  if ! grep -q '!exec /bin/sh /opt/key/anthropic-key"' "$keys/models.yml" || grep -qF "$host_command" "$keys/models.yml"; then
     fail "judge-omp: $agent/models.yml does not name the key command $host_command"
   fi
   [ -z "${key_file:-}" ] || printf '%s\n' "$key_file"

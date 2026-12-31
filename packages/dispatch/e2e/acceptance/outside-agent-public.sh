@@ -86,11 +86,11 @@ secrets=$(mktemp -d -p /dev/shm outside-agent-public.XXXXXX) || secrets=''
 [ -z "$secrets" ] || work=$(mktemp -d "${TMPDIR:-/tmp}/outside-agent-public.XXXXXX") || work=''
 home="$work/home"
 session_dir=''
-if [ -n "$work" ]; then
-  mkdir -p "$home/.config" "$work/outside-e2e-$nonce"
-  ln -s "$secrets" "$home/.config/legion"
-  session_dir=$(cd "$work/outside-e2e-$nonce" && pwd -P)
+if [ -n "$work" ] && ! { mkdir -p "$home/.config" "$work/outside-e2e-$nonce" && ln -s "$secrets" "$home/.config/legion"; }; then
+  rm -rf "$work"
+  work=''
 fi
+[ -z "$work" ] || session_dir=$(cd "$work/outside-e2e-$nonce" && pwd -P)
 tools_problem=''
 [ -z "$work" ] || tools_problem=$(real_tools "$work/tools" bun omp tmux)
 
@@ -170,7 +170,7 @@ want1="@sjawhar/pi-envoy ${version:-<OUTSIDE_PI_ENVOY_VERSION>} installed by omp
 if [ -z "$target" ] && [ -z "$version" ]; then
   row P1 "$want1" "OUTSIDE_PI_ENVOY_VERSION is unset" UNKNOWN
 elif [ -z "$work" ]; then
-  row P1 "$want1" "mktemp -d made no scratch directory" UNKNOWN
+  row P1 "$want1" "mktemp -d made no scratch directory, or none in /dev/shm for the sign-in" UNKNOWN
 elif problem=$(tool_problem omp bun) && [ -n "$problem" ]; then
   row P1 "$want1" "$problem" UNKNOWN
 elif [ -n "$tools_problem" ]; then

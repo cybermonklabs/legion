@@ -139,7 +139,7 @@ describe("judge-omp command policy", () => {
     ]);
     expect(readFileSync(path.join(dir, "out.txt"), "utf8")).toBe("exit=137\n");
     const keys = keyDirectory(docker.calls().find(([command]) => command === "run") ?? []);
-    expect(keys).toStartWith("/dev/shm/");
+    expect(keys).toStartWith("/dev/shm/skill-scenarios-judge.");
     expect(existsSync(keys)).toBe(false);
   });
 

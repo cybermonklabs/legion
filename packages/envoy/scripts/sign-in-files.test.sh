@@ -37,6 +37,7 @@ google_steps() (
   k7_consumer_file_url() { printf 'file://%s' "$1"; }
   k7_consumer_say() { :; }
   timeout() { shift && "$@"; }
+  bash() { command bash "$@" || echo "$?" >"$watch/given/gcloud-step"; }
   if [ -n "$term" ]; then
     eval "gcloud() {
       command gcloud \"\$@\"
@@ -49,30 +50,22 @@ google_steps() (
   export GOOGLE_LOGIN K7_CONSUMER_WORK_DIR=$watch/kept/work K7_CONSUMER_GCLOUD_SECRET=GOOGLE_LOGIN \
     K7_CONSUMER_GWS_READ_SECRET=GOOGLE_LOGIN K7_CONSUMER_GWS_ADMIN_SECRET=GOOGLE_LOGIN K7_CONSUMER_TIER_KEY=key K7_DOTFILES=$watch/given
   k7_consumer_google_steps
+  exit "$(cat "$watch/given/gcloud-step" 2>/dev/null || echo 0)"
 )
 
-tool() {
-  local name=$1 folders=$2 answer status term what
-  for answer in "${@:3}"; do
-    term='' what="$name, answered $answer"
-    [ "$answer" != TERM ] || term=1 what="$name, ended by SIGTERM"
-    watch_sign_in "$test_dir/$name-$answer"
-    stand_in_curl
-    stand_in az <<<'grep -rqF -- "$sign_in" "$(dirname -- "$AZURE_CONFIG_DIR")" && echo signed >>"$watch/calls"; [[ $(<"$watch/given/status") == 200 ]]'
-    stand_in gcloud <<<'grep -qF -- "$sign_in" "$CLOUDSDK_AUTH_ACCESS_TOKEN_FILE" && echo signed >>"$watch/calls"; [[ $(<"$watch/given/status") == 200 ]]'
-    stand_in pulumi <<<'exit 1'
-    stand_in agent-secrets <<<'exit 1'
-    export DISPATCH_TOKEN_FILE=$watch/given/token DISPATCH_URL=http://dispatch.example.test
-    echo '{}' >"$watch/given/answer"
-    echo "${answer/TERM/200}" >"$watch/given/status"
-    "$name" >"$watch/output" 2>&1 && status=0 || status=$?
-    [ -z "$term" ] || want_ended_by_term "$what"
-    want_no_sign_in_kept "$what (exit $status)" "$folders"
-  done
+prepare() {
+  stand_in_curl
+  stand_in az <<<'grep -rqF -- "$sign_in" "$(dirname -- "$AZURE_CONFIG_DIR")" && echo signed >>"$watch/calls"; [[ $(<"$watch/given/status") == 200 ]]'
+  stand_in gcloud <<<'grep -qF -- "$sign_in" "$CLOUDSDK_AUTH_ACCESS_TOKEN_FILE" && echo signed >>"$watch/calls"; [[ $(<"$watch/given/status") == 200 ]]'
+  stand_in pulumi <<<'exit 1'
+  stand_in agent-secrets <<<'exit 1'
+  export DISPATCH_TOKEN_FILE=$watch/given/token DISPATCH_URL=http://dispatch.example.test
+  echo '{}' >"$watch/given/answer"
 }
 
-tool export_read none 200 503
-tool listener_probe none 200 503
-tool azure_login folder 200 503 TERM
-tool google_steps folder 200 503 TERM
+for answer in 200 503; do count watched_run export_read "$answer" none export_read; done
+for answer in unusable 503; do count watched_run listener_probe "$answer" none listener_probe; done
+for tool in azure_login google_steps; do
+  for answer in 200 503 TERM; do count watched_run "$tool" "$answer" folder "$tool"; done
+done
 summary "no Envoy tool keeps a sign-in in a saved folder"

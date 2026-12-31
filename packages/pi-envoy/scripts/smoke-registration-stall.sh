@@ -172,7 +172,9 @@ cleanup() {
   [[ -z "$scratch" ]] || rm -rf "$scratch"
   return "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/smoke-registration-stall-${arm}.XXXXXX")"
 readonly fixture_log="${scratch}/fixture.log"
