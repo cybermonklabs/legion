@@ -693,19 +693,15 @@ export function unsubscribeArtifactRequest(id: string, sessionId: string): Write
 }
 
 export function revokeMachineLoginRequest(credentialId: string): WriteRequest<void> {
-  return {
-    method: "DELETE",
-    path: routeUrl("/api/v2/machine-logins/{id}", { id: credentialId }),
-    underKey: true,
-  };
+  return writeRequest("delete", "/api/v2/machine-logins/{id}", {
+    id: credentialId,
+  }) as WriteRequest<void>;
 }
 
 export function revokeSignInRequest(signInId: string): WriteRequest<void> {
-  return {
-    method: "DELETE",
-    path: routeUrl("/api/v2/me/signins/{id}", { id: signInId }),
-    underKey: true,
-  };
+  return writeRequest("delete", "/api/v2/me/signins/{id}", {
+    id: signInId,
+  }) as WriteRequest<void>;
 }
 
 export function revokeCredentialGrantRequest(grantId: string): WriteRequest<void> {
