@@ -785,6 +785,9 @@ func (s *Server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 		return model.Actor{}, false, Errorf(apicode.OIDCIssuerUnavailable,
 			"the service-account token issuer cannot be reached; try again in a minute")
 	}
+	if errors.Is(err, oidc.ErrCancelled) {
+		return model.Actor{}, false, fmt.Errorf("verify the service-account token: %w", r.Context().Err())
+	}
 	if err != nil {
 		reason := oidc.Reason(err)
 		// The class only. The error carries the token's own unverified iss and

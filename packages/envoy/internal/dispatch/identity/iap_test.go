@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -76,6 +77,18 @@ func TestIAPIdentityAdmitsAMemberAndRecordsThem(t *testing.T) {
 	}
 	if _, found := rig.people.get("a.person@example.com"); !found {
 		t.Errorf("the member was not recorded: %#v", rig.people.people)
+	}
+}
+
+func TestAnIAPSignInWhoseRequestEndedIsNotRefused(t *testing.T) {
+	rig := newIAPRig(t)
+	rig.keys.HoldKeys(t)
+	ended, end := context.WithCancel(t.Context())
+	end()
+	request := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ended)
+	request.Header.Set(IAPAssertionHeader, rig.assertion(t, rig.signing, "example.com", nil))
+	if email, err := rig.identity.Login(request); !errors.Is(err, context.Canceled) || errors.Is(err, ErrNoIdentity) {
+		t.Fatalf("Login of a request that ended while the keys were read = %q, %v; want its cancellation and no refusal", email, err)
 	}
 }
 

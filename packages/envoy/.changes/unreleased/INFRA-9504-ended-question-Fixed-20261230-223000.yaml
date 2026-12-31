@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A request that ends while Dispatch still reads the keys of its caller's issuer no longer counts as
+  a refusal of its credential. A Kubernetes service account got `401 OIDC_TOKEN_INVALID` and a
+  sign-in through Identity-Aware Proxy got `401 NO_IDENTITY`, although the token could be good. Both
+  now get a `500`, as each other read gets that the 10-minute limit of a request cuts off.
+time: 2026-12-30T22:30:00Z
+custom:
+  Issue: INFRA-9504

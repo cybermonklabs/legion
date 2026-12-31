@@ -563,6 +563,80 @@ func (l *lateBroker) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
+func answeredAtTheRunLimit(t *testing.T, rig *testserver.BrokerTokenRig, fake *clocktest.Fake, request *http.Request, hold, awaitQuestion func()) *httptest.ResponseRecorder {
+	t.Helper()
+	runs := clocktest.New(apitest.FakeClockEpoch)
+	rig.Served.Deps.RunLimitClock = runs
+	limit := apitest.FakeClockEpoch.Add(contracts.IdempotencyRunLimit)
+	late := endLate(t, request, 1, func() {
+		hold()
+		fake.Advance(revokedWithin)
+	})
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.Serve(late) }()
+	awaitQuestion()
+	runs.Set(limit.Add(-time.Nanosecond))
+	select {
+	case early := <-answered:
+		t.Fatalf("the write answered %d %s before its run limit", early.Code, early.Body)
+	default:
+	}
+	runs.Set(limit)
+	return testwait.Receive(t, "the write to end at its run limit", answered)
+}
+
+func TestALateQuestionStillOpenAtTheRunLimitRefusesNoCaller(t *testing.T) {
+	t.Parallel()
+	t.Run("a broker token", func(t *testing.T) {
+		t.Parallel()
+		const token = "a-token-asked-at-the-limit"
+		fake := clocktest.New(time.Now())
+		var held atomic.Bool
+		asked, release := make(chan struct{}, 1), make(chan struct{})
+		defer close(release)
+		rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake}, func(options *ciphertoken.Options) {
+			options.Now, options.HTTP = fake.Now, &http.Client{Transport: apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if held.Load() {
+					asked <- struct{}{}
+					<-release
+				}
+				return http.DefaultTransport.RoundTrip(r)
+			})}
+		})
+		caller := testserver.NewBrokerCaller(t)
+		rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
+		issue := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Late").Issue
+		request := caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", token, map[string]any{"body": "Sent late."})
+		ended := answeredAtTheRunLimit(t, rig, fake, request, func() { held.Store(true) }, func() {
+			testwait.Receive(t, "the late question to reach the broker", asked)
+		})
+		if ended.Code != http.StatusServiceUnavailable || apitest.ResponseCode(t, ended) != "BROKER_UNAVAILABLE" {
+			t.Errorf("the write whose question the run limit ended: %d %s, want 503 BROKER_UNAVAILABLE", ended.Code, ended.Body)
+		}
+	})
+	t.Run("a service account", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(time.Now())
+		issuer := apitest.NewServiceTokenIssuer(t)
+		verifier := &struct{ core.ServiceTokenVerifier }{issuer.Verifier(t)}
+		keysUnread := issuer.DiscoveredVerifier(t)
+		rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake, Oidc: verifier, SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}}})
+		request := httptest.NewRequest(http.MethodPost, "/api/v2/session-moves/assign",
+			strings.NewReader(`{"session_id":"`+apitest.BrokerTestSession+`","sandbox_uid":"019a0000-1234-7000-8000-000000000004","person":"alice","generation":"2026-12-21T14:25:00Z"}`))
+		request.Header = apitest.WithBearer(issuer.MintAs(t, apitest.SessionMoveWatch))
+		request.Header.Set("Content-Type", "application/json")
+		ended := answeredAtTheRunLimit(t, rig, fake, request, func() {
+			issuer.HoldKeys(t)
+			verifier.ServiceTokenVerifier = keysUnread
+		}, func() {
+			testwait.Eventually(t, "the late question to wait for the issuer's keys", func() bool { return issuer.JWKSFetches() == 2 })
+		})
+		if ended.Code != http.StatusInternalServerError || apitest.ResponseCode(t, ended) != "INTERNAL" {
+			t.Errorf("the write whose question the run limit ended: %d %s, want 500 INTERNAL", ended.Code, ended.Body)
+		}
+	})
+}
+
 // The second question of a write whose body ends late is in the request's one observation, and the
 // wait for the client's body is not.
 //

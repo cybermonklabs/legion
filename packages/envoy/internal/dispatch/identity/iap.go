@@ -41,6 +41,8 @@ func (i IAPIdentity) verify(r *http.Request) (string, oidc.Claims, error) {
 	switch {
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		return "", oidc.Claims{}, fmt.Errorf("%w: %w", ErrSignInUnavailable, err)
+	case errors.Is(err, oidc.ErrCancelled):
+		return "", oidc.Claims{}, fmt.Errorf("verify the IAP assertion: %w", r.Context().Err())
 	case errors.As(err, &expired):
 		claims = expired.Claims
 	case err != nil:
