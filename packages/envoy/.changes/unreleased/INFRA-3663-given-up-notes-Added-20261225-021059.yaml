@@ -27,7 +27,12 @@ body: |-
     process holds the publisher hold, or the record failed) it gives back at once with a negative
     acknowledgement, so the next pass takes it again. It makes the durable from its declared row when the
     stream lacks it, starting at the stream's first message, so a stream the topology Job made
-    again empty after a whole-store loss is read from its start.
+    again empty after a whole-store loss is read from its start. While the hub holds no
+    kept-notices stream, as before the topology Job of this release runs or after a whole-store
+    loss, the pass takes nothing and counts as no failure, so it neither probes the outbox's
+    connection nor backs the holder off; the first such pass since a take last succeeded logs
+    `dispatch outbox: the hub holds no kept-notices stream, so no kept notice is taken until the
+    topology Job makes it` at Warn.
   - Each given-up notice becomes one row of `outbox_role_given_up_notes`, unique by its stretch: the
     role, the lane's keep time, the notice's `reason`, the stretch's sequences, the store times of
     its first and last messages, read at their sequences when the notification stream still holds

@@ -227,7 +227,7 @@ When Dispatch holds no position for `dispatch-ci-copies`, or its `stream_epoch` 
 4. Roll Dispatch. It takes the durable from the stream's first message; an expiry notice the previous release already recorded from the old subject records nothing again.
 5. Do not roll a shared listener back past this release while this Dispatch runs: an older listener writes no notice Dispatch reads.
 
-After a whole-store loss the same order holds: the topology Job makes the stream again, empty, with its durable; until then listeners store no notice there and retry. Dispatch makes the durable from its row if the Job made the stream without it.
+After a whole-store loss the same order holds: the topology Job makes the stream again, empty, with its durable; until then listeners store no notice there and retry. Dispatch makes the durable from its row if the Job made the stream without it. While the stream is missing, Dispatch's expiry pass takes no notice and logs `dispatch outbox: the hub holds no kept-notices stream` once at Warn; its publishing and handover go on as before.
 
 ## Recreating a listener's durable
 

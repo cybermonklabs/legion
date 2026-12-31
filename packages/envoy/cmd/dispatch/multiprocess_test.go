@@ -75,6 +75,7 @@ import (
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func (p *dispatchPair) startEach(t *testing.T, envA, envB map[string]string) {
@@ -1353,12 +1354,38 @@ func sampleOutboxPublisher(ctx context.Context, pair *dispatchPair, span time.Du
 
 func startOutboxPair(t *testing.T) *dispatchPair {
 	t.Helper()
-	pair := startPair(t, nil)
+	return startOutboxPairOn(t, newPair(t))
+}
+
+// startOutboxPairOn starts both processes of pair, and logs their output when the test fails.
+func startOutboxPairOn(t *testing.T, pair *dispatchPair) *dispatchPair {
+	t.Helper()
+	pair.start(t, nil)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("A's output:\n%s\nB's output:\n%s", pair.a.Output.String(), pair.b.Output.String())
 		}
 	})
+	return pair
+}
+
+// newKeptNoticesPair is a pair whose hub holds the kept-notices stream and Dispatch's durable when
+// kept is true, as after the topology Job made them, and neither when it is false, as before that
+// Job runs a release that declares them. It fails the test when the hub's state is not the one
+// asked for.
+func newKeptNoticesPair(t *testing.T, kept bool) *dispatchPair {
+	t.Helper()
+	pair := newPair(t)
+	_, js := streamCheckBus(t, pair.nats)
+	if kept {
+		if err := envoybustest.ProvisionKeptNotices(js, 1); err != nil {
+			t.Fatalf("provision the kept-notices stream and Dispatch's durable: %v", err)
+		}
+	}
+	_, err := js.StreamInfo(topology.KeptNoticesStream)
+	if absent := errors.Is(err, natsgo.ErrStreamNotFound); absent == kept || (err != nil && !absent) {
+		t.Fatalf("read the pair's kept-notices stream: %v; want it held %t", err, kept)
+	}
 	return pair
 }
 
@@ -2007,31 +2034,40 @@ func TestNATSTapFindsAnEnvelopeAcrossInterleavedConnections(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
+//
+// It runs one pair on a hub with no kept-notices stream, as production runs until the topology Job
+// of a release that declares the stream makes it, and one on a hub that holds it: the expiry pass
+// must not hold up the handover in either.
 func TestAPublisherCutFromNATSHandsOverWithin10Seconds(t *testing.T) {
 	t.Parallel()
-	dispatchSlots.reserve(t, 2)
-	pair := startOutboxPair(t)
-	scene := newOutboxScene(t, pair, 3, 1, 1)
-	t.Run("cut", func(t *testing.T) {
-		publisher, _ := waitForPublisher(t, pair)
-		proxy := pair.proxy(publisher)
-		defer proxy.Restore()
-		scene.handOver(t, publisher, "its NATS connection was cut", proxy.Cut)
-	})
-	if t.Failed() {
-		return
-	}
-	t.Run("silent cut", func(t *testing.T) {
-		publisher, _ := waitForPublisher(t, pair)
-		standby := pair.other(publisher)
-		reading := testwait.ReadingContext(t)
-		testwait.Until(t, "the standby reconnecting to NATS", func() (string, bool) {
-			return standby.natsReading(reading)
+	for _, kept := range []bool{false, true} {
+		t.Run(fmt.Sprintf("kept-notices stream %t", kept), func(t *testing.T) {
+			t.Parallel()
+			dispatchSlots.reserve(t, 2)
+			pair := startOutboxPairOn(t, newKeptNoticesPair(t, kept))
+			scene := newOutboxScene(t, pair, 3, 1, 1)
+			t.Run("cut", func(t *testing.T) {
+				publisher, _ := waitForPublisher(t, pair)
+				proxy := pair.proxy(publisher)
+				defer proxy.Restore()
+				scene.handOver(t, publisher, "its NATS connection was cut", proxy.Cut)
+			})
+			if t.Failed() {
+				return
+			}
+			t.Run("silent cut", func(t *testing.T) {
+				publisher, _ := waitForPublisher(t, pair)
+				standby := pair.other(publisher)
+				reading := testwait.ReadingContext(t)
+				testwait.Until(t, "the standby reconnecting to NATS", func() (string, bool) {
+					return standby.natsReading(reading)
+				})
+				proxy := pair.proxy(publisher)
+				defer proxy.Restore()
+				scene.handOver(t, publisher, "its NATS connection went silent", proxy.Freeze)
+			})
 		})
-		proxy := pair.proxy(publisher)
-		defer proxy.Restore()
-		scene.handOver(t, publisher, "its NATS connection went silent", proxy.Freeze)
-	})
+	}
 }
 
 func (s *outboxScene) handOver(t *testing.T, publisher *dispatchProcess, what string, cut func()) {

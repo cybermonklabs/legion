@@ -198,6 +198,10 @@ type Outbox struct {
 	// durable is missing and cannot be created on its connection (bus.ErrKeptNoticesDurableUncreatable),
 	// so the report names the topology Job once and not on every pass; a pull that succeeds clears it.
 	keptDurableUncreatable atomic.Bool
+	// keptStreamAbsent is set once the expiry pass has found that the hub holds no kept-notices
+	// stream (bus.ErrKeptNoticesUnavailable), so the report is made once and not on every pass; a
+	// pull that succeeds clears it.
+	keptStreamAbsent atomic.Bool
 }
 
 // New returns an outbox for deps, with an instance id of its own. Run starts it. It runs the

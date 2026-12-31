@@ -498,7 +498,8 @@ func TestAKeptNoticeRecordedBeforeACrashIsRecordedOnceWhenDeliveredAgain(t *test
 }
 
 // TestDispatchTakesNoticesFromAKeptNoticesStreamRecreatedEmpty records a notice, then loses the
-// whole kept-notices stream. While the stream is missing a pass fails and records nothing. The
+// whole kept-notices stream. While the stream is missing a pass finds nothing to take: it reports
+// neither a failure nor a full read, twice in a row, and records nothing. The
 // topology Job then makes the stream again, empty, from its row - with its durable in one row and
 // without it in the other, where Dispatch makes the durable from the row - and a listener stores a
 // new notice. Dispatch must take it at the new stream's first message and record it, and must not
@@ -518,8 +519,14 @@ func TestDispatchTakesNoticesFromAKeptNoticesStreamRecreatedEmpty(t *testing.T) 
 			if err := js.DeleteStream(topology.KeptNoticesStream); err != nil {
 				t.Fatalf("lose the kept-notices stream: %v", err)
 			}
-			if _, failed := run.outbox.passKeptExpiries(context.Background(), unfenced{}); !failed {
-				t.Fatal("a pass with no kept-notices stream reported no failure")
+			recorded := len(recordedNotes(t, run.rig))
+			for i := range 2 {
+				if full, failed := run.outbox.passKeptExpiries(context.Background(), unfenced{}); full || failed {
+					t.Fatalf("pass %d with no kept-notices stream reported full %t, failed %t; want neither: a missing stream holds nothing to take", i+1, full, failed)
+				}
+			}
+			if got := len(recordedNotes(t, run.rig)); got != recorded {
+				t.Fatalf("the passes with no kept-notices stream left %d notes recorded, want the %d before them", got, recorded)
 			}
 			config := run.rig.client.JS()
 			for _, row := range topology.Declared() {

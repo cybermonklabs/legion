@@ -3953,7 +3953,11 @@ did not record, because the publisher hold is another process's, the record fail
 out of time, it gives back to the durable at once (a negative acknowledgement), so the next pass,
 its own or the new holder's, takes it again. A durable the stream lacks,
 as after the topology Job recreated a lost stream without it, Dispatch makes from the row
-(`bus.Client.EnsureKeptNoticesDurable`); it starts at the stream's first message. It passes over an
+(`bus.Client.EnsureKeptNoticesDurable`); it starts at the stream's first message. A hub with no
+kept-notices stream at all, as before the topology Job of a release that declares it runs or after a
+whole-store loss, holds nothing to take: the pass is no failure there, so it neither probes the
+outbox's connection nor backs the holder off, and a cut publisher's hold goes over within the same
+10 s as with the stream (`TestAPublisherCutFromNATSHandsOverWithin10Seconds`). It passes over an
 expiry notice whose role is no valid role name, that was stored on another role's expiry subject,
 whose event was never routed to that role, or that does not name that event's copy: the notice's
 sequence is past the notification stream's last; the message there, read by its sequence, is on
