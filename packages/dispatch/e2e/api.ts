@@ -1159,12 +1159,12 @@ export function createBroadcast(
   return post("/api/v1/broadcasts", { body: input }, options);
 }
 
-export function listBroadcasts(options: ApiOptions = {}) {
-  return get("/api/v1/broadcasts", {}, options);
+export async function listBroadcasts(options: ApiOptions = {}) {
+  return (await get("/api/v2/broadcasts", {}, options)).items ?? [];
 }
 
 export function getBroadcast(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/broadcasts/{id}", { params: { id } }, options);
+  return get("/api/v2/broadcasts/{id}", { params: { id } }, options);
 }
 
 export async function listIssueMessages(issue: string, options: ApiOptions = {}) {

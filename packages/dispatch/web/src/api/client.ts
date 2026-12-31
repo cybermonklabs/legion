@@ -1985,12 +1985,12 @@ export class DispatchApiClient {
     return this.post("/api/v1/broadcasts", {}, input, bounds);
   }
 
-  listBroadcasts() {
-    return this.read("/api/v1/broadcasts", {});
+  async listBroadcasts() {
+    return (await this.read("/api/v2/broadcasts", {})).items ?? [];
   }
 
   getBroadcast(id: string) {
-    return this.read("/api/v1/broadcasts/{id}", { id });
+    return this.read("/api/v2/broadcasts/{id}", { id });
   }
 
   createMessageDelivery(id: string, delivery: "btw" | "aside" | "steer", bounds: WriteBounds) {
