@@ -131,15 +131,15 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			}
 		}
 		if len(refused) > 0 {
-			removed, revision, err := d.registry.RemoveTopics(ctx, sessionID, refused, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+			removal, err := d.registry.RemoveTopics(ctx, sessionID, refused, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
 			if err != nil {
 				return unavailable("remove the stored topics of a private project", err)
 			}
-			if len(removed) > 0 {
+			if len(removal.Taken) > 0 {
 				logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
-					slog.String("session_id", sessionID), slog.Any("topics", removed))
+					slog.String("session_id", sessionID), slog.Any("topics", removal.Taken))
 			}
-			if err := keepNewerTopics(ctx, d, hold, held, removed, revision); err != nil {
+			if err := keepNewerTopics(ctx, d, hold, held, removal); err != nil {
 				return unavailable("keep the topics of a newer registration", err)
 			}
 		}
@@ -226,25 +226,28 @@ func newerEntry(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held 
 	return entry, err != nil || found && !(held.entry.SameRegistration(entry) && !leavesOut(entry.TokenProjects().Received(), hold.projects)), err
 }
 
-func keepNewerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, removed []string, revision uint64) error {
+func keepNewerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, removal *store.TopicRemoval) error {
+	defer func() { removal.End() }()
 	for {
-		kept, err := newerTopics(ctx, d, hold, held, removed)
+		kept, err := newerTopics(ctx, d, hold, held, removal.Taken)
 		if len(kept) == 0 {
 			return err
 		}
-		restored, restoreErr := d.registry.RestoreTopics(ctx, hold.sessionID, kept, revision,
-			sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
-		if err != nil || restoreErr != nil || !restored {
+		restored, restoreErr := removal.Restore(ctx, kept, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+		if err != nil || restoreErr != nil || len(restored) == 0 {
 			return errors.Join(err, restoreErr)
 		}
-		still, err := newerTopics(ctx, d, hold, held, kept)
-		removed = slices.DeleteFunc(slices.Clone(kept), func(topic string) bool { return slices.Contains(still, topic) })
-		if err != nil || len(removed) == 0 {
+		still, err := newerTopics(ctx, d, hold, held, restored)
+		leaving := slices.DeleteFunc(restored, func(topic string) bool { return slices.Contains(still, topic) })
+		if err != nil || len(leaving) == 0 {
 			return err
 		}
-		if removed, revision, err = d.registry.RemoveTopics(ctx, hold.sessionID, removed, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused")); err != nil {
+		again, err := d.registry.RemoveTopics(ctx, hold.sessionID, leaving, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+		if err != nil {
 			return err
 		}
+		removal.End()
+		removal = again
 	}
 }
 

@@ -70,6 +70,7 @@ go_test(
         "interest_markers_hooks_test.go",
         "interest_markers_test.go",
         "interest_markers_unread_test.go",
+        "interest_restore_test.go",
         "interest_test.go",
         "interest_view_test.go",
         "interest_window_test.go",

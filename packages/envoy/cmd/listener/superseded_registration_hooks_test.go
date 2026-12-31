@@ -222,6 +222,7 @@ func TestARefusedRegistrationTakesNothingFromANewerOne(t *testing.T) {
 		{"ordinary, the same person's, stored once the refused one is judged", false, onceJudged, samePerson, false},
 		{"ordinary, the same person's, stored once the refused one is about to remove a topic", false, beforeRowWrite, samePerson, false},
 		{"ordinary, a role claim with the same projects, stored once the refused one is judged", false, onceJudged, roleClaim, false},
+		{"ordinary, a role claim with the same projects, stored once the refused one has removed a topic", false, afterRowWrite, roleClaim, false},
 		{"edge, the same person's, stored once the refused one is judged", true, onceJudged, samePerson, false},
 		{"edge, the same person's, whose entry is not written yet", true, beforeEntryWrite, samePerson, false},
 		{"edge, a role claim, whose entry is not written yet", true, beforeEntryWrite, roleClaim, false},
@@ -258,7 +259,7 @@ func TestARefusedRegistrationTakesNothingFromANewerOne(t *testing.T) {
 				}
 			}
 			first, second := refuse, proceed
-			if !slices.Contains([]racePoint{whileJudged, onceJudged, afterEntryWrite, beforeRowWrite}, row.point) {
+			if !slices.Contains([]racePoint{whileJudged, onceJudged, afterEntryWrite, beforeRowWrite, afterRowWrite}, row.point) {
 				first, second = proceed, refuse
 			}
 			arm := c.runAt(t, row.point, func() {
@@ -301,6 +302,74 @@ func TestARefusedRegistrationTakesNothingFromANewerOne(t *testing.T) {
 				relayed = append(relayed, record)
 			}
 			requireFrames(t, c.standIn.receive(t, len(relayed)), relayed...)
+			c.requireNone(t)
+		})
+	}
+}
+
+// TestATopicStoredAgainIsOneThatTheSessionMayRead: a session follows INFRA's and PRIV's records, and a
+// registration of it with a token for INFRA alone is refused and removes PRIV's topic. The session
+// leaves PRIV with a newer registration before the topic is stored again, or with a role claim right
+// after it was, for a claim whose token named both. It follows PRIV no more, and none of PRIV's
+// records reach it.
+func TestATopicStoredAgainIsOneThatTheSessionMayRead(t *testing.T) {
+	t.Parallel()
+	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
+	private := contracts.DispatchRecordTopicPrefix + "PRIV."
+	type request func(t *testing.T, c *accessCase) *httptest.ResponseRecorder
+	register := func(t *testing.T, c *accessCase) *httptest.ResponseRecorder {
+		return c.rig.subscribe(t, c.token(own...), accessSession, c.topics(own...)...)
+	}
+	claim := func(projects []string) request {
+		return func(t *testing.T, c *accessCase) *httptest.ResponseRecorder { return c.claim(t, c.token(projects...)) }
+	}
+	for _, row := range []struct {
+		name  string
+		newer []request
+	}{
+		{"the session has left the project before the topic is stored again", []request{register}},
+		{"the session leaves the project once the topic is stored again", []request{claim(both), claim(own)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := newPrivateAccessCase(t, 20*time.Millisecond)
+			var armed atomic.Bool
+			made := 0
+			rows := &bucketWriteProbe{after: func(write observedBucketWrite) {
+				if !armed.Load() || write.key != accessSession || made == len(row.newer) ||
+					strings.Contains(string(write.value), private) != (made == 1) {
+					return
+				}
+				made++
+				c.rig.harness.sessionClock.Advance(time.Millisecond)
+				requireStatus(t, row.newer[made-1](t, c), http.StatusOK, "the newer registration or claim")
+			}}
+			registry, err := store.Open(t.Context(), c.rig.harness.client.Conn, store.WithReplicas(1), store.WithBucketWrap(rows.wrap))
+			if err != nil {
+				t.Fatalf("open the listener's interest registry: %v", err)
+			}
+			t.Cleanup(registry.StopWatch)
+			c.rig.deps.registry = registry
+			c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+			c.registerForProof(t, both...)
+			c.requireNone(t)
+
+			armed.Store(true)
+			c.rig.harness.sessionClock.Advance(time.Millisecond)
+			refused := c.rig.subscribe(t, c.token(own...), accessSession, c.topics(both...)...)
+
+			requireStatus(t, refused, http.StatusForbidden, "the registration that asks for a project its token does not name")
+			if made != len(row.newer) {
+				t.Fatalf("the session sent %d of its %d newer requests", made, len(row.newer))
+			}
+			c.requireStoredProjects(t, own...)
+			interest, _, err := registry.FromLeader(testwait.Context(t), accessSession)
+			if err != nil || slices.ContainsFunc(interest.Topics, func(topic string) bool { return strings.HasPrefix(topic, private) }) {
+				t.Fatalf("the session follows %v (%v), want none of PRIV's topics", interest.Topics, err)
+			}
+			record := c.record(t, "INFRA", true)
+			c.record(t, "PRIV", true)
+			requireFrames(t, c.standIn.receive(t, 1), record)
 			c.requireNone(t)
 		})
 	}

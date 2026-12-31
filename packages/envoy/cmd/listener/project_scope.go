@@ -894,29 +894,30 @@ func (d *listenerDeps) removeGithubTopics(ctx context.Context, sessionID string,
 	removeCtx, cancel := context.WithTimeout(ctx, listenerSendRequestBudget)
 	defer cancel()
 	sent := sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune")
-	removed, revision, err := d.registry.RemoveTopics(removeCtx, sessionID, leaving, sent)
+	removal, err := d.registry.RemoveTopics(removeCtx, sessionID, leaving, sent)
 	if err != nil {
 		return nil, err
 	}
-	left, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removed, revision, sent)
+	defer removal.End()
+	left, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, sent)
 	recordFollowedTopics(removeCtx, d, sessionID, sent, logger)
 	d.consumers.refollow(ctx, d, sessionID)
 	return left, err
 }
 
-func (d *listenerDeps) keepGithubTopicsAllowedSince(ctx context.Context, sessionID string, removed []string, revision uint64, sent bus.Sent) (left []string, err error) {
+func (d *listenerDeps) keepGithubTopicsAllowedSince(ctx context.Context, sessionID string, removal *store.TopicRemoval, sent bus.Sent) (left []string, err error) {
 	entry, found, err := d.sessions.ReadEntry(ctx, sessionID)
 	if err == nil && !found {
-		return removed, nil
+		return removal.Taken, nil
 	}
 	if err == nil {
-		left, _ = d.githubTopicsLeaving(sessionID, entry, removed)
+		left, _ = d.githubTopicsLeaving(sessionID, entry, removal.Taken)
 	}
-	allowed := slices.DeleteFunc(slices.Clone(removed), func(topic string) bool { return slices.Contains(left, topic) })
+	allowed := slices.DeleteFunc(slices.Clone(removal.Taken), func(topic string) bool { return slices.Contains(left, topic) })
 	if len(allowed) == 0 {
 		return left, err
 	}
-	_, restoreErr := d.registry.RestoreTopics(ctx, sessionID, allowed, revision, sent)
+	_, restoreErr := removal.Restore(ctx, allowed, sent)
 	return left, errors.Join(err, restoreErr)
 }
 
