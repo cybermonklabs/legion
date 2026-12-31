@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -419,7 +420,7 @@ func seededServer(t *testing.T, database *store.Store) http.Handler {
 	if err != nil {
 		t.Fatalf("build the server: %v", err)
 	}
-	handler, background := routes.New(app, roles.All)
+	handler, background := routes.New(app, dispatchapp.MountAPI, roles.All)
 	t.Cleanup(background.Wait)
 	return handler
 }
@@ -443,11 +444,11 @@ func reopen(ctx context.Context, database *store.Store, service *docs.Service, k
 	if _, err := tx.Exec(ctx, `update issues set status = 'todo', closed_at = null where key = $1`, key); err != nil {
 		return err
 	}
-	if err := service.MarkReopenOwedAskDocuments(joined, key); err != nil {
-		return err
-	}
 	versions, err := service.ClosedIssueVersions(joined, key)
 	if err != nil {
+		return err
+	}
+	if err := service.MarkReopenOwedAskDocuments(joined, key, nil); err != nil {
 		return err
 	}
 	if err := service.FollowClosedIssueVersions(joined, key, versions); err != nil {

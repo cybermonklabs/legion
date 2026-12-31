@@ -88,7 +88,7 @@ func protectedServerCreate(t *testing.T, conn *nats.Conn, config nats.ConsumerCo
 }
 
 func protectedServerConfig(name, filter string) nats.ConsumerConfig {
-	return nats.ConsumerConfig{Durable: name, FilterSubject: filter, AckPolicy: nats.AckExplicitPolicy, AckWait: time.Hour, DeliverPolicy: nats.DeliverAllPolicy}
+	return nats.ConsumerConfig{Durable: name, FilterSubject: filter, AckPolicy: nats.AckExplicitPolicy, AckWait: time.Hour, DeliverPolicy: nats.DeliverAllPolicy, MemoryStorage: true}
 }
 
 func protectedServerSnapshot(t *testing.T, admin *nats.Conn, name string) natsserver.ConsumerInfo {
@@ -118,7 +118,7 @@ func protectedServerAck(t *testing.T, conn *nats.Conn, msg *nats.Msg) {
 func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "AB2"}, []string{"hub-a", "host.example"})
 	require.NoError(t, err)
-	listener, daemon := natsgrant.Listener("hub-a"), natsgrant.Daemon()
+	listener, daemon := natsgrant.Listener("hub-a", storeWords), natsgrant.Daemon()
 	edge, err := natsgrant.Edge("hub-a", []string{"INFRA"})
 	require.NoError(t, err)
 	listenerSeed, listenerPublic := testnats.User(t)
@@ -143,7 +143,7 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 	cl, _ := intakeSeedConnection(t, server.URL(), controlListenerSeed)
 	cd, _ := intakeSeedConnection(t, server.URL(), controlDaemonSeed)
 	const wake = "notifications.legion.infra.wake"
-	names := []string{"legion-go-INFRA-wake-project", "legion-go-INFRA-wake-project%2", "legion-go-INFRA-dispatch", "delivery-events", "dispatch-ci", "listener-host%2Eexample"}
+	names := []string{"legion-go-INFRA-wake-project", "legion-go-INFRA-wake-project%2", "legion-go-INFRA-dispatch", "legion-go-INFRA-github", "delivery-events", "dispatch-ci", "listener-host%2Eexample"}
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
 			config := protectedServerConfig(name, wake)
@@ -227,6 +227,7 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 		protectedServerPull(t, cd, "delivery-events")
 
 		retention := bus.RetentionDurableConfig()
+		retention.MemoryStorage = true
 		protectedServerCreate(t, admin, retention, false)
 		before, err := js.ConsumerInfo(bus.Stream, retention.Durable, nats.Context(testnats.Context(t)))
 		require.NoError(t, err)
@@ -280,6 +281,7 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 		for _, name := range []string{bus.RetentionDurable, bus.NextRetentionDurable, "keep-to-max-age-g5"} {
 			retention := bus.RetentionDurableConfig()
 			retention.Durable = name
+			retention.MemoryStorage = true
 			protectedServerCreate(t, lc, retention, false)
 		}
 		older := bus.RetentionDurableConfig()
@@ -320,7 +322,7 @@ func TestHostWakeLaneServerRefusesTheHostUser(t *testing.T) {
 	grant := natsgrant.Host("host-a")
 	control := grant
 	control.PublishDeny = slices.DeleteFunc(slices.Clone(grant.PublishDeny), func(subject string) bool {
-		return subject == "notifications.legion.*.wake" || subject == "private.*.notifications.legion.*.wake"
+		return subject == "notifications.legion.*.wake" || strings.HasPrefix(subject, "private.*.notifications.legion.")
 	})
 	seed, public := testnats.User(t)
 	controlSeed, controlPublic := testnats.User(t)
@@ -334,23 +336,16 @@ func TestHostWakeLaneServerRefusesTheHostUser(t *testing.T) {
 	require.NoError(t, err)
 	host, errs := intakeSeedConnection(t, server.URL(), seed)
 	unprotected, _ := intakeSeedConnection(t, server.URL(), controlSeed)
-	for _, subject := range []string{"notifications.legion.infra.wake", "private.INFRA.notifications.legion.infra.wake"} {
+	for _, subject := range []string{"notifications.legion.infra.wake", "private.INFRA.notifications.legion.wake"} {
 		require.Nil(t, publishAnswer(t, host, errs, subject, "Host"), "Host publishes %s", subject)
 		_, err := js.GetLastMsg(bus.Stream, subject, nats.Context(testnats.Context(t)))
 		require.ErrorIs(t, err, nats.ErrMsgNotFound)
 	}
-	hostJS, err := host.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
-	_, err = hostJS.Publish("notifications.legion.wake", []byte("listener_ready"), nats.Context(testnats.Context(t)))
-	require.NoError(t, err)
-	stored, err := js.GetLastMsg(bus.Stream, "notifications.legion.wake", nats.Context(testnats.Context(t)))
-	require.NoError(t, err)
-	require.Equal(t, "listener_ready", string(stored.Data))
 	controlJS, err := unprotected.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	_, err = controlJS.Publish("notifications.legion.infra.wake", []byte("control"), nats.Context(testnats.Context(t)))
 	require.NoError(t, err)
-	stored, err = js.GetLastMsg(bus.Stream, "notifications.legion.infra.wake", nats.Context(testnats.Context(t)))
+	stored, err := js.GetLastMsg(bus.Stream, "notifications.legion.infra.wake", nats.Context(testnats.Context(t)))
 	require.NoError(t, err)
 	require.Equal(t, "control", string(stored.Data))
 }

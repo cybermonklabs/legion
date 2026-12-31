@@ -1,7 +1,6 @@
 package intake
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +13,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
@@ -23,22 +24,22 @@ import (
 )
 
 const (
-	waitsAnHour = 1
-	applies     = 2
-	alwaysFails = 3
+	waitsAnHour = "wake-waiting"
+	applies     = "wake-applied"
+	alwaysFails = "wake-failing"
 )
 
-func pullRequestsByNumber(t *testing.T, calls *atomic.Int32) Handler {
+func wakesBySession(t *testing.T, calls *atomic.Int32) Handler {
 	t.Helper()
 	return handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
-		opened, ok := fact.(PullRequestOpened)
+		wake, ok := fact.(ListenerWake)
 		if !ok {
 			return Result{}, fmt.Errorf("unexpected fact %T", fact)
 		}
 		calls.Add(1)
-		switch opened.Number {
+		switch wake.Session {
 		case waitsAnHour:
-			return Result{}, &RetryLater{After: time.Hour, Waiting: true, Err: errors.New("this pull request waits an hour")}
+			return Result{}, &RetryLater{After: time.Hour, Waiting: true, Err: errors.New("this wake waits an hour")}
 		case alwaysFails:
 			return Result{}, errAlwaysFails
 		}
@@ -46,9 +47,9 @@ func pullRequestsByNumber(t *testing.T, calls *atomic.Int32) Handler {
 	})
 }
 
-func publishPullRequest(t *testing.T, js jetstream.JetStream, stream jetstream.Stream, number int) *jetstream.RawStreamMsg {
+func publishLagWake(t *testing.T, js jetstream.JetStream, stream jetstream.Stream, session string) *jetstream.RawStreamMsg {
 	t.Helper()
-	return storedMessage(t, stream, publish(t, js, fmt.Sprintf("notifications.github.sjawhar.legion.pr.%d", number), pullRequestOpenedEnvelope(t, number)).Sequence)
+	return storedMessage(t, stream, publish(t, js, legionWakeSubject, nativeWakeEnvelope(t, session)).Sequence)
 }
 
 func storedMessage(t *testing.T, stream jetstream.Stream, seq uint64) *jetstream.RawStreamMsg {
@@ -98,22 +99,27 @@ func awaitLeft(t *testing.T, stream jetstream.Stream, consumer string, n uint64)
 	})
 }
 
-func githubLag(t *testing.T, consumers *Consumers) ConsumerLag {
+func wakeProgress(t *testing.T, consumers *Consumers) *consumerProgress {
 	t.Helper()
-	return lagNamed(t, consumers.Lag(testwait.Context(t)), githubConsumerName(consumers.spec.Project))
+	return laneNamed(t, consumers, wakeConsumerName(consumers.spec.Project)).progress
+}
+
+func wakeLag(t *testing.T, consumers *Consumers) ConsumerLag {
+	t.Helper()
+	return lagNamed(t, consumers.Lag(testwait.Context(t)), wakeConsumerName(consumers.spec.Project))
 }
 
 func wantOldest(t *testing.T, got ConsumerLag, waiting uint64, oldest *jetstream.RawStreamMsg, when string) {
 	t.Helper()
 	if got.Waiting != waiting || !got.OldestAt.Equal(oldest.Time) || got.OldestAt.Location() != time.UTC || got.Unavailable != "" {
-		t.Fatalf("GitHub consumer %s = %+v, want %d waiting, the oldest message %d, stored at %s", when, got, waiting, oldest.Sequence, oldest.Time)
+		t.Fatalf("%s %s = %+v, want %d waiting, the oldest message %d, stored at %s", got.Name, when, got, waiting, oldest.Sequence, oldest.Time)
 	}
 }
 
 func wantOldestUnknown(t *testing.T, got ConsumerLag, waiting uint64, when string) {
 	t.Helper()
 	if got.Waiting != waiting || !got.OldestAt.IsZero() || got.OldestAge != 0 || got.Unavailable != OldestNotHeld {
-		t.Fatalf("GitHub consumer %s = %+v, want %d waiting, no age, and %q", when, got, waiting, OldestNotHeld)
+		t.Fatalf("%s %s = %+v, want %d waiting, no age, and %q", got.Name, when, got, waiting, OldestNotHeld)
 	}
 }
 
@@ -121,17 +127,17 @@ func TestTheLagGivesTheOldestMessageTheDaemonHoldsThroughItsRedeliveries(t *test
 	t.Parallel()
 	js, stream := testJetStream(t)
 	consumers := openLagConsumers(t, js, migratedPool(t), specRedeliveringOnlyWhatIsNaked())
-	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
-	failing := publishPullRequest(t, js, stream, alwaysFails)
-	waiting := publishPullRequest(t, js, stream, waitsAnHour)
+	publish(t, js, unrelatedLagSubject, []byte(`{}`))
+	failing := publishLagWake(t, js, stream, alwaysFails)
+	waiting := publishLagWake(t, js, stream, waitsAnHour)
 	var calls atomic.Int32
-	stop := runConsumers(t, consumers, pullRequestsByNumber(t, &calls))
+	stop := runConsumers(t, consumers, wakesBySession(t, &calls))
 	defer stop()
-	testwait.Eventually(t, "the failing pull request delivered three times beside the one that waits", func() bool { return calls.Load() >= 4 })
+	testwait.Eventually(t, "the failing wake delivered three times beside the one that waits", func() bool { return calls.Load() >= 4 })
 	reads := watchMessageReads(t, js.Conn())
 
-	wantOldest(t, githubLag(t, consumers), 2, failing, "with two messages naked")
-	if held := heldSequences(consumers.progress.github); !slices.Equal(held, []uint64{failing.Sequence, waiting.Sequence}) {
+	wantOldest(t, wakeLag(t, consumers), 2, failing, "with two messages naked")
+	if held := heldSequences(wakeProgress(t, consumers)); !slices.Equal(held, []uint64{failing.Sequence, waiting.Sequence}) {
 		t.Errorf("the record after the redeliveries holds %v, want each message once, %d and %d", held, failing.Sequence, waiting.Sequence)
 	}
 	if sent := reads.taken(t); len(sent) != 0 {
@@ -139,24 +145,61 @@ func TestTheLagGivesTheOldestMessageTheDaemonHoldsThroughItsRedeliveries(t *test
 	}
 }
 
+func TestAKeptWakeUpdatesLastHandledAtWhenItsHandoffIsAcknowledged(t *testing.T) {
+	t.Parallel()
+	js, stream := testJetStream(t)
+	pool := migratedPool(t)
+	createWrites(t, pool)
+	spec := specRedeliveringOnlyWhatIsNaked()
+	handoffs := make(chan func(error), 1)
+	spec.HandoffIssue = func(_ context.Context, hint IssueHint, complete func(error)) bool {
+		if hint.Issue != "CAPTURE-208" || !hint.Reload {
+			t.Errorf("kept wake handoff = %+v, want a reload of CAPTURE-208", hint)
+		}
+		handoffs <- complete
+		return true
+	}
+	consumers := openLagConsumers(t, js, pool, spec)
+	t.Cleanup(consumers.Close)
+	runConsumers(t, consumers, factMarks())
+
+	envelope := envelopeJSON(t, "kept-role-wake", "envoy", fmt.Sprintf(`{"kind":%q,"role":"legion-capture-capture-208-implementer","kept":true,"at":%d}`,
+		ListenerWakeRole, spec.Clock.Now().UnixMilli()))
+	wake := publish(t, js, legionWakeSubject, envelope)
+	complete := testwait.Receive(t, "the kept wake to reach the issue worker", handoffs)
+	if lag := wakeLag(t, consumers); !lag.LastHandledAt.IsZero() || lag.Waiting != 1 {
+		t.Fatalf("before the handoff callback, LastHandledAt = %s and waiting = %d, want zero time and one waiting", lag.LastHandledAt, lag.Waiting)
+	}
+
+	complete(nil)
+	assertAcknowledgedThrough(t, stream, wakeConsumerName(spec.Project), wake)
+	held := heldSequences(wakeProgress(t, consumers))
+	if got := wakeLag(t, consumers).LastHandledAt; got.IsZero() {
+		t.Fatal("LastHandledAt is still zero after the handoff callback acknowledged the wake")
+	}
+	if len(held) != 0 {
+		t.Fatalf("after the handoff callback, held sequences = %v, want none", held)
+	}
+}
+
 func TestEveryEndOfAMessageTakesItOutOfTheLag(t *testing.T) {
 	t.Parallel()
-	fromAFork := func(t *testing.T) []byte {
-		return bytes.ReplaceAll(pullRequestOpenedEnvelope(t, applies), []byte(`head_repo\":\"sjawhar/`), []byte(`head_repo\":\"a-fork/`))
+	ignored := func(t *testing.T) []byte {
+		return envelopeJSON(t, "ignored-wake", "envoy", `{"kind":"unrecognized-wake","at":1}`)
 	}
-	opened := func(number int) func(*testing.T) []byte {
-		return func(t *testing.T) []byte { return pullRequestOpenedEnvelope(t, number) }
+	wake := func(session string) func(*testing.T) []byte {
+		return func(t *testing.T) []byte { return nativeWakeEnvelope(t, session) }
 	}
 	for _, row := range []struct {
 		name     string
 		messages []func(*testing.T) []byte
 		calls    int32
 	}{
-		{name: "acknowledged once it applied", messages: []func(*testing.T) []byte{opened(applies)}, calls: 1},
-		{name: "acknowledged as a second copy", messages: []func(*testing.T) []byte{opened(applies), opened(applies)}, calls: 1},
-		{name: "acknowledged as no fact", messages: []func(*testing.T) []byte{fromAFork}, calls: 0},
+		{name: "acknowledged once it applied", messages: []func(*testing.T) []byte{wake(applies)}, calls: 1},
+		{name: "acknowledged as a second copy", messages: []func(*testing.T) []byte{wake(applies), wake(applies)}, calls: 1},
+		{name: "acknowledged as no fact", messages: []func(*testing.T) []byte{ignored}, calls: 0},
 		{name: "terminated as undecodable", messages: []func(*testing.T) []byte{func(*testing.T) []byte { return []byte(`{`) }}, calls: 0},
-		{name: "terminated at the give-up", messages: []func(*testing.T) []byte{opened(alwaysFails)}, calls: 2},
+		{name: "terminated at the give-up", messages: []func(*testing.T) []byte{wake(alwaysFails)}, calls: 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -164,20 +207,20 @@ func TestEveryEndOfAMessageTakesItOutOfTheLag(t *testing.T) {
 			spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
 			spec.AckWait = time.Hour
 			consumers := openLagConsumers(t, js, migratedPool(t), spec)
-			waiting := publishPullRequest(t, js, stream, waitsAnHour)
+			waiting := publishLagWake(t, js, stream, waitsAnHour)
 			for _, message := range row.messages {
-				publish(t, js, "notifications.github.sjawhar.legion.pr.2", message(t))
+				publish(t, js, legionWakeSubject, message(t))
 			}
-			awaitWaiting(t, stream, githubConsumerName(spec.Project), 1+uint64(len(row.messages)))
+			awaitWaiting(t, stream, wakeConsumerName(spec.Project), 1+uint64(len(row.messages)))
 			var calls atomic.Int32
-			stop := runConsumers(t, consumers, pullRequestsByNumber(t, &calls))
+			stop := runConsumers(t, consumers, wakesBySession(t, &calls))
 			defer stop()
-			awaitLeft(t, stream, githubConsumerName(spec.Project), 1)
-			awaitHeld(t, consumers.progress.github, "the message "+row.name, waiting.Sequence)
+			awaitLeft(t, stream, wakeConsumerName(spec.Project), 1)
+			awaitHeld(t, wakeProgress(t, consumers), "the message "+row.name, waiting.Sequence)
 			if got := calls.Load(); got != row.calls+1 {
 				t.Fatalf("control: the handler ran %d times, want %d and once for the message that waits", got, row.calls)
 			}
-			wantOldest(t, githubLag(t, consumers), 1, waiting, "with the other message "+row.name)
+			wantOldest(t, wakeLag(t, consumers), 1, waiting, "with the other message "+row.name)
 		})
 	}
 }
@@ -198,7 +241,8 @@ func TestAnAckTheServerDoesNotGetLeavesTheMessageInTheLag(t *testing.T) {
 			consumers := openLagConsumers(t, js, migratedPool(t), spec)
 			acks, redelivered := make(chan jetstream.Msg, 2), make(chan struct{})
 			release := sync.OnceFunc(func() { close(redelivered) })
-			consumers.github = standInAcks{Consumer: consumers.github, ack: func(message jetstream.Msg) error {
+			wake := wakeConsumerName(spec.Project)
+			consumers.replaceLane(wake, standInAcks{Consumer: laneNamed(t, consumers, wake).consumer, ack: func(message jetstream.Msg) error {
 				metadata, err := message.Metadata()
 				if err != nil {
 					return err
@@ -209,33 +253,33 @@ func TestAnAckTheServerDoesNotGetLeavesTheMessageInTheLag(t *testing.T) {
 				}
 				<-redelivered
 				return message.Ack()
-			}}
-			publish(t, js, anotherRepositorysSubject, []byte(`{}`))
-			sent := publishPullRequest(t, js, stream, applies)
+			}})
+			publish(t, js, unrelatedLagSubject, []byte(`{}`))
+			sent := publishLagWake(t, js, stream, applies)
 			var calls atomic.Int32
-			stop := runConsumers(t, consumers, pullRequestsByNumber(t, &calls))
+			stop := runConsumers(t, consumers, wakesBySession(t, &calls))
 			defer stop()
 			defer release()
 
 			first := testwait.Receive(t, "the first ack", acks)
-			later := publishPullRequest(t, js, stream, waitsAnHour)
+			later := publishLagWake(t, js, stream, waitsAnHour)
 			if row.err == nil {
-				awaitHeld(t, consumers.progress.github, "the ack that seemed sent, and a later message's nak", later.Sequence)
-				wantOldestUnknown(t, githubLag(t, consumers), 2, "with an ack lost")
+				awaitHeld(t, wakeProgress(t, consumers), "the ack that seemed sent, and a later message's nak", later.Sequence)
+				wantOldestUnknown(t, wakeLag(t, consumers), 2, "with an ack lost")
 			} else {
-				awaitHeld(t, consumers.progress.github, "the refused ack, and a later message's nak", sent.Sequence, later.Sequence)
-				wantOldest(t, githubLag(t, consumers), 2, sent, "with an ack refused")
+				awaitHeld(t, wakeProgress(t, consumers), "the refused ack, and a later message's nak", sent.Sequence, later.Sequence)
+				wantOldest(t, wakeLag(t, consumers), 2, sent, "with an ack refused")
 			}
 
 			if err := first.Nak(); err != nil {
 				t.Fatalf("ask for the message again: %v", err)
 			}
 			testwait.Receive(t, "the ack of the redelivery", acks)
-			wantOldest(t, githubLag(t, consumers), 2, sent, "with the message delivered again")
+			wantOldest(t, wakeLag(t, consumers), 2, sent, "with the message delivered again")
 			release()
-			awaitLeft(t, stream, githubConsumerName(spec.Project), 1)
-			awaitHeld(t, consumers.progress.github, "the ack that the server got", later.Sequence)
-			wantOldest(t, githubLag(t, consumers), 1, later, "with the redelivery acknowledged")
+			awaitLeft(t, stream, wake, 1)
+			awaitHeld(t, wakeProgress(t, consumers), "the ack that the server got", later.Sequence)
+			wantOldest(t, wakeLag(t, consumers), 1, later, "with the redelivery acknowledged")
 		})
 	}
 }
@@ -245,14 +289,14 @@ func TestTheLagDropsAMessageAnotherProcessSettled(t *testing.T) {
 	ctx := testwait.Context(t)
 	js, stream := testJetStream(t)
 	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
-	shared := publishPullRequest(t, js, stream, alwaysFails)
+	shared := publishLagWake(t, js, stream, alwaysFails)
 	var calls atomic.Int32
-	stop := runConsumers(t, consumers, pullRequestsByNumber(t, &calls))
-	testwait.Eventually(t, "the pull request naked", func() bool { return calls.Load() >= 1 })
+	stop := runConsumers(t, consumers, wakesBySession(t, &calls))
+	testwait.Eventually(t, "the wake naked", func() bool { return calls.Load() >= 1 })
 	stop()
-	awaitHeld(t, consumers.progress.github, "the nak", shared.Sequence)
+	awaitHeld(t, wakeProgress(t, consumers), "the nak", shared.Sequence)
 
-	another, err := stream.Consumer(ctx, githubConsumerName(consumers.spec.Project))
+	another, err := stream.Consumer(ctx, wakeConsumerName(consumers.spec.Project))
 	if err != nil {
 		t.Fatalf("take the durable as another process: %v", err)
 	}
@@ -263,10 +307,10 @@ func TestTheLagDropsAMessageAnotherProcessSettled(t *testing.T) {
 	if err := message.DoubleAck(ctx); err != nil {
 		t.Fatalf("acknowledge the message as another process: %v", err)
 	}
-	next := publishPullRequest(t, js, stream, applies)
-	awaitWaiting(t, stream, githubConsumerName(consumers.spec.Project), 1)
-	wantOldest(t, githubLag(t, consumers), 1, next, "after another process settled the message this one naked")
-	if held := heldSequences(consumers.progress.github); len(held) != 0 {
+	next := publishLagWake(t, js, stream, applies)
+	awaitWaiting(t, stream, wakeConsumerName(consumers.spec.Project), 1)
+	wantOldest(t, wakeLag(t, consumers), 1, next, "after another process settled the message this one naked")
+	if held := heldSequences(wakeProgress(t, consumers)); len(held) != 0 {
 		t.Errorf("the record holds %v, want nothing: the server's ack floor is past it", held)
 	}
 }
@@ -288,13 +332,13 @@ func TestTheLagAfterARestartIsExactOrNotKnown(t *testing.T) {
 			pool := migratedPool(t)
 			before := openLagConsumers(t, js, pool, specRedeliveringOnlyWhatIsNaked())
 			if row.othersBefore {
-				publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+				publish(t, js, unrelatedLagSubject, []byte(`{}`))
 			}
-			unseen := publishPullRequest(t, js, stream, waitsAnHour)
+			unseen := publishLagWake(t, js, stream, waitsAnHour)
 			var calls atomic.Int32
-			stop := runConsumers(t, before, pullRequestsByNumber(t, &calls))
-			awaitHeld(t, before.progress.github, "the nak before the restart", unseen.Sequence)
-			testwait.Eventually(t, "the pull request naked", func() bool { return calls.Load() == 1 })
+			stop := runConsumers(t, before, wakesBySession(t, &calls))
+			awaitHeld(t, wakeProgress(t, before), "the nak before the restart", unseen.Sequence)
+			testwait.Eventually(t, "the wake naked", func() bool { return calls.Load() == 1 })
 			stop()
 			if row.othersDeleted {
 				if err := stream.DeleteMsg(testwait.Context(t), unseen.Sequence-1); err != nil {
@@ -303,15 +347,15 @@ func TestTheLagAfterARestartIsExactOrNotKnown(t *testing.T) {
 			}
 
 			after := openLagConsumers(t, js, pool, specRedeliveringOnlyWhatIsNaked())
-			stop = runConsumers(t, after, pullRequestsByNumber(t, &calls))
+			stop = runConsumers(t, after, wakesBySession(t, &calls))
 			defer stop()
-			held := publishPullRequest(t, js, stream, waitsAnHour)
-			testwait.Eventually(t, "the second pull request naked", func() bool { return calls.Load() == 2 })
-			awaitHeld(t, after.progress.github, "the nak after the restart", held.Sequence)
-			if info := consumerInfo(t, stream, githubConsumerName(after.spec.Project)); info.NumAckPending != 2 {
+			held := publishLagWake(t, js, stream, waitsAnHour)
+			testwait.Eventually(t, "the second wake naked", func() bool { return calls.Load() == 2 })
+			awaitHeld(t, wakeProgress(t, after), "the nak after the restart", held.Sequence)
+			if info := consumerInfo(t, stream, wakeConsumerName(after.spec.Project)); info.NumAckPending != 2 {
 				t.Fatalf("control: the server counts %d messages unacknowledged, want the one of before the restart and the one of after", info.NumAckPending)
 			}
-			if got := githubLag(t, after); row.othersBefore {
+			if got := wakeLag(t, after); row.othersBefore {
 				wantOldestUnknown(t, got, 2, "after a restart, where "+row.name)
 			} else {
 				wantOldest(t, got, 2, unseen, "after a restart, where "+row.name)
@@ -325,8 +369,9 @@ func TestTheOldestUnsettledMessageFollowsTheAckFloorWhateverTheOrderOfTheAcks(t 
 	ctx := testwait.Context(t)
 	js, stream := testJetStream(t)
 	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
+	dispatch := dispatchConsumerName(consumers.spec.Project)
 	another, err := stream.UpdateConsumer(ctx, func() jetstream.ConsumerConfig {
-		config := consumerInfo(t, stream, githubConsumerName(consumers.spec.Project)).Config
+		config := consumerInfo(t, stream, dispatch).Config
 		config.AckWait = time.Hour
 		return config
 	}())
@@ -334,11 +379,16 @@ func TestTheOldestUnsettledMessageFollowsTheAckFloorWhateverTheOrderOfTheAcks(t 
 		t.Fatalf("lengthen the consumer's ack window: %v", err)
 	}
 	var stored []*jetstream.RawStreamMsg
-	for _, subject := range []string{"pr.1", "comment.2", "pr.3.review", "default_branch", "installation"} {
+	for _, subject := range []string{
+		"notifications.dispatch.issue.CAPTURE-1.issue.created",
+		"notifications.dispatch.issue.CAPTURE-2.issue.updated",
+		projectEventSubject(consumers.spec.Project, "project.updated"),
+		"notifications.dispatch.issue.CAPTURE-3.issue.closed",
+		projectEventSubject(consumers.spec.Project, "project.access_changed"),
+	} {
 		if len(stored) > 0 {
-			publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+			publish(t, js, unrelatedLagSubject, []byte(`{}`))
 		}
-		subject = "notifications.github.sjawhar.legion." + subject
 		if !filtersTake(another.CachedInfo().Config.FilterSubjects, subject) {
 			t.Fatalf("control: no filter of %q takes %s", another.CachedInfo().Config.FilterSubjects, subject)
 		}
@@ -358,7 +408,7 @@ func TestTheOldestUnsettledMessageFollowsTheAckFloorWhateverTheOrderOfTheAcks(t 
 	oldest, waiting := 0, uint64(len(stored))
 	settled := map[int]bool{}
 	for _, i := range []int{2, 1, 0, 4} {
-		wantOldest(t, githubLag(t, consumers), waiting, stored[oldest], fmt.Sprintf("with the messages %v settled", slices.Sorted(maps.Keys(settled))))
+		wantOldest(t, lagNamed(t, consumers.Lag(ctx), dispatch), waiting, stored[oldest], fmt.Sprintf("with the messages %v settled", slices.Sorted(maps.Keys(settled))))
 		if err := messages[i].DoubleAck(ctx); err != nil {
 			t.Fatalf("acknowledge message %d: %v", i, err)
 		}
@@ -368,7 +418,7 @@ func TestTheOldestUnsettledMessageFollowsTheAckFloorWhateverTheOrderOfTheAcks(t 
 			oldest++
 		}
 	}
-	wantOldest(t, githubLag(t, consumers), 1, stored[3], "with one message left")
+	wantOldest(t, lagNamed(t, consumers.Lag(ctx), dispatch), 1, stored[3], "with one message left")
 }
 
 func TestTheOldestWaitingMessageIsReadOnlyWhereTheRecordCannotTell(t *testing.T) {
@@ -393,11 +443,11 @@ func TestTheOldestWaitingMessageIsReadOnlyWhereTheRecordCannotTell(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var read []uint64
-			consumers := &Consumers{spec: ConsumerSpec{Clock: clock.Real()}, stream: numberedStream{get: func(seq uint64) *jetstream.RawStreamMsg {
+			consumers := &Consumers{spec: ConsumerSpec{Clock: clock.Real()}, messages: standInMessages{get: func(_ context.Context, seq uint64) (*nats.RawStreamMsg, error) {
 				read = append(read, seq)
-				return &jetstream.RawStreamMsg{Subject: "a.b", Sequence: seq, Time: storedAt(seq)}
+				return &nats.RawStreamMsg{Subject: "a.b", Sequence: seq, Time: storedAt(seq)}, nil
 			}}}
-			progress := newConsumerProgress("the consumer", time.Now())
+			progress := newConsumerProgress("the consumer")
 			for _, seq := range row.held {
 				progress.hold(&jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: seq}, Timestamp: storedAt(seq)})
 			}
@@ -415,10 +465,12 @@ func TestTheOldestWaitingMessageIsReadOnlyWhereTheRecordCannotTell(t *testing.T)
 
 func TestAFilterTakesTheSubjectsTheServersFilterTakes(t *testing.T) {
 	t.Parallel()
-	filters := append(githubFilters(capturedRepositories), "notifications.dispatch.issue.>", legionWakeSubject, ">", "a", "a.*", "a.*.c", "*.b", "a.b.>", "a.*.>")
-	subjects := []string{"a", "b", "a.b", "a.c", "a.b.c", "a.b.d", "a.b.c.d", "ab", legionWakeSubject, legionWakeSubject + ".more", anotherRepositorysSubject,
-		"notifications.dispatch.issue", "notifications.dispatch.issue.CAPTURE-3.issue.updated", "notifications.github.sjawhar.legion.pr",
-		"notifications.github.sjawhar.legion.pr.1", "notifications.github.sjawhar.legion.prs.1", "notifications.github.sjawhar.legion"}
+	filters := append(dispatchConsumerConfig(ConsumerSpec{Project: "CAPTURE"}, nil).FilterSubjects,
+		legionWakeSubject, ">", "a", "a.*", "a.*.c", "*.b", "a.b.>", "a.*.>")
+	subjects := []string{"a", "b", "a.b", "a.c", "a.b.c", "a.b.d", "a.b.c.d", "ab", legionWakeSubject, legionWakeSubject + ".more", unrelatedLagSubject,
+		"notifications.dispatch.issue", "notifications.dispatch.issue.CAPTURE-3.issue.updated",
+		"notifications.dispatch.project.CAPTURE.project.updated", "notifications.dispatch.project.CAPTURE.project.access_changed",
+		"notifications.dispatch.project.OTHER.project.updated", "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated"}
 	taken := 0
 	for _, filter := range filters {
 		for _, subject := range subjects {
@@ -436,13 +488,17 @@ func TestAFilterTakesTheSubjectsTheServersFilterTakes(t *testing.T) {
 	}
 }
 
-type numberedStream struct {
-	jetstream.Stream
-	get func(seq uint64) *jetstream.RawStreamMsg
+func filtersTake(filters []string, subject string) bool {
+	return slices.ContainsFunc(filters, func(filter string) bool { return server.SubjectMatchesFilter(subject, filter) })
 }
 
-func (s numberedStream) GetMsg(_ context.Context, seq uint64, _ ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
-	return s.get(seq), nil
+type standInMessages struct {
+	nats.JetStreamContext
+	get func(context.Context, uint64) (*nats.RawStreamMsg, error)
+}
+
+func (s standInMessages) GetMsg(_ string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	return s.get(opts[0].(nats.ContextOpt), seq)
 }
 
 type standInAcks struct {

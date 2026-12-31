@@ -55,50 +55,44 @@ type Settings struct {
 	NatsURLs                                []string                   `json:"nats_urls"`
 	DispatchURL                             string                     `json:"dispatch_url,omitempty"`
 	DispatchTokenBroker                     bool                       `json:"dispatch_token_broker,omitempty"`
-	BlockerMergeEndsWait                    bool                       `json:"blocker_merge_ends_wait,omitempty"`
 	Projects                                map[string]ProjectSettings `json:"projects"`
 	Gates                                   GatesSettings              `json:"gates"`
 	GitHubApps                              *GitHubAppsSettings        `json:"github_apps,omitempty"`
 	LingerHours                             float64                    `json:"linger_hours"`
 	ProductionCheckHours                    float64                    `json:"production_check_hours"`
 	PodUpdateGraceMinutes                   float64                    `json:"pod_update_grace_minutes"`
-	StalledTreeNoticeHours                  float64                    `json:"stalled_tree_notice_hours"`
 	GoalCheckIntervalMinutes                float64                    `json:"goal_check_interval_minutes,omitempty"`
-	WorkerSilenceMinutes                    float64                    `json:"worker_silence_minutes"`
-	WorkerBackgroundHours                   float64                    `json:"worker_background_hours"`
 	PodUpdateMaxOpenRounds                  *int                       `json:"pod_update_max_open_rounds"`
 	PodUpdateRoundsPerMinute                *int                       `json:"pod_update_rounds_per_minute"`
 	Controller                              config.ControllerLaunch    `json:"controller"`
-	ControllerTurnBoundMinutes              float64                    `json:"controller_turn_bound_minutes"`
 	ControllerSessionMaxAgeHours            float64                    `json:"controller_session_max_age_hours"`
 	ConsumerNames                           consumernames.Mode         `json:"consumer_names"`
 	Capabilities                            CapabilitiesSettings       `json:"capabilities"`
 	WorkerBackends                          map[string]string          `json:"worker_backends"`
 	RoleConfigFiles                         map[string][]string        `json:"role_config_files"`
 	Models                                  []string                   `json:"models,omitempty"`
-	WorkerStallBackstopHours                map[string]float64         `json:"worker_stall_backstop_hours,omitempty"`
 	RepositoryRenames                       []RepositoryRenameSettings `json:"repository_renames"`
 	Hooks                                   []HookSettings             `json:"hooks"`
 	RoleTypes                               []string                   `json:"role_types,omitempty"`
-	maxFixAttemptsShown                     bool
 	reviewRoundCapShown                     bool
+	blockerMergeEndsWaitShown               bool
 }
 
 func (s Settings) MarshalJSON() ([]byte, error) {
 	type wire Settings
 	type standIn struct {
 		wire
-		MaxFixAttempts *int `json:"max_fix_attempts,omitempty"`
-		ReviewRoundCap *int `json:"review_round_cap,omitempty"`
+		ReviewRoundCap       *int  `json:"review_round_cap,omitempty"`
+		BlockerMergeEndsWait *bool `json:"blocker_merge_ends_wait,omitempty"`
 	}
 	out := standIn{wire: wire(s)}
-	if s.maxFixAttemptsShown {
-		maxFixAttempts := maxFixAttemptsStandIn
-		out.MaxFixAttempts = &maxFixAttempts
-	}
 	if s.reviewRoundCapShown {
 		reviewRoundCap := reviewRoundCapStandIn
 		out.ReviewRoundCap = &reviewRoundCap
+	}
+	if s.blockerMergeEndsWaitShown {
+		endsWait := blockerMergeEndsWaitStandIn
+		out.BlockerMergeEndsWait = &endsWait
 	}
 	return json.Marshal(out)
 }
@@ -349,22 +343,17 @@ func SettingsOf(cfg config.Config) Settings {
 		NatsURLs:                                make([]string, len(cfg.NatsURLs)),
 		DispatchURL:                             endpointOf(cfg.DispatchURL),
 		DispatchTokenBroker:                     cfg.DispatchTokenBroker,
-		BlockerMergeEndsWait:                    cfg.BlockerMergeEndsWait,
 		Projects:                                make(map[string]ProjectSettings, len(cfg.Projects)),
 		Gates:                                   GatesSettings{Design: append([]record.DesignStep{}, cfg.Gates.Steps()...)},
 		LingerHours:                             cfg.Linger.Hours(),
 		ProductionCheckHours:                    cfg.ProductionCheckBound.Hours(),
 		PodUpdateGraceMinutes:                   cfg.PodUpdateGrace.Minutes(),
-		StalledTreeNoticeHours:                  cfg.StalledTreeNotice.Hours(),
 		GoalCheckIntervalMinutes:                cfg.GoalCheckInterval.Minutes(),
-		WorkerSilenceMinutes:                    cfg.WorkerSilence.Minutes(),
-		WorkerBackgroundHours:                   cfg.WorkerBackground.Hours(),
 		PodUpdateMaxOpenRounds:                  cfg.PodUpdateMaxOpenRounds,
 		PodUpdateRoundsPerMinute:                cfg.PodUpdateRoundsPerMinute,
 		Controller:                              cfg.ControllerLaunch,
-		ControllerTurnBoundMinutes:              cfg.ControllerTurnBound.Minutes(),
 		ControllerSessionMaxAgeHours:            cfg.ControllerSessionMaxAge.Hours(),
-		ConsumerNames:                           cfg.ConsumerNames,
+		ConsumerNames:                           consumernames.ModeFixed,
 		Capabilities:                            CapabilitiesSettings{Decided: make(map[string]string, len(cfg.Capabilities.Decided))},
 		WorkerBackends:                          make(map[string]string, len(cfg.WorkerBackends)),
 		RoleConfigFiles:                         make(map[string][]string, len(cfg.RoleConfigFiles)),
@@ -406,12 +395,6 @@ func SettingsOf(cfg config.Config) Settings {
 	}
 	for role, files := range cfg.RoleConfigFiles {
 		settings.RoleConfigFiles[string(role)] = stringsOf(files)
-	}
-	for role, bound := range cfg.WorkerStallBackstops {
-		if settings.WorkerStallBackstopHours == nil {
-			settings.WorkerStallBackstopHours = make(map[string]float64, len(cfg.WorkerStallBackstops))
-		}
-		settings.WorkerStallBackstopHours[string(role)] = bound.Hours()
 	}
 	for _, roleType := range cfg.RoleTypes {
 		settings.RoleTypes = append(settings.RoleTypes, string(roleType))

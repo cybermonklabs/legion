@@ -126,7 +126,7 @@ func (f *answersFixture) askNamed(t *testing.T, question string) *fixtureAsk {
 func (f *answersFixture) retract(ask *fixtureAsk, at time.Time, topics ...string) {
 	ask.State, ask.Answer = "resolved", nil
 	ask.Resolution = &model.AskResolution{Kind: "retracted", Reason: "removed from the document in version 3", Actor: settlement, At: at}
-	f.exec(`update asks set state = 'resolved', answer = null, resolution = $2 where id = $1`, ask.ID, f.encode(ask.Resolution))
+	f.exec(`select by_hand.settle($1, 'resolved', null, $2)`, ask.ID, f.encode(ask.Resolution))
 	f.event(ask.owner, "ask.resolved", settlement, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at, topics...)
 }
 
@@ -408,7 +408,7 @@ func TestAnAfterReadCarriesACommentTheSessionsMentionReplyBroughtIn(t *testing.T
 }
 
 // A session that renews another session's open approval request hands it back (ask.handed_back)
-// and follows it (asks.PlanFollowAuthor) with no ask.follower_added. The hand-back's payload names
+// and follows it (asks.FollowAuthor) with no ask.follower_added. The hand-back's payload names
 // the ask, not its thread: a person's reply in the thread, which the reader's list holds by the
 // issue's route and not as an owner's (the control), is replied_on_your_ask once the reader
 // follows the ask, and the after read names it and the ask's answer changed as the full read then
@@ -506,7 +506,7 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 	}
 	defer connection.Release()
 	since := time.Now().Add(-7 * 24 * time.Hour)
-	forms, err := readDispatchForms(ctx, f.database.Pool, answersReader)
+	forms, err := readOtherForms(ctx, f.database.Pool, answersReader)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"reflect"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -23,100 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-type statusWriteOutcome int
-
-const (
-	takesTheTreeOut statusWriteOutcome = iota
-	setBack
-	setBackAndTold
-)
-
-func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		actor   string
-		status  string
-		outcome statusWriteOutcome
-	}{
-		{name: "the tree's implementer closes it", actor: "ses-impl", status: "done", outcome: setBack},
-		{name: "the tree's architect closes it", actor: "ses-arch", status: "done", outcome: setBack},
-		{name: "the tree's architect moves it to backlog", actor: "ses-arch", status: "backlog", outcome: setBack},
-		{name: "another tree's session closes it", actor: "ses-other", status: "done", outcome: setBackAndTold},
-		{name: "a session outside Legion closes it", actor: "ses-outsider", status: "done", outcome: setBackAndTold},
-		{name: "a session outside Legion parks it", actor: "ses-outsider", status: "backlog", outcome: setBackAndTold},
-		{name: "a session outside Legion ices it", actor: "ses-outsider", status: "icebox", outcome: setBackAndTold},
-		{name: "a person closes it", actor: "", status: "done", outcome: takesTheTreeOut},
-		{name: "a person parks it", actor: "", status: "backlog", outcome: takesTheTreeOut},
-		{name: "a person ices it", actor: "", status: "icebox", outcome: takesTheTreeOut},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-			seedSlotted(t, pool, "LEGION-1", "A")
-			seedSlotted(t, pool, "LEGION-9", "Z")
-			inTx(t, pool, func(tx pgx.Tx) {
-				records, ctx := record.NewStore(), context.Background()
-				root, err := records.Issue(ctx, tx, "LEGION-1")
-				if err != nil {
-					t.Fatalf("read root: %v", err)
-				}
-				root.Phase, root.Status, root.LastDispatchSeq = phase.Merging, "retro", 1
-				if err := seedPut(ctx, tx, records, *root); err != nil {
-					t.Fatalf("put root: %v", err)
-				}
-				for _, c := range []struct{ token, tree, issue, role, session string }{
-					{"legion-legion-legion-1-implementer", "LEGION-1", "LEGION-1", "implementer", "ses-impl"},
-					{"legion-legion-legion-1-architect", "LEGION-1", "LEGION-1", "architect", "ses-arch"},
-					{"legion-legion-legion-9-implementer", "LEGION-9", "LEGION-9", "implementer", "ses-other"},
-				} {
-					if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-						launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-						values ($1, 'legion', $2, $3, $4, 1, $5, '/tmp/impl.jsonl', 'working', 0, 0, 0, 0)`, c.token, c.tree, c.issue, c.role, c.session); err != nil {
-						t.Fatalf("put claim: %v", err)
-					}
-				}
-			})
-
-			apply(t, pool, admission, "written-by-"+tc.name, intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: "LEGION-1", Rank: "A", ActorSession: tc.actor}, engine)
-			got := issue(t, pool, "LEGION-1")
-			var reasserted int
-			var told []record.Notice
-			for _, effect := range effects(t, pool) {
-				if write, ok := effect.payload.(record.StatusWrite); ok && effect.issue == "LEGION-1" && write == record.ReassertStatusWrite("retro", tc.status, 2) {
-					reasserted++
-				}
-				if notice, ok := effect.payload.(record.Notice); ok && notice.Kind == "status-reasserted" {
-					told = append(told, notice)
-				}
-			}
-			switch tc.outcome {
-			case takesTheTreeOut:
-				if got.Phase != phase.Done || got.LingerUntil == nil || reasserted != 0 || len(told) != 0 {
-					t.Fatalf("root after %s = %#v with %d re-asserted status writes and notices %+v, want its tree lingering and nothing re-asserted or told", tc.name, got, reasserted, told)
-				}
-				assertSlots(t, pool, []record.Slot{{Issue: "LEGION-9", Index: 1, AdmittedAt: fixedNow}})
-			case setBack, setBackAndTold:
-				if got.Phase != phase.Merging || got.LingerUntil != nil || got.Status != "retro" || got.LastDispatchSeq != 2 || reasserted != 1 {
-					t.Fatalf("root after %s = %#v with %d re-asserted status writes, want merging, not lingering, status retro kept, seq 2, and retro re-asserted over %s once", tc.name, got, reasserted, tc.status)
-				}
-				assertSlots(t, pool, []record.Slot{{Issue: "LEGION-9", Index: 1, AdmittedAt: fixedNow}})
-				wantTold := 0
-				if tc.outcome == setBackAndTold {
-					wantTold = 1
-				}
-				if len(told) != wantTold {
-					t.Fatalf("notices %+v after %s, want %d status-reasserted", told, tc.name, wantTold)
-				}
-				if wantTold == 1 && (told[0].Role != claim.RoleArchitect || !strings.Contains(told[0].Reason, tc.actor) || !strings.Contains(told[0].Reason, tc.status)) {
-					t.Fatalf("notice %+v, want it for the architect, naming %s and the %s it wrote", told[0], tc.actor, tc.status)
-				}
-			}
-		})
-	}
-}
-
+// TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove: a status write by a session that claims no
+// role in the issue's tree, on an issue that is not the root of a running tree, does what the same
+// write by a person does. R36 makes an accepted move to Backlog stop the issue's local team and the
+// teams of its open descendants, and it excludes no writer (dispatch://INFRA-3570/spec#b-w-backlog-stop),
+// so a session's park and a person's park stop the same work. The person's write names its person,
+// as each event that a person makes does.
 func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	until := fixedNow.Add(time.Hour)
@@ -191,7 +102,7 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 				slots   []record.Slot
 				effects []effect
 			}
-			write := func(actor string) (*pgxpool.Pool, result) {
+			write := func(person, session string) (*pgxpool.Pool, result) {
 				pool := migratedPool(t)
 				admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 				engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
@@ -207,8 +118,12 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 					}
 				})
 				seedSessionClaims(t, pool, tc.claims...)
-				apply(t, pool, admission, "written", intake.DispatchIssue{Key: tc.key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: tc.key,
-					Parent: deref(tc.issues[len(tc.issues)-1].Parent), Rank: "B", HandedOver: true, ActorSession: actor}, engine)
+				written := intake.DispatchIssue{Key: tc.key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: tc.key,
+					Parent: deref(tc.issues[len(tc.issues)-1].Parent), Rank: "B", HandedOver: true, PersonActor: person, ActorSession: session, StatusChanged: true}
+				if tc.status == record.DoneStatus {
+					written.Type = "issue.closed"
+				}
+				apply(t, pool, admission, "written", written, engine)
 				var got result
 				for _, seeded := range tc.issues {
 					got.issues = append(got.issues, withoutMovement(issue(t, pool, seeded.Key)))
@@ -216,15 +131,15 @@ func TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove(t *testing.T) {
 				got.slots, got.effects = slots(t, pool), effects(t, pool)
 				return pool, got
 			}
-			personPool, person := write("")
+			personPool, byPerson := write("smoke", "")
 			tc.taken(t, personPool)
 			actor := tc.actor
 			if actor == "" {
 				actor = "ses-outsider"
 			}
-			_, session := write(actor)
-			if !reflect.DeepEqual(session, person) {
-				t.Fatalf("session %s's %s on %s = %+v, want what a person's did: %+v", actor, tc.status, tc.key, session, person)
+			_, bySession := write("", actor)
+			if !reflect.DeepEqual(bySession, byPerson) {
+				t.Fatalf("session %s's %s on %s = %+v, want what a person's did: %+v", actor, tc.status, tc.key, bySession, byPerson)
 			}
 		})
 	}
@@ -240,29 +155,12 @@ func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) 
 		queued   *record.StatusWrite
 		finished bool
 		steps    []step
-		ends     bool
 		rows     []record.StatusWrite
-		notices  int
 	}{
 		{name: "an outside session's rename while the daemon's testing is on its way to Dispatch", queued: inFlight,
 			steps: []step{{"ses-outsider", "in_progress", "renamed"}}, rows: []record.StatusWrite{*inFlight}},
 		{name: "an outside session's rename sent before the daemon's testing landed and applied after the write finished", queued: inFlight, finished: true,
 			steps: []step{{"ses-outsider", "in_progress", "renamed"}}},
-		{name: "an outside session's rename before its backlog is set back",
-			steps: []step{{"ses-outsider", "backlog", "LEGION-1"}, {"ses-outsider", "backlog", "renamed"}},
-			rows:  []record.StatusWrite{record.ReassertStatusWrite("in_progress", "backlog", 3)}, notices: 1},
-		{name: "a person's rename before an outside backlog is set back",
-			steps: []step{{"ses-outsider", "backlog", "LEGION-1"}, {"", "backlog", "renamed"}},
-			rows:  []record.StatusWrite{record.ReassertStatusWrite("in_progress", "backlog", 3)}, notices: 1},
-		{name: "an outside session's backlog while the daemon's testing is on its way", queued: inFlight,
-			steps: []step{{"ses-outsider", "backlog", "renamed"}},
-			rows:  []record.StatusWrite{*inFlight, record.ReassertStatusWrite("testing", "backlog", 3)}, notices: 1},
-		{name: "a person parks the tree after two outside writes were set back",
-			steps: []step{{"ses-outsider", "backlog", "LEGION-1"}, {"ses-outsider", "icebox", "LEGION-1"}, {"", "backlog", "renamed"}},
-			ends:  true, notices: 2},
-		{name: "a person parks the tree after the set-back landed and before its row finished",
-			steps: []step{{"ses-outsider", "backlog", "LEGION-1"}, {"", "in_progress", "LEGION-1"}, {"", "backlog", "renamed"}},
-			ends:  true, notices: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -305,26 +203,13 @@ func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) 
 			}
 			got := issue(t, pool, "LEGION-1")
 			var rows []record.StatusWrite
-			var notices int
 			for _, effect := range effects(t, pool) {
-				switch payload := effect.payload.(type) {
-				case record.StatusWrite:
+				if payload, ok := effect.payload.(record.StatusWrite); ok {
 					rows = append(rows, payload)
-				case record.Notice:
-					if payload.Kind == "status-reasserted" {
-						notices++
-					}
 				}
 			}
-			if !reflect.DeepEqual(rows, tc.rows) || notices != tc.notices {
-				t.Fatalf("queued status writes %+v and %d status-reasserted notices, want %+v and %d", rows, notices, tc.rows, tc.notices)
-			}
-			if tc.ends {
-				if got.Phase != phase.Done || got.LingerUntil == nil {
-					t.Fatalf("root after the person's park = %#v, want its tree lingering", got)
-				}
-				assertSlots(t, pool, nil)
-				return
+			if !reflect.DeepEqual(rows, tc.rows) {
+				t.Fatalf("queued status writes %+v, want %+v", rows, tc.rows)
 			}
 			last := tc.steps[len(tc.steps)-1]
 			if got.Phase != wantPhase || got.LingerUntil != nil || got.Status != wantStatus || got.LastDispatchSeq != int64(len(tc.steps)+2) || got.Title != last.title {
@@ -332,79 +217,5 @@ func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) 
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: fixedNow}})
 		})
-	}
-}
-
-func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing.T) {
-	t.Parallel()
-	for _, editor := range []struct{ name, actor string }{{"the outside session", "ses-outsider"}, {"a person", ""}} {
-		t.Run("edited by "+editor.name, func(t *testing.T) {
-			type outcome struct {
-				root    record.Issue
-				slots   []record.Slot
-				notices int
-			}
-			run := func(finished bool) outcome {
-				pool := migratedPool(t)
-				admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-				seedSlotted(t, pool, "LEGION-1", "A")
-				event := func(seq int64, actor, status, title string) {
-					apply(t, pool, admission, "event-"+strconv.FormatInt(seq, 10), intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status,
-						Title: title, Rank: "A", HandedOver: true, ActorSession: actor}, admission.engine)
-				}
-				event(2, "", "in_progress", "LEGION-1")
-				event(3, "ses-outsider", "backlog", "LEGION-1")
-				if finished {
-					if _, err := pool.Exec(context.Background(), "delete from outbox where kind = 'dispatch_status'"); err != nil {
-						t.Fatalf("finish the set-back: %v", err)
-					}
-				}
-				event(4, editor.actor, "backlog", "renamed")
-				got := outcome{root: withoutMovement(issue(t, pool, "LEGION-1")), slots: slots(t, pool)}
-				for _, effect := range effects(t, pool) {
-					if notice, ok := effect.payload.(record.Notice); ok && notice.Kind == "status-reasserted" {
-						got.notices++
-					}
-				}
-				return got
-			}
-			queued, finished := run(false), run(true)
-			if queued.root.Phase != phase.Admitted || queued.root.LingerUntil != nil || queued.root.Status != "in_progress" || queued.notices != 1 {
-				t.Fatalf("with the set-back queued, the edit left %+v, want the tree running at in_progress and one notice", queued)
-			}
-			if !reflect.DeepEqual(finished, queued) {
-				t.Fatalf("with the set-back finished, the edit left %+v; with it queued, %+v: want the same", finished, queued)
-			}
-		})
-	}
-}
-
-func TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-	putIssue(t, pool, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-1", Tree: "LEGION-1", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
-	write := func(seq int64, status string) {
-		apply(t, pool, admission, "person-"+strconv.FormatInt(seq, 10), intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status, Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
-	}
-	write(2, "todo")
-	if got := issue(t, pool, "LEGION-1"); got.Status != "in_progress" || got.Generation != 1 {
-		t.Fatalf("root after promotion = %#v, want generation 1 promoted to in_progress", got)
-	}
-	write(3, "backlog")
-	write(4, "todo")
-	got := issue(t, pool, "LEGION-1")
-	if got.Generation != 2 || got.LingerUntil != nil || got.Phase != phase.Admitted {
-		t.Fatalf("root after the park and todo = %#v, want generation 2 re-admitted and not lingering", got)
-	}
-	var writes []record.StatusWrite
-	for _, effect := range effects(t, pool) {
-		if payload, ok := effect.payload.(record.StatusWrite); ok {
-			writes = append(writes, payload)
-		}
-	}
-	if want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}; !reflect.DeepEqual(writes, want) {
-		t.Fatalf("queued status writes %+v, want only the new generation's promotion %+v", writes, want)
 	}
 }

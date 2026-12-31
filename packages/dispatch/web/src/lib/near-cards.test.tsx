@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { type ReactNode, useLayoutEffect, useState } from "react";
 
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
@@ -45,7 +45,7 @@ test("where the browser has no IntersectionObserver, every card counts as near",
 });
 
 function InTheCommit({ run }: { run: () => void }): null {
-  useLayoutEffect(run, []);
+  useLayoutEffect(run, [run]);
   return null;
 }
 
@@ -55,6 +55,7 @@ test("a card the screen reports near between its render and its commit counts as
     keep: (id) => nearIds.add(id),
     near: (id) => nearIds.has(id),
     released: () => false,
+    show: (id) => nearIds.add(id),
     subscribe: () => () => {},
     watches: true,
   };
@@ -106,5 +107,34 @@ test("a list in a scroller watches two of its heights above and below it, again 
     scroller.remove();
     control.restore();
     resize.restore();
+  }
+});
+
+test("show draws a card that went far again at once, where keep leaves it held until the screen reports it near", () => {
+  const control = installIntersectionObserver();
+  let cards: NearCards | undefined;
+  function Released(): ReactNode {
+    const [list, setList] = useState<HTMLElement | null>(null);
+    cards = useNearCards(list, { attribute: "data-turn", release: "400% 0px", root: null });
+    return (
+      <ol ref={setList}>
+        <Card cards={cards} first={false} id="far" />
+      </ol>
+    );
+  }
+  const view = render(<Released />);
+  try {
+    expect(near("far")).toBe("false");
+    act(() => control.show(screen.getByTestId("far")));
+    expect(near("far")).toBe("true");
+    act(() => control.away(screen.getByTestId("far"), 5, document.body));
+    expect(near("far")).toBe("false");
+    act(() => cards?.keep("far"));
+    expect(near("far"), "keep leaves a card that went far held").toBe("false");
+    act(() => cards?.show("far"));
+    expect(near("far")).toBe("true");
+  } finally {
+    view.unmount();
+    control.restore();
   }
 });

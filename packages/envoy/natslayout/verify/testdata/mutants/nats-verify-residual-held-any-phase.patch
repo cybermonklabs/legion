@@ -5,7 +5,7 @@
 # must fail: TestTheVerifierRefuses/fanout-lane-residual-operator-grant
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
-@@ -14,7 +14,6 @@
+@@ -16,7 +16,6 @@
  
  	"github.com/sjawhar/envoy/internal/bus"
  	"github.com/sjawhar/envoy/internal/intake/stores"
@@ -13,12 +13,12 @@
  	"github.com/sjawhar/envoy/natsgrant"
  	"github.com/sjawhar/envoy/natslayout"
  	"github.com/sjawhar/envoy/natslayout/reviewed"
-@@ -429,7 +428,7 @@
- // heldOperator reports whether o is an operator user of a store account, which the auth service
- // admits only while the hold row is held.
+@@ -510,7 +509,7 @@
+ }
+ 
  func heldOperator(o natslayout.Occupant) bool {
 -	return o.Kind == natsgrant.KindOperator && strings.HasPrefix(o.User, natscred.OperatorUserPrefix)
 +	return o.Kind == natsgrant.KindOperator
  }
  
- // namedWriter reports whether o is one of f's writers.
+ func namedWriter(o natslayout.Occupant, f reviewed.Family) bool {

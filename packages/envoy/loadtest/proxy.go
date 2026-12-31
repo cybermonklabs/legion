@@ -12,12 +12,14 @@ import (
 )
 
 func runProxy(args []string) error {
-	fs := flag.NewFlagSet("proxy", flag.ExitOnError)
+	fs := newCommandFlagSet("proxy", flag.ExitOnError)
 	listen := fs.String("listen", "127.0.0.1:15433", "listen address")
 	target := fs.String("target", "127.0.0.1:15432", "target address")
 	rtt := fs.Duration("rtt", time.Millisecond, "added round trip")
 	stats := fs.String("stats", "", "loopback address that serves the wire counts at /stats (empty: no wire parsing)")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
@@ -38,9 +40,9 @@ func runProxy(args []string) error {
 			_ = json.NewEncoder(w).Encode(counters.snapshot())
 		})
 		go func() { log.Printf("proxy stats: %v", http.Serve(statsLn, mux)) }()
-		log.Printf("proxy stats on http://%s/stats", *stats)
+		log.Printf("proxy stats on http://%s/stats", statsLn.Addr())
 	}
-	log.Printf("proxy listening %s -> %s rtt=%s", *listen, *target, *rtt)
+	log.Printf("proxy listening %s -> %s rtt=%s", ln.Addr(), *target, *rtt)
 	delay := *rtt / 2
 	for {
 		client, err := ln.Accept()

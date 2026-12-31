@@ -1,0 +1,18 @@
+# nats-session-path-late-judged-by-the-path-alone: a request to move is judged by the path alone, so one that read the path before it got its present link still moves the session.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestALateRequestAfterANewLinkMovesNoSession/a-move-there
+# must fail: TestALateRequestAfterANewLinkMovesNoSession/the-way-back-of-a-move-that-was-made
+# must fail: TestAMoveAndANewLinkAtOnceMeetAtTheSessionsRow/the-new-link-first
+# must fail: TestTheFirstRequestOfAMoveThatARestoreLostIsLate
+# must fail: TestAnotherLinkIsJudgedBeforeAnOpenMove
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -292,7 +292,7 @@
+ 		return RefusedNoPath, ""
+ 	case path != expected:
+ 		return RefusedOtherPath, fmt.Sprintf(`the session is on another path than %q`, field)
+-	case link != r.After:
++	case r.From == FromAny && link != r.After:
+ 		return RefusedOtherPath, `the session's path has another link than "after": it got that link after the caller read the path`
+ 	case r.From == FromAny:
+ 		return "", ""

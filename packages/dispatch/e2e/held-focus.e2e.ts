@@ -31,7 +31,8 @@ import {
   snoozeAsk,
   syncArchitectureSource,
 } from "./api";
-import { openAskRecipients } from "./ask-card";
+import { openCardRecipients } from "./ask-card";
+import { openBoardPages } from "./board-seed";
 import { blockId } from "./editor";
 import {
   expiredCredentialRequest,
@@ -51,7 +52,7 @@ import {
   untilRoutesSeeRequests,
 } from "./held-press";
 import { drawer } from "./inbox-drawer";
-import { askCard, askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { askCard, askControls, assignInMore, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
   asSession,
   replyRowId,
@@ -73,12 +74,11 @@ import {
 } from "./keyed-writes";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
 import { pickReference } from "./ref-picker";
 import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 
-test.use({ viewport: { height: 900, width: READING_PANE_WIDTH } });
+test.use({ viewport: { height: 900, width: 1280 } });
 
 const modEnter = "Control+Enter";
 const agent = {
@@ -219,7 +219,7 @@ test("Architecture Refresh keeps keyboard focus while syncing", async ({ page })
     "Architecture Refresh",
     /Refreshing/,
     "POST",
-    /\/api\/v1\/projects\/CORE\/architecture-sources\/legion\/arch\/sync$/
+    /\/api\/v2\/projects\/CORE\/architecture-syncs$/
   );
 });
 
@@ -246,12 +246,16 @@ function pendingMachineLogin(): RecordResponse {
   };
 }
 
-for (const [label, busy] of [
-  ["Look up", /Looking up/],
-  ["Approve", /Approving/],
-  ["Deny", /Denying/],
+for (const [label, busy, method, url] of [
+  ["Look up", /Looking up/, "POST", /\/api\/v2\/machine-login-lookups$/],
+  [
+    "Approve",
+    /Approving/,
+    "POST",
+    new RegExp(`/api/v1/credential-requests/${machineRecord}/approve$`),
+  ],
+  ["Deny", /Denying/, "PUT", new RegExp(`/api/v2/credential-requests/${machineRecord}/state$`)],
 ] as const) {
-  // SLOW(>=2s): Open the machine login page and, for decisions, look up the credential first.
   test(`Machine login ${label} keeps keyboard focus during its request`, async ({ page }) => {
     await setMachineLogins([{ code: "WXYZ-4321", record: pendingMachineLogin() }]);
     await page.goto("/credentials/machine");
@@ -259,11 +263,7 @@ for (const [label, busy] of [
     await code.fill("wxyz4321");
     await expect(code, `${label}: machine code is normalized`).toHaveValue("WXYZ-4321");
     if (label !== "Look up") await button(page, "Look up").press("Enter");
-    const url =
-      label === "Look up"
-        ? /\/api\/v1\/credential-requests\/machine-lookup$/
-        : new RegExp(`/api/v1/credential-requests/${machineRecord}/${label.toLowerCase()}$`);
-    await checkPress(button(page, label), `Machine login ${label}`, busy, "POST", url);
+    await checkPress(button(page, label), `Machine login ${label}`, busy, method, url);
   });
 }
 
@@ -290,13 +290,12 @@ test("Expired credential Dismiss keeps keyboard focus during dismissal", async (
     button(page, "Dismiss expired secret request RETIRED_API_KEY"),
     "Expired credential Dismiss",
     /Dismissing/,
-    "POST",
-    new RegExp(`/api/v1/credential-requests/${record}/dismiss$`)
+    "PUT",
+    new RegExp(`/api/v2/credential-requests/${record}/state$`)
   );
 });
 
 for (const label of ["Save", "What changed?", "Name toolbar opener"] as const) {
-  // SLOW(>=2s): Load the live document and open its naming dialog.
   test(`Version ${label} keeps keyboard focus while naming a version`, async ({ page }) => {
     const issue = await seedIssue("Version names", "Use SQLite.\n");
     await page.goto(`/issues/${issue.key}/spec`);
@@ -337,8 +336,7 @@ for (const label of ["Save", "What changed?", "Name toolbar opener"] as const) {
   });
 }
 
-// SLOW(>=2s): Open a live issue document whose text read is deliberately refused.
-test("Rebuild from the latest version keeps keyboard focus while rebuilding", async ({ page }) => {
+test("Rebuild this document keeps keyboard focus while rebuilding", async ({ page }) => {
   const issue = await seedIssue("Rebuild document", "The original text.\n");
   await page.route(/\/api\/v1\/artifacts\/[^/]+\/text$/, (route) =>
     route.request().method() === "GET"
@@ -351,7 +349,7 @@ test("Rebuild from the latest version keeps keyboard focus while rebuilding", as
   page.on("dialog", (dialog) => void dialog.accept());
   await page.goto(`/issues/${issue.key}/spec`);
   await checkPress(
-    button(page, "Rebuild from the latest version"),
+    button(page, "Rebuild this document"),
     "Rebuild",
     /Rebuilding/,
     "POST",
@@ -360,7 +358,6 @@ test("Rebuild from the latest version keeps keyboard focus while rebuilding", as
 });
 
 for (const label of ["Reason box", "Request changes opener"] as const) {
-  // SLOW(>=2s): Seed an approval request and draw its review dialog on the issue page.
   test(`Approval ${label} keeps keyboard focus while requesting changes`, async ({ page }) => {
     const issue = await seedIssue("Design gate", "The plan.\n");
     const artifact = issue.primary_artifact_id;
@@ -370,7 +367,7 @@ for (const label of ["Reason box", "Request changes opener"] as const) {
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     const opener = button(page, "Request changes");
     const reason = dialog.getByLabel("Reason");
-    const url = new RegExp(`/api/v1/artifacts/${artifact}/reviews$`);
+    const url = new RegExp(`/api/v1/artifacts/${artifact}/versions/\\d+/reviews$`);
     if (label === "Request changes opener") {
       await checkOpener({
         opener,
@@ -397,7 +394,6 @@ for (const label of ["Reason box", "Request changes opener"] as const) {
 }
 
 for (const label of ["Close issue", "Reopen issue", "Status select", "Release", "Pin"] as const) {
-  // SLOW(>=2s): Open a seeded issue in the status or claim state that offers the control.
   test(`${label} keeps keyboard focus during its issue write`, async ({ page }) => {
     const issue = await seedIssue("Issue state controls");
     if (label === "Reopen issue") await changeIssueStatus(issue.key, { status: "done" });
@@ -452,7 +448,6 @@ for (const label of ["Close issue", "Reopen issue", "Status select", "Release", 
 }
 
 for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
-  // SLOW(>=2s): Load the issue creation dialog and, for Create anyway, get a real duplicate notice.
   test(`Create issue ${label} keeps keyboard focus during creation`, async ({ page }) => {
     const subject = "Astrolabe drift spoils the mooring calibration of the quadrant bezel";
     if (label === "Create anyway")
@@ -468,6 +463,10 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
     const title = dialog.getByRole("textbox", { name: "Title" });
     await expect(title, `${label}: creation dialog opens on Title`).toBeFocused();
     await title.fill(label === "Create anyway" ? subject : "New replay tool");
+    await expect(
+      button(dialog, "Create"),
+      `${label}: a project is chosen, so the form takes a press`
+    ).toBeEnabled();
     const spec = dialog.getByRole("textbox", { name: "Spec (optional)" });
     if (label === "Spec box") await spec.fill("Check the replay window.\n");
     if (label === "Create anyway") {
@@ -500,7 +499,6 @@ for (const label of ["Title box", "Spec box", "Create anyway"] as const) {
 }
 
 for (const label of ["Move them with it", "Unlink them"] as const) {
-  // SLOW(>=2s): Seed a parent and child and let the status dialog's dry runs finish.
   test(`Parent status choice ${label} keeps keyboard focus during the move`, async ({ page }) => {
     const parent = await seedIssue("Parent of the status move");
     const child = await createIssue({
@@ -537,18 +535,13 @@ async function seedAsk(
   return { ask, issue };
 }
 
-for (const label of ["Ask back instead", "answer box", "Ship option", "Other option"] as const) {
-  // SLOW(>=2s): Open the seeded question in the Inbox reading pane.
+for (const label of ["Ask back instead", "answer box"] as const) {
   test(`Inbox ${label} keeps keyboard focus during its write`, async ({ page }) => {
     const askBack = label === "Ask back instead";
     const { ask, issue } = await seedAsk(askBack ? [] : undefined);
     await page.goto("/");
     const card = await askCard(page, ask.id);
     const field = card.getByLabel("Your answer");
-    const ship = card.getByRole("radio", { exact: true, name: "Ship" });
-    const other = card.getByRole("radio", { exact: true, name: "Other" });
-    let control = button(card, label);
-    const options: PressOptions = {};
     if (askBack) {
       await field.fill("How does this fit our release plan?");
       await button(card, "Answer").press("Enter");
@@ -556,36 +549,22 @@ for (const label of ["Ask back instead", "answer box", "Ship option", "Other opt
         button(card, "Ask back instead"),
         `${label}: confirmation is open`
       ).toBeFocused();
-    } else if (label === "Other option") {
-      await other.check();
-      await field.fill("Next Tuesday.");
-      control = other;
-      options.busyIn = button(card, "Answering…");
     } else {
-      await ship.check();
-      if (label === "answer box") {
-        await field.fill("Ship it on Friday.");
-        control = field;
-        options.key = modEnter;
-        options.busyIn = button(card, "Answering…");
-      } else if (label === "Ship option") {
-        control = ship;
-        options.busyIn = button(card, "Answering…");
-      }
+      await card.getByRole("radio", { exact: true, name: "Ship" }).check();
+      await field.fill("Ship it on Friday.");
     }
     await checkPress(
-      control,
+      askBack ? button(card, label) : field,
       label,
       askBack ? /Sending/ : /Answering/,
       "POST",
       askBack ? issueURL(issue.key, "/comments") : new RegExp(`/api/v1/asks/${ask.id}/answer$`),
-      options
+      askBack ? {} : { busyIn: button(card, "Answering…"), key: modEnter }
     );
   });
 }
 
 for (const label of ["Decline", "decline note box"] as const) {
-  // SLOW(>=2s): Open the Inbox question and its decline dialog with the note field focused.
   test(`${label} keeps keyboard focus while declining an ask`, async ({ page }) => {
     const { ask } = await seedAsk();
     await page.goto("/");
@@ -608,7 +587,6 @@ for (const label of ["Decline", "decline note box"] as const) {
 }
 
 for (const label of ["Reply box"] as const) {
-  // SLOW(>=2s): Seed and open a settled question with a reply thread in the Inbox.
   test(`${label} keeps keyboard focus while replying to a settled ask`, async ({ page }) => {
     await setLiveSessions([THREAD_SESSION]);
     const issue = await seedIssue("Window size");
@@ -620,17 +598,16 @@ for (const label of ["Reply box"] as const) {
     );
     await page.goto("/");
     await selectRow(page, replyRowId(id));
-    const thread = inboxPane(page).getByTestId(`thread-${id}`);
-    const box = thread.getByRole("textbox", { name: "Reply" });
+    const foot = inboxPane(page).locator("[data-held-foot]");
+    const box = foot.getByRole("textbox", { name: "Reply" });
     await box.fill("The last hour is right.");
     await checkPress(box, label, /Replying/, "POST", issueURL(issue.key, "/comments"), {
-      busyIn: button(thread, "Replying…"),
+      busyIn: button(foot, "Replying…"),
       key: modEnter,
     });
   });
 }
 
-// SLOW(>=2s): Seed a read thread and open the Inbox drawer from Settings.
 test("Thread card Mark read keeps keyboard focus during its write", async ({ page }) => {
   await setLiveSessions([THREAD_SESSION]);
   const issue = await seedIssue("Replay budget");
@@ -654,7 +631,6 @@ test("Thread card Mark read keeps keyboard focus during its write", async ({ pag
   );
 });
 
-// SLOW(>=2s): Open the Snoozed band and the snoozed question's reading pane.
 test("Un-snooze keeps keyboard focus during its write", async ({ page }) => {
   const { ask, issue } = await seedAsk();
   await snoozeAsk(ask.id, new Date(Date.now() + 24 * 3600_000).toISOString());
@@ -666,18 +642,17 @@ test("Un-snooze keeps keyboard focus during its write", async ({ page }) => {
     button(head, new RegExp(`^Un-snooze ${issue.key}`)),
     "Un-snooze",
     /Un-snoozing/,
-    "DELETE",
-    new RegExp(`/api/v1/me/asks/${ask.id}/snooze$`)
+    "PATCH",
+    new RegExp(`/api/v2/me/marks/ask/${ask.id}$`)
   );
 });
 
-// SLOW(>=2s): Seed the unassigned question and open it in the Everyone view.
 test("Assign to me keeps keyboard focus during assignment", async ({ page }) => {
   const { ask, issue } = await seedAsk();
   await sql(`UPDATE asks SET asked_of = '' WHERE id = ${sqlLiteral(ask.id)}`);
   await page.goto("/?assignee=everyone");
   await checkPress(
-    button(await askControls(page, ask.id), `Assign ${issue.key} to me`),
+    await assignInMore(await askControls(page, ask.id), issue.key),
     "Assign to me",
     /Assigning/,
     "PATCH",
@@ -686,7 +661,6 @@ test("Assign to me keeps keyboard focus during assignment", async ({ page }) => 
 });
 
 for (const label of ["Unfollow", "Unsubscribe"] as const) {
-  // SLOW(>=2s): Resolve the question's recipients before opening its confirmation.
   test(`${label} keeps keyboard focus while its confirmation writes`, async ({ page }) => {
     const issue = await seedIssue("Who hears the answer");
     const author = "e2e-follow-asker";
@@ -717,7 +691,7 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
     }
     await page.goto("/");
     const card = await askCard(page, ask.id);
-    const recipients = await openAskRecipients(card);
+    const recipients = await openCardRecipients(card);
     await expect(recipients, `${label}: the recipient and asker are listed`).toContainText(
       "Reaches 2"
     );
@@ -730,16 +704,14 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
       dialog,
       submit: () => button(dialog, "Confirm").press("Enter"),
       label,
-      busy: follow ? /Unfollowing/ : /Unsubscribing/,
+      busy: follow ? /Unfollowing/ : /Requesting/,
       method: "DELETE",
       url: follow
         ? new RegExp(`/api/v1/asks/${ask.id}/followers/${recipient}$`)
-        : issueURL(issue.key, `/subscribers/${recipient}`),
+        : new RegExp(`/api/v2/issues/${issue.key}/subscribers/${recipient}$`),
     });
   });
 }
-
-// SLOW(>=2s): The real conversation records a failed mention before it offers Retry.
 test("Mention delivery Retry keeps keyboard focus while retrying", async ({ page }) => {
   const worker = { ...plannerSession, capabilities: ["steer"], session_id: "B", title: "Worker" };
   await setLiveSessions([worker]);
@@ -764,7 +736,6 @@ for (const [label, field] of [
   ["Send", false],
   ["message box", true],
 ] as const) {
-  // SLOW(>=2s): Open the new issue page with an existing session thread and composer.
   test(`Issue thread ${label} keeps keyboard focus while sending`, async ({ page }) => {
     await setLiveSessions([plannerSession]);
     const issue = await seedIssue("Message thread");
@@ -800,29 +771,30 @@ for (const scope of [
   "Read only",
 ] as const) {
   test(`New token ${scope} scope keeps keyboard focus while minting`, async ({ page }) => {
-    await page.goto("/settings");
-    await button(page, "New token").click();
-    const dialog = page.getByRole("dialog", { name: "New token" });
-    await dialog.getByLabel("Label", { exact: true }).fill("Replay reader");
+    const dialog = await openNewToken(page);
     const box = dialog.getByRole("checkbox", { exact: true, name: `${scope} (new token)` });
     await checkPress(
       box,
       `${scope} scope`,
       /Creating token/,
       "POST",
-      /\/api\/v1\/me\/agent-tokens$/,
+      /\/api\/v2\/me\/agent-tokens$/,
       { busyIn: button(dialog, "Creating token…") }
     );
   });
 }
 
-const mints = /\/api\/v1\/me\/agent-tokens$/;
+const mints = /\/api\/v2\/me\/agent-tokens$/;
 
 async function openNewToken(page: Page): Promise<Locator> {
   await page.goto("/settings");
   await button(page, "New token").click();
   const dialog = page.getByRole("dialog", { name: "New token" });
   await dialog.getByLabel("Label", { exact: true }).fill("Replay reader");
+  await expect(
+    button(dialog, "Create token"),
+    "New token: the page has read who creates it, so the form takes a press"
+  ).toBeEnabled();
   return dialog;
 }
 
@@ -850,7 +822,7 @@ test("New token expiry choice keeps keyboard focus while minting", async ({ page
   });
 });
 
-test("New token Expiry date box keeps keyboard focus while minting", async ({ page }) => {
+test("New token Expiry date box keeps keyboard focus while minting @firefox", async ({ page }) => {
   const dialog = await openNewToken(page);
   await dialog.getByText("A date…", { exact: true }).click();
   const date = dialog.getByLabel("Expiry date", { exact: true });
@@ -867,7 +839,13 @@ test("New token Expiry date box keeps keyboard focus while minting", async ({ pa
       await page.keyboard.type("01012030");
       await afterPress(page);
       await expect(date, "Expiry date: typing while minting leaves the date").toHaveValue(picked);
-      await expect(date, "Expiry date: read-only while minting").toHaveJSProperty("readOnly", true);
+      await expect(date, "Expiry date: refused while minting").toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      await expect(date, "Expiry date: says why it is refused").toHaveAccessibleDescription(
+        /The date cannot change while the token is being created\.$/
+      );
     },
   });
 });
@@ -889,12 +867,11 @@ test("Edit token Save keeps keyboard focus and says it is busy while saving", as
     "Edit token Save",
     /Saving/,
     "PATCH",
-    /\/api\/v1\/me\/agent-tokens\/[^/]+$/
+    /\/api\/v2\/me\/agent-tokens\/[^/]+$/
   );
 });
 
 for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
-  // SLOW(>=2s): Write the decision into the spec, wait for its read, and draw the review card.
   test(`Decision ${label} keeps keyboard focus during its write`, async ({ page }) => {
     const issue = await seedIssue(
       "Decision records",
@@ -1046,7 +1023,6 @@ async function issuePageChange(page: Page) {
   return { artifact, composer, issue, row, words };
 }
 
-// SLOW(>=2s): Interrupt a real Change, reload past its resume window, then hold its anchor read and write.
 test("Issue-page Kept Send change keeps focus through removal", async ({ page }) => {
   await page.clock.install();
   const { artifact, composer, issue, row, words } = await issuePageChange(page);
@@ -1220,7 +1196,6 @@ test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) =
   }
 });
 
-// SLOW(>=2s): Seed enough dismissed threads to make a second page.
 test("Dismissed Show more keeps keyboard focus while loading the next page", async ({ page }) => {
   await setLiveSessions([THREAD_SESSION]);
   const issue = await seedIssue("Mirror retries");
@@ -1298,7 +1273,7 @@ test("Referenced by Retry keeps keyboard focus while reading references again", 
   page,
 }) => {
   const issue = await seedIssue("Referenced issue");
-  const url = /\/api\/v1\/references\?/;
+  const url = /\/api\/v2\/reference-rows\?/;
   const refuse = async (route: Route) => {
     await route.fulfill({
       json: { code: "INTERNAL", error: "Could not read references." },
@@ -1377,30 +1352,9 @@ test("Margin issue Retry keeps keyboard focus and says it is busy while retrying
 test("Board Load more keeps keyboard focus and says it is busy while it reads the next page", async ({
   page,
 }) => {
-  await createProject({ key: "PAGE", name: "Board pages" });
-  await sql(`
-    insert into issues (key, project_key, number, title, status, created_by, rank)
-    select 'PAGE-' || n, 'PAGE', n, 'Card ' || n, 'todo', '{"kind":"user","id":"alice"}',
-           lpad(n::text, 7, '0')
-      from generate_series(1, 52) n
-  `);
-  await page.addInitScript(() =>
-    localStorage.setItem("dispatch.project.issue-view:alice", "board")
-  );
-  await page.goto("/projects/PAGE/issues");
-  const todo = page
-    .getByRole("region", { name: "Project board", exact: true })
-    .getByRole("region", { name: "Todo", exact: true });
-  await expect(todo.getByRole("article"), "Board Load more: the first page is drawn").toHaveCount(
-    50
-  );
+  const { holdPageAt, todo } = await openBoardPages(page, 52);
   const label = "Board Load more";
-  const held = await holdRequests(
-    page,
-    "GET",
-    /\/api\/v2\/projects\/PAGE\/issues\?/,
-    (request) => new URL(request.url()).searchParams.get("offset") === "50"
-  );
+  const held = await holdPageAt(50);
   try {
     const control = await captureControl(button(todo, "Load more Todo cards"), label);
     await control.focus();

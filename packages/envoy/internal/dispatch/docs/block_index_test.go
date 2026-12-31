@@ -49,9 +49,8 @@ func blockIndexProcess(t *testing.T, database *store.Store, commit string) *Serv
 	t.Helper()
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, BuildCommit: commit})
 	testcleanup.Add(t, func() {
-		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = service.Shutdown(stop)
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(testwait.Context(t))
 	})
 	return service
 }
@@ -126,6 +125,14 @@ func holderOf(t *testing.T, service *Service, artifactID, reference string) stri
 		t.Fatalf("no block of %s holds %s: %q %#v", artifactID, reference, markdown, blocks)
 	}
 	return blocks[holder].ID
+}
+
+func blockOffsetsOf(blocks []model.ArtifactBlock) []pmdoc.BlockOffset {
+	offsets := make([]pmdoc.BlockOffset, len(blocks))
+	for index, block := range blocks {
+		offsets[index] = pmdoc.BlockOffset{ID: block.ID, Type: block.Type, From: block.From, To: block.To, Attributes: block.Attributes}
+	}
+	return offsets
 }
 
 type blockPair struct {
@@ -1811,8 +1818,10 @@ func explainPlan(t *testing.T, database *store.Store, statement string, argument
 		t.Fatalf("begin the explain transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
-		t.Fatalf("set local enable_seqscan = off: %v", err)
+	for _, setting := range []string{"enable_seqscan", "enable_sort"} {
+		if _, err := tx.Exec(ctx, "set local "+setting+" = off"); err != nil {
+			t.Fatalf("set local %s = off: %v", setting, err)
+		}
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {

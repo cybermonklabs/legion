@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -71,11 +73,12 @@ func forwardRefused(err error) bool {
 	return errors.Is(err, bus.ErrRefused) || errors.Is(err, bus.ErrPublishDenied)
 }
 
-func (d *listenerDeps) confirm(item contracts.Envelope, sessionID string, sequence uint64) {
+func (d *listenerDeps) confirm(item, held contracts.Envelope, sessionID string, sequence uint64) {
 	key := bus.MsgIDKey(item)
 	d.confirmed.RecordStored(key, sessionID, sequence)
 	d.confirmed.RecordForward(forwardRequestOf(item, key), sessionID, sequence)
 	d.delivery.dedupeCache.Record(key, sessionID)
+	recordForwarded(*d.delivery, sessionID, item, held, sequence)
 }
 
 func forwardRequest(item contracts.Envelope) string {
@@ -86,30 +89,41 @@ func forwardRequestOf(item contracts.Envelope, key bus.MsgKey) string {
 	return strings.Join([]string{item.Source, item.SourceSession, item.Topic, key.String()}, "\x00")
 }
 
+type unsettledForward struct {
+	msgID string
+	err   error
+}
+
 type roleSend struct {
-	w              http.ResponseWriter
-	record         *requestRecord
-	d              *listenerDeps
-	ctx            context.Context
-	scope          *edgeScope
-	private        *privateHold
-	item           contracts.Envelope
-	expectsReply   json.RawMessage
-	role           string
-	keep           bool
-	retention      bus.Keep
-	connectedOnly  bool
-	handoffAsked   *bool
-	arrived        time.Time
-	holder         string
-	holderEpoch    uint64
-	shown          roles.Resolution
-	warnings       []string
-	attempts       int
-	duplicate      bool
-	sender         requestSender
-	unanswered     bool
-	unacknowledged error
+	w             http.ResponseWriter
+	record        *requestRecord
+	d             *listenerDeps
+	ctx           context.Context
+	scope         *edgeScope
+	private       *privateHold
+	item          contracts.Envelope
+	expectsReply  json.RawMessage
+	role          string
+	keep          bool
+	retention     bus.Keep
+	connectedOnly bool
+	handoffAsked  *bool
+	arrived       time.Time
+	holder        string
+	holderEpoch   uint64
+	shown         roles.Resolution
+	warnings      []string
+	attempts      int
+	duplicate     bool
+	sender        requestSender
+	unanswered    bool
+	unsettled     []unsettledForward
+	missUnread    error
+	vouched       *vouchedSend
+	older         *olderKept
+	searched      bus.KeptSearch
+	handingOver   bool
+	warnedUnread  bool
 }
 
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
@@ -151,7 +165,7 @@ func (s *roleSend) settle(outcome sendOutcome) {
 
 func (s *roleSend) delivered(outcome sendOutcome, shown roles.Resolution, epochOf string) {
 	s.record.holder = s.holder
-	answered := s.item
+	answered := s.sender.authorization.envelope(s.item)
 	if shown.Holder == "" || shown.Holder != epochOf {
 		answered.HolderEpoch = nil
 	}
@@ -166,7 +180,7 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 }
 
 func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, bus.StoredMessage, bool) {
-	held, stored, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
+	held, stored, err := readStoredFrame(ctx, s.d.client, *s.d.delivery, contracts.LegacyAgentSubject(recipient), s.forwardedTo(recipient), seq)
 	if err == nil {
 		return held, stored, true
 	}
@@ -195,12 +209,12 @@ func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (
 
 func (s *roleSend) deliveredCopy(held contracts.Envelope, recipient string, outcome sendOutcome) {
 	shown := s.shown
-	if frameRole(held, s.role) != s.role {
+	if role := roleframe.RoleOf(held); role != "" && role != s.role {
 		shown = roles.Resolution{}
 	}
 	held.DedupeKey = strings.TrimPrefix(held.DedupeKey, roleForwardDedupePrefix)
 	s.duplicate = s.record.answerStored(&s.item, held, s.sender)
-	s.delivered(outcome, shown, recipient)
+	s.accept(s.duplicate, func() { s.delivered(outcome, shown, recipient) })
 }
 
 const (
@@ -223,11 +237,13 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 
 func (s *roleSend) noHolder(result roles.Resolution) {
 	if s.connectedOnly {
-		s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
-			fmt.Sprintf("role %s has no live holder, and a publish that asks for a running session keeps nothing", s.role))
+		s.refuse(nil, func() {
+			s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
+				fmt.Sprintf("role %s has no live holder, and a publish that asks for a running session keeps nothing", s.role))
+		})
 		return
 	}
-	keepable := s.keep && roleKeepable(result)
+	keepable := s.keep && roleKeepable(s.role, result)
 	tellsNobody := keepable && s.keepTellsNobody()
 	optedOut := tellsNobody && s.d.keepRoleWithoutSourceSession
 	if s.handoffAsked != nil {
@@ -241,30 +257,65 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		s.refused(s.shownHandoffError(err))
 		return
 	case handed != nil:
-		s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: s.shownRecipient(handed.TargetSession), Duplicate: duplicate, Warnings: s.warnings})
-		s.holder = handed.TargetSession
-		s.settle(sendHandedOff)
+		s.accept(duplicate, func() {
+			s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: s.shownRecipient(handed.TargetSession), Duplicate: duplicate, Warnings: s.warnings})
+			s.holder = handed.TargetSession
+			s.settle(sendHandedOff)
+		})
 		return
 	}
 	refuseNoSourceSession := tellsNobody && !s.d.keepRoleWithoutSourceSession
 	keeps := keepable && !refuseNoSourceSession
-	if keeps {
-		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
-			s.keepNotSent(refusal)
+	if s.missUnread != nil && !keeps {
+		s.refuse(nil, func() { s.unresolved(s.missUnread) })
+		return
+	}
+	if s.record.handedOver() && s.sender.daemon {
+		kept, err := s.keptByAnEarlierTry()
+		if err != nil {
+			s.refuse(nil, func() { s.unresolved(err) })
 			return
+		}
+		if kept != nil {
+			reportRoleWake(s.d, s.d.delivery.logger, s.role, true)
+			s.kept(result, *kept)
+			return
+		}
+	}
+	if keeps {
+		if err := s.d.keptForwardTooLarge(s.item); err != nil {
+			s.refused(err)
+			return
+		}
+		s.retention = keepForDirectController(s.role, s.item, s.sender, s.retention)
+		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
+			s.keepFailed(refusal)
+			return
+		}
+		if keepsNothing(*s.d.delivery, s.role) == nil {
+			if err := keptRoleAdmissionTooLarge(s.d.client, s.role, s.item, bus.ForwardKeep(s.origin(), s.retention)); err != nil {
+				s.record.charge.keepFailed(err)
+				s.refused(err)
+				return
+			}
 		}
 	} else {
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, false)
 	}
 	s.record.charge.woke()
-	refuse := s.record.refuseRoleHolder
+	refuseRole := s.record.refuseRoleHolder
 	if refuseNoSourceSession {
-		refuse = s.record.refuseRoleNoSourceSession
+		refuseRole = s.record.refuseRoleNoSourceSession
 	}
 	if keeps {
-		kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, bus.ForwardKeep(s.item.Topic, s.retention))
+		kept, err := s.keepForNextHolder()
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		if err == nil {
+			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, keptLane{role: s.role, keepFor: s.retention.For}, kept.sequence) {
+				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
+					bus.ErrUnacknowledged, s.role, kept.item.EventID, keptHandOverWait))
+				return
+			}
 			s.kept(result, kept)
 			return
 		}
@@ -273,19 +324,53 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			s.refused(err)
 			return
 		}
-		if notSent(err) || keepUnanswered(err) {
+		if keepUnanswered(err) || !keepStoredNothing(err) || s.vouched != nil && !errors.Is(err, errRoleNotKeepable) {
 			s.record.charge.keepFailed(err)
-			s.keepNotSent(err)
+			s.keepFailed(err)
 			return
 		}
 	}
-	refuse(s.w, s.role, s.shownHolder(result))
-	publishRefusalException(s.d.client, s.d.delivery.logger, s.d.delivery.edge, s.item, result)
-	outcome := sendHolderLapsed
-	if result.State == roles.Unclaimed {
-		outcome = sendUnclaimed
+	s.refuse(nil, func() {
+		shown := s.shownHolder(result)
+		var held []string
+		if shown.State == roles.Unclaimed {
+			held = s.heldUnderProjects()
+		}
+		refuseRole(s.w, s.role, shown, held)
+		publishRefusalException(*s.d.delivery, s.item, result)
+		outcome := sendHolderLapsed
+		if result.State == roles.Unclaimed {
+			outcome = sendUnclaimed
+		}
+		s.settle(outcome)
+	})
+}
+
+// heldUnderProjects are the topics on which the roles of projects that have s's bare name are held, as this listener's
+// copy of the claims has them. It leaves out each role and each holder that the sender may not know of.
+func (s *roleSend) heldUnderProjects() []string {
+	asked, _ := contracts.RoleClaimOf(s.role)
+	if asked.Project != contracts.NoProject {
+		return nil
 	}
-	s.settle(outcome)
+	claims, err := s.d.registry.RolesBySession()
+	if err != nil {
+		return nil
+	}
+	var held []string
+	for holder, keys := range claims {
+		for _, key := range keys {
+			project, name := contracts.ParseRoleClaimKey(key)
+			if project == contracts.NoProject || name != asked.Role {
+				continue
+			}
+			if shown, err := s.private.holds(key); err == nil && shown && s.shownRecipient(holder) != "" {
+				held = append(held, contracts.RoleTopicPrefix+key)
+			}
+		}
+	}
+	slices.Sort(held)
+	return held
 }
 
 func (s *roleSend) shownRecipient(id string) string {
@@ -312,9 +397,12 @@ func (s *roleSend) shownHandoffError(err error) error {
 		strings.ReplaceAll(err.Error(), failed.session, "(hidden)"), err)
 }
 
-func (s *roleSend) keepNotSent(err error) {
-	s.record.refuseBusUnavailable(s.w, err)
-	s.settle(sendFailed)
+func (s *roleSend) keepFailed(err error) {
+	err = s.unreadAfterForward(err)
+	s.refuse(err, func() {
+		s.record.refuseBusUnavailable(s.w, err)
+		s.settle(sendFailed)
+	})
 }
 
 func (s *roleSend) missConfirmed() bool {
@@ -324,14 +412,26 @@ func (s *roleSend) missConfirmed() bool {
 	ctx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
 	confirmed, err := resolveRoleHolderFromLeaders(ctx, s.d, s.role)
-	if err != nil {
-		s.d.delivery.logger.Warn("listener role send could not confirm from the leader that its role has no live holder, so nothing is handed off",
-			slog.String("role", s.role),
-			slog.String("event_id", s.item.EventID),
-			slog.String("error", err.Error()))
+	if err == nil && confirmed.State != roles.Live {
+		return true
+	}
+	shown := confirmed.Holder == ""
+	switch {
+	case err == nil:
+		shown = s.shownHolder(confirmed).State != roles.Unclaimed
+		err = fmt.Errorf("the leader names a live holder of role %s, which this listener's own read did not", s.role)
+	case !shown:
+		shown = s.shownRecipient(confirmed.Holder) != ""
+	}
+	s.d.delivery.logger.Warn("listener role send could not confirm from the leader that its role has no live holder, so nothing is handed off",
+		slog.String("role", s.role),
+		slog.String("event_id", s.item.EventID),
+		slog.String("error", err.Error()))
+	if !shown {
 		return false
 	}
-	return confirmed.State != roles.Live
+	s.missUnread = err
+	return false
 }
 
 func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
@@ -340,34 +440,62 @@ func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
 	}
 	duplicate := s.record.answerStored(&s.item, kept.item, s.sender)
 	s.hold(result)
-	s.record.holder = s.holder
-	answer := listenerwire.PublishResponse{
-		Envelope:     s.item,
-		ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply),
-		Holder:       s.shown.Holder,
-		HolderState:  s.shown.HolderState,
-		Kept:         true,
-		KeptReason:   s.shown.State,
-		KeptUntil:    kept.until,
-		Duplicate:    duplicate,
-		Warnings:     s.warnings,
-	}
-	if s.shown.LastSeen != 0 {
-		answer.LastSeen = &s.shown.LastSeen
-	}
-	s.record.acceptWith(s.w, http.StatusAccepted, answer)
-	s.settle(sendKept)
+	s.accept(duplicate, func() {
+		s.record.holder = s.holder
+		answer := listenerwire.PublishResponse{
+			Envelope:     s.sender.authorization.envelope(s.item),
+			ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply),
+			Holder:       s.shown.Holder,
+			HolderState:  s.shown.HolderState,
+			Kept:         true,
+			KeptReason:   s.shown.State,
+			KeptUntil:    kept.until,
+			Duplicate:    duplicate,
+			Warnings:     s.warnings,
+		}
+		if s.shown.LastSeen != 0 {
+			answer.LastSeen = &s.shown.LastSeen
+		}
+		s.record.acceptWith(s.w, http.StatusAccepted, answer)
+		s.settle(sendKept)
+	})
 }
 
 func (s *roleSend) unresolved(err error) {
-	refuseRoleClaimRead(s.w, s.record, s.role, unresolvedHolder(s.scope, s.private, s.role, err, s.d.delivery.logger))
+	refuseRoleClaimRead(s.w, s.record, s.role, err)
 	s.settle(sendFailed)
 }
 
+func (s *roleSend) unreadAfterForward(err error) error {
+	if errors.Is(err, errStoredCopyUnread) && (len(s.unsettled) > 0 || s.record.handedOver()) {
+		return mayBeOwnUnread{err}
+	}
+	return err
+}
+
+func (s *roleSend) accept(duplicate bool, answer func()) {
+	if hidesTheSender := duplicate && s.item.Source == ""; hidesTheSender && s.record.handedOver() {
+		s.refuse(nil, answer)
+		return
+	}
+	answer()
+}
+
 func (s *roleSend) refused(err error) {
-	s.record.holder = s.holder
-	s.record.refuseBusUnavailable(s.w, s.shownForwardError("edge listener's forward of a role message was refused, or its stored copy not read; its answer names no holder", err))
-	s.settle(sendFailed)
+	err = s.unreadAfterForward(err)
+	s.refuse(err, func() {
+		s.record.holder = s.holder
+		s.record.refuseBusUnavailable(s.w, s.shownForwardError("edge listener's forward of a role message was refused, or its stored copy not read; its answer names no holder", err))
+		s.settle(sendFailed)
+	})
+}
+
+func (s *roleSend) refuse(err error, answer func()) {
+	if len(s.unsettled) > 0 && !leavesStoreUnsettled(err) {
+		s.windowEnded()
+		return
+	}
+	answer()
 }
 
 func (s *roleSend) shownForwardError(line string, err error) error {
@@ -402,16 +530,21 @@ func (s *roleSend) maybeStored(err error) {
 	s.settle(sendDeliveryFailed)
 }
 
-func (s *roleSend) windowEnded(inProcess error) {
-	switch {
-	case inProcess != nil:
-		s.maybeStored(inProcess)
-	case s.unacknowledged != nil:
-		s.maybeStored(fmt.Errorf("%w: role %s: event %s may be stored for its holder %s: a forward went out within %s and the stream did not acknowledge it: %w",
-			bus.ErrUnacknowledged, s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), publishDeliveryWindow, s.unacknowledged))
-	default:
-		s.timedOut()
+func (s *roleSend) windowEnded() {
+	if len(s.unsettled) > 0 {
+		s.maybeStored(s.unsettled[0].err)
+		return
 	}
+	s.timedOut()
+}
+
+func (s *roleSend) settleForward(msgID string) {
+	s.unsettled = slices.DeleteFunc(s.unsettled, func(forward unsettledForward) bool { return forward.msgID == msgID })
+}
+
+func (s *roleSend) leaveForwardUnsettled(msgID string, err error) {
+	s.settleForward(msgID)
+	s.unsettled = append(s.unsettled, unsettledForward{msgID: msgID, err: err})
 }
 
 func forwardMayHaveStored(err error) bool {
@@ -422,6 +555,10 @@ func forwardMayHaveStored(err error) bool {
 		return false
 	}
 	return true
+}
+
+func forwardUnsettled(err error) bool {
+	return leavesStoreUnsettled(err) || !forwardRefused(err) && forwardMayHaveStored(err)
 }
 
 func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.SessionEntry) bool {
@@ -450,28 +587,37 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 		s.d.confirmed.RecordForward(forwardRequest(s.item), s.holder, seq)
 		s.deliveredCopy(held, s.holder, sendDedupe)
 	default:
-		s.record.holder = s.holder
-		refusal := verdict.refusal
-		if s.shown.State == roles.Unclaimed {
-			refusal = fmt.Sprintf("the holder of role %s cannot take this message's delivery mode", s.role)
-		}
-		s.record.refuseWith(s.w, http.StatusForbidden, outcomeCapabilityRefused, listenerwire.CapabilityRefusal{
-			Error:  refusal,
-			Reason: string(sendCapability),
-			Holder: s.shown.Holder,
+		s.refuse(nil, func() {
+			s.record.holder = s.holder
+			refusal := verdict.refusal
+			if s.shown.State == roles.Unclaimed {
+				refusal = fmt.Sprintf("the holder of role %s cannot take this message's delivery mode", s.role)
+			}
+			s.record.refuseWith(s.w, http.StatusForbidden, outcomeCapabilityRefused, listenerwire.CapabilityRefusal{
+				Error:  refusal,
+				Reason: string(sendCapability),
+				Holder: s.shown.Holder,
+			})
+			s.settle(sendCapability)
 		})
-		s.settle(sendCapability)
 	}
 	return true
 }
 
-func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep) {
+func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string, vouched *vouchedSend) {
+	record.writeRoleSend()
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, private: private, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		retention: retention, connectedOnly: request.ConnectedOnly,
-		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings}
-	send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
-	if err := d.client.TooLargeToPublish(send.item); err != nil {
+		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings, vouched: vouched}
+	if vouched == nil {
+		named := item.SourceSession
+		if record.handedOver() && sender.daemon {
+			named = sender.tokenSession
+		}
+		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, named, contracts.SubjectProjects(item.Topic)...)
+	}
+	if err := d.tooLargeToPublish(send.item, bus.StoredMsgID(send.item), d.client.TooLargeToPublishAs); err != nil {
 		send.refused(err)
 		return
 	}
@@ -494,12 +640,14 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 		return
 	}
 	checked := send.holder
-	forwarded := send.forwarded()
 	resolved := first
-	var inProcess error
-	past := pastWithdrawn{keep: bus.ForwardKeep(item.Topic, retention)}
-	originDropped := originDropReport(*d.delivery, originCopyRoute, item.Topic)
+	past := pastWithdrawn{keep: bus.ForwardKeep(send.origin(), retention)}
+	if vouched != nil {
+		past.keep.Since = arrived
+	}
+	past.keep.OriginDropped = originDropReport(*d.delivery, originCopyRoute, send.origin())
 	pastLate := false
+	var beyond pastPlanted
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {
 			resolvedAt = d.delivery.now()
@@ -513,7 +661,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 		}
 		switch {
 		case err != nil:
-		case resolved.State == roles.Unclaimed || (send.connectedOnly && resolved.State == roles.Lapsed):
+		case resolved.State == roles.Unclaimed || resolved.State == roles.Lapsed && (send.connectedOnly || send.older != nil && len(send.unsettled) == 0):
 			send.noHolder(resolved)
 			return
 		case resolved.State == roles.Live:
@@ -523,24 +671,41 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 					return
 				}
 			}
+			if send.behindKept(ctx) {
+				break
+			}
 			window := forwardWindow(ctx, d.client)
 			if window <= 0 {
-				send.windowEnded(inProcess)
+				send.windowEnded()
 				return
 			}
 			subject := contracts.LegacyAgentSubject(send.holder)
-			attempt, msgID := past.forward(forwarded, send.holder, subject)
+			forwarded := send.forwardedTo(send.holder)
+			attempt, sentAs, keep := past.forward(forwarded, send.holder, subject, resolvedAt)
+			msgID := beyond.from(sentAs)
 			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
-			keep := past.keep
-			keep.OriginDropped = originDropped
 			if past.msgID == "" && send.keep {
-				keep.Receipt = owedReceipt(role, msgID, sendersKey(item.DedupeKey), send.item, retention)
+				key := sendersKey(item.DedupeKey)
+				keep.Receipt = owedReceipt(role, msgID, key, send.item, retention)
+				if receiptProject != "" {
+					keep.Receipt = bus.KeptReceipt{ID: receiptKeyPrefix + role + "." + msgID, Key: key, Role: role, Project: receiptProject}
+				}
 			}
-			if err := d.client.RelayFrameTooLarge(subject, attempt, msgID, keep); err != nil {
-				if inProcess != nil || send.unacknowledged != nil {
-					send.windowEnded(inProcess)
+			if past.msgID == "" && attempt.Source == "dispatch" {
+				if err := d.client.FirstCopyTooLarge(attempt, msgID, keep); err != nil {
+					send.refused(err)
 					return
 				}
+			}
+			if err := d.stampedTooLarge(attempt); err != nil {
+				send.refused(err)
+				return
+			}
+			if err := d.client.RelayFrameTooLarge(subject, attempt, msgID, keep); err != nil {
+				send.refused(err)
+				return
+			}
+			if err := roleCopyAdmissionTooLarge(d.client, role, attempt, keep); err != nil {
 				send.refused(err)
 				return
 			}
@@ -548,7 +713,12 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
 			if err == nil {
 				send.record.charge.stored()
-				answered, withdrawn := send.answeredLateForward(ctx, resolvedAt, attempt, msgID, ack)
+				if ack.Duplicate && send.planted(ctx, ack.Sequence) {
+					send.settleForward(msgID)
+					beyond = pastPlanted{sentAs: sentAs, msgID: pastOtherMsgID(bus.KeyedMsgID(forwarded, subject), ack.Sequence)}
+					continue
+				}
+				answered, withdrawn := send.answeredLateForward(ctx, resolvedAt, attempt, msgID, past.keep, ack)
 				if answered {
 					return
 				}
@@ -560,6 +730,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 					}
 					pastLate = true
 					past = *withdrawn
+					send.settleForward(msgID)
 					fresh, cancelFresh := d.clk().WithTimeout(context.WithoutCancel(send.ctx), publishDeliveryWindow)
 					defer cancelFresh()
 					var cancelShown context.CancelFunc
@@ -576,11 +747,12 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 						return
 					}
 					if withdrawn {
-						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: bus.ForwardKeep(item.Topic, stored.Keep)}
+						send.settleForward(msgID)
+						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: keepPastWithdrawn(*d.delivery, originCopyRoute, past.keep, stored)}
 						continue
 					}
 				}
-				d.confirm(item, send.holder, ack.Sequence)
+				d.confirm(item, held, send.holder, ack.Sequence)
 				if ack.Duplicate || past.msgID != "" {
 					send.deliveredCopy(held, send.holder, sendDelivered)
 					return
@@ -594,28 +766,32 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				send.deliveredHeld(ctx, send.holder, 0, sendDelivered)
 				return
 			}
-			if forwardRefused(err) {
+			if forwardRefused(err) && !leavesStoreUnsettled(err) {
 				send.refused(err)
 				return
 			}
 			send.record.charge.stored()
 			send.unanswered = true
 			if earlierAttemptInProcess(err) {
-				inProcess = send.shownForwardError("edge listener's role send ended while an earlier forward was in process; its answer names no holder", err)
-			} else if forwardMayHaveStored(err) {
-				send.unacknowledged = send.shownForwardError("edge listener's role forward went unacknowledged; its answer names no holder", err)
+				send.leaveForwardUnsettled(msgID, send.shownForwardError("edge listener's role send ended while an earlier forward was in process; its answer names no holder", err))
+			} else if forwardUnsettled(err) {
+				send.leaveForwardUnsettled(msgID, fmt.Errorf("%w: role %s: event %s may be stored: the stream did not acknowledge an earlier forward of it: %w",
+					bus.ErrUnacknowledged, role, item.EventID, send.shownForwardError("edge listener's role forward went unacknowledged; its answer names no holder", err)))
 			}
 		}
 		if !pauseBeforeRetry(ctx) {
 			break
 		}
 	}
-	send.windowEnded(inProcess)
+	send.reportOlderKept()
+	send.windowEnded()
 }
 
-func (s *roleSend) forwarded() contracts.Envelope {
+func (s *roleSend) forwardedTo(holder string) contracts.Envelope {
 	forwarded := s.item
-	forwarded.DedupeKey = roleForwardDedupePrefix + s.item.DedupeKey
-	forwarded.HolderEpoch = envelopeHolderEpoch(s.holderEpoch)
+	forwarded.DedupeKey = callersForwardKey(s.item)
+	if s.vouched != nil {
+		forwarded.DedupeKey = contracts.RoleForwardDedupeKey(s.item, holder)
+	}
 	return forwarded
 }

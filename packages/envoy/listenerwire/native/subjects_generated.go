@@ -6,13 +6,15 @@ package native
 import "regexp"
 
 // The prefixes and literal subjects of the native families, the prefixes of the four forms that
-// carry a copy for one session, the catch-up, role service and reply prefixes, the sync token and
-// subject of the context records, and the KV buckets. Generated from ENVOY_*_PREFIX,
-// DISPATCH_AGENT_PREFIX, GITHUB_MERGE_STATE_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT,
-// ENVOY_AUTHORITY_INDEX_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT,
-// ENVOY_CONTEXT_SYNC_TOKEN, ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
+// carry a copy for one session, the catch-up, role service and reply prefixes, the token of
+// catch-up's replies, the sync token and subject of the context records, and the KV buckets.
+// Generated from ENVOY_*_PREFIX, DISPATCH_AGENT_PREFIX, GITHUB_MERGE_STATE_PREFIX,
+// ENVOY_CATCHUP_REPLY_TOKEN, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT,
+// AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
+// ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix     = "notifications.envoy.mailbox.session."
+	SessionListPrefix        = "notifications.envoy.list."
 	RoleMailboxPrefix        = "notifications.envoy.mailbox.role."
 	MailboxFencePrefix       = "notifications.envoy.mailbox.fence."
 	SessionLivePrefix        = "envoy.live.session."
@@ -24,11 +26,10 @@ const (
 	ContextSyncSubject       = "notifications.envoy.context.sync"
 	RetirePrefix             = "notifications.envoy.retire."
 	CopyFencePrefix          = "notifications.envoy.fanout.owner."
-	MarkOwnerPrefix          = "notifications.envoy.mark.owner."
-	OwnerWakePrefix          = "notifications.envoy.ownerwake."
 	DeadLetterPrefix         = "notifications.envoy.deadletter."
 	RoleDeadLetterPrefix     = "notifications.envoy.deadletter.r."
 	CatchupPrefix            = "envoy.catchup.v1."
+	CatchupReplyToken        = "catchup"
 	RoleServicePrefix        = "envoy.roles.v1."
 	RoleHoldersPrefix        = "envoy.roles.v1.holders.dispatch."
 	SessionInboxPrefix       = "_INBOX_envoy.session."
@@ -75,6 +76,14 @@ const (
 	LegacySessionIDMaxBytes   = 253
 )
 
+// RoleMaxBytes is the most bytes a role holds: the longest role whose mailbox subject fits
+// SubjectMaxBytes, under the shortest project token. Generated from ENVOY_ROLE_MAX_BYTES.
+const RoleMaxBytes = 3997
+
+// SessionListMaxBytes is the most bytes of one stored entry on a session's list subject
+// (SessionListPrefix). Generated from ENVOY_SESSION_LIST_MAX_BYTES.
+const SessionListMaxBytes = 81920
+
 // SessionIDShape is the characters of a session id of either path, which a NATS KV key token
 // holds, unanchored, and sessionIDPattern a whole session id of them. Go's regular expressions and
 // Postgres's read the shape alike. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives
@@ -109,6 +118,10 @@ var roleCallVerbs = []string{RoleCallVerbClaim, RoleCallVerbRead, RoleCallVerbCa
 // envoy.roles.v1.successors.<caller>.<identity>. Generated from ENVOY_ROLE_CHAIN_VERB.
 const RoleChainVerb = "successors"
 
+// RoleHoldersVerb is the role service's verb of the read of the holders, which a Dispatch asks for on
+// RoleHoldersSubject and a listener on RoleServiceSubject. Generated from ENVOY_ROLE_HOLDERS_VERB.
+const RoleHoldersVerb = "holders"
+
 // The callers of the chain endpoint, each a token of its request subject and reply prefix.
 // Generated from ENVOY_ROLE_CHAIN_CALLERS.
 const (
@@ -134,6 +147,34 @@ const inboxRoot = "_INBOX_envoy."
 // NatsSizeFieldMaxDigits: 4 + 1 + (35 + id) + 1 + (88 + id) + 1 + 9 + 1 + 9 + 2 = 2·id + 151 ≤
 // 4,096, so id ≤ 1,972. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES.
 const RoleChainIdentityMaxBytes = 1972
+
+// The endpoints that the listener serves for Dispatch alone, each <service>_<verb> of its request
+// subject (DispatchEndpointSubject). Generated from ENVOY_DISPATCH_ENDPOINTS.
+const (
+	DispatchEndpointInterestsList      = "interests_list"
+	DispatchEndpointInterestsUnfollow  = "interests_unfollow"
+	DispatchEndpointSendsResolve       = "sends_resolve"
+	DispatchEndpointSessionsSuccessors = "sessions_successors"
+	DispatchEndpointSessionsRoles      = "sessions_roles"
+)
+
+// dispatchEndpoints is every endpoint, in ENVOY_DISPATCH_ENDPOINTS's order.
+var dispatchEndpoints = []string{DispatchEndpointInterestsList, DispatchEndpointInterestsUnfollow, DispatchEndpointSendsResolve, DispatchEndpointSessionsSuccessors, DispatchEndpointSessionsRoles}
+
+// dispatchEndpointPrefixes is each endpoint's request subject up to the identity. Generated from
+// dispatchEndpointPrefix.
+var dispatchEndpointPrefixes = map[string]string{
+	DispatchEndpointInterestsList:      "envoy.interests.v1.list.dispatch.",
+	DispatchEndpointInterestsUnfollow:  "envoy.interests.v1.unfollow.dispatch.",
+	DispatchEndpointSendsResolve:       "envoy.sends.v1.resolve.dispatch.",
+	DispatchEndpointSessionsSuccessors: "envoy.sessions.v1.successors.dispatch.",
+	DispatchEndpointSessionsRoles:      "envoy.sessions.v1.roles.dispatch.",
+}
+
+// DispatchIdentityMaxBytes is the most bytes a Dispatch's identity holds: the longest name JetStream
+// gives a consumer, since the identity is the machine id as its listener's durable spells it.
+// Generated from ENVOY_DISPATCH_IDENTITY_MAX_BYTES.
+const DispatchIdentityMaxBytes = 255
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and
@@ -193,14 +234,29 @@ var agentInputRefusalCases = []string{AgentInputRefusalRoleMailbox, AgentInputRe
 // ENVOY_CONTEXT_DOMAIN.
 const ContextDomain = "envoy-context-v1"
 
-// The words of other contracts the builders read: the Legion lane's prefix
-// (LEGION_NOTICE_TOPIC_PREFIX), the project-less token (NO_PROJECT), a project key
-// (PROJECT_KEY_PATTERN) and the characters a subject segment writes as _
-// (SUBJECT_SEGMENT_REPLACED).
+// ContextOwnerMaxBytes is the most bytes a session's owner holds, which a context id binds, and
+// contextOwnerPattern is an owner: 1 to that many bytes of lowercase ASCII letters, digits and -.
+// Generated from ENVOY_CONTEXT_OWNER_MAX_BYTES and ENVOY_CONTEXT_OWNER_PATTERN.
+const ContextOwnerMaxBytes = 64
+
+var contextOwnerPattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+
+// The words of other contracts the builders and FollowRefusal read: the prefixes of the session
+// names (AGENT_TOPIC_PREFIX), the role lanes (ROLE_TOPIC_PREFIX), the GitHub topics
+// (GITHUB_TOPIC_PREFIX) and the Legion lane (LEGION_NOTICE_TOPIC_PREFIX), the project-less token
+// (NO_PROJECT), a project key (PROJECT_KEY_PATTERN) and the characters a subject segment writes
+// as _ (SUBJECT_SEGMENT_REPLACED).
 const (
+	agentTopicPrefix       = "notifications.agent."
+	roleTopicPrefix        = "notifications.role."
+	githubTopicPrefix      = "notifications.github."
 	legionTopicPrefix      = "notifications.legion."
 	noProject              = "_"
 	subjectSegmentReplaced = "." + " " + "\t" + "\r" + "\n" + "*" + ">"
 )
 
 var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+
+func dispatchAgentSubject(project, sid string) string {
+	return "notifications.dispatch.agent." + project + "." + sid
+}

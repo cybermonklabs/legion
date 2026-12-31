@@ -26,3 +26,31 @@ refused_test = analysistest.make(
     attrs = {"message": attr.string(mandatory = True, doc = "What the refusal says.")},
     expect_failure = True,
 )
+
+def _archive_debug_info_impl(ctx):
+    env = analysistest.begin(ctx)
+    compiles = [action for action in analysistest.target_actions(env) if action.mnemonic == "GoCompilePkg"]
+    asserts.equals(env, 1, len(compiles))
+    for action in compiles:
+        flags = action.argv[action.argv.index("-gcflags") + 1].split(" ")
+        asserts.equals(env, ctx.attr.stripped and not ctx.configuration.coverage_enabled, "-dwarf=false" in flags, "Go archive flags: %s" % flags)
+    return analysistest.end(env)
+
+def _archive_debug_info_test(stripped):
+    return analysistest.make(
+        _archive_debug_info_impl,
+        attrs = {"stripped": attr.bool(default = stripped)},
+        config_settings = {
+            "//command_line_option:compilation_mode": "fastbuild",
+            "//command_line_option:strip": "always" if stripped else "never",
+            str(Label("@rules_go//go/config:race")): False,
+            str(Label("@rules_go//go/config:debug")): False,
+            str(Label("@rules_go//go/config:msan")): False,
+            str(Label("@rules_go//go/config:linkmode")): "normal",
+            str(Label("@rules_go//go/config:pgoprofile")): str(Label("@rules_go//go/config:empty")),
+            str(Label("@rules_go//go/config:gc_goopts")): [],
+        },
+    )
+
+stripped_archive_test = _archive_debug_info_test(True)
+unstripped_archive_test = _archive_debug_info_test(False)

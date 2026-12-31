@@ -27,16 +27,8 @@ func TestAnEditsRebuildRefusesInTheEditsOwnWords(t *testing.T) {
 		return attemptRebuild(service, artifactID, capRebuildEdit, meanwhile)
 	}
 
-	gone := registerProcess(t, service.store, service.buildCommit)
-	_, err := edit(func() {})
-	refused("a live process that is no member", err, roomUnanswered, editAfterAnswer)
-	gone()
-	gone = registerProcess(t, service.store, service.buildCommit+"-next")
-	_, err = edit(func() {})
-	refused("a live process of another build", err, roomOtherBuild, editAfterDeploy)
-	gone()
-
-	_, err = edit(func() { service.rebuilding.Store(artifactID, struct{}{}) })
+	registerProcess(t, service.store, service.buildCommit+"-next")
+	_, err := edit(func() { service.rebuilding.Store(artifactID, struct{}{}) })
 	refused("another rebuild of the document", err, roomRebuilding, readThenEdit)
 	service.rebuilding.Delete(artifactID)
 

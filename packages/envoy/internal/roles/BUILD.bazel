@@ -1,16 +1,21 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "roles",
     srcs = [
         "buckets.go",
         "group.go",
+        "nohooks.go",
         "roles.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/roles",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/session",

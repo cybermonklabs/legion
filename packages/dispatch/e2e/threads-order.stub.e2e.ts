@@ -1,73 +1,180 @@
 /** @stack stub
  *  One thread order everywhere, in the surface the Inbox draws itself over one fixed
- *  answer: an ask's own thread in the reading pane, with the fold and the reply box the chosen
- *  order places.
+ *  answer: an ask's own thread in the reading pane, with the fold the chosen order places and
+ *  the reply box the card holds in its foot in either order.
  *
- *  Every row reads what the page draws over one fixed answer, the order being the reader's own
- *  choice kept in their browser, so each runs against a recording rather than against a harness
- *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). The rows that read a document
- *  block's thread, a margin thread and the comment thread in the reading pane are in
- *  `threads-order.e2e.ts`: all three sit on the live document, since the comment thread is
- *  anchored to the spec and the pane draws it inside the spec's live room (the in-document pane,
- *  R3).
+ *  The fixture puts another ask above the one the test opens. The test exercises the reader's
+ *  order stored in the browser. The document block, margin and anchored comment threads in
+ *  `threads-order.e2e.ts` use the live document and its room.
  */
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
-import { inboxPane } from "./inbox-pane";
-import { holdReadMarks, replyRowId } from "./inbox-threads";
-import { stubbed } from "./stub/stub-test";
-import {
-  FOLD_ORDERS,
-  foldParts,
-  REPLIES,
-  readAskThrough,
-  seedThreads,
-  setThreadOrder,
-  verticalOrder,
-} from "./threads-order";
+import type { Body } from "../web/src/api/paths";
+import { inboxList, inboxPane, selectedRow } from "./inbox-pane";
+import { holdReadMarks, replyRowId, sessionActor, THREAD_SESSION } from "./inbox-threads";
+import { answers, type Endpoint, UnmodelledRequest } from "./stub/fixtures/endpoint";
+import { shellEndpoints } from "./stub/fixtures/endpoints/shell";
+import { threadEndpoints } from "./stub/fixtures/endpoints/threads";
+import { fixtured } from "./stub/fixtures/fixtured";
+import { agentSession, askThread, person, project } from "./stub/fixtures/world";
+import { FOLD_ORDERS, foldParts, REPLIES, setThreadOrder, verticalOrder } from "./threads-order";
 
-const askTest = stubbed(async () => {
-  const seeded = await seedThreads();
-  await readAskThrough(seeded.askIssue, seeded.askId, 4);
-  return seeded;
-});
+const ASK_ID = "019a2c01-0000-7000-8000-000000000001";
+const FIRST_ASK_ID = "019a2c01-0000-7000-8000-000000000002";
+const ASK_READ_PATH = `/api/v1/me/threads/${ASK_ID}/read`;
+const LAST_REPLY_AT = "2026-01-01T00:00:06.000Z";
+const FIRST_ASK_LAST_REPLY_AT = "2026-01-01T00:00:08.000Z";
+const REPLY_ROWS = REPLIES.map((body, index) => ({
+  body,
+  id: `019a2c01-0000-7000-8000-0000000001${index + 10}`,
+}));
 
-const unreadAskTest = stubbed(async () => {
-  const seeded = await seedThreads();
-  await readAskThrough(seeded.askIssue, seeded.askId, 2);
-  return seeded;
-});
+function readThrough(through: number) {
+  const signedInAs = person("alice");
+  return {
+    agentSessions: [agentSession(THREAD_SESSION)],
+    projects: [project({ key: "CORE", name: "Core" })],
+    signedInAs,
+    threads: [
+      askThread({
+        answer: { by: signedInAs.login, selected: ["Wait"] },
+        at: "2026-01-01T00:00:07.000Z",
+        author: sessionActor(),
+        id: FIRST_ASK_ID,
+        issue: { key: "CORE-3", project: "CORE", title: "Mirror restart" },
+        options: ["Wait", "Restart"],
+        question: "Wait for the mirror restart?",
+        readThrough: 0,
+        replies: [
+          { body: "The mirror is still syncing.", id: "019a2c01-0000-7000-8000-000000000202" },
+        ],
+      }),
+      askThread({
+        answer: { by: signedInAs.login, selected: ["Ship"] },
+        at: "2026-01-01T00:00:00.000Z",
+        author: sessionActor(),
+        id: ASK_ID,
+        issue: { key: "CORE-2", project: "CORE", title: "Lease handover" },
+        options: ["Ship", "Hold"],
+        question: "Ship the lease handover?",
+        readThrough: through,
+        replies: REPLY_ROWS,
+      }),
+    ],
+  };
+}
 
-askTest("an ask's thread folds and places its box by the chosen order", async ({ page, scene }) => {
+function readMark(path: string, through: string): Endpoint {
+  const body = { read_through: through } satisfies Body<"/api/v1/me/threads/{id}/read", "put">;
+  const bytes = Buffer.from(JSON.stringify(body));
+  return {
+    answer: (_world, request) => {
+      if (request.body?.equals(bytes) !== true) {
+        throw new UnmodelledRequest("expected read_through for the newest reply");
+      }
+      return answers(undefined, 204);
+    },
+    method: "PUT",
+    path,
+  };
+}
+
+interface ReadMarkObservation {
+  readonly body: string | null;
+  readonly status: number;
+}
+
+function observeReadMarks(page: Page) {
+  const marks: ReadMarkObservation[] = [];
+  page.on("response", (response) => {
+    const request = response.request();
+    if (request.method() === "PUT" && new URL(request.url()).pathname === ASK_READ_PATH) {
+      marks.push({ body: request.postData(), status: response.status() });
+    }
+  });
+  return marks;
+}
+
+async function expectReadMark(marks: readonly ReadMarkObservation[], status: number) {
+  await expect
+    .poll(() => marks, { message: "observe the intended thread read mark" })
+    .toContainEqual({ body: '{"read_through":"2026-01-01T00:00:06.000Z"}', status });
+}
+
+async function openTarget(page: Page) {
+  const rows = inboxList(page).locator("[data-inbox-row]");
+  const first = replyRowId(FIRST_ASK_ID);
+  const target = replyRowId(ASK_ID);
+  const pane = inboxPane(page);
+  const firstThread = pane.getByTestId(`thread-${FIRST_ASK_ID}`);
+  const targetThread = pane.getByTestId(`thread-${ASK_ID}`);
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toHaveAttribute("data-inbox-row", first);
+  await expect(rows.nth(1)).toHaveAttribute("data-inbox-row", target);
+  await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", first);
+  await expect(firstThread).toBeVisible();
+  await expect(targetThread).toHaveCount(0);
+  await rows.nth(1).locator("time").first().click();
+  await expect(selectedRow(page), "select the intended lease handover row").toHaveAttribute(
+    "data-inbox-row",
+    target
+  );
+  await expect(firstThread).toHaveCount(0);
+  await expect(targetThread).toBeVisible();
+  return targetThread;
+}
+
+const endpoints = [...shellEndpoints, ...threadEndpoints];
+const askTest = fixtured(
+  [
+    ...endpoints,
+    readMark(ASK_READ_PATH, LAST_REPLY_AT),
+    readMark(`/api/v1/me/threads/${FIRST_ASK_ID}/read`, FIRST_ASK_LAST_REPLY_AT),
+  ],
+  () => readThrough(4)
+);
+const unreadAskTest = fixtured(endpoints, () => readThrough(2));
+
+askTest("an ask's thread folds and places its box by the chosen order", async ({ page }) => {
+  const marks = observeReadMarks(page);
   for (const [order, expected] of FOLD_ORDERS) {
     await page.goto("/");
     await setThreadOrder(page, order);
-    const row = page.locator(`[data-inbox-row="${replyRowId(scene.askId)}"]`);
-    await expect(row).toBeVisible();
-    await row.locator("time").first().click();
-    const thread = inboxPane(page).getByTestId(`thread-${scene.askId}`);
-    await expect(thread, order).toBeVisible();
-    expect(await verticalOrder(foldParts(thread, 4)), order).toEqual(expected);
+    const thread = await openTarget(page);
+    const { box: threadBox, ...threadParts } = foldParts(thread, 4);
+    expect(await verticalOrder(threadParts), order).toEqual(
+      expected.filter((part) => part !== "box")
+    );
+    await expect(threadBox, `${order}: a Reply box in the thread`).toHaveCount(0);
+    const box = inboxPane(page)
+      .locator("article[data-ask-card]")
+      .filter({ has: page.getByTestId(`thread-${ASK_ID}`) })
+      .getByRole("textbox", { name: "Reply" });
+    await expect(box, `${order}: the card's Reply boxes`).toHaveCount(1);
+    await expect(box, order).toBeVisible();
+    expect(
+      await box.evaluate((held) => held.closest("[data-held-foot]") !== null),
+      `${order}: its box stands in the foot held at the column's bottom`
+    ).toBe(true);
   }
+  await expectReadMark(marks, 204);
 });
 
 unreadAskTest(
   "an ask's thread leaves every unread reply on screen and folds only the read ones",
-  async ({ page, scene }) => {
+  async ({ page }) => {
+    const marks = observeReadMarks(page);
     await holdReadMarks(page);
     await page.goto("/");
     await setThreadOrder(page, "oldest");
-    const row = page.locator(`[data-inbox-row="${replyRowId(scene.askId)}"]`);
-    await expect(row).toBeVisible();
-    await row.locator("time").first().click();
-    const thread = inboxPane(page).getByTestId(`thread-${scene.askId}`);
-    await expect(thread).toBeVisible();
+    const thread = await openTarget(page);
     await expect(thread.getByRole("button", { name: "Show 2 earlier replies" })).toBeVisible();
     for (const place of [3, 4, 5, 6]) {
       await expect(thread.getByText(REPLIES[place - 1] ?? ""), `reply ${place}`).toBeVisible();
     }
     for (const place of [1, 2]) {
-      await expect(thread.getByText(REPLIES[place - 1] ?? ""), `reply ${place}`).toHaveCount(0);
+      await expect(thread.getByText(REPLIES[place - 1] ?? "")).toHaveCount(0);
     }
+    await expectReadMark(marks, 503);
   }
 );

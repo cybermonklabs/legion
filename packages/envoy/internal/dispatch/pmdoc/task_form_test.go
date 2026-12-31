@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
@@ -503,7 +504,7 @@ func TestTaskFormReadings(t *testing.T) {
 				} {
 					t.Run(spelling.name, func(t *testing.T) {
 						t.Run("Parse", func(t *testing.T) {
-							doc, err := Parse(LineFeeds(spelling.markdown))
+							doc, err := Parse(lineending.ToLF(spelling.markdown))
 							if refused {
 								if !errors.Is(err, ErrBlockHTML) {
 									t.Fatalf("Parse = %v, want ErrBlockHTML", err)
@@ -533,7 +534,7 @@ func TestTaskFormReadings(t *testing.T) {
 							}
 						})
 						t.Run("ParseWritten", func(t *testing.T) {
-							doc, readback, err := ParseWritten(spelling.markdown, nil)
+							doc, _, readback, err := ParseWritten(spelling.markdown, nil)
 							if refused {
 								if !errors.Is(err, ErrBlockHTML) {
 									t.Fatalf("ParseWritten = %v, want ErrBlockHTML", err)
@@ -674,7 +675,7 @@ func TestTaskHeadingBoxReadsAsText(t *testing.T) {
 			}{
 				{"Parse", func() (*Node, error) { return Parse(fx.Markdown) }, false},
 				{"ParseWritten", func() (*Node, error) {
-					doc, _, err := ParseWritten(fx.Markdown, nil)
+					doc, _, _, err := ParseWritten(fx.Markdown, nil)
 					return doc, err
 				}, false},
 				{"DisplayLatest", func() (*Node, error) { return ReadForDisplay(fx.Markdown, DisplayLatest), nil }, false},

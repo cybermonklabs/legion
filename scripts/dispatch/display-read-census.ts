@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
 import { isAttachment, outage } from "../../packages/contracts/src/http-status";
+import { everyRow, type ListPage } from "../../packages/contracts/src/whole-list";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS } from "../../packages/envoy-client/src/dispatch-http";
 import { formatDispatchWarning } from "../../packages/envoy-client/src/dispatch-warning";
@@ -324,7 +325,7 @@ function projectUnits(project: string): Unit[] {
         try {
           const tree = await get<ApiComponentTree>(
             config,
-            `/api/v1/projects/${encoded}/architecture`,
+            `/api/v2/projects/${encoded}/architecture`,
             rate,
             spend
           );
@@ -890,7 +891,18 @@ async function classifyCorpus(corpus: string, work: string): Promise<ClassedText
         join(shard.dir, "engine-readonly.log")
       );
       await run(
-        ["go", "test", GO_PACKAGE, "-run", "^TestDifferentialDump$", "-count=1", "-timeout", "0"],
+        [
+          "go",
+          "test",
+          "-tags",
+          "testhooks",
+          GO_PACKAGE,
+          "-run",
+          "^TestDifferentialDump$",
+          "-count=1",
+          "-timeout",
+          "0",
+        ],
         GO_MODULE,
         join(shard.dir, "go.log"),
         {
@@ -1111,9 +1123,19 @@ async function main(options: RunOptions): Promise<number> {
     const projects =
       options.projects.length > 0
         ? options.projects
-        : (await get<{ key: string }[]>(config, "/api/v1/projects", rate, { requests: 0 })).map(
-            (project) => project.key
-          );
+        : (
+            await everyRow(
+              ({ limit, offset }) =>
+                get<ListPage<{ key: string }>>(
+                  config,
+                  `/api/v2/projects?limit=${limit}&offset=${offset}`,
+                  rate,
+                  { requests: 0 }
+                ),
+              (project) => project.key,
+              "The projects kept changing while they were read. Run the census again."
+            )
+          ).map((project) => project.key);
     console.error(`census: ${projects.length} projects into ${options.corpus}`);
     await readCorpus(config, corpus, projects, rate);
   }

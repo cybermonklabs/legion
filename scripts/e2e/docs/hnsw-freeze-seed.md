@@ -18,7 +18,7 @@ On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed
 These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
 The existing libpq guard requires `DATABASE_URL` to name exactly `127.0.0.1`, `localhost` or `::1` and refuses other inputs before any directory creation or build.
 Give PostgreSQL disk-backed storage rather than the runner's small memory-backed default.
-The server README's approximately 14 GB is an older size observation, not an assertion that this fixed fixture is ten times the current production database.
+The size of about 14 GB that [A large test database](../../../docs/site/src/content/docs/dispatch/server/large-test-database.md) gives for a full `--scale 1` run is an observation, not an assertion that this fixed fixture is ten times the current production database.
 Size the disk for the actual corpus, its WAL and the fills; the proof reuses one seeded database rather than making scale-sized clones.
 Record the disk allocation and inspect the reported actual row counts and heap/TOAST pages before comparing runs.
 Keep durability enabled (`fsync`, `synchronous_commit` and `full_page_writes`) and pin `shared_buffers`, `maintenance_work_mem` and `effective_cache_size` for a comparable measurement.
@@ -56,8 +56,8 @@ The completion barrier requires all of these facts:
 - `refs.DocumentsOwedWindows` and `refs.ItemsOwedWindows` find no owner owed embedding windows.
   The item reads cover comments, messages and asks with the window consumer's own predicates.
 
-- `MeaningVectorWorkSettled` returns true, recorded as `meaning_vector_graphs`: every project has its `meaning_vectors` partition, and the meaning vector fill is paused, or it is done and every partition's `_hnsw` graph is valid, ready and live.
-  The seed copies its vectors into the partitions as it writes them, so the fill is done from the start, and the first server builds each partition's graph on its own.
+- `MeaningVectorWorkSettled` returns true, recorded as `meaning_vector_graphs`: every project has its `meaning_vectors` partition, except one that is private or whose privacy preparation stands, which has none; and the meaning vector fill is paused, or it is done and every graph of every partition is valid, ready and live.
+  The seed copies its vectors into the partitions as it writes them, so the fill is done from the start, and the first server builds each partition's graphs on its own.
   A graph built while a control runs would add an HNSW heap to the set the control compares.
 
 - `/healthz` includes a non-null numeric `decisions_step_owed` equal to zero.
@@ -70,7 +70,7 @@ The completion barrier requires all of these facts:
     That row's immutable instance ID, commit and `StartedAt` identify the server; the database's clock need not match the process clock.
     Registry `StartedAt` is not the facts loop's private `schedule.started`, and neither registration nor private startup is assumed to happen first.
     Warm captures the first complete actual `dispatch: Legion facts pass started` row from that process's own `Process.Logs` once.
-    It parses the `started` field, not the header's `time`, and adds one millisecond because the real text handler floors time values to milliseconds.
+    It parses the `started` field, not the header's `time`, and adds one millisecond because the text log of an older build floors time values to milliseconds.
     It retains the raw field as `facts_pass_started_raw` and the result as `facts_loop_start_upper_bound`; it stops reading the growing log after capture.
     The pass is logged after the loop captures its private start, so the result bounds that private start from above rather than revealing it exactly.
     Until a complete first pass appears, Warm records not-quiet evidence with `facts_loop_start_missing`, no facts snapshot, and every other completion probe, then keeps polling.
@@ -114,6 +114,7 @@ The proof disables ordinary autovacuum only on the HNSW heaps, on the migrated d
 
 The [shared helper](lib/hnsw-freeze.md) builds the two actual server binaries and the unmodified seed command.
 `--base-commit` must name the recorded main commit, not a feature-disabled head binary.
+In a checkout with migration `20261228100954_drop_finished_fill_tables`, that commit must be `legion-envoy-v51.5.9` or later: every earlier release reads tables that the migration drops.
 Only seed-mode server builds use production's `-ldflags "-X main.buildCommit=<full-source-SHA>"` mechanism.
 The head binary is stamped with the checkout's `git rev-parse HEAD` value and is reused unchanged for warm, high and low.
 The separate main binary is stamped with the validated `--base-commit` value.

@@ -237,8 +237,8 @@ func (r *statesProof) backfill(assertion string) string {
 func (r *statesProof) setUpDispatch() {
 	t := r.t
 	t.Helper()
-	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Check states live proof"}, http.StatusCreated, nil)
-	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": r.cases[0].Repo}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPost, "/api/v2/projects", map[string]string{"key": r.cfg.Project, "name": "Check states live proof"}, http.StatusCreated, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": r.cases[0].Repo}, http.StatusOK, nil)
 	base, err := strconv.ParseInt(randomSuffix(t)[:5], 16, 64)
 	if err != nil {
 		t.Fatal(err)
@@ -363,4 +363,24 @@ func (r *statesProof) fail(assertion, format string, args ...any) {
 	fmt.Printf("FAIL %s at %s: %s\n", r.current, assertion, fmt.Sprintf(format, args...))
 	r.failed = append(r.failed, r.current)
 	panic(statesRowFailed{})
+}
+
+func activateCILaneLongAgo(t *testing.T, database string) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), database)
+	if err != nil {
+		t.Fatalf("connect to Dispatch's database: %v", err)
+	}
+	defer conn.Close(context.Background())
+	if _, err := conn.Exec(t.Context(), `insert into ci_lane_controls
+		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at, serving)
+		select 1, 'activate', 'daemon-live-long-ago', 'daemon-live', '2000-01-01T00:00:00Z', 0, 0,
+			'lane-control:1:daemon-live-long-ago', '{}', clock_timestamp(), true
+		where not exists (select 1 from ci_lane_controls)
+		on conflict do nothing`); err != nil {
+		t.Fatalf("record the CI lane's activation in Dispatch's database: %v", err)
+	}
+	if _, err := conn.Exec(t.Context(), `select pg_notify('dispatch_ci_serving', '')`); err != nil {
+		t.Fatalf("wake Dispatch's CI polling: %v", err)
+	}
 }

@@ -14,12 +14,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -249,33 +249,20 @@ func (r *statesProof) appWait(assertion string, read func() (bool, string), onTi
 	r.fail(assertion, "within %s: %s", statesWait, detail)
 }
 
-func (r *statesProof) appHeadStates(issue *statesIssue, p *statesApplicablePull) (record.HeadStates, error) {
-	var held record.HeadStates
-	err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		held, err = r.records.HeadStates(ctx, tx, issue.key, p.repo, p.pull.head)
-		return err
-	})
-	return held, err
-}
-
 func (r *statesProof) appRequireSet(issue *statesIssue, p *statesApplicablePull, want ...string) {
-	r.appWait("stored-and-daemon-set", func() (bool, string) {
+	r.appWait("stored-set", func() (bool, string) {
 		var checks []string
 		err := r.dispatchDB.QueryRow(context.Background(), `select checks from check_state_sets where issue_key=$1 and repo=$2 and head_sha=$3`, issue.key, p.repo, p.pull.head).Scan(&checks)
-		held, daemonErr := r.appHeadStates(issue, p)
-		return err == nil && daemonErr == nil && slices.Equal(checks, want) && slices.Equal(held.Checks, want),
-			fmt.Sprintf("%s#%d at %s: Dispatch %v (%v), daemon %v (%v), want %v", p.repo, p.pull.number, p.pull.head, checks, err, held.Checks, daemonErr, want)
+		return err == nil && slices.Equal(checks, want),
+			fmt.Sprintf("%s#%d at %s: Dispatch %v (%v), want %v", p.repo, p.pull.number, p.pull.head, checks, err, want)
 	})
 }
 
 func (r *statesProof) appNoState(issue *statesIssue, p *statesApplicablePull, check string) {
 	var exists bool
 	err := r.dispatchDB.QueryRow(context.Background(), `select exists(select 1 from check_states where issue_key=$1 and repo=$2 and head_sha=$3 and check_block_id=$4)`, issue.key, p.repo, p.pull.head, check).Scan(&exists)
-	held, daemonErr := r.appHeadStates(issue, p)
-	_, daemonHas := held.States[check]
-	if err != nil || daemonErr != nil || exists || daemonHas {
-		r.fail("no-foreign-state", "%s#%d has %s: Dispatch %t (%v), daemon %t (%v)", p.repo, p.pull.number, check, exists, err, daemonHas, daemonErr)
+	if err != nil || exists {
+		r.fail("no-foreign-state", "%s#%d has %s: Dispatch %t (%v)", p.repo, p.pull.number, check, exists, err)
 	}
 }
 
@@ -539,26 +526,27 @@ func (r *statesProof) appAccept(issue *statesIssue, pulls ...*statesApplicablePu
 	if err != nil {
 		r.fail("acceptance-fixture", "authenticate the daemon to scratch Dispatch: %v", err)
 	}
-	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	client := daemonDispatchClient(cfg, transport, "")
 	const generation = 1
-	plan := dispatch.PlanWrite{
-		Generation: generation, Source: "default",
-		Tasks: []dispatch.PlanTask{{ID: "default", Steps: []string{"implementer"}}},
+	plan := report.PlanWrite{
+		Generation: new(int64(generation)), Source: new("default"),
+		Tasks: []report.PlanTaskInput{{ID: "default", Steps: []string{"implementer"}}},
 	}
 	if err := client.PutPlan(ctx, issue.key, uuid.NewString(), plan); err != nil {
 		r.fail("acceptance-fixture", "write the plan of %s: %v", issue.key, err)
 	}
 	for _, pull := range pulls {
 		id, now, passed := uuid.NewString(), time.Now(), "passed"
-		write := dispatch.StepWrite{
+		step := record.StepRecord{
 			Task: "default", Step: 1, Kind: "step", Role: "acceptance", Type: "review", Generation: generation,
-			StartedAt: &now, EndedAt: &now, Result: &passed,
-			StepPullRequest: &dispatch.StepPullRequest{Repo: pull.repo, Number: pull.pull.number},
+			StartedAt: &now, EndedAt: &now, Result: &passed, EndCommit: &pull.pull.head,
+			StepPullRequest: &record.StepPullRequest{Repo: pull.repo, Number: pull.pull.number},
 		}
-		if err := client.PutStep(ctx, issue.key, id, write); err != nil {
+		if err := client.PutStep(ctx, issue.key, id, report.StepWrite{StepRun: stepRunOf(step)}); err != nil {
 			r.fail("acceptance-fixture", "write acceptance for %s#%d: %v", pull.repo, pull.pull.number, err)
 		}
-		if err := client.PutStepCommits(ctx, issue.key, id, write, dispatch.StepCommits{EndCommit: pull.pull.head}); err != nil {
+		commits, _ := stepCommitsOf(step)
+		if err := client.PutStepCommits(ctx, issue.key, id, commits); err != nil {
 			r.fail("acceptance-fixture", "write accepted head for %s#%d: %v", pull.repo, pull.pull.number, err)
 		}
 	}

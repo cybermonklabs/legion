@@ -25,7 +25,10 @@ var requestTimeout = 2 * time.Minute
 
 var requestClock = clock.Real()
 
-type result struct{ failures, unknown, summary []string }
+type result struct {
+	failures, unknown, summary []string
+	decisiveFailure            bool
+}
 
 func (r *result) fail(format string, args ...any) {
 	r.failures = append(r.failures, fmt.Sprintf(format, args...))
@@ -71,8 +74,8 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 	}
 }
 
-const usage = "usage: merge-bot-check <staging|cause|github-stack|required-set|writer|goal|private-names|untouched|verdict-time|failed-targets|executed-inputs> [flags]"
-const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
+const usage = "usage: merge-bot-check <staging|cause|github-stack|required-set|writer|goal|untouched|verdict-time|failed-targets|executed-inputs> [flags]"
+const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (for example, unreadable or empty evidence)."
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -232,7 +235,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	for _, unknown := range r.unknown {
 		_, _ = fmt.Fprintln(stderr, "UNKNOWN: "+unknown)
 	}
-	if command.failFirst && len(r.failures) > 0 {
+	if (command.failFirst || r.decisiveFailure) && len(r.failures) > 0 {
 		return 1
 	}
 	if len(r.unknown) > 0 {

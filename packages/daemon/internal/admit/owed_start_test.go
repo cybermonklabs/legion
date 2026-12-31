@@ -98,13 +98,13 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Linger: time.Hour,
 		Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
-		Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1})
+		Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: handed, LastDispatchSeq: 4})
 	confirmNeverMerged(t, pool, root)
 	midPhaseChild(t, pool, root, testing_, phase.Testing, "in_progress")
 	midPhaseChild(t, pool, root, retro, phase.Retro, "retro")
 
-	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}, engine)
+	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
+		Status: "todo", StatusChanged: true, Title: "root", Rank: "A", HandedOver: handed}, engine)
 
 	if again := issue(t, pool, root); again.Generation != 2 || again.Phase != phase.Admitted || again.Status != "in_progress" {
 		t.Fatalf("the re-admitted root = %#v, want generation 2 at admitted, in_progress", again)
@@ -128,20 +128,6 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 		if stands := issue(t, pool, child); stands.Phase != want.phase || stands.Generation != 1 {
 			t.Fatalf("%s stands at %s on generation %d, want its own phase on its own generation", child, stands.Phase, stands.Generation)
 		}
-		entry, work := entryOf(t, pool, child, want.role)
-		if entry != 1 || work == "" {
-			t.Fatalf("the %s's row of %s is at entry %d naming the work %q, want the first entry of this run carrying the task its start hands the role",
-				want.role, child, entry, work)
-		}
-		starts := startsOf(t, pool, child)
-		if len(starts) != 1 || starts[0].role != want.role || starts[0].task == "" {
-			t.Fatalf("the starts of %s = %+v, want the %s one, carrying its resume task: the only role of it that has run is the one whose phase it stands in",
-				child, starts, want.role)
-		}
-		if starts[0].needsSlot != want.waits || starts[0].claimable == want.waits {
-			t.Fatalf("the start of %s = %+v, want it marked for a slot = %t and claimable = %t: a start waits for the row its phase keeps, and runs at once where its phase keeps none",
-				child, starts[0], want.waits, !want.waits)
-		}
 	}
 	for token, state := range claimStates(t, pool) {
 		if state != string(supervise.StateQueued) {
@@ -154,13 +140,6 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	}
 	if pending != 0 {
 		t.Fatalf("%d deliveries are pending, want none: each child's task waits in the outbox", pending)
-	}
-
-	takeSlot(t, pool, testing_)
-	for _, row := range startsOf(t, pool, testing_) {
-		if !row.claimable {
-			t.Fatalf("the start %+v of %s is still held, want its slot to have freed it", row, testing_)
-		}
 	}
 }
 

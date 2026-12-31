@@ -24,10 +24,6 @@ type heldShapedSeed struct {
 	shaped      Target
 }
 
-// seedHeldShaped writes BLKREC-1's spec-md through the block index: its blocks are the requirement
-// r1, the callout c1 and the answered ask a1, which shaped r1, so the ask's node states the shaped
-// tie and spec-md's block_refs row of it names that node. BLKPRIV is private and alice's, and holds
-// notes-md, which has no version yet; every other project is public.
 func seedHeldShaped(t *testing.T) heldShapedSeed {
 	t.Helper()
 	database := storetest.Open(t)

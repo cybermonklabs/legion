@@ -1,0 +1,20 @@
+# nats-hub-file-name-counts-the-entry: the name holds the hash of the text with its entry, so it changes when it is written into the text.
+# package: ./infra/hubfile/
+# must fail: TestANameHoldsTheHashOfTheTextWithoutItsEntry
+--- a/packages/envoy/natslayout/file_entry.go
++++ b/packages/envoy/natslayout/file_entry.go
+@@ -84,11 +84,11 @@
+ // FileHashOf is the hex SHA-256 of authConf without its entry, as the entry holds it. It is the same
+ // with the entry and without it, so a ConfigMap's name can hold it too.
+ func FileHashOf(authConf []byte) (string, error) {
+-	read, err := readFileEntry(authConf)
+-	if err != nil {
++	if _, err := readFileEntry(authConf); err != nil {
+ 		return "", err
+ 	}
+-	return read.hash(), nil
++	whole := sha256.Sum256(authConf)
++	return hex.EncodeToString(whole[:]), nil
+ }
+ 
+ // IsFileEntry is whether text has the form of an entry FileEntryKey: a ConfigMap's name, one space and

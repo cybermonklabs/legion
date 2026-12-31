@@ -1,4 +1,4 @@
-//go:build memory
+//go:build memory && testhooks
 
 package cistore
 
@@ -38,12 +38,23 @@ import (
 )
 
 const (
-	heapRecords        = 53_232
-	todaysMeanBytes    = 15_567
-	heapLine           = 640 << 20
-	heapGrowthLine     = 64 << 20
-	residentLine       = 1024 << 20
-	residentGrowthLine = 128 << 20
+	heapRecords     = 13_308
+	fullRecords     = 8 * heapRecords
+	todaysMeanBytes = 15_567
+)
+
+const (
+	largestHeapGrowth      = 11_194_072
+	smallestHeapGrowth     = 10_686_928
+	largestResidentGrowth  = 15_810_560
+	smallestResidentGrowth = 9_510_912
+	largestHeapAtTwice     = 23_473_064
+	largestResidentAtTwice = 50_728_960
+	heapGrowthLine         = largestHeapGrowth + (largestHeapGrowth - smallestHeapGrowth)
+	residentGrowthLine     = largestResidentGrowth + (largestResidentGrowth - smallestResidentGrowth)
+	growthStepsToFull      = (fullRecords - 2*heapRecords) / heapRecords
+	heapLine               = largestHeapAtTwice + growthStepsToFull*heapGrowthLine
+	residentLine           = largestResidentAtTwice + growthStepsToFull*residentGrowthLine
 )
 
 const (
@@ -65,6 +76,7 @@ const (
 	heapFillWait   = 20 * time.Minute
 )
 
+//nolint:paralleltest // it reads the heap (runtime.ReadMemStats) and the resident memory of the whole process.
 func TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles(t *testing.T) {
 	switch role := os.Getenv(heapServerEnv); role {
 	case "sample":
@@ -82,22 +94,41 @@ func TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles(t *testing.T) {
 	readSmall := startSmallHeapSample(t)
 	second := measureHeapStore(t, startHeapServer(t), 2*heapRecords)
 	first := readSmall()
-	t.Logf("records %d -> %d: live heap %s -> %s (growth %s), resident %s -> %s (growth %s)",
+	full := projectedRead(first, second)
+	t.Logf("records %d -> %d: live heap %s -> %s (growth %s), resident %s -> %s (growth %s); %s: live heap %s, resident %s",
 		first.records, second.records, mib(first.heap), mib(second.heap), mib(second.heap-first.heap),
-		mib(first.resident), mib(second.resident), mib(second.resident-first.resident))
-	for _, read := range []heapRead{first, second} {
+		mib(first.resident), mib(second.resident), mib(second.resident-first.resident), full.where(), mib(full.heap), mib(full.resident))
+	crossed := false
+	over := func(format string, args ...any) {
+		t.Helper()
+		crossed = true
+		t.Errorf(format, args...)
+	}
+	for _, read := range []heapRead{first, second, full} {
 		if read.heap > heapLine {
-			t.Errorf("at %d records the live heap is %s, over the line of %s", read.records, mib(read.heap), mib(heapLine))
+			over("%s the live heap is %s, over the line of %s", read.where(), mib(read.heap), mib(heapLine))
 		}
 		if read.resident > residentLine {
-			t.Errorf("at %d records the resident memory is %s, over the line of %s", read.records, mib(read.resident), mib(residentLine))
+			over("%s the resident memory is %s, over the line of %s", read.where(), mib(read.resident), mib(residentLine))
 		}
 	}
 	if growth := second.heap - first.heap; growth > heapGrowthLine {
-		t.Errorf("the live heap grew %s from %d to %d records, over the line of %s", mib(growth), first.records, second.records, mib(heapGrowthLine))
+		over("the live heap grew %s from %d to %d records, over the line of %s", mib(growth), first.records, second.records, mib(heapGrowthLine))
 	}
 	if growth := second.resident - first.resident; growth > residentGrowthLine {
-		t.Errorf("the resident memory grew %s from %d to %d records, over the line of %s", mib(growth), first.records, second.records, mib(residentGrowthLine))
+		over("the resident memory grew %s from %d to %d records, over the line of %s", mib(growth), first.records, second.records, mib(residentGrowthLine))
+	}
+	if crossed {
+		added := second.records - first.records
+		t.Errorf("each added record now takes %d B of live heap and %d B of resident memory; in the readings behind the lines it took at most %d B and %d B. "+
+			"The usual cause is a larger cachedRecord, which the store keeps for each record. If that growth is wanted, renew the six constants from new readings. "+
+			"Run this test 20 times, each in a process of its own (go test -tags memory,testhooks -count=1 -v -run '^%s$' ./internal/cistore/ from packages/envoy), "+
+			"10 of them with GOMAXPROCS=4, and 3 more times with heapRecords set to %d, which fail but log their readings. "+
+			"Set largestHeapAtTwice and largestResidentAtTwice to the largest readings at %d records in the 20 runs. "+
+			"Set largestHeapGrowth, smallestHeapGrowth, largestResidentGrowth and smallestResidentGrowth to the largest and smallest growth "+
+			"from %d to %d records in the 20 runs and from %d to %d records, divided by %d, in the 3 runs",
+			(second.heap-first.heap)/added, (second.resident-first.resident)/added, largestHeapGrowth/heapRecords, largestResidentGrowth/heapRecords,
+			t.Name(), fullRecords/2, 2*heapRecords, heapRecords, 2*heapRecords, fullRecords/2, fullRecords, fullRecords/2/heapRecords)
 	}
 }
 
@@ -147,6 +178,24 @@ type heapRead struct {
 	records, stored  int64
 	heap, resident   int64
 	collectionsAfter uint32
+	projected        bool
+}
+
+func projectedRead(first, second heapRead) heapRead {
+	added, more := second.records-first.records, fullRecords-second.records
+	return heapRead{
+		records:   fullRecords,
+		heap:      second.heap + (second.heap-first.heap)*more/added,
+		resident:  second.resident + (second.resident-first.resident)*more/added,
+		projected: true,
+	}
+}
+
+func (r heapRead) where() string {
+	if r.projected {
+		return fmt.Sprintf("projected to %d records", r.records)
+	}
+	return fmt.Sprintf("at %d records", r.records)
 }
 
 func measureHeapStore(t *testing.T, server *heapServer, records int64) heapRead {
@@ -397,7 +446,7 @@ func runHeapBroker(t *testing.T) {
 }
 
 func serveHeapBucket(t testing.TB, in io.Reader, out io.Writer, storeDir string) error {
-	srv, err := natsserver.NewServer(&natsserver.Options{
+	srv, _ := testnats.StartOptions(t, &natsserver.Options{
 		Host:               testport.LoopbackIP().String(),
 		Port:               -1,
 		JetStream:          true,
@@ -406,17 +455,6 @@ func serveHeapBucket(t testing.TB, in io.Reader, out io.Writer, storeDir string)
 		NoSigs:             true,
 		NoLog:              true,
 	})
-	if err != nil {
-		return fmt.Errorf("make the NATS server: %w", err)
-	}
-	go srv.Start()
-	defer func() {
-		srv.Shutdown()
-		srv.WaitForShutdown()
-	}()
-	if !srv.ReadyForConnections(time.Minute) {
-		return errors.New("the NATS server did not accept connections within a minute")
-	}
 	var failed atomic.Int64
 	conn, err := natsgo.Connect(srv.ClientURL())
 	if err != nil {

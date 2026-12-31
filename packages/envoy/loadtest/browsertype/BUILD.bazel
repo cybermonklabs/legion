@@ -7,6 +7,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/dispatch/docs/docspeer",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/pmdoc",
         "@com_github_reearth_ygo//crdt",

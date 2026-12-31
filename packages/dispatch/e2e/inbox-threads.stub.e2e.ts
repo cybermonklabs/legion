@@ -19,7 +19,7 @@ import { CONTROL } from "../web/src/components/control-names";
 import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, deleteComment } from "./api";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
-import { control } from "./filters";
+import { control, openFilterPanel } from "./filters";
 import {
   agentRowId,
   asSession,
@@ -111,6 +111,7 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   page,
   scene,
 }) => {
+  await holdReadMarks(page);
   await page.goto("/");
   const rows = page.locator("[data-inbox-row]");
   await expect(rows).toHaveCount(scene.listed);
@@ -172,8 +173,10 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   await expect(page).toHaveURL(/type=approval%2Creply/);
   await page.reload();
   await expect(rows).toHaveCount(9);
-  await expect(page.getByRole("button", { name: "Remove Type: Approval filter" })).toHaveCount(1);
-  await expect(page.getByRole("button", { name: "Remove Type: Threads filter" })).toHaveCount(1);
+  const panel = await openFilterPanel(page);
+  for (const name of ["Remove Type: Approval filter", "Remove Type: Threads filter"]) {
+    await expect(panel.getByRole("button", { exact: true, name })).toHaveCount(1);
+  }
 });
 
 const LONG_LOGIN = "maximiliana-featherstonehaugh-cholmondeley-worthington-smythe";

@@ -4,12 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -97,6 +103,16 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 	if s.refuseIfStaleClaimFailure(w, r, now) {
 		return
 	}
+	ended, err := s.workEnded(r.Context(), c)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the claim's issue and tree root to mint grant")
+		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
+		return
+	}
+	if ended != "" {
+		s.writeFailure(w, r, http.StatusForbidden, "INVALID_SESSION_SECRET", ended)
+		return
+	}
 	grant, err := s.grants.Mint(c)
 	if err != nil {
 		s.log.Error("api: mint claim grant", "error", err)
@@ -104,6 +120,86 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 		return
 	}
 	s.writeAnswer(w, r, AnswerGrant, http.StatusOK, GrantResponse{GrantID: grant.ID, ExpiresAt: grant.ExpiresAt.UTC().Format(timeFormat)})
+}
+
+// workEnded names why a tree root's or member's claim may no longer work, or "" when it may. Its
+// issue has left the workflow, or its tree's root closed done and lingers. Dispatch's verified close
+// can pass while a child's done has not reached the record, so the child's old run is still live at
+// the root's close; the root's leave queues the end_session of each claim of the root and of each
+// member, and until that row runs the old run could otherwise mint a grant. The answer is the one
+// that claim gets once its session ends. The claims the linger keeps are spared as workflow's
+// beginLinger spares them (record.LingerRetroAgents, record.LingerCheckWorkers): the agent of an
+// open retro of the tree at the issue, and the worker of an open production check of the issue
+// that can run in it, unless a stop holds the issue: a stop keeps no check's worker, since
+// workflow's stopMembers spares only retros and a holding leave spares no checking worker. The
+// root's architect is left to its own fence, the retro wake (workflow.retroWake,
+// endArchitectAfterRetros), which starts it again while the tree takes a retro's wake, and a root
+// that left the workflow while the operator holds its tree ends no claim (workflow's
+// leaveUnderOperator leaves the operator's tree alone).
+func (s *server) workEnded(ctx context.Context, c supervise.Claim) (string, error) {
+	if s.pool == nil || s.records == nil {
+		return "", nil
+	}
+	var ended string
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		ended, err = claimWorkEnded(ctx, s.records, tx, c)
+		return err
+	})
+	return ended, err
+}
+
+func claimWorkEnded(ctx context.Context, records record.Store, tx pgx.Tx, c supervise.Claim) (string, error) {
+	rooted := c.Issue == c.Tree
+	if c.Issue == "" || rooted && c.Role == claim.RoleArchitect {
+		return "", nil
+	}
+	issue, err := records.Issue(ctx, tx, c.Issue)
+	if err != nil || issue == nil {
+		return "", err
+	}
+	root := issue
+	if !rooted {
+		if root, err = records.Issue(ctx, tx, c.Tree); err != nil {
+			return "", err
+		}
+	}
+	end, err := record.WorkEnded(ctx, records, tx, *issue, root)
+	if err != nil {
+		return "", err
+	}
+	var ended string
+	switch end {
+	case record.WorkEndLeft:
+		ended = fmt.Sprintf("%s has left the workflow (phase %s, status %s), so the work of %s ended and no grant is minted for it",
+			c.Issue, issue.Phase, issue.Status, c.Token)
+	case record.WorkEndRootDone:
+		ended = fmt.Sprintf("the root %s of %s closed done, so the work of %s ended and no grant is minted for it", c.Tree, c.Issue, c.Token)
+	case record.WorkEndRootStopped:
+		ended = fmt.Sprintf("the stop of the root %s left the tree of %s, so the work of %s ended and no grant is minted for it", c.Tree, c.Issue, c.Token)
+	default:
+		return "", nil
+	}
+	spared, err := lingerKeeps(ctx, records, tx, *issue, !rooted && root != nil && record.LingerHolds(*root), c.Token)
+	if err != nil || spared {
+		return "", err
+	}
+	return ended, nil
+}
+
+func lingerKeeps(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, held bool, token claim.Token) (bool, error) {
+	retros, err := records.OpenRetrosOfTree(ctx, tx, issue.Tree)
+	if err != nil {
+		return false, err
+	}
+	if slices.Contains(record.LingerRetroAgents(retros)[issue.Key], token) {
+		return true, nil
+	}
+	if issue.StoppedBy != "" {
+		return false, nil
+	}
+	workers, err := record.LingerCheckWorkers(ctx, records, tx, issue, held)
+	return err == nil && slices.Contains(workers, token), err
 }
 
 func (s *server) claimForGrant(ctx context.Context, sessionID, secret, tree, issue string) (*supervise.Machine, supervise.Claim, bool, error) {
@@ -152,12 +248,12 @@ func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (cred
 	if grant.Controller {
 		return grant, true
 	}
-	machine, holds := s.claimHolds(grant)
+	held, holds := s.claimHolds(grant)
 	if !holds {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return credential.Grant{}, false
 	}
-	if s.refuseIfStaleClaimFailure(w, r, machine.Claim()) {
+	if s.refuseIfStaleClaimFailure(w, r, held) {
 		return credential.Grant{}, false
 	}
 	noteRequester(r.Context(), grant.Claim)
@@ -166,12 +262,13 @@ func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (cred
 
 const grantRevoked = "grant no longer belongs to an authenticated claim"
 
-func (s *server) claimHolds(grant credential.Grant) (*supervise.Machine, bool) {
+func (s *server) claimHolds(grant credential.Grant) (supervise.Claim, bool) {
 	machine, supervised := s.supervisor.Machine(grant.Claim)
-	if !supervised || !s.grants.StillMatches(grant, machine.Claim()) {
-		return nil, false
+	if !supervised {
+		return supervise.Claim{}, false
 	}
-	return machine, true
+	held := machine.Claim()
+	return held, s.grants.StillMatches(grant, held)
 }
 
 func (s *server) redeemIdentityCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
@@ -188,11 +285,11 @@ func (s *server) redeemIdentityCheck(w http.ResponseWriter, r *http.Request, bod
 	if grant.Controller {
 		return false
 	}
-	machine, holds := s.claimHolds(grant)
+	held, holds := s.claimHolds(grant)
 	if !holds {
 		return false
 	}
-	return s.refuseIfStaleClaimFailure(w, r, machine.Claim())
+	return s.refuseIfStaleClaimFailure(w, r, held)
 }
 
 func (s *server) operatorAuthorized(r *http.Request) bool {

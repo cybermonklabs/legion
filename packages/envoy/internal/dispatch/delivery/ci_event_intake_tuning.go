@@ -14,28 +14,28 @@ const (
 	ciFetchWait          = 5 * time.Second
 	ciRetryLaterDelay    = time.Minute
 	ciRepeatedDeliveries = 5
+	ciConflictParkAge    = time.Hour
 	ciFailureBackoff     = time.Second
 	ciFailureBackoffCap  = 30 * time.Second
+	// ciReplayRetryPause is the least time between a replay batch that failed and the next try.
+	ciReplayRetryPause = 30 * time.Second
 )
 
 type ciIntakeTuning struct {
-	fetchWait, bindEvery                        time.Duration
-	retryLaterDelay, failureBackoff, stopBudget time.Duration
-	maxHeld                                     int
-	log                                         *slog.Logger
-	offset                                      atomic.Int64
-	beforeCommit                                atomic.Pointer[func() error]
-	fetched                                     atomic.Pointer[func(n int)]
-	watched                                     atomic.Pointer[func()]
-	beforePublish                               atomic.Pointer[func() error]
-	beforeCreate                                atomic.Pointer[func() error]
+	ciIntakeHooks
+
+	fetchWait, bindEvery            time.Duration
+	retryLaterDelay, failureBackoff time.Duration
+	replayRetryPause                time.Duration
+	log                             *slog.Logger
+	offset                          atomic.Int64
 }
 
 func newCIIntakeTuning() *ciIntakeTuning {
 	return &ciIntakeTuning{
 		fetchWait: ciFetchWait, bindEvery: durableBindInterval,
-		retryLaterDelay: ciRetryLaterDelay, failureBackoff: ciFailureBackoff, stopBudget: intakeStopBudget,
-		maxHeld: cievents.MaxHeld, log: slog.Default(),
+		retryLaterDelay: ciRetryLaterDelay, failureBackoff: ciFailureBackoff,
+		replayRetryPause: ciReplayRetryPause, log: slog.Default(),
 	}
 }
 
@@ -56,9 +56,7 @@ type ciIntakeMetrics struct {
 
 var ciApplyBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
-func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attempts func() map[string]int) *ciIntakeMetrics {
-	registry.NewGaugeFunc("envoy_dispatch_ci_intake_held_messages",
-		"CI-lane messages a handler holds, which the CI intake neither acknowledges nor hands back", func() int64 { return int64(held()) })
+func registerCIIntakeMetrics(registry *metrics.Registry, attempts func() map[string]int) *ciIntakeMetrics {
 	registry.NewGaugeSetFunc("envoy_dispatch_ci_parked_retry_attempts",
 		"The most RetryLater attempts of any parked CI-lane message of each kind that waits for its replay",
 		func() []metrics.GaugeSample {
@@ -80,7 +78,7 @@ func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attemp
 		gapMessages: registry.NewCounter("envoy_dispatch_ci_intake_gap_messages_total",
 			"CI gaps, 1 for each ci_event_gaps row whoever wrote it, counted once, and 1 for each changed durable or re-created stream that extends an open row"),
 		parked: registry.NewCounter("envoy_dispatch_ci_intake_parked_total",
-			"CI-lane messages the CI intake parked, by kind and reason (undecodable, no_handler, poison)"),
+			"CI-lane messages the CI intake parked, by kind and reason (undecodable, no_handler, poison, lock_conflict)"),
 		applied: registry.NewCounter("envoy_dispatch_ci_intake_applied_total",
 			"Messages applied by the CI intake, by kind"),
 		replayed: registry.NewCounter("envoy_dispatch_ci_intake_replayed_total",

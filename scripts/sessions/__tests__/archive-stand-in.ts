@@ -1,6 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
-import { dirname, join } from "node:path";
 import type { Server } from "bun";
 
 const sha256 = (bytes: Uint8Array): string =>
@@ -26,40 +24,17 @@ interface Copy {
 export class StandInArchive {
   readonly objects = new Map<string, Map<number, Uint8Array>>();
 
-  constructor(readonly root: string) {}
-
-  async put(
-    name: string,
-    body: Uint8Array,
-    generation: number,
-    metadata: Record<string, string>
-  ): Promise<void> {
+  put(name: string, body: Uint8Array, generation: number): void {
     const generations = this.objects.get(name) ?? new Map<number, Uint8Array>();
     generations.set(generation, body);
     this.objects.set(name, generations);
-    for (const [where, bytes] of [
-      [join(this.root, ...name.split("/")), body],
-      [
-        join(this.root, ".meta", ...`${name}.json`.split("/")),
-        Buffer.from(JSON.stringify({ generation, metadata })),
-      ],
-    ] as const) {
-      await mkdir(dirname(where), { recursive: true });
-      await writeFile(where, bytes);
-    }
   }
 
-  async copy({ database, sessionId, row, finishedAtUs, generation }: Copy): Promise<void> {
+  copy({ database, sessionId, row, finishedAtUs, generation }: Copy): void {
     const own = Buffer.from(row.content);
     const part = Buffer.from(row.part);
     const data = Buffer.concat([own, part]);
-    await this.put(row.object, data, generation, {
-      database,
-      key: row.key,
-      kind: "transcript",
-      mtime_ms: String(row.mtimeMs),
-      sha256: sha256(data),
-    });
+    this.put(row.object, data, generation);
     const entry = {
       key: row.key,
       kind: "transcript",
@@ -98,11 +73,10 @@ export class StandInArchive {
       refs: [],
       blobs: [],
     };
-    await this.put(
+    this.put(
       `manifests/${database}/${sessionId}/${row.mtimeMs}-${version.slice(0, 16)}-${content.slice(0, 16)}.json`,
       Buffer.from(JSON.stringify(manifest, null, 1)),
-      1,
-      { database, session_id: sessionId }
+      1
     );
   }
 }

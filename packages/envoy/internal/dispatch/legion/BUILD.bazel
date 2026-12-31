@@ -1,22 +1,28 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags odatrace
+# gazelle:build_tags testhooks
 
 go_library(
     name = "legion",
     srcs = [
         "apply.go",
+        "batch_projects.go",
         "board_rules.go",
         "client.go",
         "crowded.go",
         "cursor.go",
+        "fence.go",
         "intake.go",
         "issue.go",
+        "nohooks.go",
+        "observations.go",
         "phase_work.go",
         "session_title.go",
-        "state.go",
         "state_message.go",
+        "state_wire_generated.go",
         "store.go",
+        "testhooks.go",
         "tree.go",
         "waiting_line.go",
         "whole_read.go",
@@ -24,9 +30,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legion",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty",
@@ -35,6 +41,7 @@ go_library(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/redact",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -47,9 +54,15 @@ go_test(
     name = "legion_test",
     timeout = "eternal",  # keep
     srcs = [
+        "batch_projects_test.go",
         "board_rules_test.go",
         "client_test.go",
+        "crowded_hooks_test.go",
         "crowded_test.go",
+        "daemon_state_contract_test.go",
+        "durable_acks_test.go",
+        "fence_lock_waits_test.go",
+        "fence_test.go",
         "forced_order_quiet_test.go",
         "golden_state_test.go",
         "hold_takeover_test.go",
@@ -58,19 +71,24 @@ go_test(
         "intake_test.go",
         "issue_test.go",
         "lock_waits_test.go",
+        "main_test.go",
         "observations_lock_test.go",
         "phase_work_test.go",
+        "projection_test.go",
         "read_rule_model_test.go",
         "released_hold_test.go",
         "session_title_test.go",
         "setting_write_test.go",
         "sqlstate_sites_test.go",
         "state_message_in_turn_test.go",
+        "state_message_rank_hooks_test.go",
         "state_message_rank_test.go",
         "state_message_step_role_test.go",
         "state_token_test.go",
+        "take_over_test.go",
         "tree_test.go",
         "waiting_line_test.go",
+        "whole_read_hooks_test.go",
         "whole_read_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/legion_test.tsv",
@@ -79,34 +97,109 @@ go_test(
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state-events.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state-narrowed-repositories.json",  # keep
+        "//packages/contracts:fixtures/daemon-api/state-projection.json",  # keep
+        "//packages/contracts:schemas/daemon-state/observed-state.schema.json",  # keep
+        "//packages/contracts:schemas/daemon-state/state.schema.json",  # keep
+        "//packages/contracts:schemas/daemon-state/state-message.schema.json",  # keep
+        "//packages/daemon/cmd/legion-state-contract",  # keep
     ],
     deadline = 3600,  # keep
     embed = [":legion"],
-    services = ["postgres"],
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode([{
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/daemon/cmd/legion-state-contract)",
+            }],
+            "command": "legion-state-contract",
+        }]),
+    },  # keep
+    services = ["postgres_dispatch"],
+    shared_inner = True,  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/contractshape",
+        "//packages/envoy/envoybus/envoybustest",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/legion/legionseed",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testnatsstream",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@com_github_santhosh_tekuri_jsonschema_v6//kind",
     ],
+)
+
+exports_files(
+    ["fence.go"],
+    visibility = ["//tests/models:__pkg__"],
+)
+
+# keep
+go_test_part(
+    name = "legion_contract_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestDaemonStateContractRejectsFixtureFieldDrift",
+            "TestDaemonStateDecoderMatchesProducerContract",
+            "TestDaemonStateSchemasMatchProducer",
+        ]),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# legion_test compiles with testhooks, so only this target runs what the package compiles without it
+# (nohooks.go).
+# keep
+go_test_part(
+    name = "legion_untagged_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    args = [
+        "-test.run",
+        anchored(["TestATakeOverReadsTheDaemonWithNoWakeAndNoMessage"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    deadline = 60,
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
+)
+
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["state_wire_generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
 )

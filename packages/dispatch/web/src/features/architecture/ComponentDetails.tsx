@@ -1,6 +1,14 @@
 import { Badge, Button, IconButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type MouseEventHandler, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type MouseEventHandler,
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 import { issueQuery } from "../../api/queries";
 import type {
@@ -15,10 +23,14 @@ import { TruncatedText } from "../../components/TruncatedText";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
+  borderStrong,
   card,
   dangerText,
   linkHoverText,
   linkText,
+  pressClearance,
+  surfaceBg,
+  surfaceMutedBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -49,11 +61,15 @@ export interface ComponentLinkProps {
 export function ComponentDetails({
   component,
   componentLink,
+  dependencyLink,
+  headingRef,
   project,
   tree,
 }: {
   component: ArchitectureComponentRead;
   componentLink: (id: string) => ComponentLinkProps;
+  dependencyLink: (id: string) => ComponentLinkProps;
+  headingRef: Ref<HTMLHeadingElement>;
   project: string;
   tree: ArchitectureTree;
 }): ReactNode {
@@ -103,8 +119,13 @@ export function ComponentDetails({
       data-testid="component-details"
       ref={section}
     >
-      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`} id={headingId}>
+      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 [overflow-wrap:anywhere]">
+        <h2
+          className={`text-xl font-semibold ${textPrimaryOnSurface}`}
+          id={headingId}
+          ref={headingRef}
+          tabIndex={-1}
+        >
           {component.title}
         </h2>
         <code className={`text-xs ${textMutedOnSurface}`}>{component.id}</code>
@@ -176,7 +197,7 @@ export function ComponentDetails({
         </div>
       )}
       <dl
-        className={`mt-2 grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr] ${textSecondaryOnSurface}`}
+        className={`mt-2 grid gap-x-4 gap-y-1 text-sm [overflow-wrap:anywhere] sm:grid-cols-[auto_1fr] ${textSecondaryOnSurface}`}
       >
         <dt className="font-medium">Repository</dt>
         <dd>
@@ -197,38 +218,103 @@ export function ComponentDetails({
           )}
         </dd>
         <dt className="font-medium">Depends on</dt>
-        <dd>
+        <dd className="min-w-0">
           {dependencies.length === 0 ? (
             <span className={textMutedOnSurface}>Nothing</span>
           ) : (
-            <ul
-              aria-label={`${component.title} depends on`}
-              className="flex flex-wrap gap-x-3 gap-y-1"
-            >
-              {dependencies.map((dependency) => (
-                <li key={dependency.id}>
-                  {dependency.title === undefined ? (
-                    <code className="text-xs" title="Not in the current model">
-                      {dependency.id}
-                    </code>
-                  ) : (
-                    <Link
-                      className={`${linkText} ${linkHoverText}`}
-                      {...componentLink(dependency.id)}
-                    >
-                      {dependency.title}
-                    </Link>
-                  )}
-                  {dependency.kind === null ? null : (
-                    <span className={`text-xs ${textMutedOnSurface}`}> {dependency.kind}</span>
-                  )}
-                </li>
-              ))}
-            </ul>
+            <DependencyDiagram
+              componentLink={dependencyLink}
+              dependencies={dependencies}
+              title={component.title}
+            />
           )}
         </dd>
       </dl>
     </section>
+  );
+}
+
+type DependencyTarget = ArchitectureTreeDependency & { title: string | undefined };
+
+const dependencyDashes = { build: undefined, runtime: "4 3", unspecified: "1 3" };
+
+function DependencyDiagram({
+  componentLink,
+  dependencies,
+  title,
+}: {
+  componentLink: (id: string) => ComponentLinkProps;
+  dependencies: readonly DependencyTarget[];
+  title: string;
+}): ReactNode {
+  const label = `${title} depends on`;
+  return (
+    <figure aria-label={label} className="max-w-lg">
+      <div
+        className={`w-fit max-w-full rounded-lg border px-3 py-2 font-medium [overflow-wrap:anywhere] ${borderStrong} ${surfaceMutedBg} ${textPrimaryOnSurface}`}
+      >
+        {title}
+      </div>
+      <ul aria-label={label} className="ml-3">
+        {dependencies.map((dependency) => (
+          <DependencyBranch
+            componentLink={componentLink}
+            dependency={dependency}
+            key={dependency.id}
+          />
+        ))}
+      </ul>
+    </figure>
+  );
+}
+
+function DependencyBranch({
+  componentLink,
+  dependency,
+}: {
+  componentLink: (id: string) => ComponentLinkProps;
+  dependency: DependencyTarget;
+}): ReactNode {
+  const kindId = useId();
+  const { id, kind, title } = dependency;
+  return (
+    <li
+      className={`relative grid grid-cols-[1.75rem_minmax(0,1fr)] items-center before:absolute before:inset-y-0 before:left-0 before:border-l before:border-current last:before:bottom-1/2 ${textSecondaryOnSurface}`}
+    >
+      <svg
+        aria-hidden="true"
+        className="pointer-events-none h-3 w-7"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        viewBox="0 0 28 12"
+      >
+        <path d="M0 6h27" strokeDasharray={dependencyDashes[kind ?? "unspecified"]} />
+        <path d="m22 2 5 4-5 4" />
+      </svg>
+      <div className={`my-1 min-w-0 rounded-lg border ${borderDefault} ${surfaceBg}`}>
+        {title === undefined ? (
+          <code
+            className="block px-3 py-2 text-xs [overflow-wrap:anywhere]"
+            title="Not in the current model"
+          >
+            {id}
+          </code>
+        ) : (
+          <Link
+            aria-describedby={kindId}
+            className={`flex min-h-11 items-center rounded-lg px-3 py-2 font-medium ${linkText} ${linkHoverText}`}
+            data-dependency-target={id}
+            {...componentLink(id)}
+          >
+            <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
+          </Link>
+        )}
+        <span className="block px-3 pb-2 text-xs" id={kindId}>
+          {kind ?? "Kind unspecified"}
+        </span>
+      </div>
+    </li>
   );
 }
 
@@ -259,7 +345,9 @@ function WorkRow({
 }): ReactNode {
   return (
     <li className={`rounded-lg border ${borderDefault}`} data-testid={`work-${issue.key}`}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1 xl:any-pointer-coarse:py-2">
+      <div
+        className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1 xl:any-pointer-coarse:py-2 ${pressClearance}`}
+      >
         <IconButton
           aria-expanded={expanded}
           icon={expanded ? "chevron-down" : "chevron-right"}
@@ -278,7 +366,7 @@ function WorkRow({
             </TruncatedText>
           </Link>
         </div>
-        <StatusPill>{statusText(issue.status)}</StatusPill>
+        <StatusPill status={issue.status}>{statusText(issue.status)}</StatusPill>
         <Timestamp at={issue.updated_at} className={`text-xs ${textMutedOnSurface}`} />
         {(issue.external_links ?? []).map((link) => (
           <span className="flex items-center" key={link.url}>
@@ -341,7 +429,7 @@ function IssueChildren({
                 {child.key} · {child.title}
               </TruncatedText>
             </Link>
-            <StatusPill>{statusText(child.status)}</StatusPill>
+            <StatusPill status={child.status}>{statusText(child.status)}</StatusPill>
             {placement.kind === "elsewhere" ? (
               <Link
                 className={`text-xs ${textSecondaryOnSurface} ${linkHoverText}`}

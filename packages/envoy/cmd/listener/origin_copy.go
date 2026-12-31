@@ -1,13 +1,11 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -28,14 +27,15 @@ const (
 	originCopyTakeover = "takeover"
 	originCopyHandover = "handover"
 
-	originCopyTooLargeLine = "listener ended a message whose copy is too large with the header that names the subject it was first published on"
-	originDroppedLine      = "listener sends a copy without the header that names the subject it was first published on, since only that header took it past the server's max payload"
-	publishersHandOverLine = "listener handed over a publisher's copy that was first published on an agent subject"
+	originCopyTooLargeLine  = "listener ended a message whose copy is too large for the server's max payload"
+	originDroppedLine       = "listener sends a copy without the header that names the subject it was first published on, since only that header took it past the server's max payload"
+	publishersHandOverLine  = "listener handed over a publisher's copy that was first published on an agent subject"
+	keptIdentityRefusedLine = "listener ended a retained message whose kept-copy identity was refused"
 )
 
 func newOriginCopiesTooLargeCounter(met *metrics.Registry) *metrics.FixedCounter {
 	return met.NewFixedCounter("envoy_origin_copies_too_large_total",
-		"Messages the listener ended because their copy fits the server's max payload only without the Envoy-Origin-Subject header, which alone names their project or repository, by path: lane, takeover, handover, relay or drain. Each is logged at ERROR, or at WARN where the path sends the sender a dead letter; the drain always logs ERROR, and its dead letter has a count and a line of its own",
+		"Messages the listener ended because their copy does not fit the server's max payload, by path: lane, takeover, handover, relay or drain. The lane and the relay end only a message whose copy would fit without the Envoy-Origin-Subject header, which a reader needs to tell who may see the message, or without the header that holds its kept-copy identity. One message can count more than once, at one listener too, since each takeover of the role and each listener that tries the copy counts it. Each is logged at ERROR, or at WARN where the path sends the sender a dead letter; the drain always logs ERROR, and its dead letter has a count and a line of its own",
 		metrics.Label{Name: "path", Values: []string{originCopyLane, originCopyTakeover, originCopyHandover, originCopyRelay, originCopyDrain}})
 }
 
@@ -47,7 +47,17 @@ func newOriginsDroppedCounter(met *metrics.Registry) *metrics.FixedCounter {
 }
 
 func originCopyTooLarge(err error) bool {
-	var refused *bus.OriginTooLargeError
+	var origin *bus.OriginTooLargeError
+	var metadata *bus.KeptMetadataTooLargeError
+	return errors.As(err, &origin) || errors.As(err, &metadata)
+}
+
+func retainedCopyRefused(err error) bool {
+	return originCopyTooLarge(err) || errors.Is(err, bus.ErrInvalidKeptIdentity)
+}
+
+func copyTooLarge(err error) bool {
+	var refused *bus.MessageTooLargeError
 	return errors.As(err, &refused)
 }
 
@@ -85,22 +95,58 @@ func reportOriginCopyTooLarge(cfg listenerDeliveryHandlerConfig, level slog.Leve
 }
 
 type endedOriginCopy struct {
-	path, sentTo, origin string
-	sequence             uint64
-	item                 contracts.Envelope
-	refusal              error
+	path, origin   string
+	role, replaced string
+	addressed      string
+	sequence       uint64
+	item           contracts.Envelope
+	refusal        error
+}
+
+func (e endedOriginCopy) sentTo() string {
+	if e.role != "" {
+		return "role " + e.role
+	}
+	return "session " + e.replaced
+}
+
+func (e endedOriginCopy) told() (addressed, received string) {
+	if e.role != "" {
+		if e.path != originCopyLane || errors.Is(e.refusal, errRepeatTooLarge) {
+			received = rolenotice.FormerHolder
+		}
+		return rolenotice.ShownValue(e.sentTo()), received
+	}
+	session := rolenotice.ShownValue(contracts.SubjectSession(e.addressed))
+	if session == "" {
+		return "a session", "The session that the message was sent to, or a session that replaced it, may have received the message."
+	}
+	return "session " + session, "Session " + session + ", or a session that replaced it, may have received the message."
 }
 
 func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerConfig) error {
-	attrs := []slog.Attr{slog.String("sent_to", e.sentTo), slog.String("error", e.refusal.Error())}
+	attrs := []slog.Attr{slog.String("sent_to", e.sentTo()), slog.String("error", e.refusal.Error())}
 	level := slog.LevelError
 	if _, publishers := contracts.PublisherOf(e.item.Source); e.item.SourceSession != "" && !publishers {
 		letter, key := e.deadLetter(cfg.now())
-		refusal := deadLetterRefusal(e.item.SourceSession, letter)
+		path, err := chooseSessionNoticePath(ctx, cfg, e.item.SourceSession)
+		if err != nil && !errors.Is(err, errNoticeLaneRequired) {
+			return err
+		}
+		if err == nil && path.onLane {
+			letter, key, err = identifyNotice(letter, newNoticeIdentity())
+			if err != nil {
+				return err
+			}
+		}
+		refusal := err
 		if refusal == nil {
-			refusal = cfg.publishDeadLetter(ctx, letter.Topic, letter, key)
+			refusal = deadLetterRefusal(e.item.SourceSession, letter)
+		}
+		if refusal == nil {
+			refusal = path.publish(ctx, cfg, letter, key)
 			if refusal != nil && !forwardRefused(refusal) {
-				return fmt.Errorf("send %s the dead letter of its message %s to %s: %w", e.item.SourceSession, e.item.EventID, e.sentTo, refusal)
+				return fmt.Errorf("send %s the dead letter of its message %s to %s: %w", e.item.SourceSession, e.item.EventID, e.sentTo(), refusal)
 			}
 		}
 		if refusal != nil {
@@ -110,26 +156,61 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 			attrs = append(attrs, slog.String("dead_letter_event_id", letter.EventID))
 		}
 	}
-	reportOriginCopyTooLarge(cfg, level, e.path, e.origin, e.sequence, e.item, attrs...)
+	if errors.Is(e.refusal, bus.ErrInvalidKeptIdentity) {
+		cfg.logger.LogEvent(slog.LevelError, keptIdentityRefusedLine,
+			append([]slog.Attr{
+				slog.String("path", e.path),
+				slog.String("origin_subject", e.origin),
+				slog.String("event_id", e.item.EventID),
+				slog.String("source_session", e.item.SourceSession),
+				slog.String("topic", e.item.Topic),
+				slog.Uint64("sequence", e.sequence),
+			}, attrs...)...)
+	} else {
+		reportOriginCopyTooLarge(cfg, level, e.path, e.origin, e.sequence, e.item, attrs...)
+	}
 	return nil
 }
 
 func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
-	eventID := cmp.Or(e.item.EventID, "at "+strconv.FormatUint(e.sequence, 10)+" on "+e.origin)
-	key := deadLetterKeyPrefix + "origin." + keyedEventID(e.sentTo+"\x00"+eventID)
+	why := "Envoy adds data to a message when it copies the message. With that data, the message is too large for the message bus, so Envoy could not copy it."
+	var origin *bus.OriginTooLargeError
+	if errors.As(e.refusal, &origin) {
+		why = "The message fits the message bus only without the header that says where it was first published. A reader needs that header to tell who may see the message, so Envoy does not deliver it without the header."
+	}
+	key := rolenotice.KeyPrefix + "origin." + id.Keyed(e.sentTo()+"\x00"+e.item.EventID)
+	addressed, received := e.told()
+	eventID := rolenotice.ShownEventID(e.item.EventID)
+	identityRefused := errors.Is(e.refusal, bus.ErrInvalidKeptIdentity)
+	ended, remedy := "dropped", rolenotice.SendAgain(!identityRefused, received != "")
+	if e.role != "" {
+		remedy = rolenotice.ReadRole + " " + remedy
+	}
+	if received != "" {
+		ended, remedy = "did not hand on", received+" "+remedy
+	}
+	var metadata *bus.KeptMetadataTooLargeError
+	if errors.As(e.refusal, &metadata) {
+		why = "The message and its required kept-copy identity metadata exceed the message bus's size limit. Envoy does not store a copy without that metadata."
+	}
+	cause := "it is too large for the message bus"
+	if identityRefused {
+		cause = "Envoy could not validate its kept-copy identity"
+		why = "The message's role and key do not match the identity of a copy Envoy can keep. Envoy did not store that copy."
+	}
 	return contracts.Envelope{
-		EventID:        keyedEventID(key),
+		EventID:        id.Keyed(key),
 		Source:         "envoy",
-		SourceEventID:  e.item.EventID,
+		SourceEventID:  eventID,
 		Topic:          contracts.LegacyAgentSubject(e.item.SourceSession),
 		DedupeKey:      key,
 		IssuedAt:       at.UnixMilli(),
-		PayloadSummary: "Envoy dropped your message to " + e.sentTo + ": it is too large for the message bus.",
+		PayloadSummary: "Envoy " + ended + " your message to " + addressed + ": " + cause + ".",
 		Payload: strings.Join([]string{
-			"Envoy dropped a message to " + e.sentTo + " that names your session as its sender.",
+			"Envoy " + ended + " a message to " + addressed + " that names your session as its sender.",
 			"The event ID of the message is " + eventID + ".",
-			"The message fits the message bus only without the header that says where it was first published. A reader needs that header to tell who may see the message, so Envoy does not deliver it without the header.",
-			"Send a shorter message.",
+			why,
+			remedy,
 		}, "\n"),
 		TraceID: id.New(),
 	}, key
@@ -138,8 +219,8 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 func endLaneMessage(cfg listenerDeliveryHandlerConfig, role, origin string, item contracts.Envelope, refusal error) {
 	ctx, cancel := context.WithTimeout(context.Background(), roleForwardTimeout)
 	defer cancel()
-	ended := endedOriginCopy{path: originCopyLane, sentTo: "role " + role, origin: origin, item: item, refusal: refusal}
+	ended := endedOriginCopy{path: originCopyLane, role: role, origin: origin, item: item, refusal: refusal}
 	if err := ended.end(ctx, cfg); err != nil {
-		reportOriginCopyTooLarge(cfg, slog.LevelError, originCopyLane, origin, 0, item, slog.String("sent_to", ended.sentTo), slog.String("error", errors.Join(refusal, err).Error()))
+		reportOriginCopyTooLarge(cfg, slog.LevelError, originCopyLane, origin, 0, item, slog.String("sent_to", ended.sentTo()), slog.String("error", errors.Join(refusal, err).Error()))
 	}
 }

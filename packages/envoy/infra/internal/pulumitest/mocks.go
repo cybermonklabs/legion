@@ -153,11 +153,15 @@ func (m *Mocks) Run(program pulumi.RunFunc) error {
 	return pulumi.RunErr(program, opts...)
 }
 
+// Provider is the provider of envoy-infra, the same one at each call: like the plugin's own process,
+// a test binary generates the provider's schema once.
+var Provider = sync.OnceValues(provider.New)
+
 func Construct(t testing.TB, m *Mocks, typ, name string, inputs map[string]property.Value, dryRun bool,
 	providers map[tokens.Package]p.ProviderReference, dependsOn ...resource.URN,
 ) (p.ConstructResponse, error) {
 	t.Helper()
-	prov, err := provider.New()
+	prov, err := Provider()
 	if err != nil {
 		t.Fatalf("provider.New: %v", err)
 	}

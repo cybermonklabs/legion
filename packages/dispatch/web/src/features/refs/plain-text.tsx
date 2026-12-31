@@ -1,11 +1,24 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { mentionDrawn } from "@legion/contracts/dispatch-mentions";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import {
+  type ComponentPropsWithRef,
+  type ReactElement,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { timestampDisplay } from "./agent-timestamps";
+import { registerBodyReferences } from "./copy-references";
 import {
   citedReferences,
+  headlineTimestamps,
   type MarkdownHeadline,
+  plainHeadlineText,
   type ReferenceName,
   type ReferenceNameLookup,
   type ReferenceNaming,
@@ -18,6 +31,7 @@ import { ReferenceHostIs } from "./reference-host";
 import { type KnownReferences, useKnownReferences } from "./reference-names";
 import {
   questionReferences,
+  type ReferenceTarget,
   useQuestionMap,
   useReferenceLabel,
   useReferenceTarget,
@@ -25,33 +39,25 @@ import {
 import { RecordIssue } from "./role-holders";
 import { type DispatchReferenceRoute, parseNodeReference, shortForm } from "./routes";
 import type { TaskCommentScope } from "./task-comments";
-import type { TextSource } from "./text-references";
+import { isSessionMessage, type TextSource } from "./text-references";
 
 const NO_NAMES: ReadonlyMap<string, ReferenceName> = new Map();
 
 const NO_ADDRESSES: readonly string[] = [];
 
+const NAMELESS: ReferenceName = { mention: undefined, name: undefined, pointer: undefined };
+
 function referenceAnswer(
   route: DispatchReferenceRoute,
-  {
-    known,
-    missing,
-    pointer,
-    status,
-    title,
-  }: {
-    known: boolean;
-    missing: boolean;
-    pointer: string | undefined;
-    status: string | undefined;
-    title: string | undefined;
-  }
+  { answered, deleted, known, missing, refused, status }: ReferenceTarget,
+  title: string | undefined,
+  pointer: string | undefined
 ): ReferenceName | undefined {
   if (missing) {
-    return { mention: undefined, name: undefined, pointer: undefined };
+    return NAMELESS;
   }
   if (title === undefined && pointer === undefined && !known) {
-    return undefined;
+    return answered || refused || deleted !== null ? NAMELESS : undefined;
   }
   return {
     mention: isPartyRoute(route) ? mentionDrawn({ known, title }, shortForm(route)) : undefined,
@@ -73,10 +79,9 @@ function OwnNameRead({
   route: DispatchReferenceRoute;
 }): ReactNode {
   const target = useReferenceTarget(route, { text: false });
-  const { known, missing, status } = target;
   const { text: title } = useReferenceLabel(route, target, true);
   const { text: titled } = useReferenceLabel(route, target, false);
-  const answer = referenceAnswer(route, { known, missing, pointer: titled, status, title });
+  const answer = referenceAnswer(route, target, title, titled);
   const name = answer?.name;
   const pointer = answer?.pointer;
   const mention = answer?.mention;
@@ -182,11 +187,34 @@ function useNameLookup(seed?: SeededNames): NameLookup {
   return { known, names, onName, seed };
 }
 
+interface OwnNameReadsProps {
+  readonly issue: string | undefined;
+  readonly onName: NameReport;
+  readonly unread: string;
+}
+
+function OwnNameReads({ issue, onName, unread }: OwnNameReadsProps): ReactNode {
+  return (
+    <ReferenceHostIs host="plain">
+      <RecordIssue.Provider value={issue}>
+        {(unread === "" ? [] : unread.split("\n")).map((address) => {
+          const route = parseNodeReference(address);
+          return route === undefined ? null : (
+            <OwnNameRead address={address} key={address} onName={onName} route={route} />
+          );
+        })}
+      </RecordIssue.Provider>
+    </ReferenceHostIs>
+  );
+}
+
+export type PlainHeadlineReads = ReactElement<OwnNameReadsProps, typeof OwnNameReads>;
+
 function useOwnNameReads(
   addresses: readonly string[],
   issue: string | undefined,
   { known, onName, seed }: NameLookup
-): ReactNode {
+): PlainHeadlineReads {
   const addressKey = addresses.join("\n");
   const unread = useMemo(() => {
     const own = new Set<string>();
@@ -199,18 +227,7 @@ function useOwnNameReads(
     return [...own].join("\n");
   }, [addressKey, known, seed]);
   return useMemo(
-    () => (
-      <ReferenceHostIs host="plain">
-        <RecordIssue.Provider value={issue}>
-          {(unread === "" ? [] : unread.split("\n")).map((address) => {
-            const route = parseNodeReference(address);
-            return route === undefined ? null : (
-              <OwnNameRead address={address} key={address} onName={onName} route={route} />
-            );
-          })}
-        </RecordIssue.Provider>
-      </ReferenceHostIs>
-    ),
+    () => <OwnNameReads issue={issue} onName={onName} unread={unread} />,
     [issue, onName, unread]
   );
 }
@@ -218,7 +235,7 @@ function useOwnNameReads(
 export function useReferenceNames(
   addresses: readonly string[],
   issue: string | undefined
-): { names: ReferenceNameLookup; reads: ReactNode } {
+): { names: ReferenceNameLookup; reads: PlainHeadlineReads } {
   const lookup = useNameLookup();
   const reads = useOwnNameReads(addresses, issue, lookup);
   return { names: lookup.names, reads };
@@ -245,7 +262,7 @@ export function usePlainHeadline(
     source,
     taskComments,
   }: PlainHeadlineOptions
-): { reads: ReactNode; text: MarkdownHeadline | undefined } {
+): { reads: PlainHeadlineReads; text: MarkdownHeadline | undefined } {
   const lookup = useNameLookup(seed);
   const [asksQuestions, setAsksQuestions] = useState(false);
   const questionMap = useQuestionMap(source, asksQuestions).answer;
@@ -263,13 +280,58 @@ export function usePlainHeadline(
     () => ({ cited, names, projects, questions }),
     [cited, names, projects, questions]
   );
-  const text = useMarkdownHeadline(tree, max, taskComments, markdown, naming, firstLine);
+  const text = useMarkdownHeadline(
+    tree,
+    max,
+    taskComments,
+    markdown,
+    naming,
+    firstLine,
+    isSessionMessage(source)
+  );
   const holdsQuestions = text?.questions === true;
   useLayoutEffect(() => {
     if (holdsQuestions) setAsksQuestions(true);
   }, [holdsQuestions]);
   const reads = useOwnNameReads(text?.addresses ?? NO_ADDRESSES, source?.issue ?? issue, lookup);
   return { reads, text };
+}
+
+function registerHeadlineCopy(root: HTMLSpanElement | null): (() => void) | undefined {
+  return root === null ? undefined : registerBodyReferences(root, []);
+}
+
+export type RenderedPlainHeadline =
+  | string
+  | ReactElement<ComponentPropsWithRef<"span">, "span">
+  | undefined;
+
+export function renderPlainHeadline(
+  line: string | undefined,
+  headline: MarkdownHeadline | undefined
+): RenderedPlainHeadline {
+  if (line === undefined || headline?.timestamps === undefined) return line;
+  const parts: ReactNode[] = [];
+  let previous = 0;
+  for (const timestamp of headlineTimestamps(line, headline)) {
+    const { start, end } = timestamp;
+    const { attributes, text } = timestampDisplay(timestamp);
+    parts.push(
+      line.slice(previous, start),
+      <time key={start} {...attributes}>
+        {text}
+      </time>
+    );
+    previous = end;
+  }
+  return previous === 0 ? (
+    line
+  ) : (
+    <span ref={registerHeadlineCopy}>
+      {parts}
+      {line.slice(previous)}
+    </span>
+  );
 }
 
 export function PlainText({
@@ -282,7 +344,7 @@ export function PlainText({
   taskComments,
   tree,
 }: {
-  children: (text: string | undefined) => ReactNode;
+  children: (content: RenderedPlainHeadline, label: string | undefined) => ReactNode;
   markdown: string | undefined;
   max?: number;
   names?: SeededNames;
@@ -301,7 +363,7 @@ export function PlainText({
   return (
     <>
       {reads}
-      {children(text?.text)}
+      {children(renderPlainHeadline(text?.text, text), plainHeadlineText(text))}
     </>
   );
 }

@@ -4,17 +4,22 @@ import {
   type QueryClient,
   QueryClientProvider,
   QueryObserver,
+  useQuery,
 } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
-import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keptTab } from "../../__tests__/kept-sends-harness";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { renderOnQueue } from "../../__tests__/query-provider";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../__tests__/user";
 import {
   ApiError,
   answerAskRequest,
@@ -25,6 +30,8 @@ import {
 } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
+import { heldPress } from "../../components/held-press";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
 import { type KeyedWriteResult, useKeyedWrite } from "./useKeyedWrite";
@@ -36,7 +43,7 @@ beforeAll(async () => {
 });
 
 const refusal = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
-const verdict = new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
+const verdict = new ApiError(400, { code: "INVALID_INPUT", error: "the text is empty" });
 
 interface AnswerWriteSettled {
   readonly onError?: () => void;
@@ -208,7 +215,7 @@ test("a stopped press the store's Retry lands is the hook's stopped press no lon
 const overList: WriteRequest = {
   body: { expected: { title: ["Old", "Mine"] }, title: "Mine, more" },
   method: "PATCH",
-  path: "/api/v1/priorities/p1",
+  path: "/api/v2/priorities/p1",
 };
 const overOne: WriteRequest = {
   ...overList,
@@ -589,6 +596,182 @@ function renderHeldWrite() {
   );
   return { answer, client, hook, reads, server, stopReading };
 }
+
+function drawSave(
+  callback: "onError" | "onSettled" | "onSuccess" | "reread",
+  client: DispatchQueryClient,
+  queryFn: () => Promise<string>,
+  holding = false
+) {
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(["things"], "before");
+  const attempts: (Error | undefined)[] =
+    callback === "onError"
+      ? [
+          new NetworkError("/", new Error("the answer was lost")),
+          new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" }),
+        ]
+      : [undefined];
+  const write = jest.fn(async (_variables: unknown, bounds: WriteBounds) => {
+    bounds.sent?.({ method: "POST", path: "/" });
+    const error = attempts.shift();
+    if (error !== undefined) throw error;
+    return "done";
+  });
+  const sent = attempts.length;
+  function Things() {
+    const things = useQuery({ queryFn, queryKey: ["things"] });
+    const save = useKeyedWrite<string>({
+      [callback]: () => client.invalidateQueries({ queryKey: ["things"] }),
+      ...(holding ? { holds: () => ({ keys: [["things"]] }) } : {}),
+      inline: true,
+      label: () => "A thing",
+      method: "POST",
+      write,
+    });
+    return (
+      <main>
+        {things.data === "after" ? null : (
+          <button type="button" {...heldPress(save.isPending, () => save.mutate())}>
+            Save
+          </button>
+        )}
+        <button type="button">Next</button>
+      </main>
+    );
+  }
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Things />
+    </QueryClientProvider>
+  );
+  const save = view.getByRole("button", { name: "Save" });
+  act(() => save.focus());
+  return {
+    done: () => {
+      view.unmount();
+      client.clear();
+      stopFixup();
+    },
+    next: view.getByRole("button", { name: "Next" }),
+    save,
+    written: () => write.mock.calls.length === sent && client.isMutating() === 0,
+  };
+}
+
+const freshThings = () =>
+  new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+
+test.each(["onSuccess", "onSettled", "reread", "onError"] as const)(
+  "a write ends though an earlier read of what its %s reads again is paused, and its press hands the focus on at its own read's answer",
+  async (callback) => {
+    const user = userEvent.setup();
+    const answers = ["before", "after"];
+    const own = Promise.withResolvers<void>();
+    const queryFn = jest.fn(async () => {
+      const answer = answers.shift();
+      if (answer === undefined) throw new Error("a third read");
+      if (answer === "after") await own.promise;
+      return answer;
+    });
+    const client = freshThings();
+    const page = drawSave(callback, client, queryFn);
+    try {
+      await pauseRead(client, ["things"]);
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(page.written()).toBe(true), { timeout: 5_000 });
+      await afterFrameAndTasks();
+      expect(page.save).not.toHaveAttribute("aria-disabled");
+
+      resumeReads();
+      await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      expect(page.save).toHaveFocus();
+      await act(async () => own.resolve());
+      await waitFor(() => expect(page.save).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(page.next).toHaveFocus();
+    } finally {
+      resumeReads();
+      own.resolve();
+      page.done();
+    }
+  }
+);
+
+test.each([
+  ["onSuccess", "a write", "the reader stays", "Next"],
+  ["onError", "a write", "the reader stays", "Next"],
+  ["onSuccess", "a write that holds its query", "the reader stays", "Next"],
+  ["onError", "a write that holds its query", "the reader stays", "Next"],
+  ["onSuccess", "a write", "the reader has moved the focus and come back", "the page"],
+] as const)(
+  "a press whose %s read got no answer, in %s, waits past a minute for the next answer, and when %s the focus is then on %s",
+  async (callback, write, reader, landing) => {
+    await onFakeClock(async () => {
+      const user = userOnFakeClock();
+      let answer: () => Promise<string> = () => Promise.reject(refusal);
+      const client = freshThings();
+      const page = drawSave(callback, client, () => answer(), write !== "a write");
+      try {
+        await user.keyboard("{Enter}");
+        await tick(90_000, 5_000);
+        expect(page.written()).toBe(true);
+        expect(client.getQueryState(["things"])?.status).toBe("error");
+        expect(page.save).not.toHaveAttribute("aria-disabled");
+        if (reader !== "the reader stays") {
+          await user.tab();
+          await user.tab({ shift: true });
+        }
+        expect(page.save).toHaveFocus();
+
+        answer = async () => "after";
+        await act(async () => client.invalidateQueries({ queryKey: ["things"] }));
+        await tick(1_000, 100);
+        expect(page.save).not.toBeInTheDocument();
+        expect(document.activeElement).toBe(landing === "Next" ? page.next : document.body);
+      } finally {
+        page.done();
+      }
+    });
+  }
+);
+
+test("a write that Dispatch refused says so at once, though an earlier read of what it reads again is paused", async () => {
+  const client = freshThings();
+  const hook = renderHook(
+    () => {
+      useQuery({ queryFn: async () => "before", queryKey: ["things"] });
+      return useKeyedWrite<string>({
+        inline: true,
+        label: () => "A thing",
+        method: "POST",
+        onSettled: () => client.invalidateQueries({ queryKey: ["things"] }),
+        write: () => Promise.reject(verdict),
+      });
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  try {
+    await waitFor(() => expect(client.getQueryData<string>(["things"])).toBe("before"));
+    await pauseRead(client, ["things"]);
+    act(() => hook.result.current.mutate());
+    await waitFor(() => expect(hook.result.current.error).toBe(verdict));
+    expect(hook.result.current.isPending).toBe(false);
+  } finally {
+    resumeReads();
+    hook.unmount();
+    client.clear();
+  }
+});
 
 test("a write that holds its query keeps a read asked while it is out until its answer is in", async () => {
   const tab = keptTab();
@@ -1652,7 +1835,7 @@ test("a kept stopped write the store holds no request of is no kept write of the
   }
 });
 
-test("a kept write's Retry that Dispatch refuses leaves the store where the surface names `onKeptError`, and stays there refused where it names none", async () => {
+test("a kept write's Retry that Dispatch refuses for anything but a conflict leaves the store where the surface names `onKeptError`, and stays there refused where it names none", async () => {
   jest.useFakeTimers();
   const answerAsk = answerAskAnswers().mockImplementation(
     () => Promise.withResolvers<never>().promise
@@ -1709,6 +1892,42 @@ test("a kept write's Retry that Dispatch refuses leaves the store where the surf
     } finally {
       saying.unmount();
       leaving.unmount();
+      writes.clear();
+    }
+  } finally {
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+test("a kept write's Retry that Dispatch refuses for a conflict stays in the store, and the surface that names `onKeptError` is told", async () => {
+  jest.useFakeTimers();
+  const answerAsk = answerAskAnswers().mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const conflict = new ApiError(409, { code: "REVIEW_VERSION_MOVED", error: "read version 4" });
+  try {
+    const { client, writes } = await reloadedAnswers(["ask-1"]);
+    const told: Error[] = [];
+    const surface = renderHook(
+      () => useKeyedWrite({ ...ANSWER_OF_ASK_1, onKeptError: (error) => void told.push(error) }),
+      { wrapper: providerOf(client) }
+    );
+    try {
+      await waitFor(() => expect(surface.result.current.kept).toBeDefined());
+      const refused = Promise.withResolvers<never>();
+      answerAsk.mockImplementationOnce(() => refused.promise);
+      act(() => surface.result.current.kept?.retry());
+      await tick(0);
+      await act(async () => refused.reject(conflict));
+      await tick(0);
+      expect(told).toEqual([conflict]);
+      expect(writes.rows()).toMatchObject([
+        { claimed: false, refusal: conflict, status: "refused", subject: "answer:ask-1" },
+      ]);
+      expect(surface.result.current.kept).toBeUndefined();
+    } finally {
+      surface.unmount();
       writes.clear();
     }
   } finally {

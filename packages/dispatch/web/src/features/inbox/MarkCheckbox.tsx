@@ -1,7 +1,7 @@
+import { Checkbox } from "@legion/design/ui";
 import { type ReactNode, useId } from "react";
 
 import type { MyReplyRow } from "../../api/types";
-import { checkboxAccent } from "../../theme/classes";
 import { type InboxListRow, rowId } from "./list-row";
 import { ThreadLine } from "./ThreadTitle";
 
@@ -20,24 +20,23 @@ export function MarkCheckbox({
 }): ReactNode {
   const inputId = useId();
   const box = (
-    <input
-      aria-label={`Select ${name}`}
+    <Checkbox
       checked={marked}
-      className={`size-4 shrink-0 ${checkboxAccent}`}
+      data-inbox-mark=""
       id={inputId}
-      onChange={(event) =>
-        onMark(id, event.nativeEvent instanceof MouseEvent && event.nativeEvent.shiftKey)
-      }
+      label={`Select ${name}`}
+      labelHidden
+      onCheckedChange={(_, { event }) => onMark(id, event instanceof MouseEvent && event.shiftKey)}
       onPointerDown={(event) => {
         if (event.shiftKey) event.currentTarget.focus({ preventScroll: true });
       }}
-      type="checkbox"
     />
   );
   if (!pressSquare) return box;
   return (
     <label
-      className="relative -my-3.5 -mr-2 -ml-5 flex shrink-0 py-3.5 pr-2 pl-5"
+      // biome-ignore lint/plugin/literal-style: a press area of 44 px around the box, not a gap; in a row that is the first item of its list, with no group's heading over it, it goes down instead of up, since the press areas of a bar over the list end where that row begins
+      className="relative -mt-3 -mr-3 -mb-4 -ml-4 flex shrink-0 pt-3 pr-3 pb-4 pl-4 group-first:-mt-1 group-first:-mr-2 group-first:-mb-6 group-first:-ml-5 group-first:pt-1 group-first:pr-2 group-first:pb-6 group-first:pl-5"
       htmlFor={inputId}
     >
       {box}

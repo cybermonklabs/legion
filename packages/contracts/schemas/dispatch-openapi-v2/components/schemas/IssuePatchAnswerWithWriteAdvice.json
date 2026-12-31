@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "admission_checked": {
+      "type": "boolean"
+    },
     "advances": {
       "items": {
         "$ref": "#/components/schemas/IssueAdvance"
@@ -31,6 +34,10 @@
         "array",
         "null"
       ]
+    },
+    "cancelled_close_seq": {
+      "format": "int64",
+      "type": "integer"
     },
     "claim": {
       "anyOf": [
@@ -74,6 +81,9 @@
         "null",
         "string"
       ]
+    },
+    "eligible": {
+      "type": "boolean"
     },
     "external_links": {
       "items": {
@@ -172,10 +182,27 @@
       ]
     },
     "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
       "type": "string"
     },
     "title": {
       "type": "string"
+    },
+    "unmet_blockers": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "updated_at": {
       "format": "date-time",

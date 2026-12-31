@@ -6,17 +6,20 @@ import {
   MEANING_PAUSE_MS,
 } from "../web/src/features/search/useTieredSearch";
 import { createIssue, createProject, search as searchByApi } from "./api";
-import { embeddedQueries, forgetEmbedCalls, setEmbedMarkers } from "./fake-embedder-helpers";
-import { holdRequests } from "./held-press";
+import { forgetEmbedCalls, queryEmbeddings, setEmbedMarkers } from "./fake-embedder-helpers";
+import { holdRequests, untilRoutesSeeRequests } from "./held-press";
 import { modKey } from "./keyboard-palette";
 import { pauseClock } from "./page-clock";
+import { isMeaning } from "./ref-picker";
 import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const query = "quasar";
 const meaningGroup = [query, "octant"];
-const LETTER_MS = Math.floor((KEYSTROKE_DEBOUNCE_MS - 1) / 2);
+const MOST_KEYS_PER_CHANGE = 2;
+const SHORTEST_SEARCH = 2;
+const LETTER_MS = Math.floor((KEYSTROKE_DEBOUNCE_MS - 1) / MOST_KEYS_PER_CHANGE);
 const CLOCK_LEAD_MS = LIVE_SOCKET_SILENT_MS / 2;
 
 interface TiersFixture {
@@ -39,7 +42,7 @@ async function openBarOnFixture(page: Page, fixture: TiersFixture): Promise<void
   await expect
     .poll(
       async () =>
-        ((await searchByApi(query)).results ?? []).map((hit) =>
+        ((await searchByApi(query)).items ?? []).map((hit) =>
           hit.owner.kind === "issue" ? hit.owner.key : ""
         ),
       { timeout: 60_000 }
@@ -54,13 +57,25 @@ async function openBarOnFixture(page: Page, fixture: TiersFixture): Promise<void
   await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
 }
 
-async function typeOnHeldClock(page: Page, box: Locator, words: string): Promise<void> {
+async function typeOnHeldClock(
+  page: Page,
+  box: Locator,
+  words: string,
+  meaningSearches: () => number
+): Promise<void> {
+  expect(
+    MEANING_PAUSE_MS,
+    "the pause must be longer than the time between two letters"
+  ).toBeGreaterThan(LETTER_MS);
   await pauseClock(page, CLOCK_LEAD_MS);
   for (const letter of words) {
     await box.pressSequentially(letter);
     await page.clock.runFor(LETTER_MS);
   }
-  expect(await embeddedQueries()).toEqual([]);
+  await page.clock.runFor(MEANING_PAUSE_MS - LETTER_MS - 1);
+  await untilRoutesSeeRequests(page);
+  expect(meaningSearches(), "a search by meaning went out before the pause was over").toBe(0);
+  expect(await queryEmbeddings()).toEqual({});
   await page.clock.resume();
 }
 
@@ -79,17 +94,15 @@ test("keystrokes embed nothing, and a pause embeds once and lists the hit words 
     const box = page.getByRole("combobox", { name: "Search" });
     const options = dialog.getByRole("option");
 
-    const meaning = await holdRequests(page, "GET", /\/api\/v1\/search(?:\?|$)/, (request) => {
-      const asked = new URL(request.url());
-      return (
-        asked.pathname === "/api/v1/search" &&
-        asked.searchParams.get("q") === query &&
-        asked.searchParams.get("keywords_only") !== "true"
-      );
-    });
+    const meaning = await holdRequests(
+      page,
+      "GET",
+      /\/api\/v2\/search-results(?:\?|$)/,
+      (request) => isMeaning(request.url(), query)
+    );
     let highlighted: string | null;
     try {
-      await typeOnHeldClock(page, box, query);
+      await typeOnHeldClock(page, box, query, meaning.count);
       await expect.poll(meaning.count).toBe(1);
       await expect(options).toHaveCount(2);
       await testInfo.attach("keyword option identities", {
@@ -105,7 +118,7 @@ test("keystrokes embed nothing, and a pause embeds once and lists the hit words 
       await meaning.release();
     }
 
-    await expect.poll(embeddedQueries).toEqual([query]);
+    await expect.poll(queryEmbeddings).toEqual({ [query]: 1 });
     await expect(options).toHaveCount(3);
     await expect(page.locator(`#search-option-issue-${fixture.octant}`)).toBeVisible();
 
@@ -114,7 +127,7 @@ test("keystrokes embed nothing, and a pause embeds once and lists the hit words 
     const opened = (highlighted ?? "").replace("search-option-issue-", "");
     await expect(page).toHaveURL(new RegExp(`/issues/${opened}$`));
     expect([fixture.sightings, fixture.brightness]).toContain(opened);
-    expect(await embeddedQueries()).toEqual([query]);
+    expect(await queryEmbeddings()).toEqual({ [query]: 1 });
   } finally {
     await context.close();
   }
@@ -135,17 +148,18 @@ test("a query typed faster than the pause embeds once however many letters it ha
     const box = page.getByRole("combobox", { name: "Search" });
 
     const typed = `${query} sightings`;
-    expect((typed.length - 2) * LETTER_MS).toBeGreaterThan(MEANING_PAUSE_MS);
-    const meaning = await holdRequests(page, "GET", /\/api\/v1\/search(?:\?|$)/, (request) => {
-      const asked = new URL(request.url());
-      return (
-        asked.pathname === "/api/v1/search" &&
-        asked.searchParams.get("q") === typed &&
-        asked.searchParams.get("keywords_only") !== "true"
-      );
-    });
+    expect(
+      (typed.length - SHORTEST_SEARCH) * LETTER_MS,
+      "typing the query must take longer than the pause"
+    ).toBeGreaterThan(MEANING_PAUSE_MS);
+    const meaning = await holdRequests(
+      page,
+      "GET",
+      /\/api\/v2\/search-results(?:\?|$)/,
+      (request) => isMeaning(request.url(), typed)
+    );
     try {
-      await typeOnHeldClock(page, box, typed);
+      await typeOnHeldClock(page, box, typed, meaning.count);
       await expect.poll(meaning.count).toBe(1);
       await expect(dialog.getByRole("option")).toHaveCount(2);
       await testInfo.attach("keyword option identities", {
@@ -165,10 +179,10 @@ test("a query typed faster than the pause embeds once however many letters it ha
       await meaning.release();
     }
 
-    await expect.poll(embeddedQueries).toEqual([typed]);
+    await expect.poll(queryEmbeddings).toEqual({ [typed]: 1 });
     await expect(dialog.getByRole("option")).toHaveCount(3);
     await expect(page.locator(`#search-option-issue-${fixture.sightings}`)).toBeVisible();
-    expect(await embeddedQueries()).toEqual([typed]);
+    expect(await queryEmbeddings()).toEqual({ [typed]: 1 });
   } finally {
     await context.close();
   }

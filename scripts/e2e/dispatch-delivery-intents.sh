@@ -2,7 +2,7 @@
 # The live proof that every mention, direct message and broadcast Dispatch commits is delivered
 # exactly once, from the delivery intent its own write committed, however the server dies around
 # it. It runs the real stack in the pod: a NATS server of the run's own
-# (packages/envoy/internal/testnats/cmd/natsd), provisioned with the buckets a listener copies
+# (packages/envoy/internal/testnats/cmd/natsd), provisioned with the operator-managed buckets
 # (internal/testnats/cmd/fixturebuckets), the real Envoy listener built from this checkout
 # (packages/envoy/cmd/listener) rather than the harness's fake one, the dev OIDC issuer that gives
 # Dispatch the identity a listener takes a role-marked send from (lib/dispatch-identity.sh), and
@@ -47,7 +47,7 @@
 #
 # --timing runs no case: it sends 200 direct messages to a running session and prints p50, p95 and
 # p99 of the server's own time of each create, read from the server's own access lines
-# (`msg="dispatch: request"`, elapsed_ms). At this checkout's build it holds them to its bounds,
+# (`dispatch: request`, elapsed_ms). At this checkout's build it holds them to its bounds,
 # p95 at most 500 ms and p99 at most 2 s. It then sends a burst of 10 and a burst of 40 direct
 # messages at once to that session, each on a server started just before it (SIGTERM to the one
 # before, which hands the outbox's publisher hold back, and the new one's /healthz reporting
@@ -172,16 +172,6 @@ for name in "${inherited[@]}"; do
   esac
 done
 
-if [ -n "${TEST_SRCDIR:-}" ]; then
-  libpq_files=("${PGBIN:?the Bazel target declares the postgresql tool}"/../root/usr/lib/*/libpq.so.5)
-  [ "${#libpq_files[@]}" = 1 ] && [ -f "${libpq_files[0]}" ] ||
-    fail "the declared PostgreSQL client holds no single libpq.so.5"
-  libpq_dir=$(cd "${libpq_files[0]%/*}" && pwd -P) ||
-    fail "the declared PostgreSQL client library directory cannot be resolved"
-  export LOOPBACK_LIBPQ="$libpq_dir/libpq.so.5"
-  export LD_LIBRARY_PATH="$libpq_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-fi
-
 work=''
 database=''
 database_created=''
@@ -216,13 +206,6 @@ cleanup() {
     python3 "$root/scripts/e2e/lib/delivery-intents-db.py" env LEGION_TEST_PG_DSN \
       -c "drop database if exists \"$database\" with (force)" >/dev/null 2>&1 ||
       echo "the run's database $database was not dropped" >&2
-  fi
-  if [ -n "$work" ] && [ -n "$evidence_dir" ] && [ -f "$work/logs/dispatch.log" ]; then
-    if ! mkdir -p "$evidence_dir" ||
-      ! cp "$work/logs/dispatch.log" "$evidence_dir/dispatch.log"; then
-      echo "FAIL evidence: could not save the Dispatch server log" >&2
-      rc=1
-    fi
   fi
   if [ -n "$work" ]; then
     rm -f "$work/dispatch-env.json" "$work/dispatch-listener-token"
@@ -273,9 +256,9 @@ if [ -n "$binaries" ]; then
 else
   go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
     fail "./cmd/listener did not build"
-  go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
     fail "./internal/testnats/cmd/natsd did not build"
-  go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
     fail "./internal/testnats/cmd/fixturebuckets did not build"
   # The server is built from this checkout, or from the commit --build-from names and from nothing
   # else: a run that measures another build's numbers never compiles this checkout's server.
@@ -285,12 +268,12 @@ else
       fail "no worktree of $build_from could be made from $base_repo; see $work/logs/base-worktree.log (set DELIVERY_INTENTS_E2E_BASE_REPO to a repository that holds the commit)"
     dispatch_bin=$work/bin/envoy-dispatch-base
     dispatch_source="$base_tree/packages/envoy, the worktree of $build_from"
-    go -C "$base_tree/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch ||
+    go -C "$base_tree/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch ||
       fail "./cmd/dispatch of $build_from did not build"
   else
     dispatch_bin=$work/bin/envoy-dispatch
     dispatch_source="$root/packages/envoy"
-    go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch ||
+    go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch ||
       fail "./cmd/dispatch did not build"
   fi
   note "envoy-listener, natsd and fixturebuckets built from $root/packages/envoy, $(basename "$dispatch_bin") from $dispatch_source"
@@ -311,10 +294,9 @@ await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$
 nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
   fail "natsd logged no client address; see $work/logs/nats.log"
 nats_url=nats://$nats_address
-# No listener creates a bucket it copies: the run provisions its own server with them before the
-# listener starts, which otherwise waits for them and answers /healthz 503 "waiting" meanwhile.
+# Provision the operator-managed buckets so the listener can start serving.
 provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log"
-note "JetStream on $nats_url, holding the buckets a listener copies"
+note "JetStream on $nats_url, holding the operator-managed buckets"
 pass
 
 begin identity
@@ -391,6 +373,7 @@ environment = {
     "DISPATCH_SERVER_URL": os.environ["DINTENTS_SERVER_URL"],
     "DISPATCH_SIGNING_KEY": os.environ["DINTENTS_SIGNING_KEY"],
     "DISPATCH_WEB_DIST": os.environ["DINTENTS_WEB_DIST"],
+    "ENVOY_MACHINE_ID": "dispatch-delivery-intents",
     "ENVOY_URL": os.environ["DINTENTS_ENVOY_URL"],
     "NATS_URLS": os.environ["DINTENTS_NATS_URLS"],
 }
@@ -407,13 +390,20 @@ print(json.dumps(environment))
   printf '%s\n' "$DISPATCH_ENV_JSON" >"$work/dispatch-env.json"
 ) || fail "the server's environment could not be written"
 
+dispatch_log=$work/logs/dispatch.log
+if [ -n "$evidence_dir" ]; then
+  dispatch_log=$evidence_dir/dispatch.log
+  { mkdir -p "$evidence_dir" && : >"$dispatch_log"; } ||
+    fail "could not save the Dispatch server log in $evidence_dir"
+fi
+
 status=0
 (
   DELIVERY_INTENTS_E2E_AGENT_TOKEN=$agent_token \
     DELIVERY_INTENTS_E2E_DATABASE_HELPER=$root/scripts/e2e/lib/delivery-intents-db.py \
     DELIVERY_INTENTS_E2E_DISPATCH_BIN=$dispatch_bin \
     DELIVERY_INTENTS_E2E_DISPATCH_ENV=$work/dispatch-env.json \
-    DELIVERY_INTENTS_E2E_DISPATCH_LOG=$work/logs/dispatch.log \
+    DELIVERY_INTENTS_E2E_DISPATCH_LOG=$dispatch_log \
     DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=$work/dispatch.pid \
     DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=${rig_keeper_socket[dispatch_keeper]} \
     DELIVERY_INTENTS_E2E_HELD_PORT=$root/scripts/e2e/lib/held-port.py \

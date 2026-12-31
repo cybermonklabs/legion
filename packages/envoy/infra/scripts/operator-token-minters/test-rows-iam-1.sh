@@ -2,42 +2,79 @@
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
 # If this test fails because it is brittle, delete it.
 
-container_admin_shared() {
-  local member
-  base_world
-  for member in "$@"; do
-    iam "$project_res" roles/container.admin "serviceAccount:$member"
-  done
-  run
-  want_status 1 "roles/container.admin held by each of $*"
-  want_recorded "roles/container.admin held by each of $*"
-  for member in "$@"; do
-    want_line_with "FINDING serviceAccount:$member: container.serviceAccounts.createToken," \
-      " on $project_res through roles/container.admin, granted at $project_res" "roles/container.admin held by $member"
-  done
+gsa_facts() {
+  local minted="iam.serviceAccounts.getAccessToken," minter=roles/iam.serviceAccountTokenCreator
+  local cluster="container.serviceAccounts.createToken," admin="roles/container.admin, granted at $project_res" first second
+  item_gsa
+  case "$1" in
+    ci-runner | worker)
+      iam "$project_res" roles/container.admin "$holder"
+      finds_with "$cluster" " on $project_res through $admin"
+      ;;
+    getAccessToken | getOpenIdToken | signJwt | signBlob | actAs | implicitDelegation) alone "$gsa_res" "iam.serviceAccounts.$1" ;;
+    createKey) alone "$gsa_res" iam.serviceAccountKeys.create ;;
+    broker-minter)
+      iam "$broker_res" "$minter" "$holder"
+      finds_with "$minted" " on $broker_res through $minter, granted at $broker_res"
+      ;;
+    nodes) alone "$project_res" container.replicationControllers.create container.replicationControllers.update container.nodes.proxy ;;
+    fleet-admin)
+      iam "$project_res" roles/gkehub.admin "$holder"
+      finds "gkehub.memberships.create, gkehub.memberships.update, gkehub.namespaces.create, gkehub.namespaces.update, gkehub.rbacrolebindings.create, gkehub.rbacrolebindings.update, gkehub.membershipbindings.create, gkehub.membershipbindings.update, gkehub.scopes.create, gkehub.scopes.update, gkehub.scopes.setIamPolicy, gkehub.features.create, gkehub.features.update on $project_res through roles/gkehub.admin, granted at $project_res"
+      ;;
+    chain)
+      first="chain-applier@$project.iam.gserviceaccount.com"
+      iam "$project_res" roles/container.admin "serviceAccount:$first"
+      iam "//iam.googleapis.com/projects/$project/serviceAccounts/$first" "$minter" "$holder"
+      finds_with "$cluster" " on $project_res: $holder -> impersonates serviceAccount:$first ($minter) -> $admin"
+      owns "FINDING serviceAccount:$first: "
+      ;;
+    long-chain)
+      first="long-applier@$project.iam.gserviceaccount.com" second="long-relay@$project.iam.gserviceaccount.com"
+      iam "$project_res" roles/container.admin "serviceAccount:$first"
+      iam "//iam.googleapis.com/projects/$project/serviceAccounts/$first" roles/iam.serviceAccountUser "serviceAccount:$second"
+      iam "//iam.googleapis.com/projects/$project/serviceAccounts/$second" "$minter" "$holder"
+      finds_with "$cluster" " on $project_res: $holder -> impersonates serviceAccount:$second ($minter) -> impersonates serviceAccount:$first (roles/iam.serviceAccountUser) -> $admin"
+      owns "FINDING serviceAccount:$first: "
+      owns "FINDING serviceAccount:$second: "
+      ;;
+    broker-on-project)
+      iam "$project_res" "$minter" "serviceAccount:$broker"
+      wants_with "FINDING serviceAccount:$broker: $minted" " on $gsa_res through $minter, granted at $project_res"
+      owns "FINDING serviceAccount:$broker: iam.serviceAccounts."
+      return
+      ;;
+    broker-key-admin)
+      iam "$gsa_res" roles/iam.serviceAccountKeyAdmin "serviceAccount:$broker"
+      wants "FINDING serviceAccount:$broker: iam.serviceAccountKeys.create on $gsa_res through roles/iam.serviceAccountKeyAdmin, granted at $gsa_res"
+      return
+      ;;
+    member-admin)
+      need_cluster grade-cluster
+      item_gsa example-grade
+      iam "$grade_res" roles/container.admin "$holder"
+      finds_with "container.namespaces.create, container.namespaces.update, container.serviceAccounts.create, container.serviceAccounts.update, container.pods.create, container.pods.update," " on $grade_res through roles/container.admin, granted at $grade_res"
+      ;;
+  esac
+  owns "FINDING $holder: "
 }
-if row d; then
-  container_admin_shared "$ci_gsa" "$worker_gsa"
+if row d e o ad ae ag; then
+  shared 1 "a right held by a Google service account" gsa_facts ci-runner worker getAccessToken getOpenIdToken signJwt signBlob actAs implicitDelegation createKey \
+    broker-minter nodes fleet-admin chain long-chain
   passed "(d) roles/container.admin held by a CI account's or an agent's Google service account exits 1 naming it"
+  passed "(e) each of the seven Google service account permissions held on the operator's account exits 1 naming it"
+  passed "(o) a minter of the broker account's own tokens is a holder of the operator's power"
+  passed "(ad) container.replicationControllers.create and update and container.nodes.proxy, each held by an agent's Google service account through a role granting it alone, are each a finding naming it"
+  passed "(ae) a CI account holding roles/gkehub.admin on the pool project exits 1"
+  passed "(ag) an agent's Google service account holding roles/iam.serviceAccountTokenCreator on a holder is a finding naming the chain"
+  passed "(ag) a chain through two service accounts is followed to its outermost principal"
 fi
 
-gsa_permissions=(iam.serviceAccounts.getAccessToken iam.serviceAccounts.getOpenIdToken iam.serviceAccounts.signJwt
-  iam.serviceAccounts.signBlob iam.serviceAccounts.actAs iam.serviceAccounts.implicitDelegation iam.serviceAccountKeys.create)
-gsa_permission_shared() {
-  local permission i=0 what="the $# Google service account permissions, each held on the operator's account by perm-<its place>"
-  base_world
-  for permission in "$@"; do
-    i=$((i + 1))
-    plant_permissions "$gsa_res" "serviceAccount:perm-$i@$project.iam.gserviceaccount.com" "$permission"
-  done
-  run
-  want_own_principals "$what"
-  want_planted "$what" lines
-  want_recorded "$what"
-}
-if row e; then
-  gsa_permission_shared "${gsa_permissions[@]}"
-  passed "(e) each of the seven Google service account permissions held on the operator's account exits 1 naming it"
+if row o dd t; then
+  shared 1 "a further right of the broker's account, or one on a fleet member" gsa_facts broker-on-project broker-key-admin member-admin
+  passed "(o) the broker's allowance is its one binding on the operator's account, by name: the same role on the project is a finding"
+  passed "(dd) the broker holding a second role on the operator's account, beside its roles/iam.serviceAccountTokenCreator, is a finding naming that role"
+  passed "(t) a Google service account holding roles/container.admin on a fleet member's project exits 1 naming it"
 fi
 
 scratch_role_shared() {
@@ -87,32 +124,6 @@ if row o; then
   want_status 1 "the broker's binding without --broker-account"
   want_text "FINDING serviceAccount:$broker: iam.serviceAccounts.getAccessToken," "the broker's binding without --broker-account"
   passed "(o) the broker's roles/iam.serviceAccountTokenCreator on the operator's account is a finding unless --broker-account names it"
-
-  base_world
-  iam "$broker_res" roles/iam.serviceAccountTokenCreator "serviceAccount:$worker_gsa"
-  run
-  want_status 1 "a minter of the broker's own account"
-  want_text "FINDING serviceAccount:$worker_gsa: iam.serviceAccounts.getAccessToken," "a minter of the broker's account"
-  want_text " on $broker_res through roles/iam.serviceAccountTokenCreator" "a minter of the broker's account"
-  passed "(o) a minter of the broker account's own tokens is a holder of the operator's power"
-
-  base_world
-  iam "$project_res" roles/iam.serviceAccountTokenCreator "serviceAccount:$broker"
-  run
-  want_status 1 "the broker minting through another binding"
-  want_text "FINDING serviceAccount:$broker: iam.serviceAccounts.getAccessToken," "the broker minting through another binding"
-  want_text " on $gsa_res through roles/iam.serviceAccountTokenCreator, granted at $project_res" "the broker minting through another binding"
-  passed "(o) the broker's allowance is its one binding on the operator's account, by name: the same role on the project is a finding"
-fi
-
-if row dd; then
-  base_world
-  iam "$gsa_res" roles/iam.serviceAccountKeyAdmin "serviceAccount:$broker"
-  run
-  want_status 1 "the broker holding roles/iam.serviceAccountKeyAdmin on the operator's account too"
-  want_line "FINDING serviceAccount:$broker: iam.serviceAccountKeys.create on $gsa_res through roles/iam.serviceAccountKeyAdmin, granted at $gsa_res" \
-    "the broker holding a second role on the operator's account"
-  passed "(dd) the broker holding a second role on the operator's account, beside its roles/iam.serviceAccountTokenCreator, is a finding naming that role"
 fi
 
 if row q; then
@@ -123,55 +134,6 @@ if row q; then
   want_status 0 "3000 people beside the Workload Identity member"
   want_text "PASS live: minters of $gsa: 3003 holders listed" "3000 people beside the Workload Identity member"
   passed "(q) a Policy Analyzer answer longer than a pipe holds still finds its witness"
-fi
-
-if row t; then
-  base_world
-  grade_member
-  iam "$grade_res" roles/container.admin "serviceAccount:$grade_ci"
-  run
-  want_status 1 "grade-ci holding roles/container.admin on a fleet member's project"
-  want_text "FINDING serviceAccount:$grade_ci: container.namespaces.create, container.namespaces.update, container.serviceAccounts.create, container.serviceAccounts.update, container.pods.create, container.pods.update," \
-    "grade-ci holding roles/container.admin on a fleet member's project"
-  want_text " on $grade_res through roles/container.admin, granted at $grade_res" "grade-ci holding roles/container.admin on a fleet member's project"
-  passed "(t) a Google service account holding roles/container.admin on a fleet member's project exits 1 naming it"
-fi
-
-if row ad; then
-  new_container_rows container.replicationControllers.create container.replicationControllers.update container.nodes.proxy
-  passed "(ad) container.replicationControllers.create and update and container.nodes.proxy, each held by an agent's Google service account through a role granting it alone, are each a finding naming it"
-fi
-
-if row ae; then
-  base_world
-  iam "$project_res" roles/gkehub.admin "serviceAccount:$ci_gsa"
-  run
-  want_status 1 "a CI account holding roles/gkehub.admin"
-  want_line "FINDING serviceAccount:$ci_gsa: gkehub.memberships.create, gkehub.memberships.update, gkehub.namespaces.create, gkehub.namespaces.update, gkehub.rbacrolebindings.create, gkehub.rbacrolebindings.update, gkehub.membershipbindings.create, gkehub.membershipbindings.update, gkehub.scopes.create, gkehub.scopes.update, gkehub.scopes.setIamPolicy, gkehub.features.create, gkehub.features.update on $project_res through roles/gkehub.admin, granted at $project_res" \
-    "a CI account holding roles/gkehub.admin"
-  passed "(ae) a CI account holding roles/gkehub.admin on the pool project exits 1"
-fi
-
-if row ag; then
-  base_world
-  iam "$project_res" roles/container.admin "serviceAccount:$applier"
-  iam "$applier_res" roles/iam.serviceAccountTokenCreator "serviceAccount:$worker_gsa"
-  run
-  want_status 1 "an agent's Google service account minting the tokens of a container.admin holder"
-  want_text "FINDING serviceAccount:$worker_gsa: container.serviceAccounts.createToken," "an agent's account minting a holder's tokens"
-  want_text " on $project_res: serviceAccount:$worker_gsa -> impersonates serviceAccount:$applier (roles/iam.serviceAccountTokenCreator) -> roles/container.admin, granted at $project_res" \
-    "an agent's account minting a holder's tokens"
-  passed "(ag) an agent's Google service account holding roles/iam.serviceAccountTokenCreator on a holder is a finding naming the chain"
-
-  base_world
-  iam "$project_res" roles/container.admin "serviceAccount:$applier"
-  iam "$applier_res" roles/iam.serviceAccountUser "serviceAccount:$relay"
-  iam "$relay_res" roles/iam.serviceAccountTokenCreator "serviceAccount:$worker_gsa"
-  run
-  want_status 1 "an agent's Google service account two links from a container.admin holder"
-  want_text " on $project_res: serviceAccount:$worker_gsa -> impersonates serviceAccount:$relay (roles/iam.serviceAccountTokenCreator) -> impersonates serviceAccount:$applier (roles/iam.serviceAccountUser) -> roles/container.admin, granted at $project_res" \
-    "an agent's account two links from a holder"
-  passed "(ag) a chain through two service accounts is followed to its outermost principal"
 fi
 
 if row di; then

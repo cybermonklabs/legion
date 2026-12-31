@@ -1504,6 +1504,88 @@ test("rows the host names as leaving let the focused row below them move up into
   }
 });
 
+function Grows({ by, grown }: { by: number; grown: readonly string[] }): null {
+  useLayoutEffect(() => {
+    heights = Object.fromEntries(grown.map((id) => [id, ROW_HEIGHT + by]));
+  }, [by, grown]);
+  return null;
+}
+
+test("rows named as leaving that grow before they go move the rows after them, with no scroll", () => {
+  const going = (id: string) => id === "r3" || id === "r4";
+  const grown = ["r3", "r4"];
+  const view = render(<List leaving={going} rows={ids(12)} />);
+  try {
+    setScrollY(100);
+    buttonOf("r6").focus();
+    const place = viewportTop("r3");
+    const before = viewportTop("r6") ?? 0;
+
+    view.rerender(
+      <List leaving={going} rows={ids(12)}>
+        <Grows by={28} grown={grown} />
+      </List>
+    );
+    expect(window.scrollY).toBe(100);
+    expect(viewportTop("r6")).toBe(before + 56);
+
+    view.rerender(
+      <List leaving={going} rows={ids(12).filter((id) => !going(id))}>
+        <Grows by={28} grown={grown} />
+      </List>
+    );
+    expect(viewportTop("r5")).toBe(place);
+    expect(window.scrollY).toBe(100);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a row named as leaving grows above its focused control without scrolling its box", () => {
+  const sizes = installResizeObserver();
+  heights = { r3: 400 };
+  let leaving = true;
+  const going = (id: string) => leaving && id === "r3";
+  const view = render(<List leaving={going} rows={ids(40)} scroller={scrollerRef} />);
+  try {
+    const scroller = scrollerRef.current;
+    if (scroller === null) throw new Error("scroller missing");
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: VIEWPORT_HEIGHT });
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      get: () => listTop + listHeight(),
+    });
+    scroller.scrollTop = 100;
+    const control = controlOf("r3");
+    control.focus();
+    expect(viewportTop("r3")).toBe(100);
+    expect(controlTop("r3")).toBe(480);
+
+    heights = { r3: 422 };
+    sizes.resize();
+    expect(scroller.scrollTop).toBe(100);
+    expect(viewportTop("r3")).toBe(100);
+    expect(controlTop("r3")).toBe(502);
+    expect(control).toHaveFocus();
+
+    heights = { r2: 100, r3: 422 };
+    sizes.resize();
+    expect(scroller.scrollTop).toBe(150);
+    expect(viewportTop("r3")).toBe(100);
+    expect(controlTop("r3")).toBe(502);
+
+    leaving = false;
+    view.rerender(<List leaving={going} rows={ids(40)} scroller={scrollerRef} />);
+    sizes.resize();
+    expect(scroller.scrollTop).toBe(150);
+    expect(viewportTop("r3")).toBe(100);
+    expect(controlTop("r3")).toBe(502);
+  } finally {
+    view.unmount();
+    sizes.restore();
+  }
+});
+
 function AnchorsAnyway({ by }: { by: number }): null {
   useLayoutEffect(() => {
     setScrollY(window.scrollY + by);
@@ -2200,6 +2282,7 @@ function NarrowedByControlRow(): ReactNode {
     <>
       <ControlRow
         chips={narrowed ? [{ label: "Type: question", remove: () => setNarrowed(false) }] : []}
+        search={{ label: "Search", onChange: () => undefined, value: "" }}
         trigger={{
           children: () => null,
           count: narrowed ? 1 : 0,

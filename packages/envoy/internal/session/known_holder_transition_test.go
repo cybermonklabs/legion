@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,20 +56,20 @@ func TestAWholeReadNamesTheHolderByTheHeadItFollowed(t *testing.T) {
 func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing.T) {
 	const ada, eve = "person:ada@example.com", "person:eve@example.com"
 	const key = "ada-key-thumbprint"
+	conn := kvchunktest.SmallPayloadNATS(t)
+	known := openKnownOn(t, conn, stillNow())
+	kv := rawKnown(t, conn)
 	for _, kept := range []struct{ name, thumbprint string }{
 		{"chunks keep the holder of the current key", key},
 		{"chunks keep the holder of an earlier key", "ada-earlier-key-thumbprint"},
 	} {
-		for _, name := range []string{"metadata rewrite to inline", "cleared damaged record", "cleared whole record", "scope rewrite", "last-seen rewrite"} {
+		for _, name := range []string{"metadata rewrite to inline", "cleared damaged record", "cleared whole record", "scope rewrite", "last-seen rewrite", "expiry rewrite", "metadata rewrite of a damaged record"} {
 			t.Run(kept.name+"/"+name, func(t *testing.T) {
-				const id = "ses_holder_transition"
+				id := strings.ReplaceAll(t.Name(), "/", "_")
 				ctx := testwait.Context(t)
-				conn := kvchunktest.SmallPayloadNATS(t)
-				known := openKnownOn(t, conn, stillNow())
 				if err := register(t, known, KnownSession{SessionID: id, Topics: kvchunktest.Topics("holder", 600), Principal: eve, KeyThumbprint: key, KeyPrincipal: ada, KeyPrincipalThumbprint: kept.thumbprint}); err != nil {
 					t.Fatal(err)
 				}
-				kv := rawKnown(t, conn)
 				head, err := kv.Get(id)
 				if err != nil {
 					t.Fatal(err)
@@ -87,23 +88,23 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 				}
 				refused := errors.New("continuity refused")
 				var holder string
-				checkEve := func(a Admission) error {
+				checkEve := func(a Admission) (StandingEntry, error) {
 					holder = a.KeyPrincipal()
 					if _, _, allowed, _ := a.RegistrationKey("eve-new-key", "", a.KeyPrincipal() == eve); !allowed {
-						return refused
+						return nil, refused
 					}
-					return nil
+					return nil, nil
 				}
 				if _, err := known.AdmitRegistration(ctx, id, eve, nil, checkEve); !errors.Is(err, refused) || holder != "" {
 					t.Fatalf("control: the earlier build's head must name no holder and refuse Eve's new key, got holder %q, %v", holder, err)
 				}
 				proveAndFail := func() {
 					t.Helper()
-					if _, err := known.AdmitRegistration(ctx, id, ada, nil, func(a Admission) error {
+					if _, err := known.AdmitRegistration(ctx, id, ada, nil, func(a Admission) (StandingEntry, error) {
 						if _, _, allowed, _ := a.RegistrationKey(key, "", false); !allowed {
-							return refused
+							return nil, refused
 						}
-						return nil
+						return nil, nil
 					}); err != nil {
 						t.Fatalf("control: the current key could not clear the record: %v", err)
 					}
@@ -127,9 +128,23 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 				case "scope rewrite":
 					claim := ClaimRegistration{AdmissionToken: "admission-holder", UpdatedAt: 1000}
 					holds := func(context.Context) (SessionEntry, bool, error) {
-						return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt}, true, nil
+						return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt, ClaimedAt: claim.UpdatedAt}, true, nil
 					}
-					if err := known.RecordClaimScopeWithin(ctx, id, []string{"PRIV"}, claim, holds, nil); err != nil {
+					if err := known.RecordClaimScopeWithin(ctx, id, TokenProjects{Named: []string{"PRIV"}}, claim, holds, nil); err != nil {
+						t.Fatal(err)
+					}
+				case "expiry rewrite":
+					if err := known.UpdateExpiry(ctx, id, func(record *KnownSession, _ uint64) error {
+						record.Expiry = &KnownExpiry{StreamID: "stream-a", RegisteredAfter: 7}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				case "metadata rewrite of a damaged record":
+					if err := kv.Delete(layout.Keys()[0]); err != nil {
+						t.Fatal(err)
+					}
+					if err := known.RecordWithin(ctx, KnownSession{SessionID: id, Title: "metadata rewrite", Topics: []string{"holder"}}, nil); err != nil {
 						t.Fatal(err)
 					}
 				case "last-seen rewrite":

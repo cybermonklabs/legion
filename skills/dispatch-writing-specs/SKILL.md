@@ -1,6 +1,8 @@
 ---
 name: dispatch-writing-specs
 description: "Use when writing or changing a spec (including its verification) or its implementation plan in a session with Dispatch."
+metadata:
+  plugins: pi-dispatch pi-envoy claude-code-dispatch claude-envoy codex-dispatch codex-envoy
 ---
 
 # Writing specs
@@ -8,11 +10,15 @@ description: "Use when writing or changing a spec (including its verification) o
 Agree on the design in Dispatch.
 Brainstorming covers the design.
 
+A **conversation spec** is the spec of an issue with no parent where a person has written in its conversation tree and no document holds a `:::requirement` or `:::check` block.
+For one, follow `skill://dispatch-writing-specs/references/conversation-tree.md`.
+
 **Done when:** The spec states the agreed outcomes and limits, and `verification.md` names the evidence and failures for them.
 
 ## The conversation
 
 1. **Read the sources.** Read the issue, the code and what the person wrote.
+   Read `skill://dispatch-writing-specs/references/anti-patterns.md` before the first draft, and again before you request approval.
 
 2. **Resolve the open questions.** Send the person your findings and a few open questions at a time before writing or revising the design.
    Read `skill://asking-well` before asking a person.
@@ -37,11 +43,15 @@ Part | Content
 `Decisions` | The choices the spec rests on (Decisions below)
 
 - **Write checks that can show a real failure.**
-  Use a `:::check` block with `serves`, `surface`, `run`, `when` and `negative_control`.
+  Use a `:::check` block with `serves`, `surface`, `run` and `when`.
   Use `browser`, `cli` or `api` for `surface`.
-  In `negative_control`, state what to break and what failure the check must show.
   When `run` names tests, name specific tests or files.
   One model run is no check.
+
+- **A check that runs code is a test that ran red.**
+  Write it with `skill://test-driven-development`: the test fails before the code exists, that run is its control, and the block needs no `negative_control`.
+
+- Dispatch requires a `negative_control` on a `ci_check` block and on a recorded pass. It says what the reading shows.
 
 - **Keep `ci_check` job-specific.**
   Put one pull-request job name in `ci_check`, not `ci-ok`. Omit `run`.
@@ -68,7 +78,6 @@ Part | Content
 
 - **Give each delivery a finish line.**
   Do not add recurring duties to a delivery in progress.
-  After approval, treat a person's request to change the deliverable as a proposed requirement change to this spec.
   A new issue is only for work a person must see or decide separately.
   Resolve circular release conditions with a recorded decision.
   If a release condition follows from a person's decision, get that person's decision before changing it.

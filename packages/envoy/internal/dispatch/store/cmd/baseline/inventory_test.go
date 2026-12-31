@@ -5,13 +5,67 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
+
+func TestAFileThatIsNotTheAnswerOfTheQueryIsRefused(t *testing.T) {
+	t.Parallel()
+	sum := strings.Repeat("5", 64)
+	row := func(version, name string) string {
+		return strings.Join([]string{version, name, sum, sum}, "\t") + "\n"
+	}
+	a, b := row("1", "0001_a.up.sql"), row("2", "0002_b.up.sql")
+	for _, r := range []struct {
+		name, text string
+		rows       int
+		says       []string
+	}{
+		{"the versions rise", a + b, 2, nil},
+		{"version 10 follows version 9", row("9", "0009_a.up.sql") + row("10", "0010_b.up.sql"), 2, nil},
+		{"a row from before the names and the checksums", "1\t\\N\t\\N\t\\N\n", 1, nil},
+		{"no row", "", 0, nil},
+		{"another count of fields", "1\t0001_a.up.sql\n", 0, []string{"line 1", "2 fields"}},
+		{"a version that is no number", a + row("two", "0002_b.up.sql"), 0, []string{"line 2", "two"}},
+		{"a null version", a + row(`\N`, "0002_b.up.sql"), 0, []string{"line 2", "null version"}},
+		{"an escape", row("1", `0001\ta.up.sql`), 0, []string{"line 1", `\t`}},
+		{"a last line that was cut", a + strings.TrimSuffix(b, sum[:9]+"\n"), 0, []string{"line 2", "applied_checksum", "64"}},
+		{"a checksum that was cut", "1\t0001_a.up.sql\t5\t" + sum + "\n", 0, []string{"line 1", "checksum", "64"}},
+		{"line ends of Windows", strings.ReplaceAll(a+b, "\n", "\r\n"), 0, []string{"line 1", "applied_checksum", "64"}},
+		{"two databases one after the other", a + b + a, 0, []string{"line 3", "version 1", "version 2", "more than one database"}},
+		{"one database two times", a + a, 0, []string{"line 2", "version 1", "more than one database"}},
+		{"another order", b + a, 0, []string{"line 2", "version 1", "version 2"}},
+	} {
+		rows, err := readRecordedCopy(r.text)
+		if (err == nil) != (r.says == nil) || len(rows) != r.rows {
+			t.Errorf("%s: the reader answers %d rows, %v; want %d", r.name, len(rows), err, r.rows)
+			continue
+		}
+		if err != nil {
+			requireWords(t, err.Error(), r.says...)
+		}
+	}
+}
+
+func TestANullOfARowIsNoText(t *testing.T) {
+	t.Parallel()
+	sum, applied := strings.Repeat("5", 64), strings.Repeat("6", 64)
+	rows, err := readRecordedCopy("1\t\\N\t\\N\t\\N\n2\t0002_b.up.sql\t" + sum + "\t" + applied + "\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []pgmigrate.Recorded{{Version: 1, Unnamed: true}, {Version: 2, Applied: applied}}
+	want[1].Identity.Name, want[1].Identity.Checksum = "0002_b.up.sql", sum
+	if !slices.Equal(rows, want) {
+		t.Errorf("the rows are %+v; want %+v", rows, want)
+	}
+}
 
 func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 	t.Parallel()
@@ -25,12 +79,11 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var covers strings.Builder
+	var covers []pgmigrate.Covered
 	for _, m := range loaded[:2] {
-		covers.WriteString(pgmigrate.CoveredRecord(m).Line() + "\n")
+		covers = append(covers, pgmigrate.CoveredRecord(m))
 	}
-	set := ordinary.with(crafted{"0004_baseline.up.sql": "-- pgmigrate:baseline\n-- pgmigrate:from " + strings.Repeat("a", 40) +
-		"\n-- pgmigrate:release " + strings.Repeat("b", 40) + "\n" + covers.String() +
+	set := ordinary.with(crafted{"0004_baseline.up.sql": pgmigrate.Baseline{From: strings.Repeat("a", 40), Release: strings.Repeat("b", 40), Covers: covers}.Header() +
 		"create table inv_a (id integer primary key);\ncreate table inv_b (id integer primary key);\n"})
 	dir := t.TempDir()
 	migrations := filepath.Join(dir, "migrations")
@@ -44,17 +97,17 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 	}
 	database := testDatabase(t, server)
 	ctx := context.Background()
-	opened, err := store.Open(ctx, database.url)
+	opened, err := store.Open(ctx, database.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
 	storetest.WithTestDeadline(t, opened)
-	err = opened.MigrateSet(ctx, set.fs())
+	err = migrateSet(ctx, opened, set.fs(), nil)
 	opened.Pool.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := connect(ctx, database.url)
+	conn, err := testdb.Connect(ctx, urlFlag, database.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,29 +137,30 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 		want       []string
 		absent     []string
 	}{
+		{"the rows of two databases", recorded + recorded, exitNoAnswer, []string{"line 5", "more than one database"}, nil},
 		{"every version recorded", recorded, exitDone, []string{
 			"inventory crafted: 4 rows\n",
 			"inventory crafted: baseline 0004_baseline.up.sql names 2 files\n",
-			"inventory crafted: every ordinary file qualifies, through version 3\n",
+			"inventory crafted: the next run applies no file\n",
+			"inventory crafted: baseline 0004_baseline.up.sql is recorded already\n",
 			"inventory crafted: eligible\n",
 		}, nil},
 		{"a covered version missing", strings.Replace(recorded, lines[1], "", 1), exitFinding, []string{
 			"inventory crafted: MISSING version 2 (0002_b.up.sql), which baseline 0004_baseline.up.sql names\n",
-			"inventory crafted: the highest eligible cut is version 1; version 2 is the first ordinary file this table lacks or refuses\n",
+			"inventory crafted: the next run applies 1 file: 0002_b.up.sql\n",
 			"inventory crafted: NOT ELIGIBLE\n",
 		}, nil},
 		{"a checksum the file does not accept", strings.Replace(recorded, b.Checksum, strings.Repeat("0", 64), 1), exitFinding, []string{
 			"inventory crafted: REFUSED version 2 is recorded as 0002_b.up.sql sha256:" + strings.Repeat("0", 64),
-			"inventory crafted: the next boot refuses this table, so it applies and records nothing\n",
+			"inventory crafted: the next run refuses this table, so it applies and records nothing\n",
 			"inventory crafted: NOT ELIGIBLE\n",
-		}, []string{"the next boot applies", "the next boot records", "the next boot runs"}},
+		}, []string{"the next run applies", "the next run records", "the next run runs"}},
 		{"an empty table", "", exitDone, []string{
 			"inventory crafted: 0 rows\n",
-			"inventory crafted: the next boot runs baseline 0004_baseline.up.sql, then applies 1 file: 0003_c.up.sql\n",
-			"inventory crafted: no row bounds a cut\n",
+			"inventory crafted: the next run runs baseline 0004_baseline.up.sql, then applies 1 file: 0003_c.up.sql\n",
 			"inventory crafted: eligible\n",
 		}, nil},
-		{"a tab escape in a field", strings.Replace(recorded, "0002_b.up.sql", `0002\tb.up.sql`, 1), exitNoAnswer, nil, nil},
+		{"a tab escape in a field", strings.Replace(recorded, "0002_b.up.sql", `0002\tb.up.sql`, 1), exitNoAnswer, []string{`\t`}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -115,17 +169,14 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 				t.Errorf("inventory exited %d; want %d", code, row.code)
 			}
 			for _, line := range row.want {
-				if !strings.Contains(stdout, line) {
+				if !strings.Contains(stdout+stderr, line) {
 					t.Errorf("the inventory prints no %q", line)
 				}
 			}
 			for _, words := range row.absent {
 				if strings.Contains(stdout, words) {
-					t.Errorf("the inventory prints %q, which this table's next boot does not do:\n%s", words, stdout)
+					t.Errorf("the inventory prints %q, which this table's next run does not do:\n%s", words, stdout)
 				}
-			}
-			if row.code == exitNoAnswer && !strings.Contains(stderr, `\t`) {
-				t.Errorf("the refusal names no escape")
 			}
 		})
 	}

@@ -176,7 +176,7 @@ func (f *refsFlags) resolveRefs(ctx context.Context) (*api, seedFile, error) {
 }
 
 func runSeedRefs(args []string) error {
-	fs := flag.NewFlagSet("seed-refs", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-refs", flag.ExitOnError)
 	var f refsFlags
 	f.register(fs)
 	if err := parseArgs(fs, args); err != nil {
@@ -355,7 +355,7 @@ type refsAnswer struct {
 }
 
 func runRefsShape(args []string) error {
-	fs := flag.NewFlagSet("refs-shape", flag.ExitOnError)
+	fs := newCommandFlagSet("refs-shape", flag.ExitOnError)
 	var f refsFlags
 	f.register(fs)
 	if err := parseArgs(fs, args); err != nil {
@@ -433,10 +433,10 @@ func refsShape(ctx context.Context, a *api, sf seedFile) error {
 }
 
 func runRefsFetch(args []string) error {
-	fs := flag.NewFlagSet("refs-fetch", flag.ExitOnError)
+	fs := newCommandFlagSet("refs-fetch", flag.ExitOnError)
 	var f refsFlags
 	f.register(fs)
-	out := fs.String("out", "", "output TSV: key, status, ETag, body sha256, bytes")
+	out := fs.String("out", "", "output TSV: key, status, ETag, body sha256, bytes (required)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}

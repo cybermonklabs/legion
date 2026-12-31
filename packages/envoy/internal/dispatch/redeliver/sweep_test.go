@@ -20,11 +20,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -32,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -68,7 +68,7 @@ type harness struct {
 	webhook  *githubtest.Webhook
 	pemText  string
 	client   *githubapp.Client
-	state    bus.KeyValue
+	state    envoybustest.KeyValue
 	database *store.Store
 	limits   *ratelimit.Store
 	logs     *lockedBuffer
@@ -79,7 +79,7 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarnessWithoutClient(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, h.webhook.URL(),
-		githubapp.WithLimits(h.limits), githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
+		githubapp.WithLimits(h.limits), githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
 	if err != nil {
 		t.Fatalf("App client: %v", err)
 	}
@@ -99,7 +99,7 @@ func newHarnessWithoutClient(t *testing.T) *harness {
 	return &harness{t: t, webhook: webhook, pemText: pemText, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
 }
 
-func openState(tb testing.TB) bus.KeyValue {
+func openState(tb testing.TB) envoybustest.KeyValue {
 	tb.Helper()
 	natsURL := testnats.URL(tb)
 	nc := testnats.Connect(tb, natsURL)
@@ -118,7 +118,7 @@ func openState(tb testing.TB) bus.KeyValue {
 func (h *harness) sweeper() *redeliver.Sweeper {
 	return &redeliver.Sweeper{
 		GitHub: h.client,
-		Open:   func(context.Context) (bus.KeyValue, error) { return h.state, nil },
+		Open:   func(context.Context) (envoybustest.KeyValue, error) { return h.state, nil },
 		Limits: h.limits,
 		Logger: slog.New(slog.NewTextHandler(h.logs, nil)),
 		Clock:  h.clock,
@@ -154,10 +154,10 @@ func (h *harness) toTheLongestBackoff() {
 func (h *harness) keys() []string {
 	h.t.Helper()
 	var held []string
-	if _, err := kvwatch.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
+	if _, err := envoybustest.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", envoybustest.ScanIdleTimeout, slog.Default(), func(entry envoybustest.Entry) error {
 		held = append(held, entry.Key)
 		return nil
-	}, kvwatch.ScanMetaOnly()); err != nil {
+	}, envoybustest.ScanMetaOnly()); err != nil {
 		h.t.Fatalf("read the state bucket: %v", err)
 	}
 	return held
@@ -263,7 +263,7 @@ func TestSweepAsksAgainForEveryFailedDeliveryUntilGitHubRecordsItOK(t *testing.T
 	if got := outcome(h.sweep(redeliver.Options{}), "guid-refused"); got != redeliver.Redelivered {
 		t.Fatalf("first sweep: outcome %q, want %q", got, redeliver.Redelivered)
 	}
-	for i, backoff := range []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute, time.Hour} {
+	for i, backoff := range []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute, 64 * time.Minute} {
 		due := duty.LeasePeriod(backoff)
 		h.clock.Advance(due - time.Second)
 		if got := outcome(h.sweep(redeliver.Options{}), "guid-refused"); got != redeliver.Waiting {
@@ -597,13 +597,13 @@ type readRecorder struct {
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
-	cause     string
+	failure   githubreads.Failure
 }
 
-func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, cause string) error {
+func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, failure githubreads.Failure) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, cause: cause})
+	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, failure: failure})
 	return nil
 }
 
@@ -636,19 +636,19 @@ func TestEachRunningSweepRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	runningSweep(sweeper)
 	got := reads.take()
 	if len(got) != 1 || got[0].read != githubreads.WebhookRedelivery || got[0].succeeded ||
-		!strings.Contains(got[0].cause, "/app/hook/deliveries") || !strings.Contains(got[0].cause, "status 503") {
+		!strings.Contains(got[0].failure.Cause, "/app/hook/deliveries") || !strings.Contains(got[0].failure.Cause, "status 503") {
 		t.Fatalf("the sweep GitHub answered 503 recorded %+v, want one failed %s attempt whose cause is the listing's 503:\n%s", got, githubreads.WebhookRedelivery, h.logs)
 	}
 
 	h.webhook.Limit(http.MethodGet, 0, nil)
 	runningSweep(sweeper)
-	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.WebhookRedelivery || !got[0].succeeded || got[0].cause != "" {
+	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.WebhookRedelivery || !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 		t.Fatalf("the sweep GitHub answered recorded %+v, want one succeeded %s attempt with no cause:\n%s", got, githubreads.WebhookRedelivery, h.logs)
 	}
 
 	unconnected := h.sweeper()
-	unconnected.Open = func(context.Context) (bus.KeyValue, error) {
-		return bus.KeyValue{}, errors.New("NATS is not connected")
+	unconnected.Open = func(context.Context) (envoybustest.KeyValue, error) {
+		return envoybustest.KeyValue{}, errors.New("NATS is not connected")
 	}
 	unconnected.GitHubReads = reads.record
 	runningSweep(unconnected)
@@ -667,12 +667,14 @@ func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 		arrange   func(h *harness)
 		succeeded bool
 		causeHas  []string
+		kind      githubreads.Kind
 	}{{
 		name: "a listing GitHub refuses",
 		arrange: func(h *harness) {
 			h.webhook.Limit(http.MethodGet, http.StatusUnprocessableEntity, nil)
 		},
 		causeHas: []string{"list webhook deliveries since", "status 422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a redelivery request GitHub refuses",
 		arrange: func(h *harness) {
@@ -680,6 +682,7 @@ func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 			h.webhook.Refuse(failed.ID, http.StatusUnprocessableEntity)
 		},
 		causeHas: []string{"/attempts", "status 422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a sweep a recorded rate limit stops",
 		arrange: func(h *harness) {
@@ -689,6 +692,7 @@ func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 			h.fail("guid-held", http.StatusServiceUnavailable, time.Minute)
 		},
 		causeHas: []string{"rate limit stopped the webhook redelivery sweep"},
+		kind:     githubreads.RateLimited,
 	}, {
 		name: "a redelivery GitHub no longer has",
 		arrange: func(h *harness) {
@@ -711,7 +715,7 @@ func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 				t.Fatalf("the sweep recorded %+v, want one %s attempt:\n%s", got, githubreads.WebhookRedelivery, h.logs)
 			}
 			if row.succeeded {
-				if !got[0].succeeded || got[0].cause != "" {
+				if !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 					t.Fatalf("the sweep recorded %+v, want succeeded with no cause:\n%s", got[0], h.logs)
 				}
 				return
@@ -719,9 +723,12 @@ func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 			if got[0].succeeded {
 				t.Fatalf("the sweep recorded succeeded, want failed:\n%s", h.logs)
 			}
+			if got[0].failure.Kind != row.kind {
+				t.Errorf("the failure %q is recorded as %q, want %q", got[0].failure.Cause, got[0].failure.Kind, row.kind)
+			}
 			for _, text := range row.causeHas {
-				if !strings.Contains(got[0].cause, text) {
-					t.Fatalf("the recorded cause %q does not name %q", got[0].cause, text)
+				if !strings.Contains(got[0].failure.Cause, text) {
+					t.Fatalf("the recorded cause %q does not name %q", got[0].failure.Cause, text)
 				}
 			}
 		})
@@ -922,7 +929,10 @@ type pausedClaim struct {
 
 func (p *pausedClaim) Update(key string, value []byte, last uint64) (uint64, error) {
 	revision, err := p.KeyValue.Update(key, value, last)
-	if err == nil && strings.Contains(string(value), `"in_flight":true`) {
+	var claim struct {
+		InFlight bool `json:"in_flight"`
+	}
+	if err == nil && json.Unmarshal(value, &claim) == nil && claim.InFlight {
 		p.once.Do(func() {
 			close(p.entered)
 			<-p.release
@@ -942,8 +952,8 @@ func TestASweepPausedBeforeItsRequestSendsNothingUnderANewLimit(t *testing.T) {
 	release := sync.OnceFunc(func() { close(paused.release) })
 	defer release()
 	second := h.sweeper()
-	pausedState := bus.NewKeyValue(paused, h.state.WatchHandle(), h.state.Streams())
-	second.Open = func(context.Context) (bus.KeyValue, error) { return pausedState, nil }
+	pausedState := envoybustest.NewKeyValue(paused, h.state.WatchHandle(), h.state.Streams())
+	second.Open = func(context.Context) (envoybustest.KeyValue, error) { return pausedState, nil }
 	reports := make(chan redeliver.Report, 1)
 	go func() {
 		report, err := second.Sweep(context.Background(), redeliver.Options{})
@@ -1093,6 +1103,24 @@ func (d diesInRedeliver) Redeliver(ctx context.Context, deliveryID int64) error 
 	}
 	runtime.Goexit()
 	return nil
+}
+
+type diesRenewingItsClaim struct {
+	natsgo.KeyValue
+	claimed bool
+}
+
+func (d *diesRenewingItsClaim) Update(key string, value []byte, last uint64) (uint64, error) {
+	revision, err := d.KeyValue.Update(key, value, last)
+	d.claimed = d.claimed || err == nil && strings.HasPrefix(key, "guid.")
+	return revision, err
+}
+
+func (d *diesRenewingItsClaim) Put(key string, value []byte) (uint64, error) {
+	if d.claimed {
+		runtime.Goexit()
+	}
+	return d.KeyValue.Put(key, value)
 }
 
 func (h *harness) sweepAndDie(landed bool) {
@@ -1264,14 +1292,14 @@ func TestFirstSweepLooksBack72HoursThenResumesFromItsCursor(t *testing.T) {
 	recent := h.fail("guid-recent", http.StatusServiceUnavailable, 30*time.Minute)
 
 	h.sweep(redeliver.Options{})
-	if got, want := h.requests(), []int64{recent.ID, backlog.ID}; !slices.Equal(got, want) {
+	if got, want := h.requests(), []int64{backlog.ID, recent.ID}; !slices.Equal(got, want) {
 		t.Fatalf("first sweep requested %v, want the failures inside the 72 hours %v", got, want)
 	}
 
 	h.clock.Advance(3 * time.Hour)
 	inGap := h.fail("guid-in-gap", http.StatusServiceUnavailable, 2*time.Hour)
 	h.sweep(redeliver.Options{})
-	if got, want := h.requests(), []int64{recent.ID, backlog.ID, inGap.ID}; !slices.Equal(got, want) {
+	if got, want := h.requests(), []int64{backlog.ID, recent.ID, inGap.ID}; !slices.Equal(got, want) {
 		t.Fatalf("after a gap requested %v, want %v", got, want)
 	}
 	if h.logs.count("webhook redelivery sweep resuming after a gap") != 1 {
@@ -1336,10 +1364,10 @@ func TestDryRunReportsWithoutActing(t *testing.T) {
 		t.Fatalf("a dry run requested %v", got)
 	}
 	var written []string
-	if _, err := kvwatch.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", kvwatch.ScanIdleTimeout, slog.New(slog.DiscardHandler), func(entry kvwatch.Entry) error {
+	if _, err := envoybustest.ScanExistingKeys(context.Background(), h.state, jetstream.AllKeys, "redelivery state", envoybustest.ScanIdleTimeout, slog.New(slog.DiscardHandler), func(entry envoybustest.Entry) error {
 		written = append(written, entry.Key)
 		return nil
-	}, kvwatch.ScanMetaOnly()); err != nil || len(written) != 0 {
+	}, envoybustest.ScanMetaOnly()); err != nil || len(written) != 0 {
 		t.Fatalf("a dry run wrote state %v (listing: %v)", written, err)
 	}
 	if h.logs.count("webhook delivery expired undelivered") != 0 {
@@ -1449,9 +1477,9 @@ func TestAFailedIndexWriteLeavesTheDeliveryForTheNextSweep(t *testing.T) {
 
 	refused := errors.New("nats: no responders available for request")
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) {
 		refusing := refusingIndex{KeyValue: h.state.Legacy(), refused: refused}
-		return bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
+		return envoybustest.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
 	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -1520,9 +1548,9 @@ func TestARefusedRecordWriteLeavesTheDeliveryForTheNextSweep(t *testing.T) {
 
 	refused := errors.New("nats: no responders available for request")
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) {
 		refusing := refusingRecord{KeyValue: h.state.Legacy(), refused: refused}
-		return bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
+		return envoybustest.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
 	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -1691,8 +1719,8 @@ func TestARecordWithNoIndexEntryIsBackfilledOnTheFirstSweep(t *testing.T) {
 
 	counting := &countingBucket{KeyValue: h.state.WatchHandle()}
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
-		return bus.NewKeyValue(h.state.Legacy(), counting, h.state.Streams()), nil
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) {
+		return envoybustest.NewKeyValue(h.state.Legacy(), counting, h.state.Streams()), nil
 	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -1753,9 +1781,9 @@ func TestABackfillWhoseRecordWriteIsRefusedLeavesTheIndexUnmarked(t *testing.T) 
 
 	refused := errors.New("nats: no responders available for request")
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) {
 		refusing := refusingRecord{KeyValue: h.state.Legacy(), refused: refused}
-		return bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
+		return envoybustest.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
 	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -1798,8 +1826,8 @@ func TestABackfillThatLosesItsRecordRaceLeavesTheIndexUnmarked(t *testing.T) {
 	}
 
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
-		return bus.NewKeyValue(&conflictingRecord{KeyValue: h.state.Legacy()}, h.state.WatchHandle(), h.state.Streams()), nil
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) {
+		return envoybustest.NewKeyValue(&conflictingRecord{KeyValue: h.state.Legacy()}, h.state.WatchHandle(), h.state.Streams()), nil
 	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -1963,9 +1991,9 @@ func TestABackfillLeavesALiveClaimToItsClaimant(t *testing.T) {
 	}
 
 	refusing := h.sweeper()
-	refusing.Open = func(context.Context) (bus.KeyValue, error) {
+	refusing.Open = func(context.Context) (envoybustest.KeyValue, error) {
 		refusing := refusingPending{KeyValue: h.state.Legacy(), refused: errors.New("nats: no responders available for request")}
-		return bus.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
+		return envoybustest.NewKeyValue(refusing, h.state.WatchHandle(), h.state.Streams()), nil
 	}
 	refused, err := refusing.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -2046,8 +2074,8 @@ func TestAMarkerOlderThanTheLookbackIsBackfilledAgain(t *testing.T) {
 
 	counting := &countingBucket{KeyValue: h.state.WatchHandle()}
 	sweeper := h.sweeper()
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
-		return bus.NewKeyValue(h.state.Legacy(), counting, h.state.Streams()), nil
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) {
+		return envoybustest.NewKeyValue(h.state.Legacy(), counting, h.state.Streams()), nil
 	}
 	report, err := sweeper.Sweep(context.Background(), redeliver.Options{})
 	if err != nil {
@@ -2081,6 +2109,134 @@ func TestAMarkerOlderThanTheLookbackIsBackfilledAgain(t *testing.T) {
 	}
 	if scans, _ := counting.counts(); scans != 2 {
 		t.Fatalf("the bucket was scanned whole %d times, want 2: the sweep past the new marker's Lookback did not back-fill again", scans)
+	}
+}
+
+func TestALateRecordWriteNamingAnEntryNoSweepReadsLosesNoDelivery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		stalls  refusingCall
+		wakes   refusingCall
+		limited bool
+	}{
+		{
+			name:    "a sweep deletes the entry, then the record names it",
+			stalls:  refusingCall{call: "Update", prefix: "guid."},
+			limited: true,
+		},
+		{
+			name:    "a sweep reads the record, the record names the entry, then the sweep deletes it",
+			stalls:  refusingCall{call: "Update", prefix: "guid."},
+			wakes:   refusingCall{call: "Delete", prefix: redeliver.PendingPrefix},
+			limited: true,
+		},
+		{
+			name:   "the entry is older than the window the sweep leaves the next one",
+			stalls: refusingCall{call: "Put", prefix: redeliver.PendingPrefix},
+			wakes:  refusingCall{call: "Update", prefix: "guid."},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			failed := h.dueFromTheIndexAlone()
+			before := requestsOf(h.requests(), failed.ID)
+
+			stalled, release, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			wake := sync.OnceFunc(func() { close(release) })
+			defer wake()
+			former, _ := h.sweeperOver(&diesRenewingItsClaim{KeyValue: tc.stalls.running(h.state.Legacy(), sync.OnceFunc(func() {
+				close(stalled)
+				<-release
+			}))})
+			claimEnd := h.clock.Now().Add(claimDeadline)
+			go func() {
+				defer close(ended)
+				_, err := former.Sweep(context.Background(), redeliver.Options{})
+				t.Errorf("the former holder's sweep returned (%v), want it dead before it renewed the claim it wrote late", err)
+			}()
+			testwait.Receive(t, "the former holder to stall inside its claim of guid-retry", stalled)
+			finishFormer := func() {
+				wake()
+				testwait.Receive(t, "the former holder to end after it woke", ended)
+			}
+
+			h.clock.Advance(10 * time.Minute)
+			if tc.limited {
+				if _, err := h.limits.Strike(context.Background(), "redelivery", stagedAhead, githubrate.CauseOwnBackoff); err != nil {
+					t.Fatalf("record the limit that ends the successor's sweep early: %v", err)
+				}
+			}
+			successor, _ := h.sweeperOver(tc.wakes.running(h.state.Legacy(), finishFormer))
+			if _, err := successor.Sweep(context.Background(), redeliver.Options{}); err != nil {
+				t.Fatalf("the successor's sweep: %v", err)
+			}
+			finishFormer()
+			if got, want := h.pendingOf("guid-retry"), redeliver.PendingKey(claimEnd, "guid-retry"); got != want {
+				t.Fatalf("the record of guid-retry names the index entry %q, want the late write's %q: the write did not land, so this measures nothing", got, want)
+			}
+			if got := requestsOf(h.requests(), failed.ID) - before; got != 0 {
+				t.Fatalf("guid-retry was requested %d times before the later sweeps, so this measures nothing", got)
+			}
+
+			ratelimittest.PassLimits(t, h.database)
+			for _, wait := range []time.Duration{redeliver.Interval, redeliver.Lookback, redeliver.Interval} {
+				h.clock.Advance(wait)
+				h.sweep(redeliver.Options{})
+			}
+			if got := requestsOf(h.requests(), failed.ID) - before; got != 1 {
+				t.Fatalf("the sweeps of the %s after the late write requested guid-retry %d times, want once; its record names %q and the bucket holds %v",
+					redeliver.Lookback+2*redeliver.Interval, got, h.pendingOf("guid-retry"), h.keys())
+			}
+		})
+	}
+}
+
+func TestABackfillPutsBackTheMissingEntryOfALiveClaimAndLeavesItsRecord(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	now := h.clock.Now().UTC()
+	if _, err := h.state.Put("cursor", fmt.Appendf(nil, `{"at":%q,"indexed":true}`, now.Format(time.RFC3339))); err != nil {
+		t.Fatalf("write this build's cursor: %v", err)
+	}
+	failed := h.fail("guid-claimed", http.StatusServiceUnavailable, 2*time.Hour)
+	named := redeliver.PendingKey(now.Add(claimDeadline), "guid-claimed")
+	claimed, err := json.Marshal(map[string]any{
+		"attempts": 1, "refusals": 0, "last_attempt_at": now.Add(-2 * time.Hour),
+		"next_attempt_at": now.Add(-time.Hour), "first_delivered_at": failed.DeliveredAt,
+		"delivery": failed, "in_flight": true, "claimed_at": now, "pending": named,
+	})
+	if err != nil {
+		t.Fatalf("encode the claimed record: %v", err)
+	}
+	claimRevision, err := h.state.Create("guid.guid-claimed", claimed)
+	if err != nil {
+		t.Fatalf("write the claimed record: %v", err)
+	}
+
+	h.sweep(redeliver.Options{})
+	if got := h.requests(); len(got) != 0 {
+		t.Fatalf("the sweep asked GitHub for a delivery a live claim holds: %v", got)
+	}
+	entry, err := h.state.Get("guid.guid-claimed")
+	if err != nil {
+		t.Fatalf("read the claimed record after the back-fill: %v", err)
+	}
+	if entry.Revision() != claimRevision {
+		t.Fatalf("the back-fill moved the claimed record from revision %d to %d: the claimant's outcome write is refused over that, and the delivery is asked for again", claimRevision, entry.Revision())
+	}
+	if held := h.keys(); !slices.Contains(held, named) {
+		t.Fatalf("the back-fill did not put back %s, the entry the claimed record names, so nothing brings the delivery back: %v", named, held)
+	}
+
+	h.clock.Advance(claimDeadline + time.Minute)
+	report := h.sweep(redeliver.Options{})
+	if report.Listed != 0 {
+		t.Fatalf("the sweep past the claim listed %d failed attempts, so the index is not what found the delivery", report.Listed)
+	}
+	if got, want := h.requests(), []int64{failed.ID}; !slices.Equal(got, want) {
+		t.Fatalf("redelivery requests %v past the claim, want %v", got, want)
 	}
 }
 
@@ -2153,7 +2309,7 @@ func BenchmarkSweepWithLongPendingRecords(b *testing.B) {
 					b.Fatalf("write index entry %d: %v", i, err)
 				}
 			}
-			sweeper := &redeliver.Sweeper{GitHub: github, Open: func(context.Context) (bus.KeyValue, error) { return state, nil }, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now)}
+			sweeper := &redeliver.Sweeper{GitHub: github, Open: func(context.Context) (envoybustest.KeyValue, error) { return state, nil }, Logger: slog.New(slog.DiscardHandler), Clock: clocktest.New(now)}
 			if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); err != nil {
 				b.Fatalf("the warm-up sweep: %v", err)
 			}
@@ -2193,7 +2349,7 @@ func TestASweepOpensTheStateItWasBuiltWithout(t *testing.T) {
 	failed := h.fail("guid-a", http.StatusServiceUnavailable, time.Minute)
 	sweeper := h.sweeper()
 	opens := 0
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) {
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) {
 		opens++
 		return h.state, nil
 	}
@@ -2222,7 +2378,7 @@ func TestASweepWhoseStateWillNotOpenFails(t *testing.T) {
 	h.fail("guid-a", http.StatusServiceUnavailable, time.Minute)
 	sweeper := h.sweeper()
 	refused := errors.New("NATS is not connected")
-	sweeper.Open = func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, refused }
+	sweeper.Open = func(context.Context) (envoybustest.KeyValue, error) { return envoybustest.KeyValue{}, refused }
 
 	if _, err := sweeper.Sweep(context.Background(), redeliver.Options{}); !errors.Is(err, refused) {
 		t.Fatalf("sweep error %v, want %v", err, refused)
@@ -2235,8 +2391,8 @@ func TestASweepWhoseStateWillNotOpenFails(t *testing.T) {
 func TestANextRequestIsDueABackoffAfterItsOwnRequest(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.fail("guid-second", http.StatusServiceUnavailable, 2*time.Minute)
-	h.fail("guid-first", http.StatusServiceUnavailable, time.Minute)
+	h.fail("guid-first", http.StatusServiceUnavailable, 2*time.Minute)
+	h.fail("guid-second", http.StatusServiceUnavailable, time.Minute)
 	h.webhook.SetRedeliver(func(githubtest.Attempt) int {
 		h.clock.Advance(time.Minute)
 		return http.StatusOK

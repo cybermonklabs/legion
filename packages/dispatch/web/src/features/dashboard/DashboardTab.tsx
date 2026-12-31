@@ -1,6 +1,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 
+import { isReadRefusal } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import {
   handoffsQuery,
@@ -28,6 +29,7 @@ import { useWaitingItems } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
 export interface DashboardTabProps {
+  readonly active?: boolean;
   readonly issueKey: string;
   readonly page: DashboardPage;
 }
@@ -44,14 +46,24 @@ function threadReads(
   };
 }
 
-export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
-  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
+export default function DashboardTab({
+  active = true,
+  issueKey,
+  page,
+}: DashboardTabProps): ReactNode {
+  const trees = page === "new";
+  const issue = useQuery({ ...issueQuery(issueKey, trees), ...EVENT_FRESH });
+  const readableIssue = isReadRefusal(issue.error) ? undefined : issue.data;
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH });
-  const results = useQuery({ ...standingResultsQuery(issueKey, false), ...EVENT_FRESH });
-  const trees = page === "new";
+  const results = useQuery({
+    ...standingResultsQuery(issueKey, false),
+    ...EVENT_FRESH,
+    enabled: active,
+    staleTime: 0,
+  });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH });
   const { items, loaded } = useWaitingItems(issueKey, { trees });
   const [drawn, setDrawn] = useState(WAITING_STEP);
@@ -104,16 +116,16 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
       ),
       ...(coverage.data?.requirements ?? []).map((statement) => statement.ref),
       ...(results.data?.checks ?? []).map((check) => check.ref),
-      ...(issue.data?.children ?? []).map((child) =>
+      ...(readableIssue?.children ?? []).map((child) =>
         buildDispatchReference({ key: child.key, kind: "issue" })
       ),
       ...(asks.data ?? []).map((ask) =>
         buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" })
       ),
     ],
-    [asks.data, coverage.data, issue.data, issueKey, items, results.data]
+    [asks.data, coverage.data, issueKey, items, readableIssue, results.data]
   );
-  const names = useDashboardNames(issue.data, {
+  const names = useDashboardNames(readableIssue, {
     references,
     settled: loaded && results.data !== undefined && !threads.pending,
     texts,
@@ -123,25 +135,25 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
       <NoTooltips>
         <PublishedReferenceNames published={names.published}>
           <div
-            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's standing results do not change
             className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
             ref={walkRoot}
           >
             <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
             <WaitingList
+              active={active}
               drawn={drawn}
-              issue={issue.data}
+              issue={readableIssue}
               items={loaded ? items : undefined}
               names={names}
               onMore={() => setDrawn((count) => count + WAITING_STEP)}
               page={page}
               viewer={viewer.data?.login}
             />
-            {issue.data === undefined ? null : (
+            {readableIssue === undefined ? null : (
               <Tiles
                 asks={asks.data}
                 coverage={coverage.data}
-                issue={issue.data}
+                issue={readableIssue}
                 results={results.data}
                 viewer={viewer.data?.login}
               />

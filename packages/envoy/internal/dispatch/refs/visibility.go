@@ -1,7 +1,6 @@
 package refs
 
 import (
-	"context"
 	"errors"
 	"maps"
 	"slices"
@@ -13,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type nodeLoader func(ctx context.Context, q store.Queryer, who model.Actor, kind string, byRefKey bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error
+type nodeLoader func(read *nodeRead, kind string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error
 
 // nodeKind is one node kind's entry in the registry below: the loader that reads the kind's
 // nodes, and the predicate that decides which of them the acting person may see
@@ -43,7 +42,8 @@ type nodeKind struct {
 	load nodeLoader
 	// access is the kind's rule on who may read a node of it by its project, its conversation or its
 	// owner (sourceReadable). Every kind that has a loader states one (registryRefusal).
-	access sourceAccessRule
+	access    sourceAccessRule
+	countTest sourceNodeTest
 	// visibility is the kind's rule: which of its nodes a read answers (VisibleKind).
 	visibility nodeVisibility
 	authorOnly bool
@@ -97,7 +97,7 @@ func declareNodeKind(kind string, entry nodeKind) bool {
 var nodeRegistry map[string]nodeKind
 
 // nodeKinds is every node kind nodeRegistry resolves, sorted, as the reads that filter
-// graph_edges in SQL bind it. BacklinkCounts binds it on its mention arm alone, the one arm
+// graph_edges in SQL bind it. QueueBacklinkCounts binds it on its mention arm alone, the one arm
 // whose from_kind is a column; every other arm it reads fixes from_kind as a literal, or a list
 // of literals, this list holds, so the filter would drop nothing there. A kind the registry
 // carries no loader for is the address of no node a read of the graph answers, so it is none of
@@ -260,6 +260,11 @@ func (k nodeKind) withAccess(rule sourceAccessRule) nodeKind {
 	return k
 }
 
+func (k nodeKind) withCountTest(test sourceNodeTest) nodeKind {
+	k.countTest = test
+	return k
+}
+
 // StoredKindOf is the kind `graph_nodes` keys the nodes of the registry kind kind by: the entry's
 // storedKind where it states one, and kind itself otherwise, a kind the registry does not hold
 // among them. A finding of a lens, which every reference names lens_block, is the store's block.
@@ -306,11 +311,6 @@ func VisibilityKinds() []string {
 func ResolvesNodeKind(kind string) bool {
 	return nodeRegistry[kind].load != nil
 }
-
-// ResolvableKinds is every node kind a read of the graph answers nodes of (ResolvesNodeKind),
-// sorted (nodeKinds): the kinds of VisibilityKinds less those the registry holds a predicate for
-// and no loader, the block schema's supertag and attribute. model.GraphNode's kind enum is these.
-func ResolvableKinds() []string { return slices.Clone(nodeKinds) }
 
 // VisibilityArg is the one argument every rendered predicate binds: the acting credential, as
 // the kinds that compare the whole credential read it, with the author it proved beside it, which
@@ -367,17 +367,19 @@ const storedNodeAlias = "stored_row"
 // names the column: null where the store holds no row of the node.
 const StoredState = storedNodeAlias + ".stored_state"
 
-// storedNode is what every loader of kind adds to its statement to answer the stored state and
-// visibility of the node whose id address names, as `graph_nodes` keys it - the address that
-// kind's predicate reads (VisibleKind): StoredNodeJoin of the kind the store keys kind by.
+// storedNode is what a loader that answers a handful of nodes of kind adds to its statement (a
+// component's, a result's, a removed block's) to answer the stored state and visibility of the
+// node whose id address names, as `graph_nodes` keys it - the address that kind's predicate reads
+// (VisibleKind): StoredNodeJoin of the kind the store keys kind by.
 //
 // It is a join that answers the row a read's own filters kept and nothing else: one more probe
 // of the `graph_nodes` primary key for each node a read answers, beside the predicate's own probe
-// of the same row. That is a choice for a loader that answers a handful of nodes. The block
-// loader answers thousands - every block of an 8,001-block document, the 5,000 blocks a list of
-// links points from - where the second probe cost a read of 5,001 blocks a fifth of its time
-// (check c-read-cost), so it reads both from one probe (visibleStoredKind), as the loaders of an
-// item's and a message's blocks do.
+// of the same row. The block loader answers thousands - every block of an 8,001-block document,
+// the 5,000 blocks a list of links points from - where the second probe cost a read of 5,001
+// blocks a fifth of its time (check c-read-cost), so it reads both from one probe
+// (visibleStoredKind), as the loaders of an item's and a message's blocks do. The loaders of
+// issues, documents, comments, asks and messages read both for their whole list at once, from the
+// rows that are not live or not visible to the project (visibleStoredRows).
 func storedNode(kind, address string) (join, columns string) {
 	return StoredNodeJoin(`'`+StoredKindOf(kind)+`'`, address)
 }
@@ -412,15 +414,56 @@ func visibleStoredKind(kind, address, param string) (join, columns, predicate st
 	return join, StoredColumnsOf(alias), `coalesce(` + alias + `.seen, true)`
 }
 
+func visibleStoredRows(kind, address, idsExpr, param string) (with, join, columns, predicate string) {
+	if !rowAloneRefuses(kind) || StoredKindOf(kind) == BlockNodeKind {
+		join, columns, predicate = visibleStoredKind(kind, address, param)
+		return "", join, columns, predicate
+	}
+	const alias, row = "stored_visible", "listed_stored_node"
+	with = alias + ` as materialized (
+			select jsonb_object_agg(listed.id, jsonb_build_array(listed.stored_state, listed.stored_visibility, listed.seen)) as rows
+			from (
+				` + unlikeStoredRows(kind, row, param) + ` and ` + row + `.id = any(` + idsExpr + `)
+			) listed
+		)`
+	lookup := `((select ` + alias + `.rows from ` + alias + `) -> ` + address + `)`
+	columns = lookup + ` ->> 0, ` + lookup + ` ->> 1`
+	return with, "", columns, `coalesce((` + lookup + ` ->> 2)::boolean, true)`
+}
+
+func unlikeStoredRows(kind, alias, param string) string {
+	return `select ` + alias + `.id, ` + StoredRowOf(alias) + `, ` + VisibleKindRow(kind, alias, param) + ` as seen
+				from graph_nodes ` + alias + `
+				where ` + alias + `.kind = '` + StoredKindOf(kind) + `' and ` + unlikeAbsentRow(kind, alias)
+}
+
+// UnlikeComments is what a read outside this package that lists comments by the thousand reads once
+// to answer the stored state and visibility of each, and to hold each to what the reader may see: the
+// SQL of a relation of every comment that is not live or not visible to its project, with its id, its
+// stored_state, its stored_visibility and seen, whether the reader may see it. A comment that the
+// relation leaves out is live and visible to every reader (StoredStateAndVisibility). param is the
+// placeholder VisibilityArg is bound at. The relation has as many rows as the store has such
+// comments, so it costs a short list more than a probe for each comment does.
+func UnlikeComments(param string) string {
+	return unlikeStoredRows("comment", "unlike_node", param)
+}
+
+func unlikeAbsentRow(kind, alias string) string {
+	return `(` + alias + `.state <> '` + graphstore.StateLive + `' or ` +
+		VisibilityMarker + kind + ` */` + alias + `.visibility <> '` + graphstore.VisibilityProject + `') and ` +
+		alias + `.kind <> '` + BlockNodeKind + `'`
+}
+
 // StoredNodeJoin is what a statement adds to answer the stored state and visibility of the node
 // whose kind is the SQL kindExpr and whose id the SQL address names, as `graph_nodes` keys it: the
 // lateral join to add to its from list, after every relation address names, and the two columns
 // to select off it, the state and then the visibility the store holds for the node, each null
-// where the store holds no row of it (StoredNode, setStored), the state named StoredState. Every
-// loader of the registry but the loaders of blocks adds it for its own kind (storedNode), the
-// loaders of blocks reading the same two columns with the kind's predicate in one probe of the
-// row instead (visibleStoredKind), and a read outside this package that answers rows of several
-// kinds - api's person page - adds it with the kind as its own SQL.
+// where the store holds no row of it (StoredNode, setStored), the state named StoredState. The
+// component and result loaders and the read of one removed block add it for their own kind
+// (storedNode), the loaders of blocks read the same two columns with the kind's predicate in one
+// probe of the row instead (visibleStoredKind), the issue, artifact, ask, comment and message
+// loaders read both once for their list (visibleStoredRows), and a read outside this package that
+// answers rows of several kinds - api's person page - adds it with the kind as its own SQL.
 // It reads `visibility` once, opened by StoredNodeMarker.
 func StoredNodeJoin(kindExpr, address string) (join, columns string) {
 	return `left join lateral (select ` + StoredRowOf(`stored_node`) + ` from graph_nodes stored_node
@@ -699,8 +742,8 @@ func anyScopeNodeReserved() string {
 	for index, kind := range scopedKinds {
 		kinds[index] = `'` + StoredKindOf(kind) + `'`
 	}
-	return `(select ` + VisibilityMarker + `the kinds a scope reads */exists(select 1 from graph_nodes visible_node where visible_node.kind in (` +
-		strings.Join(kinds, ", ") + `) and visible_node.visibility <> '` + graphstore.VisibilityProject + `'))`
+	return `(select ` + VisibilityMarker + `the kinds a scope reads */exists(select 1 from graph_nodes hidden_node where hidden_node.kind in (` +
+		strings.Join(kinds, ", ") + `) and hidden_node.visibility <> '` + graphstore.VisibilityProject + `'))`
 }
 
 // authorIsOfRow is the comparison of the author of the `graph_nodes` row alias names with the

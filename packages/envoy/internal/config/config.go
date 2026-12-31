@@ -30,13 +30,31 @@ type Service struct {
 	AllowedHosts             []string
 	ConsumerNames            consumernames.Mode
 	HostListener             bool
+	NoSessionConsumerGrant   bool
 	EdgeProjects             []string
 	ProfileAddress           string
 	RelayLog                 bool
+	SourceCheck              bool
 }
 
 func (s Service) ListenAddress() string {
 	return net.JoinHostPort(s.ListenHost, strconv.Itoa(s.Port))
+}
+
+// NoSelectionRead names the setting that says the listener's NATS user holds no read of the
+// session consumers' selection bucket (consumernames.SessionBucket), and is empty where none does:
+// a host's listener (HostListener), whose user is the one its sessions share, and a listener whose
+// user holds no session-consumer grant (NoSessionConsumerGrant). Such a listener runs fixed names
+// for good and reads no cutover marker (cmd/listener's guardFixedNaming), and Load refuses the
+// fresh naming mode beside it.
+func (s Service) NoSelectionRead() string {
+	switch {
+	case s.HostListener:
+		return bus.ListenerRoleEnvVar + "=" + bus.ListenerRoleHost
+	case s.NoSessionConsumerGrant:
+		return bus.NoSessionConsumerGrantEnvVar + "=true"
+	}
+	return ""
 }
 
 func Load(defaultPort int) (Service, error) {
@@ -58,7 +76,7 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if err != nil {
 		return Service{}, err
 	}
-	if err := bus.CheckListenerMachineIDInMode(machine, consumerNames); err != nil {
+	if err := bus.CheckListenerMachineID(machine); err != nil {
 		return Service{}, fmt.Errorf("ENVOY_MACHINE_ID %q %w", machine, err)
 	}
 	raw := strings.TrimSpace(getenv("NATS_URLS"))
@@ -126,9 +144,9 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if err != nil {
 		return Service{}, err
 	}
-	if hostListener && consumerNames == consumernames.ModeFresh {
-		return Service{}, fmt.Errorf("%s=%s with %s=%s: a host's listener runs fixed names for good, since the NATS user its sessions share holds no selection bucket and no fresh name",
-			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, consumernames.ModeEnvVar, consumernames.ModeFresh)
+	noSessionConsumerGrant, err := bus.ParseNoSessionConsumerGrant(getenv(bus.NoSessionConsumerGrantEnvVar))
+	if err != nil {
+		return Service{}, err
 	}
 	if hostListener && sessionMaxAge > 0 {
 		return Service{}, fmt.Errorf("%s=%s with %s=%s: a host's listener owns no stream, so it may not set the session bucket's maximum age; it adopts the age the bucket carries, which a listener of a user of its own sets",
@@ -152,7 +170,11 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 	if err != nil {
 		return Service{}, err
 	}
-	return Service{
+	sourceCheck, err := parseSourceCheck(getenv(SourceCheckEnvVar))
+	if err != nil {
+		return Service{}, err
+	}
+	service := Service{
 		AllowedHosts:             allowedHosts,
 		MachineID:                machine,
 		NATSURLs:                 urls,
@@ -166,10 +188,21 @@ func LoadFrom(defaultPort int, lookupEnv func(string) (string, bool)) (Service, 
 		ListenSocket:             listenSocket,
 		ConsumerNames:            consumerNames,
 		HostListener:             hostListener,
+		NoSessionConsumerGrant:   noSessionConsumerGrant,
 		EdgeProjects:             edgeProjects,
 		ProfileAddress:           profileAddress,
 		RelayLog:                 relayLog,
-	}, nil
+		SourceCheck:              sourceCheck,
+	}
+	if setting := service.NoSelectionRead(); setting != "" && consumerNames == consumernames.ModeFresh {
+		return Service{}, fmt.Errorf("%s with %s=%s: the listener's NATS user holds no selection bucket and no fresh name, so the listener runs fixed names for good",
+			setting, consumernames.ModeEnvVar, consumernames.ModeFresh)
+	}
+	if service.NoSessionConsumerGrant && len(edgeProjects) != 0 {
+		return Service{}, fmt.Errorf("%s=true with %s=%s: an edge listener's NATS grant (natsgrant.Edge) holds the session consumers' calls and the read of their selection bucket",
+			bus.NoSessionConsumerGrantEnvVar, EdgeProjectsEnvVar, getenv(EdgeProjectsEnvVar))
+	}
+	return service, nil
 }
 
 var hostEntry = regexp.MustCompile(`^(\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*\]|[0-9A-Fa-f:.]+|[A-Za-z0-9.-]+)$`)
@@ -242,4 +275,18 @@ func parseEdgeProjects(raw string) ([]string, error) {
 		return nil, fmt.Errorf("%s=%q names no project: set it to the project keys the edge listener serves, or to the empty string for a listener that is no edge", EdgeProjectsEnvVar, raw)
 	}
 	return projects, nil
+}
+
+// SourceCheckEnvVar turns on the listener's publisher-source and stored-topic checks.
+const SourceCheckEnvVar = "ENVOY_LISTENER_SOURCE_CHECK"
+
+func parseSourceCheck(raw string) (bool, error) {
+	switch raw {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("invalid %s %q: want true, false, or unset", SourceCheckEnvVar, raw)
+	}
 }

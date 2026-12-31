@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/sjawhar/envoy/pgdsn"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -37,6 +38,7 @@ type bootReads struct {
 	tmux                   tmuxReads
 	sandbox                sandboxReads
 	warnings               []string
+	callerRecords          kubernetes.Interface
 }
 
 const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
@@ -94,6 +96,9 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	natsCredential, err := natsauth.DaemonCredential(cfg.NatsDaemonNkeySeedFile, cfg.NatsDaemonServiceTokenFile, cfg.NatsURLs, paneSeed, lookup)
 	if err != nil {
 		return bootReads{}, err
+	}
+	if cfg.RoleService && natsCredential.Source() != natsauth.SourceServiceToken {
+		return bootReads{}, fmt.Errorf("role_service: true needs the daemon's own service token, by %s or %s: the auth service gives the rights to the role service to that token alone", natsauth.ServiceTokenFileKey, natsauth.ServiceTokenFileVariable)
 	}
 	if r.nats, err = chooseNATSConnection(natsCredential, r.paneNatsUser); err != nil {
 		return bootReads{}, err
@@ -162,6 +167,11 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	if err != nil {
 		return bootReads{}, err
 	}
+	if cfg.CallerRecords != nil {
+		if r.callerRecords, err = callerRecordsClient(cfg); err != nil {
+			return bootReads{}, err
+		}
+	}
 	if r.tmux.unproven != nil {
 		warning := r.tmux.unproven.warning()
 		log.Warn(warning)
@@ -195,8 +205,8 @@ func chooseNATSConnection(credential natsauth.Credential, paneUser string) (nats
 	}
 }
 
-func (c natsConnection) log(log *slog.Logger) {
-	log.Info("legion daemon connects to NATS", "user", c.user, "paneUser", c.paneUser, "seed", string(c.credential.Source()))
+func (c natsConnection) log(log *slog.Logger, scopedIntake bool) {
+	log.Info("legion daemon connects to NATS", "user", c.user, "paneUser", c.paneUser, "seed", string(c.credential.Source()), "scopedIntake", scopedIntake)
 }
 
 type tmuxReads struct {

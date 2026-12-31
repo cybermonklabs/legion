@@ -1,0 +1,33 @@
+# nats-session-path-too-old-with-todays-rights: a program that cannot run its session's path is admitted with every right of a session.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAProgramTooOldForItsSessionsPathGetsTwoSubscribesAlone
+# must fail: TestAProgramTooOldForItsSessionsPathGetsNothingOfWiderRights
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -7,11 +7,9 @@
+ 	"strings"
+ 	"time"
+ 
+-	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+ 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
+ 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+-	"github.com/sjawhar/envoy/internal/contracts"
+ 	"github.com/sjawhar/envoy/natsgrant"
+ )
+ 
+@@ -96,13 +94,7 @@
+ 	case !admission.Path.Known():
+ 		return unknown(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
+ 	case admission.TwoSubscribes:
+-		subscribes, err := natsgrant.Session(session)
+-		if err != nil {
+-			return unknown(err)
+-		}
+-		subscribes.Subscribe = []string{bus.DeliverSubject(session), contracts.AgentStreamControlSubject(session)}
+-		subscribes.PublishDeny = []string{">"}
+-		return subscribes, nil
++		return today, nil
+ 	case admission.Path == sessionpath.Legacy:
+ 		return today, nil
+ 	case deps.NativeGrant == nil:

@@ -42,10 +42,12 @@ type Hub struct {
 	server               *testnats.Server
 	adminKey, serviceKey string
 	adminSign            nats.SignatureHandler
+	adminSeedFile        string
 	log                  *logtest.Buffer
 	registry             *metrics.Registry
 	settings             natscallout.Settings
 	deps                 natscallout.Deps
+	decide               natscallout.DecideFunc
 
 	mu      sync.Mutex
 	service *natscallout.Service
@@ -54,16 +56,18 @@ type Hub struct {
 
 func Start(t testing.TB, services string, verify Verifier, options ...Option) *Hub {
 	t.Helper()
+	return StartDeciding(t, services, verify, natscallout.Decide, options...)
+}
+
+// StartDeciding is Start for a hub whose auth service decides with decide.
+func StartDeciding(t testing.TB, services string, verify Verifier, decide natscallout.DecideFunc, options ...Option) *Hub {
+	t.Helper()
 	if verify == nil {
 		t.Fatal("testnatscallout: a hub verifies each service token with the test's Verifier, and Start was given none")
 	}
 	listed, err := config.ParseNATSServices(services, identityboot.Settings{})
 	if err != nil {
 		t.Fatalf("testnatscallout: read the services the hub lists: %v", err)
-	}
-	protected, err := calloutinventory.Of(listed)
-	if err != nil {
-		t.Fatalf("testnatscallout: read the protected-consumer inventory: %v", err)
 	}
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
@@ -86,13 +90,12 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 	registry := metrics.New()
 	h := &Hub{
 		url: url, server: server,
-		adminKey: adminKey, serviceKey: keys.ServicePublic, adminSign: admin.Sign,
-		log: log, registry: registry,
+		adminKey: adminKey, serviceKey: keys.ServicePublic, adminSign: admin.Sign, adminSeedFile: write("admin.seed", adminSeed),
+		log: log, registry: registry, decide: decide,
 		settings: natscallout.Settings{
 			URLs:     []string{url},
 			SeedFile: write("service.seed", keys.ServiceSeed), IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 			XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: listed,
-			Protected: protected,
 		},
 	}
 	h.deps = natscallout.Deps{
@@ -116,11 +119,43 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 	for _, option := range options {
 		option(t, &h.deps)
 	}
+	h.settings.Protected, err = calloutinventory.Of(listed, h.deps.DaemonProjects)
+	if err != nil {
+		t.Fatalf("testnatscallout: read the protected-consumer inventory: %v", err)
+	}
 	h.StartService(t)
 	return h
 }
 
 type Option func(testing.TB, *natscallout.Deps)
+
+// WithoutSubscription leaves subject out of each grant, as an auth service of a release before that
+// right does.
+func WithoutSubscription(subject string) natscallout.DecideFunc {
+	return func(ctx context.Context, deps natscallout.Deps, services []config.NATSService, request natscallout.Request) (natscallout.Decision, error) {
+		decision, err := natscallout.Decide(ctx, deps, services, request)
+		decision.Grant.Subscribe = slices.DeleteFunc(slices.Clone(decision.Grant.Subscribe), func(granted string) bool {
+			granted, _, _ = strings.Cut(granted, " ")
+			return granted == subject
+		})
+		return decision, err
+	}
+}
+
+func DaemonProjects(account string, projects ...string) Option {
+	return func(_ testing.TB, deps *natscallout.Deps) {
+		others := deps.DaemonProjects
+		deps.DaemonProjects = func(caller, provider string) ([]string, bool) {
+			if caller == account {
+				return slices.Clone(projects), true
+			}
+			if others == nil {
+				return nil, false
+			}
+			return others(caller, provider)
+		}
+	}
+}
 
 func Held() Option {
 	return func(t testing.TB, deps *natscallout.Deps) {
@@ -143,10 +178,10 @@ func Held() Option {
 
 func (h *Hub) URL() string { return h.url }
 
-func (h *Hub) Admin(t testing.TB) *nats.Conn {
+func (h *Hub) Admin(t testing.TB, options ...nats.Option) *nats.Conn {
 	t.Helper()
-	conn, err := nats.Connect(h.url, nats.Nkey(h.adminKey, h.adminSign), nats.Name(adminName),
-		nats.Timeout(adminConnectTimeout), nats.MaxReconnects(-1), nats.ReconnectWait(adminReconnectWait))
+	conn, err := nats.Connect(h.url, append([]nats.Option{nats.Nkey(h.adminKey, h.adminSign), nats.Name(adminName),
+		nats.Timeout(adminConnectTimeout), nats.MaxReconnects(-1), nats.ReconnectWait(adminReconnectWait)}, options...)...)
 	if err != nil {
 		t.Fatalf("testnatscallout: connect to the hub at %s as its admin: %v", h.url, err)
 	}
@@ -160,6 +195,9 @@ const (
 	adminConnectTimeout = 10 * time.Second
 	adminReconnectWait  = 100 * time.Millisecond
 )
+
+// AdminSeedFile names the file of the admin's seed, for a program that a test starts on the hub.
+func (h *Hub) AdminSeedFile() string { return h.adminSeedFile }
 
 func (h *Hub) StaticKeys() []string { return []string{h.adminKey, h.serviceKey} }
 
@@ -201,7 +239,7 @@ func (h *Hub) StartService(t testing.TB) {
 	if running {
 		t.Fatal("testnatscallout: start the hub's auth service while it runs")
 	}
-	service, err := natscallout.Start(t.Context(), h.settings, h.deps)
+	service, err := natscallout.StartDeciding(t.Context(), h.settings, h.deps, h.decide)
 	if err != nil {
 		t.Fatalf("testnatscallout: start the auth service: %v", err)
 	}

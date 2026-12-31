@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -23,10 +25,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/hosttool"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -40,7 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const runtimeBuildsEnv = "DISPATCH_MERGE_BOT_RUNTIME_BUILDS"
@@ -51,6 +53,8 @@ const runtimeOwner = "cybermonklabs"
 const runtimeName = "legion"
 const runtimeRepo = runtimeOwner + "/" + runtimeName
 const runtimeRepoPath = "/repos/" + runtimeRepo
+
+const runtimeRepoID = 1
 const runtimeInputKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 const runtimeResultSession = "merge-bot-runtime"
 
@@ -107,6 +111,9 @@ type runtimeRun struct {
 	SHA, Branch, Event, Title, Status, Conclusion string
 	Attempt                                       int
 	Push                                          int
+	PullNumber                                    int
+	BaseRef, BaseSHA                              string
+	Base                                          string
 }
 type runtimeCheck struct {
 	ID         int64         `json:"id"`
@@ -154,9 +161,9 @@ type mergeBotRuntime struct {
 	database                                                         *store.Store
 	process                                                          *dispatchProcess
 	worker                                                           *cmdtest.Process
-	broker                                                           *accountsessiontest.Rig
-	publisher                                                        *bus.Client
-	ci                                                               *cistore.Store
+	broker                                                           *ciphertest.AccountSessionRig
+	publisher                                                        *envoybustest.Client
+	ci                                                               *cirecordtest.Store
 	processes                                                        []*dispatchProcess
 	pulls                                                            []runtimePull
 	jobNames                                                         []string
@@ -191,23 +198,6 @@ func (h *mergeBotRuntime) writerApp() (int64, string) {
 		return brokertokens.WriterAppID, brokertokens.WriterAppSlug
 	}
 	return 1, "runtime"
-}
-
-func runtimeSource(t *testing.T) string {
-	t.Helper()
-	dir, err := testcheckout.Find()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return filepath.Clean(filepath.Join(dir, "../../../.."))
-}
-
-func runtimeFixture(t *testing.T, path string) string {
-	t.Helper()
-	if os.Getenv("TEST_SRCDIR") != "" {
-		return testcheckout.Runfile(path)
-	}
-	return filepath.Join(runtimeSource(t), path)
 }
 
 func runtimeDeclaredBinary(t *testing.T, variable, name string) (string, bool) {
@@ -357,7 +347,8 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 			head = h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
 		}
 		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
-		run := runtimeRun{ID: int64(100 + i), SHA: head, Branch: h.headRef(i + 1), Event: "pull_request", Title: "pull request CI", Status: "completed", Conclusion: "success", Attempt: 1}
+		run := runtimeRun{ID: int64(100 + i), SHA: head, Branch: h.headRef(i + 1), Event: "pull_request", Title: "pull request CI", Status: "completed", Conclusion: "success", Attempt: 1,
+			PullNumber: i + 1, BaseRef: baseRef, BaseSHA: parent}
 		h.runs[run.ID] = run
 	}
 	h.database = storetest.Open(t)
@@ -365,6 +356,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		t.Fatal(err)
 	}
 	if _, err := h.database.Pool.Exec(t.Context(), `insert into projects(key,name,default_assignee,default_repo) values('ACME','Runtime','alice',$1)`, runtimeRepo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.database.Pool.Exec(t.Context(), `insert into project_repository_ids(project,repo,repository_id) values('ACME',lower($1),$2)`, runtimeRepo, runtimeRepoID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.database.Pool.Exec(t.Context(), `insert into issues(key,project_key,number,title,created_by,rank,assignee) values
@@ -400,7 +394,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	_, h.pem = githubtest.Key(t)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: h.serveGitHub})
 	h.githubURL = github.URL
-	h.broker = accountsessiontest.NewProcessRig(t, brokertokens.Account)
+	h.broker = ciphertest.NewProcessAccountSessionRig(t, "merge-bot-runtime@example-project.iam.gserviceaccount.com")
 	h.broker.Upstream(github.Listener.Addr().String(), github.Config.Handler)
 	worker, declared := runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_WORKER", "")
 	if !declared || *mergeBotRuntimeControl != "" {
@@ -499,7 +493,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	publisher := connectEventPublisher(t, h.nats)
 	h.publisher = publisher
 	testwait.Until(t, "delivery intake to bind", func() (string, bool) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -509,7 +503,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		h.publishPull(p)
 	}
 	testwait.Until(t, "all initial pull-request events to be acknowledged", func() (string, bool) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -563,7 +557,8 @@ func (h *mergeBotRuntime) startServer() {
 	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": runtimeRepo, "DISPATCH_MERGE_BOT_MODES": runtimeRepo + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": runtimeRepo + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
 		"DISPATCH_BROKER_URL":                 h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
-		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
+		"DISPATCH_BROKER_SERVICE_ACCOUNT": h.broker.Account,
+		"DISPATCH_TEST_BROKER_IAM_URL":    h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
 	env["GOMAXPROCS"] = "4"
 	if h.scenario.CreateStaged {
 		env["DISPATCH_TEST_CREATE_STAGED"] = "1"
@@ -605,7 +600,7 @@ func (h *mergeBotRuntime) publishPull(p runtimePull) {
 }
 
 func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
-	repo := map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}}
+	repo := map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}}
 	base := h.base
 	for _, lower := range h.pulls {
 		if p.BaseRef == h.headRef(lower.Number) {
@@ -613,7 +608,7 @@ func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 			break
 		}
 	}
-	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
+	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"id": p.Number, "number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
 }
 
 func (h *mergeBotRuntime) headRef(number int) string {
@@ -627,9 +622,9 @@ func (h *mergeBotRuntime) headRef(number int) string {
 func (h *mergeBotRuntime) publishApproval(p runtimePull) {
 	h.publish("pull_request_review", map[string]any{
 		"action":       "submitted",
-		"repository":   map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}},
+		"repository":   map[string]any{"id": runtimeRepoID, "full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}},
 		"review":       map[string]any{"id": 700 + p.Number, "state": "approved", "submitted_at": h.day.Add(-time.Hour), "commit_id": p.Head, "user": map[string]any{"login": "alice"}},
-		"pull_request": map[string]any{"number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number)}, "base": map[string]any{"ref": "main"}},
+		"pull_request": map[string]any{"id": p.Number, "number": p.Number, "state": "open", "head": map[string]any{"sha": p.Head, "ref": h.headRef(p.Number)}, "base": map[string]any{"ref": "main"}},
 	})
 }
 
@@ -779,21 +774,7 @@ func (h *mergeBotRuntime) command(name string, command *exec.Cmd) (int, string) 
 func (h *mergeBotRuntime) cli(args ...string) string {
 	h.t.Helper()
 	home := h.t.TempDir()
-	bun, err := hosttool.Path("bun")
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	entry := os.Getenv("DISPATCH_MERGE_BOT_RUNTIME_CLI")
-	if entry != "" {
-		if !filepath.IsLocal(filepath.FromSlash(entry)) || os.Getenv("TEST_SRCDIR") == "" {
-			h.t.Fatal("DISPATCH_MERGE_BOT_RUNTIME_CLI must name a declared runfile")
-		}
-		entry = filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(entry), "dispatch.js")
-	} else if os.Getenv("TEST_SRCDIR") != "" {
-		h.t.Fatal("missing declared Dispatch command bundle")
-	} else {
-		entry = runtimeFixture(h.t, "packages/envoy-client/bin/dispatch.ts")
-	}
+	bun, entry := e2eDispatchCLI(h.t)
 	command := exec.CommandContext(testwait.Context(h.t), bun, append([]string{entry}, args...)...)
 	command.Dir = home
 	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0", "DISPATCH_STATE_DIR=" + home, "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=" + runtimeResultSession, "DISPATCH_URL=" + h.process.url(""), "DISPATCH_TOKEN=" + dispatchTestAgentToken}
@@ -804,48 +785,157 @@ func (h *mergeBotRuntime) cli(args ...string) string {
 	return out
 }
 
-func (h *mergeBotRuntime) overlayFlags(component string) []string {
+func runtimeOverlayMutations(component string, printInactive bool, control runtimeControl) []runtimeMutation {
 	var mutations []runtimeMutation
-	if component == "server" && h.mode == "print" && strings.HasPrefix(h.scenario.Name, "inactive-") {
+	if component == "server" && printInactive {
 		mutations = append(mutations, runtimeMutation{runtimeBot + "bot.go", "b.Step(ctx)", "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")"})
 	}
+	if control.Component == component {
+		mutations = append(mutations, control.Mutations...)
+	}
+	return mutations
+}
+
+func runtimePatched(root string, mutations []runtimeMutation) (map[string]string, error) {
+	texts := map[string]string{}
+	for _, m := range mutations {
+		path := filepath.Join(root, m.File)
+		text, read := texts[path]
+		if !read {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return nil, err
+			}
+			text = string(b)
+		}
+		if count := strings.Count(text, m.Old); count != 1 {
+			return nil, fmt.Errorf("%q occurs %d times in %s", m.Old, count, path)
+		}
+		texts[path] = strings.Replace(text, m.Old, m.New, 1)
+	}
+	return texts, nil
+}
+
+func (h *mergeBotRuntime) overlayFlags(component string) []string {
+	var control runtimeControl
 	if *mergeBotRuntimeControl != "" {
-		control, ok := runtimeControls[*mergeBotRuntimeControl]
-		if !ok {
+		var ok bool
+		if control, ok = runtimeControls[*mergeBotRuntimeControl]; !ok {
 			h.t.Fatalf("unknown -control %q", *mergeBotRuntimeControl)
 		}
-		if control.Component == component {
-			mutations = append(mutations, control.Mutations...)
-		}
 	}
+	mutations := runtimeOverlayMutations(component, h.mode == "print" && strings.HasPrefix(h.scenario.Name, "inactive-"), control)
 	if len(mutations) == 0 {
 		return nil
 	}
-	root := runtimeSource(h.t)
+	fill := strings.NewReplacer("${BASE}", h.base, "${HEAD}", h.pulls[0].Head)
+	for i := range mutations {
+		mutations[i].New = fill.Replace(mutations[i].New)
+	}
+	texts, err := runtimePatched(runtimeSource(h.t), mutations)
+	if err != nil {
+		h.t.Fatalf("control %s: %v", *mergeBotRuntimeControl, err)
+	}
 	replacements := map[string]string{}
-	for i, m := range mutations {
-		path := filepath.Join(root, m.File)
-		var b []byte
-		var err error
-		if previous, ok := replacements[path]; ok {
-			b, err = os.ReadFile(previous)
-		} else {
-			b, err = os.ReadFile(path)
-		}
-		if err != nil {
-			h.t.Fatal(err)
-		}
-		text := string(b)
-		if strings.Count(text, m.Old) != 1 {
-			h.t.Fatalf("control %s: %q occurs %d times in %s", *mergeBotRuntimeControl, m.Old, strings.Count(text, m.Old), path)
-		}
-		newText := strings.NewReplacer("${BASE}", h.base, "${HEAD}", h.pulls[0].Head).Replace(m.New)
-		text = strings.Replace(text, m.Old, newText, 1)
+	for i, path := range slices.Sorted(maps.Keys(texts)) {
 		replacement := filepath.Join(h.trace, fmt.Sprintf("mutation-%d.go", i))
-		runtimeWrite(h.t, replacement, []byte(text))
+		runtimeWrite(h.t, replacement, []byte(texts[path]))
 		replacements[path] = replacement
 	}
 	overlay := filepath.Join(h.trace, "overlay.json")
 	runtimeWrite(h.t, overlay, runtimeJSON(h.t, map[string]any{"Replace": replacements}))
 	return []string{"-overlay", overlay}
+}
+
+func (h *mergeBotRuntime) alive() {
+	h.t.Helper()
+	select {
+	case <-h.process.Exited:
+		h.t.Fatalf("Dispatch exited:\n%s", h.process.Output.String())
+	case <-h.worker.Exited:
+		h.t.Fatalf("the conflict worker exited:\n%s", h.worker.Output.String())
+	default:
+	}
+}
+
+func (h *mergeBotRuntime) wakeWindow() {
+	h.t.Helper()
+	if _, err := h.database.Pool.Exec(testwait.Context(h.t), `select pg_notify('dispatch_merge_window', '')`); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *mergeBotRuntime) nextRecord() {
+	t := h.t
+	t.Helper()
+	ctx, reading, pool := testwait.Context(t), testwait.ReadingContext(t), h.database.Pool
+	recordFailed := logLine("dispatch: merge bot: record the group")
+	row, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold of the bot's judgement row: %v", err)
+	}
+	defer func() { _ = row.Rollback(ctx) }()
+	var held bool
+	if err := row.QueryRow(ctx, `select true from merge_bot_marks where repo = $1 and kind = 'judgement' for update`, runtimeRepo).Scan(&held); err != nil {
+		t.Fatalf("hold the bot's judgement row: %v", err)
+	}
+	h.wakeWindow()
+	record := storetest.WaitForStatementBehind(t, h.database, row, `select judgement from merge_bot_marks where repo = $1 and kind = 'judgement' for update`)
+	groups, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold of the table of groups: %v", err)
+	}
+	defer func() { _ = groups.Rollback(ctx) }()
+	if _, err := groups.Exec(ctx, `lock table merge_bot_groups in access exclusive mode`); err != nil {
+		t.Fatalf("hold the table of groups: %v", err)
+	}
+	if err := row.Commit(ctx); err != nil {
+		t.Fatalf("let the bot's next record take its judgement row: %v", err)
+	}
+	var queued, open bool
+	testwait.Until(t, "the bot's next record to queue behind the hold of the table of groups", func() (withOutput[string], bool) {
+		h.alive()
+		var err error
+		if queued, err = storetest.QueuedBehind(reading, groups, record); err == nil && !queued {
+			err = pool.QueryRow(reading, `select exists (select from pg_locks where pid = $1 and relation = to_regclass('merge_bot_marks'))`, record).Scan(&open)
+		}
+		return readWith(fmt.Sprintf("record %d: queued %t, in its transaction %t, error %v", record, queued, open, err), h.process.Output), err == nil && (queued || !open)
+	})
+	if !queued {
+		t.Fatalf("the bot's next record ended before it read the last group:\n%s", rawLines(h.process.linesMatching(recordFailed)))
+	}
+	var xid, later string
+	if err := pool.QueryRow(ctx, `select coalesce(backend_xid::text, ''), pg_current_xact_id()::text from pg_stat_activity where pid = $1`, record).Scan(&xid, &later); err != nil {
+		t.Fatalf("read the transaction id of the bot's next record: %v", err)
+	}
+	transaction := runtimeTransaction(t, xid, later)
+	if err := groups.Commit(ctx); err != nil {
+		t.Fatalf("let the bot's next record read the table of groups: %v", err)
+	}
+	var status string
+	testwait.Until(t, "the bot's next record to end", func() (withOutput[string], bool) {
+		h.alive()
+		err := pool.QueryRow(reading, `select coalesce(pg_xact_status($1::text::xid8), '')`, transaction).Scan(&status)
+		return readWith(fmt.Sprintf("transaction %s: %q, error %v", transaction, status, err), h.process.Output), err == nil && status != "in progress"
+	})
+	if status != "committed" {
+		t.Fatalf("the bot's next record ended %q:\n%s", status, rawLines(h.process.linesMatching(recordFailed)))
+	}
+}
+
+func runtimeTransaction(t *testing.T, xid, later string) string {
+	t.Helper()
+	low, err := strconv.ParseUint(xid, 10, 32)
+	if err != nil {
+		t.Fatalf("the 32-bit id of the bot's next record, %q: %v", xid, err)
+	}
+	high, err := strconv.ParseUint(later, 10, 64)
+	if err != nil {
+		t.Fatalf("the later full transaction id, %q: %v", later, err)
+	}
+	full := high&^0xffffffff | low
+	if low > high&0xffffffff {
+		full -= 1 << 32
+	}
+	return strconv.FormatUint(full, 10)
 }

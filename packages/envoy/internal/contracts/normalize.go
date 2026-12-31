@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/prtext"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
@@ -30,8 +31,14 @@ func IsLegionDaemonSession(id string) bool {
 }
 
 // GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
-// body decoded, and the ids its envelopes take. BodyProjection is the JSON text the listener
-// retains for Dispatch's merge window. Empty means that the envelope carries no github_body.
+// body decoded, and the ids its envelopes take. BodyProjection is the JSON text of GitHub's body the
+// listener keeps whole (githubbody.Project), which the body copy of a pull request, review or push
+// carries; empty means that no envelope carries a github_body. SlimBody is the cut of it the
+// delivery's own envelopes carry (githubbody.ProjectSlim); empty, they carry BodyProjection too.
+// BodyOmitted, set where BodyProjection is empty, is why the listener keeps no body its readers
+// could take for whole (a body that lacks a field they need, githubbody.ErrIncomplete): the
+// delivery's own envelopes carry the github_body_omitted marker with that reason and BodyBytes, the
+// size of GitHub's body.
 type GithubEnvelopeInput struct {
 	Event          string
 	Delivery       string
@@ -39,6 +46,9 @@ type GithubEnvelopeInput struct {
 	EventID        string
 	TraceID        string
 	BodyProjection string
+	SlimBody       string
+	BodyOmitted    string
+	BodyBytes      int
 }
 
 func GithubEnvelope(input GithubEnvelopeInput) Envelope {
@@ -55,6 +65,46 @@ func GithubEnvelope(input GithubEnvelopeInput) Envelope {
 		Payload:        githubPayload(input.Event, input.Body),
 		TraceID:        input.TraceID,
 	}
+}
+
+// GithubRepositoryCacheEnvelope carries the identity and exact branch a daemon must recheck.
+func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
+	owner, repo := githubRepo(input.Body)
+	if owner == "unknown" || repo == "unknown" {
+		return Envelope{}, false
+	}
+	change := listenerwire.GitHubRepositoryCacheChange{Repository: owner + "/" + repo}
+	switch input.Event {
+	case "push":
+		branch, ok := strings.CutPrefix(stringValue(input.Body["ref"]), "refs/heads/")
+		if !ok || branch == "" {
+			return Envelope{}, false
+		}
+		change.Branch = branch
+	case GitHubAuthorityKindRepository:
+		action := stringValue(input.Body["action"])
+		if action != "renamed" && action != "transferred" && (action != "edited" || nested(input.Body, "changes", "default_branch") == nil) {
+			return Envelope{}, false
+		}
+		change.RepositoryID = githubAuthorityID(nested(input.Body, "repository", "id"))
+		if change.RepositoryID == "" {
+			return Envelope{}, false
+		}
+	default:
+		return Envelope{}, false
+	}
+	payload, _ := json.Marshal(change)
+	return Envelope{
+		EventID:        input.EventID,
+		Source:         "github",
+		SourceEventID:  input.Delivery,
+		Topic:          listenerwire.GitHubRepositoryCacheSubject,
+		DedupeKey:      "github." + input.Delivery,
+		IssuedAt:       NowMillis(),
+		PayloadSummary: "GitHub repository cache invalidation",
+		Payload:        string(payload),
+		TraceID:        input.TraceID,
+	}, true
 }
 
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
@@ -101,7 +151,12 @@ const (
 )
 
 // GithubEnvelopes is the envelopes the listener publishes for one GitHub delivery, in the order it
-// publishes them, and none for a delivery it publishes nowhere.
+// publishes them, and none for a delivery it publishes nowhere. A pull request, review or push
+// whose envelopes carry GitHub's body ends with one more: the copy of its own envelope on its
+// repository's body subject (GithubBodyKind), which carries the whole body (BodyProjection) where
+// the others carry its cut (SlimBody). The other kinds that carry a body (an issue, an issue or
+// review comment, a sub-issue change) carry the whole projection, or its marker (BodyOmitted), on
+// each of their own envelopes, which ctx-memory reads: they have no copy, which would repeat them.
 //
 // Check settlements carry runs of pull requests. CI-results runs and runs on the repository's
 // own default branch also need the workflow envelope, even when GitHub associates an open
@@ -127,17 +182,19 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		return nil
 	}
 	if input.BodyProjection != "" {
-		item.GithubEvent, item.GithubBody = input.Event, input.BodyProjection
+		item.GithubEvent, item.GithubBody = input.Event, cmp.Or(input.SlimBody, input.BodyProjection)
+	} else if input.BodyOmitted != "" {
+		item = GithubBodyMarker(item, input, input.BodyBytes, input.BodyOmitted)
 	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item, defaultBranchEvent); ok {
 		return []Envelope{copied, item}
 	}
 	if !githubCommentEvent(input.Event) {
-		return []Envelope{item}
+		return withGithubBodyCopy([]Envelope{item}, item, input)
 	}
 	body := githubCommentBody(input.Event, input.Body)
 	if !ContainsMention(body, trigger) {
-		return []Envelope{item}
+		return withGithubBodyCopy([]Envelope{item}, item, input)
 	}
 	owner, repo := githubRepo(input.Body)
 	num := githubNumber(input.Event, input.Body)
@@ -151,7 +208,32 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	mention := item
 	mention.Topic = GithubSubject(owner, repo, githubMentionKind)
 	mentions = append(mentions, mention)
-	return append(mentions, item)
+	return withGithubBodyCopy(append(mentions, item), item, input)
+}
+
+func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInput) []Envelope {
+	if item.GithubBody == "" || !githubBodyCopied(input.Event) {
+		return items
+	}
+	owner, repo := githubRepo(input.Body)
+	item.Topic = GithubSubject(owner, repo, GithubBodyKind)
+	item.GithubBody = input.BodyProjection
+	return append(items, item)
+}
+
+// githubBodyCopied reports whether a delivery of event that carries its body ends with the body
+// copy: a pull request, a review and a push, whose own envelopes carry a cut of it, so that the
+// copy is where the whole body is read. A retry of a delivery with a copy reads the envelope the
+// stream holds for it (package webhook), which a retry of a delivery without one never does. The
+// events are those githubbody cuts (its slimProjections; githubbody imports this package, so this
+// one cannot read them): where the two part, the webhook's tests of the cut kinds
+// (TestTheRouteProjectsRecordedGitHubBodies) or of the kinds without a copy (ctxServe) fail.
+func githubBodyCopied(event string) bool {
+	switch event {
+	case "pull_request", "pull_request_review", "push":
+		return true
+	}
+	return false
 }
 
 func githubDefaultBranchWorkflowEvent(body map[string]any) string {
@@ -409,7 +491,7 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 	if run {
 		obs.CheckRunID = githubPositiveUint64(object["id"])
 		if obs.CheckRunID == 0 {
-			log.Printf("github ci check run skipped: invalid id=%v", object["id"])
+			log.Printf("github ci check run skipped: its id is no positive integer repo=%s/%s", owner, repo)
 			return CIObservation{}, false
 		}
 		obs.CheckName = stringValue(object["name"])
@@ -847,15 +929,21 @@ func githubWorkflowFilename(body map[string]any) string {
 	return path
 }
 
+const notANumber = "not-a-number"
+
 func nestedNumberString(body map[string]any, keys ...string) string {
 	v := nested(body, keys...)
 	if v == nil {
 		return ""
 	}
-	if f, ok := v.(float64); ok && !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) {
+	if f, ok := v.(float64); ok {
 		return strconv.FormatFloat(f, 'f', -1, 64)
 	}
-	return fmt.Sprintf("%v", v)
+	text := fmt.Sprintf("%v", v)
+	if digits := strings.TrimPrefix(text, "-"); digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return notANumber
+	}
+	return text
 }
 
 func githubParentKind(event string, body map[string]any) string {
@@ -896,6 +984,14 @@ const githubJobKind = "job"
 
 const githubMentionKind = "mention"
 
+// IsGithubMentionSubject reports whether subject is a repository's mention subject,
+// notifications.github.<owner>.<repo>.mention, to which GithubEnvelopes routes a copy of each
+// comment or review that mentions the trigger.
+func IsGithubMentionSubject(subject string) bool {
+	kind, more, ok := githubKindToken(subject)
+	return ok && !more && kind == githubMentionKind
+}
+
 const githubDefaultBranchKind = "default_branch"
 
 // GithubEventStreamsKind separates cipher's Event Streams from webhook deliveries.
@@ -905,7 +1001,7 @@ const GithubEventStreamsKind = "stream"
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind, GithubReadinessKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -923,7 +1019,7 @@ func GithubFiltersWithoutCI(prefix string) []string {
 }
 
 // GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without raw CI
-// copies, Event Streams events, or merge window readiness deliveries.
+// copies, Event Streams events, merge window readiness deliveries or the copies of GitHub's bodies.
 func GithubFiltersWithoutNamedOnly(prefix string) []string {
 	return githubFiltersWithout(prefix, githubKindsNamedOnly)
 }
@@ -959,6 +1055,8 @@ func GithubPRNumber(value any) string {
 		return strconv.FormatInt(number, 10)
 	case uint64:
 		return strconv.FormatUint(number, 10)
+	case json.Number:
+		return GithubPRNumber(number.String())
 	case string:
 		if number == "" {
 			return ""
@@ -993,10 +1091,7 @@ func githubNumber(event string, body map[string]any) string {
 	case "issues":
 		return GithubPRNumber(nested(body, "issue", "number"))
 	case "sub_issues":
-		if strings.HasPrefix(stringValue(body["action"]), "parent_issue_") {
-			return GithubPRNumber(nested(body, "sub_issue", "number"))
-		}
-		return GithubPRNumber(nested(body, "parent_issue", "number"))
+		return GithubPRNumber(nested(body, GithubSubIssueSide(body), "number"))
 	case "issue_comment":
 		return GithubPRNumber(nested(body, "issue", "number"))
 	case "check_run", "check_suite":
@@ -1328,6 +1423,7 @@ func githubPayload(event string, body map[string]any) string {
 			"head_ref":         nestedString(body, "pull_request", "head", "ref"),
 			"head_repo":        nestedString(body, "pull_request", "head", "repo", "full_name"),
 			"base_ref":         nestedString(body, "pull_request", "base", "ref"),
+			"base_sha":         nestedString(body, "pull_request", "base", "sha"),
 			"state":            nestedString(body, "pull_request", "state"),
 			"draft":            strconv.FormatBool(boolValue(nested(body, "pull_request", "draft"))),
 			"stack_read":       "true",
@@ -1337,6 +1433,12 @@ func githubPayload(event string, body map[string]any) string {
 			"merged_by":        nestedString(body, "pull_request", "merged_by", "login"),
 			"updated_at":       nestedString(body, "pull_request", "updated_at"),
 			"reason":           stringValue(body["reason"]),
+		}
+		if repositoryID := githubAuthorityID(nested(body, "pull_request", "base", "repo", "id")); repositoryID != "" {
+			data["pull_repository_id"] = repositoryID
+		}
+		if pullID := githubAuthorityID(nested(body, "pull_request", "id")); pullID != "" {
+			data["pull_request_id"] = pullID
 		}
 		addPullRequestBody(data, repo, nestedString(body, "pull_request", "body"))
 		if head := mapValue(nested(body, "pull_request", "head")); head != nil {
@@ -1637,23 +1739,42 @@ func slackPayload(body map[string]any, text string) string {
 	files := slackEventSlice(event, message, "files")
 	if len(files) > 0 {
 		data["file_count"] = strconv.Itoa(len(files))
-		var filePairs []string
-		for _, file := range files {
-			if len(filePairs) == 10 {
-				break
-			}
-			fileData := mapValue(file)
-			if fileData == nil {
-				continue
-			}
-			filePairs = append(filePairs, stringValue(fileData["name"])+"|"+stringValue(fileData["filetype"]))
-		}
-		data["files"] = strings.Join(filePairs, ",")
 	}
 	if attachments := slackEventSlice(event, message, "attachments"); len(attachments) > 0 {
 		data["attachment_count"] = strconv.Itoa(len(attachments))
 	}
-	return payloadJSON(data)
+	payload := make(map[string]any, len(data)+1)
+	for key, value := range payloadStrings(data) {
+		payload[key] = value
+	}
+	if listed := slackFiles(files); len(listed) > 0 {
+		payload["files"] = listed
+	}
+	out, _ := json.Marshal(payload)
+	return string(out)
+}
+
+func slackFiles(files []any) []map[string]string {
+	var listed []map[string]string
+	for _, file := range files {
+		if len(listed) == 10 {
+			break
+		}
+		fileData := mapValue(file)
+		if fileData == nil {
+			continue
+		}
+		entry := payloadStrings(map[string]string{
+			"id":          stringValue(fileData["id"]),
+			"name":        stringValue(fileData["name"]),
+			"mimetype":    stringValue(fileData["mimetype"]),
+			"url_private": stringValue(fileData["url_private"]),
+		})
+		if len(entry) > 0 {
+			listed = append(listed, entry)
+		}
+	}
+	return listed
 }
 
 func slackMessage(event map[string]any) map[string]any {
@@ -1865,6 +1986,11 @@ func slackFilesSuffix(files []any) string {
 }
 
 func payloadJSON(data map[string]string) string {
+	out, _ := json.Marshal(payloadStrings(data))
+	return string(out)
+}
+
+func payloadStrings(data map[string]string) map[string]string {
 	for key, value := range data {
 		if value == "" {
 			delete(data, key)
@@ -1879,8 +2005,7 @@ func payloadJSON(data map[string]string) string {
 		}
 		data[key] = truncateWithEllipsis(value, limit)
 	}
-	out, _ := json.Marshal(data)
-	return string(out)
+	return data
 }
 
 func nested(body map[string]any, keys ...string) any {

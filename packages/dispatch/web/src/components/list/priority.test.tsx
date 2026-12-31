@@ -1,9 +1,10 @@
 import { beforeAll, expect, jest, test } from "bun:test";
+import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the bare mouse, pointer and touch presses a draggable parent must not see, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import {
   type Commits,
@@ -26,7 +27,15 @@ import { issuePriority } from "../../features/issue/issue-priority";
 import { useIssuePriority } from "../../features/issue/useIssuePriority";
 import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../../features/writes/keyed-write";
-import { PriorityControl, PriorityEditor } from "./priority";
+import { badgeLow } from "../../theme/classes";
+import { textMutedOnSurface } from "../../theme/shell-classes";
+import {
+  PriorityBadge,
+  PriorityControl,
+  PriorityEditor,
+  PriorityTag,
+  type PriorityUrgentMark,
+} from "./priority";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -248,9 +257,10 @@ test.each(["badge", "header"] as const)(
     try {
       expect(screen.getByText("P2", { selector: "span" }), `${variant} own priority`).toBeVisible();
       expect(screen.queryByRole("link"), `${variant} own priority has no source`).toBeNull();
-      expect(trigger(), `${variant} own priority has no description`).not.toHaveAttribute(
-        "aria-describedby"
-      );
+      expect(
+        trigger(),
+        `${variant} own priority says what a level changes`
+      ).toHaveAccessibleDescription(PRIORITY_SCHEDULING.trim());
     } finally {
       own.unmount();
     }
@@ -259,11 +269,14 @@ test.each(["badge", "header"] as const)(
       seed: { ...details, priority: null, resolved_priority: null },
     });
     try {
+      const unsetWords = variant === "header" ? "Priority" : "No priority";
       expect(
-        screen.getByText("Priority", { selector: "span" }),
+        screen.getByText(unsetWords, { selector: "span" }),
         `${variant} unset priority`
       ).toBeVisible();
-      expect(trigger(), `${variant} unset choice`).toHaveAccessibleName(`${PRIORITY} Priority`);
+      expect(trigger(), `${variant} unset choice`).toHaveAccessibleName(
+        `${PRIORITY} ${unsetWords}`
+      );
       expect(screen.queryByRole("link"), `${variant} unset priority has no source`).toBeNull();
       expect(trigger(), `${variant} unset priority has no description`).not.toHaveAttribute(
         "aria-describedby"
@@ -288,7 +301,7 @@ test.each(["badge", "header"] as const)(
       const before = inherited.container.textContent;
       const source = screen.queryByRole("link", { name: "ACME-1" });
       expect(trigger(), `${variant} inherited priority description`).toHaveAccessibleDescription(
-        "P0, from ACME-1"
+        `P0, from ACME-1. ${PRIORITY_SCHEDULING.trim()}`
       );
       await pick(inherited.user, PRIORITY, "P1");
       await waitFor(() =>
@@ -319,7 +332,7 @@ test("PriorityControl shows the issue's priority and offers Unset and P0-P3", as
   }
 });
 
-test("the priority list holds a text box that narrows its options to the typed P1, and a pick writes P1", async () => {
+test("the priority list holds a text box that narrows its options to the typed P, and the key 1 writes P1", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, priority: 1 });
   const { unmount, user } = renderControl({ priority: 3 });
   try {
@@ -329,9 +342,9 @@ test("the priority list holds a text box that narrows its options to the typed P
     expect(own, "the priority list holds no text box of its own").toHaveLength(1);
     const list = listOf(own[0] as HTMLElement);
     expect(rows(list)).toEqual(["Unset", "P0", "P1", "P2", "✓P3"]);
-    await user.type(own[0] as HTMLElement, "P1");
-    expect(rows(list), `"P1" leaves other options than P1 in the priority list`).toEqual(["P1"]);
-    await user.click(within(list).getByRole("option", { name: "P1" }));
+    await user.type(own[0] as HTMLElement, "P");
+    expect(rows(list), `"P" leaves Unset in the priority list`).toEqual(["P0", "P1", "P2", "✓P3"]);
+    await user.keyboard("1");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: 1 }, keyedAttempt)
     );
@@ -466,8 +479,8 @@ test("PriorityControl sends null for Unset and shows the muted tag", async () =>
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { priority: null }, keyedAttempt)
     );
-    expect(trigger()).toHaveAccessibleName(`${PRIORITY} Priority`);
-    expect(screen.getByText("Priority", { selector: "span" })).toBeTruthy();
+    expect(trigger()).toHaveAccessibleName(`${PRIORITY} No priority`);
+    expect(screen.getByText("No priority", { selector: "span" })).toBeTruthy();
     expect(screen.queryByText("P1", { selector: "span" })).not.toBeInTheDocument();
   } finally {
     unmount();
@@ -686,5 +699,228 @@ test("a priority the reader stopped says Retry asks again under its key, not tha
     unmount();
     queryClient.clear();
     patchIssue.mockRestore();
+  }
+});
+
+function renderDesign(
+  priority: IssuePriority | null,
+  options: { chevron?: boolean; compact?: boolean; urgentMark?: PriorityUrgentMark } = {}
+) {
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const seed = { ...details, priority, priority_from: null, resolved_priority: priority };
+  queryClient.setQueryData(detailKey, seed);
+  return render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <PriorityControl
+          issueKey={issue.key}
+          priority={issuePriority(seed)}
+          variant="design"
+          {...options}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+test("the design variant draws a ghost control: the bars and the level, or P0's square, and the chevron", () => {
+  for (const [priority, mark] of [
+    [1, "bars"],
+    [3, "bars"],
+    [0, "square"],
+  ] as const) {
+    const view = renderDesign(priority);
+    try {
+      const control = trigger();
+      expect(control.textContent).toBe(`P${priority}`);
+      expect(control.querySelectorAll("rect").length).toBe(mark === "square" ? 1 : 3);
+      expect(control.querySelectorAll("svg").length).toBe(2);
+      expect(view.container.querySelector(`[data-priority-control="${priority}"]`)).not.toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("P0 draws the bars where its page names them, and no chevron where the control asks nothing more", () => {
+  const view = renderDesign(0, { chevron: false, urgentMark: "bars" });
+  try {
+    const control = trigger();
+    expect(control.querySelectorAll("rect").length).toBe(3);
+    expect(control.querySelectorAll("svg").length).toBe(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("no priority reads No priority in the muted grey, hidden at every width in a compact head, its chevron below 768 px", () => {
+  const view = renderDesign(null, { compact: true });
+  try {
+    const control = trigger();
+    expect(control.textContent).toBe("No priority");
+    const words = within(control).getByText("No priority");
+    expect(words.className.split(" ")).toContain("hidden");
+    const chevron = control.querySelectorAll("svg")[1];
+    expect(chevron?.getAttribute("class")).toContain("max-md:hidden");
+    expect(view.container.querySelector('[data-priority-control="none"]')).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("every priority level's tag and badge are drawn in the one grey", () => {
+  const drawn = { badge: new Set<string>(), tag: new Set<string>() };
+  const colours = (element: Element | null) =>
+    Array.from(element?.classList ?? [])
+      .filter((name) => /^(bg|text)-/u.test(name) && !/^text-(xs|sm|base)$/u.test(name))
+      .sort()
+      .join(" ");
+  for (const level of [0, 1, 2, 3] as const) {
+    const priority = issuePriority({ ...details, priority: level });
+    const tag = render(
+      <MemoryRouter>
+        <PriorityTag priority={priority} />
+      </MemoryRouter>
+    );
+    const badge = render(<PriorityBadge priority={priority} />);
+    try {
+      drawn.tag.add(colours(tag.container.querySelector('[data-list-part="priority"]')));
+      drawn.badge.add(colours(badge.container.querySelector('[data-list-part="priority"] > span')));
+    } finally {
+      tag.unmount();
+      badge.unmount();
+    }
+  }
+  const grey = [badgeLow.bg, badgeLow.text].join(" ").split(" ").sort().join(" ");
+  expect({ badge: [...drawn.badge], tag: [...drawn.tag] }).toEqual({ badge: [grey], tag: [grey] });
+});
+
+test("the priority tag and reference badge use the same level-chip classes", () => {
+  const priority = issuePriority({ ...details, priority: 1 });
+  const tag = render(<PriorityTag priority={priority} />);
+  const badge = render(<PriorityBadge priority={priority} />);
+  try {
+    const tagChip = tag.container.querySelector('[data-list-form="tag"]');
+    const badgeChip = badge.container.querySelector('[data-list-form="badge"] > span');
+    if (tagChip === null || badgeChip === null) throw new Error("Priority chip is missing");
+    expect([...badgeChip.classList].sort()).toEqual([...tagChip.classList].sort());
+  } finally {
+    tag.unmount();
+    badge.unmount();
+  }
+});
+
+test("an unset priority's badge says No priority in the muted grey on no fill, unlike a level's tag", () => {
+  const none = renderControl({ seed: { ...details, priority: null, resolved_priority: null } });
+  try {
+    const words = screen.getByText("No priority", { selector: "span" });
+    const classes = Array.from(words.classList);
+    expect(classes.some((name) => name.startsWith("bg-"))).toBe(false);
+    expect(classes).toEqual(expect.arrayContaining(textMutedOnSurface.split(" ")));
+  } finally {
+    none.unmount();
+  }
+});
+
+test("PriorityEditor opens and closes with the page's own state and gives the focus back to the page's element", async () => {
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, priority: 0 });
+  function Page() {
+    const [open, setOpen] = useState(false);
+    const [card, setCard] = useState<HTMLElement | null>(null);
+    return (
+      <>
+        <button onClick={() => setOpen(true)} ref={setCard} type="button">
+          Card
+        </button>
+        <PriorityControl
+          issueKey={issue.key}
+          onOpenChange={setOpen}
+          open={open}
+          priority={issuePriority({ ...issue, priority: 2, resolved_priority: 2 })}
+          restoreFocusTo={() => card}
+        />
+      </>
+    );
+  }
+  const { unmount } = render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient()}>
+        <Page />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const user = userEvent.setup();
+  try {
+    const card = screen.getByRole("button", { name: "Card" });
+    await user.click(card);
+    const list = openPriorityList() as HTMLElement;
+    expect(rows(list)).toEqual(["Unset", "P0", "P1", "✓P2", "P3"]);
+    expect(
+      within(list)
+        .getAllByRole("option")
+        .map((option) => option.getAttribute("aria-keyshortcuts"))
+    ).toEqual([null, "0", "1", "2", "3"]);
+    await user.keyboard("{Escape}");
+    expect(openPriorityList()).toBeNull();
+    expect(card).toHaveFocus();
+    await user.click(card);
+    await user.keyboard("0");
+    await waitFor(() => expect(bodies(patchIssue)).toEqual([{ priority: 0 }]));
+    expect(card).toHaveFocus();
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+test("a held priority control does not open by the page, tells the page so, and an open list stays when the control becomes held", async () => {
+  const asked: boolean[] = [];
+  function Page({ held }: { held: boolean }) {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <button onClick={() => setOpen(true)} type="button">
+          Open
+        </button>
+        <output>{open ? "open" : "closed"}</output>
+        <PriorityControl
+          disabled={held}
+          issueKey={issue.key}
+          onOpenChange={(next) => {
+            asked.push(next);
+            setOpen(next);
+          }}
+          open={open}
+          priority={issuePriority({ ...issue, priority: 2, resolved_priority: 2 })}
+        />
+      </>
+    );
+  }
+  const client = new QueryClient();
+  const page = (held: boolean) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Page held={held} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const { rerender, unmount } = render(page(true));
+  const pressOpen = () => act(() => screen.getByRole("button", { name: "Open" }).click());
+  try {
+    pressOpen();
+    expect(openPriorityList()).toBeNull();
+    expect(asked).toEqual([false]);
+    expect(screen.getByRole("status")).toHaveTextContent("closed");
+    rerender(page(false));
+    expect(openPriorityList()).toBeNull();
+    pressOpen();
+    expect(openPriorityList()).not.toBeNull();
+    rerender(page(true));
+    expect(openPriorityList()).not.toBeNull();
+    expect(asked).toEqual([false]);
+  } finally {
+    unmount();
   }
 });

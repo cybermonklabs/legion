@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -112,6 +113,49 @@ func TestStatusChangeOfReadsTheEventsDispatchWrites(t *testing.T) {
 	})
 }
 
+func TestControllerStatusAuthorSurvivesLiveAndHistoryReads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, actor, changed, role string
+		want                       claim.Role
+	}{
+		{"controller status", "session-controller", "status", "controller", claim.RoleController},
+		{"unmarked status", "session-controller", "status", "", ""},
+		{"non-status edit", "session-controller", "title", "controller", ""},
+		{"the daemon's own session", dispatch.DaemonSession("LEGION-208"), "status", "controller", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw := json.RawMessage(fmt.Sprintf(`{"type":"issue.updated","issue_key":"LEGION-208","seq":2,
+				"actor":{"kind":"session","id":%q},
+				"payload":{"key":"LEGION-208","status":"backlog","changed":[%q],"status_role":%q}}`, tc.actor, tc.changed, tc.role))
+			var event dispatchEvent
+			if err := json.Unmarshal(raw, &event); err != nil {
+				t.Fatal(err)
+			}
+			var unread []string
+			live, err := decodeDispatchEvent(event, &unread)
+			if err != nil {
+				t.Fatal(err)
+			}
+			history, err := StatusChangeOf(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wantMove int64
+			if tc.want != "" {
+				wantMove = 2
+			}
+			if got := live.(DispatchIssue); got.Requester != tc.want || got.StatusMoveSeq != wantMove {
+				t.Errorf("live requester = %q at move %d, want %q at move %d", got.Requester, got.StatusMoveSeq, tc.want, wantMove)
+			}
+			if history.Requester != tc.want {
+				t.Errorf("history requester = %q, want %q", history.Requester, tc.want)
+			}
+		})
+	}
+}
+
 func TestStatusChangeOfRefusesAnEventItCannotDecode(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -129,74 +173,46 @@ func TestStatusChangeOfRefusesAnEventItCannotDecode(t *testing.T) {
 	}
 }
 
-func TestFirstStatusChangeIsTheFirstChangeOfTheDaemonOrOfAnotherActor(t *testing.T) {
-	t.Parallel()
-	session := func(id string) dispatch.Actor { return dispatch.Actor{Kind: "session", ID: id} }
-	byDaemon := func(seq int64) *StatusChange {
-		return &StatusChange{Seq: seq, Changed: true, Actor: session(capturedDaemonOfTheIssue), DaemonActor: true}
-	}
-	byOther := func(seq int64, id string) *StatusChange {
-		return &StatusChange{Seq: seq, Changed: true, Actor: session(id)}
-	}
-	for _, tc := range []struct {
-		name     string
-		file     string
-		from     int
-		byDaemon bool
-		want     *StatusChange
-	}{
-		{name: "the daemon's set-back after a session's close", file: "acme-3021-after-11.json", byDaemon: true, want: byDaemon(14)},
-		{name: "a session's close before the daemon's set-back", file: "acme-3021-after-11.json", want: byOther(13, capturedParentArchitect)},
-		{name: "the controller's close after the daemon's set-back", file: "acme-3021-after-11.json", from: 3, want: byOther(17, capturedController)},
-		{name: "no change of the daemon's after its set-back", file: "acme-3021-after-11.json", from: 3, byDaemon: true},
-		{name: "the daemon's set-back after a later controller's close", file: "acme-2766-after-21.json", byDaemon: true, want: byDaemon(24)},
-		{name: "a later controller's close", file: "acme-2766-after-21.json", want: byOther(23, capturedLaterController)},
-		{name: "no change of the daemon's in a log that moved blocked_by alone", file: "acme-2766-after-40.json", byDaemon: true},
-		{name: "no change of another actor's in a log that moved blocked_by alone", file: "acme-2766-after-40.json"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := FirstStatusChange(readDispatchEvents(t, tc.file)[tc.from:], tc.byDaemon)
-			if err != nil {
-				t.Fatalf("read the log: %v", err)
-			}
-			if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
-				t.Fatalf("FirstStatusChange(%s from #%d, byDaemon %v) = %+v, want %+v", tc.file, tc.from, tc.byDaemon, got, tc.want)
-			}
-		})
-	}
-
-	for _, daemon := range []bool{true, false} {
-		t.Run(fmt.Sprintf("an empty log, byDaemon %v", daemon), func(t *testing.T) {
-			if got, err := FirstStatusChange(nil, daemon); got != nil || err != nil {
-				t.Fatalf("FirstStatusChange(nil, %v) = %+v, %v; want nil, nil", daemon, got, err)
-			}
-		})
-	}
-}
-
-func TestFirstStatusChangeRefusesAnEventItCannotDecode(t *testing.T) {
-	t.Parallel()
-	unreadable := json.RawMessage(`{not json`)
-	for _, daemon := range []bool{true, false} {
-		t.Run(fmt.Sprintf("byDaemon %v", daemon), func(t *testing.T) {
-			events := append([]json.RawMessage{unreadable}, readDispatchEvents(t, "acme-3021-after-11.json")...)
-			if got, err := FirstStatusChange(events, daemon); got != nil || err == nil || !strings.Contains(err.Error(), "decode Dispatch event") {
-				t.Fatalf("FirstStatusChange over an unreadable first event = %+v, %v; want nil and StatusChangeOf's error", got, err)
-			}
-			events = append(readDispatchEvents(t, "acme-3021-after-11.json"), unreadable)
-			if got, err := FirstStatusChange(events, daemon); err != nil || got == nil || got.DaemonActor != daemon {
-				t.Fatalf("FirstStatusChange over a log whose unreadable event comes after its changes = %+v, %v; want the first change, byDaemon %v", got, err, daemon)
-			}
-		})
-	}
-}
-
 func statusLogEvent(seq int, typ, status, title string) json.RawMessage {
 	return logEvent(seq, typ, "user", fmt.Sprintf(`{"key":"LEGION-755","status":%q,"title":%q,"labels":["legion"]}`, status, title))
 }
 
 func approvalLogEvent(seq int) json.RawMessage {
 	return logEvent(seq, "artifact.approved", "user", `{"artifact_id":"art-1","version":1}`)
+}
+
+// TestNewestParkUpToReadsTheStatusTheIssueWasCreatedAt: an issue created at triage stands parked from
+// its creation, so its move to backlog is a move between two parked statuses and no park (Dispatch's
+// stopCauseOf), as existingHoldOf reads the log. An issue created at todo and moved to backlog is the
+// control: that move is the park.
+func TestNewestParkUpToReadsTheStatusTheIssueWasCreatedAt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, created string
+		want          int64
+	}{
+		{name: "created at triage, then moved to backlog", created: "triage"},
+		{name: "control: created at todo, then moved to backlog", created: "todo", want: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			events := []json.RawMessage{
+				statusLogEvent(1, "issue.created", tc.created, "an issue"),
+				logEvent(2, "issue.updated", "user", `{"key":"LEGION-755","status":"backlog","title":"an issue","labels":["legion"],"changed":["status"]}`),
+			}
+			park, _, err := NewestParkUpTo(events, "", 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got int64
+			if park != nil {
+				got = park.Seq
+			}
+			if got != tc.want {
+				t.Errorf("NewestParkUpTo of an issue %s = a park at %d, want %d (0 is none)", tc.name, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestStatusChangedAfterIsTheFirstLaterIssueEventOfAnotherStatus(t *testing.T) {

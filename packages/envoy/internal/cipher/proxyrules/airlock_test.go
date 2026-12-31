@@ -1395,6 +1395,88 @@ func TestCoversAndOutside(t *testing.T) {
 	}
 }
 
+func TestCoversExactPathsAndQueries(t *testing.T) {
+	prefix := Allow{Method: "GET", PathPrefix: "/v1/item"}
+	exact := Allow{Method: "GET", PathExact: "/v1/item"}
+	empty := Allow{Method: "GET", PathExact: "/v1/item", QueryExact: NewExactQuery("")}
+	query := Allow{Method: "GET", PathExact: "/v1/item", QueryExact: NewExactQuery("view=full")}
+	child := Allow{Method: "GET", PathExact: "/v1/item/details"}
+	adjacent := Allow{Method: "GET", PathExact: "/v1/items"}
+	malformed := Allow{Method: "GET", PathPrefix: "/v1", PathExact: "/v1/item"}
+	for _, c := range []struct {
+		name string
+		old  []Allow
+		row  Allow
+		want bool
+	}{
+		{"prefix covers an exact descendant", []Allow{prefix}, child, true},
+		{"prefix excludes an adjacent exact path", []Allow{prefix}, adjacent, false},
+		{"prefix covers a query restriction", []Allow{prefix}, query, true},
+		{"exact excludes a prefix at the same path", []Allow{exact}, prefix, false},
+		{"exact excludes a descendant", []Allow{exact}, child, false},
+		{"unrestricted query covers empty", []Allow{exact}, empty, true},
+		{"unrestricted query covers a specific query", []Allow{exact}, query, true},
+		{"empty query covers itself", []Allow{empty}, empty, true},
+		{"empty query excludes unrestricted", []Allow{empty}, exact, false},
+		{"specific query covers itself", []Allow{query}, query, true},
+		{"specific query excludes empty", []Allow{query}, empty, false},
+		{"specific query excludes unrestricted", []Allow{query}, exact, false},
+		{"malformed old row covers nothing", []Allow{malformed}, exact, false},
+		{"unrestricted list cannot cover a malformed row", nil, malformed, false},
+		{"empty old prefix covers nothing", []Allow{{Method: "GET"}}, exact, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := Covers(c.old, c.row); got != c.want {
+				t.Errorf("Covers(%+v, %+v) = %t, want %t", c.old, c.row, got, c.want)
+			}
+		})
+	}
+}
+
+func TestExactAllowRoutes(t *testing.T) {
+	for _, trial := range exactRouteTrials {
+		for _, onProfile := range []bool{false, true} {
+			scope := "kind"
+			if onProfile {
+				scope = "profile"
+			}
+			t.Run(scope+"/"+trial.name, func(t *testing.T) {
+				c := trial.caseFor(onProfile)
+				got := goAnswer(c)
+				wantReason := trial.refusal
+				if onProfile && wantReason == "not allowed by rule" {
+					wantReason = "not allowed by the profile's rule"
+				}
+				if got.Valid != !trial.invalid || got.Allow != (wantReason == "") || got.Reason != wantReason {
+					t.Fatalf("decision = valid %t, allow %t, reason %q, want valid %t and reason %q", got.Valid, got.Allow, got.Reason, !trial.invalid, wantReason)
+				}
+				if got.Allow {
+					if got.Rewrite == nil || len(got.Rewrite.Headers) != 1 || got.Rewrite.Headers[0][1] != "Bearer example-value" || got.Rewrite.Query != c.Request.Query {
+						t.Errorf("rewrite = %+v, want the replaced authorization and unchanged raw query", got.Rewrite)
+					}
+				} else if got.Rewrite != nil {
+					t.Errorf("refused call returned a rewrite %+v", got.Rewrite)
+				}
+			})
+		}
+	}
+}
+
+func TestExactAllowOperationUsesTheSameRoute(t *testing.T) {
+	scoped := Allow{Method: "POST", PathExact: "/v1/item", Operation: OperationQuery}
+	unscoped := Allow{Method: "POST", PathExact: "/v1/item", QueryExact: NewExactQuery("view=full")}
+	trial := exactRouteTrial{row: scoped, method: "POST", path: "/v1/item"}
+	c := trial.caseFor(false)
+	c.Rules.Kinds[0].Allow = append(c.Rules.Kinds[0].Allow, unscoped)
+	if got := Operation(c.Rules, c.Grant, c.Request); got != OperationQuery {
+		t.Errorf("Operation with no query = %q, want %q", got, OperationQuery)
+	}
+	c.Request.Query = "view=full"
+	if got := Operation(c.Rules, c.Grant, c.Request); got != "" {
+		t.Errorf("Operation on the unscoped route = %q, want no body check", got)
+	}
+}
+
 // anthropicCases are check k47's calls of the anthropic kind, for its two secrets: K, with no
 // profile and so no allow of its own, and N, whose profile's allow is the kind's three rows.
 // Each call carries the placeholder as a Bearer token in Authorization. The comparison fuzz test

@@ -362,13 +362,13 @@ func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 		Name:  vwsContainer,
 		Image: r.image,
 		Command: []string{
-			vwsdBinary, "pod", "--device", vwsDiskDevice, "--run", vwsRunDir, "--owner", owner,
+			VWSDBinary, "pod", "--device", vwsDiskDevice, "--run", vwsRunDir, "--owner", owner,
 			"--git-cache", l.virtual.GitCache, "--git-cache-ca-file", vwsGitCacheCAFile,
 			"--git-token-file", ProvisionDir + "/" + provisionTokenKey, "--repo", l.spec.Repository.String(),
 		},
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
 		StartupProbe: &corev1.Probe{
-			ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{vwsdBinary, "status", "--run", vwsRunDir}}},
+			ProbeHandler:     corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{VWSDBinary, "status", "--run", vwsRunDir}}},
 			PeriodSeconds:    1,
 			FailureThreshold: 120,
 		},
@@ -640,10 +640,19 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 	if l.spec.IssueTrailer != "" {
 		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
 	}
-	if l.reviewRole() && l.spec.ReviewHead != "" {
+	if l.spec.ReviewHead != "" {
 		review = []corev1.EnvVar{
 			{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
 			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},
+		}
+		if l.spec.ReviewBaseRef != "" {
+			review = append(review, corev1.EnvVar{Name: workspace.ReviewBaseRefEnv, Value: l.spec.ReviewBaseRef})
+		}
+		if l.spec.ReviewComparison != "" && l.spec.ReviewsRecordedCommits() {
+			review = append(review, corev1.EnvVar{Name: workspace.ReviewComparisonEnv, Value: l.spec.ReviewComparison})
+		}
+		if l.spec.ReviewCheckoutOnly {
+			review = append(review, corev1.EnvVar{Name: workspace.ReviewCheckoutOnlyEnv, Value: "1"})
 		}
 	}
 	return slices.Concat(

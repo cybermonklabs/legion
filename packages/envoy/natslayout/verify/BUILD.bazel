@@ -27,8 +27,10 @@ go_test(
     name = "verify_test",
     size = "small",
     srcs = [
+        "native_buckets_test.go",
         "scan_test.go",
         "verify_test.go",
+        "writer_accounts_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy:go.mod",  # keep
@@ -37,11 +39,13 @@ go_test(
     embed = [":verify"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/topology",
+        "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//require",
     ],
 )

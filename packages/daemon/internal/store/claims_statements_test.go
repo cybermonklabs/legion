@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,9 +17,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const planSeed = `update issues set generation = 1 where key in ('LEGION-5', 'LEGION-9', 'LEGION-41');
@@ -43,19 +45,19 @@ insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, 
 	('legion-legion-legion-7-implementer', 'delivery-kept', 'the task', now(), now());
 insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
 	('LEGION-41', 1, 1, 'owner', 'doc-legion-41', 'legion-legion-legion-41-architect', now());
-insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, step_wait, step_wait_since) values
-	('LEGION-41', 1, 'a', 1, 'Build the part.', 'running', 'step', 1, '', null),
-	('LEGION-41', 1, 'b', 1, 'Test the part.', 'running', 'step', 1, 'agent', now()),
-	('LEGION-41', 1, 'c', 1, 'Ship the part.', 'running', 'step', 1, '', null);
-insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
-	('LEGION-41', 1, 'a', 1, 'implementer', 'implementation', 'impl', 'implementer'),
-	('LEGION-41', 1, 'a', 2, 'acceptance', 'review', 'owner', ''),
-	('LEGION-41', 1, 'b', 1, 'implementer', 'implementation', 'impl', 'implementer'),
-	('LEGION-41', 1, 'b', 2, 'acceptance', 'review', 'owner', ''),
-	('LEGION-41', 1, 'c', 1, 'implementer', 'implementation', '', 'implementer-2'),
-	('LEGION-41', 1, 'c', 2, 'acceptance', 'review', 'owner', '');
+insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, progress, step_wait, step_wait_since) values
+	('LEGION-41', 1, 'a', 1, 'Build the part.', 'running', 'step', row(1, '{}'::integer[], 0), '', null),
+	('LEGION-41', 1, 'b', 1, 'Test the part.', 'running', 'step', row(1, '{}'::integer[], 0), 'agent', now()),
+	('LEGION-41', 1, 'c', 1, 'Ship the part.', 'running', 'step', row(1, '{}'::integer[], 0), '', null);
+insert into retained_task_roles (issue, generation, task, member, role, type, agent_key, agent) values
+	('LEGION-41', 1, 'a', row(1, false), 'implementer', 'implementation', 'impl', 'implementer'),
+	('LEGION-41', 1, 'a', row(2, false), 'acceptance', 'review', 'owner', ''),
+	('LEGION-41', 1, 'b', row(1, false), 'implementer', 'implementation', 'impl', 'implementer'),
+	('LEGION-41', 1, 'b', row(2, false), 'acceptance', 'review', 'owner', ''),
+	('LEGION-41', 1, 'c', row(1, false), 'implementer', 'implementation', '', 'implementer-2'),
+	('LEGION-41', 1, 'c', row(2, false), 'acceptance', 'review', 'owner', '');
 insert into plan_key_names (issue, name, agent_key, generation) values ('LEGION-41', 'implementer', 'impl', 1);
-insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
+insert into step_starts (issue, generation, task, kind, attempt.place, attempt.starts, claim, started_at, run, record, entry, branch, role)
 	select 'LEGION-41', 1, r.task, 'step', 1, 1, 'legion-legion-legion-41-' || r.agent, timestamptz '2026-12-09T10:00:00Z', 'open',
 		jsonb_build_object('task', r.task, 'kind', 'step', 'step', 1, 'generation', 1), 0, 'legion/LEGION-41',
 		step_run_role('LEGION-41', 1, r.task, 'step', 1)
@@ -64,7 +66,7 @@ analyze claims;
 analyze issues;
 analyze issue_plans;
 analyze plan_tasks;
-analyze plan_steps`
+analyze retained_task_roles`
 
 const (
 	planLive       = pgplan.FixtureLive + 3
@@ -135,19 +137,82 @@ func newWriteFixture(t *testing.T, seeds ...string) *planFixture {
 	t.Helper()
 	template := migratedStoreTemplate.Clone(t, "legion_store_plan_writes")
 	seedDatabase(t, template, seeds...)
+	roomy(t, template)
+	return onCopiesOf(t, template)
+}
+
+func newRetireFixture(t *testing.T) *planFixture {
+	t.Helper()
+	template := migratedStoreTemplate.Clone(t, "legion_store_plan_writes")
+	seedDatabase(t, template, pgplan.ClaimsFixture)
+	holdTransaction(t, emptyDatabase(t), "select pg_current_xact_id()")
+	release := holdTransaction(t, template, "select pg_current_snapshot()")
+	seedDatabase(t, template, retireSeed)
+	roomy(t, template)
+	if kept, rewritten := keptClaimVersions(t, template); rewritten == 0 || kept != rewritten {
+		t.Fatalf("the template keeps %d replaced versions of claims after Roomy, and LEGION-7 has %d claims; want one replaced version "+
+			"of each of LEGION-7's claims, and at least one claim: the held transactions did not keep what retireSeed replaced", kept, rewritten)
+	}
+	release()
+	return onCopiesOf(t, template)
+}
+
+func roomy(t *testing.T, template string) {
+	t.Helper()
 	pool, err := pgxpool.New(context.Background(), template)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer pool.Close()
 	pgplan.Roomy(t, pool, "claims")
-	pool.Close()
+}
+
+func holdTransaction(t *testing.T, dsn, statement string) func() {
+	t.Helper()
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		pool.Close()
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() {
+		_ = tx.Rollback(ctx)
+		pool.Close()
+	})
+	t.Cleanup(release)
+	if _, err := tx.Exec(ctx, statement); err != nil {
+		t.Fatalf("%s in the held transaction: %v", statement, err)
+	}
+	return release
+}
+
+func keptClaimVersions(t *testing.T, dsn string) (kept, rewritten int64) {
+	t.Helper()
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := pool.QueryRow(context.Background(), `select pg_stat_get_dead_tuples('claims'::regclass),
+		(select count(*) from claims where issue = 'LEGION-7')`).Scan(&kept, &rewritten); err != nil {
+		t.Fatalf("read the dead versions of claims: %v", err)
+	}
+	return kept, rewritten
+}
+
+func onCopiesOf(t *testing.T, template string) *planFixture {
+	t.Helper()
 	meter := pgplan.New(t, "claims", writesOnCopiesOf(template))
-	return &planFixture{st: meteredStore(t, pgplan.Copy(t, template), meter), meter: meter}
+	return &planFixture{st: meteredStore(t, vacuumedCopy(t, template), meter), meter: meter}
 }
 
 func writesOnCopiesOf(template string) pgplan.Option {
 	return pgplan.WritesOn(func(tb testing.TB) *pgxpool.Pool {
-		config, err := pg.PoolConfig(pgplan.Copy(tb, template))
+		config, err := pg.PoolConfig(vacuumedCopy(tb, template))
 		if err != nil {
 			tb.Fatal(err)
 		}
@@ -160,13 +225,38 @@ func writesOnCopiesOf(template string) pgplan.Option {
 	})
 }
 
+func vacuumedCopy(tb testing.TB, template string) string {
+	tb.Helper()
+	copied := pgplan.Copy(tb, template)
+	pool, err := pgxpool.New(context.Background(), copied)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	defer pool.Close()
+	ctx := testwait.Context(tb)
+	var kept int64
+	if !testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
+		if _, err := pool.Exec(ctx, "vacuum (index_cleanup on) claims"); err != nil {
+			tb.Fatalf("vacuum claims in the copy of the template: %v", err)
+		}
+		if err := pool.QueryRow(ctx, "select pg_stat_get_dead_tuples('claims'::regclass)").Scan(&kept); err != nil {
+			tb.Fatalf("read the replaced versions of claims that the vacuum kept: %v", err)
+		}
+		return kept == 0
+	}) {
+		tb.Fatalf("the copy of the template keeps %d replaced versions of claims after 30 s of vacuums", kept)
+	}
+	return copied
+}
+
 func (f *planFixture) inTx(ctx context.Context, body func(ctx context.Context, tx pgx.Tx) error) error {
 	return Transact(ctx, f.st.pool, body)
 }
 
 type planBound struct {
 	pgplan.Bound
-	claimsMayBePruned bool
+	claimsMayBePruned     bool
+	independentScanBounds bool
 }
 
 type planRow struct {
@@ -232,6 +322,11 @@ func runPlanRows(t *testing.T, f *planFixture, rows []planRow) []string {
 			for i, statement := range statements {
 				key := row.keys[min(i, len(row.keys)-1)]
 				pgplan.Require(t, key, statement, "claims", row.bounds[i].Bound)
+				if row.bounds[i].independentScanBounds {
+					for _, measured := range statement.Measured {
+						requireIndependentClaimScans(t, key, measured, row.bounds[i].Scans)
+					}
+				}
 				if row.bounds[i].SeqRows == 0 && len(row.bounds[i].Scans) > 0 {
 					for _, measured := range statement.Measured {
 						if len(pgplan.IndexScans(t, measured.Plan, "claims")) == 0 {
@@ -250,6 +345,25 @@ func runPlanRows(t *testing.T, f *planFixture, rows []planRow) []string {
 		})
 	}
 	return keys
+}
+
+func requireIndependentClaimScans(t *testing.T, key string, measured pgplan.Measurement, bounds []pgplan.Scan) {
+	t.Helper()
+	scans := pgplan.IndexScans(t, measured.Plan, "claims")
+	for _, bound := range bounds {
+		var read float64
+		var found bool
+		for _, scan := range scans {
+			if scan.Index == bound.Index && scan.Loops > 0 {
+				found = true
+				read += scan.Loops * (scan.Rows + scan.RowsRemovedByFilter + scan.RowsRemovedByIndexRecheck)
+			}
+		}
+		if !found || read > float64(bound.Rows) {
+			t.Errorf("%s: %s plan read %g rows through %s (present: %t); want that scan present and at most %d rows\n%s",
+				key, measured.Form, read, bound.Index, found, bound.Rows, pgplan.Outline(t, measured.Plan))
+		}
+	}
 }
 
 type inventoryLine struct {
@@ -297,7 +411,7 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	var keys []string
 	t.Run("the fixture", func(t *testing.T) {
-		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed), fixtureRows(t))...)
+		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed), fixtureRows())...)
 	})
 	t.Run("the project fixture", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ProjectFixture), projectRows())...)
@@ -307,6 +421,10 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	})
 	t.Run("the launches", func(t *testing.T) {
 		keys = append(keys, runPlanRows(t, newPlanFixture(t, pgplan.ClaimsFixture, planSeed, launchSeed), launchReplayRows())...)
+	})
+	// The close needs a seed of its own: planSeed pauses the project, and a paused project's bundles retire nothing.
+	t.Run("the boot's retirement", func(t *testing.T) {
+		keys = append(keys, runPlanRows(t, newRetireFixture(t), retireRows())...)
 	})
 	if t.Failed() {
 		return
@@ -320,7 +438,31 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 
 func outOfWorkflow(status string) bool { return status == "done" }
 
-func fixtureRows(t *testing.T) []planRow {
+// retireSeed is a close of LEGION-7 that the boot retires into an issue suspension: its claims' turns are over, its
+// queued hook prompt names a claim that waits for a pod, and an earlier suspension stands beside live claims, so that
+// every read of claims in the statement runs.
+const retireSeed = `update claims set activity_at = now() where issue = 'LEGION-7';
+insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+	('issue_bundle', 'LEGION-7', '{"tree":"LEGION-5","generation":0,"treeGeneration":0,"closeRoles":["architect","implementer"]}', 0, now(), ''),
+	('hook_prompt', 'LEGION-7', '{"role":"implementer"}', 0, now(), ''),
+	('issue_suspend', 'LEGION-7', '{"tree":"LEGION-5","generation":0,"treeGeneration":0}', 0, now(), '');
+analyze claims`
+
+func retireRows() []planRow {
+	return []planRow{
+		one("internal/store Store.RetireObsoleteWorkAtBoot 1", scans(byTokenScan(), byIssueScan(5)), func(ctx context.Context, f *planFixture) error {
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				queued, err := tx.Exec(ctx, queueSandboxCheckCloses, "legion")
+				if err == nil && queued.RowsAffected() != 1 {
+					err = fmt.Errorf("the close queued %d rows, want its one issue suspension", queued.RowsAffected())
+				}
+				return err
+			})
+		}),
+	}
+}
+
+func fixtureRows() []planRow {
 	at := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	records := func(f *planFixture) *PodRecords { return &PodRecords{store: f.st, project: "legion"} }
 	tx := func(body func(ctx context.Context, tx pgx.Tx, f *planFixture) error) func(ctx context.Context, f *planFixture) error {
@@ -329,8 +471,6 @@ func fixtureRows(t *testing.T) []planRow {
 		}
 	}
 	kept := []byte(`{"decisions": [{"ref": "r-1", "at": "2026-12-05T00:00:00Z", "issue": "LEGION-7", "decision": "approve", "actor": "sami"}], "approved": 1, "latest": 2}`)
-	const pod = "pod-plan"
-	noReader := noReaderDeclineOf(t, planIssue, pod, at, PodReleaseLeftPodClose)
 	return []planRow{
 		one("internal/store ClaimTx 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 			_, err := ClaimTx(ctx, tx, planToken)
@@ -422,6 +562,10 @@ func fixtureRows(t *testing.T) []planRow {
 			_, err := f.st.IssuesClaimsTx(ctx, tx, "legion", []string{planIssue, "LEGION-41"})
 			return err
 		})),
+		one("internal/store Store.IssuesClaimsTx 1", byIssue(7), tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
+			_, err := f.st.ShownIssuesTx(ctx, tx, "legion", "LEGION", []string{planIssue, "LEGION-41"}, at)
+			return err
+		})),
 		one("internal/store Store.IssueRunsElsewhere 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.IssueRunsElsewhere(ctx, "legion", planIssue, planTree)
 			return err
@@ -436,10 +580,6 @@ func fixtureRows(t *testing.T) []planRow {
 				return err
 			},
 		},
-		one("internal/store Store.LeftPodTurned 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.LeftPodTurned(ctx, "legion", planIssue, at)
-			return err
-		}),
 		one("internal/store Store.LeftPods 1", byIssue(planProbed), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.LeftPods(ctx, "legion", "legion", []string{"done"})
 			return err
@@ -452,14 +592,10 @@ func fixtureRows(t *testing.T) []planRow {
 			_, err := f.st.LiveClaimsTx(ctx, tx, "legion")
 			return err
 		})),
-		one("internal/store Store.MergedHeads 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.MergedHeads(ctx, "legion", planIssue)
-			return err
-		}),
 		one("internal/store Store.RecordClaimsTx 1",
-			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: planLive}, byIssueScan(3)),
+			scans(byIssueScan(3), byTokenScan(), byTokenScan()),
 			tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
-				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", "LEGION", time.Now().UTC(), []string{"LEGION-44", "LEGION-46"})
+				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", "LEGION", time.Now().UTC(), []string{"LEGION-44", "LEGION-46"}, []claim.Token{planToken})
 				return err
 			})),
 		one("internal/store Store.TreeLiveClaims 1",
@@ -492,15 +628,10 @@ func fixtureRows(t *testing.T) []planRow {
 			_, err := liveClaimsOf(ctx, tx, "legion", true)
 			return err
 		})),
-		{
-			keys:   []string{"internal/store lockedClaim 1", "internal/store lockedClaim 2"},
-			bounds: []planBound{{Bound: byToken()}, {Bound: byIssue(0)}},
-			call: tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-				_, err := lockedClaim(ctx, tx, supervise.Claim{Token: "legion-legion-legion-999-implementer", Project: "legion", Issue: "LEGION-999"},
-					&statePublication{project: "LEGION"})
-				return err
-			}),
-		},
+		one("internal/store lockedClaim 1", byToken(), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
+			_, err := lockedClaim(ctx, tx, supervise.Claim{Token: "legion-legion-legion-999-implementer", Project: "legion", Issue: "LEGION-999"})
+			return err
+		})),
 		one("internal/store pendingTreeClaims 1",
 			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project", "tree"}, Rows: planTreeLive}),
 			tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
@@ -515,41 +646,16 @@ func fixtureRows(t *testing.T) []planRow {
 				return err
 			}),
 		},
-		one("internal/store Store.PodKeepOf 1", byAgentTokens(2), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.PodKeepOf(ctx, "legion", "LEGION-41")
-			return err
-		}),
-		one("internal/store Store.PlanAgents 1", byAgentTokens(2), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.PlanAgents(ctx, "legion", "LEGION-41")
-			return err
-		}),
-		one("internal/store recordDecline 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			_, err := recordDecline(ctx, tx, "legion", planIssue, noReader)
-			return err
-		})),
-		one("internal/store Store.ConfirmPodRelease 1", byIssue(5), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: planIssue, PodUID: pod,
-				By: PauseActor{Kind: PauseByOperator}, Reason: "the plan rows"})
-			return err
-		}),
-		one("internal/store confirmationHolds 1", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			_, err := confirmationHolds(ctx, tx, "legion", planIssue, pod, PodReleaseConfirmation{PodUID: pod})
-			return err
-		})),
-		one("internal/store recordDecline 2", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			_, err := recordDecline(ctx, tx, "legion", planIssue, IdleReleaseDecline{At: at, Role: claim.RoleImplementer, Reason: pods.DeclineWorkspaceUnread})
-			return err
-		})),
-		one("internal/store recordDecline 4", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			_, err := recordDecline(ctx, tx, "legion", "LEGION-8", IdleReleaseDecline{At: at, Role: claim.RoleImplementer,
-				Reason: pods.DeclineUnpushedWork, Head: "head-1", Commits: 1, Changed: true})
-			return err
-		})),
-		one("internal/store recordDecline 3", byIssue(5), tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
-			_, err := recordDecline(ctx, tx, "legion", "LEGION-8", IdleReleaseDecline{At: at, Role: claim.RoleImplementer,
-				Reason: pods.DeclineUnpushedWork, Head: "head-1", Commits: 1, Changed: true})
-			return err
-		})),
+		{
+			keys: []string{"internal/store Store.PlanAgents 1"},
+			// Two retained agent tokens and two claims of LEGION-41 are separate reads.
+			bounds: []planBound{{Bound: scans(pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: 2}, byIssueScan(2)),
+				independentScanBounds: true}},
+			call: func(ctx context.Context, f *planFixture) error {
+				_, err := f.st.PlanAgents(ctx, "legion", "LEGION-41")
+				return err
+			},
+		},
 		one("internal/store projectReleaseStopSet 1", liveOf(planLive), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.ProjectReleaseStopSet(ctx, "legion")
 			return err
@@ -565,6 +671,12 @@ func projectRows() []planRow {
 		pgplan.Scan{Index: "claims_issue_lifecycle", Key: []string{"issue", "project"}, Rows: pgplan.ProjectLegion},
 		pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: pgplan.ProjectLegion})
 	return []planRow{
+		one("internal/store Store.EveryShownIssueTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := f.st.EveryShownIssueTx(ctx, tx, "legion", "LEGION", time.Now().UTC())
+				return err
+			})
+		}),
 		one("internal/store Store.ShownClaimsPage 1", shown, func(ctx context.Context, f *planFixture) error {
 			_, _, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", ClaimsPageLimit)
 			return err
@@ -613,6 +725,16 @@ func writeRows() []planRow {
 		c := tmuxClaim("legion-legion-legion-48-implementer")
 		c.Tree, c.Issue = "LEGION-48", "LEGION-48"
 		return c, nil
+	}
+	noLaunch := SavedTaskLaunch{
+		TaskLaunch:      claim.TaskLaunch{Issue: "LEGION-8", Task: "build", Attempt: "00000000-0000-4000-8000-000000000001", Launch: 1},
+		TaskLaunchProof: claim.TaskLaunchProof{TeamRun: "00000000-0000-4000-8000-000000000002", BindingID: "00000000-0000-4000-8000-000000000003"},
+	}
+	unlessCustodyChanged := func(err error) error {
+		if errors.Is(err, ErrTaskCustodyChanged) {
+			return nil
+		}
+		return err
 	}
 	return []planRow{
 		{
@@ -663,6 +785,16 @@ func writeRows() []planRow {
 		one("internal/store Store.PutClaimActivity 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.PutClaimActivity(ctx, planToken, 0, claim.SessionActivity{At: at})
 			return err
+		}),
+		one("internal/store Store.ClearUnstartedTaskProcess 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			return unlessCustodyChanged(f.st.ClearUnstartedTaskProcess(ctx, noLaunch, 1))
+		}),
+		one("internal/store Store.FollowTaskSession 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.FollowTaskSession(ctx, noLaunch)
+			return unlessCustodyChanged(err)
+		}),
+		one("internal/store Store.EndLostTaskSession 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			return unlessCustodyChanged(f.st.EndLostTaskSession(ctx, noLaunch, at))
 		}),
 		one("internal/store Store.PutClaimStep 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.PutClaimStep(ctx, planToken, supervise.StepRecord{At: at, Tool: "bash", CallID: "call-1", StartedAt: at})

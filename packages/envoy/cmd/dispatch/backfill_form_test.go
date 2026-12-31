@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -122,7 +124,7 @@ func leaveAnswerUnsettled(t *testing.T, database *store.Store, written string) s
 		}
 		change := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{"East"}, At: at})
 		change.Who, change.At = alice, at
-		ask, err := asks.Settle(ctx, tx, askID, change)
+		ask, err := asks.SettleAtOnce(ctx, tx, askID, change)
 		if err != nil {
 			return err
 		}

@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -13,13 +12,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func splitReceipt(t *testing.T, id int64, delivery string, epoch int64, rawSeq, receiptSeq uint64, receiptEpoch int64) Raw {
@@ -59,7 +58,7 @@ func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 			t.Errorf("receipt with missing stream identity: %+v, want receipt refusal", r)
 		}
 	}
-	raw.Stream = bus.Stream
+	raw.Stream = testnatsstream.NotificationsStream
 	if r := applyCommitted(t, pool, NewRegistry(), raw)[0]; r.Refused != RefusedSubject {
 		t.Errorf("dedicated receipt on notification transport: %+v, want subject refusal", r)
 	}
@@ -67,18 +66,28 @@ func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 
 func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	t.Parallel()
+	recoverDedicatedLoss(t, false)
+}
+
+func TestALostRangeWithoutItsSettledReceiptsEndsTheSame(t *testing.T) {
+	t.Parallel()
+	recoverDedicatedLoss(t, true)
+}
+
+func recoverDedicatedLoss(t *testing.T, discard bool) {
+	t.Helper()
 	ctx := t.Context()
 	pool := storetest.Open(t).Pool
 	_, url := testnats.Start(t)
-	client := bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")))...)
+	client := envoybustest.TestClient(t, url, envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
 	js, err := client.Connection().JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatal(err)
 	}
-	cfg := bus.StreamConfig()
+	cfg := envoybustest.StreamConfig()
 	cfg.Replicas, cfg.MaxBytes = 1, 1<<20
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
@@ -109,7 +118,8 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 		epoch int64
 		seq   uint64
 	}{{91, "lost-first", copyInfo.Epoch, 5}, {91, "lost-same-object", copyInfo.Epoch, 6},
-		{92, "old-incarnation", copyInfo.Epoch - 1, 7}, {93, "still-present", copyInfo.Epoch, 9}} {
+		{92, "old-incarnation", copyInfo.Epoch - 1, 7}, {93, "still-present", copyInfo.Epoch, 9},
+		{94, "applied-in-the-range", copyInfo.Epoch, 7}} {
 		raw := splitReceipt(t, row.id, row.guid, row.epoch, row.seq, uint64(len(raws)+1), receiptInfo.Epoch)
 		if ack, err := js.Publish(raw.Subject, raw.Data); err != nil || ack.Sequence != raw.StreamSeq {
 			t.Fatalf("store receipt %s: %v, %v", row.guid, ack, err)
@@ -134,7 +144,7 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers(), RawStream: cievidence.CopiesStream}, nil)
+	step := NewRepairStep(pool, &lanerepair.Publisher{Bus: client, GitHub: app.client, Readers: Readers()}, nil)
 	pass := func(want int32) {
 		t.Helper()
 		if err := step.recoverLoss(githubreads.WithBudget(ctx, step.readsPerPass())); err != nil {
@@ -150,8 +160,16 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 		}
 	}
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
-		values ($1,0,$2,4,now(),now())`, bus.DispatchCIDurable, copyInfo.Epoch); err != nil {
+		values ($1,0,$2,4,now(),now())`, envoybustest.DispatchCIDurable, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ('applied-in-the-range', 'ci_check_run')`); err != nil {
+		t.Fatal(err)
+	}
+	if discard {
+		if discarded, err := DiscardSettledReceipts(ctx, pool, time.Now().Add(-time.Hour)); err != nil || discarded != 1 {
+			t.Fatalf("discarded %d settled receipts, %v; want 1", discarded, err)
+		}
 	}
 	pass(0) // Receipt debt alone does not prove a raw loss.
 	if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 8}); err != nil {
@@ -162,7 +180,7 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 		t.Fatalf("purge left copy state %+v, %v; want first sequence 8", stream, err)
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		_, err := CaptureCILoss(ctx, tx, bus.DispatchCIDurable, copyInfo.Epoch, 4, receiptInfo.Now, stream)
+		_, err := CaptureCILoss(ctx, tx, envoybustest.DispatchCIDurable, copyInfo.Epoch, 4, receiptInfo.Now, stream)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -184,22 +202,29 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	}
 	pass(0) // The broker has caught up, but the durable receipt checkpoint has not.
 	consumer, err := client.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
-	if err != nil || consumer.AckFloorStreamSeq != 4 {
+	if err != nil || consumer.AckFloorStreamSeq != uint64(len(raws)) {
 		t.Fatalf("receipt durable before recording checkpoint: %+v, %v", consumer, err)
 	}
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at,consumer_created)
-		values ($1,0,$2,4,now(),now(),$3)`, cievidence.ReceiptsDurable, receiptInfo.Epoch, consumer.Created); err != nil {
+		values ($1,0,$2,$4,now(),now(),$3)`, cievidence.ReceiptsDurable, receiptInfo.Epoch, consumer.Created, len(raws)); err != nil {
 		t.Fatal(err)
 	}
 	pass(0) // A notification checkpoint cannot authorize a dedicated copy repair, even at the same epoch and sequence.
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
-		values ($1,0,$2,4,now(),now())`, bus.DispatchCICopiesPosition, copyInfo.Epoch); err != nil {
+		values ($1,0,$2,4,now(),now())`, envoybustest.DispatchCICopiesPosition, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
+	}
+	if err := step.recoverLoss(githubreads.WithBudget(ctx, 0)); err != nil {
+		t.Fatal(err)
+	}
+	var claims int
+	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where claimed_through > 0`).Scan(&claims); err != nil || claims != 0 || reads.Load() != 0 {
+		t.Fatalf("a read with no budget left %d claims and sent %d reads (%v), want its claim released and nothing sent", claims, reads.Load(), err)
 	}
 	pass(1)
 	pass(1)
 	var data []byte
-	answer, err := js.GetMsg(bus.Stream, 1)
+	answer, err := js.GetMsg(testnatsstream.NotificationsStream, 1)
 	if err == nil {
 		data = answer.Data
 	}
@@ -212,7 +237,7 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 		t.Fatalf("repair answer has %+v, %v; want copy boundary epoch %d, sequence 9", r, err, copyInfo.Epoch)
 	}
 	msg := envelopeRaw(t, envelope, copyInfo.Epoch+100, 1)
-	msg.Stream = bus.Stream
+	msg.Stream = testnatsstream.NotificationsStream
 	decoded, err := Decode(msg)
 	if err != nil {
 		t.Fatal(err)
@@ -225,6 +250,10 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	var answered int
 	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 2 {
 		t.Fatalf("settled %d receipt debts (err=%v), want both lost copies of the one read object", answered, err)
+	}
+	var phase, reason string
+	if err := pool.QueryRow(ctx, `select phase, unknown_reason from ci_loss_recovery`).Scan(&phase, &reason); err != nil || phase != "ready" || reason != "" {
+		t.Fatalf("the lost range ended %s %q, %v; want ready", phase, reason, err)
 	}
 }
 
@@ -245,7 +274,7 @@ func TestRecordedPurgeRequiresLostCopyPrefix(t *testing.T) {
 			t.Fatalf("recovery ranges = %d (err=%v), want %d", got, err, want)
 		}
 	}
-	stream := bus.NotificationStreamState{Epoch: 701, FirstSeq: 5, LastSeq: 8, Now: now}
+	stream := envoybustest.NotificationStreamState{Epoch: 701, FirstSeq: 5, LastSeq: 8, Now: now}
 	if err := step.captureRecordedPurges(ctx, stream); err != nil {
 		t.Fatal(err)
 	}
@@ -277,8 +306,8 @@ func TestDedicatedLossRefusesAnUncoveredReceiptWindow(t *testing.T) {
 		values (701,5,7,8,$1,$2,'waiting') returning id`, earliest, now).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	ready, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: 701, first: 5, last: 7, earliest: earliest, phase: "waiting"}, receiptCoverage{
-		stream: bus.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
+	ready, err := step.dedicatedReceiptsReady(ctx, lossCursor{id: id, epoch: 701, first: 5, last: 7, earliest: earliest}, receiptCoverage{
+		stream: envoybustest.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(),
 			FirstSeq: 2, LastSeq: 4, FirstTime: now.Add(-time.Minute), Now: now},
 		caughtUp: true,
 	})
@@ -301,23 +330,24 @@ func TestDedicatedLossRechecksCoverageAfterAnotherOutage(t *testing.T) {
 	step := &RepairStep{Pool: pool}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	earliest := now.Add(-time.Hour)
-	c := lossCursor{epoch: 701, first: 5, last: 7, earliest: earliest, phase: "waiting"}
+	c := lossCursor{epoch: 701, first: 5, last: 7, earliest: earliest}
+	var phase string
 	if err := pool.QueryRow(ctx, `insert into ci_loss_recovery
 		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
 		values (701,5,7,8,$1,$2,'waiting') returning id`, earliest, now).Scan(&c.id); err != nil {
 		t.Fatal(err)
 	}
 	first := receiptCoverage{
-		stream:   bus.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(), FirstSeq: 1, LastSeq: 1, Now: now},
+		stream:   envoybustest.NotificationStreamState{Epoch: now.Add(-2 * time.Hour).UnixMicro(), FirstSeq: 1, LastSeq: 1, Now: now},
 		caughtUp: true, coveredAt: now,
 	}
 	if ready, err := step.dedicatedReceiptsReady(ctx, c, first); err != nil || !ready {
 		t.Fatalf("first receipt window should be covered: ready=%t, %v", ready, err)
 	}
 	if err := pool.QueryRow(ctx, `select phase, receipt_covered_at, receipt_covered_epoch from ci_loss_recovery where id=$1`, c.id).
-		Scan(&c.phase, &c.receiptThrough, &c.receiptEpoch); err != nil || c.phase != "ready" ||
+		Scan(&phase, &c.receiptThrough, &c.receiptEpoch); err != nil || phase != "ready" ||
 		!c.receiptThrough.Equal(now) || c.receiptEpoch != first.stream.Epoch {
-		t.Fatalf("first proof not recorded: %s/%v/%d (%v)", c.phase, c.receiptThrough, c.receiptEpoch, err)
+		t.Fatalf("first proof not recorded: %s/%v/%d (%v)", phase, c.receiptThrough, c.receiptEpoch, err)
 	}
 	after := first
 	after.stream.FirstSeq, after.stream.LastSeq = 2, 2
@@ -327,8 +357,8 @@ func TestDedicatedLossRechecksCoverageAfterAnotherOutage(t *testing.T) {
 	if ready, err := step.dedicatedReceiptsReady(ctx, c, after); err != nil || ready {
 		t.Fatalf("a second outage lost overlap with the first receipt window: ready=%t, %v", ready, err)
 	}
-	if err := pool.QueryRow(ctx, `select phase from ci_loss_recovery where id=$1`, c.id).Scan(&c.phase); err != nil || c.phase != "unknown" {
-		t.Fatalf("range is %s (%v), want unknown", c.phase, err)
+	if err := pool.QueryRow(ctx, `select phase from ci_loss_recovery where id=$1`, c.id).Scan(&phase); err != nil || phase != "unknown" {
+		t.Fatalf("range is %s (%v), want unknown", phase, err)
 	}
 }
 
@@ -341,14 +371,14 @@ func TestDedicatedLossRejectsAReplacementReceiptStream(t *testing.T) {
 	lossAt, coveredAt := now.Add(-time.Hour), now.Add(-time.Minute)
 	original := now.Add(-2 * time.Hour).UnixMicro()
 	replacement := now.Add(-90 * time.Minute).UnixMicro()
-	c := lossCursor{epoch: 701, first: 5, last: 7, earliest: lossAt, phase: "ready", receiptThrough: coveredAt, receiptEpoch: original}
+	c := lossCursor{epoch: 701, first: 5, last: 7, earliest: lossAt, receiptThrough: coveredAt, receiptEpoch: original}
 	if err := pool.QueryRow(ctx, `insert into ci_loss_recovery
 		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,receipt_covered_at,receipt_covered_epoch)
 		values (701,5,7,8,$1,$1,'ready',$2,$3) returning id`, lossAt, coveredAt, original).Scan(&c.id); err != nil {
 		t.Fatal(err)
 	}
 	r := receiptCoverage{
-		stream:   bus.NotificationStreamState{Epoch: replacement, FirstSeq: 1, LastSeq: 4, Now: now},
+		stream:   envoybustest.NotificationStreamState{Epoch: replacement, FirstSeq: 1, LastSeq: 4, Now: now},
 		caughtUp: true, coveredAt: now,
 	}
 	if ready, err := step.dedicatedReceiptsReady(ctx, c, r); err != nil || ready {

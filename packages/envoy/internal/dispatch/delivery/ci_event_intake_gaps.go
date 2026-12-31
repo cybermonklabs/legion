@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -38,6 +37,8 @@ type ciStreamReading struct {
 	quiet               bool
 	oldest              time.Time
 	oldestFound         bool
+	answer              bus.NotificationStreamState
+	oldEnd, wentBack    bool
 }
 
 type ciPosition struct {
@@ -78,7 +79,7 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 			lastAppliedPublishedAt: now, consumerCreated: reading.consumerCreated, behindSince: now,
 		}}
 	}
-	if stored.epoch != reading.epoch || reading.lastSeq < stored.fetchedSeq {
+	if stored.epoch != reading.epoch || reading.wentBack || reading.lastSeq < stored.fetchedSeq {
 		start := reading.lastSeq
 		if reading.metadataOnly {
 			start = ciPositionStart(reading)
@@ -143,7 +144,7 @@ func ciPositionStart(reading ciStreamReading) uint64 {
 
 var errCIDurableGone = errors.New("the durable is no longer on the hub")
 
-func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context) (ciStreamReading, error),
+func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context, ciPosition) (ciStreamReading, error),
 	now time.Time) (ciGapFinding, []ciGap, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -154,12 +155,15 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
-	reading, err := read(ctx)
+	reading, err := read(ctx, stored)
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
+	if reading.oldEnd {
+		return ciGapFinding{position: stored}, nil, nil
+	}
 	finding := findCIGaps(stored, reading, now)
-	watchLoss := positionKey == bus.DispatchCIDurable || positionKey == bus.DispatchCICopiesPosition
+	watchLoss := positionKey == bus.DispatchCICopiesPosition
 	if !watchLoss {
 		finding.gaps = nil
 	}
@@ -249,6 +253,19 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 	var counted []ciGap
 	changed := false
 	for _, gap := range finding.gaps {
+		if gap.reason == ciGapRetentionPrefix {
+			// ci-purge records its loss as a closed operator row before it deletes the copies, so
+			// a prefix that row covers is that recorded loss: it writes no row and extends none.
+			var covered bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from ci_event_gaps
+				where stream_epoch = $1 and operator_purge and first_seq <= $2 and last_seq >= $3)`,
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq)).Scan(&covered); err != nil {
+				return nil, nil, false, err
+			}
+			if covered {
+				continue
+			}
+		}
 		var id int64
 		var updated bool
 		// Once a lost prefix is recorded, observing the same range again does not
