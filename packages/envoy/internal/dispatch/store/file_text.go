@@ -25,7 +25,8 @@ type FileSearch int
 
 const (
 	// FileSearchOff writes no file's search item, and deletes the item of a file whose queue row
-	// the search items worker takes.
+	// the search items worker takes: the worker takes a file's queue row as that of an item that is
+	// gone, so no path to search_items needs a test of its own.
 	FileSearchOff FileSearch = iota
 	// FileSearchUploads writes the item of a file whose queue row the search items worker takes, as
 	// the write of a file's text queues it, and owes no item of the files stored before.
