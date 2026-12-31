@@ -449,9 +449,8 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 // A child the daemon recorded closed releases its started parent, and a person's backlog keeps that
 // child closed (workflow keepClosed; the issue worker takes no stop of an issue closed here), so the
 // parent runs on. A mirror row at todo that the record has not applied takes the child back into its
-// work and holds the parent again (record.ClosedMemberTodo). A todo whose move nothing proves
-// restarts nothing. A person's backlog and todo, the todo delivered with the issue worker's custody
-// write ahead of the workflow as the daemon delivers it, reopen the child at its next generation.
+// work and holds the parent again (record.ClosedMemberTodo). The parent keeps waiting after an
+// unproven Todo. The person's authorized Todo reopens the child at its next generation.
 func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -538,23 +537,28 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 
 	spMirror(t, pool, spChild, "todo", spParent, 4)
 	spPass(t, pool, admission)
-	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || got.ChildrenWait.Start != phase.Implementing ||
-		got.ChildrenWait.Task != heldTask || !strings.Contains(got.ChildrenWait.Reason, spChild+" (todo)") {
+	waitingParent := issue(t, pool, spParent)
+	if waitingParent.Phase != phase.AwaitingChildren || waitingParent.ChildrenWait == nil || waitingParent.ChildrenWait.Start != phase.Implementing ||
+		waitingParent.ChildrenWait.Task != heldTask || !strings.Contains(waitingParent.ChildrenWait.Reason, spChild+" (todo)") {
 		t.Fatalf("the parent after the mirror showed its closed child at todo = phase %s, held start %+v; want awaiting_children holding implementing's task for %s (todo)",
-			got.Phase, got.ChildrenWait, spChild)
+			waitingParent.Phase, waitingParent.ChildrenWait, spChild)
 	}
+	waitingStarts := startsOf(t, pool, spParent)
 
 	apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
 		Seq: 4, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild}, admission.engine)
 	assertChildNotRestarted("after a todo whose move nothing proves")
+	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || !reflect.DeepEqual(got.ChildrenWait, waitingParent.ChildrenWait) {
+		t.Fatalf("the parent after an unproven todo = phase %s, held start %+v; want the same wait %+v",
+			got.Phase, got.ChildrenWait, waitingParent.ChildrenWait)
+	}
+	if got := startsOf(t, pool, spParent); !reflect.DeepEqual(got, waitingStarts) {
+		t.Fatalf("the parent's starts after an unproven todo = %+v; want the same starts %+v", got, waitingStarts)
+	}
 	applyMirrored(t, pool, admission, "child-backlog-again", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
 		Seq: 5, Type: "issue.updated", Status: "backlog", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person", StatusChanged: true}, admission.engine)
-	personTodo := intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
-		Seq: 6, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person", StatusChanged: true}
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "child-person-todo", personTodo,
-		issueWorkerCustody{}, blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission); err != nil {
-		t.Fatalf("ApplyFact child-person-todo: %v", err)
-	}
+	applyMirrored(t, pool, admission, "child-person-todo", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
+		Seq: 6, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person", StatusChanged: true}, admission.engine)
 
 	if got := issue(t, pool, spChild); got.Tree != spParent || got.Generation != closed.Generation+1 ||
 		got.Phase != phase.Admitted || got.Status != "todo" || !record.InWorkflow(got) {
