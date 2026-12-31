@@ -584,8 +584,8 @@ async function settledOnce(
 }
 
 /** A waiting message as it was before a hook gave it back, which marks that it may be a repeat. */
-function withoutRepeatMark(raw: string | undefined): string | undefined {
-  if (raw === undefined) return undefined;
+function withoutRepeatMark(raw: string): string | undefined {
+  if (raw === "") return undefined;
   const { mayBeRepeat, ...item } = JSON.parse(raw) as Json;
   return mayBeRepeat === undefined || mayBeRepeat === true ? JSON.stringify(item) : raw;
 }
