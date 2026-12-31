@@ -15,18 +15,12 @@ func AssignIssue(t *testing.T, handler http.Handler, key, login string) {
 	if login != "" {
 		assignee = login
 	}
-	response := DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"assignee": assignee}, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("assign %s to %q: status=%d body=%s", key, login, response.Code, response.Body.String())
-	}
+	ChangeIssue(t, handler, key, map[string]any{"assignee": assignee}, "alice")
 }
 
 func SetIssuePriority(t *testing.T, handler http.Handler, key string, priority int) {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"priority": priority}, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("set %s's priority: status=%d body=%s", key, response.Code, response.Body.String())
-	}
+	ChangeIssue(t, handler, key, map[string]any{"priority": priority}, "alice")
 }
 
 func AgentThread(t *testing.T, handler http.Handler, delivery, body, reply string) (root, answer model.Message) {

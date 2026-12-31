@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -49,14 +54,14 @@ func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) 
 		}
 		ticks := clocktest.New(time.Now())
 		cutoff := &cutoffAtStatementTimeout{ticks: ticks}
-		pass, stop := api.WithSweepCutoffForTest(ctx, ticks, api.MaintenanceSweepInterval)
+		pass, stop := core.WithSweepCutoffForTest(ctx, ticks, api.MaintenanceSweepInterval)
 		defer stop()
-		swept := api.SweepGoingRequestsForTest(pass, storetest.Traced(t, database.Pool, cutoff, nil), nil)
+		swept := going.SweepGoingRequestsForTest(pass, storetest.Traced(t, database.Pool, cutoff, nil), nil)
 		if !cutoff.crossed.Load() || !errors.Is(swept, context.DeadlineExceeded) {
 			t.Fatalf("the sweep answered %v, and a timed-out statement moved the pass to its cutoff: %t; "+
 				"want the run's failure joined with the pass's stop", swept, cutoff.crossed.Load())
 		}
-		if err := api.SweepPassErrorForTest(pass, swept); !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) || errors.Is(err, context.DeadlineExceeded) {
+		if err := core.SweepPassErrorForTest(pass, swept); !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) || errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("the pass answered %v of the sweep's %q; want the run's statement failure (%s) without the pass's stop", err, swept, pgerrcode.QueryCanceled)
 		}
 		var frames int
@@ -70,7 +75,7 @@ func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) 
 	t.Run("each shape of a stop", func(t *testing.T) {
 		t.Parallel()
 		ticks := clocktest.New(time.Now())
-		pass, stop := api.WithSweepCutoffForTest(t.Context(), ticks, api.MaintenanceSweepInterval)
+		pass, stop := core.WithSweepCutoffForTest(t.Context(), ticks, api.MaintenanceSweepInterval)
 		defer stop()
 		ticks.Advance(api.MaintenanceSweepInterval)
 		ended := pass.Err()
@@ -83,29 +88,106 @@ func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) 
 			name string
 			err  error
 		}{
-			{"the cutoff's error", api.ErrSweepCutoffForTest},
+			{"the cutoff's error", core.ErrSweepCutoffForTest},
 			{"the context's error", ended},
 			{"a read the ended pass refused", refused("read the overdue runs")},
-			{"a join of stops alone", errors.Join(api.ErrSweepCutoffForTest, ended)},
+			{"a join of stops alone", errors.Join(core.ErrSweepCutoffForTest, ended)},
 			{"the going sweep's stops alone", errors.Join(errors.Join(ended), pastTheHour)},
-			{"a wrap of a join of stops alone", fmt.Errorf("end the overdue runs: %w", errors.Join(api.ErrSweepCutoffForTest, ended))},
+			{"a wrap of a join of stops alone", fmt.Errorf("end the overdue runs: %w", errors.Join(core.ErrSweepCutoffForTest, ended))},
 		} {
-			if err := api.SweepPassErrorForTest(pass, shape.err); err != nil {
+			if err := core.SweepPassErrorForTest(pass, shape.err); err != nil {
 				t.Errorf("%s answered %v; want nil, the pass's stop alone", shape.name, err)
 			}
 		}
 		failure := &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"}
-		if err := api.SweepPassErrorForTest(pass, failure); err != failure {
+		if err := core.SweepPassErrorForTest(pass, failure); err != failure {
 			t.Errorf("a failure with no stop answered %v; want it as it is", err)
 		}
-		if err := api.SweepPassErrorForTest(pass, errors.Join(errors.Join(failure, ended), pastTheHour)); !errors.Is(err, failure) || errors.Is(err, ended) {
+		if err := core.SweepPassErrorForTest(pass, errors.Join(errors.Join(failure, ended), pastTheHour)); !errors.Is(err, failure) || errors.Is(err, ended) {
 			t.Errorf("the going sweep's failure beside its stops answered %v; want the failure without the stop", err)
 		}
 		wrapped := fmt.Errorf("end the overdue runs: %w", errors.Join(failure, ended))
-		if err := api.SweepPassErrorForTest(pass, wrapped); err != wrapped {
+		if err := core.SweepPassErrorForTest(pass, wrapped); err != wrapped {
 			t.Errorf("a wrap of a join of a failure and the stop answered %v; want it whole", err)
 		}
 	})
+}
+
+//nolint:paralleltest // it swaps the default logger (apitest.CaptureLog, logtest.SetDefault).
+func TestASweepIsNamedOnlyWhereTheEndOfItsPassStoppedIt(t *testing.T) {
+	failure := errors.New("the statement failed")
+	own := core.OwnTimeErrorForTest(fmt.Errorf("claim: %w", context.DeadlineExceeded))
+	for _, test := range []struct {
+		name     string
+		shutdown bool
+		err      error
+		named    bool
+		left     error
+	}{
+		{name: "the cutoff", err: core.ErrSweepCutoffForTest, named: true},
+		{name: "a read that a shutdown stopped", shutdown: true, err: fmt.Errorf("read: %w", context.Canceled)},
+		{name: "a step that ran out of its own time", err: own, left: own},
+		{name: "a wrap of such a step", err: fmt.Errorf("sweep: %w", own), left: own},
+		{name: "such a step beside another failure", err: errors.Join(own, failure), left: failure},
+		{name: "such a step beside the pass's stop", err: errors.Join(own, context.DeadlineExceeded), named: true, left: own},
+		{name: "a wrap of such a step beside the pass's stop", err: fmt.Errorf("sweep: %w", errors.Join(own, core.ErrSweepCutoffForTest)), named: true, left: own},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ticks := clocktest.New(time.Now())
+			process, shutDown := context.WithCancel(t.Context())
+			defer shutDown()
+			pass, stop := core.WithSweepCutoffForTest(process, ticks, api.MaintenanceSweepInterval)
+			defer stop()
+			if test.shutdown {
+				shutDown()
+			} else {
+				ticks.Advance(api.MaintenanceSweepInterval)
+			}
+			logged := apitest.CaptureLog(t)
+			if err := core.SweepFailure(pass, "claims", test.err); !errors.Is(err, test.left) {
+				t.Errorf("the sweep's %q leaves the failure %v, want %v", test.err, err, test.left)
+			}
+			var want []string
+			if test.named {
+				want = []string{"claims"}
+			}
+			if named := apitest.SweepsCutOff(t, logged); !slices.Equal(named, want) {
+				t.Errorf("the log names the cut-off sweeps %q, want %q", named, want)
+			}
+		})
+	}
+}
+
+func TestAGoingSweepAtItsCutoffSaysSoWhileItsContextLives(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	failure := errors.New("the run failed")
+	for _, test := range []struct {
+		name  string
+		taken int
+	}{
+		{"before the read of its runs", 0},
+		{"between two runs", 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ticks := clocktest.New(time.Now())
+			pass := context.WithValue(t.Context(), core.SweepCutoffKey{},
+				core.SweepCutoff{Clock: ticks, At: ticks.Now().Add(api.MaintenanceSweepInterval)})
+			if test.taken == 0 {
+				ticks.Advance(api.MaintenanceSweepInterval)
+			}
+			taken := 0
+			err := going.EachGoingRunForTest(pass, database.Pool, "read two runs", `select id::text from generate_series(1, 2) id`, nil, func(string) error {
+				taken++
+				ticks.Advance(api.MaintenanceSweepInterval)
+				return failure
+			})
+			if taken != test.taken || !errors.Is(err, core.ErrSweepCutoffForTest) || errors.Is(err, failure) != (taken != 0) {
+				t.Errorf("the sweep took %d runs and answered %v; want %d, its cutoff, and the failure of each run it took", taken, err, test.taken)
+			}
+		})
+	}
 }
 
 type cutoffAtStatementTimeout struct {
@@ -145,19 +227,19 @@ func TestASettlementTimeoutIsTheCutoffOnlyOnceTheCutoffIsReached(t *testing.T) {
 		{"a lock timeout with time left", time.Second, &pgconn.PgError{Code: pgerrcode.LockNotAvailable}, false, false},
 		{"a statement timeout at the cutoff", api.MaintenanceSweepInterval, &pgconn.PgError{Code: pgerrcode.QueryCanceled}, true, false},
 		{"a lock timeout at the cutoff", api.MaintenanceSweepInterval, &pgconn.PgError{Code: pgerrcode.LockNotAvailable}, true, false},
-		{"the cutoff's own stop", time.Second, api.ErrSweepCutoffForTest, true, false},
+		{"the cutoff's own stop", time.Second, core.ErrSweepCutoffForTest, true, false},
 		{"another failure at the cutoff", api.MaintenanceSweepInterval, &pgconn.PgError{Code: pgerrcode.UniqueViolation}, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ticks := clocktest.New(time.Now())
-			pass, stop := api.WithSweepCutoffForTest(t.Context(), ticks, api.MaintenanceSweepInterval)
+			pass, stop := core.WithSweepCutoffForTest(t.Context(), ticks, api.MaintenanceSweepInterval)
 			defer stop()
 			ticks.Advance(row.elapsed)
 			if row.left {
 				stop()
 			}
-			if got := api.SettlementBoundHitForTest(pass, fmt.Errorf("load the comment: %w", row.err)); got != row.cutoff {
+			if got := conversations.SettlementBoundHitForTest(pass, fmt.Errorf("load the comment: %w", row.err)); got != row.cutoff {
 				t.Errorf("settlementBoundHit after %s of %s = %v, want %v", row.elapsed, api.MaintenanceSweepInterval, got, row.cutoff)
 			}
 		})
@@ -187,8 +269,8 @@ func TestASettlementBoundIsTheTimeLeftRoundedUp(t *testing.T) {
 	} {
 		ticks := clocktest.New(time.Now())
 		recorded := &boundRecordingTx{}
-		settlement := api.NewSettlementTxForTest(api.SettlementTxFieldsForTest{Tx: recorded, Cutoff: *api.NewSweepCutoffForTest(api.SweepCutoffFieldsForTest{Clock: ticks, At: ticks.Now().Add(row.left)})})
-		if err := api.SettlementTxBeforeForTest(settlement, t.Context()); err != nil {
+		settlement := conversations.NewSettlementTxForTest(core.SettlementTxFieldsForTest{Tx: recorded, Cutoff: *core.NewSweepCutoffForTest(core.SweepCutoffFieldsForTest{Clock: ticks, At: ticks.Now().Add(row.left)})})
+		if err := conversations.SettlementTxBeforeForTest(settlement, t.Context()); err != nil {
 			t.Fatalf("before with %s left: %v", row.left, err)
 		}
 		if len(recorded.args) != 1 || len(recorded.args[0]) != 1 || recorded.args[0][0] != row.ms {

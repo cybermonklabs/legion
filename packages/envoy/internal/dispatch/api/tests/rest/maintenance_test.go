@@ -5,6 +5,7 @@ package rest_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -103,6 +106,108 @@ func TestAMaintenancePassStartsNoSweepStatementAfterItsCutoff(t *testing.T) {
 	}
 }
 
+func TestAFullRepeatQueueLeavesEveryOtherSweepItsTime(t *testing.T) {
+	t.Parallel()
+	_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	rig := testserver.SweepRig{T: t, Database: database}
+	records := apitest.SeedSearchRecords(t, database, apitest.SeededSearchRecord{CallerID: "alice"}, apitest.SeededSearchRecord{CallerID: "alice"})
+	apitest.AgeSearchRecord(t, database, records[0], "91 days")
+	rig.Exec(`insert into embeddings_write_counts (class, n, at) values ('insert', 7, now() - interval '36 days')`)
+	rig.Exec(`insert into meaning_vectors (project_key, kind, id, owner_id, model, embedding)
+		values ('GONE', 'document_block', 'gone#b1', 'gone', 'test', array_fill(0.01::real, array[1536])::halfvec(1536))`)
+	rig.Exec(`delete from meaning_vectors_repeat_queue`)
+	const queued, perPass = 150, 3
+	rig.Exec(`insert into meaning_vectors_repeat_queue (kind, owner_id)
+		select 'document_block', gen_random_uuid()::text from generate_series(1, $1)`, queued)
+	ticks := clocktest.New(time.Now())
+	marked := 0
+	trace := &apitest.SweepQueryTrace{
+		Match: func(_ context.Context, sql string) bool {
+			return strings.HasPrefix(sql, "delete from public.meaning_vectors_repeat_queue ")
+		},
+		End: func(string, pgx.TraceQueryEndData) {
+			marked++
+			ticks.Advance(api.MaintenanceSweepInterval / perPass)
+		},
+	}
+	pass, stop := core.WithSweepCutoffForTest(t.Context(), ticks, api.MaintenanceSweepInterval)
+	defer stop()
+	api.MaintenancePassForTest(pass, storetest.Traced(t, database.Pool, trace, nil))
+	if left := rig.Count(`select count(*) from meaning_vectors_repeat_queue where owner_id <> 'gone'`); marked != perPass || pass.Err() == nil || left < queued-perPass {
+		t.Fatalf("control: the pass marked %d owners, ended with %v and left %d queued; want %d, its cutoff, and a queue still full",
+			marked, pass.Err(), left, perPass)
+	}
+	if left := testserver.SearchRecordsLeft(t, database); !slices.Equal(left, records[1:]) {
+		t.Errorf("the pass left the search records %v, want the one of today alone, %s", left, records[1])
+	}
+	if left := rig.Count(`select count(*) from meaning_vectors`); left != 0 {
+		t.Errorf("the pass left %d stale meaning vector copies, want none", left)
+	}
+	if left := rig.Count(`select count(*) from embeddings_write_counts`); left != 0 {
+		t.Errorf("the pass left %d write counts of 36 days ago, want none", left)
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (apitest.CaptureLog, logtest.SetDefault).
+func TestEachSweepThatTheEndOfItsPassCutsOffIsNamedInTheLogOnce(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		shutdown bool
+		want     []string
+	}{
+		{name: "the end of the pass", want: []string{
+			"idempotency keys", "invocations", "DPoP proofs", "issue continuations", "going requests",
+			"command-bar run recovery", "command-bar run retention", "meaning vector owner repair",
+			"stale meaning vector copies", "search records", "embeddings write counts", "meaning vector repeats",
+		}},
+		{name: "a shutdown", shutdown: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+			rig := testserver.SweepRig{T: t, Database: database}
+			rig.Exec(apitest.SeedExpiredSweepKeys, core.MaintenanceSweepBatchForTest+1)
+			ticks := clocktest.New(time.Now())
+			process, shutDown := context.WithCancel(t.Context())
+			defer shutDown()
+			pass, stop := core.WithSweepCutoffForTest(process, ticks, api.MaintenanceSweepInterval)
+			defer stop()
+			trace := &apitest.SweepQueryTrace{
+				Match: func(_ context.Context, sql string) bool { return strings.HasPrefix(sql, "delete from request_keys ") },
+				End: func(string, pgx.TraceQueryEndData) {
+					if test.shutdown {
+						shutDown()
+					} else {
+						ticks.Advance(api.MaintenanceSweepInterval)
+					}
+				},
+			}
+			logged := apitest.CaptureLog(t)
+			api.MaintenancePassForTest(pass, storetest.Traced(t, database.Pool, trace, nil))
+			if left := rig.Count(`select count(*) from request_keys`); left != 1 {
+				t.Fatalf("control: the pass left %d expired keys, want the 1 behind the batch it ended in", left)
+			}
+			if named := apitest.SweepsCutOff(t, logged); !slices.Equal(named, test.want) {
+				t.Errorf("the log names the cut-off sweeps %q, want %q", named, test.want)
+			}
+			if strings.Contains(logged.String(), " failed") {
+				t.Errorf("the pass logged a stop as a failure:\n%s", logged)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (apitest.CaptureLog, logtest.SetDefault).
+func TestAnOwnerRepairWithTooLittleOfItsPassLeftIsNamedInTheLog(t *testing.T) {
+	_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	pass, stop := context.WithTimeout(t.Context(), 4*time.Second)
+	defer stop()
+	logged := apitest.CaptureLog(t)
+	api.MaintenancePassForTest(pass, database.Pool)
+	if named := apitest.SweepsCutOff(t, logged); !slices.Contains(named, "meaning vector owner repair") {
+		t.Errorf("a pass that began 4 s before its end names the cut-off sweeps %q, want the owner repair among them:\n%s", named, logged)
+	}
+}
+
 func TestEachSweepDeletesAtMostOneThousandRowsAStatement(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ table, seed string }{
@@ -160,7 +265,7 @@ func TestTheGoingSweepRemovesOneRunAStatementAndAtMostABatchAPass(t *testing.T) 
 	t.Parallel()
 	_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	rig := testserver.SweepRig{T: t, Database: database}
-	const backlog = api.GoingGoneBatchForTest + 50
+	const backlog = going.GoingGoneBatchForTest + 50
 	rig.Exec(seedGoingRunsPastTheHour, backlog)
 	var batches []int64
 	trace := &apitest.SweepQueryTrace{
@@ -170,15 +275,15 @@ func TestTheGoingSweepRemovesOneRunAStatementAndAtMostABatchAPass(t *testing.T) 
 		},
 	}
 	api.MaintenancePassForTest(context.Background(), storetest.Traced(t, database.Pool, trace, nil))
-	if len(batches) != api.GoingGoneBatchForTest {
-		t.Errorf("the pass ran %d deletes of going_requests, want %d, one a run of its batch", len(batches), api.GoingGoneBatchForTest)
+	if len(batches) != going.GoingGoneBatchForTest {
+		t.Errorf("the pass ran %d deletes of going_requests, want %d, one a run of its batch", len(batches), going.GoingGoneBatchForTest)
 	}
 	for index, rows := range batches {
 		if rows != 1 {
 			t.Errorf("delete %d of going_requests removed %d rows, want the 1 of its run", index+1, rows)
 		}
 	}
-	if left := rig.Count("select count(*) from going_requests"); left != backlog-api.GoingGoneBatchForTest {
-		t.Errorf("runs left after one pass: %d, want %d", left, backlog-api.GoingGoneBatchForTest)
+	if left := rig.Count("select count(*) from going_requests"); left != backlog-going.GoingGoneBatchForTest {
+		t.Errorf("runs left after one pass: %d, want %d", left, backlog-going.GoingGoneBatchForTest)
 	}
 }
