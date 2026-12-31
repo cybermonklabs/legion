@@ -64,18 +64,19 @@ The four share one module, which pins their dependency versions, and one image; 
   A message that is not kept for want of a source session has the code `role_not_kept`.
   A daemon's hand-over keeps no new copy: with no live holder it answers a kept match or refuses.
   A failed read of that kept lane is unfinished, not evidence that the message was not stored.
-  The service checks the authority against the subject, the source against the caller, and that the publication id names the envelope's one message, before any `server.Sender` sees the send.
+  The listener decides everything else about a send that it is handed as if that caller had called its route, so a message's id, its kept copy, the sender's budget, the refusal for a private project, the notices and the wake have one owner; Dispatch's message alone is stored as Dispatch sent it.
+  Of such a send the service records nothing, because the stream already drops a repeat of the same id: where no answer comes, the caller repeats the send under that id, and a second record could only disagree with the stream.
+  Any number of its processes serve side by side: they share nothing but the stores, where each write names the revision that it was decided on.
+  It is ready once it has opened its stores and NATS has its subscriptions, with or without a listener, since the two can start in any order.
+  `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
+
+- The role service checks a send before any `server.Sender` sees it: the authority against the subject, the source against the caller, and that the publication id names the envelope's one message.
   A Dispatch states the source `dispatch` and every other caller `agent`, so no agent writes to a role as a person or as another publisher.
   The service and the listener both read the envelope's members under their exact names (`listenerwire.DecodeEnvelope`, and `native.StatedEnvelope` for the text that the engine keeps): Go's decoder takes a member in another case too and TypeScript's does not, so one envelope could else name two senders.
   A fault of the authority is a refusal and a fault of the message is an error, because a sender takes an error as final: a wrong setting or an older program is at fault for every message at once, and each of them is good once that is corrected.
   Where a listener sends for a caller that cannot be read, its message is judged as a session's.
   A listener's send for nobody, for Dispatch or for an operator is refused before its message is judged, because no other message makes it right.
   So is every call for a daemon whose name is not the token of its one project: the service takes the address of a daemon's notice from that name, so another name would reach another project's daemon.
-  The listener decides everything else about a send that it is handed as if that caller had called its route, so a message's id, its kept copy, the sender's budget, the refusal for a private project, the notices and the wake have one owner; Dispatch's message alone is stored as Dispatch sent it.
-  Of such a send the service records nothing, because the stream already drops a repeat of the same id: where no answer comes, the caller repeats the send under that id, and a second record could only disagree with the stream.
-  Any number of its processes serve side by side: they share nothing but the stores, where each write names the revision that it was decided on.
-  It is ready once it has opened its stores and NATS has its subscriptions, with or without a listener, since the two can start in any order.
-  `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 
 - `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
   The lines of a process are numbered in one sequence, so a lost line shows as a gap, and a write never waits for standard error.
