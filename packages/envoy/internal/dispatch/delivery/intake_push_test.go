@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -559,15 +560,7 @@ func TestAPassAppliesEachRepositorysOwedForcePushBeforeItReadsGitHub(t *testing.
 					&windowBaseMoveOwed{ref: "main", err: errWindowNotRecorded}, "main")
 				return err
 			}
-			snapshot := func() string {
-				var marked, owed int
-				var current bool
-				err := r.pool.QueryRow(ctx, `select
-					(select count(*) from merge_window_base_force_pushes where repo = 'acme/other' and base_ref = 'main'),
-					(select count(*) from merge_window_base_moves_owed where repo = 'acme/other'),
-					exists (select from merge_window_current_file_lists where repo = 'acme/other' and number = 7)`).Scan(&marked, &owed, &current)
-				return fmt.Sprintf("acme/other's force-push records = %d, owed base moves = %d, #7's list current = %t, error %v", marked, owed, current, err)
-			}
+			snapshot := func() string { return otherForcePush(ctx, r) }
 			const applied = "acme/other's force-push records = 1, owed base moves = 0, #7's list current = false, error <nil>"
 			if !row.parkedDuring {
 				if err := park(); err != nil {
@@ -679,5 +672,94 @@ func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 	}
 	if marked, owed, current, err := state(); err != nil || marked != 1 || owed != 0 || current {
 		t.Fatalf("after the refresh: release force-push records = %d, owed base moves = %d, #9's list current = %t, error %v; want one record, none owed and #9's list read again", marked, owed, current, err)
+	}
+}
+
+func otherForcePush(ctx context.Context, r *WindowReconcile) string {
+	var marked, owed int
+	var current bool
+	err := r.pool.QueryRow(ctx, `select
+		(select count(*) from merge_window_base_force_pushes where repo = 'acme/other' and base_ref = 'main'),
+		(select count(*) from merge_window_base_moves_owed where repo = 'acme/other'),
+		exists (select from merge_window_current_file_lists where repo = 'acme/other' and number = 7)`).Scan(&marked, &owed, &current)
+	return fmt.Sprintf("acme/other's force-push records = %d, owed base moves = %d, #7's list current = %t, error %v", marked, owed, current, err)
+}
+
+// A pass or a refresh waits a bounded time for the base lock of a repository that owes a force
+// push, so a session that holds that lock for the whole run keeps no other repository from its
+// GitHub reads: acme/widgets' queue is read while acme/other's lock is held, acme/other's force
+// push stays owed, and the next run, with the lock free, applies it.
+//
+// Fails where the attempt at the start of a pass or a refresh waits for the lock with no limit of
+// its own: acme/widgets' queue is not read while the lock is held.
+func TestABaseLockHeldOnOneRepositoryKeepsNoOtherFromItsQueueRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		run  func(*WindowReconcile, context.Context) error
+	}{
+		{name: "pass", run: (*WindowReconcile).Pass},
+		{name: "refresh", run: (*WindowReconcile).Refresh},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
+			onInstallationTwo(t, r, fake)
+			ctx := t.Context()
+			if _, err := r.pool.Exec(ctx, `
+				insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
+				values ('acme/other', 7, 'head-7', 'main', '{a.go}', '', clock_timestamp() - interval '1 hour')`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := parkWindowEvent(ctx, r.pool, "acme/other", 0, windowRepairNotApplied,
+				&windowBaseMoveOwed{ref: "main", err: errWindowNotRecorded}, "main"); err != nil {
+				t.Fatalf("park acme/other's force push: %v", err)
+			}
+			if _, err := RecordWindowEnvelope(ctx, r.pool, []string{"acme/widgets"},
+				`{"kind":"pr","action":"enqueued","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main","draft":"false"}`); err != nil {
+				t.Fatalf("record acme/widgets#7's queue move: %v", err)
+			}
+			const owed = "acme/other's force-push records = 0, owed base moves = 1, #7's list current = true, error <nil>"
+			if got := otherForcePush(ctx, r); got != owed {
+				t.Fatalf("control: before the %s, %q; want %q", row.name, got, owed)
+			}
+			holder, err := r.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(ctx)
+			if err := lockWindowBase(ctx, holder, "acme/other"); err != nil {
+				t.Fatalf("hold acme/other's base lock: %v", err)
+			}
+			read := make(chan string, 1)
+			fake.mu.Lock()
+			fake.beforeQueueOf = func(_ context.Context, repo string) {
+				if repo != "acme/widgets" {
+					return
+				}
+				select {
+				case read <- otherForcePush(ctx, r):
+				default:
+				}
+			}
+			fake.mu.Unlock()
+			held, cancel := context.WithCancel(ctx)
+			defer cancel()
+			ran := make(chan error, 1)
+			go func() { ran <- row.run(r, held) }()
+			atRead := testwait.Receive(t, "acme/widgets' queue read while another session holds acme/other's base lock", read)
+			cancel()
+			testwait.Receive(t, "the "+row.name+" to return once cancelled", ran)
+			if atRead != owed {
+				t.Fatalf("at acme/widgets' queue read: %q; want %q: acme/other's lock is held, so its force push stays owed", atRead, owed)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("release acme/other's base lock: %v", err)
+			}
+			err = row.run(r, ctx)
+			if got, want := otherForcePush(ctx, r), "acme/other's force-push records = 1, owed base moves = 0, #7's list current = false, error <nil>"; got != want {
+				t.Fatalf("after a %s with acme/other's lock free (%v): %q; want %q", row.name, err, got, want)
+			}
+		})
 	}
 }
