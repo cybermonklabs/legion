@@ -11,7 +11,16 @@ import (
 )
 
 const maxCompletionFacts = 4
-const maxCompletionWorlds = 64
+
+// maxCompletionWorlds is the most outcomes one replay tries while the pass's replays have judged
+// fewer than replayBudget pull requests in all, each outcome judging every pull request of the
+// window (window.replayed); from then on a replay tries at most baseCompletionWorlds, so a large
+// window costs about what it did when every replay tried 16.
+const (
+	maxCompletionWorlds  = 64
+	baseCompletionWorlds = 16
+	replayBudget         = 1 << 18
+)
 
 type replayKind uint8
 
@@ -529,7 +538,7 @@ func (w *window) stackCompletions(facts []replayFact, relevant []bool) [][]Stack
 	return stacks
 }
 
-func (w *window) eachCompletion(facts []replayFact, relevant []bool, a Answers, visit func(*window, Answers, [maxCompletionFacts]int)) bool {
+func (w *window) eachCompletion(facts []replayFact, relevant []bool, a Answers, limit int, visit func(*window, Answers, [maxCompletionFacts]int)) bool {
 	if len(facts) > maxCompletionFacts {
 		return false
 	}
@@ -553,7 +562,7 @@ func (w *window) eachCompletion(facts []replayFact, relevant []bool, a Answers, 
 		default:
 			width[i] = 2
 		}
-		if width[i] > maxCompletionWorlds/product {
+		if width[i] > limit/product {
 			return false
 		}
 		product *= width[i]
@@ -561,7 +570,7 @@ func (w *window) eachCompletion(facts []replayFact, relevant []bool, a Answers, 
 	var ranks, rankValues []DeliveryRank
 	if rankCount > 0 {
 		var ok bool
-		ranks, rankValues, ok = completionRankDomains(w.prs, relevant, rankCount, maxCompletionWorlds/product)
+		ranks, rankValues, ok = completionRankDomains(w.prs, relevant, rankCount, limit/product)
 		if !ok {
 			return false
 		}
@@ -690,7 +699,11 @@ func (w *window) replayWorlds(cache map[[maxCompletionFacts]replayKey][]replaySe
 		reuse = w.reusableHeads(x, raw, inputs)
 	}
 	var worlds []replayWorld
-	w.eachCompletion(inputs, relevant, a, func(v *window, answers Answers, values [maxCompletionFacts]int) {
+	limit := maxCompletionWorlds
+	if w.replayed >= replayBudget {
+		limit = baseCompletionWorlds
+	}
+	w.eachCompletion(inputs, relevant, a, limit, func(v *window, answers Answers, values [maxCompletionFacts]int) {
 		conflicts := base
 		copied := false
 		for k, f := range inputs {
@@ -722,6 +735,7 @@ func (w *window) replayWorlds(cache map[[maxCompletionFacts]replayKey][]replaySe
 		admissions := v.admit(heads)
 		worlds = append(worlds, replayWorld{values, heads, admissions})
 	})
+	w.replayed += len(worlds) * len(w.prs)
 	if !local {
 		cache[key] = append(cache[key], replaySet{inputs, relevant, stacks, worlds})
 	}

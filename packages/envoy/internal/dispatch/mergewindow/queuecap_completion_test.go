@@ -1,6 +1,7 @@
 package mergewindow_test
 
 import (
+	"fmt"
 	"math/rand"
 	randv2 "math/rand/v2"
 	"slices"
@@ -593,6 +594,82 @@ func TestReplayCostWithTwoUnreadStacksUnderACap(t *testing.T) {
 			t.Logf("%d heads: Evaluate took %s (limit %s)", count, best, limit)
 			if best >= limit {
 				t.Errorf("evaluating %d heads exceeds %s", count, limit)
+			}
+		})
+	}
+}
+
+// The replay stays within its time in INFRA-10019's reviewer's large windows under a queue cap of 5:
+// count pull requests at spread ranks (n·7919 mod 100003), where every tenth is the upper layer of a
+// stack on the one before it and the stacks of the first two such layers are unread, every third
+// other one has no approval, and each fifth conflicts with the one before it. With the merge bot on,
+// it takes each ready pull request but those two layers. The place under the cap of each ready pull
+// request below the two layers depends on their stacks, so most heads replay the same two stacks.
+// Rows: 200 pull requests with the merge bot on, and 900 without it, where the stacks the replays
+// try differ from head to head, so the pass's budget of replayed outcomes (replayBudget) bounds the
+// cost.
+//
+// Fails where a pass replays 64 outcomes for every head whatever it has spent: the 900 row takes
+// minutes.
+func TestReplayCostWithTwoUnreadStacksInLargeWindowsUnderACap(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		count int
+		bot   bool
+		limit time.Duration
+	}{
+		{"200 pull requests, the merge bot on", 200, true, 8 * time.Second},
+		{"900 pull requests, the merge bot off", 900, false, 12 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var prs []mergewindow.PullRequest
+			var edges []edge
+			takes := map[int]mergewindow.BotTake{}
+			unread := 2
+			for n := 1; n <= row.count; n++ {
+				var edit []func(*mergewindow.PullRequest)
+				stacked := false
+				switch n % 10 {
+				case 0:
+					edit = append(edit, layerOf(1000+n, fmt.Sprintf("b%d", n-1)))
+					if unread > 0 {
+						unread--
+						stacked = true
+						edit = append(edit, func(p *mergewindow.PullRequest) {
+							p.Stack, p.Unread = nil, append(p.Unread, mergewindow.UnreadStack)
+						})
+					}
+				case 9:
+					edit = append(edit, layerOf(1000+n+1, "main"))
+				}
+				if n%3 == 0 && !stacked {
+					edit = append(edit, func(p *mergewindow.PullRequest) { p.Approvals = nil })
+				}
+				prs = append(prs, pull(n, issueAt("ACME", (n*7919)%100003), edit...))
+				if !stacked {
+					takes[n] = mergewindow.BotTake{Take: n%3 != 0}
+				}
+				if n > 1 && n%5 == 0 {
+					edges = append(edges, conflictEdges(headOf(n-1), headOf(n))...)
+				}
+			}
+			s := capped(5, nil, prs...)
+			if row.bot {
+				s.Bot = &mergewindow.BotFacts{Takes: takes}
+			}
+			answers := answer(s, edges...)
+			best := time.Duration(1<<63 - 1)
+			for range 3 {
+				start := time.Now()
+				mergewindow.Evaluate(s, answers)
+				best = min(best, time.Since(start))
+				if best < row.limit || best > 2*row.limit {
+					break
+				}
+			}
+			t.Logf("%d pull requests: Evaluate took %s (limit %s)", row.count, best, row.limit)
+			if best >= row.limit {
+				t.Errorf("evaluating %d pull requests exceeds %s", row.count, row.limit)
 			}
 		})
 	}

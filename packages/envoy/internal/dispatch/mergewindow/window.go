@@ -246,6 +246,10 @@ type window struct {
 	// stack is not up to date (staleAnswers), which a run reads of itself (judgeRun).
 	staleLandings map[landingChange]bool
 	running       []runningHold
+	// replayed is how many pull requests the replays of unread facts have judged so far in this
+	// evaluation, each outcome judging every pull request (replayWorlds); past replayBudget a
+	// replay tries fewer outcomes.
+	replayed int
 }
 
 type runningHold struct {
