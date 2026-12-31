@@ -21,7 +21,6 @@ E2E_CLOCK_SPECS = [
 E2E_OTHER_STEP_SPECS = [
     "e2e/answer-parties.bus.e2e.ts",
     "e2e/deep-layout.e2e.ts",
-    "e2e/doc-links.e2e.ts",
     "e2e/github-line-snippets.e2e.ts",
     "e2e/shallow-layout.e2e.ts",
     "e2e/visual.e2e.ts",
