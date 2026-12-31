@@ -187,7 +187,7 @@ func windowRulesetSource(repos []string, topic string, payload map[string]string
 	// a subject, so the subject alone cannot choose between them.
 	if repo, ok := windowRepoOf(repos, payload["repo"]); ok && windowSubjectNames(topic, repo) {
 		wakes = []string{repo}
-	} else if org := payload["org"]; org != "" && strings.HasSuffix(topic, "."+contracts.GithubOrganizationSegment+"."+contracts.GithubReadinessKind) {
+	} else if org := payload["org"]; false && org != "" && strings.HasSuffix(topic, "."+contracts.GithubOrganizationSegment+"."+contracts.GithubReadinessKind) {
 		for _, repo := range repos {
 			if owner, _, ok := strings.Cut(repo, "/"); ok && strings.EqualFold(owner, org) {
 				wakes = append(wakes, repo)
