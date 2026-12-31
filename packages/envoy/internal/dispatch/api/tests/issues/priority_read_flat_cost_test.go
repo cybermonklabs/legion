@@ -9,7 +9,9 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -108,50 +110,311 @@ func flatCostCensus(t *testing.T, database *store.Store) (int, []flatCostPair) {
 	return len(raw.Issues), pairs
 }
 
+// flatCostGrowth adds $1 nonmember issues to the first public project, nine days old, each fourth
+// one the parent of the three after it, with each one's creation event, and answers each added key.
+const flatCostGrowth = `
+	with project as (
+		select key, greatest(next_number, coalesce((
+			select max(i.number) + 1 from issues i where i.project_key = p.key
+		), 1)) as first_number
+		from projects p where visibility = 'public' order by key collate "C" limit 1
+	), reserve as (
+		update projects p set next_number = project.first_number + $1::int
+		from project where p.key = project.key returning p.key, project.first_number
+	), extra as (
+		select p.key as project, p.first_number + n as number,
+			case when n % 4 <> 0 then p.key || '-' || (p.first_number + n - n % 4) end as parent,
+			(array['todo', 'triage', 'backlog', 'icebox', 'done'])[n % 5 + 1] as status,
+			now() - interval '9 days' as created_at
+		from reserve p cross join generate_series(0, $1 - 1) n
+	), added as (
+		insert into issues (key, project_key, number, title, status, parent_key, created_by,
+			created_at, updated_at, closed_at, rank, last_seq, last_event_at, last_event_at_seq)
+		select project || '-' || number, project, number, 'Unrelated work item ' || number,
+			status, parent, $2::jsonb, created_at, created_at,
+			case when status = 'done' then created_at end,
+			lpad(number::text, 8, '0') || '/' || md5(project || '-' || number), 1, created_at, 1
+		from extra order by number
+		returning key, project_key, number, title, status, parent_key, rank, created_at
+	)
+	insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
+	select key, 1, 'issue.created', $2::jsonb, jsonb_build_object(
+		'key', key, 'project', project_key, 'number', number, 'title', title, 'status', status,
+		'parent', parent_key, 'rank', rank, 'last_seq', 1
+	), false, created_at, created_at
+	from added
+	returning issue_key`
+
+// flatCostBulkTriggers are the triggers of issues that growFlatCostFixture turns off for its insert
+// and whose writes it makes once for all the added issues.
+const flatCostBulkTriggers = `issues_issue_resolved_insert, issues_priority_members_insert, issues_embeddings_enqueue, search_coverage_issues_rows, search_upkeep_issues_insert`
+
+// flatCostEnqueue writes the rows of apitest.EnqueueIssueEmbeddings for the issues that $1 names,
+// in the order of their numbers. issues_embeddings_enqueue writes them in that order, one insert at
+// a time, so the issue_item marks that the rows' statement trigger writes get the identities that
+// they get there.
+const flatCostEnqueue = `with enqueued as (
+		insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
+		select 'issue', i.key, text.snapshot, encode(sha256(convert_to(text.snapshot, 'UTF8')), 'hex'), i.project_key
+		from issues i
+		cross join lateral (select issue_embedding_text(i.title, issue_embedding_spec(i.key)) as snapshot) text
+		where i.key = any($1::text[])
+		order by i.number
+		returning 1
+	)
+	select pg_notify('dispatch_embeddings', '') where exists (select from enqueued)`
+
+// growFlatCostFixture adds extra issues (flatCostGrowth) to the test's own database in one
+// transaction, with the triggers of flatCostBulkTriggers off. Then it writes what those triggers
+// would write, as writeChangedAfterIssues does:
+//   - The embeddings rows come from one statement (flatCostEnqueue). Its own statement trigger
+//     writes the search coverage of each added issue once. Through the triggers, the embeddings
+//     statement of each issue and search_coverage_issues_rows write it twice.
+//   - The transaction runs with enable_presorted_aggregate off. search_upkeep_embedding_rows lists
+//     a statement's keys with array_agg beside an array_agg(distinct ...) of their slots, and with
+//     the presort on, the planner orders that list by slot. With it off, the list keeps the order
+//     of the rows, which is the order of the issues' numbers, as in the one-row statements of
+//     issues_embeddings_enqueue. So each issue_item mark gets the identity it gets there.
+//   - The two calls of search_upkeep_issues_insert's function for an insert come after the
+//     embeddings rows, as that statement trigger comes after the row triggers.
+//   - issue_resolved and priority_members come from the functions that the two deferred triggers
+//     call for an insert, with the same arguments, each called once with every added key.
+//
+// TestTheBulkFlatCostGrowthWritesWhatItsTriggersWrite holds its rows to those of the triggers
+// (growFlatCostFixturePerRow).
 func growFlatCostFixture(t *testing.T, database *store.Store, extra int) {
 	t.Helper()
-	var added int64
+	growFlatCost(t, database, extra, false)
+}
+
+// growFlatCostFixturePerRow adds the issues of growFlatCostFixture through every trigger of issues,
+// as a writer of production does.
+func growFlatCostFixturePerRow(t *testing.T, database *store.Store, extra int) {
+	t.Helper()
+	growFlatCost(t, database, extra, true)
+}
+
+func growFlatCost(t *testing.T, database *store.Store, extra int, perRow bool) {
+	t.Helper()
+	toggle := func(change string) string {
+		triggers := strings.Split(flatCostBulkTriggers, ", ")
+		for i, trigger := range triggers {
+			triggers[i] = change + " trigger " + trigger
+		}
+		return "alter table issues " + strings.Join(triggers, ", ")
+	}
+	started := time.Now()
+	var keys []string
 	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		result, err := tx.Exec(t.Context(), `
-		with project as (
-			select key, greatest(next_number, coalesce((
-				select max(i.number) + 1 from issues i where i.project_key = p.key
-			), 1)) as first_number
-			from projects p where visibility = 'public' order by key collate "C" limit 1
-		), reserve as (
-			update projects p set next_number = project.first_number + $1::int
-			from project where p.key = project.key returning p.key, project.first_number
-		), extra as (
-			select p.key as project, p.first_number + n as number,
-				case when n % 4 <> 0 then p.key || '-' || (p.first_number + n - n % 4) end as parent,
-				(array['todo', 'triage', 'backlog', 'icebox', 'done'])[n % 5 + 1] as status,
-				now() - interval '9 days' as created_at
-			from reserve p cross join generate_series(0, $1 - 1) n
-		), added as (
-			insert into issues (key, project_key, number, title, status, parent_key, created_by,
-				created_at, updated_at, closed_at, rank, last_seq, last_event_at, last_event_at_seq)
-			select project || '-' || number, project, number, 'Unrelated work item ' || number,
-				status, parent, $2::jsonb, created_at, created_at,
-				case when status = 'done' then created_at end,
-				lpad(number::text, 8, '0') || '/' || md5(project || '-' || number), 1, created_at, 1
-			from extra order by number
-			returning key, project_key, number, title, status, parent_key, rank, created_at
-		)
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
-		select key, 1, 'issue.created', $2::jsonb, jsonb_build_object(
-			'key', key, 'project', project_key, 'number', number, 'title', title, 'status', status,
-			'parent', parent_key, 'rank', rank, 'last_seq', 1
-		), false, created_at, created_at
-		from added
-	`, extra, apitest.SeededWriter)
-		added = result.RowsAffected()
-		return err
+		exec := func(statement string, arguments ...any) error {
+			if _, err := tx.Exec(t.Context(), statement, arguments...); err != nil {
+				return fmt.Errorf("%.60s: %w", strings.TrimSpace(statement), err)
+			}
+			return nil
+		}
+		if !perRow {
+			if err := exec(`set local enable_presorted_aggregate = off`); err != nil {
+				return err
+			}
+			if err := exec(toggle("disable")); err != nil {
+				return err
+			}
+		}
+		rows, err := tx.Query(t.Context(), flatCostGrowth, extra, apitest.SeededWriter)
+		if err != nil {
+			return err
+		}
+		if keys, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || perRow {
+			return err
+		}
+		for _, step := range []struct {
+			statement string
+			keys      bool
+		}{
+			{flatCostEnqueue, true},
+			{`select public.search_upkeep_touch_issues($1::text[]) where (select marking from public.search_upkeep_state where id)`, true},
+			{`select public.search_upkeep_emit_issue_text($1::text[]) where (select marking from public.search_upkeep_state where id)`, true},
+			{`set constraints all immediate`, false},
+			{toggle("enable"), false},
+			{`select public.issue_resolved_recompute($1::text[], false)`, true},
+			{`select public.priority_members_recompute($1::text[], null, true)`, true},
+		} {
+			var arguments []any
+			if step.keys {
+				arguments = []any{keys}
+			}
+			if err := exec(step.statement, arguments...); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		t.Fatalf("add the unrelated issues and their creation events: %v", err)
 	}
-	if added != int64(extra) {
-		t.Fatalf("added %d unrelated creation events, want %d", added, extra)
+	if len(keys) != extra {
+		t.Fatalf("added %d unrelated creation events, want %d", len(keys), extra)
 	}
+	t.Logf("c-flat-cost: grow: issues=%d per_row=%t seconds=%.2f", extra, perRow, time.Since(started).Seconds())
+}
+
+const flatCostEquivalenceGrowth = 400
+
+// TestTheBulkFlatCostGrowthWritesWhatItsTriggersWrite grows two databases by
+// flatCostEquivalenceGrowth issues through every trigger of issues (growFlatCostFixturePerRow), and a
+// third through growFlatCostFixture. Each database starts from one template with one public project,
+// and its now() stands at one instant. The test holds the third database to the first. Each table
+// that the catalog lists must hold as many rows in both. The md5 of its sorted rows must match over
+// each column except those whose sorted values differ between the two per-row databases. Those are
+// the columns that a write fills from its own transaction, and the test logs them.
+func TestTheBulkFlatCostGrowthWritesWhatItsTriggersWrite(t *testing.T) {
+	t.Parallel()
+	at := time.Now().UTC().Truncate(time.Second)
+	grown := func(grow func(*testing.T, *store.Store, int)) *store.Store {
+		database := storetest.ClockAt(t, storetest.Open(t), at)
+		apitest.SeedExec(t, database, "a public project", `insert into projects (key, name, default_assignee) values ('FLAT', 'Flat cost', 'alice')`)
+		grow(t, database, flatCostEquivalenceGrowth)
+		return database
+	}
+	perRow, again, bulk := grown(growFlatCostFixturePerRow), grown(growFlatCostFixturePerRow), grown(growFlatCostFixture)
+	tables := flatCostCatalog(t, perRow)
+	for _, database := range []*store.Store{again, bulk} {
+		if other := flatCostCatalog(t, database); !slices.EqualFunc(tables, other, func(a, b flatCostTable) bool {
+			return a.name == b.name && slices.Equal(a.columns, b.columns)
+		}) {
+			t.Fatalf("the databases' catalogs list different tables or columns")
+		}
+	}
+	first, second, third := flatCostColumnDigests(t, perRow, tables), flatCostColumnDigests(t, again, tables), flatCostColumnDigests(t, bulk, tables)
+	var written []string
+	kept := make([][]string, len(tables))
+	for i, table := range tables {
+		if first[i].rows != second[i].rows {
+			t.Errorf("the per-row growth left %d rows in %s once and %d once", first[i].rows, table.name, second[i].rows)
+		}
+		for j, column := range table.columns {
+			if first[i].columns[j] != second[i].columns[j] {
+				written = append(written, table.name+"."+column)
+				continue
+			}
+			kept[i] = append(kept[i], column)
+		}
+	}
+	t.Logf("c-flat-cost-equivalence: write-time columns: %s", strings.Join(written, " "))
+	firstRows, secondRows, thirdRows := flatCostRowDigests(t, perRow, tables, kept), flatCostRowDigests(t, again, tables, kept), flatCostRowDigests(t, bulk, tables, kept)
+	held := 0
+	for i, table := range tables {
+		if firstRows[i] != secondRows[i] {
+			t.Errorf("the per-row growth left rows in %s that differ outside its write-time columns", table.name)
+		}
+		if third[i].rows != first[i].rows || thirdRows[i] != firstRows[i] {
+			var differing []string
+			for j, column := range table.columns {
+				if slices.Contains(kept[i], column) && third[i].columns[j] != first[i].columns[j] {
+					differing = append(differing, column)
+				}
+			}
+			t.Errorf("%s: the bulk growth left %d rows and the per-row growth %d, and the md5 of their sorted rows over %d columns differs; the columns whose sorted values differ: %v",
+				table.name, third[i].rows, first[i].rows, len(kept[i]), differing)
+		}
+		if first[i].rows > 0 {
+			held++
+		}
+	}
+	t.Logf("c-flat-cost-equivalence: tables=%d holding_rows=%d write_time_columns=%d", len(tables), held, len(written))
+	for _, wanted := range []string{"public.issues", "public.events", "public.issue_resolved", "public.embeddings", "public.search_coverage_*", "public.search_upkeep_*"} {
+		name, family := strings.CutSuffix(wanted, "*")
+		seen := false
+		for i, table := range tables {
+			named := table.name == name || family && strings.HasPrefix(table.name, name)
+			seen = seen || named && first[i].rows > 0 && len(kept[i]) > 0
+		}
+		if !seen {
+			t.Fatalf("no table %s holds a row of the per-row growth outside its write-time columns, so the comparison could not see a difference there", wanted)
+		}
+	}
+}
+
+type flatCostTable struct {
+	name    string
+	columns []string
+}
+
+// flatCostCatalog lists each table of database outside the system schemas, by its quoted name,
+// with its quoted columns in their order.
+func flatCostCatalog(t *testing.T, database *store.Store) []flatCostTable {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select format('%I.%I', n.nspname, c.relname), array_agg(format('%I', a.attname) order by a.attnum)
+		from pg_class c
+		join pg_namespace n on n.oid = c.relnamespace
+		join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+		where c.relkind = 'r' and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_'
+		group by n.nspname, c.relname
+		order by 1`)
+	if err != nil {
+		t.Fatalf("list the tables of the catalog: %v", err)
+	}
+	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (flatCostTable, error) {
+		var table flatCostTable
+		return table, row.Scan(&table.name, &table.columns)
+	})
+	if err != nil {
+		t.Fatalf("list the tables of the catalog: %v", err)
+	}
+	if len(tables) == 0 {
+		t.Fatalf("the catalog lists no table, so the comparison could not see anything")
+	}
+	return tables
+}
+
+type flatCostDigest struct {
+	rows    int64
+	columns []string
+}
+
+// flatCostColumnDigests reads, for each table, its row count and the md5 of each column's sorted
+// values.
+func flatCostColumnDigests(t *testing.T, database *store.Store, tables []flatCostTable) []flatCostDigest {
+	t.Helper()
+	out := make([]flatCostDigest, len(tables))
+	batch := &pgx.Batch{}
+	for i, table := range tables {
+		sorted := make([]string, len(table.columns))
+		for j, column := range table.columns {
+			value := "quote_nullable(" + column + "::text)"
+			sorted[j] = "coalesce(md5(string_agg(" + value + ", chr(10) order by " + value + ")), '')"
+		}
+		batch.Queue(`select count(*), array[` + strings.Join(sorted, ", ") + `]::text[] from ` + table.name).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&out[i].rows, &out[i].columns)
+		})
+	}
+	if err := database.Pool.SendBatch(t.Context(), batch).Close(); err != nil {
+		t.Fatalf("read the md5 of each column's sorted values: %v", err)
+	}
+	return out
+}
+
+// flatCostRowDigests reads, for each table, the md5 of its sorted rows over the columns of kept.
+func flatCostRowDigests(t *testing.T, database *store.Store, tables []flatCostTable, kept [][]string) []string {
+	t.Helper()
+	out := make([]string, len(tables))
+	batch := &pgx.Batch{}
+	for i, table := range tables {
+		if len(kept[i]) == 0 {
+			continue
+		}
+		values := make([]string, len(kept[i]))
+		for j, column := range kept[i] {
+			values[j] = "quote_nullable(" + column + "::text)"
+		}
+		batch.Queue(`select coalesce(md5(string_agg(r, chr(10) order by r)), '') from (select concat_ws(',', ` + strings.Join(values, ", ") + `) as r from ` + table.name + `) s`).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&out[i])
+		})
+	}
+	if err := database.Pool.SendBatch(t.Context(), batch).Close(); err != nil {
+		t.Fatalf("read the md5 of each table's sorted rows: %v", err)
+	}
+	return out
 }
 
 func vacuumFlatCostFixture(t *testing.T, database *store.Store) {
