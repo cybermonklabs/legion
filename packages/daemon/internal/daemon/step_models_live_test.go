@@ -1709,9 +1709,15 @@ func (r *stepModelsLive) checkTaskCopy(issue *stepModelsIssue, step int) {
 			issue.key, step+1, run.command, run.isError, run.output, dir)
 	}
 	read := func(in string, argv ...string) string {
-		command := exec.Command(argv[0], argv[1:]...)
-		command.Dir, command.Env = in, r.gitRunner.Env
+		call, cancel := context.WithTimeout(r.budget, stepModelsRead)
+		defer cancel()
+		command := exec.CommandContext(call, argv[0], argv[1:]...)
+		command.Dir, command.Env, command.WaitDelay = in, r.gitRunner.Env, time.Second
 		out, err := command.Output()
+		if call.Err() != nil {
+			r.fails("the brief's working copy", "run %s in %s: gave up waiting for it to exit when its bound ended: %v; one read has %s, inside the test's budget of %s",
+				strings.Join(argv, " "), in, err, stepModelsRead, stepModelsBudget)
+		}
 		if err != nil {
 			return fmt.Sprintf("<%s: %v>", strings.Join(argv, " "), err)
 		}
@@ -1774,8 +1780,10 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 	}
 	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in settled: a person moved %s to Backlog, which stops its task %s",
 		event.token, event.step+1, issue.key, task)
-	r.stops = append(r.stops, stepModelsStop{issue: issue, token: event.token, task: task, attempt: current.ID, launch: before.Number,
-		session: before.Session, binding: before.BindingID, launches: launches.keys(), asked: asked, clock: clock})
+	stop := stepModelsStop{issue: issue, token: event.token, task: task, attempt: current.ID, launch: before.Number,
+		session: before.Session, binding: before.BindingID, launches: launches.keys(), asked: asked, clock: clock}
+	stop.localEnd = r.watchLocalEnd(stop)
+	r.stops = append(r.stops, stop)
 	r.note("the stop names launch %d of attempt %s, bound to session %s (binding %q)", before.Number, current.ID, before.Session, before.BindingID)
 }
 
@@ -1800,6 +1808,7 @@ type stepModelsStop struct {
 	launches      []stepModelsLaunchKey
 	asked         time.Time
 	clock         time.Time
+	localEnd      <-chan stepModelsLocalEnd
 }
 
 type stepModelsLaunchKey struct {
@@ -1830,42 +1839,65 @@ func (r *stepModelsLive) readWorkflow(ctx context.Context, issue *stepModelsIssu
 
 const stepModelsLocalStopBound = 10 * time.Second
 
-func (r *stepModelsLive) checkLocalEnds() {
-	r.t.Helper()
-	for _, stop := range r.stops {
-		until := stop.clock.Add(stepModelsLocalStopBound)
-		if r.deadline.Before(until) {
-			until = r.deadline
-		}
-		var ended *time.Time
+type stepModelsLocalEnd struct {
+	ended *time.Time
+	read  time.Time
+	err   error
+}
+
+func (r *stepModelsLive) watchLocalEnd(stop stepModelsStop) <-chan stepModelsLocalEnd {
+	until := stop.clock.Add(stepModelsLocalStopBound)
+	if r.deadline.Before(until) {
+		until = r.deadline
+	}
+	found := make(chan stepModelsLocalEnd, 1)
+	go func() {
+		bound, cancel := context.WithDeadline(r.budget, until)
+		defer cancel()
 		for {
-			ended = nil
-			read, cancel := context.WithTimeout(r.budget, 5*time.Second)
-			err := store.TransactWith(read, r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var ended *time.Time
+			err := store.TransactWith(bound, r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 				return tx.QueryRow(ctx, `select execution_ended_at from task_agent_launches
 					where issue = $1 and attempt = $2::uuid and launch = $3 and session = $4`,
 					stop.issue.key, stop.attempt, int64(stop.launch), stop.session).Scan(&ended)
 			})
-			cancel()
-			if err != nil {
-				r.fails("the stop's local end", "read the daemon's own record of launch %d of %s's attempt %s bound to session %s: %v",
-					stop.launch, stop.issue.key, stop.attempt, stop.session, err)
+			switch {
+			case err == nil && ended != nil:
+				found <- stepModelsLocalEnd{ended: ended, read: time.Now()}
+				return
+			case bound.Err() != nil:
+				found <- stepModelsLocalEnd{}
+				return
+			case err != nil:
+				found <- stepModelsLocalEnd{err: err}
+				return
 			}
-			if ended != nil || !time.Now().Before(until) {
-				break
+			select {
+			case <-bound.Done():
+			case <-time.After(50 * time.Millisecond):
 			}
-			time.Sleep(50 * time.Millisecond)
 		}
+	}()
+	return found
+}
+
+func (r *stepModelsLive) checkLocalEnds() {
+	r.t.Helper()
+	for _, stop := range r.stops {
+		local := <-stop.localEnd
 		switch {
-		case ended == nil:
-			r.fails("the stop's local end", "within %s of the stop request at %s, the daemon's own store holds no end of launch %d of %s's attempt %s bound to session %s",
+		case local.err != nil:
+			r.fails("the stop's local end", "read the daemon's own record of launch %d of %s's attempt %s bound to session %s: %v",
+				stop.launch, stop.issue.key, stop.attempt, stop.session, local.err)
+		case local.ended == nil:
+			r.fails("the stop's local end", "within %s of the stop request at %s, reads of the daemon's own store from the stop on found no end of launch %d of %s's attempt %s bound to session %s",
 				stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano), stop.launch, stop.issue.key, stop.attempt, stop.session)
-		case ended.Before(stop.asked) || ended.After(stop.asked.Add(stepModelsLocalStopBound)):
+		case local.ended.Before(stop.asked) || local.ended.After(stop.asked.Add(stepModelsLocalStopBound)):
 			r.fails("the stop's local end", "the daemon's own store records the end of launch %d of %s's attempt %s at %s; want an end within %s after the stop request at %s",
-				stop.launch, stop.issue.key, stop.attempt, ended.UTC().Format(time.RFC3339Nano), stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano))
+				stop.launch, stop.issue.key, stop.attempt, local.ended.UTC().Format(time.RFC3339Nano), stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano))
 		}
-		r.note("the daemon's own store records the end of launch %d of %s's stopped attempt %s %s after the stop request",
-			stop.launch, stop.issue.key, stop.attempt, ended.Sub(stop.asked).Round(time.Millisecond))
+		r.note("the daemon's own store records the end of launch %d of %s's stopped attempt %s %s after the stop request, and a read %s after the stop request found it",
+			stop.launch, stop.issue.key, stop.attempt, local.ended.Sub(stop.asked).Round(time.Millisecond), local.read.Sub(stop.clock).Round(time.Millisecond))
 	}
 }
 
@@ -1922,6 +1954,9 @@ func stepModelsStoppedLaunch(stop stepModelsStop, snapshot stepModelsTaskLaunche
 	case launch.Retired && held.Step != nil && !recorded:
 		return "", "the stopped launch's record", fmt.Sprintf("Dispatch shows launch %d of the stopped attempt %s of %s retired at its end %s, and the same read shows that attempt's record %q; want stopped: Dispatch records a retired launch with no report stopped in the read that shows it retired",
 			launch.Number, stop.attempt, stop.issue.key, launch.EndedAt.UTC().Format(time.RFC3339Nano), held.Step.Result)
+	case recorded && !launch.Retired:
+		return "", "the stopped launch's record", fmt.Sprintf("Dispatch shows the record of the stopped attempt %s of %s stopped, and the same read shows its launch %d not retired; want both: Dispatch records a launch with no report stopped only when it is retired, in the read that shows it retired",
+			stop.attempt, stop.issue.key, launch.Number)
 	case recorded:
 		return "stopped", "", ""
 	case launch.Retired:
@@ -2079,18 +2114,18 @@ func (r *stepModelsLive) stopOf(issue *stepModelsIssue, token claim.Token) (step
 	return stepModelsStop{}, false
 }
 
-const stepModelsStepsRead = 10 * time.Second
+const stepModelsRead = 10 * time.Second
 
 func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
 	r.t.Helper()
 	want := stepModelsRuns[issue.name]
 	read := func() bool {
-		call, cancel := context.WithTimeout(r.budget, stepModelsStepsRead)
+		call, cancel := context.WithTimeout(r.budget, stepModelsRead)
 		defer cancel()
 		shell := r.personsShell()
 		shell.bound = call
 		shell.cut = func(why string) {
-			r.fails("the read of the records", "%s; one read has %s, inside the test's budget of %s", why, stepModelsStepsRead, stepModelsBudget)
+			r.fails("the read of the records", "%s; one read has %s, inside the test's budget of %s", why, stepModelsRead, stepModelsBudget)
 		}
 		out, code := shell.bun(nil, dispatchCLI(r.root), "steps", "--issue", issue.key)
 		issue.printed = string(out.stdout)
