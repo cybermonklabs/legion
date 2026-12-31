@@ -15,11 +15,7 @@ import (
 const tradeBound = 20 * time.Second
 
 func credentialTransport(ctx context.Context, o Options, record *credentialRecord) (http.RoundTripper, string, bool, error) {
-	base := o.Transport
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	recorded := &recordingTransport{base: listenerConnection{base: base}, record: record}
+	recorded := &recordingTransport{base: listenerConnection{base: countingTransport(o.Transport)}, record: record}
 	if o.Bearer != "" {
 		record.add(o.Bearer)
 		return recorded, "", false, nil

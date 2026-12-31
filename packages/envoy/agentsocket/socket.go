@@ -30,7 +30,8 @@ type Options struct {
 // agentsession.ErrInvalidSocketSession and is no *Error. A call whose connection fails before any
 // byte of its write went out dials the socket again every 50 ms until Options.Timeout ends, and
 // then fails not_connected with nothing written. A write whose bytes went out and whose answer was
-// lost is never sent again: it fails OUTCOME_UNKNOWN. A call whose own context ends first stops at
+// lost is never sent again: it fails OUTCOME_UNKNOWN. A refusal, a status outside 2xx, ends the
+// call with that refusal also when its body is cut. A call whose own context ends first stops at
 // once and fails CANCELLED: applied no, or unknown when its write's bytes went out; Unwrap gives
 // the context's error.
 type Client struct {
@@ -202,7 +203,7 @@ func (c *Client) try(ctx context.Context, method, path string, payload []byte, o
 	tracked := &countedConn{Conn: conn}
 	reader := bufio.NewReader(conn)
 	var session Session
-	if err := exchange(tracked, reader, c.options.UserAgent, http.MethodGet, "/session", nil, &session); err != nil {
+	if err := exchange(ctx, tracked, reader, c.options.UserAgent, http.MethodGet, "/session", nil, &session); err != nil {
 		return Session{}, err
 	}
 	if _, ok := agentsession.SessionID(session.Session); !ok {
@@ -226,7 +227,7 @@ func (c *Client) try(ctx context.Context, method, path string, payload []byte, o
 			return Session{}, err
 		}
 	}
-	return session, exchange(tracked, reader, c.options.UserAgent, method, path, payload, output)
+	return session, exchange(ctx, tracked, reader, c.options.UserAgent, method, path, payload, output)
 }
 
 type countedConn struct {
@@ -240,7 +241,10 @@ func (c *countedConn) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func exchange(conn *countedConn, reader *bufio.Reader, userAgent, method, path string, payload []byte, output any) error {
+// exchange writes one request on conn and reads its answer. A refusal whose body is cut is still
+// that refusal, read from the part of its body that arrived; only a cut 2xx answer, or a read the
+// call's own context ended, is a lost answer.
+func exchange(ctx context.Context, conn *countedConn, reader *bufio.Reader, userAgent, method, path string, payload []byte, output any) error {
 	req, err := http.NewRequest(method, "http://envoy"+path, bytes.NewReader(payload))
 	if err != nil {
 		return &Error{Code: "invalid", Applied: "no", Detail: "cannot build the socket request"}
@@ -267,10 +271,11 @@ func exchange(conn *countedConn, reader *bufio.Reader, userAgent, method, path s
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
-	if err != nil {
+	refused := resp.StatusCode < 200 || resp.StatusCode >= 300
+	if err != nil && (!refused || ctx.Err() != nil) {
 		return lost()
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if refused {
 		var refusal struct {
 			Code   string `json:"code"`
 			Detail string `json:"error"`
