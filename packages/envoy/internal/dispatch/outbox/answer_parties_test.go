@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -106,7 +107,7 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 		"notifications.dispatch.issue.T-1.ask.answered",
 		"notifications.agent.session-asker",
 		"notifications.agent.session-named",
-		"notifications.role.answer-reviewer",
+		subjectnamestest.RoleTopic("answer-reviewer"),
 		"notifications.dispatch.issue.TT.T-1.ask.answered",
 	}
 	waitFor(t, "the answer's publication", func() bool { return publishedAt(t, database, event) != nil })
@@ -143,7 +144,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 				"notifications.agent.session-asker",
 				"notifications.agent.session-follower",
 				"notifications.agent.session-named",
-				"notifications.role.answer-reviewer",
+				subjectnamestest.RoleTopic("answer-reviewer"),
 				"notifications.dispatch.issue.TT.T-1.ask.answered",
 			},
 		},
@@ -186,7 +187,7 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 			}
 			recorded, _ := publishedDestinations(t, database, event.ID)
 			for _, topic := range tc.want {
-				if count := countOf(recorded, topic); topic != "notifications.role.answer-reviewer" && count != 1 {
+				if count := countOf(recorded, topic); topic != subjectnamestest.RoleTopic("answer-reviewer") && count != 1 {
 					t.Fatalf("the record holds %s %d times (%#v), want once", topic, count, recorded)
 				}
 			}
@@ -208,10 +209,7 @@ func TestTheRolesAnAnswerNamesAreRolesItsEventAddresses(t *testing.T) {
 	t.Parallel()
 	event := model.Event{
 		ID: 41, IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"id":            "ask-1",
-			"named_targets": []any{"session:session-named", "role:answer-reviewer"},
-		},
+		Payload: answeredPayload(model.Ask{ID: "ask-1"}, "session:session-named", "role:answer-reviewer"),
 	}
 	if roles := addressedRoles(event); !slices.Equal(roles, []string{"answer-reviewer"}) {
 		t.Fatalf("the answer addresses the roles %#v, want answer-reviewer alone", roles)

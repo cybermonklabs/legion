@@ -1,0 +1,14 @@
+# nats-session-path-changed-sessions-named-twice: a session that changed twice comes twice, and takes the place of another on its page.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheChangedSessionsComeInPagesWithTheirNewestChange
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -531,7 +531,7 @@
+ 			return false, fmt.Errorf("sessionpath: wait for open changes: %w", err)
+ 		}
+ 		rows, err := tx.Query(ctx, `with recent as materialized (select c.session from `+changes+` c where c.at >= $1),
+-			changed as (select distinct recent.session from recent where recent.session > $2 order by recent.session limit $3)
++			changed as (select recent.session from recent where recent.session > $2 order by recent.session limit $3)
+ 			select changed.session, coalesce(p.path, ''), `+s.changeColumns()+`
+ 			from changed
+ 			cross join lateral (select * from `+changes+` c where c.session = changed.session order by c.place desc limit 1) c

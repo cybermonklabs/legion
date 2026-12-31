@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "access",
     srcs = [
@@ -7,11 +9,18 @@ go_library(
         "answer.go",
         "create.go",
         "credential.go",
+        "groups_testhooks.go",
         "hidden.go",
         "items.go",
         "listed.go",
+        "loss_notes.go",
+        "losses.go",
         "members.go",
+        "own_sign_in.go",
         "privacy.go",
+        "recipient.go",
+        "session_tie_testhooks.go",
+        "slack_channels_testhooks.go",
         "store.go",
         "tokens.go",
     ],
@@ -22,6 +31,7 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/accessrule",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/principal",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -33,6 +43,7 @@ go_test(
     timeout = "long",  # keep
     srcs = [
         "access_test.go",
+        "caller_key_test.go",
         "check_constraints_test.go",
         "clause_answers_test.go",
         "credential_covers_test.go",
@@ -42,6 +53,7 @@ go_test(
         "listed_rule_test.go",
         "listed_test.go",
         "lock_waits_test.go",
+        "loss_notes_test.go",
         "member_refusal_test.go",
         "not_signed_in_test.go",
         "owner_writes_test.go",
@@ -52,7 +64,9 @@ go_test(
         "reads_as_agent_test.go",
         "session_access_notify_test.go",
         "session_content_function_test.go",
+        "session_owner_legacy_lock_test.go",
         "session_projects_filled_test.go",
+        "session_use_required_test.go",
         "slack_channels_test.go",
         "store_test.go",
     ],
@@ -70,6 +84,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model/payloadcases",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/accessrule",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/testwait",

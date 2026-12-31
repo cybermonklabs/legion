@@ -1,0 +1,15 @@
+# nats-session-path-full-reads-allowed: a sign-in reads the whole table by a plan that was kept while the table was small.
+# package: ./internal/cipher/logindb/
+# must fail: TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled/plans_kept_from_0_rows
+# must fail: TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled/plans_kept_from_1_rows
+# must fail: TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled/plans_kept_from_20_rows
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -128,7 +128,6 @@
+ 	config := d.Pool.Config()
+ 	config.MaxConns, config.MinConns, config.MinIdleConns = int32(size), int32(size), 0
+ 	config.MaxConnLifetimeJitter = max(config.MaxConnLifetimeJitter, config.MaxConnLifetime)
+-	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "enable_seqscan", "off")
+ 	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
+ 		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
+ 	}

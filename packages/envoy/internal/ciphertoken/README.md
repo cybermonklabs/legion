@@ -8,6 +8,33 @@ The producer emits at most six seconds.
 `ValidFor` accepts the historical integer range 0…8 before clamping, so mixed broker copies, either rollout order and broker rollback work.
 Missing validity, negative or fractional values and values above eight admit nobody.
 
+## Listener project checks
+
+A listener opts into effective project answers with `envoy_projects=current` on introspection.
+Cipher serves that form only to its configured `listener` account.
+The scalar request puts the option in its form; the batch request puts it in the URL query.
+Without that option, the response keeps the issued `projects` form.
+
+The opted-in answer contains `issued_projects` from the verified token and an effective `projects` list, including an explicit `[]` when the last project is removed.
+`Caller.Principal()` and token-shape checks use the issued list (`Caller.NamedProjects`); authorization uses `Caller.Projects`, the effective list.
+The effective list may contain only issued projects, and a missing or null effective list beside an issued list is refused.
+An answer without `issued_projects` is read as the legacy form.
+
+Dispatch never opts in: Cipher asks Dispatch for the effective list before it answers, so a token check in Dispatch would wait for Dispatch.
+It reads the projects that a token lost at its trade (`Caller.RefusedProjects`) from an answer that has `issued_projects` without being asked, and none from any other.
+
+A live Dispatch answer decides access.
+A stored or remembered refusal removes a project only when it is surely later than the token (`packages/envoy/ARCHITECTURE.md`, "Delegated credentials"); an earlier refusal keeps the project without a usable check time.
+Other saved verdicts keep their original question time.
+`projects_checked_at` is the oldest such time among all issued projects, including effective refusals, in Unix milliseconds.
+Only a token with no issued project or no person uses the introspection time without a project check.
+A verifier cache preserves this field unchanged.
+
+The listener writes that time, the issued projects and those among them the answer leaves out with a registration or landed role claim.
+What it does with them is in `packages/envoy/ARCHITECTURE.md`, "Invariants".
+New listeners reading an old Cipher answer wait on private mail until Cipher is upgraded; old listeners receive the old answer form from a new Cipher.
+Deploy both before enabling private-project switching.
+
 ## The revocation model
 
 `revocation.qnt` states the revocation bound: a holder of a broker answer admits a revoked token at most 10 seconds after the revocation commits.
