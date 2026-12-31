@@ -57,7 +57,7 @@ export function stateMeaning(state: HistoryState, workHours: number): string {
     case "work":
       return `An agent or a person wrote to the issue or its pull requests in the ${workHours} hours before.`;
     case "idle":
-      return `Nobody wrote to the issue or its pull requests for ${workHours} hours or more.`;
+      return `No write was recorded on the issue or its pull requests for ${workHours} hours or more.`;
   }
 }
 

@@ -195,8 +195,8 @@ function MilestoneRows({
           key={`${promise.promisedFor}-${promise.saidAt}`}
           className={`history-promise history-promise-${promise.outcome}`}
           style={{ left: `${left(Date.parse(promise.promisedFor))}%` }}
-          title={`Promised ${promiseWords(promise)}`}
-          aria-label={`${milestone?.name ?? "The whole issue"}: promised ${promiseWords(promise)}`}
+          title={`Promised ${promiseWords(promise, history.readAt)}`}
+          aria-label={`${milestone?.name ?? "The whole issue"}: promised ${promiseWords(promise, history.readAt)}`}
           onClick={() => onPick({ milestone, promises: [promise] })}
         />
       ));
@@ -574,7 +574,7 @@ export function Detail({ picked, history }: { picked: Picked | null; history: Hi
           <ul>
             {promises.map((promise) => (
               <li key={`${promise.saidAt}-${promise.promisedFor}`}>
-                Said {timeLabel(promise.saidAt)}, {promiseWords(promise)}: “
+                Said {timeLabel(promise.saidAt)}, {promiseWords(promise, history.readAt)}: “
                 <span title={promise.quote}>{shortened(promise.quote)}</span>”{" "}
                 <Links refs={[promise.ref]} />
               </li>

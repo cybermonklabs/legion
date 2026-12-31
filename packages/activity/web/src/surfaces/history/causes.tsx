@@ -64,8 +64,11 @@ export function Causes({ history }: { history: History }) {
   );
 }
 
-/** Where a promise ended: kept, late, dropped, or not known yet. */
-export function promiseWords(promise: PromisedDate): string {
+/**
+ * Where a promise ended: kept, late, dropped, or not known yet. A date the milestone history
+ * calls open that has passed by `readAt` (the page's read) is not "not due yet".
+ */
+export function promiseWords(promise: PromisedDate, readAt: string): string {
   const due = timeLabel(promise.promisedFor);
   switch (promise.outcome) {
     case "met":
@@ -75,7 +78,9 @@ export function promiseWords(promise: PromisedDate): string {
     case "dropped":
       return `for ${due}, dropped`;
     case "open":
-      return `for ${due}, not due yet`;
+      return Date.parse(promise.promisedFor) <= Date.parse(readAt)
+        ? `for ${due}, passed; not known whether it was kept`
+        : `for ${due}, not due yet`;
     default:
       return `for ${due}, not known`;
   }

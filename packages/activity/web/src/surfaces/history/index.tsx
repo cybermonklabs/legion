@@ -198,7 +198,7 @@ function IssueHistory({ queryParameters, setQueryParameters }: SurfaceProps) {
           id="history-issue"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
-          placeholder="Issue key, such as INFRA-12"
+          placeholder="Issue key, such as DEMO-12"
           autoComplete="off"
         />
         <button type="submit">Show</button>

@@ -67,3 +67,27 @@ test("while the server reads the tree, the page shows the server's progress word
     fetch.mockRestore();
   }
 });
+
+test("the issue box's example key is a made-up one, not a real project's", () => {
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <surface.Component
+        selection={null as never}
+        setSelection={() => {}}
+        onWindowRead={() => {}}
+        queryParameters={new URLSearchParams()}
+        setQueryParameters={() => {}}
+        ask={() => {}}
+      />
+    </QueryClientProvider>
+  );
+  try {
+    expect(
+      within(view.container)
+        .getByRole("textbox", { name: "Why has this issue taken so long?" })
+        .getAttribute("placeholder")
+    ).toBe("Issue key, such as DEMO-12");
+  } finally {
+    view.unmount();
+  }
+});

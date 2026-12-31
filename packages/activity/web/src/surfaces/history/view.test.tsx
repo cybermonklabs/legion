@@ -5,9 +5,11 @@ import { type PullRecord, parsePull } from "../../../../server/surfaces/history/
 import { assembleHistory } from "../../../../server/surfaces/history/history";
 import { type History, historyStates, markKinds } from "../../../../shared/history";
 import { registerDom } from "../../../test/dom";
+import { promiseWords } from "./causes";
 import {
   doneByWords,
   lengthWords,
+  stateMeaning,
   stateWord,
   timeLabel,
   unreadPullWords,
@@ -895,5 +897,31 @@ describe("HistoryView: red team fixes", () => {
       "Check failed, waiting for a fix",
       "check failed, waiting for a fix",
     ]);
+  });
+
+  test("a promised date the milestone history calls open says it passed once the page's read is past it, never not due yet", () => {
+    const readAt = iso(100);
+    expect(promiseWords(promised("whole", 2, 90, "open"), readAt)).toBe(
+      `for ${timeLabel(iso(90))}, passed; not known whether it was kept`
+    );
+    expect(promiseWords(promised("whole", 2, 300, "open"), readAt)).toBe(
+      `for ${timeLabel(iso(300))}, not due yet`
+    );
+    const history = fixture({
+      notes: {
+        ...notesFixture,
+        milestones: { ...notesFixture.milestones, whole: [promised("whole", 2, 90, "open")] },
+      },
+    });
+    const { container } = render(<HistoryView history={history} />);
+    expect(container.querySelector(".history-promise-open")?.getAttribute("aria-label")).toBe(
+      `The whole issue: promised for ${timeLabel(iso(90))}, passed; not known whether it was kept`
+    );
+  });
+
+  test("a time with no work recorded says no write was recorded, not that nobody wrote", () => {
+    expect(stateMeaning("idle", 2)).toBe(
+      "No write was recorded on the issue or its pull requests for 2 hours or more."
+    );
   });
 });
