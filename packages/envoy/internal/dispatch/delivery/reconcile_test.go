@@ -1185,13 +1185,14 @@ func TestThePartialRepairsRequestsOverADayOfPasses(t *testing.T) {
 			}
 		}
 	}
-	unmerged := func(t *testing.T) http.HandlerFunc {
+	pull := func(t *testing.T, mergedAt any) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			mustEncode(t, w, map[string]any{
 				"number": number, "title": "feat: unread", "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
 				"user": map[string]any{"login": "octocat"}, "labels": []any{},
-				"created_at": "2024-01-01T00:00:00Z", "merged_at": nil, "body": "",
-				"head": map[string]any{"ref": "feature"},
+				"created_at": "2024-01-01T00:00:00Z", "merged_at": mergedAt,
+				"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
+				"head": map[string]any{"ref": "feature", "repo": map[string]any{"full_name": "acme/widgets"}},
 			})
 		}
 	}
@@ -1225,7 +1226,7 @@ func TestThePartialRepairsRequestsOverADayOfPasses(t *testing.T) {
 		{
 			name: "a partial row GitHub reports unmerged all day", partial: true, installation: 16, app: 2,
 			refusals: func(t *testing.T) map[string]http.HandlerFunc {
-				return map[string]http.HandlerFunc{pullRoute: unmerged(t)}
+				return map[string]http.HandlerFunc{pullRoute: pull(t, nil)}
 			},
 		},
 	} {
@@ -1250,7 +1251,7 @@ func TestThePartialRepairsRequestsOverADayOfPasses(t *testing.T) {
 			var refusing atomic.Bool
 			refusing.Store(refusals != nil)
 			fake := newFakeGitHub(t)
-			for route, answer := range map[string]http.HandlerFunc{pullRoute: storedPullRequestAnswer(t, number), commitsRoute: commits(t, nil)} {
+			for route, answer := range map[string]http.HandlerFunc{pullRoute: pull(t, "2024-01-01T01:00:00Z"), commitsRoute: commits(t, nil)} {
 				fake.handle(route, func(w http.ResponseWriter, r *http.Request) {
 					if refused, ok := refusals[route]; ok && refusing.Load() {
 						refused(w, r)
@@ -1291,8 +1292,9 @@ func TestThePartialRepairsRequestsOverADayOfPasses(t *testing.T) {
 			if err := reconcile.reconcilePartialPullRequests(ctx); err != nil {
 				t.Fatalf("the pass after GitHub answers: %v", err)
 			}
-			if row := readStoredPullRequest(t, ctx, pool, number); row.Partial || row.IssueKey == nil || *row.IssueKey != "ATTR-701" {
-				t.Fatalf("%s: once GitHub answers, the row is partial %v with issue %v, want it complete with ATTR-701", path.name, row.Partial, row.IssueKey)
+			if row := readStoredPullRequest(t, ctx, pool, number); row.Partial || row.Attribution == nil || !reflect.DeepEqual(row.Attribution.CommitKeys, []string{"ATTR-701"}) {
+				t.Fatalf("%s: once GitHub answers, the row is partial %v with inputs %+v, unfetchable at %v; want it complete with commit keys [ATTR-701]",
+					path.name, row.Partial, row.Attribution, row.UnfetchableAt)
 			}
 		})
 	}
