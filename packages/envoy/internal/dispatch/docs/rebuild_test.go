@@ -375,7 +375,7 @@ func TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // alone under the race detector it holds 509 to 623 MB of live heap after a collection, and its heap reaches 0.95 to 1.19 GB (build-cluster runs legion-race-docssoak-1 and -3); with the detector's shadow of it that is about three times as much, so beside the package's other tests it would take the binary past the memory its race targets reserve.
+//nolint:paralleltest // alone under the race detector its heap reaches 1.19 GB, and with the detector's shadow of it that is about three times as much, so docs_norace_unloadable_test runs it (BUILD.bazel).
 func TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")

@@ -332,7 +332,6 @@
 ["TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom"]	300
 ["TestARebuildOnTheOtherProcessClosesAResidentRoom"]	300
 ["TestARebuildThatWaitedOnARetirementWritesNoReferenceOfTheRetiredDocument"]	300
-["TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge"]	300
 ["TestARebuiltRoomRefusesTheHistoryItReplaced"]	300
 ["TestAReconciledLinkKeepsItsPlaceInSince"]	300
 ["TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause"]	300

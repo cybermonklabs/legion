@@ -243,6 +243,7 @@ _DECODE_CAP_CHECK = ["TestTheDecodeCapCheckDecodesOnlyADocumentWhoseItemsPassThe
 
 # keep
 _UNLOADABLE_HISTORIES = [
+    "TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge",
     "TestAnUndecodableHistoryLoadsAsDocumentUnloadable",
     "TestRebuildDocumentRestoresDocumentThatCannotLoad",
 ]
