@@ -1199,6 +1199,7 @@ go_test(
         "registration_refusals_live_test.go",
         "registration_refusals_test.go",
         "relay_answered_test.go",
+        "relay_capture_cluster_test.go",
         "relay_capture_test.go",
         "relay_detach_wait_test.go",
         "relay_frame_header_test.go",
@@ -1233,6 +1234,7 @@ go_test(
         "relay_too_large_notice_test.go",
         "relay_too_large_outcomes_test.go",
         "relay_too_large_test.go",
+        "relay_young_capture_hooks_test.go",
         "release_keeps_subscriptions_test.go",
         "released_handoff_test.go",
         "relock_free_lock_test.go",
@@ -1891,6 +1893,36 @@ go_test_part(
         (
             "stop_with_frames",
             ["TestTwoPodsGracefulStopWithMessagesOnTheWireKeepsOrder"],
+        ),
+    ]
+]
+
+# keep
+[
+    go_test_part(
+        name = "listener_multiprocess_" + group + "_test",
+        size = "medium",
+        timeout = "moderate",
+        of = "listener_multiprocess_state_test",
+        args = [
+            "-test.run",
+            anchored(cases),
+        ],
+        deadline = 150,
+        shared = True,
+        tags = [
+            "exclusive-if-local",
+            "x86_64",
+        ],
+    )
+    for group, cases in [
+        (
+            "idle_node_loss",
+            ["TestTwoPodsANodeLossTakesNoMessageOfAnIdleSession"],
+        ),
+        (
+            "idle_hand_back",
+            ["TestTwoPodsAHandBackTakesNoMessageOfAnIdleSession"],
         ),
     ]
 ]

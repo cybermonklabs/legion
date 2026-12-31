@@ -41,9 +41,6 @@ func runningCapture(t *testing.T, consumers *bus.SessionConsumers, clk clock.Clo
 	return c
 }
 
-// deliveryCopy is a delivery of consumer's message stored at 1000+seq, of consumer sequence seq,
-// through the capture's subscription to consumer's inbox, as the server sends it: under the
-// message's own subject.
 func deliveryCopy(t *testing.T, c *relayCapture, consumer string, seq uint64, data []byte) *natsgo.Msg {
 	t.Helper()
 	return deliveryCopyAt(t, c, consumer, seq, 1000+seq, data)
@@ -63,7 +60,7 @@ func deliveryCopyAt(t *testing.T, c *relayCapture, consumer string, seq, stream 
 
 func requireCopies(t *testing.T, c *relayCapture, consumer string, from, through uint64, want bool) {
 	t.Helper()
-	pending := bus.PendingDeliveries{FloorConsumer: from, FloorStream: 1000 + from, LastConsumer: through, LastStream: 1000 + through}
+	pending := bus.PendingDeliveries{FloorConsumer: from, FloorStream: 1000 + from, LastConsumer: through, LastStream: 1000 + through, Messages: through - from}
 	copies, held := c.copiesOf(testwait.Context(t), consumer, pending)
 	if held != want {
 		t.Fatalf("the capture holds every copy of %s above %d through %d: %v, want %v", consumer, from, through, held, want)
@@ -237,7 +234,7 @@ func TestARelayStartPastTheCaptureBoundMakesTheConsumerAgain(t *testing.T) {
 			}
 
 			m := &sessionRelays{delivery: &sessionDelivery{consumers: consumers}}
-			adoption, err := m.adoptPull(ctx, sessionID, made.Name, inbox)
+			adoption, err := m.adoptPull(ctx, sessionID, made.Name, inbox, true)
 			if err != nil {
 				t.Fatalf("adopting pull: %v", err)
 			}
@@ -274,8 +271,9 @@ func TestARelayStartPastTheCaptureBoundMakesTheConsumerAgain(t *testing.T) {
 
 // The capture answers copies only of the deliveries that await an acknowledgement on the consumer
 // the restart read: a delivery of a consumer sequence that does not rise is one of a consumer made
-// again, and drops every copy of the one before, and the copies' stream sequences must rise from
-// above the consumer's ack floor to its last delivery.
+// again, and drops every copy of the one before. Each copy is of a message delivered before in
+// the range or of a stream sequence above any before, from above the consumer's ack floor to its
+// last delivery, and the copies are of as many messages as await an acknowledgement.
 func TestTheRelayCaptureHoldsOnlyTheConsumersLastIncarnation(t *testing.T) {
 	t.Parallel()
 	const consumer = "s-ses_incarnation"
@@ -284,18 +282,24 @@ func TestTheRelayCaptureHoldsOnlyTheConsumersLastIncarnation(t *testing.T) {
 		name     string
 		recorded []copied
 		pending  bus.PendingDeliveries
-		want     []uint64
+		want     []copied
 	}{
 		{name: "the consumer made again", recorded: []copied{{1, 1001}, {2, 1002}, {3, 1003}, {1, 1004}, {2, 1005}},
-			pending: bus.PendingDeliveries{FloorStream: 1003, LastConsumer: 2, LastStream: 1005}, want: []uint64{1004, 1005}},
+			pending: bus.PendingDeliveries{FloorStream: 1003, LastConsumer: 2, LastStream: 1005, Messages: 2}, want: []copied{{1, 1004}, {2, 1005}}},
 		{name: "control: the same incarnation", recorded: []copied{{1, 1001}, {2, 1002}, {3, 1003}},
-			pending: bus.PendingDeliveries{FloorConsumer: 1, FloorStream: 1001, LastConsumer: 3, LastStream: 1003}, want: []uint64{1002, 1003}},
+			pending: bus.PendingDeliveries{FloorConsumer: 1, FloorStream: 1001, LastConsumer: 3, LastStream: 1003, Messages: 2}, want: []copied{{2, 1002}, {3, 1003}}},
 		{name: "copies of the incarnation before only", recorded: []copied{{1, 1001}, {2, 1002}},
-			pending: bus.PendingDeliveries{FloorStream: 1002, LastConsumer: 2, LastStream: 1004}},
+			pending: bus.PendingDeliveries{FloorStream: 1002, LastConsumer: 2, LastStream: 1004, Messages: 2}},
 		{name: "a copy at or below the ack floor's stream sequence", recorded: []copied{{1, 1001}, {2, 1004}},
-			pending: bus.PendingDeliveries{FloorStream: 1002, LastConsumer: 2, LastStream: 1004}},
-		{name: "a last copy other than the last delivery", recorded: []copied{{1, 1003}, {2, 1005}},
-			pending: bus.PendingDeliveries{FloorStream: 1002, LastConsumer: 2, LastStream: 1004}},
+			pending: bus.PendingDeliveries{FloorStream: 1002, LastConsumer: 2, LastStream: 1004, Messages: 2}},
+		{name: "a last copy past the stream sequence the consumer reports", recorded: []copied{{1, 1003}, {2, 1005}},
+			pending: bus.PendingDeliveries{FloorStream: 1002, LastConsumer: 2, LastStream: 1004, Messages: 2}},
+		{name: "a last copy below the stream sequence a replicated consumer reports", recorded: []copied{{1, 1003}, {2, 1004}},
+			pending: bus.PendingDeliveries{FloorStream: 1002, LastConsumer: 2, LastStream: 1006, Messages: 2}, want: []copied{{1, 1003}, {2, 1004}}},
+		{name: "a message delivered again", recorded: []copied{{1, 1003}, {2, 1004}, {3, 1003}},
+			pending: bus.PendingDeliveries{FloorStream: 1002, LastConsumer: 3, LastStream: 1004, Messages: 2}, want: []copied{{3, 1003}, {2, 1004}}},
+		{name: "a message acknowledged out of order", recorded: []copied{{1, 1003}, {2, 1004}},
+			pending: bus.PendingDeliveries{FloorStream: 1002, LastConsumer: 2, LastStream: 1004, Messages: 1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -308,16 +312,16 @@ func TestTheRelayCaptureHoldsOnlyTheConsumersLastIncarnation(t *testing.T) {
 			if held != (row.want != nil) {
 				t.Fatalf("the capture holds every pending delivery of %+v: %v, want %v", row.pending, held, row.want != nil)
 			}
-			var streams []uint64
+			var got []copied
 			for _, msg := range copies {
 				meta, err := msg.Metadata()
 				if err != nil {
 					t.Fatalf("copy metadata: %v", err)
 				}
-				streams = append(streams, meta.Sequence.Stream)
+				got = append(got, copied{meta.Sequence.Consumer, meta.Sequence.Stream})
 			}
-			if fmt.Sprint(streams) != fmt.Sprint(row.want) {
-				t.Fatalf("the capture answered copies of stream sequences %v, want %v", streams, row.want)
+			if fmt.Sprint(got) != fmt.Sprint(row.want) {
+				t.Fatalf("the capture answered copies of consumer and stream sequences %v, want %v", got, row.want)
 			}
 		})
 	}

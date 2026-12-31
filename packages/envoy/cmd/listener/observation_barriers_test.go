@@ -305,8 +305,8 @@ func observedListenerBarriers(t *testing.T) {
 	control.Release(t, moveHold.ID)
 
 	renewal := control.AwaitReached(t, sent.Seq, renewHold)
-	if renewal.RunID != second.RunID || renewal.Request == nil || renewal.Request.Ordinal != 2 || renewal.Request.Kind != "renewal" || renewal.Request.Inbox != sent.Request.Inbox {
-		t.Fatalf("the renewal hold held %+v, request %+v; want the second request of run %s on %s", renewal.Point, renewal.Request, second.RunID, sent.Request.Inbox)
+	if renewal.RunID != second.RunID || renewal.Request == nil || renewal.Request.Ordinal != 2 || renewal.Request.Kind != "renewal" || relayInboxPrefix(renewal.Request.Inbox) != relayInboxPrefix(sent.Request.Inbox) {
+		t.Fatalf("the renewal hold held %+v, request %+v; want the second request of run %s, below %s", renewal.Point, renewal.Request, second.RunID, relayInboxPrefix(sent.Request.Inbox))
 	}
 	seq = control.Seq(t)
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s1, "epoch-3"))

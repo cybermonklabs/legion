@@ -90,17 +90,19 @@ func nextOf(t *testing.T, standIn *listenertest.StandIn, text string) listenerte
 // W1, the live, unseen relay (Verification's l-v-move-windows). A relays a session. B has
 // an old grant without the lease bucket and starts with its bind held. With A's health probe held, A's run pauses on an
 // unanswered setup frame and sends it again as its probe; the session's received to the probe
-// takes A's run to the full restart, which recreates the consumer after B's start, since another
-// pull request waits on it (leavePullWaiting), and A is held
-// before it pulls: the test's own read of the consumer finds it created after a server time read
-// after B started, with nothing delivered. The test deletes A's machine durable, so B's bind finds
-// no holder; B binds, keeps the consumer and is held before it pulls, each start having reported
-// its boundary. A pulls again and the setup frame is completed. U, stored above both boundaries, is
-// framed by A and answered received, never done; A's next request is held and its standing request
-// expires; B pulls, and after U's acknowledgement wait the server sends U to B, which the session
-// answers received. Before A's health probe goes on: U counts once as delivered at each listener,
-// and B counts no binding move. The docs list every window of the estimate. Every step waits at a
-// barrier or on an event.
+// takes A's run to the full restart, held before its start until A's requests have expired, while
+// another pull request waits on the consumer (leavePullWaiting) and takes a pad message stored after
+// the setup. A's capture holds no copy of the pad, so the restart adopts nothing
+// (bus.RestartAdopting) and recreates the consumer after B's start, since that request waits on it,
+// and A is held before it pulls: the test's own read of the consumer finds it created after a server
+// time read after B started, with nothing delivered. The test deletes A's machine durable, so B's
+// bind finds no holder; B binds, keeps the consumer and is held before it pulls, each start having
+// reported its boundary. A pulls again and the setup frame is completed. U, stored above both
+// boundaries, is framed by A and answered received, never done; A's next request is held and its
+// standing request expires; B pulls, and after U's acknowledgement wait the server sends U to B,
+// which the session answers received. Before A's health probe goes on: U counts once as delivered
+// at each listener, and B counts no binding move. The docs list every window of the estimate. Every
+// step waits at a barrier or on an event.
 func TestTheBindingMoveEstimateMissesALiveUnseenRelay(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -127,13 +129,25 @@ authorization {
 	health := a.Control.Arm(t, barrierListenerBeforeHealthCheck, listenertest.Selector{})
 	afterB := serverNow(t, publisher)
 
+	aBefore := a.Control.Arm(t, barrierRelayBeforeRestart, listenertest.Selector{SessionID: sessionID})
 	aStart := a.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: sessionID})
 	setupSeq := storeFor(t, publisher, contracts.LegacyAgentSubject(sessionID), session.setup)
 	first := nextOf(t, standIn, session.setup)
-	leavePullWaiting(t, publisher.Connection(), sessionID)
 	if probe := nextOf(t, standIn, session.setup); probe.Msg.Reply != first.Msg.Reply {
 		t.Fatalf("UNKNOWN: the setup frame's second copy came on reply subject %s, want the probe's resend on the first copy's %s", probe.Msg.Reply, first.Msg.Reply)
 	}
+	a.Control.AwaitReached(t, 0, aBefore)
+	testwait.Until(t, "A's pull requests to expire while its restart is held", func() (string, bool) {
+		waiting := sessionConsumerInfo(t, publisher, sessionID).NumWaiting
+		return fmt.Sprintf("NumWaiting %d", waiting), waiting == 0
+	})
+	leavePullWaiting(t, publisher.Connection(), sessionID)
+	padSeq := storeFor(t, publisher, contracts.LegacyAgentSubject(sessionID), "pad of "+sessionID)
+	testwait.Until(t, "the other pull request to take the pad", func() (string, bool) {
+		info := sessionConsumerInfo(t, publisher, sessionID)
+		return fmt.Sprintf("delivered through %d, %d pending", info.Delivered.Stream, info.NumAckPending), info.Delivered.Stream == padSeq && info.NumAckPending == 2
+	})
+	a.Control.Release(t, aBefore.ID)
 	aHeld := a.Control.AwaitReached(t, 0, aStart)
 	if aHeld.Boundary == nil || !aHeld.Boundary.Created || aHeld.Boundary.LastSeq < setupSeq {
 		t.Fatalf("UNKNOWN: A's start after its pause reported %+v, want a recreation that read the stream through the setup message at %d", aHeld.Boundary, setupSeq)

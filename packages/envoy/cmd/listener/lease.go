@@ -20,12 +20,10 @@ import (
 )
 
 const (
-	leaseRenewEvery  = time.Second
-	leaseTTL         = 5 * time.Second
-	leaseMargin      = time.Second
-	leaseStandbyPoll = 500 * time.Millisecond
-	// leaseRelaysStopWait bounds how long a release waits for the relays of the term it ends to stop
-	// before it writes the record released.
+	leaseRenewEvery     = time.Second
+	leaseTTL            = 5 * time.Second
+	leaseMargin         = time.Second
+	leaseStandbyPoll    = 500 * time.Millisecond
 	leaseRelaysStopWait = time.Second
 )
 
@@ -77,20 +75,17 @@ func (a leaseAcquisition) String() string {
 }
 
 type leaseStatus struct {
-	Holding        bool
-	Term           uint64
-	How            leaseAcquisition
-	ActiveInstance string
-	ServiceSince   time.Time
-	Settle         bool
-	StaleBinding   bool
-	ValidUntil     time.Time
-	Ready          bool
-	Failing        time.Duration
-	FailingReason  string
-	// RelayInbox and RelayInboxSince are the held record's relay inbox and the time from which
-	// every holder pulled on it, or, for a pod that does not hold the lease, those of the last
-	// record it read whose holder pulled on it, "" before any.
+	Holding         bool
+	Term            uint64
+	How             leaseAcquisition
+	ActiveInstance  string
+	ServiceSince    time.Time
+	Settle          bool
+	StaleBinding    bool
+	ValidUntil      time.Time
+	Ready           bool
+	Failing         time.Duration
+	FailingReason   string
 	RelayInbox      string
 	RelayInboxSince time.Time
 }
@@ -401,7 +396,9 @@ func (l *lease) wake() {
 // pod's: a record whose release failed, or a take whose answer never came, stays owed, and the next
 // Release tries it again. The released record keeps the flags as they stand, and a term whose validity
 // had run out leaves it unsettled. No write outlives ctx: once it has ended Release returns its error,
-// and a standby takes the record as an expired one.
+// and a standby takes the record as an expired one. The write has listenerStateRequestWait from the
+// end of the wait for the relays, inside ctx: the graceful stop's share (handBackReleaseWait) leaves
+// it handBackReleaseWait-leaseRelaysStopWait at least, since handBackMax has no room for more.
 func (l *lease) Release(ctx context.Context) error {
 	l.mu.Lock()
 	stop, done := l.stop, l.done
@@ -412,9 +409,9 @@ func (l *lease) Release(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, listenerStateRequestWait)
-	defer cancel()
-	_, err := l.letGo(ctx, false)
+	_, err := l.letGo(ctx, false, func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(ctx, listenerStateRequestWait)
+	})
 	return err
 }
 
@@ -473,17 +470,13 @@ func (l *lease) clearDrained(ctx context.Context) error {
 	return nil
 }
 
-// awaitRelaysBeforeRelease has each release wait, up to leaseRelaysStopWait, for stopped to answer
-// that the relays of the term the release ends pull no more, before it writes the record released:
-// the next holder keeps the relay inbox of the lineage (leaseRecord.RelayInbox), and a relay that
-// still pulled on it would hand on what the next holder's relays hand on.
 func (l *lease) awaitRelaysBeforeRelease(stopped func(context.Context) bool) {
 	l.mu.Lock()
 	l.relaysStopped = stopped
 	l.mu.Unlock()
 }
 
-func (l *lease) letGo(ctx context.Context, receiveLost bool) (uint64, error) {
+func (l *lease) letGo(waitCtx context.Context, receiveLost bool, call func() (context.Context, context.CancelFunc)) (uint64, error) {
 	l.mu.Lock()
 	wasHeld, holding := l.held, l.holdingLocked()
 	owed := l.claim != nil
@@ -504,14 +497,24 @@ func (l *lease) letGo(ctx context.Context, receiveLost bool) (uint64, error) {
 		return 0, nil
 	}
 	if relaysStopped != nil {
-		waitCtx, cancel := context.WithTimeout(ctx, leaseRelaysStopWait)
-		stopped := relaysStopped(waitCtx)
+		bounded, cancel := context.WithTimeout(waitCtx, leaseRelaysStopWait)
+		stopped := relaysStopped(bounded)
 		cancel()
 		if !stopped {
 			l.logger.Warn("listener lease released while its session relays still ran", slog.String("lease", l.key))
 		}
 	}
+	ctx, cancel := call()
+	defer cancel()
 	return l.finishRelease(ctx, holding)
+}
+
+func (l *lease) letGoFromLoop(receiveLost bool) (uint64, error) {
+	waitCtx, cancel := l.callContext(leaseRelaysStopWait)
+	defer cancel()
+	return l.letGo(waitCtx, receiveLost, func() (context.Context, context.CancelFunc) {
+		return l.callContext(listenerStateRequestWait)
+	})
 }
 
 func (l *lease) finishRelease(ctx context.Context, holding bool) (uint64, error) {
@@ -648,9 +651,7 @@ func (l *lease) lapse() {
 }
 
 func (l *lease) giveUp() time.Duration {
-	ctx, cancel := l.callContext(listenerStateRequestWait)
-	defer cancel()
-	rev, err := l.letGo(ctx, false)
+	rev, err := l.letGoFromLoop(false)
 	if err != nil {
 		l.logger.Warn("listener lease not released; a standby takes it once it expires", slog.String("error", err.Error()))
 		l.noteFailure("release", err)
@@ -659,9 +660,7 @@ func (l *lease) giveUp() time.Duration {
 }
 
 func (l *lease) releaseReceiveLost(down time.Duration) time.Duration {
-	ctx, cancel := l.callContext(listenerStateRequestWait)
-	defer cancel()
-	rev, err := l.letGo(ctx, true)
+	rev, err := l.letGoFromLoop(true)
 	if err != nil {
 		l.noteFailure("release after the receive connection went down", err)
 		return l.standDown(0)
@@ -1094,9 +1093,7 @@ func (l *lease) pollOwn(entry nats.KeyValueEntry, record leaseRecord, down bool,
 	l.mu.Unlock()
 	switch {
 	case forsaken:
-		ctx, cancel := l.callContext(listenerStateRequestWait)
-		defer cancel()
-		rev, err := l.letGo(ctx, false)
+		rev, err := l.letGoFromLoop(false)
 		if err != nil {
 			l.noteFailure("release", err)
 			return l.cfg.standbyPoll

@@ -495,15 +495,19 @@ func (s *SessionConsumers) RestartAtFloorDroppingUnfollowed(ctx context.Context,
 type RestartOption func(*restartOptions)
 
 type restartOptions struct {
-	held func(ctx context.Context, pending PendingDeliveries) bool
+	held     func(ctx context.Context, pending PendingDeliveries) bool
+	deferred bool
 }
 
-// PendingDeliveries is the deliveries of a consumer that await an acknowledgement when each was
-// delivered once and none was acknowledged out of order: every consumer sequence above
-// FloorConsumer and no greater than LastConsumer, of the stream sequences above FloorStream, rising,
-// the last LastStream.
+// PendingDeliveries is what a restart read of the deliveries of a consumer that await an
+// acknowledgement: Messages messages, each delivered at consumer sequences above FloorConsumer and no
+// greater than LastConsumer, of stream sequences above FloorStream and no greater than LastStream.
+// The server gives each delivery a new consumer sequence, that of a message it delivers again too,
+// and a message acknowledged out of order leaves its delivery in the range. A consumer that
+// replicates reports as LastStream the stream sequence it passed over last, which can be past its
+// last delivery.
 type PendingDeliveries struct {
-	FloorConsumer, FloorStream, LastConsumer, LastStream uint64
+	FloorConsumer, FloorStream, LastConsumer, LastStream, Messages uint64
 }
 
 func restartOptionsOf(options []RestartOption) restartOptions {
@@ -518,16 +522,22 @@ func restartOptionsOf(options []RestartOption) restartOptions {
 // pull request that waits on the consumer, as they all reply below its lineage (PullInbox). The
 // restart keeps the consumer with those requests, where it would make it again for them, and it
 // puts back no message that awaits an acknowledgement where held says the caller holds a copy of
-// each pending delivery. held is asked only where each was delivered once and none was acknowledged
-// out of order, and the start's HeldThrough is then pending.LastConsumer: the caller seeds its pull
-// with those copies (SessionPull.Seed) and begins it (SessionPull.Begin). Otherwise the restart does
-// what it does without the option where a message awaits an acknowledgement: it makes the consumer
-// again where a request waits, as a request would take what a short AckWait puts back more than
-// once, and puts them back where none does. Its start's ReadDelivered is the consumer sequence of
-// the last delivery when it read the consumer, which the caller seeds with too (SessionPull.Seed),
-// so a delivery the pull holds is not handed on again when the server puts it back.
+// each pending delivery: of each consumer sequence of pending, of pending.Messages messages in all.
+// The start's HeldThrough is then pending.LastConsumer: the caller begins its pull with those copies
+// (SessionPull.Adopt). Otherwise the restart does what it does without the option where a message
+// awaits an acknowledgement: it makes the consumer again where a request waits, as a request would
+// take what a short AckWait puts back more than once, and puts them back where none does. The
+// option implies RestartDeferred.
 func RestartAdopting(held func(ctx context.Context, pending PendingDeliveries) bool) RestartOption {
-	return func(opts *restartOptions) { opts.held = held }
+	return func(opts *restartOptions) { opts.held, opts.deferred = held, true }
+}
+
+// RestartDeferred is for a caller whose deferred pull (PullDeferred) subscribed before the restart
+// read the consumer: the start's ReadDelivered is the consumer sequence of the last delivery when the
+// restart read the consumer, through which SessionPull.Adopt drops what the pull received. The
+// restart itself does what it does without the option.
+func RestartDeferred() RestartOption {
+	return func(opts *restartOptions) { opts.deferred = true }
 }
 
 type restartDrops uint8
@@ -783,10 +793,13 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	}
 	redeliver, position := info.NumAckPending > 0, sessionPositionOf(state.id, info)
 	readDelivered := info.Delivered.Consumer
+	if err := s.requeueHooksNow().kept(ctx); err != nil {
+		return keepFailed(err)
+	}
 	var heldThrough uint64
 	if redeliver && opts.held != nil {
-		pending := PendingDeliveries{FloorConsumer: info.AckFloor.Consumer, FloorStream: info.AckFloor.Stream, LastConsumer: info.Delivered.Consumer, LastStream: info.Delivered.Stream}
-		if pending.LastConsumer >= pending.FloorConsumer && pending.LastConsumer-pending.FloorConsumer == uint64(info.NumAckPending) && opts.held(ctx, pending) {
+		pending := PendingDeliveries{FloorConsumer: info.AckFloor.Consumer, FloorStream: info.AckFloor.Stream, LastConsumer: info.Delivered.Consumer, LastStream: info.Delivered.Stream, Messages: uint64(info.NumAckPending)}
+		if pending.LastConsumer >= pending.FloorConsumer && opts.held(ctx, pending) {
 			heldThrough = pending.LastConsumer
 		} else if info.NumWaiting > 0 {
 			return SessionConsumerStart{}, recreateWaitingRequest, nil, nil
@@ -810,7 +823,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 	if heldThrough != 0 {
 		start.Requeued = 0
 	}
-	if opts.held != nil {
+	if opts.deferred {
 		start.ReadDelivered = readDelivered
 	}
 	start.Position = position

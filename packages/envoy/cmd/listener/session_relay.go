@@ -1683,7 +1683,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	pullOptions := relayPullOptions(inbox)
 	listed := run.listed
 	run.listed = nil
-	if listed != nil && !adopt && !run.listAsked.Before(run.requestLeft) {
+	if listed != nil && inbox == "" && !run.listAsked.Before(run.requestLeft) {
 		run.attemptedAt.Store(run.listedAt)
 		unlock := m.delivery.locks.lock(sessionID)
 		run.relock(m.clk().Now())
@@ -1753,8 +1753,23 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return m.storedFilterFailed(run, read, err)
 	}
 	var adoption *relayAdoption
-	if adopt {
-		if adoption, err = m.adoptPull(ctx, sessionID, consumer, inbox); err != nil {
+	young := inbox != "" && !adopt
+	drops := run.unfollowed || run.lost != nil || !run.missingUntil.IsZero() || m.mayMeetOwnRequest(run)
+	if young {
+		defer m.capture.pause(consumer)()
+		err = m.delivery.consumers.ReadDelivered(locked)
+		if err == nil && !drops {
+			if _, err = m.delivery.consumers.Info(locked, sessionID); errors.Is(err, bus.ErrSessionConsumerNotFound) {
+				err = nil
+			}
+		}
+		if err != nil {
+			unlock()
+			return m.restartFailed(ctx, run, err)
+		}
+	}
+	if inbox != "" && (adopt || !drops) {
+		if adoption, err = m.adoptPull(ctx, sessionID, consumer, inbox, adopt); err != nil {
 			unlock()
 			return m.restartFailed(ctx, run, err)
 		}
@@ -1764,7 +1779,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	switch {
 	case run.unfollowed:
 		start, err = m.delivery.consumers.RestartAtFloorDroppingUnfollowed(locked, sessionID, filter, options...)
-	case run.lost != nil || !run.missingUntil.IsZero() || m.mayMeetOwnRequest(run):
+	case drops:
 		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(locked, sessionID, filter, options...)
 	default:
 		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter, options...)

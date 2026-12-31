@@ -134,3 +134,36 @@ func TestALeaseReleaseWaitsForItsRelaysBeforeItWritesTheRecordReleased(t *testin
 		})
 	}
 }
+
+// A release from the lease's loop gives its write listenerStateRequestWait from the end of the wait
+// for the relays: a wait that took all of that bound still leaves the record written released.
+func TestALeaseReleaseFromItsLoopWritesWithinABoundOfItsOwnAfterTheRelays(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		release func(*lease)
+	}{
+		{name: "a release as the receive connection is down", release: func(l *lease) { l.releaseReceiveLost(leaseReceiveLost) }},
+		{name: "a give-up", release: func(l *lease) { l.giveUp() }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			kv := leaseBucket(t)
+			clock := newFakeLeaseClock()
+			a := testLease(kv, "pod-a", productionLeaseConfig(), clock.now)
+			a.step()
+			if !a.Holding() {
+				t.Fatalf("lease status = %+v, want it held", a.Status())
+			}
+			a.awaitRelaysBeforeRelease(func(ctx context.Context) bool {
+				<-ctx.Done()
+				time.Sleep(listenerStateRequestWait)
+				return true
+			})
+			row.release(a)
+			if record, _ := readLease(t, kv); !record.Released {
+				t.Fatalf("record after a wait for the relays of %v = %+v, want it written released", leaseRelaysStopWait+listenerStateRequestWait, record.leaseFields)
+			}
+		})
+	}
+}

@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// adoptRig is a consumer whose pull requests a lost relay sent on one inbox (PullInbox), the
-// relay that adopts them, and the copies of what the server delivers on that inbox.
 type adoptRig struct {
 	owner   *Client
 	adopter *SessionConsumers
@@ -62,18 +60,20 @@ func (r *adoptRig) take(msg *nats.Msg) *nats.MsgMetadata {
 	return meta
 }
 
-// heldCopies answers whether the rig holds a copy of each delivery above from and no greater than
-// through, as a RestartAdopting held does.
 func (r *adoptRig) heldCopies(ctx context.Context, pending PendingDeliveries) bool {
 	from, through := pending.FloorConsumer, pending.LastConsumer
 	waited := time.After(time.Second)
 	for {
-		complete := true
+		complete, streams := true, map[uint64]bool{}
 		for seq := from + 1; seq <= through; seq++ {
-			complete = complete && r.held[seq] != nil
+			if msg := r.held[seq]; msg == nil {
+				complete = false
+			} else if meta, err := msg.Metadata(); err == nil {
+				streams[meta.Sequence.Stream] = true
+			}
 		}
 		if complete {
-			return true
+			return uint64(len(streams)) == pending.Messages
 		}
 		select {
 		case msg := <-r.copies:
@@ -94,7 +94,6 @@ func (r *adoptRig) copiesOf(from, through uint64) []*nats.Msg {
 	return copies
 }
 
-// awaitCopy waits for a copy of the message stored at seq delivered for the delivered-th time.
 func (r *adoptRig) awaitCopy(t *testing.T, seq, delivered uint64) *nats.Msg {
 	t.Helper()
 	for {
@@ -278,6 +277,65 @@ func TestAnAdoptingPullHandsOnARequeuedMessageItHeldOnce(t *testing.T) {
 	requireNext(t, pull, first, "the message the restart put back")
 	later := publishStored(t, r.owner, r.filters[0], "later")
 	requireNext(t, pull, later, "the message stored after the restart, not the first one again")
+}
+
+func TestAnAdoptedPullHandsOnTheDeliveriesOfItsConsumerMadeAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		received bool
+	}{
+		{name: "after its own request took a message, the new consumer delivers to another relay's request", received: true},
+		{name: "before it received anything, the new consumer delivers to its own request"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newAdoptRig(t, "ses_adopted_made_again")
+			ctx := testwait.Context(t)
+			if !row.received {
+				r.adopter.pullExpires, r.adopter.pullHeartbeat = time.Second, 400*time.Millisecond
+			}
+			first := publishStored(t, r.owner, r.filters[0], "first")
+			lost := pullSessionNamed(t, r.lost, r.session, r.name, PullInbox(r.inbox))
+			requireNext(t, lost, first, "the message the lost relay takes")
+			pull := pullSessionNamed(t, r.adopter, r.session, r.name, PullInbox(r.inbox), PullDeferred())
+			if info := waitForAckPending(t, r.adopter, r.session, 1); info.NumWaiting != 0 {
+				t.Fatalf("%d requests wait, want none: the lost relay's asked for one message", info.NumWaiting)
+			}
+			start, err := r.adopter.RestartAtFloorDroppingRequests(ctx, r.session, r.filters, RestartAdopting(r.heldCopies))
+			if err != nil || start.Created || start.HeldThrough != 1 {
+				t.Fatalf("restart = %+v, %v; want the consumer kept with the one delivery held", start, err)
+			}
+			if err := pull.Adopt(ctx, start, r.copiesOf(0, 1)); err != nil {
+				t.Fatalf("adopt: %v", err)
+			}
+			given := requireNext(t, pull, first, "the copy the pull was seeded with")
+			want := first
+			if row.received {
+				if err := given.Ack(); err != nil {
+					t.Fatalf("ack the first message: %v", err)
+				}
+				want = publishStored(t, r.owner, r.filters[0], "second")
+				requireNext(t, pull, want, "the message the adopted pull's own request takes")
+			} else {
+				waitForWaiting(t, r.adopter, r.session, 0)
+			}
+
+			again, err := r.lost.RestartAtFloorDroppingUnfollowed(ctx, r.session, r.filters)
+			if err != nil || !again.Created {
+				t.Fatalf("another listener's restart = %+v, %v; want the consumer made again at its ack floor", again, err)
+			}
+			if row.received {
+				requireNext(t, pullSessionNamed(t, r.lost, r.session, r.name, PullInbox(r.inbox)), want, "the new consumer's first delivery, to the other relay's request")
+			}
+			within, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			msg, err := pull.Next(within)
+			if err != nil || msg.StreamSeq != want {
+				t.Fatalf("after the consumer was made again the pull handed on %d (%v), want the message stored at %d, which the new consumer delivers as its first", msg.StreamSeq, err, want)
+			}
+		})
+	}
 }
 
 func waitForWaiting(t *testing.T, consumers *SessionConsumers, sessionID string, want int) *jetstream.ConsumerInfo {

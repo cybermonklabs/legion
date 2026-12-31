@@ -80,12 +80,19 @@ func (c *Client) lifeEndGateForTest() {
 type requeueHooks struct {
 	fault func() bool
 	hold  func(ctx context.Context) error
+	keep  func(ctx context.Context) error
 }
 
 func (s *SessionConsumers) SetRequeueHold(hold func(ctx context.Context) error) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	s.requeueHooks.hold = hold
+}
+
+func (s *SessionConsumers) SetKeepHold(keep func(ctx context.Context) error) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.requeueHooks.keep = keep
 }
 
 func (s *SessionConsumers) SetRequeueFault(fault func() bool) {
@@ -107,4 +114,11 @@ func (h requeueHooks) held(ctx context.Context) (held bool, err error) {
 		return false, nil
 	}
 	return true, h.hold(ctx)
+}
+
+func (h requeueHooks) kept(ctx context.Context) error {
+	if h.keep == nil {
+		return nil
+	}
+	return h.keep(ctx)
 }

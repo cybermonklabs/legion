@@ -26,9 +26,9 @@ func TestTheHubGrantAdmitsTheAdoptedRelayInbox(t *testing.T) {
 	t.Parallel()
 	const machine = "example-shared"
 	hub := startEdgeLiveHub(t, map[string]natsgrant.Permissions{
-		"lost":             natsgrant.ListenerHost(machine),
-		"adopter":          natsgrant.ListenerHost(machine),
-		"example-dispatch": natsgrant.Dispatch("example-dispatch"),
+		"lost":             natsgrant.ListenerHost(machine, storeWords),
+		"adopter":          natsgrant.ListenerHost(machine, storeWords),
+		"example-dispatch": natsgrant.Dispatch("example-dispatch", storeWords),
 	}, "example-dispatch", nil)
 	connect := func(name string) *bus.SessionConsumers {
 		consumers, err := bus.ConnectSessionConsumers([]string{hub.uri}, 0, nil, bus.WithName(name), bus.WithEnvironment(testnats.SeedOnly(hub.seeds[name])))

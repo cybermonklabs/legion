@@ -82,6 +82,7 @@ type SessionPull struct {
 	looked      SessionLook
 	seeded      uint64
 	seededSeqs  map[uint64]struct{}
+	received    uint64
 	reply       string
 
 	flushEnded     func(SessionPullFlushEnd)
@@ -217,7 +218,10 @@ func PullDeferred() PullOption {
 // consumer. The pull hands on copies, those of the deliveries the restart held (start.HeldThrough)
 // first, drops every other delivery it received of a consumer sequence the restart read
 // (start.ReadDelivered), as one an earlier pull handed on or the server puts back, and asks for the
-// messages the restart put back (start.Requeued), or for one.
+// messages the restart put back (start.Requeued), or for one. A delivery whose consumer sequence
+// does not rise past the last the pull received is of a consumer made again: from it on, the pull
+// drops none. Once a status of the pull's own request comes, which the server sends after every
+// delivery it made before the restart's read, the sequence the restart read counts as received.
 func (p *SessionPull) Adopt(ctx context.Context, start SessionConsumerStart, copies []*nats.Msg) error {
 	if start.HeldThrough == 0 {
 		copies = nil
@@ -231,11 +235,6 @@ func (p *SessionPull) begin(ctx context.Context, requeued int) error {
 	return p.pull(ctx)
 }
 
-// seed drops each delivery the pull holds or still receives of a consumer sequence no greater than
-// through, and puts msgs, copies of the deliveries of the pull's consumer up to through that still
-// await an acknowledgement, before every message the pull holds, in stream order. From then on the
-// pull drops each delivery again of a message it seeded, which the server redelivers where the
-// message's AckWait passes or an earlier pull returned it.
 func (p *SessionPull) seed(msgs []*nats.Msg, through uint64) {
 	p.mu.Lock()
 	if p.seededSeqs == nil {
@@ -351,6 +350,14 @@ func (p *SessionPull) receive(msg *nats.Msg) {
 	}
 	p.heard = p.clock.Now()
 	p.heardServer, p.serverHeard = p.heard, true
+	if meta != nil {
+		if meta.Sequence.Consumer <= p.received {
+			p.seeded, p.seededSeqs = 0, nil
+		}
+		p.received = meta.Sequence.Consumer
+	} else if msg.Subject == p.reply {
+		p.received = max(p.received, p.seeded)
+	}
 	switch {
 	case meta != nil && p.seededLocked(meta):
 	case status != pullStatusHeartbeat:
@@ -644,8 +651,6 @@ func (a sessionAck) NakWithDelay(delay time.Duration) error {
 	return Reconnecting(a.msg.NakWithDelay(delay))
 }
 
-// seededAck is the acker of a message of a stream sequence the pull seeded (Seed): a relay that
-// gives the message back has the pull take its next delivery.
 type seededAck struct {
 	sessionAck
 	pull *SessionPull
@@ -659,8 +664,6 @@ func (a seededAck) NakWithDelay(delay time.Duration) error {
 	return a.sessionAck.NakWithDelay(delay)
 }
 
-// handOn hands on a delivery the pull took. One of a consumer sequence no greater than the seeded
-// one, a delivery of a request that the pull did not send, uses up none of its requests.
 func (p *SessionPull) handOn(msg *nats.Msg) (SessionMessage, error) {
 	next, err := sessionMessageOf(msg)
 	if err != nil {
@@ -680,8 +683,6 @@ func (p *SessionPull) handOn(msg *nats.Msg) (SessionMessage, error) {
 	return next, nil
 }
 
-// holdsDelivery says whether the pull holds a delivery it has not handed on: one of a request that
-// another pull sent on its inbox (PullInbox) can come past the pull's own count.
 func (p *SessionPull) holdsDelivery() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -714,12 +715,15 @@ func (p *SessionPull) HeardServer() (time.Duration, bool) {
 
 func (p *SessionPull) Connected() bool { return p.watch.conn.IsConnected() }
 
-// MayLeaveRequest says of a pull that was detached whether the server can still hold its last
-// request, which then takes the consumer's next message until it expires (SessionConsumers.PullExpires):
-// the server did not confirm the end of the inbox subscription, or the connection that carried the
-// request was lost, and the server can hold that connection open longer than the client. nats.go
-// reports a loss beside the connection, so a detach on the connection that replaced it can end first
-// (connWatch.lost): the count of reconnects says so at once.
+// MayLeaveRequest says of a pull that was detached whether its own subscription can still hold its
+// last request on the server, which then takes the consumer's next message until it expires
+// (SessionConsumers.PullExpires): the server did not confirm the end of the inbox subscription, or
+// the connection that carried the request was lost, and the server can hold that connection open
+// longer than the client. nats.go reports a loss beside the connection, so a detach on the
+// connection that replaced it can end first (connWatch.lost): the count of reconnects says so at
+// once. A request of a pull on a lineage (PullInbox) lasts in any case while another subscription
+// below the lineage stands, and a pull that subscribes the lineage before its restart reads the
+// consumer (PullDeferred) receives what that request takes.
 func (p *SessionPull) MayLeaveRequest() bool {
 	p.detachMu.Lock()
 	confirmed := p.detachDone && p.detachErr == nil && p.detachReconnects == p.watch.reconnects

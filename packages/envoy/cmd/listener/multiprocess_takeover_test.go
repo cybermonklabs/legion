@@ -133,7 +133,6 @@ const (
 	mpHandBack
 )
 
-// begin loses pod's node, or sends it SIGTERM.
 func (k mpTakeOver) begin(t *testing.T, pod *mpPod) {
 	t.Helper()
 	if k == mpHandBack {
@@ -143,7 +142,6 @@ func (k mpTakeOver) begin(t *testing.T, pod *mpPod) {
 	t.Cleanup(pod.relay.freeze())
 }
 
-// end waits for pod to exit where it was sent SIGTERM.
 func (k mpTakeOver) end(t *testing.T, pod *mpPod) {
 	t.Helper()
 	if k == mpHandBack {
@@ -197,9 +195,6 @@ func mpIdleSessionsTakenOver(t *testing.T, kind mpTakeOver) {
 	kind.end(t, a)
 }
 
-// deliveryTable is one line of what the session took of messages: how many reached it later than
-// bound after their publish or since, whichever is later, how many never did, how many more than
-// once, how many came behind one published after them, the slowest and the longest publish.
 func (s *mpNATSSession) deliveryTable(messages []mpMessage, bound time.Duration, since time.Time) string {
 	counts := s.counts()
 	late, missing, twice, outOfOrder := 0, 0, 0, 0

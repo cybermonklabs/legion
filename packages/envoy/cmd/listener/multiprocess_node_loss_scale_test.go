@@ -24,17 +24,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// mpNodeLossSessions names the environment variable that sets how many idle sessions
-// TestTwoPodsANodeLossAtScaleTakesNoMessageOfAnIdleSession registers; unset, the test is skipped.
 const mpNodeLossSessions = "ENVOY_TEST_NODE_LOSS_SESSIONS"
 
 // The node of the active pod of a pair on three NATS servers, whose stores replicate three times,
 // is lost while ENVOY_TEST_NODE_LOSS_SESSIONS sessions are idle, each with its relay's pull request
-// on the server. Messages go to one session after the other every 10 ms from the loss until 35 s
-// after it, and another client stores a message every 20 ms on another subject all through. Each
-// message must reach its session once, in order and within 15 s of the loss or of its publish,
-// whichever is later, and no publish of either client may take a second: a take-over that writes
-// each session's consumer again makes the servers' disks the queue of both.
+// on the server, once the standby has followed each session's lineage for longer than a pull
+// request lives and relayAdoptMargin. Messages go to one session after the other every 10 ms from
+// the loss until 35 s after it, and another client stores a message every 20 ms on another subject
+// all through. Each message must reach its session once, in order and within 15 s of the loss or of
+// its publish, whichever is later, no publish of either client may take a second, and the standby
+// makes no session's consumer again: a take-over that writes each session's consumer again makes
+// the servers' disks the queue of both.
 func TestTwoPodsANodeLossAtScaleTakesNoMessageOfAnIdleSession(t *testing.T) {
 	mpIdleSessionsAtScaleTakenOver(t, mpNodeLoss)
 }
@@ -96,7 +96,7 @@ func mpIdleSessionsAtScaleTakenOver(t *testing.T, kind mpTakeOver) {
 		publisher.mustPublish(t, sessionID)
 	}
 	serving.awaitAll(t, publisher.all(), 60*time.Second)
-	time.Sleep(time.Until(began.Add(30*time.Second + registered + time.Second)))
+	time.Sleep(time.Until(began.Add(registered + 30*time.Second + relayAdoptMargin + time.Second)))
 
 	var storedMu sync.Mutex
 	var storedMax time.Duration
@@ -143,10 +143,15 @@ func mpIdleSessionsAtScaleTakenOver(t *testing.T, kind mpTakeOver) {
 	close(stopOther)
 	<-otherDone
 
+	madeAgain := strings.Count(b.Output.String(), "a relay restart makes the session's consumer again")
 	t.Logf("%d sessions registered in %s; %s was active %s after the loss; %d consumers made again",
-		count, registered.Round(100*time.Millisecond), b.instance, active.Round(time.Millisecond),
-		strings.Count(b.Output.String(), "a relay restart makes the session's consumer again"))
+		count, registered.Round(100*time.Millisecond), b.instance, active.Round(time.Millisecond), madeAgain)
+	if madeAgain > 0 {
+		t.Errorf("%s made %d session consumers again, want each kept with its waiting request", b.instance, madeAgain)
+	}
 	t.Log(serving.deliveryTable(messages, mpHardBound, lost))
+	every := publisher.all()
+	t.Logf("of the %d messages of the test, %d reached their session other than once: %v", len(every), len(serving.notOnce(every)), serving.notOnce(every))
 	t.Log(pulls.table(sessions))
 	storedMu.Lock()
 	t.Logf("the other client's longest publish took %s; %d of its publishes failed", storedMax.Round(time.Millisecond), storedFailed)
@@ -161,8 +166,6 @@ func mpIdleSessionsAtScaleTakenOver(t *testing.T, kind mpTakeOver) {
 	kind.end(t, a)
 }
 
-// mpPullWatch notes for each session consumer when the first pull request after a moment reached
-// the servers: a take-over is over for a session once its new holder pulls on its consumer.
 type mpPullWatch struct {
 	mu    sync.Mutex
 	since time.Time
@@ -191,15 +194,12 @@ func mpWatchPulls(t *testing.T, conn *natsgo.Conn) *mpPullWatch {
 	return w
 }
 
-// from begins the watch at at.
 func (w *mpPullWatch) from(at time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.since, w.first = at, map[string]time.Time{}
 }
 
-// table is one line: of how many of sessions' consumers a pull request came after the watch began,
-// and how long after it the last of those came.
 func (w *mpPullWatch) table(sessions []string) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()

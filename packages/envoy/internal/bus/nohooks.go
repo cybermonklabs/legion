@@ -31,3 +31,5 @@ func (*SessionConsumers) requeueHooksNow() requeueHooks { return requeueHooks{} 
 func (requeueHooks) faulted() bool { return false }
 
 func (requeueHooks) held(context.Context) (held bool, err error) { return false, nil }
+
+func (requeueHooks) kept(context.Context) error { return nil }

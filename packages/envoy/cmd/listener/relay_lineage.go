@@ -12,9 +12,6 @@ import (
 
 const relayCaptureKeep = 2 * time.Second
 
-// keepCapture has the capture subscribe to the consumer of each session the registry places on
-// this machine and end every other subscription, at once for a change it is told of
-// (captureChanged) and every relayCaptureKeep, and drop the copies older than the ack wait.
 func (m *sessionRelays) keepCapture(ctx context.Context) {
 	tick := time.NewTicker(relayCaptureKeep)
 	defer tick.Stop()
@@ -54,9 +51,6 @@ func (m *sessionRelays) reconcileCapture() {
 	m.capture.trim()
 }
 
-// captureChanged ends the capture's subscription to sessionID's consumer at once where the session
-// left this machine, so a pull request that its relay left takes nothing more, and has keepCapture
-// subscribe where it came.
 func (m *sessionRelays) captureChanged(sessionID string) {
 	if m.capture == nil {
 		return
@@ -75,7 +69,6 @@ func (m *sessionRelays) captureChanged(sessionID string) {
 	m.capture.want(consumer, false)
 }
 
-// followLease has the capture follow the relay inbox that status names.
 func (m *sessionRelays) followLease(status leaseStatus) {
 	if m == nil || m.capture == nil {
 		return
@@ -83,8 +76,6 @@ func (m *sessionRelays) followLease(status leaseStatus) {
 	m.capture.follow(status.RelayInbox, status.RelayInboxSince)
 }
 
-// followLeaseOf has the capture follow l's relay inbox at each standby poll while the relays run,
-// so a standby holds the copies of what the holder's requests take before it takes the lease.
 func (m *sessionRelays) followLeaseOf(l *lease) {
 	if m == nil || m.capture == nil || l == nil {
 		return
@@ -104,10 +95,6 @@ func (m *sessionRelays) followLeaseOf(l *lease) {
 	}()
 }
 
-// relayInbox is the consumer of sessionID and the subject its relay pulls on, "" for a new inbox of
-// the connection, and whether the relay's restart adopts every pull request waiting on the consumer
-// (relayCapture.inbox): the lineage and the capture's subscription began a pull request's life and
-// relayAdoptMargin ago.
 func (m *sessionRelays) relayInbox(sessionID string) (consumer, subject string, adopt bool) {
 	if m.capture == nil {
 		return "", "", false
@@ -128,25 +115,26 @@ func relayPullOptions(inbox string) []bus.PullOption {
 	return []bus.PullOption{bus.PullInbox(inbox)}
 }
 
-// relayAdoption is the pull a restart that adopts a consumer's waiting pull requests subscribes
-// before it reads the consumer (bus.PullDeferred), and the copies of the deliveries those requests
-// took before that, as the capture answered the restart (bus.RestartAdopting).
 type relayAdoption struct {
 	pull   *bus.SessionPull
+	adopt  bool
 	copies []*nats.Msg
 }
 
-func (m *sessionRelays) adoptPull(ctx context.Context, sessionID, consumer, inbox string) (*relayAdoption, error) {
+func (m *sessionRelays) adoptPull(ctx context.Context, sessionID, consumer, inbox string, adopt bool) (*relayAdoption, error) {
 	pull, err := m.delivery.consumers.Pull(ctx, sessionID, consumer, bus.PullInbox(inbox), bus.PullDeferred())
 	if err != nil {
 		return nil, err
 	}
-	return &relayAdoption{pull: pull}, nil
+	return &relayAdoption{pull: pull, adopt: adopt}, nil
 }
 
 func (a *relayAdoption) restartOptions(capture *relayCapture, consumer string) []bus.RestartOption {
-	if a == nil {
+	switch {
+	case a == nil:
 		return nil
+	case !a.adopt:
+		return []bus.RestartOption{bus.RestartDeferred()}
 	}
 	return []bus.RestartOption{bus.RestartAdopting(func(ctx context.Context, pending bus.PendingDeliveries) bool {
 		var held bool
@@ -162,9 +150,6 @@ func (a *relayAdoption) stop() {
 	}
 }
 
-// begin begins the adopted pull (bus.SessionPull.Adopt) with the copies the restart kept the
-// consumer for. It answers no pull where there is none, or where the restart made the consumer
-// again: the caller then pulls the new consumer.
 func (a *relayAdoption) begin(ctx context.Context, start bus.SessionConsumerStart) (*bus.SessionPull, error) {
 	if a == nil || a.pull == nil {
 		return nil, nil
@@ -181,8 +166,6 @@ func (a *relayAdoption) begin(ctx context.Context, start bus.SessionConsumerStar
 	return pull, nil
 }
 
-// termEnded answers true once the relays follow no receive term and none of their runs is in
-// flight, so none pulls on the lineage's relay inbox; false where ctx ends first.
 func (m *sessionRelays) termEnded(ctx context.Context) bool {
 	tick := time.NewTicker(relayHeldPoll)
 	defer tick.Stop()
