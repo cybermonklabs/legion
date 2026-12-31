@@ -60,29 +60,23 @@ test("an answer to a learning review uses the same ask ID in a slug or UUID refe
   });
 });
 
-test("a legacy question sample flag alone cannot teach", () => {
-  const sample = { ...prior, type: "verdict", verdict: "act", sample: true, selected: ["Keep"] };
-  expect(dispatchLesson(event, "questions", owner, [sample])).toBeUndefined();
-  const different = dispatchLesson(event, "questions", owner, [
-    { ...sample, selected: ["Revert"] },
-  ]);
-  expect(different).toBeUndefined();
-});
-
-test("a legacy approval sample flag alone cannot teach", () => {
-  const sample = {
-    ...prior,
-    kind: "approvals",
-    type: "verdict",
-    verdict: "act",
-    sample: true,
-    action: "request_changes",
-  };
-  const deciding = { ...event, ownerAnswer: { user: owner, selected: ["Approve"], at } };
-  expect(dispatchLesson(deciding, "approvals", owner, [sample])).toBeUndefined();
-  const agreeing = { ...deciding, ownerAnswer: { user: owner, selected: ["Request changes"], at } };
-  expect(dispatchLesson(agreeing, "approvals", owner, [sample])).toBeUndefined();
-});
+test.each([
+  ["questions", ["Keep"], { selected: ["Revert"] }],
+  ["approvals", ["Approve"], { action: "request_changes" }],
+] as const)(
+  "a legacy sample flag leaves native %s answer attribution unchanged",
+  (kind, selected, verdict) => {
+    const legacy = { ...prior, ...verdict, kind, type: "verdict", verdict: "act", sample: true };
+    const native = { ...event, ownerAnswer: { user: owner, selected: [...selected], at } };
+    expect(dispatchLesson(native, kind, owner, [legacy])).toMatchObject({
+      kind,
+      trigger: "direct",
+      actor: `person:${owner}`,
+      link: item,
+      selected,
+    });
+  }
+);
 
 const earlierAct = {
   ...prior,
@@ -94,7 +88,6 @@ const earlierVerdict = {
   ...prior,
   type: "verdict",
   verdict: "act",
-  sample: false,
   selected: ["Revert"],
 };
 const earlierAnswer = {

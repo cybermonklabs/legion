@@ -20,8 +20,8 @@ _SHARDS = {
         "learning": [
             "an attributable native answer provides the exact answer link and can teach before the proxy acts",
             "an answer to a learning review uses the same ask ID in a slug or UUID reference",
-            "a legacy question sample flag alone cannot teach",
-            "a legacy approval sample flag alone cannot teach",
+            "a legacy sample flag leaves native questions answer attribution unchanged",
+            "a legacy sample flag leaves native approvals answer attribution unchanged",
             "a native correction links the exact confirmed source answer it superseded",
             "an intervening answer on a reopened ask cannot teach as a correction of the proxy",
             "a replaced answer without an ID must carry the confirmed judge's proven session",

@@ -155,7 +155,7 @@ test("a saved question packet cannot expose the asker's prose to the early reade
       item: `dispatch://${issue}/ask/${askId}`,
       kind: "questions" as const,
       project,
-      arrived: at,
+      arrived: "2026-04-01T01:00:00.000001Z",
       revision: null,
     };
     const job = {
@@ -169,7 +169,6 @@ test("a saved question packet cannot expose the asker's prose to the early reade
         ...item,
         packetDir,
         entry_id: null,
-        arrived: at,
         free_at: null,
         mode: "shadow" as const,
       },
@@ -187,7 +186,11 @@ test("a saved question packet cannot expose the asker's prose to the early reade
     const facts = { ...packet.facts, subject: "Answer the Dispatch question." };
     await writeFile(path, JSON.stringify({ ...packet, facts }));
     await expect(readJudgeFacts(job)).rejects.toThrow("does not use the decision evidence cutoff");
-    const dated = { ...packet, item: { ...item, evidence_at: "2026-04-01T00:59:59.999Z" }, facts };
+    const dated = {
+      ...packet,
+      item: { ...item, evidence_at: "2026-04-01T01:00:00.000000Z" },
+      facts,
+    };
     await writeFile(path, JSON.stringify({ ...dated, facts: { ...facts, options: ["Choose B"] } }));
     await expect(readJudgeFacts(job)).rejects.toThrow("contains withheld options");
     await writeFile(path, JSON.stringify(dated));
