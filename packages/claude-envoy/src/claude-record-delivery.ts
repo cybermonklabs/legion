@@ -96,7 +96,7 @@ import type {
 } from "./envoy-channel-server"
 import { passedOver } from "./held-elsewhere"
 import { type HostFileSteps, hostFileSteps } from "./host-file-records"
-import { type MessageEnd, SHOW_TIMEOUT_MS } from "./mod-session"
+import { type MessageEnd, MessageStopped, SHOW_TIMEOUT_MS } from "./mod-session"
 import type { SessionIdentity } from "./session-identity"
 import { StartupDeferral } from "./startup-deferral"
 import { mayHoldTaken, openTake, type TakenLines } from "./taken-lines"
@@ -1144,7 +1144,7 @@ export function createClaudeRecordDelivery(
       const mayWrite = async (): Promise<void> => {
         await Promise.all(stops)
         check()
-        if (runtime.wasStopped(identity)) throw new Error("a Stop ended this message")
+        if (runtime.wasStopped(identity)) throw new MessageStopped()
       }
 
       const refuse = async (
@@ -1773,14 +1773,14 @@ export function createClaudeRecordDelivery(
       return answer
     },
 
-    async notice(content, addressed, identity) {
+    async notice(content, addressed, identity, session = input.identity.id) {
       if (input.stopping?.() === true) return
       if (addressed !== undefined && addressed !== input.identity.id) {
         throw new Error(
           `the notice names session ${addressed}, and this process serves ${input.identity.id}`,
         )
       }
-      await show({ content, ...(identity === undefined ? {} : { identity }) })
+      await show({ content, ...(identity === undefined ? { session } : { identity }) })
     },
 
     async status(content, line) {

@@ -25,7 +25,7 @@ import {
   ModRequestNotSentError,
   ModRequestUnansweredError,
 } from "../src/mod-link"
-import { type ModSession, modSession, NoteRefused } from "../src/mod-session"
+import { ComposerSendUnsure, type ModSession, modSession, NoteRefused } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import {
   createUserTurnRouter,
@@ -109,8 +109,9 @@ function routerOn(
       ...modSession({
         link: {
           connected: () => false,
-          request: async () => {
-            throw new Error("not used")
+          request: async (call) => {
+            if (call !== "session.state") throw new Error("not used")
+            return { interactive: true, idle: true, unread: [] } as never
           },
         },
         warn: () => undefined,
@@ -539,6 +540,28 @@ test("a message whose words another hook changes is refused to its sender once, 
   const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
   expect((await work.effect).kind).toBe("refused")
   expect(told).toEqual([{ error: expect.any(String) }])
+})
+
+test("a Send of which the session cannot tell whether it went in is reported as not known, and not as refused", async () => {
+  const f = await fixture()
+  const told: DeliveryReplyArgs[] = []
+  const router = routerOn(f, f.runtime, {
+    deliver: () => Promise.reject(new ComposerSendUnsure("the mod did not answer in time")),
+    reply: async (_target, result) => {
+      told.push(result)
+    },
+  })
+  const prepared = await router.prepareRecorded?.(await inputFor(f))
+  if (prepared === undefined) throw new Error("expected accepted person turn")
+  const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
+  const end = await work.effect.then(
+    ({ kind }) => kind,
+    () => "failed",
+  )
+  expect({ end, told }).toEqual({
+    end: "stop-not-known",
+    told: [{ error: CLAUDE_STOP_NOT_KNOWN }],
+  })
 })
 
 test("a command that a Stop meets at its reservation save has not run and is named as withdrawn, also after a restart, and its Retry runs once", async () => {

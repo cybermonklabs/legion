@@ -61,6 +61,28 @@ export class StopUnreadError extends Error {
   }
 }
 
+function causeKind(cause: Error): string {
+  return cause instanceof DispatchServiceError ? `${cause.status} ${cause.code}` : cause.name;
+}
+
+export function returnsLog(log: (line: string) => void): (sessionId: string, error: Error) => void {
+  const logged = new Set<string>();
+  return (sessionId, error) => {
+    const { cause } = error;
+    const [kind, why] =
+      cause instanceof Error
+        ? [causeKind(cause), `Dispatch did not answer: ${messageFor(cause)}`]
+        : [error.name, error.message];
+    const key = JSON.stringify([sessionId, kind]);
+    if (logged.has(key)) return;
+    logged.add(key);
+    log(
+      `a person's message of session ${sessionId} went back to the listener, since ${why}. ` +
+        "Later messages that go back for this cause get no line."
+    );
+  };
+}
+
 type DispatchSource = UserTurnAcceptOptions["dispatch"];
 type Attempt = Pick<DispatchDelivery, "resource" | "id" | "attempt" | "mode">;
 

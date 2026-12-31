@@ -62,6 +62,34 @@ describe("a new record", () => {
   });
 });
 
+describe("the process that started a command", () => {
+  const process = { pid: 7, started: "then" };
+  const command = { identity: PERSON, command: "!once" };
+
+  test("leaves the command when a Stop takes back its start", () => {
+    const started = { ...command, state: "started", process } as const;
+    const start = hostRecord(BINDING, "command-state", started, T0);
+    const commandsOf = (...records: readonly HostRecord[]) => [
+      ...found(projectRecords(BINDING, records)).commands.values(),
+    ];
+    expect(commandsOf(start)).toEqual([started]);
+    const withdrawn = { kind: "withdrawn", shown: false, reason: "a Stop" } as const;
+    const takenBack = commandsOf(start, completion(PERSON, withdrawn));
+    expect(takenBack).toEqual([{ ...command, state: "queued" }]);
+  });
+
+  test.each(["queued", "result-not-known"] as const)(
+    "is passed over where an older record names it on a command that is %s",
+    (state) => {
+      const record = hostRecord(BINDING, "command-state", { ...command, state }, T0);
+      const older = JSON.stringify({ ...record, payload: { ...record.payload, process } });
+      expect(found(decodeHostRecord(older)).record?.payload).toMatchObject({ ...command, state });
+      const read = found(createRecordProjection(BINDING).append([older]));
+      expect([...read.commands.values()]).toMatchObject([{ ...command, state }]);
+    }
+  );
+});
+
 describe("append only record projection", () => {
   test("retains 20001 completions and identities older than 72 hours without count eviction", () => {
     const records = Array.from({ length: 20_001 }, (_, index) =>

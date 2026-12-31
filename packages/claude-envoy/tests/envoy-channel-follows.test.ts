@@ -1,6 +1,8 @@
-import { expect, setSystemTime, test } from "bun:test"
+import { expect, setSystemTime, spyOn, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import { legacyAgentSubject } from "@legion/contracts"
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { FOLLOW_NOT_SAVED } from "@legion/envoy-client/delivery-ledger"
 import type { DispatchClient, UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import type { HostRecord } from "@legion/envoy-client/host/records"
 import { EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
@@ -243,7 +245,7 @@ function unsubscribing(
   return { directory, registry, reports, lists, options, open, isSavedAs, reported }
 }
 
-function followSavesHeldFromTheClaimOn(configDir: string) {
+function heldFollowSaves(configDir: string) {
   const held: PromiseWithResolvers<void>[] = []
   let isHolding = false
   let isOpen = false
@@ -281,6 +283,9 @@ function followSavesHeldFromTheClaimOn(configDir: string) {
       open,
       file: (sessionId: string) => claudeHostRecordsFile(configDir, sessionId),
     },
+    hold: () => {
+      isHolding = true
+    },
     reached: (save: string) => waitFor(async () => held.length > 0, save),
     letThrough: () => held.shift()?.resolve(),
     open: () => {
@@ -290,10 +295,10 @@ function followSavesHeldFromTheClaimOn(configDir: string) {
   }
 }
 
-async function listMadeBeforeTheClaim() {
+async function listBehindTheClaim() {
   const { directory, registry, options, open } = unsubscribing(async () => [])
   registry.releasable(false)
-  const saves = followSavesHeldFromTheClaimOn(directory)
+  const saves = heldFollowSaves(directory)
   const nats = new FakeNats()
   const session = await startChannelSession({ ...options(nats), hostRecords: saves.hostRecords })
   const end = async () => {
@@ -314,15 +319,125 @@ async function listMadeBeforeTheClaim() {
     await saves.reached("the save of the claim")
     const other = session.follow([TEAM])
     await settled()
-    saves.letThrough()
-    await saves.reached("the save of the list")
-    await waitFor(async () => registry.releases.length > 0, "the unsubscribe at the listener")
     return { registry, saves, session, other, topicsAtTheNextStart, end }
   } catch (error) {
     await end()
     throw error
   }
 }
+
+async function listMadeBeforeTheClaim() {
+  const behind = await listBehindTheClaim()
+  const { registry, saves, end } = behind
+  try {
+    saves.letThrough()
+    await saves.reached("the save of the list")
+    await waitFor(async () => registry.releases.length > 0, "the unsubscribe at the listener")
+    return behind
+  } catch (error) {
+    await end()
+    throw error
+  }
+}
+
+const CHANGES = ["follow", "unfollow"] as const
+
+async function changeBehindASave(change: (typeof CHANGES)[number]) {
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, 7704)
+  await writeSessionHandoff(handoff, SESSION)
+  const saves = heldFollowSaves(directory)
+  const nats = new FakeNats()
+  const stopping = new AbortController()
+  const start = (
+    { client }: ReturnType<typeof listener>,
+    extra: Parameters<typeof sessionOptions>[2] = {},
+  ) =>
+    startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+        notifier: new FakeNotifier(),
+        client,
+        hostRecords: saves.hostRecords,
+        ...extra,
+      }),
+    )
+  const session = await start(listener(), {
+    connection: nats,
+    handoffPid: 7704,
+    heartbeatMs: 25,
+    startSignal: stopping.signal,
+  })
+  const stop = async (): Promise<void> => {
+    stopping.abort()
+    await session.shutdown()
+  }
+  try {
+    if (change === "unfollow") await session.follow([TEAM])
+    saves.hold()
+    void session.follow([OTHER_TEAM])
+    await saves.reached("the save of the earlier follow")
+    const waiting = change === "follow" ? session.follow([TEAM]) : session.unfollow([TEAM])
+    return {
+      saves,
+      stop,
+      waiting,
+      async clear() {
+        await writeSessionHandoff(handoff, NEXT)
+        await waitFor(
+          async () => nats.subscriptions.has(deliverSubject(NEXT)),
+          "the relay of the next session",
+        )
+      },
+      async topicsAtTheNextStart(): Promise<readonly string[]> {
+        const registry = listener()
+        const next = await start(registry, { connection: new FakeNats() })
+        await next.shutdown()
+        return registry.of(SESSION).flatMap(({ topics }) => topics)
+      },
+    }
+  } catch (error) {
+    saves.open()
+    await stop()
+    throw error
+  }
+}
+
+test.each(
+  CHANGES.flatMap((change) => (["/clear", "stop"] as const).map((end) => ({ change, end }))),
+)(
+  "$change that waits behind a running save as a $end comes holds at the next start",
+  async ({ change, end }) => {
+    const { saves, clear, stop, topicsAtTheNextStart } = await changeBehindASave(change)
+    try {
+      if (end === "/clear") await clear()
+    } finally {
+      const stopped = stop()
+      saves.open()
+      await stopped
+    }
+    const topics = await topicsAtTheNextStart()
+    expect([OTHER_TEAM, TEAM].filter((topic) => topics.includes(topic))).toEqual(
+      change === "follow" ? [OTHER_TEAM, TEAM] : [OTHER_TEAM],
+    )
+  },
+)
+
+test.each(CHANGES)("%s whose save a stop cuts off is told as not saved", async (change) => {
+  const { saves, stop, waiting } = await changeBehindASave(change)
+  const written: string[] = []
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  try {
+    await stop()
+    expect((await waiting).warnings).toContain(FOLLOW_NOT_SAVED)
+    expect(written.filter((line) => line.includes(SESSION))).toHaveLength(1)
+  } finally {
+    stderr.mockRestore()
+    saves.open()
+  }
+})
 
 test.each(["as a message", "in Dispatch's list at the start"] as const)(
   "an unsubscribe that comes %s ends the follow, is reported once, and holds after a restart",
@@ -491,6 +606,14 @@ test("a list of follows that waited behind the save of an unsubscribe brings the
   }
 })
 
+test("a list of follows that a stop saves behind the save of an unsubscribe brings the topic back at no later start", async () => {
+  const { topicsAtTheNextStart, end } = await listBehindTheClaim()
+  await end()
+  const topics = await topicsAtTheNextStart()
+  expect(topics).toContain(TEAM)
+  expect(issueTopics(topics)).toEqual([])
+})
+
 test("a follow made again while such a list is in its save is there at the next start", async () => {
   const { saves, session, other, topicsAtTheNextStart, end } = await listMadeBeforeTheClaim()
   try {
@@ -589,12 +712,10 @@ test("an unsubscribe that Dispatch names only after the session was left ends no
     await session.follow(REQUEST.topics)
     listing.resolve()
     await settled()
-    const before = registry.of(NEXT).length
-    await waitFor(
-      async () => registry.of(NEXT).length > before + 1,
-      "two more registrations of the next session",
-    )
-    expect(issueTopics(registry.of(NEXT).at(-1)?.topics)).toEqual(ISSUE_TOPICS)
+    await session.follow([TEAM])
+    const topics = registry.of(NEXT).at(-1)?.topics
+    expect(topics).toContain(TEAM)
+    expect(issueTopics(topics)).toEqual(ISSUE_TOPICS)
     expect(issueTopics(registry.releases.flat())).toEqual([])
   } finally {
     listing.resolve()
