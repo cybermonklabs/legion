@@ -62,4 +62,15 @@ export const LATE_CONTROLS: readonly Control[] = [
     expects: /^end: the end goes out before a receipt or a refusal/,
     isAlone: true,
   },
+  {
+    name: "283 the end waits for the first page of a connection though each receipt has its answer",
+    edits: [
+      [
+        "session-calls.ts",
+        "      [...numbers].some(([name, seq]) => name !== store || seq > (answered?.seq ?? -1n))\n  );",
+        "      [...numbers].some(([name, seq]) => name !== store || seq > (answered?.seq ?? -1n))\n  ) || answered !== undefined;",
+      ],
+    ],
+    expects: /^end: the end of the list waits for something else than a sign-in that is out/,
+  },
 ];
