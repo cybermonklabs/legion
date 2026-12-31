@@ -156,9 +156,9 @@ The report counts the rows that stay by reason and names one block for each:
 
 | Reason | Why the row stays |
 | --- | --- |
-| `no_document` | The block's address names no document, as for a block of a comment. |
+| `no_document` | The block's address names no document, as for a block of a comment, or has no `#`. |
 | `no_document_node` | The document has rows in the log and no node. |
-| `no_document_row_by_then` | The document's first row is later than the block's. |
+| `no_document_row_by_then` | The document has no row, or its first row is later than the block's. |
 | `another_value_of_the_event` | The document's row of the same event has another value. |
 | `another_value_at_the_time` | The document had another value at that time. |
 | `value_written_late` | The document had another value at that time, and a row with the block's value and an earlier time came into the log only afterwards. |
@@ -173,7 +173,7 @@ The report counts the rows that stay by reason and names one block for each:
 A row kept as `written_since_the_start` stays for good, since a run judges each row once.
 Another `--delete` after the last batch only compares.
 A report after the first `--delete` judges only the rows up to that start and says so.
-After a finished run it finds no row that would go, with one exception: where a row stayed as `no_document`, `no_document_node` or `no_document_row_by_then`, its document can get its node or its rows afterwards with an earlier time.
+After a finished run it finds no row that would go, with one exception: where a row stayed as `no_document`, `no_document_node`, `no_document_row_by_then` or `later_row_of_event_0`, its document can get its node or its rows afterwards with an earlier time.
 Such a row stays too, since no later run judges it again.
 
 Run it in this order, from the image that the servers run:
@@ -208,6 +208,7 @@ A later start reads the same documents, so compare some documents with the backu
 It exits 0 when it is done, 1 when it found a difference, when it could compare no document or when the key fill stops it, and 2 when it could not run.
 A batch that would delete another set of rows than it had judged is rolled back.
 The counts that it prints are those of its committed batches, also where its last comparison cannot begin.
+If the connection ends while the last commit is answered, they can be one batch too low; `graph_copies_run` then holds the right counts, and the next start prints them.
 Where it cannot read what an earlier start had deleted, it prints no counts.
 Only the backup brings deleted rows back; no read needs them.
 

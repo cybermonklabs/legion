@@ -86,7 +86,10 @@ type copyGroup struct {
 }
 
 func (g copyGroup) document() string {
-	document, _, _ := strings.Cut(g.id, "#")
+	document, _, ofDocument := strings.Cut(g.id, "#")
+	if !ofDocument {
+		return ""
+	}
 	return document
 }
 

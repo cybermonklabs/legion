@@ -18,6 +18,11 @@ type copyCase struct {
 	stays    map[string]int64
 }
 
+const (
+	documentMoved  = "old and new rows of a document that moved"
+	olderCopyStays = "a copy of a block whose newer copy stays"
+)
+
 func copyCases() []copyCase {
 	at := func(minute int) time.Time {
 		return time.Date(2026, 12, 1, 12, minute, 0, 0, time.UTC)
@@ -49,7 +54,7 @@ func copyCases() []copyCase {
 			goes:     []int64{2},
 		},
 		{
-			name:     "old and new rows of a document that moved",
+			name:     documentMoved,
 			document: []valueRow{row(1, 0, 10, "A"), row(3, 5, 12, "B")},
 			block:    []valueRow{row(2, 0, 10, "A"), row(4, 5, 12, "B")},
 			goes:     []int64{2, 4},
@@ -124,6 +129,12 @@ func copyCases() []copyCase {
 			name:     "a copy of a block whose older copy stays",
 			document: []valueRow{row(1, 0, 10, "A"), row(3, 5, 12, "B")},
 			block:    []valueRow{row(2, 0, 10, "C"), row(4, 5, 12, "B")},
+			stays:    map[string]int64{staysOtherValueOfTheEvent: 1, staysWithAnother: 1},
+		},
+		{
+			name:     olderCopyStays,
+			document: []valueRow{row(1, 0, 10, "A"), row(3, 5, 12, "B")},
+			block:    []valueRow{row(2, 0, 10, "A"), row(4, 5, 12, "C")},
 			stays:    map[string]int64{staysOtherValueOfTheEvent: 1, staysWithAnother: 1},
 		},
 		{

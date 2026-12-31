@@ -31,6 +31,10 @@ func (p plantedCopies) counts() CopyCounts {
 	return CopyCounts{graphstore.AttributeProject: int64(len(p.goes) / 2), graphstore.AttributeVisibility: int64(len(p.goes) / 2)}
 }
 
+func blockOfCase(name string) string {
+	return fmt.Sprintf("COP-1/case-%02d#b", slices.IndexFunc(copyCases(), func(c copyCase) bool { return c.name == name }))
+}
+
 func plantCopies(t *testing.T, database *store.Store) plantedCopies {
 	t.Helper()
 	planted := plantedCopies{stays: map[string]KeptCopies{}}
@@ -60,7 +64,7 @@ func plantCopies(t *testing.T, database *store.Store) plantedCopies {
 			continue
 		}
 		document := fmt.Sprintf("COP-1/case-%02d", index)
-		block := document + "#b"
+		block := blockOfCase(c.name)
 		if !c.noNode {
 			node(graphstore.KindArtifact, document)
 		}
@@ -102,6 +106,7 @@ func plantCopies(t *testing.T, database *store.Store) plantedCopies {
 	}
 	for _, other := range []struct{ kind, id string }{
 		{refs.BlockNodeKind, "COP-1/case-0#b"},
+		{refs.BlockNodeKind, "COP-1/case-00"},
 		{refs.BlockNodeKind, "0b0b7a52-6d3f-4c57-9d5b-0c6a3e6f7a10#b"},
 		{"finding", "COP-1/case-00#b/f"},
 		{graphstore.KindCheck, "COP-1/case-00#c"},
@@ -374,8 +379,12 @@ func TestABatchThatDeletesOtherRowsThanItJudgedIsRolledBack(t *testing.T) {
 
 func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 	t.Parallel()
+	const olderCopy = `(select min(seq) from graph_tuples where from_kind = 'block' and from_id = $1 and kind = 'project')`
 	for _, c := range []struct {
 		name    string
+		before  string
+		after   string
+		ended   bool
 		change  func(t *testing.T, database *store.Store, planted plantedCopies)
 		want    string
 		cause   error
@@ -391,6 +400,15 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 		},
 		{
 			name: "a copy that stays lost after its batch",
+			change: func(t *testing.T, database *store.Store, planted plantedCopies) {
+				unwatched(t, database, `delete from graph_tuples where from_id = $1 and from_kind = 'block' and kind = 'project'`, planted.stays[staysNoDocument].Example)
+			},
+			want:  "project rows were kept, and graph_tuples holds",
+			cause: ErrCopiesDiffer,
+		},
+		{
+			name:  "a copy that stays lost after a comparison that found no difference",
+			ended: true,
 			change: func(t *testing.T, database *store.Store, planted plantedCopies) {
 				unwatched(t, database, `delete from graph_tuples where from_id = $1 and from_kind = 'block' and kind = 'project'`, planted.stays[staysNoDocument].Example)
 			},
@@ -422,6 +440,47 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 			},
 			want:  "do not read as before the run",
 			cause: ErrCopiesDiffer,
+		},
+		{
+			name: "the value of an older copy that stays changed",
+			change: func(t *testing.T, database *store.Store, _ plantedCopies) {
+				unwatched(t, database, `update graph_tuples set to_id = 'Z' where seq = `+olderCopy, blockOfCase(olderCopyStays))
+			},
+			want:  "stays and is not as the first start saw it",
+			cause: ErrCopiesDiffer,
+		},
+		{
+			name: "the time of an older copy that stays changed",
+			change: func(t *testing.T, database *store.Store, _ plantedCopies) {
+				unwatched(t, database, `update graph_tuples set at = at + interval '1 minute' where seq = `+olderCopy, blockOfCase(olderCopyStays))
+			},
+			want:  "stays and is not as the first start saw it",
+			cause: ErrCopiesDiffer,
+		},
+		{
+			name:  "the document's older row changed after the copies went",
+			after: blockOfCase(documentMoved),
+			change: func(t *testing.T, database *store.Store, _ plantedCopies) {
+				unwatched(t, database, `update graph_tuples set to_id = 'Z' where seq = (
+					select min(seq) from graph_tuples where from_kind = 'artifact' and from_id = split_part($1, '#', 1) and kind = 'project')`, blockOfCase(documentMoved))
+			},
+			want:  "the log no longer gives the project of block " + blockOfCase(documentMoved),
+			cause: ErrCopiesDiffer,
+		},
+		{
+			name: "a block's node lost",
+			change: func(t *testing.T, database *store.Store, planted plantedCopies) {
+				_, block := firstCopyOf(t, database, planted)
+				unwatched(t, database, `delete from graph_nodes where kind = 'block' and id = $1`, block)
+			},
+			want:  "and its blocks, and graph_nodes holds",
+			cause: ErrCopiesDiffer,
+		},
+		{
+			name:   "no block with a node at the first start",
+			before: `delete from graph_nodes where kind = 'block'`,
+			want:   "the first start found no document for its sample",
+			cause:  ErrNoCopiesCompared,
 		},
 		{
 			name: "a document that the server wrote meanwhile",
@@ -457,14 +516,29 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			planted := plantCopies(t, database)
-			stopped := errors.New("stopped after the first batch")
+			if c.before != "" {
+				unwatched(t, database, c.before)
+			}
+			stopped := errors.New("stopped between two batches")
 			run := copiesRunOf(t, database)
 			run.rows = 1
-			run.between = func(context.Context) error { return stopped }
+			run.between = func(ctx context.Context) error {
+				var left bool
+				if err := database.Pool.QueryRow(ctx, `
+					select exists (select from graph_tuples where from_kind = 'block' and from_id = $1 and kind <> 'state')`, c.after).Scan(&left); err != nil || left {
+					return err
+				}
+				return stopped
+			}
+			if c.ended {
+				run.between, stopped = nil, nil
+			}
 			if _, err := run.Delete(t.Context()); !errors.Is(err, stopped) {
 				t.Fatalf("the first start ends with %v, want %v", err, stopped)
 			}
-			c.change(t, database, planted)
+			if c.change != nil {
+				c.change(t, database, planted)
+			}
 			report, err := copiesRunOf(t, database).Delete(t.Context())
 			if !errors.Is(err, c.cause) || (err != nil && !strings.Contains(err.Error(), c.want)) {
 				t.Errorf("the restarted run ends with %v, want %v that says %q", err, c.cause, c.want)
@@ -626,7 +700,7 @@ func TestARowWrittenWhileARunGoesKeepsItsBlocksRows(t *testing.T) {
 
 func TestTheFirstStartWaitsForTheWritesBesideIt(t *testing.T) {
 	t.Parallel()
-	const openWrite, laterWrite = 98, 99
+	const openWrite, laterWrite, writeDuringTheWait = 97, 98, 99
 	write := func(ctx context.Context, q store.Queryer, event int) error {
 		var seq int64
 		return q.QueryRow(ctx, `
@@ -681,6 +755,15 @@ func TestTheFirstStartWaitsForTheWritesBesideIt(t *testing.T) {
 			}
 			return func() error { return errors.Join(holder.Rollback(context.Background()), <-written) }
 		}},
+		{"a transaction that ends while a later one goes on", func(t *testing.T, database *store.Store) func() error {
+			writer, later := begin(t, database, `select pg_current_xact_id()`), begin(t, database, `select pg_current_xact_id()`)
+			if err := write(t.Context(), writer, openWrite); err != nil {
+				t.Fatal(err)
+			}
+			return func() error {
+				return errors.Join(write(context.Background(), later, writeDuringTheWait), writer.Commit(context.Background()))
+			}
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -708,7 +791,10 @@ type committingClock struct {
 }
 
 func (c *committingClock) Sleep(ctx context.Context, d time.Duration) error {
-	if d == copyWritersPoll && !c.committed {
+	if d == copyWritersPoll {
+		if c.committed {
+			return errors.New("the first start waits on after each write that it found open has ended")
+		}
 		c.committed = true
 		if err := c.commit(); err != nil {
 			return err

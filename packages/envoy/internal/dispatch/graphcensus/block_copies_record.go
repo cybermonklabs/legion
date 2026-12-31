@@ -35,14 +35,20 @@ type copyPoint struct {
 	Event int64     `json:"event"`
 	Value string    `json:"value"`
 	Holds bool      `json:"holds"`
+	Whole string    `json:"whole"`
+}
+
+type documentState struct {
+	Now     string `json:"now"`
+	Causes  string `json:"causes"`
+	Readers string `json:"readers"`
+	Nodes   int    `json:"nodes"`
 }
 
 type sampledDocument struct {
+	documentState
 	Document string      `json:"document"`
 	Blocks   []string    `json:"blocks"`
-	Now      string      `json:"now"`
-	Causes   string      `json:"causes"`
-	Readers  string      `json:"readers"`
 	Past     []copyPoint `json:"past"`
 }
 
@@ -189,7 +195,7 @@ func takeCopySample(ctx context.Context, q store.Queryer, top int64) ([]sampledD
 	}
 	for index := range sample {
 		document := &sample[index]
-		if document.Now, document.Causes, document.Readers, _, err = document.read(ctx, q, top); err != nil {
+		if document.documentState, _, err = document.read(ctx, q, top); err != nil {
 			return nil, err
 		}
 		groups, _, err := copiesWhere(ctx, q, `from_id = any($1::text[]) and seq <= $2`, document.Blocks, top)
@@ -202,8 +208,39 @@ func takeCopySample(ctx context.Context, q store.Queryer, top int64) ([]sampledD
 					At: row.at, Event: row.event, Value: row.value, Holds: row.asserted})
 			}
 		}
+		whole, err := document.wholeRows(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		for index := range document.Past {
+			point := &document.Past[index]
+			point.Whole = whole[point.Seq]
+		}
 	}
 	return sample, nil
+}
+
+const tupleText = `row(seq, from_kind, from_id, kind, to_kind, md5(to_id), extract(epoch from at), who, source_event, legacy_source_seq, asserted)::text`
+
+func (d *sampledDocument) wholeRows(ctx context.Context, q store.Queryer) (map[int64]string, error) {
+	seqs := make([]int64, len(d.Past))
+	for index, point := range d.Past {
+		seqs[index] = point.Seq
+	}
+	rows, err := q.Query(ctx, `select seq, md5(`+tupleText+`) from graph_tuples where seq = any($1::bigint[])`, seqs)
+	if err != nil {
+		return nil, fmt.Errorf("read the copies of document %s of the sample: %w", d.Document, err)
+	}
+	whole := map[int64]string{}
+	var seq int64
+	var digest string
+	if _, err := pgx.ForEachRow(rows, []any{&seq, &digest}, func() error {
+		whole[seq] = digest
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the copies of document %s of the sample: %w", d.Document, err)
+	}
+	return whole, nil
 }
 
 func newestValueRow(kind, id string) string {
@@ -228,7 +265,7 @@ var sampledDocumentRead = `
 	)
 	select md5(concat_ws(E'\n',
 	           (select string_agg(row(kind, id, supertag, visibility, state, attributes, extract(epoch from made_at), made_by, project_key, parties)::text, E'\n' order by kind, id) from node),
-	           (select string_agg(row(seq, kind, to_kind, md5(to_id), extract(epoch from at), who, source_event, legacy_source_seq, asserted)::text, E'\n' order by seq)
+	           (select string_agg(` + tupleText + `, E'\n' order by seq)
 	            from said where seq <= $3 and not (` + copiedRow + `)),
 	           (select string_agg(row(kind, id, attribute, value)::text, E'\n' order by kind, id, attribute) from stated))),
 	       (select md5(string_agg(row(kind, id, source_event)::text, E'\n' order by kind, id)) from node),
@@ -236,16 +273,20 @@ var sampledDocumentRead = `
 	                   string_agg((select string_agg(row(a.principal_kind, a.principal)::text, E'\n' order by a.principal_kind, a.principal)
 	                               from project_access a where a.project_key = p.key), E'\n' order by p.key)))
 	        from projects p where p.key in (select project_key from node)),
+	       (select count(*) from node),
 	       exists (select from said where seq > $3)`
 
-func (d *sampledDocument) read(ctx context.Context, q store.Queryer, top int64) (now, causes, readers string, written bool, err error) {
-	if err := q.QueryRow(ctx, sampledDocumentRead, d.Document, d.Blocks, top).Scan(&now, &causes, &readers, &written); err != nil {
-		return "", "", "", false, fmt.Errorf("read document %s of the sample: %w", d.Document, err)
+func (d *sampledDocument) read(ctx context.Context, q store.Queryer, top int64) (state documentState, written bool, err error) {
+	if err := q.QueryRow(ctx, sampledDocumentRead, d.Document, d.Blocks, top).Scan(&state.Now, &state.Causes, &state.Readers, &state.Nodes, &written); err != nil {
+		return documentState{}, false, fmt.Errorf("read document %s of the sample: %w", d.Document, err)
 	}
-	return now, causes, readers, written, nil
+	return state, written, nil
 }
 
 func (r *CopiesRun) compare(ctx context.Context, report CopiesReport) (CopiesReport, error) {
+	if _, err := r.conn.Exec(ctx, `update graph_copies_run set compared_at = null where compared_at is not null`); err != nil {
+		return report, fmt.Errorf("take back the record of an earlier comparison of the copies: %w", err)
+	}
 	tx, err := beginCensus(ctx, r.conn, "graph_tuples")
 	if err != nil {
 		return report, err
@@ -283,7 +324,10 @@ func (r *CopiesRun) compare(ctx context.Context, report CopiesReport) (CopiesRep
 	if len(differences) > 0 {
 		differ = fmt.Errorf("%w after its last batch: %s", ErrCopiesDiffer, strings.Join(differences, "; "))
 	}
-	if report.LeftOut == report.Sampled && (report.Sampled > 0 || report.deleted() > 0) {
+	switch {
+	case report.Sampled == 0 && report.deleted() > 0:
+		uncompared = fmt.Errorf("%w: the first start found no document for its sample", ErrNoCopiesCompared)
+	case report.Sampled > 0 && report.LeftOut == report.Sampled:
 		uncompared = fmt.Errorf("%w: each of the %d documents of its sample has changed since the first start", ErrNoCopiesCompared, report.Sampled)
 	}
 	switch {
@@ -320,39 +364,42 @@ func (c copiesRecord) differences(now copyTotals) (found []string) {
 }
 
 func (d *sampledDocument) compare(ctx context.Context, q store.Queryer, top int64) (found []string, leftOut bool, err error) {
-	now, causes, readers, written, err := d.read(ctx, q, top)
-	if err != nil {
+	state, written, err := d.read(ctx, q, top)
+	switch {
+	case err != nil:
 		return nil, false, err
-	}
-	if written || causes != d.Causes || readers != d.Readers {
+	case state.Nodes != d.Nodes:
+		return []string{fmt.Sprintf("the first start saw %d nodes of document %s and its blocks, and graph_nodes holds %d", d.Nodes, d.Document, state.Nodes)}, false, nil
+	case written || state.Causes != d.Causes || state.Readers != d.Readers:
 		return nil, true, nil
-	}
-	if now != d.Now {
+	case state.Now != d.Now:
 		found = append(found, fmt.Sprintf("document %s and its blocks do not read as before the run", d.Document))
 	}
-	groups, _, err := copiesWhere(ctx, q, `from_id = any($1::text[])`, d.Blocks)
+	whole, err := d.wholeRows(ctx, q)
 	if err != nil {
 		return nil, false, err
-	}
-	left := map[int64]valueRow{}
-	for _, group := range groups {
-		for _, row := range group.rows {
-			left[row.seq] = row
-		}
 	}
 	documents, err := readDocumentRows(ctx, q, []string{d.Document})
 	if err != nil {
 		return nil, false, err
 	}
 	for _, point := range d.Past {
-		was := valueRow{seq: point.Seq, at: point.At, event: point.Event, value: point.Value, asserted: point.Holds}
-		if row, stays := left[point.Seq]; stays && row.says(was) {
+		digest, stays := whole[point.Seq]
+		if stays {
+			if digest != point.Whole {
+				found = append(found, fmt.Sprintf("row %d, the %s of block %s at %s, stays and is not as the first start saw it", point.Seq, point.Kind, point.Block, point.when()))
+			}
 			continue
 		}
+		was := valueRow{seq: point.Seq, at: point.At, event: point.Event, value: point.Value, asserted: point.Holds}
 		rows := slices.SortedFunc(slices.Values(documents[copyPlace{d.Document, point.Kind}].rows), inTime)
 		if _, reason := sourceOf(was, rows); reason != "" {
-			found = append(found, fmt.Sprintf("the log no longer gives the %s of block %s at %s", point.Kind, point.Block, point.At.UTC().Format(time.RFC3339Nano)))
+			found = append(found, fmt.Sprintf("the log no longer gives the %s of block %s at %s", point.Kind, point.Block, point.when()))
 		}
 	}
 	return found, false, nil
+}
+
+func (p copyPoint) when() string {
+	return p.At.UTC().Format(time.RFC3339Nano)
 }
