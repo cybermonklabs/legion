@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -146,18 +147,74 @@ func TestTheCopyForTheNextHolderOfARoleIsARepeatAlsoAfterARestart(t *testing.T) 
 	again.waitPut("e1", "e1", "e3")
 }
 
+// dispatchFrames are Dispatch's envelopes by name, from the file that Dispatch's own test writes.
+func dispatchFrames(t testing.TB) map[string]listenerwire.Envelope {
+	t.Helper()
+	data, err := os.ReadFile("../../cmd/listener/testdata/dispatch-frames.json")
+	require.NoError(t, err)
+	var file struct {
+		Frames map[string]string `json:"frames"`
+	}
+	require.NoError(t, json.Unmarshal(data, &file))
+	frames := map[string]listenerwire.Envelope{}
+	for name, raw := range file.Frames {
+		var e listenerwire.Envelope
+		require.NoError(t, json.Unmarshal([]byte(raw), &e), name)
+		frames[name] = e
+	}
+	return frames
+}
+
+// fromPerson is Dispatch's envelope of a person's message to this session, with another ID, person and text.
 func fromPerson(t testing.TB, id, person, text string) listenerwire.Envelope {
 	t.Helper()
-	event, err := json.Marshal(map[string]any{
-		"id": 1, "type": "message.created", "issue_key": nil, "actor": map[string]any{"kind": "user", "id": person},
-		"payload":  map[string]any{"id": id, "issue_key": nil, "author": map[string]any{"kind": "user", "id": person}, "body": text, "target": "session:" + ownSession},
-		"delivery": map[string]any{"mode": "steer", "attempt": 1},
-	})
+	const name = "a person's message in the session's own conversation"
+	e, there := dispatchFrames(t)[name]
+	require.True(t, there, "Dispatch's file holds no %q", name)
+	var aimed map[string]any
+	require.NoError(t, json.Unmarshal([]byte(e.Payload), &aimed))
+	event := aimed["event"].(map[string]any)
+	message := event["payload"].(map[string]any)
+	event["actor"].(map[string]any)["id"], message["author"].(map[string]any)["id"] = person, person
+	message["id"], message["body"], message["target"] = id, text, "session:"+ownSession
+	payload, err := json.Marshal(aimed)
 	require.NoError(t, err)
-	return listenerwire.Envelope{
-		EventID: "event-" + id, DedupeKey: "dispatch:message:" + id, Source: "dispatch",
-		Topic: "notifications.agent." + ownSession, IssuedAt: 1798606001456, Payload: string(event), PayloadSummary: text,
+	e.EventID, e.SourceEventID, e.DedupeKey = "event-"+id, "source-"+id, "agent."+ownSession+"."+id+":steer"
+	e.Topic = "notifications.agent." + ownSession
+	e.Payload, e.PayloadSummary = string(payload), text
+	return e
+}
+
+func TestEveryEnvelopeOfDispatchIsRead(t *testing.T) {
+	t.Parallel()
+	read := map[bool]int{}
+	for name, e := range dispatchFrames(t) {
+		event := readDispatchEvent(e.Payload)
+		aimed := strings.HasPrefix(e.Payload, `{"event":`)
+		read[aimed]++
+		require.NotEmpty(t, event.Type, name)
+		require.NotEmpty(t, event.Actor.Kind, name)
+		require.Equal(t, aimed, event.Delivery != nil, name)
+		require.Equal(t, aimed && event.Type == "message.created", event.personsMessage(), name)
+		if aimed {
+			require.True(t, strings.HasSuffix(cardText(e, e.Topic, ""), "\n\n"+event.Payload.Body), name)
+			require.NotEmpty(t, event.Payload.Body, name)
+		}
 	}
+	require.NotZero(t, read[true], "Dispatch's file holds no envelope for one session")
+	require.NotZero(t, read[false], "Dispatch's file holds no envelope of a topic")
+}
+
+func TestAMentionReachesTheAgentInWords(t *testing.T) {
+	t.Parallel()
+	const name = "mention, the API's send: PRIV's comment"
+	e, there := dispatchFrames(t)[name]
+	require.True(t, there, "Dispatch's file holds no %q", name)
+	shown := cardText(e, e.Topic, "")
+	event := readDispatchEvent(e.Payload)
+	require.Contains(t, shown, "dispatch: comment.created on PRIV-1 by alice\n")
+	require.Contains(t, shown, "reply_with: dispatch comment --reply-to "+event.Payload.ID+" --body-file <file>\n")
+	require.NotContains(t, shown, `{"`)
 }
 
 func stored(id, person, text string) *StoredMessage {

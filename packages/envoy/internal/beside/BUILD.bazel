@@ -37,7 +37,10 @@ go_test(
         "mail_test.go",
         "program_test.go",
     ],
-    data = ["//packages/envoy/cmd/listener"],  # keep
+    data = [
+        "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",  # keep
+    ],
     embed = [":beside"],
     env = {
         "ENVOY_TEST_BINARIES": json.encode({
