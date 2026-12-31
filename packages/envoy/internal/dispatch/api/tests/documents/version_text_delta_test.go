@@ -450,7 +450,7 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add("the issue", issue+"/results", false, "")
 	add("the issue", issue+"/references", false, "")
 	add("the issue", "/api/v2/issues/"+w.issue+"/references", false, "")
-	add("the issue's spec", "/api/v1/artifacts/"+w.spec+"/references", false, "")
+	add("the issue's spec", "/api/v2/artifacts/"+w.spec+"/references", false, "")
 	add("the issue's spec", "/api/v2/artifacts/"+w.spec+"/references?direction=out", false, "")
 	add("the chain's block pinned to an earlier version", "/api/v1/references?"+url.Values{"to": {w.blockRef}}.Encode(), true, "")
 	add(chain.row, "/api/v1/references?"+url.Values{"to": {w.chainRef}}.Encode(), true, "")

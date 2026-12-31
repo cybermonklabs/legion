@@ -156,7 +156,8 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 
 	for _, path := range []string{
 		"/api/v1/artifacts/" + photoID,
-		"/api/v1/artifacts/" + photoID + "/references",
+		"/api/v2/artifacts/" + photoID + "/references",
+		"/api/v2/artifacts/" + photoID + "/references?direction=out",
 		"/api/v1/agents/" + apitest.ConversationSession + "/artifacts/photo-png",
 	} {
 		if response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"); response.Code != http.StatusOK {
