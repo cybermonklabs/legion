@@ -151,7 +151,7 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 		bot.BuildTester.Manager == nil || bot.BuildTester.Bucket == nil || bot.BuildTester.Journal == nil {
 		t.Fatalf("the bot's tester %q, build tester %+v", bot.NewStagingTester, bot.BuildTester)
 	}
-	if bot.BuildTester.MainRunsAt == nil || bot.BuildTester.PredecessorRunAt == nil {
+	if bot.BuildTester.MainRunsAt == nil {
 		t.Fatal("the configured build tester cannot read its recorded base results")
 	}
 	const repo = "acme/widgets"

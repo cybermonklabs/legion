@@ -21,8 +21,7 @@ type BuildTester struct {
 	Log                  *slog.Logger
 	PublishTargetReports func(ctx context.Context, repo, run, commit string, body []byte) error
 
-	MainRunsAt       func(context.Context, string, string) ([]BuildRunRef, error)
-	PredecessorRunAt func(context.Context, Staging) (BuildPredecessor, error)
+	MainRunsAt func(context.Context, string, string) ([]BuildRunRef, error)
 
 	mu       sync.Mutex
 	lastRead map[string]time.Time

@@ -157,6 +157,7 @@ def divide(labels, parts):
     buckets = {name: [] for name in parts}
     share_tools = (set(rest) == {'layout', 'web', 'scripts', 'tools', 'other'} and
                    any(label.startswith('//tests/models:') for label in labels))
+    share_root = share_tools and any(label.startswith('//tools/') for label in labels)
     for label in labels:
         match = re.fullmatch(r'//([a-zA-Z0-9_./+-]*):([^\s:*]+)', label)
         if (not match or '...' in match[1] or match[2] in ('all', 'all-targets') or
@@ -164,6 +165,8 @@ def divide(labels, parts):
             sys.exit(f'Expected an explicit test label, got {label!r}.')
         if 'controls' in parts and label.startswith(CONTROLS):
             part = 'controls'
+        elif share_root and label.startswith(('//:ci_', '//:release_')):
+            part = 'layout'
         elif share_api and inside(match[1], API):
             part = 'programs'
         else:

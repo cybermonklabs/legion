@@ -449,60 +449,6 @@ func BuildPlanCheckoutForTest(t *testing.T, tester *BuildTester, name string) (r
 	return ref, command
 }
 
-// BuildJobForTest is a Job create that a test's manager received: the Job's name stem, its role
-// and the commit it tests.
-type BuildJobForTest struct{ Name, Role, Commit string }
-
-type buildJobRecorder struct {
-	*fakeManager
-	createdMu sync.Mutex
-	created   []BuildJobForTest
-}
-
-func (m *buildJobRecorder) CreateJob(ctx context.Context, raw json.RawMessage) (string, string, error) {
-	var created BuildJobForTest
-	var job map[string]any
-	if json.Unmarshal(raw, &job) == nil {
-		meta, _ := job["metadata"].(map[string]any)
-		created.Name, _ = meta["generateName"].(string)
-		if container, err := testContainer(job); err == nil {
-			env, _ := container["env"].([]any)
-			for _, e := range env {
-				entry, _ := e.(map[string]any)
-				value, _ := entry["value"].(string)
-				switch entry["name"] {
-				case "RT_REF":
-					created.Commit = value
-				case "RT_CMD":
-					for line := range strings.Lines(value) {
-						if role, ok := strings.CutPrefix(strings.TrimSpace(line), "MB_ROLE="); ok {
-							created.Role = strings.Trim(role, "'")
-						}
-					}
-				}
-			}
-		}
-	}
-	m.createdMu.Lock()
-	m.created = append(m.created, created)
-	m.createdMu.Unlock()
-	return m.fakeManager.CreateJob(ctx, raw)
-}
-
-// RecordBuildJobsForTest gives tester a manager and the rig's Job templates, and returns the Job
-// creates that the manager has received so far.
-func RecordBuildJobsForTest(tester *BuildTester) func() []BuildJobForTest {
-	m := &buildJobRecorder{fakeManager: newFakeManager()}
-	tester.Manager = m
-	tester.Settings = BuildSettings{Namespace: "builds", TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
-		NativeJob: rigNativeJob, ArmJob: rigNativeJob, Parts: 2, Interval: time.Nanosecond}.WithDefaults()
-	return func() []BuildJobForTest {
-		m.createdMu.Lock()
-		defer m.createdMu.Unlock()
-		return slices.Clone(m.created)
-	}
-}
-
 func (r *buildRig) read() BuildRead {
 	r.t.Helper()
 	r.now = r.now.Add(time.Second)

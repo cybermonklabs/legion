@@ -42,12 +42,6 @@ const (
 	BuildMainIntent = "main_intent"
 )
 
-// BuildEventKinds is every kind the journal stores, which its column's check lists.
-var BuildEventKinds = []string{
-	BuildJobIntent, BuildJobCreated, BuildJobUnknown, BuildJobAdmitted, BuildJobWorker,
-	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence, BuildMainIntent,
-}
-
 // BuildObjectRef is one object of a Job's manifest.
 type BuildObjectRef struct {
 	Name       string `json:"name"`

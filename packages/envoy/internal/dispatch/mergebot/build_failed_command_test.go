@@ -196,7 +196,7 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 				1: {Number: 1, Files: []string{"input.txt"}},
 				2: {Number: 2, Files: []string{"other.txt"}},
 			}}
-			prefix := "automation/merge-bot/" + r.s.ID.String() + "/"
+			prefix := "automation/merge-bot-build/" + r.s.ID.String() + "/"
 			r.push = StagingPush{N: 1, Run: 750, Ref: prefix + "1"}
 			members := slices.Clone(r.s.Members)
 			tries := 1

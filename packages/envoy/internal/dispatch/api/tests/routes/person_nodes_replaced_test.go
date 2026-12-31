@@ -14,11 +14,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
@@ -73,7 +75,8 @@ var replacedPersonPageShownQuery = replacedPersonNodeTies + `
 		  and ` + replacedPersonNodeNotGone + `
 	)`
 
-var replacedPersonNodesQuery = replacedPersonNodeTies + `, related as (
+func replacedPersonNodesQuery(commentSight, nodeSight, standingSight string) string {
+	return replacedPersonNodeTies + `, related as (
 		select from_kind, from_id, array_agg(distinct relation order by relation) as relations
 		from (select * from authored union all select * from received) ties
 		group by from_kind, from_id
@@ -95,7 +98,7 @@ var replacedPersonNodesQuery = replacedPersonNodeTies + `, related as (
 		join comments c on h.from_kind = '` + graphstore.KindComment + `' and h.from_id = c.id::text
 		left join issues i on i.key = c.issue_key
 		left join artifacts a on a.id = c.artifact_id
-		where (i.key is not null or a.id is not null)
+		where (i.key is not null or a.id is not null)` + commentSight + `
 		union all
 		select standing.kind, standing.id, standing.relations, null::text, standing.made_at, standing.stored_state,
 		       standing.stored_visibility, '/issues/' || standing.issue_key, standing.stored_kind,
@@ -106,16 +109,16 @@ var replacedPersonNodesQuery = replacedPersonNodeTies + `, related as (
 			       h.from_kind as stored_kind, n.project_key as project
 			from held h
 			join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
-			where ` + graphstore.AddressKindSQL("h.from_kind", "h.from_id") + ` in (` + store.QuoteLiterals(refs.StandingKinds()) + `)
+			where ` + graphstore.AddressKindSQL("h.from_kind", "h.from_id") + ` in (` + store.QuoteLiterals(refs.StandingKinds()) + `)` + nodeSight + `
 			offset 0
 		) standing
-		where standing.issue_key is not null
+		where standing.issue_key is not null` + standingSight + `
 		union all
 		select h.from_kind, h.from_id, h.relations, coalesce(n.attributes->>'` + graphstore.AttributeWords + `', ''), n.made_at,
 		       h.stored_state, h.stored_visibility, '', h.from_kind, null::timestamptz, null::timestamptz, null::jsonb, n.project_key
 		from held h
 		join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
-		where h.from_kind = '` + graphstore.KindInteraction + `'
+		where h.from_kind = '` + graphstore.KindInteraction + `'` + nodeSight + `
 	)
 	select page.total, page.kind, page.id, page.relations, coalesce(page.text, ` + refs.StandingTextSQL("n", "$2") + `, ''),
 	       page.created_at, page.href, page.stored_state, page.stored_visibility, page.edited_at, page.deleted_at, page.deleted_by,
@@ -130,6 +133,7 @@ var replacedPersonNodesQuery = replacedPersonNodeTies + `, related as (
 	) page
 	left join graph_nodes n on page.text is null and n.kind = page.stored_kind and n.id = page.id
 	order by page.created_at desc, page.kind, page.id desc`
+}
 
 func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (core.PersonNodesForTest, bool, error) {
 	login := model.CanonicalLogin(rawLogin)
@@ -150,7 +154,12 @@ func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, 
 	if !shown {
 		return response, login == caller.ID, nil
 	}
-	rows, err := api.ServerDepsForTest(s).Store.Pool.Query(ctx, replacedPersonNodesQuery, login, seen, limit, offset, projects, viewer)
+	query := replacedPersonNodesQuery("", "", "")
+	if !access.SeesEveryRow(*reader.Viewer) {
+		query = replacedPersonNodesQuery(" and "+access.ItemClause("c", "$6"), " and "+access.StoreNodeClause("n.project_key", "n.parties", "$6"),
+			" and "+access.IssueProjectClause("standing.issue_key", "$6"))
+	}
+	rows, err := api.ServerDepsForTest(s).Store.Pool.Query(ctx, query, login, seen, limit, offset, projects, viewer)
 	if err != nil {
 		return core.PersonNodesForTest{}, false, err
 	}
@@ -218,8 +227,8 @@ func replacedPersonNodesHandler(t *testing.T, served *api.ServerForTest) http.Ha
 			answer(w, r, r.PathValue("login"), []string{}, core.PageQueryForTest{Limit: limit, Offset: offset}, false)
 		},
 		"/api/v2/nodes": func(w http.ResponseWriter, r *http.Request) {
-			query := core.V2QueryForTest[api.PersonNodesV2QueryForTest](r)
-			answer(w, r, *query.Person, append([]string{}, query.Project...), api.PersonNodesV2QueryPageQueryForTest(&query), true)
+			query := core.V2QueryForTest[graph.PersonNodesV2QueryForTest](r)
+			answer(w, r, *query.Person, append([]string{}, query.Project...), graph.PersonNodesV2QueryPageQueryForTest(&query), true)
 		},
 	}
 	mux := http.NewServeMux()
