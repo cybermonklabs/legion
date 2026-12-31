@@ -704,9 +704,10 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 30,
+        "seconds": 70,
         "specs": [
             "e2e/push-replay.e2e.ts",
+            "e2e/typing-hold.e2e.ts",
             "e2e/writing-box-height.e2e.ts",
         ],
     },
