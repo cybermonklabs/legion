@@ -234,13 +234,18 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 
 type pageNames struct {
 	core.EventNames
+	viewer                 model.Viewer
 	hides                  func(contracts.DispatchWorkflowActor) bool
 	seesUnknownReplySource func() bool
 }
 
 func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64) (pageNames, error) {
-	var names pageNames
-	if access.SeesEveryRow(d.viewer) {
+	viewer, err := d.currentViewer(page)
+	if err != nil {
+		return pageNames{}, err
+	}
+	names := pageNames{viewer: viewer}
+	if access.SeesEveryRow(viewer) {
 		return names, nil
 	}
 	var placed []contracts.DispatchWorkflowActor
@@ -255,27 +260,38 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 		}
 		placed, shown = append(placed, agents.Placed()...), append(shown, event.Event)
 	}
-	sessions, readable, unread := d.server.ReadEventNames(d.ctx, d.viewer, shown)
+	sessions, readable, unread := d.server.ReadEventNames(d.ctx, viewer, shown)
 	for _, session := range sessions {
 		placed = append(placed, contracts.DispatchWorkflowActor{Kind: "session", ID: session})
 	}
-	hides, unasked := d.server.HiddenAgents(d.ctx, d.viewer, placed)
+	hides, unasked := d.server.HiddenAgents(d.ctx, viewer, placed)
 	if err := errors.Join(unread, unasked); err != nil {
 		d.server.Log().WarnContext(d.ctx, "dispatch: live events leave out agents, check results or answered messages, since it could not be read which of them the reader sees",
 			append([]any{"sub", d.sub}, apirefusal.LogFields(err)...)...)
 	}
-	names.hides, names.EventNames, names.seesUnknownReplySource = hides, readable, d.server.EventSeesUnknownReplySource(d.ctx, d.viewer)
+	names.hides, names.EventNames, names.seesUnknownReplySource = hides, readable, d.server.EventSeesUnknownReplySource(d.ctx, viewer)
 	names.SeesSession = func(session string) bool {
 		return !hides(contracts.DispatchWorkflowActor{Kind: "session", ID: session})
 	}
 	return names, nil
 }
 
+func (d *socketEventDelivery) currentViewer(page []events.RelayedEvent) (model.Viewer, error) {
+	caller, _ := model.SocketReader(d.ctx)
+	related := func(event events.RelayedEvent) bool {
+		return contracts.ProjectableDispatchRelationships(event.Event.Type).Needed()
+	}
+	if caller.Credential == nil || d.viewer.All || !slices.ContainsFunc(page, related) {
+		return d.viewer, nil
+	}
+	return d.server.ViewerOf(d.ctx, caller)
+}
+
 func (d *socketEventDelivery) cut(event *events.RelayedEvent, names *pageNames) error {
-	if access.SeesEveryRow(d.viewer) {
+	if access.SeesEveryRow(names.viewer) {
 		return nil
 	}
-	changed, err := d.server.ProjectEventRelationships(d.ctx, &event.Event, d.viewer, names.seesUnknownReplySource, names.EventNames)
+	changed, err := d.server.ProjectEventRelationships(d.ctx, &event.Event, names.viewer, names.seesUnknownReplySource, names.EventNames)
 	if err != nil {
 		return err
 	}
