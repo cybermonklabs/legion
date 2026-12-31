@@ -62,7 +62,8 @@ func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
-func v2RouteTour(t *testing.T) {
+func TestV2RouteTour(t *testing.T) {
+	t.Parallel()
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
 		gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}

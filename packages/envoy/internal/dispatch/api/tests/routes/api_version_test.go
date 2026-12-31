@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 // TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope: a route served from inside another route's
@@ -63,13 +64,15 @@ func TestANestedMountIsHeldToItsOwnPolicyInItsLayersScope(t *testing.T) {
 
 func TestRemainingV2RoutesAnswerProblems(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	problems := 0
-	for _, route := range api.ServerRoutesForTest(served) {
-		if route.Version != core.ApiV2ForTest || route.RefusalForm != core.RefusalProblem {
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	refusesWithAProblem := func(route core.ApiRouteForTest) bool {
+		return route.Version == core.ApiV2ForTest && route.RefusalForm == core.RefusalProblem
+	}
+	visits := apptest.VisitsOf(t, api.ServerDepsForTest(served).TestHooks.Enabled, refusesWithAProblem)
+	for _, route := range testserver.ServedRoutes(served) {
+		if !refusesWithAProblem(route) {
 			continue
 		}
-		problems++
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 			response := apitest.DispatchRequest(t, handler, route.Method, testserver.ReadOnlyProbePath(route.Pattern)+"?unknown_parameter=1", nil, "alice")
 			body := apitest.DecodeBody[struct {
@@ -86,10 +89,8 @@ func TestRemainingV2RoutesAnswerProblems(t *testing.T) {
 				t.Errorf("refusal = %d %s %s, want a problem describing the refusal",
 					response.Code, response.Header().Get("Content-Type"), response.Body.String())
 			}
+			visits.Add(route)
 		})
-	}
-	if problems == 0 {
-		t.Fatal("the route table has no problem-form API v2 route to exercise")
 	}
 	plain := api.MountRowForTest(core.RouteRowForTest{
 		Method: http.MethodGet, Pattern: "/g5-plain-control", Versions: core.OnlyV2ForTest, RefusalForm: core.RefusalPlain,

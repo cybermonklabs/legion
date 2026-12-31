@@ -392,7 +392,8 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	},
 }
 
-func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
+func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
+	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	contract := testserver.NewTourContract(t)
 	steps := testserver.TourSteps()

@@ -861,30 +861,30 @@ func TestEachKeptRefusalThatListsIssuesHidesWhatItsCallerMayNotSee(t *testing.T)
 			return field.Tag.Get("json") == "issues"
 		})
 	}
-	checked := 0
-	keyed := func(route core.ApiRouteForTest) bool { return !route.NoRequestKey && route.Method != http.MethodGet }
-	visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, keyed)
+	listingRefusals := func(route core.ApiRouteForTest) []core.RouteAnswerForTest {
+		if route.NoRequestKey || route.Method == http.MethodGet {
+			return nil
+		}
+		return slices.DeleteFunc(slices.Concat(route.Shape.Refusals, route.Shape.Also), func(answer core.RouteAnswerForTest) bool {
+			return answer.Status < http.StatusBadRequest || !listsIssues(answer.Body)
+		})
+	}
+	visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, func(route core.ApiRouteForTest) bool { return len(listingRefusals(route)) > 0 })
 	for _, route := range testserver.ServedRoutes(rig.Served) {
-		if !keyed(route) {
+		refusals := listingRefusals(route)
+		if len(refusals) == 0 {
 			continue
 		}
-		visits.Add(route)
 		mounted := core.NewMountForTest(core.MountFieldsForTest{Route: &route})
 		ctx := core.WithHeldViewerForTest(context.WithValue(t.Context(), core.MountKeyForTest{}, mounted),
 			model.Viewer{Sees: []string{apitest.BrokerTestProject}, Open: true, AnyPrivate: true})
-		for _, refusal := range slices.Concat(route.Shape.Refusals, route.Shape.Also) {
-			if refusal.Status < http.StatusBadRequest || !listsIssues(refusal.Body) {
-				continue
-			}
-			checked++
+		for _, refusal := range refusals {
 			got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", refusal.Status, kept, apirefusal.V2)
 			if err != nil || strings.Contains(string(got), hidden) {
 				t.Errorf("%s %s repeats its kept %d %T as %s (%v), want no word of %s", route.Method, route.Pattern, refusal.Status, refusal.Body, got, err, hidden)
 			}
 		}
-	}
-	if checked == 0 {
-		t.Fatal("no route declares a refusal that lists issues")
+		visits.Add(route)
 	}
 }
 

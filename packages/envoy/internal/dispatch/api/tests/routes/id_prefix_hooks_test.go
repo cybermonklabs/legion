@@ -43,9 +43,14 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 		path = strings.ReplaceAll(path, "{number}", "1")
 		return strings.ReplaceAll(path, "{attempt}", "1")
 	}
+	resolvesAnID := func(route core.ApiRouteForTest) bool { return route.IDs != nil && core.ResolvesForTest(*route.IDs) }
+	v1Resolves := func(route core.ApiRouteForTest) bool {
+		return route.Version == core.ApiV1ForTest && resolvesAnID(route)
+	}
+	v1Visits := apptest.VisitsOf(t, true, v1Resolves)
 	for _, route := range table {
 		name := route.Method + " " + route.Pattern
-		if route.Version != core.ApiV1ForTest || route.IDs == nil || !core.ResolvesForTest(*route.IDs) {
+		if !v1Resolves(route) {
 			continue
 		}
 		entry := *route.IDs
@@ -84,6 +89,7 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 						name, code, each.what, each.want.V1Name())
 				}
 			}
+			v1Visits.Add(route)
 		})
 	}
 
@@ -108,13 +114,14 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 			}
 			return *first, true
 		}
-		driven := 0
+		visits := apptest.VisitsOf(t, true, func(route core.ApiRouteForTest) bool {
+			return core.ApiRouteV2BoundForTest(route) && resolvesAnID(route)
+		})
 		for _, name := range slices.Sorted(maps.Keys(tour.Routes)) {
 			route := tour.Routes[name]
-			if route.IDs == nil || !core.ResolvesForTest(*route.IDs) {
+			if !resolvesAnID(route) {
 				continue
 			}
-			driven++
 			t.Run(name, func(t *testing.T) {
 				type idProbe struct {
 					param string
@@ -150,10 +157,8 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 							name, answer.Code, code, probe.param, probe.want.Name(), answer.Body.String())
 					}
 				}
+				visits.Add(route)
 			})
-		}
-		if driven == 0 {
-			t.Fatal("no /api/v2 route the tour walks resolves an id, so none was driven")
 		}
 	})
 }

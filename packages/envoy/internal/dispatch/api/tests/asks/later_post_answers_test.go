@@ -168,13 +168,11 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 					send(who, w.method, w.pattern, absent[:8], w.body, ""), post[:8], absent[:8])
 			}
 		}
-		walked := 0
 		visits := apptest.VisitsOf(t, api.ServerDepsForTest(rig.Served).TestHooks.Enabled, otherMessageRoute)
 		for _, route := range testserver.ServedRoutes(rig.Served) {
 			if !otherMessageRoute(route) {
 				continue
 			}
-			walked++
 			var body map[string]any
 			if route.Method != http.MethodGet {
 				body = map[string]any{}
@@ -184,9 +182,6 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 					send(who, route.Method, route.Pattern, absent, body, ""), post, absent)
 			}
 			visits.Add(route)
-		}
-		if walked == 0 {
-			t.Errorf("%s: no other message route was walked", phase)
 		}
 	}
 	keyed := func(phase string, who caller) {

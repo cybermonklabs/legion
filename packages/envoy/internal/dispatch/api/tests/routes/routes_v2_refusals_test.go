@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-func v2Refusals(t *testing.T) {
+func TestV2Refusals(t *testing.T) {
+	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 
 	t.Run("a missing issue's comments", func(t *testing.T) {
