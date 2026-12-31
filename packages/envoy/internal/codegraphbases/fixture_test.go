@@ -399,6 +399,57 @@ func TestPublishFixtureKeepsIndexLostDuringPublicationMissing(t *testing.T) {
 	}
 }
 
+// Ruling 104: each fixture publication leaves a seed receipt that names its generation in the bucket,
+// where it creates the index and also where the index already lists the generation without a receipt.
+func TestPublishFixtureLeavesSeedReceipt(t *testing.T) {
+	for _, listed := range []bool{false, true} {
+		name := "new_index"
+		if listed {
+			name = "listed_generation"
+		}
+		t.Run(name, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			serveFixtureObjectList(fake)
+			engine := objectTestEngine()
+			consumer := Consumer{Objects: store, Buckets: BucketPair{fixtureTestRegion: objectTestBucket}}
+			engineStore := t.TempDir()
+			sealFixtureGeneration(t, engineStore, objectTestGeneration, objectTestCommit)
+			readReceipts := func() map[string]string {
+				t.Helper()
+				receipts, err := store.ReadSeedReceipts(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash)
+				if err != nil {
+					t.Fatalf("ReadSeedReceipts: %v", err)
+				}
+				return receipts
+			}
+			if listed {
+				// The index lists the generation, and its receipt is gone.
+				if _, err := consumer.PublishFixture(t.Context(), objectTestRepo, engineStore, objectTestGeneration, &engine); err != nil {
+					t.Fatal(err)
+				}
+				receipts := readReceipts()
+				if len(receipts) != 1 {
+					t.Fatalf("seed receipts after the first fixture = %v, want one", receipts)
+				}
+				fake.mu.Lock()
+				for receipt := range receipts {
+					delete(fake.live, strings.TrimPrefix(receipt, "gs://"+objectTestBucket+"/"))
+				}
+				fake.mu.Unlock()
+				if receipts := readReceipts(); len(receipts) != 0 {
+					t.Fatalf("seed receipts after their removal = %v", receipts)
+				}
+			}
+			if _, err := consumer.PublishFixture(t.Context(), objectTestRepo, engineStore, objectTestGeneration, &engine); err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Collect(maps.Values(readReceipts())); !slices.Equal(got, []string{objectTestGeneration}) {
+				t.Fatalf("seed receipts after the fixture name %v, want only %s", got, objectTestGeneration)
+			}
+		})
+	}
+}
+
 // sealFixtureGeneration writes the golden manifest, renamed to generation at commit, and a database
 // into engineStore.
 func sealFixtureGeneration(t *testing.T, engineStore, generation, commit string) {
