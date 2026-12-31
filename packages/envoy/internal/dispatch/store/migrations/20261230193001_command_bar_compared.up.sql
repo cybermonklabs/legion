@@ -26,7 +26,7 @@ begin
     where (r.author, r.project, r.words, r.created_at, r.ends_at, coalesce(r.card_person, stated.card_person))
       is distinct from (copies.author, copies.project, stated.words, stated.created_at, stated.ends_at, stated.card_person)
     union all
-    select 'part ' || coalesce(e.sequence, part.sequence) || ' of short answer ' || coalesce(e.request_id, part.request_id) || ' differs from the graph'
+    select 'part ' || coalesce(e.sequence::text, part.sequence::text, 'without a number') || ' of short answer ' || coalesce(e.request_id, part.request_id) || ' differs from the graph'
     from public.going_events e
     full join (
       select r.id as request_id, stated.sequence, stated.name, stated.data
@@ -35,7 +35,7 @@ begin
         select p.sequence, p.name, p.data from public.going_request_parts p where p.request_id = r.id::text offset 0
       ) stated
     ) part on part.request_id = e.request_id and part.sequence = e.sequence
-    where (e.name, e.data) is distinct from (part.name, part.data)
+    where e.request_id is null or part.request_id is null or (e.name, e.data) is distinct from (part.name, part.data)
     union all
     select 'queued run ' || r.id || ' ' || case when copies.author_login is null then 'has no node' else 'differs from the graph: ' || concat_ws(', ',
         case when r.author_login is distinct from copies.author_login then 'author_login' end,

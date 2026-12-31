@@ -503,6 +503,9 @@ func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 		{"another part", `update going_events set data = '{"text":"no"}'`, `part 1 of short answer ` + factsRequest + ` differs from the graph`},
 		{"a part that the graph lacks", `insert into going_events (request_id, sequence, name, data) values ('` + factsRequest + `', 2, 'end', '{}')`, `part 2 of short answer ` + factsRequest + ` differs from the graph`},
 		{"a part that the table lacks", partFactSQL(factsRequest, "2", "end", `{}`), `part 2 of short answer ` + factsRequest + ` differs from the graph`},
+		{"a part without a number in the graph", partFactSQL(factsRequest, "null", "end", `{}`), `part without a number of short answer ` + factsRequest + ` differs from the graph`},
+		{"a part with nothing in it in the graph", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
+			('interaction', '` + factsRequest + `', 'frame', 'value', '{}', '` + factsAskedAt + `', '{}', 0)`, `part without a number of short answer ` + factsRequest + ` differs from the graph`},
 		{"a queued run without a node", `delete from graph_nodes` + run, `queued run ` + factsRun + ` has no node`},
 		{"another person, time and conversation of a run", `update going_runs set author_login = 'bob@example.com', created_at = now(), conversation_id = '` + factsOther + `'` + run,
 			`queued run ` + factsRun + ` differs from the graph: author_login, created_at, conversation_id`},
