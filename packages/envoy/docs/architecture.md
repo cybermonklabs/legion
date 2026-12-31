@@ -4457,6 +4457,7 @@ Each publish waits up to 2 s for JetStream to store its copy.
 JetStream stores at most one report per session, subject and stop of the session on each wake subject in each five-minute interval, even when several listeners publish it.
 A stop moves `last_seen` on the session's known-session record, and the report's key holds it, so a session that was woken, ran and stopped again is woken by the next message in the same interval.
 A listener that holds no such record, or an older copy of it, makes another key, so it can store one more report.
+One more can also follow where the record's `last_seen` moves after the session is already gone: a message that lands before the stop has written it, or a role claim whose write comes after the stop.
 Each listener remembers the keys that JetStream confirms for that interval, so a burst on one subject needs no repeat publish.
 The listener logs `legion wake report published` for a new report and `legion wake report was already stored` for a duplicate.
 If any report is not stored on every wake subject it needs, the listener requests redelivery of the original message.
