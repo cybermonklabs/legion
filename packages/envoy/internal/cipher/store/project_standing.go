@@ -41,9 +41,10 @@ const endOldestMissingSQL = `with beyond as materialized (
 	delete from project_standing missing using free where missing.project = free.project and missing.person = ''`
 
 // KeepProjectStanding keeps Dispatch's answer for person and project, which was asked for when their
-// counts were counts. An answer that shows the project it keeps only while they still are those: a loss
-// can have hidden the project since, by a row with an older time. Else it keeps no answer, ends the one
-// that there is no such project, since no loss takes that back, and answers accesscount.ErrMoved.
+// counts were counts. An answer that shows the project, and one that there is none, which hides nothing,
+// it keeps only while they still are those: a loss can have hidden the project since, by a row with an
+// older time. Else it keeps no answer and answers accesscount.ErrMoved. A yes then still ends the kept
+// answer that there is no such project, since no loss takes back that the project exists.
 func (s *Store) KeepProjectStanding(ctx context.Context, person, project string, standing ProjectStanding, counts accesscount.Counts) error {
 	if standing.Visible {
 		return s.keepShownProject(ctx, person, project, standing, counts)
@@ -53,6 +54,11 @@ func (s *Store) KeepProjectStanding(ctx context.Context, person, project string,
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if moved, err := overtaken(ctx, tx, person, project, counts); err != nil {
+			return err
+		} else if moved {
+			return accesscount.ErrMoved
+		}
 		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, keepMissingProjectLock); err != nil {
 			return err
 		}
@@ -67,16 +73,21 @@ func (s *Store) KeepProjectStanding(ctx context.Context, person, project string,
 	})
 }
 
-// keepShownProject shares the counts before it touches a row, as a loss raises them before it does.
-func (s *Store) keepShownProject(ctx context.Context, person, project string, standing ProjectStanding, counts accesscount.Counts) error {
+// overtaken says whether access was lost since the counts of the question about project were counts. Its
+// caller runs it before it touches a row, as a loss raises the counts before it does.
+func overtaken(ctx context.Context, tx pgx.Tx, person, project string, counts accesscount.Counts) (bool, error) {
 	names := accesscount.Question(project, person)
+	now, err := accesscount.Share(ctx, tx, names)
+	return slices.ContainsFunc(names, func(name accesscount.Name) bool { return now[name] != counts[name] }), err
+}
+
+func (s *Store) keepShownProject(ctx context.Context, person, project string, standing ProjectStanding, counts accesscount.Counts) error {
 	moved := false
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		now, err := accesscount.Share(ctx, tx, names)
-		if err != nil {
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) (err error) {
+		if moved, err = overtaken(ctx, tx, person, project, counts); err != nil {
 			return err
 		}
-		if moved = slices.ContainsFunc(names, func(name accesscount.Name) bool { return now[name] != counts[name] }); moved {
+		if moved {
 			_, err := tx.Exec(ctx, endMissingProjectSQL, project, standing.AskedAt)
 			return err
 		}
