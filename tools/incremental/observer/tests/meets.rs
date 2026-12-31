@@ -160,3 +160,16 @@ fn a_call_that_waits_behind_a_link_that_turns_is_a_gap() {
     let late = gaps.iter().filter(|gap| gap.contains("took too long")).count();
     assert_eq!(late, 1, "{gaps:?}");
 }
+
+/// To open a file can wait until another process gives up its hold on it. Where that one first gives the file another name, its call waits
+/// for the open, and the open for it. The work goes on after a while, and the record names it.
+#[test]
+fn a_file_that_another_process_holds_is_a_gap_and_no_standstill() {
+    let scratch = Scratch::in_memory("meets-lease");
+    scratch.write("f", "x");
+    let settings = Settings { variables: vec!["PATH".to_owned()], ..common::settings(&scratch.at) };
+    let line = format!("{} leases f g", env!("CARGO_BIN_EXE_odd"));
+    let (ended, seen) = common::run(&scratch.at, &settings, &line);
+    assert_eq!(ended, 0);
+    assert!(seen.gaps.iter().any(|gap| gap.contains("took too long")), "{:?}", seen.gaps);
+}

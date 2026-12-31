@@ -16,6 +16,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 
 /// What a path that exists and cannot be read comes to. A path that is not there is [`Got::Absent`], and one that cannot be
 /// read for any other reason is [`Got::Unknown`], which never equals anything.
@@ -170,9 +171,10 @@ pub fn directory(path: &[u8]) -> Option<Directory> {
     })
 }
 
-/// Opens a file to read it.
+/// Opens a file to read it. Where another process holds it (`F_WRLCK` as a lease) this fails with `EAGAIN` at once: to wait would hold up
+/// the recorder, and where the work is that process, the call with which it lets go waits for the recorder.
 pub fn open(at: &[u8]) -> Result<File, i32> {
-    look(looks::BYTES, at, || File::open(path(at)))
+    look(looks::BYTES, at, || File::options().read(true).custom_flags(O_NONBLOCK).open(path(at)))
 }
 
 /// The stamp of what a look found.
@@ -545,7 +547,10 @@ pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
 pub fn may_be_in_a_write(path: &[u8], there: &stat64) -> bool {
     let me = unsafe { geteuid() };
     let told = if me == 0 || there.st_uid == me {
-        open(path).and_then(|file| is_open_for_writing(&file))
+        match open(path) {
+            Err(EAGAIN) => Ok(true),
+            file => file.and_then(|file| is_open_for_writing(&file)),
+        }
     } else {
         Err(EACCES)
     };

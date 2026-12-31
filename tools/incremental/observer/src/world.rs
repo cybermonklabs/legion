@@ -1157,7 +1157,7 @@ impl World {
             // The unit that asked first still runs. Where the stamp does not stand for the content, only the content says it.
             (None, Some((was, mode))) => {
                 there.as_ref().is_ok_and(|there| answer::stamp(there) == was && there.st_mode == mode)
-                    && had.held.as_ref().is_none_or(|held| *held == answer::digest_at(&had.path))
+                    && had.held.as_ref().is_none_or(|held| held.is_ok() && *held == answer::digest_at(&had.path))
             }
             (None, None) => true,
         };

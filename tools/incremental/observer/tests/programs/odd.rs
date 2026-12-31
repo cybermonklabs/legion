@@ -1796,6 +1796,22 @@ pub fn main() {
         "raw" => raw(s(1), s(2), s(3), false),
         "holds-directory" => holds_directory(s(1), s(2)),
         "meets" => meets(s(1), s(2), s(3).parse().unwrap()),
+        // Holds a file, so that another thread waits to open it. Then it gives the file another name and lets go of it.
+        "leases" => unsafe {
+            let (file, to) = (c(s(1)), c(s(2)));
+            let mut signals: sigset_t = std::mem::zeroed();
+            sigaddset(&raw mut signals, SIGIO); // comes when somebody waits for the file
+            pthread_sigmask(SIG_BLOCK, &raw const signals, std::ptr::null_mut());
+            let held = must(open(file.as_ptr(), O_RDONLY) as _, "open");
+            must(fcntl(held, F_SETLEASE, F_WRLCK) as _, "to hold the file");
+            std::thread::scope(|threads| {
+                threads.spawn(|| must(open(file.as_ptr(), O_RDONLY) as _, "open what is held"));
+                let mut came = 0;
+                sigwait(&raw const signals, &raw mut came);
+                must(rename(file.as_ptr(), to.as_ptr()) as _, "rename");
+                must(fcntl(held, F_SETLEASE, F_UNLCK) as _, "to let go of the file");
+            });
+        },
         "tries" => raw(s(1), s(2), s(3), true),
         // Opens a path with these flags.
         "opens" => {
