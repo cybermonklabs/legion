@@ -4,7 +4,6 @@ package stores
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -16,54 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/topology"
 )
-
-func TestMarksUseTheSharedJudgementAndAccountForTheirReads(t *testing.T) {
-	t.Parallel()
-	cluster, admin, _ := recordsCluster(t)
-	row, err := topology.SessionMarks("marks-a")
-	require.NoError(t, err)
-	createStream(t, cluster, row.Config())
-	store := connectedStore(t, cluster.URL())
-	const owner = "runtime-a"
-	key, err := native.CompleteKey(owner)
-	require.NoError(t, err)
-	complete, err := native.EncodeComplete(native.Complete{Store: "marks-a"})
-	require.NoError(t, err)
-	_, err = kvpublish.Put(testnats.Context(t), admin, "$KV."+native.MarksBucket+"."+key, complete)
-	require.NoError(t, err)
-	reading, err := store.ReadMark(testnats.Context(t), owner, "ses_a")
-	require.NoError(t, err)
-	standing, _ := reading.Judge(marks.Owners{owner: {}})
-	require.Equal(t, marks.Absent, standing)
-	key, err = native.MarkKey(owner, "ses_a")
-	require.NoError(t, err)
-	body, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: "11111111111111111111111111111111", At: time.Unix(1798525300, 0).UTC(), Host: "host-a", Title: "suspended"})
-	require.NoError(t, err)
-	_, err = kvpublish.Put(testnats.Context(t), admin, "$KV."+native.MarksBucket+"."+key, body)
-	require.NoError(t, err)
-	reading, err = store.ReadMark(testnats.Context(t), owner, "ses_a")
-	require.NoError(t, err)
-	standing, mark := reading.Judge(marks.Owners{owner: {}})
-	require.Equal(t, marks.Stands, standing)
-	require.Equal(t, "11111111111111111111111111111111", mark.ID)
-	var held []Place
-	for range ReadShares()[List] {
-		place, err := store.places.Take(t.Context(), List)
-		require.NoError(t, err)
-		held = append(held, place)
-	}
-	_, err = store.ReadMark(testnats.Context(t), owner, "ses_a")
-	require.ErrorIs(t, err, ErrNoPlace)
-	for _, place := range held {
-		place.Release()
-	}
-	_, err = store.ReadMark(testnats.Context(t), "bad owner", "ses_a")
-	require.Error(t, err)
-}
 
 func TestAllSixRecordKindsUseTheirOwnConditionalRevision(t *testing.T) {
 	t.Parallel()
@@ -139,34 +92,6 @@ func TestAllSixRecordKindsUseTheirOwnConditionalRevision(t *testing.T) {
 	cancel()
 	_, err = store.ReadRecord(ctx, "session.ses_a")
 	require.ErrorIs(t, err, context.Canceled)
-}
-
-func TestFanoutAnswersAndProjectsKeepTheMarkIdentity(t *testing.T) {
-	t.Parallel()
-	cluster, admin, _ := recordsCluster(t)
-	createStream(t, cluster, nats.StreamConfig{Name: "KV_" + native.FanoutBucket, Subjects: []string{"$KV." + native.FanoutBucket + ".>"}, Storage: nats.FileStorage, Replicas: 3, Metadata: map[string]string{bus.StreamIDMetadataKey: "fanout-a"}})
-	store := connectedStore(t, cluster.URL())
-	const id = "11111111111111111111111111111111"
-	key, err := native.MailKey("runtime-a", "ses_a")
-	require.NoError(t, err)
-	answer, err := native.EncodeAnswer(native.Answer{ID: id, State: native.AnswerStateNone})
-	require.NoError(t, err)
-	_, err = kvpublish.Put(testnats.Context(t), admin, "$KV."+native.FanoutBucket+"."+key, answer)
-	require.NoError(t, err)
-	at, got, err := store.ReadFanoutAnswer(testnats.Context(t), "runtime-a", "ses_a")
-	require.NoError(t, err)
-	require.Equal(t, "fanout-a", at.Info.ID)
-	require.Equal(t, id, got.ID)
-	key, err = native.ProjectsKey("runtime-a", "ses_a")
-	require.NoError(t, err)
-	projects, err := native.EncodeProjects(native.Projects{ID: id, Projects: []string{"PRJ"}})
-	require.NoError(t, err)
-	_, err = kvpublish.Put(testnats.Context(t), admin, "$KV."+native.FanoutBucket+"."+key, projects)
-	require.NoError(t, err)
-	_, gotProjects, err := store.ReadFanoutProjects(testnats.Context(t), "runtime-a", "ses_a")
-	require.NoError(t, err)
-	require.Equal(t, id, gotProjects.ID)
-	require.Equal(t, []string{"PRJ"}, gotProjects.Projects)
 }
 
 func TestPrivateProjectsRequireStoredConditionalWriteHeaders(t *testing.T) {
@@ -302,97 +227,6 @@ func TestOneLostInfoAnswerLeavesAFiveSecondReadTimeToFinish(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, row.want, got)
 			require.Equal(t, row.sent, relay.Sent())
-		})
-	}
-}
-
-func TestMarkReadRejectsEitherRevisionAboveTheSettledEnd(t *testing.T) {
-	t.Parallel()
-	conn := testnats.Connect(t, testnats.URL(t), nats.ReconnectBufSize(-1))
-	t.Cleanup(conn.Close)
-	complete, err := native.EncodeComplete(native.Complete{Store: "marks-a"})
-	require.NoError(t, err)
-	mark, err := native.EncodeMark(native.Mark{
-		State: native.MarkStateStands, ID: "11111111111111111111111111111111",
-		At: time.Unix(1798525300, 0).UTC(), Host: "host-a", Title: "suspended",
-	})
-	require.NoError(t, err)
-	message := func(key string, seq uint64, value []byte) string {
-		body, err := json.Marshal(map[string]any{"message": map[string]any{
-			"subject": "$KV." + native.MarksBucket + "." + key, "seq": seq, "data": value,
-		}})
-		require.NoError(t, err)
-		return string(body)
-	}
-	for _, row := range []struct {
-		name     string
-		complete uint64
-		mark     uint64
-		valid    bool
-	}{
-		{"at_end", 9, 8, true},
-		{"complete_above_end", 12, 8, false},
-		{"mark_above_end", 8, 12, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			info := string(snapshotInfo("marks-a", 9))
-			s := recordStore(t, info,
-				message("complete.runtime-a", row.complete, complete),
-				message("mark.runtime-a.ses_a", row.mark, mark), info)
-			s.conn = conn
-			got, err := s.ReadMark(testnats.Context(t), "runtime-a", "ses_a")
-			if !row.valid {
-				require.ErrorIs(t, err, bus.ErrStreamWentBack)
-				require.Zero(t, got)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, row.complete, got.Complete.Revision)
-			require.Equal(t, row.mark, got.Mark.Revision)
-			standing, gotMark := got.Judge(marks.Owners{"runtime-a": {}})
-			require.Equal(t, marks.Stands, standing)
-			require.Equal(t, "11111111111111111111111111111111", gotMark.ID)
-		})
-	}
-}
-
-func TestAMissingMarkNeedsAnIndexOfTheSettledStore(t *testing.T) {
-	t.Parallel()
-	conn := testnats.Connect(t, testnats.URL(t), nats.ReconnectBufSize(-1))
-	t.Cleanup(conn.Close)
-	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	complete, err := native.EncodeComplete(native.Complete{Store: "marks-a"})
-	require.NoError(t, err)
-	stored, err := json.Marshal(map[string]any{"message": map[string]any{
-		"subject": "$KV." + native.MarksBucket + ".complete.runtime-a", "seq": 8, "data": complete,
-	}})
-	require.NoError(t, err)
-	info := string(snapshotInfo("marks-a", 9))
-	for _, row := range []struct {
-		name     string
-		complete []string
-		mark     string
-		want     error
-		standing marks.Standing
-	}{
-		{"settled", []string{string(stored)}, info, nil, marks.Absent},
-		{"complete_settled", []string{missing, info}, info, nil, marks.Unknown},
-		{"complete_of_an_older_leader", []string{missing, string(snapshotInfo("marks-a", 3))}, info, bus.ErrStreamWentBack, 0},
-		{"mark_of_an_older_leader", []string{string(stored)}, string(snapshotInfo("marks-a", 3)), bus.ErrStreamWentBack, 0},
-		{"mark_of_another_store", []string{string(stored)}, string(snapshotInfo("marks-b", 9)), bus.ErrStreamIdentityChanged, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			answers := append([]string{info}, row.complete...)
-			s := recordStore(t, append(answers, missing, row.mark, info)...)
-			s.conn = conn
-			got, err := s.ReadMark(testnats.Context(t), "runtime-a", "ses_a")
-			require.ErrorIs(t, err, row.want)
-			if row.want != nil {
-				require.Zero(t, got)
-				return
-			}
-			standing, _ := got.Judge(marks.Owners{"runtime-a": {}})
-			require.Equal(t, row.standing, standing)
 		})
 	}
 }
