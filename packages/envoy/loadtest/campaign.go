@@ -4318,7 +4318,7 @@ func (c *campaign) create(ctx context.Context, j *campaignJob) error {
 	if err != nil {
 		return err
 	}
-	if s.State == jobAbsent {
+	if s.State != "" {
 		if err := c.recallOutlived(j); err != nil {
 			return err
 		}
