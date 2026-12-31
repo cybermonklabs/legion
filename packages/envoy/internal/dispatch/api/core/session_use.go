@@ -78,7 +78,8 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) err
 		if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
 			return err
 		}
-		if s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) {
+		_, heldByFence := errors.AsType[*store.BeforeCommitError](err)
+		if !heldByFence && s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) {
 			reason := missedRecordReason(err)
 			s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
 				"session", use.Session, "reason", reason, "count", s.SessionRecords.miss("use", reason), "error", err)

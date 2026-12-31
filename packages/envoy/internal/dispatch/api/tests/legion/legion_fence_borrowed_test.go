@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -225,6 +226,14 @@ func borrowedSnapshot(t *testing.T, rig *testserver.DelegationAPIRig) map[string
 	testserver.AwaitBackgroundWrites(t, rig.Served)
 	state := apitest.DatabaseFingerprint(t, rig.Database)
 	delete(state, "dpop_proofs")
+	for table, session := range map[string]string{"agent_sessions": "id", "session_owners": "session_id"} {
+		var others string
+		if err := rig.Database.Pool.QueryRow(t.Context(), fmt.Sprintf(`select coalesce(jsonb_agg(to_jsonb(t) order by t::text), '[]')::text from %s t where %s <> $1`, table, session),
+			rig.Subject).Scan(&others); err != nil {
+			t.Fatal(err)
+		}
+		state[table+" of other sessions"] = others
+	}
 	return state
 }
 
@@ -240,6 +249,16 @@ func borrowedUnchanged(t *testing.T, rig *testserver.DelegationAPIRig, before ma
 		if after[table] != prior {
 			t.Errorf("the refused write changed %s: before=%s after=%s", table, prior, after[table])
 		}
+	}
+	if slices.Contains(mayStay, "agent_sessions") {
+		borrowedUse(t, rig)
+	}
+}
+
+func borrowedUse(t *testing.T, rig *testserver.DelegationAPIRig) {
+	t.Helper()
+	if person := core.Deref(testserver.ReadSessionUse(t, rig.Database, rig.Subject).Person); person != rig.Person {
+		t.Errorf("the record of the session's use names the person %q, want %q", person, rig.Person)
 	}
 }
 
@@ -487,9 +506,7 @@ func TestABorrowedTokensFirstWriteWaitsForItsTurnWithinTheLimit(t *testing.T) {
 				t.Errorf("the borrowed write past its limit = %d %s, want 429 EDIT_QUEUE_FULL", response.Code, response.Body)
 			}
 			borrowedTie(t, rig, true)
-			if person := core.Deref(testserver.ReadSessionUse(t, rig.Database, rig.Subject).Person); person != rig.Person {
-				t.Errorf("the session's row names the person %q after its first admitted write, want %q", person, rig.Person)
-			}
+			borrowedUse(t, rig)
 			hold.Release()
 			borrowedOperationAnswer(t, rig, operation, rig.Serve(borrowedRequest(t, rig, operation, "ACME/2", "borrowed-in-turn")))
 		})
@@ -584,17 +601,10 @@ func TestARaiseOvertakesABorrowedTokensWrite(t *testing.T) {
 					borrowedWaitForGate(t, hold, "the raise to 3", raised, 0)
 					release()
 					requireFenceAnswer(t, "the raise to 3", testwait.Receive(t, "the raise to 3", raised), "ACME", 3)
-				case beforeTie:
+				case beforeTie, afterTie:
 					answered = write()
 					borrowedWaitForLock(t, rig, hold, holder, answered)
-					borrowedRaise(t, rig, 3)
-					if err := hold.Rollback(t.Context()); err != nil {
-						t.Fatal(err)
-					}
-				case afterTie:
-					answered = write()
-					borrowedWaitForLock(t, rig, hold, holder, answered)
-					borrowedTie(t, rig, true)
+					borrowedTie(t, rig, point.tied)
 					borrowedRaise(t, rig, 3)
 					if err := hold.Rollback(t.Context()); err != nil {
 						t.Fatal(err)
@@ -617,6 +627,41 @@ func TestARaiseOvertakesABorrowedTokensWrite(t *testing.T) {
 				borrowedTie(t, rig, true)
 			})
 		}
+	}
+}
+
+func TestABorrowedTokensFirstUseIsRecordedPastARaiseThatFails(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewDelegationAPIRig(t)
+			project := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Borrowed write behind a raise that fails")
+			operation := delegationOperations("/api/"+version, rig.Scene(t, project))[0]
+			borrowedRaise(t, rig, 2)
+			apitest.SeedExec(t, rig.Database, "a session whose use has no row", `delete from agent_sessions where id = $1`, rig.Subject)
+			observer, err := rig.Database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, func() { _ = observer.Rollback(context.Background()) })
+			gate := &fenceBarrier{}
+			rig.Served.FenceRaiseHooks.AfterGate = gate.pass
+			reached, release := gate.arm(t)
+			raising, giveUp := context.WithCancel(t.Context())
+			defer giveUp()
+			raised := sentThrough(rig.Handler, borrowedRaiseRequest(t, rig, 3).WithContext(raising))
+			testwait.Receive(t, "the raise to 3 to hold the gate", reached)
+			answered := sentThrough(rig.Handler, borrowedRequest(t, rig, operation, "ACME/2", "borrowed-past-raise"))
+			borrowedWaitForGate(t, observer, "the borrowed write", answered, 250*time.Millisecond)
+			giveUp()
+			release()
+			if response := testwait.Receive(t, "the raise to 3", raised); response.Code < http.StatusInternalServerError {
+				t.Fatalf("the raise whose caller left = %d %s, want it to fail", response.Code, response.Body)
+			}
+			borrowedOperationAnswer(t, rig, operation, testwait.Receive(t, "the borrowed write", answered))
+			borrowedUse(t, rig)
+		})
 	}
 }
 
