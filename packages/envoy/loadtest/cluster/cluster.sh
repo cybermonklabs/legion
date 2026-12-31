@@ -10538,6 +10538,7 @@ reuse_copy_run() {
   state_set '.copy_image_migrated = $image' --argjson image "$(jq -r '.image_migrated // false' "$file")"
   runner_exec mkdir -p "$COPY_DIR" || die "start --reuse-copy: mkdir $COPY_DIR in the runner failed"
   runner_put "$file" "$COPY_DIR/copy.json"
+  [ "$CMD" != shape ] || shape_targets_check
   note "start --reuse-copy: copy $file_copy_id is complete on the run's database; starting the copy's listeners and Dispatch"
   github_fake_start
   start_copy
