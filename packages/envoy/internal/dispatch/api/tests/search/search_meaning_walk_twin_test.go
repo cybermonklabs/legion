@@ -103,12 +103,27 @@ func walkTwinServerOptions(t testing.TB, database *store.Store, tracer pgx.Query
 	return options
 }
 
+func traceWalkTwinPhase(t testing.TB, phase string) func() {
+	t.Helper()
+	start := time.Now()
+	return func() {
+		t.Helper()
+		message := fmt.Sprintf("walk-twin-phase phase=%s start_ns=%d elapsed_ns=%d", phase, start.UnixNano(), time.Since(start).Nanoseconds())
+		if _, filling := t.(*fillTB); filling {
+			fmt.Println(message)
+			return
+		}
+		t.Log(message)
+	}
+}
+
 func walkTwinBaseFilled(t testing.TB) storetest.Filled {
 	t.Helper()
 	requireEagerUser(t, walkTwinBaseUsers)
 	return storetest.Filled{
 		Key: "five readable kinds with prefix-near decoys for the walk-twin fixture and its twin",
 		Fill: func(_ context.Context, database *store.Store) error {
+			defer traceWalkTwinPhase(t, "base_template")()
 			started := time.Now()
 			options := walkTwinServerOptions(t, database, nil)
 			options.SearchItemsWorkerRuns = false
@@ -126,6 +141,7 @@ func walkTwinBaseFilled(t testing.TB) storetest.Filled {
 
 func writeWalkTwinBase(t testing.TB, handler http.Handler, database *store.Store, deps core.Deps, served *api.ServerForTest) {
 	t.Helper()
+	finishWrites := traceWalkTwinPhase(t, "base_writes")
 	ctx := context.Background()
 	home := apitest.CreateInteractionIssue(t, handler, "HOME", "Home thread", "").Key
 	log := apitest.CreateSearchIssue(t, handler, "HOME", fmt.Sprintf("Home log %d", walkTwinItems), "")
@@ -161,24 +177,32 @@ func writeWalkTwinBase(t testing.TB, handler http.Handler, database *store.Store
 	writeWalkTwinKindsTogether(t, walkTwinItems, writes...)
 	apitest.CreateInteractionIssue(t, handler, "PRIV", "Private thread", "")
 	testserver.SeedMember(t, database, deps, walkTwinReader, "full", "")
+	finishWrites()
+	finishSettle := traceWalkTwinPhase(t, "base_settle")
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, walkTwinEmbedder{})
 	apitest.DrainSearchItems(t, ctx, database)
+	finishSettle()
 	buildWalkTwinGraphs(t, database, "HOME", "SIDE", "PRIV")
 	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
 }
 
 func buildWalkTwinGraphs(t testing.TB, database *store.Store, projects ...string) {
 	t.Helper()
+	defer traceWalkTwinPhase(t, "vector_graph_preparation")()
 	ctx := context.Background()
+	finishPartitions := traceWalkTwinPhase(t, "vector_partitions")
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
 	}
 	apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	finishPartitions()
+	finishBuild := traceWalkTwinPhase(t, "vector_index_build")
 	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 		t.Fatalf("build the partitions' graphs: %v", err)
 	}
+	finishBuild()
 	for _, project := range projects {
 		for _, kind := range store.MeaningGraphKinds {
 			var valid bool
@@ -190,7 +214,9 @@ func buildWalkTwinGraphs(t testing.TB, database *store.Store, projects ...string
 		}
 	}
 	apitest.SeedExec(t, database, "analyze the fixture", `analyze`)
+	finishResidency := traceWalkTwinPhase(t, "vector_residency")
 	markMeaningVectorGraphsResident(t, database)
+	finishResidency()
 }
 
 func markMeaningVectorGraphsResident(t testing.TB, database *store.Store) {
@@ -257,6 +283,7 @@ func walkTwinWorldOn(t *testing.T, side string, database *store.Store) *walkTwin
 
 func walkTwinServersOn(t *testing.T, side string, database *store.Store) *walkTwinWorld {
 	t.Helper()
+	defer traceWalkTwinPhase(t, "server_setup")()
 	exactOptions := walkTwinServerOptions(t, database, nil)
 	exactOptions.MeaningVectorExactWindows = 1 << 30
 	production, _, deps, served := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
@@ -311,6 +338,7 @@ func newWalkTwinFixture(t *testing.T) *walkTwinWorld {
 
 func newWalkTwinPair(t *testing.T) (fixture, twin *walkTwinWorld) {
 	t.Helper()
+	defer traceWalkTwinPhase(t, "fixture_setup")()
 	fixture, twin = newWalkTwinFixture(t), newWalkTwinWorld(t, "twin", walkTwinBaseFilled(t))
 	twin.settle(t)
 	return fixture, twin
@@ -330,6 +358,7 @@ func (w *walkTwinWorld) settle(t *testing.T) {
 
 func settleWalkTwin(t testing.TB, served *api.ServerForTest, deps core.Deps, database *store.Store) {
 	t.Helper()
+	defer traceWalkTwinPhase(t, "settle")()
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, walkTwinEmbedder{})
@@ -338,6 +367,7 @@ func settleWalkTwin(t testing.TB, served *api.ServerForTest, deps core.Deps, dat
 
 func (w *walkTwinWorld) takeCut(t *testing.T) {
 	t.Helper()
+	defer traceWalkTwinPhase(t, "take_cut")()
 	testserver.AwaitBackgroundWrites(t, w.served)
 	testserver.SafeHorizon(t, w.served)
 	w.cut = apitest.DatabaseCut(t, w.database)
@@ -353,6 +383,7 @@ func walkTwinHiddenFilled(t testing.TB, base storetest.Filled) storetest.Filled 
 		Key:  "the walk-twin fixture: carol on HOME, and rows of PRIV nearer the query than every readable row",
 		From: &base,
 		Fill: func(_ context.Context, database *store.Store) error {
+			defer traceWalkTwinPhase(t, "hidden_template")()
 			database.TextVersionsReachMargin = apitest.AsOfReachMargin
 			markMeaningVectorGraphsResident(t, database)
 			handler, deps, served, stop := testserver.NewStoppableTestServer(t, walkTwinServerOptions(t, database, nil))
@@ -436,9 +467,13 @@ func (w *walkTwinWorld) meaningListWith(t *testing.T, target string, handler htt
 
 func (w *walkTwinWorld) meaningListRead(t *testing.T, target string, handler http.Handler, reader string, filtered bool) walkTwinAnswer {
 	t.Helper()
+	finishWait := traceWalkTwinPhase(t, "detached_wait")
 	api.ServerDetachedForTest(w.served).Wait()
+	finishWait()
 	what := fmt.Sprintf("%s: GET %s as %s", w.side, target, reader)
+	finishRequest := traceWalkTwinPhase(t, "walk_request")
 	response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, reader), http.StatusOK)
+	finishRequest()
 	var results []displaymodel.SearchResult
 	var total, reachable int
 	var capped bool
@@ -466,7 +501,9 @@ func (w *walkTwinWorld) meaningListRead(t *testing.T, target string, handler htt
 	if filtered {
 		answer.exact = fmt.Sprintf("degraded=%q %s", degraded, answer.exact)
 	}
+	finishWait = traceWalkTwinPhase(t, "detached_wait")
 	api.ServerDetachedForTest(w.served).Wait()
+	finishWait()
 	return answer
 }
 
@@ -477,10 +514,14 @@ func (w *walkTwinWorld) related(t *testing.T, lowered bool) walkTwinAnswer {
 
 func (w *walkTwinWorld) relatedWith(t *testing.T, handler http.Handler) walkTwinAnswer {
 	t.Helper()
+	finishWait := traceWalkTwinPhase(t, "detached_wait")
 	api.ServerDetachedForTest(w.served).Wait()
+	finishWait()
 	what := fmt.Sprintf("%s: the related-item check of HOME as %s", w.side, walkTwinReader)
+	finishRequest := traceWalkTwinPhase(t, "related_request")
 	response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/HOME/related",
 		map[string]any{"title": walkTwinCheckTitle, "text": walkTwinCheckText}, walkTwinReader), http.StatusOK)
+	finishRequest()
 	offered := apitest.DecodeBody[displaymodel.Suggestions](t, response)
 	var answer walkTwinAnswer
 	var related, others []string
@@ -501,7 +542,9 @@ func (w *walkTwinWorld) relatedWith(t *testing.T, handler http.Handler) walkTwin
 	answer.named = append(slices.Clone(related), others...)
 	answer.related, answer.others = related, others
 	answer.exact = fmt.Sprintf("outcome=%s search=%s missing=%q related=%v other_projects=%v", offered.Outcome, offered.Search, offered.Missing, related, others)
+	finishWait = traceWalkTwinPhase(t, "detached_wait")
 	api.ServerDetachedForTest(w.served).Wait()
+	finishWait()
 	return answer
 }
 
@@ -654,7 +697,9 @@ func (f *walkTwinFiltered) listAs(t *testing.T, target, graph string, rows int64
 	} else {
 		answer = f.world.meaningListWith(t, target, f.handler, reader)
 	}
+	finishWait := traceWalkTwinPhase(t, "filtered_detached_wait")
 	api.ServerDetachedForTest(f.served).Wait()
+	finishWait()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	started := map[string][]string{}
@@ -684,10 +729,13 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	fixture, twin := newWalkTwinPair(t)
 	fixture.takeCut(t)
 	twin.takeCut(t)
+	finishBefore := traceWalkTwinPhase(t, "before_deletes")
 	run, wait := apitest.SideBySide(t)
 	run("before the deletes", func(t *testing.T) { compareWalkTwins(t, fixture, twin) })
 	run("control: the hidden rows made readable appear in each reader's answer", controlWalkTwinHiddenRows)
 	wait()
+	finishBefore()
+	finishDeletes := traceWalkTwinPhase(t, "deletes_and_settle")
 	for _, w := range []*walkTwinWorld{fixture, twin} {
 		var id string
 		if err := w.database.Pool.QueryRow(t.Context(), `select m.id::text from messages m join issues i on i.key = m.issue_key
@@ -704,6 +752,7 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	}
 	apitest.WantStatus(t, "delete the hidden message", apitest.DispatchRequest(t, fixture.production, http.MethodDelete, "/api/v1/messages/"+hidden, nil, "alice"), http.StatusOK)
 	fixture.settle(t)
+	finishDeletes()
 	t.Run("after the deletes", func(t *testing.T) { compareWalkTwinsAfterDeletes(t, fixture, twin) })
 	for _, w := range []*walkTwinWorld{fixture, twin} {
 		vacuumMeaningCopies(t, w.database)
@@ -713,9 +762,14 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 
 func compareWalkTwins(t *testing.T, sharedFixture, sharedTwin *walkTwinWorld) {
 	t.Helper()
+	defer traceWalkTwinPhase(t, "before_delete_comparisons")()
 	run, wait := apitest.SideBySide(t)
 	compare := func(name string, read func(t *testing.T, fixture, twin *walkTwinWorld)) {
-		run(name, func(t *testing.T) { read(t, sharedFixture.beside(t), sharedTwin.beside(t)) })
+		ready := time.Now()
+		run(name, func(t *testing.T) {
+			t.Logf("walk-twin-phase phase=existing_slot_wait start_ns=%d elapsed_ns=%d", ready.UnixNano(), time.Since(ready).Nanoseconds())
+			read(t, sharedFixture.beside(t), sharedTwin.beside(t))
+		})
 	}
 
 	for _, kind := range store.MeaningGraphKinds {
@@ -843,6 +897,7 @@ func compareWalkTwins(t *testing.T, sharedFixture, sharedTwin *walkTwinWorld) {
 
 func compareWalkTwinsAfterDeletes(t *testing.T, fixture, twin *walkTwinWorld) {
 	t.Helper()
+	defer traceWalkTwinPhase(t, "after_delete_comparisons")()
 	for _, atCut := range []bool{false, true} {
 		for _, form := range walkTwinPresentForms("message")[:2] {
 			for _, reader := range []string{walkTwinReader, walkTwinCarol} {
@@ -869,6 +924,7 @@ func compareWalkTwinsAfterDeletes(t *testing.T, fixture, twin *walkTwinWorld) {
 
 func controlWalkTwinHiddenRows(t *testing.T) {
 	t.Helper()
+	defer traceWalkTwinPhase(t, "hidden_positive_control")()
 	fixture := newWalkTwinFixture(t)
 	fixture.takeCut(t)
 	apitest.AccessWrite(t, fixture.database, "make PRIV public", func(tx pgx.Tx) error {
@@ -900,6 +956,7 @@ var meaningVacuumRemaining = regexp.MustCompile(`([0-9]+) are dead but not yet r
 
 func vacuumMeaningCopies(t *testing.T, database *store.Store) {
 	t.Helper()
+	defer traceWalkTwinPhase(t, "vacuum")()
 	config := database.Pool.Config().ConnConfig.Copy()
 	var notices []string
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { notices = append(notices, notice.Message) }
