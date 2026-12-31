@@ -347,7 +347,7 @@ var declaredIndexesSQL = `select w.version, w.schema, w.table_name, w.index_name
 // owed_since. Where public.index_build_declarations does not stand, as on a database that only a
 // build before the table's has migrated, it answers no row and no error and creates nothing: only
 // the migration runner creates that table. It leaves out each row whose index the store retires
-// (RetiredIndexes, WithRetiredIndexes). Version 0 records a search or meaning-vector build's first
+// (RetiredIndexes). Version 0 records a search or meaning-vector build's first
 // try rather than a migration: this read deletes those rows once their index is built, so a later
 // drop starts a new first try. While meaning graphs wait and none of them has such a row, it writes
 // one for their queue, on the table meaning_vectors with an index name that no index has, and
@@ -684,9 +684,6 @@ func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex)
 		return outcome, failed
 	}
 	slog.Info(owedIndexBuiltLine, "index", name, "table", table, "took", time.Since(started).Round(time.Microsecond))
-	if err := s.afterStatement(ctx, round.conn); err != nil {
-		return owedOutcome{built: true}, owedIndexError(ctx, index, err)
-	}
 	return owedOutcome{built: true}, nil
 }
 
@@ -704,9 +701,7 @@ func logOwedBuildHolders(migration, index, table string) func(pgmigrate.LockWait
 }
 
 func (s *Store) cleanUpFailedOwedBuild(ctx context.Context, round owedRound, index OwedIndex, failure *IndexBuildFailure) {
-	if s.afterOwedBuildFailure != nil {
-		s.afterOwedBuildFailure(ctx, index.Name())
-	}
+	s.afterFailedOwedBuild(ctx, index.Name())
 	if failure.SQLState.Is(pgerrcode.UndefinedTable) {
 		return
 	}

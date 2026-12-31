@@ -18,7 +18,7 @@ func (bootTestSettings) skipsEmbedder() bool { return false }
 
 func (bootTestSettings) poolOptions() []store.OpenOption { return nil }
 
-func (bootTestSettings) migrationOptions() []store.OpenOption { return nil }
+func (bootTestSettings) storeOptions() []store.OpenOption { return nil }
 
 func (bootTestSettings) afterPoolOpen(*store.Pool) {}
 

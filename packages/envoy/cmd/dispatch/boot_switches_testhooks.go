@@ -34,7 +34,7 @@ func (s bootTestSettings) poolOptions() []store.OpenOption {
 	return options
 }
 
-func (s bootTestSettings) migrationOptions() []store.OpenOption {
+func (s bootTestSettings) storeOptions() []store.OpenOption {
 	var options []store.OpenOption
 	if s.SmallIndexBuildBudget > 0 {
 		options = append(options, store.WithIndexBuildBudget(s.SmallIndexBuildBudget))

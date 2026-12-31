@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -239,10 +238,6 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 	return errors.Join(errs...)
 }
 
-func (s *Store) BuildSearchIndexesOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) ([]SearchIndexBuildResult, error) {
-	return s.onBounds(c, lockTimeout, statementTimeout).BuildSearchIndexes(ctx)
-}
-
 func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (built []SearchIndexBuildResult, err error) {
 	return s.buildSearchIndexesWith(ctx, indexes, false)
 }
@@ -375,6 +370,7 @@ func (s *Store) buildSearchIndexesWith(ctx context.Context, indexes []SearchInde
 				defer cancel()
 				return errors.Join(err, setApplicationName(restore, conn, IndexBuildApplication))
 			})
+			buildErr = s.afterSearchIndexStatement(ctx, statement, buildErr)
 			if buildErr != nil {
 				if overRows && (outlived || ran && !refused) {
 					logBM25Repack(ranking.version, target)
@@ -394,10 +390,6 @@ func (s *Store) buildSearchIndexesWith(ctx context.Context, indexes []SearchInde
 			slog.Info("dispatch: built a search index", "index", target, "took", time.Since(started).String())
 			if overRows {
 				logBM25Repack(ranking.version, target)
-			}
-			if err := s.afterSearchIndexStatement(ctx, statement); err != nil {
-				failedIndex = target
-				return built, err
 			}
 		}
 		if swap {
@@ -449,11 +441,9 @@ func (s *Store) swapSearchIndex(ctx context.Context, conn *pgx.Conn, locking pgm
 		return fmt.Errorf("pin the swap of the search index %s: %w", name, err)
 	}
 	for _, statement := range searchIndexSwapStatements(name) {
-		if _, err := tx.Exec(ctx, statement); err != nil {
+		_, err := tx.Exec(ctx, statement)
+		if err := s.afterSearchIndexStatement(ctx, statement, err); err != nil {
 			return fmt.Errorf("swap the search index %s: %s: %w", name, statement, err)
-		}
-		if err := s.afterSearchIndexStatement(ctx, statement); err != nil {
-			return err
 		}
 	}
 	if err := deleteFirstTry(ctx, tx, "public", searchIndexNext(name)); err != nil {
@@ -463,7 +453,7 @@ func (s *Store) swapSearchIndex(ctx context.Context, conn *pgx.Conn, locking pgm
 		return fmt.Errorf("commit the swap of the search index %s: %w", name, err)
 	}
 	slog.Info(searchIndexSwappedLine, "index", name, "replaced", searchIndexOld(name))
-	return s.afterSearchIndexStatement(ctx, "commit")
+	return s.afterSearchIndexStatement(ctx, "commit", nil)
 }
 
 func (s *Store) dropSearchIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, name string) error {
@@ -473,7 +463,7 @@ func (s *Store) dropSearchIndex(ctx context.Context, conn *pgx.Conn, locking pgm
 		return backgroundGiveWay(err)
 	}
 	slog.Info(searchIndexDroppedLine, "index", name, "took", time.Since(started).String())
-	return s.afterSearchIndexStatement(ctx, "drop index concurrently if exists "+name)
+	return s.afterSearchIndexStatement(ctx, "drop index concurrently if exists "+name, nil)
 }
 
 const (
@@ -481,17 +471,6 @@ const (
 	searchIndexDroppingLine = "dispatch: dropping a search index a swap of definitions replaced or left"
 	searchIndexDroppedLine  = "dispatch: dropped a search index a swap of definitions replaced or left"
 )
-
-type searchIndexHooks struct {
-	afterStatement func(ctx context.Context, statement string) error
-}
-
-func (s *Store) afterSearchIndexStatement(ctx context.Context, statement string) error {
-	if s.searchIndexHooks.afterStatement == nil {
-		return nil
-	}
-	return s.searchIndexHooks.afterStatement(ctx, statement)
-}
 
 func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, name, table string, reportFailure func(error) (reported bool), exec func(sent, answered func()) error) (outlived bool, err error) {
 	conn := pooled.Conn()

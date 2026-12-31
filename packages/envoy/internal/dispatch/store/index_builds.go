@@ -24,7 +24,7 @@ import (
 // table of this size does seconds of work (the ten builds of the search indexes took 6.3 s on a
 // synthetic search_items of 63 MB), so at or below it a build's time is almost all its waits, which
 // the step's budget bounds (SmallIndexBuildBudget). A store reads it through its own
-// LargeTableBytes, which a test setting replaces (WithLargeTableBytes).
+// LargeTableBytes.
 const LargeTableBytes int64 = 64 << 20
 
 // SmallIndexBuildBudget is the one budget a migration run gives all its marked builds of tables at
@@ -54,10 +54,8 @@ const IndexBuildApplication = "dispatch-index-build"
 
 // WithIndexBuildBudget gives each migration run of the store budget for its marked builds of tables
 // at or below the store's bound. An open that migrates a deployed database passes
-// SmallIndexBuildBudget, and dispatchd-test, the build with -tags testhooks, a shorter one from a
-// setting of its own, so its stalled small build spends it in seconds; every other open, and a
-// Store literal, builds each such build in the step with no budget. A budget that is not positive
-// is refused.
+// SmallIndexBuildBudget; every other open, and a Store literal, builds each such build in the step
+// with no budget. A budget that is not positive is refused.
 func WithIndexBuildBudget(budget time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.indexBuildBudget = budget
@@ -65,10 +63,10 @@ func WithIndexBuildBudget(budget time.Duration) OpenOption {
 	}
 }
 
-// LargeTableBytes is the store's bound: the one WithLargeTableBytes gave Open, or LargeTableBytes,
-// as in a store opened without it and in a Store literal.
+// LargeTableBytes is the store's bound, the largest table on which it builds an index in the
+// release path.
 func (s *Store) LargeTableBytes() int64 {
-	return cmp.Or(s.largeTableBytes, LargeTableBytes)
+	return s.largeTable(LargeTableBytes)
 }
 
 // IndexBuildBudget is the budget each migration run of the store gives its marked builds of tables
@@ -139,9 +137,8 @@ func (o OwableIndex) elsewhereRefusal(elsewhere string) error {
 }
 
 // OwableIndexes is each marked build of the store's set that the set owes (OwableIndex), in
-// version order: the marked builds of the set Migrate applies, the embedded set or, in a test
-// process, the embedded set joined by WithExtraMigrations' files, less those whose index
-// RetiredIndexes or WithRetiredIndexes retires. Nothing else takes an index out of the owed set,
+// version order: the marked builds of the set Migrate applies, less those whose index
+// RetiredIndexes retires. Nothing else takes an index out of the owed set,
 // and the store reads no later migration's SQL to find a drop. It reads once per store
 // and answers a copy of that reading. A run of MigrateSet over a set of its own declares that
 // set's builds by the same rule (applyMarkedBuild); the store's owed set stays this one.
@@ -267,11 +264,6 @@ func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking,
 	if kind == "p" {
 		return false, partitionedBuildRefusal(migration, index)
 	}
-	if s.markedBuildBytes != nil {
-		if bytes, err = s.markedBuildBytes(ctx, conn, index.statementTable); err != nil {
-			return false, stepReadError(locking, migration, err)
-		}
-	}
 	if limit := s.LargeTableBytes(); bytes > limit {
 		return recordMarkedBuild(ctx, conn, build, "dispatch: recorded an index build on a large table as owed; the background job builds it",
 			"table_bytes", bytes, "limit_bytes", limit)
@@ -314,11 +306,9 @@ const builtInTheStepLine = "dispatch: built an index in the step"
 
 func (s *Store) buildInStep(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, build markedBuild) (bool, error) {
 	started := s.clk().Now()
-	if err := locking.ExecNonTransactional(ctx, conn, build.migration, s.Pool.Config().BeforeConnect); err != nil {
-		return false, err
-	}
+	err := locking.ExecNonTransactional(ctx, conn, build.migration, s.Pool.Config().BeforeConnect)
 	took := s.clk().Now().Sub(started)
-	if err := s.afterStatement(ctx, conn); err != nil {
+	if err := s.afterStatement(ctx, conn, err); err != nil {
 		return false, err
 	}
 	return recordMarkedBuild(ctx, conn, build, builtInTheStepLine, "took", took.Round(time.Millisecond))
@@ -356,9 +346,6 @@ func (s *Store) buildUnderBudget(ctx context.Context, locking pgmigrate.Locking,
 	var timedOut *pgmigrate.LockTimeoutError
 	switch {
 	case err == nil:
-		if err := s.afterStatement(ctx, conn); err != nil {
-			return false, err
-		}
 		return recordMarkedBuild(ctx, conn, build, builtInTheStepLine, "took", took.Round(time.Millisecond))
 	case errors.Is(err, errIndexBuildBudgetSpent), errors.As(err, &timedOut), ReadSQLState(err).Is(pgerrcode.QueryCanceled, pgerrcode.DeadlockDetected):
 		step.spent = step.budget

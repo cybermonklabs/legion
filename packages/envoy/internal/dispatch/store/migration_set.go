@@ -11,10 +11,3 @@ var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
 		return earlierTexts
 	})
 })
-
-func (s *Store) migrationSet() ([]pgmigrate.Migration, error) {
-	if s.migrations != nil {
-		return s.migrations, nil
-	}
-	return embeddedMigrations()
-}

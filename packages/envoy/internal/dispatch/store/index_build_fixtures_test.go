@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -254,12 +254,3 @@ func (g *owedBoundaryGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 }
 
 func (*owedBoundaryGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func owedStoreAtBoundary(t *testing.T, database *Store, gate pgx.QueryTracer) *Store {
-	t.Helper()
-	store := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = gate
-	})
-	store.migrations = database.migrations
-	return store
-}
