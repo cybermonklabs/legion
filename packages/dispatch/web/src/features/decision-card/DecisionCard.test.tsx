@@ -333,6 +333,24 @@ test("Keep and Change call the acts the caller hands", async () => {
   }
 });
 
+test("Cancel gives the focus back to Change, with words in the box or none", async () => {
+  const user = userEvent.setup();
+  const { card, view } = drawCard(WHOLE, { change: CHANGE, keep: KEEP });
+  try {
+    const change = within(card).getByRole("button", { name: DECISION_ACT_WORDS.change });
+    for (const words of ["", "Use a queue."]) {
+      await user.click(change);
+      const form = within(card).getByRole("form");
+      if (words !== "") await user.type(within(form).getByRole("textbox"), words);
+      await user.click(within(form).getByRole("button", { name: DECISION_ACT_WORDS.cancel }));
+      expect(form.isConnected).toBe(false);
+      expect(change).toHaveFocus();
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
 async function decisionPressHeld(kind: "keep" | "change", palette: CardPalette) {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<void>();

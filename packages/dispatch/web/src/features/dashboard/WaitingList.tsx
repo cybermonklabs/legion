@@ -1,14 +1,10 @@
-import { type FocusEvent, type ReactNode, useMemo } from "react";
+import { type FocusEvent, type ReactNode, useMemo, useRef } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
+import { ownStopOf } from "../../components/focus-place";
 import { pageHairBorder } from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
 import { decisionDocumentId } from "../decision-card/change-anchor";
 import {
@@ -22,9 +18,11 @@ import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { decisionTextSource } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
-import { authorText, pageChrome } from "../issue-page/page-structure";
+import { PageButton } from "../issue-page/PageButton";
+import { authorText, pageChrome, pressLine } from "../issue-page/page-structure";
 import {
   DASHBOARD_WORDS,
   EMPTY_STATE_LINES,
@@ -227,6 +225,11 @@ function ItemBody({
   }
 }
 
+function headingOf(section: HTMLElement | null): HTMLElement | null {
+  const heading = section?.querySelector("h2");
+  return heading == null ? null : ownStopOf(heading);
+}
+
 export function WaitingList({
   drawn,
   issue,
@@ -246,8 +249,14 @@ export function WaitingList({
 }): ReactNode {
   const shown = items?.slice(0, drawn) ?? [];
   const left = (items?.length ?? 0) - shown.length;
+  const section = useRef<HTMLElement>(null);
+  const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(
+    shown.map((item) => `${item.kind}-${item.id}`),
+    ownStopOf,
+    (rows) => lastRowOf(rows) ?? headingOf(section.current)
+  );
   return (
-    <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3">
+    <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3" ref={section}>
       <div className="flex items-baseline gap-3">
         {items === undefined ? null : (
           <p
@@ -268,7 +277,7 @@ export function WaitingList({
           {EMPTY_STATE_LINES.dashboard}
         </p>
       ) : (
-        <ol className="space-y-3">
+        <ol className="space-y-3" ref={list}>
           {shown.map((item) => (
             <li
               className={`rounded-xl border p-3 ${pageHairBorder}`}
@@ -281,19 +290,17 @@ export function WaitingList({
         </ol>
       )}
       {left > 0 ? (
-        <button
-          className={`rounded-lg border px-3 py-1 text-sm font-medium ${pageLineBorder} ${pageMutedText}`}
-          onClick={onMore}
-          type="button"
-          {...pageChrome}
-        >
-          {DASHBOARD_WORDS.next_five}
-          <span className={pageQuietText}>
-            {" · "}
-            <span {...authorText}>{left}</span>
-            {` ${DASHBOARD_WORDS.left}`}
-          </span>
-        </button>
+        <div className={`flex ${pressLine}`}>
+          <PageButton
+            count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: `${left}` }}
+            onClick={onMore}
+            ref={moreLeft}
+            variant="secondary"
+            wrap
+          >
+            {DASHBOARD_WORDS.next_five}
+          </PageButton>
+        </div>
       ) : null}
     </section>
   );

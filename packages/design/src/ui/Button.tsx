@@ -16,7 +16,11 @@ export type IconButtonVariant = StandardButtonVariant | "secondary-small";
 
 const COMPACT_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled`;
 
-const SMALL_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium whitespace-nowrap md:min-h-0 md:min-w-0 md:py-px border-border bg-surface text-text-muted aria-disabled:opacity-50`;
+const SMALL_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-6 items-center justify-center gap-1.5 rounded-[7px] border text-xs leading-5 font-medium md:min-h-0 md:py-px border-border bg-surface text-text-muted aria-disabled:opacity-50`;
+
+const SMALL_FITS = "min-w-6 shrink-0 px-2.5 whitespace-nowrap md:min-w-0";
+
+const SMALL_WRAPS = "min-w-0 max-w-full px-[min(0.625rem,10px)] text-left wrap-anywhere";
 
 const TEXT_LINK = `${CONTROL_TARGET} cursor-pointer select-none items-center text-sm font-medium not-aria-disabled:hover:underline aria-disabled:cursor-default aria-disabled:opacity-60`;
 
@@ -36,9 +40,8 @@ const LINK_TONE: Readonly<Record<LinkVariant, string>> = {
 
 const TEXT_NAME = `${CONTROL_TARGET} flex min-w-0 flex-1 cursor-pointer items-center text-left aria-disabled:cursor-default aria-disabled:opacity-60`;
 
-const OWN_LOOK: Readonly<Record<Exclude<OwnLookVariant, LinkVariant> | TextVariant, string>> = {
+const OWN_LOOK: Readonly<Record<"secondary-compact" | TextVariant, string>> = {
   "secondary-compact": COMPACT_SECONDARY,
-  "secondary-small": SMALL_SECONDARY,
   text: `${TEXT_NAME} text-sm font-medium text-text`,
   "text-muted": `${TEXT_NAME} text-sm font-medium text-text-muted`,
   "text-inherit": TEXT_NAME,
@@ -65,6 +68,9 @@ function pressLook(
     return `${buttonLook(variant, square)}${wrap ? ` ${wraps}` : ""}`;
   }
   if (isLink(variant)) return `${TEXT_LINK} ${wrap ? LINK_WRAPS : LINK_FITS} ${LINK_TONE[variant]}`;
+  if (variant === "secondary-small") {
+    return `${SMALL_SECONDARY} ${wrap ? SMALL_WRAPS : SMALL_FITS}`;
+  }
   return OWN_LOOK[variant];
 }
 
@@ -211,13 +217,18 @@ type ButtonCount =
   | (CountFace & { readonly place: "before" });
 
 function CountWords({ count, label }: { readonly count: ButtonCount; readonly label: string }) {
-  const [before, after] =
-    count.place === "before" ? ["", ` ${label}`] : [`${label} (`, ` ${count.unit})`];
-  return (
+  const value = <span {...count.marks}>{count.value}</span>;
+  return count.place === "before" ? (
     <span>
-      {before}
-      <span {...count.marks}>{count.value}</span>
-      {after}
+      {value}
+      {` ${label}`}
+    </span>
+  ) : (
+    <span>
+      {label}
+      {" · "}
+      {value}
+      {` ${count.unit}`}
     </span>
   );
 }
@@ -234,13 +245,13 @@ export type ButtonProps = PressProps &
     | {
         readonly children: string;
         readonly count?: ButtonCount;
-        readonly variant: Exclude<OwnLookVariant, LinkVariant>;
+        readonly variant: "secondary-compact";
         readonly icon?: never;
       }
     | {
         readonly children: string;
         readonly count?: ButtonCount;
-        readonly variant: LinkVariant;
+        readonly variant: LinkVariant | "secondary-small";
         readonly icon?: never;
         readonly wrap?: boolean;
       }

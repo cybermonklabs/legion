@@ -1,4 +1,3 @@
-import { Button } from "@legion/design/ui";
 import { useQueries } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -35,6 +34,7 @@ import { focusedNodeOf, IssueTree, landOnRow } from "../IssueTree";
 import { heldBy, type NodeChip, type NodeFact, type TreeNode } from "../issue-tree";
 import { lineOrKindWord, useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
+import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
@@ -295,22 +295,22 @@ export function PlanFilterBody({
           data-plan-switch=""
           role="group"
         >
-          <Button
+          <PageButton
             aria-pressed={!steps}
             data-plan-view="chart"
             onClick={() => show(false)}
             variant={steps ? "secondary" : "primary"}
           >
             {PLAN_WORDS.chart}
-          </Button>
-          <Button
+          </PageButton>
+          <PageButton
             aria-pressed={steps}
             data-plan-view="steps"
             onClick={() => show(true)}
             variant={steps ? "primary" : "secondary"}
           >
             {PLAN_WORDS.tasks}
-          </Button>
+          </PageButton>
         </div>
       )}
       {empty ? (

@@ -35,6 +35,7 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createProject,
   createProjectDocument,
@@ -74,6 +75,8 @@ import {
   settledScrollTop,
 } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
+import { afterPress, holdEnter } from "./held-press";
+import { asSession } from "./inbox-threads";
 import {
   seedNoChildren,
   seedReplyNesting,
@@ -117,6 +120,7 @@ import {
   expectViewDrawn,
   focusRow,
   focusThePage,
+  longWords,
   nodeRow,
   nodeRows,
   PHONE,
@@ -1179,6 +1183,125 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
       level: String(Number(opened[parent]?.level) + 1),
       more: null,
     });
+  });
+});
+
+async function seedBranchUnder(length: "long" | "short"): Promise<{ away: string; key: string }> {
+  await createProject({ key: "BRANCH", name: "Deep branches" });
+  const { key } = await createIssue({ project: "BRANCH", title: "Replies to replies" });
+  let above: string | undefined;
+  for (let level = 1; level <= 4; level += 1) {
+    const agents = level % 2 === 1;
+    const made = await createComment(
+      key,
+      {
+        body: agents && length === "long" ? longWords(`level${level}word`, 400) : `Level ${level}.`,
+        ...(above === undefined ? {} : { reply_to: above }),
+      },
+      agents ? asSession() : {}
+    );
+    above = made.id;
+  }
+  return { away: (await createComment(key, { body: "Another thread." })).id, key };
+}
+
+for (const length of ["short", "long"] as const) {
+  // SLOW(>=2s): a thread of four levels seeded, then a load for each way to press its line at two sizes.
+  test(`the line that counts a deeper branch under a ${length} row gives its focus to the first row it opens, which is in the window`, async ({
+    browser,
+  }) => {
+    await phase(
+      browser,
+      () => seedBranchUnder(length),
+      async (page, { away, key }) => {
+        const more = branchMoreRows(page);
+        const button = more.getByRole("button");
+        for (const size of [
+          { height: 844, width: 390 },
+          { height: 720, width: 1280 },
+        ]) {
+          await page.setViewportSize(size);
+          for (const by of ["f and Enter", "pointer"] as const) {
+            const at = `${by} at ${size.width} px`;
+            await gotoIssue(page, `/issues/${key}/conversation`);
+            await expectOpeningLanded(page);
+            const folds = nodeRows(page).getByRole("button", {
+              exact: true,
+              name: CONTROL_LABELS.unfold,
+            });
+            while ((await folds.count()) > 0) await folds.first().click();
+            await expect(button).toHaveCount(1);
+            await focusRow(page, away);
+            const above = await more.evaluate((line) =>
+              line.previousElementSibling?.getAttribute("data-node-id")
+            );
+            const opened = page.locator(`[data-node-id="${above}"] + [data-node-row]`);
+            if (by === "pointer") await button.click();
+            else {
+              await more.focus();
+              await page.keyboard.press("f");
+              await expect(button, `${at}: f reaches the line's button`).toBeFocused();
+              await page.keyboard.press("Enter");
+            }
+            await expect(button, `${at}: the line goes as its branch opens`).toHaveCount(0);
+            await afterPress(page);
+            await expect(opened, `${at}: the first new row has the focus itself`).toBeFocused();
+            await expect(opened, `${at}: the first new row is in the window`).toBeInViewport({
+              ratio: 1,
+            });
+          }
+        }
+      }
+    );
+  });
+}
+
+async function seedServedStatement() {
+  await createProject({ key: "SERVED", name: "Served statements" });
+  const { key } = await createIssue({
+    project: "SERVED",
+    spec: ":::requirement{#r1}\nThe rows are read.\n:::\n",
+    title: "A statement a task serves",
+  });
+  const { artifact } = await createIssueArtifact(key, {
+    content: `:::plan_task{#t1 serves="${specBlockRef(key, "r1")}"}\nRead the rows.\n:::\n`,
+    name: "plan.md",
+  });
+  return {
+    key,
+    plan: artifact.id,
+    statement: blockNodeId(await primarySlug(key), "r1"),
+    task: blockNodeId((await getArtifact(artifact.id)).slug, "t1"),
+  };
+}
+
+// SLOW(>=2s): a spec and a plan seeded, then one load of Conversation and an editor opened in a row.
+test("Enter held on the line that counts a deeper branch opens the branch and does not edit its first row", async ({
+  browser,
+}) => {
+  await phase(browser, seedServedStatement, async (page, { key, plan, statement, task }) => {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await gotoIssue(page, `/issues/${key}/conversation`);
+    await expectOpeningLanded(page);
+    await nodeRow(page, statement)
+      .first()
+      .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
+      .click();
+    const before = await storedMarkdown(plan);
+    await branchMoreRows(page).focus();
+    await page.keyboard.press("f");
+    const button = branchMoreRows(page).getByRole("button");
+    await expect(button, "f reaches the line's button").toBeFocused();
+    await holdEnter(page, button);
+    await expect(
+      nodeRow(page, task).first(),
+      "the task's row has the focus itself, with no caret in its text"
+    ).toBeFocused();
+    expect(await storedMarkdown(plan), "the held key wrote in the plan").toBe(before);
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => caretInNode(page), { message: "a new Enter did not put the caret in the task" })
+      .toBe(true);
   });
 });
 

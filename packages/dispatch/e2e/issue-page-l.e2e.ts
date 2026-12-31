@@ -4,6 +4,7 @@
 import type { Locator, Page } from "@playwright/test";
 
 import type { ArtifactBlock } from "../web/src/api/types";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -20,6 +21,7 @@ import {
   createIssue,
   createMessage,
   createProject,
+  deleteComment,
   getArtifactBlocks,
   getIssueEvents,
   getMessage,
@@ -31,6 +33,7 @@ import { holdFirstRequest } from "./editor";
 import { updateBanner } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
+import { afterPress, holdEnter } from "./held-press";
 import { seedReplyNesting } from "./issue-layout-seed";
 import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
 import {
@@ -2504,4 +2507,35 @@ test("probe a held Reply caret yields after the reader's key on a parent link th
       }
     }
   );
+});
+
+// SLOW(>=2s): a thread seeded, then one load of Conversation for each of the two buttons.
+test("Use it here and Discard my draft pressed by key give the focus to the box at the foot", async ({
+  browser,
+}) => {
+  await phase(browser, seedReplyNesting, async (page, { key }) => {
+    await page.setViewportSize(DESKTOP);
+    for (const [name, words] of [
+      ["Use it here", "Half a reply"],
+      ["Discard my draft", ""],
+    ] as const) {
+      const left = await createComment(key, { body: `Left, then ${name}.` });
+      const next = await createComment(key, { body: `Answered next, then ${name}.` });
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await expectOpeningLanded(page);
+      await rowAct(await focusRow(page, left.id), "reply").click();
+      await composerField(page).fill("Half a reply");
+      await rowAct(await focusRow(page, next.id), "reply").click();
+      await expect(composerField(page), "the first reply is kept aside").toHaveValue("");
+      await deleteComment(left.id);
+      const offer = composer(page).getByRole("button", { exact: true, name });
+      await composer(page).getByRole("button", { name: CONTROL_LABELS.write_on_issue }).click();
+      await holdEnter(page, offer);
+      await expect(offer, `${name}: the kept reply goes with its button`).toHaveCount(0);
+      await afterPress(page);
+      await expect(composerField(page), `${name}: the box has the focus`).toBeFocused();
+      await expect(composerField(page), `${name}: the box holds what it should`).toHaveValue(words);
+      await composerField(page).fill("");
+    }
+  });
 });
