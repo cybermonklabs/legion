@@ -188,9 +188,13 @@ func stubBrokerArm(t testing.TB) ciphertoken.WaitArm {
 }
 
 func StubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
+	return StubBrokerTokensAt(t, broker.Server.URL, options...)
+}
+
+func StubBrokerTokensAt(t *testing.T, brokerURL string, options ...func(*ciphertoken.Options)) func(*store.Store) *ciphertoken.Verifier {
 	return func(database *store.Store) *ciphertoken.Verifier {
 		opts := ciphertoken.Options{
-			BrokerURL:         broker.Server.URL,
+			BrokerURL:         brokerURL,
 			Account:           ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", AccountTokenFile(t, CredentialTestAccountToken)),
 			Origins:           []string{TestServerURL},
 			Replay:            dpopreplay.NewPatientDPoPProofsForTest(database.Pool),
