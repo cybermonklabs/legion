@@ -396,9 +396,6 @@ _CODEX_RECORD_TESTS = [
     "tests/codex-record-sync.test.ts",
 ]
 
-# With these files bun_test comes close to its 60 seconds. They run in targets that have room, since
-# a target with a new name may give existing tests only Bun's 5 s default
-# (bazel/casecap/bun_timeouts.py).
 _WRITER_ORDER_TESTS = ["tests/mod-writer-orders.test.ts"]
 
 _PROGRAM_TESTS = [
