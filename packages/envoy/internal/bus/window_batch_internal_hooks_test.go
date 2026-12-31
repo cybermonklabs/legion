@@ -33,12 +33,12 @@ func TestAWindowChecksItsSizesAgainstTheConnectionItPins(t *testing.T) {
 			return w.Request(big.Topic, big, RequestOptions{MsgID: StoredMsgID(big)})
 		})},
 		{"its refusals", long, func(t *testing.T, _ *Client, w *window, items []contracts.Envelope) {
-			if refused, whole := w.BatchRefusals(items); whole != nil || refused[0] != nil || !errors.Is(refused[5], ErrTooLarge) || w.lifeEnded() == nil {
+			if refused, whole := w.BatchRefusals(AsPublished(items)); whole != nil || refused[0] != nil || !errors.Is(refused[5], ErrTooLarge) || w.lifeEnded() == nil {
 				t.Fatalf("refusals whose pin met a reconnect to max_payload 16384 = %v (the window's %v), pinned %t, want the sixth item too large on the pinned connection", refused, whole, w.lifeEnded() != nil)
 			}
 		}},
 		{"its batch", batchesPast16384(), func(t *testing.T, client *Client, w *window, items []contracts.Envelope) {
-			outcome := testwait.Receive(t, "batch pinned to the smaller limit", w.PublishBatchAsync(t.Context(), items).Outcome)
+			outcome := testwait.Receive(t, "batch pinned to the smaller limit", w.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
 			var stopped *BatchStopError
 			if !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, ErrTooLarge) || outcome.Sent != 0 || w.lifeEnded() == nil {
 				t.Fatalf("batch = %+v, pinned %t, want a pinned, unsent stop for too large", outcome, w.lifeEnded() != nil)

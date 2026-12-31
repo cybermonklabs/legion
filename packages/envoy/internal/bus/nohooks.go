@@ -44,6 +44,8 @@ func (*clientTestHooks) beforeRequestWaitForTest(<-chan struct{}) {}
 
 func (*Client) publishAsyncTimeoutForTest(timeout time.Duration) time.Duration { return timeout }
 
+func (*Client) orbitAckTimeoutForTest(timeout time.Duration) time.Duration { return timeout }
+
 func (*Client) aroundAcknowledgedForTest(future nats.PubAckFuture, acknowledged func(nats.PubAckFuture) (StoredAck, error)) (StoredAck, error) {
 	return acknowledged(future)
 }
@@ -95,6 +97,8 @@ func (*windowTestHooks) afterRequestSubscribedForTest() {}
 func (*windowTestHooks) afterRequestDeadlineSetForTest(time.Time) {}
 
 func (*windowTestHooks) beforeFirstRequestWaitForTest(<-chan *nats.Msg) {}
+
+func (*windowTestHooks) afterSizeCheckForTest() {}
 
 func (*windowTestHooks) beforeRefusalForTest() {}
 

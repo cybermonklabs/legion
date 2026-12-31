@@ -15,6 +15,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -169,7 +170,7 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 	publisher := testnats.Connect(t, uri)
 	defer publisher.Close()
 
-	if client.CoreSubOK() {
+	if client.CoreSubOK("notifications.team.core-sub-ok") {
 		t.Fatal("CoreSubOK is true before SubscribeCore")
 	}
 	var received atomic.Int32
@@ -178,20 +179,25 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 	if err != nil {
 		t.Fatalf("subscribe core: %v", err)
 	}
-	if !client.CoreSubOK() {
+	if !client.CoreSubOK(subject) {
 		t.Fatal("CoreSubOK is false after SubscribeCore")
 	}
 
 	client.Conn.Close()
-	waitFor(t, "the client to bind a replacement core subscription", client.CoreSubOK)
+	waitFor(t, "the client to bind a replacement core subscription", func() bool { return client.CoreSubOK(subject) })
 	if returned.IsValid() {
 		t.Fatal("the handle SubscribeCore returned is still valid after its connection closed; the test proves nothing")
 	}
+	flushes, release := clock.WithShownDeadline(testwait.Context(t))
+	t.Cleanup(release)
 	waitFor(t, "the replacement core subscription to deliver", func() bool {
 		if err := publisher.Publish(subject, []byte("recovered")); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
-		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
+		if err := publisher.FlushWithContext(flushes); err != nil {
+			if testwait.PastGiveUp(flushes) {
+				return false
+			}
 			t.Fatalf("flush: %v", err)
 		}
 		return received.Load() > 0

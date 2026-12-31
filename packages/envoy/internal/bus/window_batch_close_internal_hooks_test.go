@@ -3,6 +3,7 @@
 package bus
 
 import (
+	"context"
 	"sync"
 	"testing"
 
@@ -33,7 +34,7 @@ func TestAFastBatchIsNotClosedOnALifeNatsGoReportedLostBeforeItsListenerTookIt(t
 	go func() {
 		defer close(answered)
 		ids <- goroutinetest.ID()
-		w.closeBatch(publisher, life, publishAcknowledgementTimeout)
+		w.closeBatch(context.Background(), publisher, life, publishAcknowledgementTimeout)
 	}()
 	id := testwait.Receive(t, "the closer's goroutine", ids)
 	testwait.Until(t, "the close to wait for the report, or to be made", func() (string, bool) {

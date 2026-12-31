@@ -248,7 +248,7 @@ func TestAClientsStateReadsHoldNoLockOfItsOwnDuringAHeldHandshake(t *testing.T) 
 		what string
 		read func() bool
 	}{
-		{what: "subscriptionOK", read: func() bool { return client.subscriptionOK(jetStreamSubscription) }},
+		{what: "SubOKForTest", read: func() bool { return streamSubscriptionOK(client) }},
 		{what: "subscriptionsHealthy", read: client.subscriptionsHealthy},
 	}
 	readAnswers := make(chan string, len(reads))
@@ -319,7 +319,7 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 			return err
 		}},
 		{what: "StreamInfo through requestsUnder", want: named, run: func() error {
-			_, err := requestsUnder(ended, client.JS()).StreamInfo(Stream)
+			_, err := requestsUnder(ended, client.servedJS()).StreamInfo(Stream)
 			return err
 		}},
 		{what: "GetFromLeader", want: fmt.Sprintf("read key %s of KV bucket %s from its stream's leader: %s", key, kv.Bucket(), named), run: func() error {
@@ -418,4 +418,11 @@ func TestAPublishWhoseContextEndsInItsLockWaitPublishesNothing(t *testing.T) {
 
 	untilReconnected(t, conn)
 	confirmed(t, "once the hold was released")
+}
+
+func streamSubscriptionOK(c *Client) bool {
+	connOK := c.connOpen()
+	c.subscriptionsMu.Lock()
+	defer c.subscriptionsMu.Unlock()
+	return connOK && subscriptionOK(&c.streamSubscription)
 }

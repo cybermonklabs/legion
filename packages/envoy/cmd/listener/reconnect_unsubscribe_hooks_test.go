@@ -96,7 +96,9 @@ func (rig *consumerCallCutRig) unsubscribeInOutage(t *testing.T, body string) *h
 	from := rig.harness.logs.Len()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- serveReconnectRequest(ctx, rig.sessionConsumerRig, http.MethodPost, "/v1/interests/unsubscribe", body)
+		if answer := serveReconnectRequest(ctx, rig.sessionConsumerRig, http.MethodPost, "/v1/interests/unsubscribe", body); !testwait.PastGiveUp(ctx) {
+			answered <- answer
+		}
 	}()
 	waitConsumerConnectionEvent(t, rig.sessionConsumerRig, from, "envoy nats disconnected")
 	close(disconnected)

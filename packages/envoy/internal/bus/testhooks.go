@@ -156,6 +156,13 @@ func (c *Client) publishAsyncTimeoutForTest(timeout time.Duration) time.Duration
 	return 0
 }
 
+func (c *Client) orbitAckTimeoutForTest(timeout time.Duration) time.Duration {
+	if c.acknowledgesOnTheWall() {
+		return timeout
+	}
+	return time.Hour
+}
+
 func (c *Client) acknowledgesOnTheWall() bool {
 	_, wall := c.publishAcknowledgementClock.(wallClock)
 	return wall
@@ -259,7 +266,10 @@ func (c *Client) beforeConfirmedPublishForTest(requestCtx context.Context) {
 // Dispatch's intakes, which make it, read it to see the subscription the client holds, which no
 // other call shows.
 func (c *Client) SubOKForTest() bool {
-	return c.subscriptionOK(jetStreamSubscription)
+	connOK := c.connOpen()
+	c.subscriptionsMu.Lock()
+	defer c.subscriptionsMu.Unlock()
+	return connOK && subscriptionOK(&c.streamSubscription)
 }
 
 // SubSubjectForTest is the subject the subscription this client holds on the JetStream transport
@@ -271,7 +281,7 @@ func (c *Client) SubOKForTest() bool {
 func (c *Client) SubSubjectForTest() string {
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
-	active := c.subscriptions[jetStreamSubscription].active
+	active := c.streamSubscription.active
 	if active == nil || !active.IsValid() {
 		return ""
 	}
@@ -322,6 +332,7 @@ type windowTestHooks struct {
 	requestSubscribed     atomic.Pointer[func()]
 	requestDeadlineSet    atomic.Pointer[func(deadline time.Time)]
 	requestWaitBegins     atomic.Pointer[func(replies <-chan *nats.Msg)]
+	sizeCheckAnswered     atomic.Pointer[func()]
 	beforeRefusal         atomic.Pointer[func()]
 	beforeRefusalEnqueue  atomic.Pointer[func()]
 }
@@ -352,6 +363,8 @@ func (h *windowTestHooks) beforeFirstRequestWaitForTest(replies <-chan *nats.Msg
 	}
 }
 
+func (h *windowTestHooks) afterSizeCheckForTest() { loadedForTest(&h.sizeCheckAnswered) }
+
 func (h *windowTestHooks) beforeRefusalForTest() { loadedForTest(&h.beforeRefusal) }
 
 func (h *windowTestHooks) beforeRefusalEnqueueForTest() { loadedForTest(&h.beforeRefusalEnqueue) }
@@ -373,14 +386,12 @@ func (h *lifeTestHooks) afterReportTakenForTest(status nats.Status) {
 }
 
 // ReplyPathHooks are test hooks, given to DialReplyPath through WithReplyPathHooks. Production
-// passes none.
+// passes none. ConfirmationStarts runs on the reply path's goroutine before every probe's SUB, the
+// dial's first and each retry and resend included. RefusalsHeld, while open, keeps each refusal
+// callback in a buffer, applied in order once it closes; the goroutine keeps running meanwhile.
 type ReplyPathHooks struct {
-	// ConfirmationStarts runs on the reply path's goroutine before every probe's SUB, the dial's
-	// first and each retry and resend included; a test arms its own use.
 	ConfirmationStarts func()
-	// RefusalsHeld, while open, keeps each refusal callback in a buffer of the reply path's own,
-	// applied in order once it closes; the reply path's goroutine keeps running meanwhile.
-	RefusalsHeld <-chan struct{}
+	RefusalsHeld       <-chan struct{}
 }
 
 // WithReplyPathHooks gives DialReplyPath its test hooks. Every other dial ignores them.

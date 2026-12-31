@@ -9,10 +9,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -92,6 +94,15 @@ func (p probeStarts) await(t *testing.T, n int, what string) {
 	for i := range n {
 		testwait.Receive(t, fmt.Sprintf("%s: probe %d of %d", what, i+1, n), p)
 	}
+}
+
+func (p probeStarts) next(t *testing.T, fake *clocktest.Fake, what string) {
+	t.Helper()
+	for range len(p) {
+		<-p
+	}
+	fake.Advance(2 * time.Second)
+	testwait.Receive(t, what, p)
 }
 
 func awaitReplyPath(t *testing.T, path *envoybustest.ReplyPath, what string, holds func(status envoybustest.ReplyPathStatus, fence bool) bool) envoybustest.ReplyPathStatus {

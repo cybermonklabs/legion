@@ -61,7 +61,7 @@ func TestABatchWhoseCommitAnswerIsLostEndsAtTheCommitsOwnFiveSeconds(t *testing.
 	held := proxy.WithholdPublishAck(Stream, uint64(len(items)))
 	defer held.Release()
 	start := time.Now()
-	sends := client.WindowUntil(nil).PublishBatchAsync(t.Context(), items)
+	sends := client.WindowUntil(nil).PublishBatchAsync(t.Context(), AsPublished(items))
 	testwait.Receive(t, "the commit's answer to be withheld", held.Held())
 	silent := proxy.Withhold("", "")
 	defer silent.Release()
@@ -88,7 +88,7 @@ func TestABatchGateOnAConnectionThatReportsNoVersionRefusesWithoutAWait(t *testi
 	}
 	server.Stop(t)
 	waitNotConnected(t, w.conn)
-	if _, err := w.batchGate(t.Context(), publishAcknowledgementTimeout); !errors.Is(err, ErrNoServerVersion) {
+	if _, err := w.batchGate(t.Context()); !errors.Is(err, ErrNoServerVersion) {
 		t.Fatalf("the gate over a connection that reports no version answered %v, want %v", err, ErrNoServerVersion)
 	}
 }

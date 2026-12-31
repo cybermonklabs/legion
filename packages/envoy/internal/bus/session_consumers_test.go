@@ -1251,6 +1251,56 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	}
 }
 
+func TestASetPullStallHoldsAPullPastTwiceItsHeartbeat(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, owner) })
+	held := clocktest.New(time.Now())
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, WithPullClock(held))
+	if err != nil {
+		t.Fatalf("connect session consumers: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	consumers.pullHeartbeat = 200 * time.Millisecond
+	const stall = time.Hour
+	consumers.SetPullStall(stall)
+	ctx := testwait.Context(t)
+	const sessionID = "ses_pull_past_twice_its_heartbeat"
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("ensure %s: %v", sessionID, err)
+	}
+	start := held.Now()
+	pull := pullSession(t, consumers, sessionID)
+	_, handed := nextUntilCancelled(t, pull, func(answered <-chan nextAnswer) {
+		t.Helper()
+		armed := held.AwaitArmedWhere(t, "the pull's stall armed on its pull clock", func(armed []time.Time) bool { return len(armed) > 0 })
+		if want := held.Now().Add(stall); len(armed) != 1 || !armed[0].Equal(want) {
+			t.Fatalf("the pull armed its stall for %v on its pull clock, want once for %s, the clock's time plus the stall of %s that SetPullStall set, not twice its heartbeat of %s",
+				armed, want.Format(time.RFC3339Nano), stall, consumers.pullHeartbeat)
+		}
+		held.Advance(2*consumers.pullHeartbeat + time.Millisecond)
+		floor := start.Add(stall)
+		held.AwaitArmedWhere(t, "the pull's stall armed no earlier than "+floor.Format(time.RFC3339Nano)+", the start plus the set stall", func(armed []time.Time) bool {
+			return slices.ContainsFunc(armed, func(at time.Time) bool { return !at.Before(floor) })
+		})
+		select {
+		case got := <-answered:
+			t.Fatalf("the pull answered %+v once its pull clock passed twice its heartbeat of %s, want nothing under the stall of %s that SetPullStall set", got, consumers.pullHeartbeat, stall)
+		default:
+		}
+	})
+	if handed {
+		t.Fatalf("the pull was handed a message, want nothing until its Next was cancelled")
+	}
+}
+
 func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)

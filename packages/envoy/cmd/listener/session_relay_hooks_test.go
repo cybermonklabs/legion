@@ -48,7 +48,9 @@ func TestARestartWhoseSettleOutlivesItsCallBudgetStillPulls(t *testing.T) {
 	ctx := testwait.Context(t)
 	go func() {
 		_, pull, outcome := rig.relays.restart(ctx, run)
-		done <- restarted{pull: pull, outcome: outcome}
+		if pull != nil || !testwait.PastGiveUp(ctx) {
+			done <- restarted{pull: pull, outcome: outcome}
+		}
 	}()
 	settle := testwait.Receive(t, "the restart's consumer read of "+sessionID, withheld)
 	defer settle.Release()
