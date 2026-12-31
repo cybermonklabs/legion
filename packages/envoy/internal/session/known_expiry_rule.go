@@ -634,14 +634,19 @@ func (e *KnownExpiry) keepConfirmed(key ExpiryKey) {
 }
 
 // Notice owes the session one notice that no message stands behind. Of one stream only the newest waits, since its
-// confirmation covers each earlier one.
+// confirmation covers each earlier one, and so does a gap of the stream's front that the session was told of and has
+// not confirmed.
 func (e *KnownExpiry) Notice(key ExpiryKey) {
 	if key.StreamID != DamagedRecordStream && e.HasConfirmed(key) || e.reported(key) {
 		return
 	}
 	for i, held := range e.Notices {
-		if held.StreamID == key.StreamID && !e.reported(held) {
+		switch {
+		case held.StreamID != key.StreamID:
+		case !e.reported(held):
 			e.Notices[i].Sequence = max(held.Sequence, key.Sequence)
+			return
+		case key.StreamID == FrontKeyStream(e.StreamID) && held.Sequence >= key.Sequence:
 			return
 		}
 	}
@@ -698,7 +703,11 @@ func (e *KnownExpiry) forbidden(report ExpiryReport, permits func(ExpiryAccessFa
 
 // Report returns the notice that the session is told now, nil for none, and whether it is a new one, which goes out
 // under key: one that no report of the session ever had, since a host shows nothing for a key that it has confirmed. A
-// report that was given keeps its key until it is confirmed, and of its losses those that the session may read now: its
+// gap of the stream's front goes out under its own key instead, as in a relay's first frame, so that a host shows it
+// once. Beside another notice it does not: a record that was replaced unread no longer says which fronts the session
+// has confirmed.
+//
+// A report that was given keeps its key until it is confirmed, and of its losses those that the session may read now: its
 // confirmation clears what it holds, so the others go back and are told by a later one. While the session may read none
 // of them it is silent, and what may be told meanwhile has a report of its own. Of several that stand, the one that was
 // told last goes on.
@@ -737,6 +746,9 @@ func (e *KnownExpiry) report(permits func(ExpiryAccessFacts) bool, key ExpiryKey
 		if !e.reported(notice) {
 			report.Notices = append(report.Notices, notice)
 		}
+	}
+	if len(report.Notices) == 1 && report.Notices[0].StreamID == FrontKeyStream(e.StreamID) {
+		report.Key = report.Notices[0]
 	}
 	due := len(report.Notices) > 0 && (!e.Told || len(e.Reports) > 0)
 	if !e.Told {
