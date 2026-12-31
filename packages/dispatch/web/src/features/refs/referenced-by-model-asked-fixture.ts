@@ -81,12 +81,16 @@ export class Asked {
     }
     if (step.kind === "close" || step.kind === "unmount") {
       this.#aboard = false;
-      this.#due = before.observed.retry === undefined ? 0 : this.#told;
+      if (before.observed.retry !== undefined) this.#due = this.#told;
+    }
+    if (step.kind === "open") {
+      if (after.observed.retry === undefined) this.#due = 0;
+      this.#told = this.#due;
     }
     const settled = step.seq === undefined ? undefined : after.sent[step.seq - 1];
     if (settled?.kind === "page") {
       const failed = step.kind === "fail";
-      this.#quiet = failed && this.#opensOwn !== undefined;
+      this.#quiet = failed && this.#opensOwn !== undefined && this.#due === 0;
       if (failed) {
         this.#aboard = false;
         if (after.observed.retry !== undefined) this.#told = Math.max(this.#told, this.#due);

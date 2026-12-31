@@ -695,7 +695,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
   },
   {
     group: "failed read, target",
-    name: "a refresh fails once the header is closed, and the Retry reads up to the window of the header that opens next",
+    name: "a refresh fails once the header is closed, and the Retry of the header that opens next reads up to the rows that the closed one asked for",
     prefix: [
       "add-first",
       "answer page@0",
