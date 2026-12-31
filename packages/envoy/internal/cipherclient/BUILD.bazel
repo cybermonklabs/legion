@@ -145,6 +145,7 @@ go_test(
         "mailpath_test.go",
         "membership_held_test.go",
         "metadata_printed_test.go",
+        "ownkey_test.go",
         "pool_printed_test.go",
         "pool_test.go",
         "printed_test.go",
