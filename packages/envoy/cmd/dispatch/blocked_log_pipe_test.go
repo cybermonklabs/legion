@@ -135,7 +135,7 @@ func TestAFullLogPipeHoldsNoReadThatEnrollsTheBrokerSession(t *testing.T) {
 	}
 	answered, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	answer, err := p.trySendWithin(answered, http.MethodPost, "/api/v1/issues/"+issue+"/results/dry-run",
+	answer, err := p.trySendWithin(answered, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run",
 		encodedBody(t, map[string]string{"check": "c-pipe", "verdict": "fail", "commit": strings.Repeat("c", 40)}), asUser(dispatchTestLogin))
 	if err != nil || answer.status != http.StatusOK {
 		t.Errorf("a result's dry run that enrolls the broker session answered %d (%v), want 200: %s", answer.status, err, answer.body)

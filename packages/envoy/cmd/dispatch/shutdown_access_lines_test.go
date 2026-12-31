@@ -204,7 +204,7 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 		var round sync.WaitGroup
 		for range 8 {
 			round.Go(func() {
-				answer, err := p.trySendWithin(answered, http.MethodPost, "/api/v1/issues/"+issue+"/results/dry-run", result, asUser(dispatchTestLogin))
+				answer, err := p.trySendWithin(answered, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", result, asUser(dispatchTestLogin))
 				if err != nil || answer.status != http.StatusOK {
 					t.Errorf("a result's dry run %s answered %d (%v), want 200: %s", phase, answer.status, err, answer.body)
 				}

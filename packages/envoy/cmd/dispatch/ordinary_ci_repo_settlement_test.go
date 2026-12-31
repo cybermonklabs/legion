@@ -85,14 +85,14 @@ func TestStageOneSettlementPreservesOrdinaryRepositoryScope(t *testing.T) {
 		t.Errorf("settled version %d lost ordinary ci_repo (old semantic repair stripped it):\n%s", settledVersion, settledMarkdown)
 	}
 
-	resultsRaw := process.call(t, http.MethodGet, "/api/v1/issues/"+key+"/results", "", http.StatusOK)
+	resultsRaw := process.call(t, http.MethodGet, "/api/v2/issues/"+key+"/checks", "", http.StatusOK)
 	var results struct {
 		Checks []struct {
 			BlockID string          `json:"block_id"`
 			CICheck string          `json:"ci_check"`
 			CIRepo  string          `json:"ci_repo"`
 			CI      json.RawMessage `json:"ci"`
-		} `json:"checks"`
+		} `json:"items"`
 	}
 	if err := json.Unmarshal(resultsRaw, &results); err != nil {
 		t.Fatalf("decode results %s: %v", resultsRaw, err)

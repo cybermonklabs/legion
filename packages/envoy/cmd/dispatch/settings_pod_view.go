@@ -17,7 +17,7 @@ var _ = declareSettingGroup(settingGroup{
 	Settings: []setting{
 		{Name: podViewProjectSetting, Default: "none: Dispatch reads no pods", Required: "no",
 			Description: "The Google Cloud project whose Managed Service for Prometheus holds the Kubernetes series of the pods agents' sessions run in. " +
-				"Set, `GET /api/v1/agents/pods` answers for each visible roster session whose exact id the protected `pod-owner-metrics` collector records on a Sandbox. " +
+				"Set, `GET /api/v2/agents/pods` answers for each visible roster session whose exact id the protected `pod-owner-metrics` collector records on a Sandbox. " +
 				"Its state, CPU, memory and claims' disk come from Kubernetes metrics, and a raw block claim's use from the pod's guest where `DISPATCH_POD_VIEW_GUEST_DISK_USED` names its metric, read with Application Default Credentials (on GKE the pod's Workload Identity principal), which needs `monitoring.timeSeries.list` on the project. " +
 				"`DISPATCH_SIGNIN_DOMAIN` identifies the domain in which matching owner labels on the Sandbox and pod can name a person when Dispatch has no recorded owner. " +
 				"Unset, the pod routes return an empty page. The other `DISPATCH_POD_VIEW_*` settings are read only beside it."},

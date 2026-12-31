@@ -55,7 +55,7 @@ func TestLegionObservationsProcess(t *testing.T) {
 	to := from.Add(time.Hour)
 	population := seedObservationHistory(t, database, from, to)
 	proof.keepJSON(t, "population.json", population)
-	process.call(t, http.MethodPut, "/api/v1/projects/HISA/legion/daemon", `{"state_url":"http://daemon.example.test"}`, http.StatusOK)
+	process.call(t, http.MethodPut, "/api/v2/projects/HISA/legion/daemon", `{"state_url":"http://daemon.example.test"}`, http.StatusOK)
 
 	primary := observationHistoryWindow{from, to}
 	separate := observationHistoryWindow{from.Add(-2 * time.Hour), from.Add(-time.Hour)}
@@ -144,7 +144,7 @@ func TestLegionObservationsProcess(t *testing.T) {
 	proof.contracts(t)
 	proof.plans(t, database, primary, separate, population)
 
-	process.call(t, http.MethodDelete, "/api/v1/projects/HISA/legion/daemon", "", http.StatusNoContent)
+	process.call(t, http.MethodDelete, "/api/v2/projects/HISA/legion/daemon", "", http.StatusNoContent)
 	for _, version := range []string{"v1", "v2"} {
 		scenario := cases[0]
 		scenario.name = "retained-without-daemon"

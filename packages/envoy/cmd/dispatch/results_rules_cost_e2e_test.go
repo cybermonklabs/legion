@@ -557,7 +557,7 @@ func (b *costBuild) read(t *testing.T, step, issue, at string) {
 	userAgent := fmt.Sprintf("results-rules-cost/%d", len(b.reads))
 	header := asUser(fmt.Sprintf("caller-not-seen-before-%d", len(b.reads)))
 	header.Set("User-Agent", userAgent)
-	target := "/api/v1/issues/" + issue + "/results"
+	target := "/api/v2/issues/" + issue + "/checks"
 	if at != "" {
 		target += "?at=" + at
 	}
@@ -634,9 +634,9 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		head.requireRan(t)
 		newest := costProvedHeads[len(costProvedHeads)-1]
 		proved := head.reads[costStepProved].body
-		build := rulesChecks(t, proved, "checks", "c-build")
+		build := rulesChecks(t, proved, "items", "c-build")
 		requireCI(t, build, "fail", "failure", newest.commit(), costDerived(newest.namedBuild()))
-		lint := rulesChecks(t, proved, "checks", "c-lint")
+		lint := rulesChecks(t, proved, "items", "c-lint")
 		requireCI(t, lint, "pass", "success", newest.commit(), costDerived(newest.laterLint()))
 		for _, at := range costProvedHeads {
 			verdict, _ := at.verdict()
@@ -644,14 +644,14 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 			requireDerived(t, lint, costDerived(at.laterLint()), "pass", rulesActionsAppSlug)
 		}
 		provedAt := head.reads[costStepProvedAt].body
-		buildAt := rulesChecks(t, provedAt, "checks", "c-build")
+		buildAt := rulesChecks(t, provedAt, "items", "c-build")
 		requireCI(t, buildAt, "pass", "success", costReadAt.commit(), costDerived(costReadAt.namedBuild()))
 		requireDerived(t, buildAt, costDerived(costReadAt.namedBuild()), "pass", rulesActionsAppSlug)
-		lintAt := rulesChecks(t, provedAt, "checks", "c-lint")
+		lintAt := rulesChecks(t, provedAt, "items", "c-lint")
 		requireCI(t, lintAt, "pass", "success", costReadAt.commit(), costDerived(costReadAt.laterLint()))
 		requireDerived(t, lintAt, costDerived(costReadAt.laterLint()), "pass", rulesActionsAppSlug)
 		for _, step := range []string{costStepNone, costStepNoneAt} {
-			docs := rulesChecks(t, head.reads[step].body, "checks", "c-docs")
+			docs := rulesChecks(t, head.reads[step].body, "items", "c-docs")
 			if docs.CI != nil || len(docs.Results) != 1 || docs.Results[0].Verdict != "pass" || docs.Results[0].NegativeControl != rulesNegativeControl {
 				t.Errorf("%s: check c-docs carries ci %+v and results %+v, want no ci and the one pass recorded, naming its negative control", step, docs.CI, docs.Results)
 			}
@@ -660,7 +660,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 
 	t.Run("the read loads the matching fixture result and the loaded marker vetoes fallback without a verdict", func(t *testing.T) {
 		head.requireRan(t)
-		check := rulesChecks(t, head.reads[costStepFallback].body, "checks", "c-build")
+		check := rulesChecks(t, head.reads[costStepFallback].body, "items", "c-build")
 		if !slices.ContainsFunc(check.Results, func(result rulesResult) bool {
 			return result.ID == head.fallbackResult && result.Verdict == "pass" && result.NegativeControl == rulesNegativeControl
 		}) {
@@ -679,7 +679,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		head.requireRan(t)
 		for index, step := range []string{costStepUnmarkedOne, costStepUnmarkedMany} {
 			for block := 1; block <= 1+2*index; block++ {
-				check := rulesChecks(t, head.reads[step].body, "checks", fmt.Sprintf("c-codeql-%d", block))
+				check := rulesChecks(t, head.reads[step].body, "items", fmt.Sprintf("c-codeql-%d", block))
 				if check.CI != nil {
 					t.Errorf("%s: skipped job created CI verdict %+v", step, check.CI)
 				}
@@ -729,12 +729,12 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	t.Run("the fifth head reads unread (read_failed) in the results read until the pass lists its workflow runs once, then decides, and its reads ask GitHub for its check runs alone", func(t *testing.T) {
 		head.requireRan(t)
 		fifth := costFifth
-		first := rulesChecks(t, head.reads[costStepFifthFirst].body, "checks", "c-build")
+		first := rulesChecks(t, head.reads[costStepFifthFirst].body, "items", "c-build")
 		requireCI(t, first, "unread", "read_failed", fifth.commit(), "")
 		if heads := costWorkflowRunListings(head.steps.of(costStepPass)); !slices.Equal(heads, []string{fifth.commit()}) {
 			t.Errorf("%s: the head listed the workflow runs of %q, want of %s once", costStepPass, heads, fifth.commit())
 		}
-		second := rulesChecks(t, head.reads[costStepFifthSecond].body, "checks", "c-build")
+		second := rulesChecks(t, head.reads[costStepFifthSecond].body, "items", "c-build")
 		requireCI(t, second, "pass", "success", fifth.commit(), costDerived(fifth.namedBuild()))
 		for _, step := range []string{costStepFifthFirst, costStepFifthSecond} {
 			if calls := costCalls(head.steps.of(step)); !slices.Equal(calls, []string{"GET " + costCheckRunsPath(fifth.commit())}) {
@@ -748,8 +748,8 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		sixth := costSixth
 		for _, step := range []string{costStepSixthFirst, costStepSixthSecond} {
 			body := head.reads[step].body
-			requireCI(t, rulesChecks(t, body, "checks", "c-build"), "unread", "read_failed", sixth.commit(), "")
-			requireCI(t, rulesChecks(t, body, "checks", "c-lint"), "pass", "success", sixth.commit(), costDerived(sixth.laterLint()))
+			requireCI(t, rulesChecks(t, body, "items", "c-build"), "unread", "read_failed", sixth.commit(), "")
+			requireCI(t, rulesChecks(t, body, "items", "c-lint"), "pass", "success", sixth.commit(), costDerived(sixth.laterLint()))
 			if calls := costCalls(head.steps.of(step)); !slices.Equal(calls, []string{"GET " + costCheckRunsPath(sixth.commit())}) {
 				t.Errorf("%s: the head's loopback GitHub answered %q, want the one check-run listing of %s", step, calls, sixth.commit())
 			}
