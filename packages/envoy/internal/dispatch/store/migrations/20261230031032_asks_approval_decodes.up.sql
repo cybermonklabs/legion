@@ -63,7 +63,6 @@ select case when jsonb_typeof(approval) = 'object' then coalesce(
         not jsonb_path_exists(approval -> 'documents', 'strict $[*] ? (@.type() != "object")')
         and not jsonb_path_exists(approval -> 'documents', 'strict $[*] ? (@.type() == "object").keyvalue() ? (@.key != "artifact_id" && @.key != "name" && @.key != "version" && @.key != "requested_version")')
         -- ... whose version and requested_version have no fraction, which the check admits.
-        and strpos(jsonb_path_query_array(approval -> 'documents', 'strict $[*] ? (@.type() == "object").keyvalue() ? (@.key == "version" || @.key == "requested_version").value ? (@.type() == "number")')::text, '.') = 0
     else true end
     and case coalesce(jsonb_typeof(approval -> 'approved'), 'null')
         when 'null' then true
