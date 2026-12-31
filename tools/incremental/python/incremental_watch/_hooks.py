@@ -202,6 +202,9 @@ class _Here(threading.local):
 
 
 listener: Listener | None = None
+# From the end of a stage until the next one is heard: who hears what the other threads do, and which
+# thread is the host's.
+of_others: tuple[Listener, int] | None = None
 own: tuple[str, ...] = ()
 _libraries: tuple[str, ...] = ()
 # The names that `os.environ` gave to somebody who went through all of them.
@@ -271,7 +274,15 @@ def put_back() -> None:
 
 def listening() -> Listener | None:
     """Who is told what this thread does now."""
-    return None if listener is None or _here.is_quiet else listener
+    # Each is taken once: a stage can begin or end in between. It sets the one before it clears the
+    # other.
+    told = listener
+    if (others := of_others) is None:
+        told = listener if told is None else told
+    elif others[1] != threading.get_ident():
+        told = others[0]
+    # First whether anybody is told: when Python has ended, no other name here is there.
+    return None if told is None or _here.is_quiet else told
 
 
 _PASSED_ON = (*STANDARD_LIBRARY, listening.__code__.co_filename)
@@ -812,7 +823,7 @@ def _whole_from(folder: int | None, path: str | bytes) -> str:
     """The path, where it can be one from an open directory. None is none, and so is a number below
     zero, as Python and the library tell it."""
     if folder is None or folder < 0:
-        told = listener
+        told = listening()
         if told is not None and told.hears_all and not os.path.isabs(path):
             told.is_from_here()
         return whole(path)

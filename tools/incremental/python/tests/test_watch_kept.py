@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+import concurrent.futures
 import xml.etree.ElementTree
 import io
 import functools
@@ -223,7 +224,7 @@ def stage(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finis
     monkeypatch.setattr(_c_code, "_looked_at", {*sys.modules})
     monkeypatch.setattr(_c_code, "_owners", {})
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
-    monkeypatch.setattr(_stage, "_ended", None)
+    monkeypatch.setattr(_stage, "_ended", ())
     monkeypatch.setattr(_stage, "_kept", _kept.Kept(_hooks.is_of_project))
     watch.install(own=[root / "host"])
 
@@ -1913,6 +1914,125 @@ def test_what_two_threads_do_at_once_counts_for_the_later_stages(
     monkeypatch.setattr(_things.Things, "look_at", waits)
     assert stage(work)["files"] == ["table.txt"]
     assert stage(tables.use)["files"] == ["table.txt"]
+
+
+SLOW_WAY = """
+import threading
+has_read, goes_on, texts = threading.Event(), threading.Event(), {}
+def use():
+    with open("table.txt") as file:
+        text = file.read()
+    has_read.set()
+    goes_on.wait(10)
+    texts["table"] = text
+def gives():
+    return texts["table"]
+"""
+
+
+@pytest.mark.parametrize("keeps_it", ["after the stage", "in the next", "in the one after"])
+def test_what_a_thread_read_in_its_stage_and_keeps_only_later_counts_for_each_later_one(
+    keeps_it: str, root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """It reads the file while the stage runs, and works on that for a while. Nobody knows what it
+    has by then, so that all that the stage read counts."""
+    (root / "own.txt").write_text("of the stage itself")
+    tables = load(SLOW_WAY)
+
+    def starts() -> None:
+        (root / "own.txt").read_text()
+        thread.start()
+        assert tables.has_read.wait(10)
+
+    def ends() -> None:
+        tables.goes_on.set()
+        thread.join()
+
+    thread = threading.Thread(target=tables.use)
+    assert stage(starts)["files"] == ["own.txt", "table.txt"]
+    if keeps_it == "after the stage":
+        ends()
+    stage(ends if keeps_it == "in the next" else lambda: None)
+    stage(ends if keeps_it == "in the one after" else lambda: None)
+    assert [stage(tables.gives)["files"] for _ in range(2)] == [["own.txt", "table.txt"]] * 2
+
+
+@pytest.mark.parametrize("goes_on", ["it waits for work", "it only waits", "it is over"])
+def test_a_thread_that_goes_on_and_can_keep_nothing_leaves_nothing(
+    goes_on: str, root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """One of a pool that read something and waits for work, one that did not look at anything, and
+    one that ended with its stage."""
+    (root / "own.txt").write_text("of the stage itself")
+    tables = load("""
+        import time
+        stops = []
+        def reads():
+            with open("table.txt") as file:
+                return len(file.read())
+        def beats():
+            while not stops:
+                time.sleep(0.01)
+    """)
+    pool = concurrent.futures.ThreadPoolExecutor(1)
+    thread = threading.Thread(target=tables.reads if goes_on == "it is over" else tables.beats)
+
+    def work() -> None:
+        (root / "own.txt").read_text()
+        if goes_on == "it waits for work":
+            assert pool.submit(tables.reads).result(10)
+            return
+        thread.start()
+        if goes_on == "it is over":
+            thread.join()
+
+    read = ["own.txt"] if goes_on == "it only waits" else ["own.txt", "table.txt"]
+    assert stage(work)["files"] == read
+    try:
+        assert [stage(lambda: None)["files"] for _ in range(2)] == [[]] * 2
+    finally:
+        tables.stops.append(1)
+        pool.shutdown()
+
+
+@pytest.mark.parametrize("goes_on_in", ["the first", "neither", "the second"])
+def test_what_threads_of_two_stages_do_at_once_counts_for_the_later_stages(
+    goes_on_in: str,
+    stage: Finish,
+    load: Callable[..., types.ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """That of the first is still about to ask what the code gets at, as the second runs it."""
+    tables, look_at = load(WAYS["a dictionary"]), _things.Things.look_at
+    is_at_it, goes_on = threading.Event(), threading.Event()
+    first, second = (threading.Thread(target=tables.use) for _ in range(2))
+
+    def waits(*given: Any) -> Any:
+        if threading.current_thread() is first and not is_at_it.is_set():
+            is_at_it.set()
+            goes_on.wait(10)
+        return look_at(*given)
+
+    def starts() -> None:
+        first.start()
+        assert is_at_it.wait(10)
+        if goes_on_in == "the first":
+            goes_on.set()
+
+    def runs() -> None:
+        second.start()
+        second.join(0.3)
+        goes_on.set()
+        first.join()
+        second.join()
+
+    monkeypatch.setattr(_things.Things, "look_at", waits)
+    monkeypatch.setattr(_reach, "_LONGEST_WAIT", 0.05)
+    stage(starts)
+    if goes_on_in == "neither":
+        goes_on.set()
+    stage(runs)
+    assert [stage(tables.use)["files"] for _ in range(2)] == [["table.txt"]] * 2
 
 
 def test_a_stage_begins_while_a_thread_runs_other_code_of_the_project(

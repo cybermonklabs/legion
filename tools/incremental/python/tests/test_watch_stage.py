@@ -62,7 +62,7 @@ def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
 def stage(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finish]:
     """Does one stage after the other in this process, and gives the record of each."""
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
-    monkeypatch.setattr(_stage, "_ended", None)
+    monkeypatch.setattr(_stage, "_ended", ())
     monkeypatch.setattr(_stage, "_kept", _stage.Kept(_hooks.is_of_project))
     # Not of the C code that the tests' own libraries have.
     monkeypatch.setattr(_c_code, "_looked_at", {*sys.modules})
@@ -1266,6 +1266,68 @@ def test_what_a_thread_puts_down_after_its_stage_counts_for_each_later_one(
     assert [has_it(lambda: None), has_it(lambda: None)] == [True, True]
 
 
+@pytest.mark.parametrize("has_read", [False, True])
+@pytest.mark.parametrize("is_recorded", [False, True])
+def test_what_a_thread_reads_between_two_stages_counts_for_each_later_one(
+    has_read: bool, is_recorded: bool, root: pathlib.Path, stage: Finish
+) -> None:
+    """Nobody listens to the host then. What the stage itself read is not left by that."""
+    for name in ("words.txt", "own.txt"):
+        (root / name).write_text("old")
+    goes = threading.Event()
+
+    def reads() -> None:
+        assert goes.wait(10)
+        (root / "words.txt").read_text()
+
+    def as_the_host() -> None:
+        (root / "own.txt").read_text()
+        goes.set()
+        thread.join()
+
+    thread = threading.Thread(target=reads)
+    watch.begin(str(root), str(root / ".scratch"))
+    thread.start()
+    if has_read:
+        (root / "words.txt").read_text()
+    watch.pause()
+    if not is_recorded:
+        as_the_host()
+    watch.finish_stage()
+    if is_recorded:
+        as_the_host()
+    assert [stage(lambda: None)["files"] for _ in range(2)] == [["words.txt"]] * 2
+
+
+def test_a_stage_that_begins_while_a_thread_asks_who_hears_it_does_not_break_it(
+    root: pathlib.Path, stage: Finish, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The thread has seen that nobody listens to the host, and the next stage begins just then."""
+    (root / "words.txt").write_text("old")
+    said: list[object] = []
+
+    def begins_first() -> int:
+        monkeypatch.setattr(_hooks, "threading", threading)
+        watch.begin(str(root), str(root / ".scratch"))
+        return 0
+
+    def reads() -> None:
+        monkeypatch.setattr(_hooks, "threading", types.SimpleNamespace(get_ident=begins_first))
+        try:
+            said.append((root / "words.txt").read_text())
+        except BaseException as error:  # what a thread raises, nobody gets
+            said.append(error)
+
+    stage(lambda: None)
+    thread = threading.Thread(target=reads)
+    thread.start()
+    thread.join()
+    watch.pause()
+    watch.finish_stage()
+    assert said == ["old"]
+    assert stage(lambda: None)["files"] == ["words.txt"]
+
+
 def test_what_a_thread_puts_down_late_brings_nothing_else_of_its_stage(
     root: pathlib.Path, stage: Finish
 ) -> None:
@@ -1737,7 +1799,7 @@ def test_the_short_way_of_a_new_file_gives_the_same_record(
 
     def record(steps: list[tuple[str, str]]) -> dict[str, object]:
         monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
-        monkeypatch.setattr(_stage, "_ended", None)
+        monkeypatch.setattr(_stage, "_ended", ())
         _stage._kept.left.clear()
         monkeypatch.chdir(root)
         shutil.rmtree(place, ignore_errors=True)
