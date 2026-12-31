@@ -20,7 +20,7 @@ export function ask(
   most = REPEAT_MAX_MS
 ): Wait {
   const tries = (before?.tries ?? 0) + 1;
-  const until = now + doubled(REPEAT_FIRST_MS, tries, most, random);
+  const until = now + repeatPause(tries, random, most);
   const { since = now, missingSince = now } = before ?? {};
   return { call, since, missingSince, tries, until };
 }
@@ -48,11 +48,11 @@ export function isDue(wait: Wait, now: number): boolean {
 }
 
 export function claimPause(nth: number, random: () => number): number {
-  return doubled(REPEAT_FIRST_MS, nth, CLAIM_MAX_MS, random);
+  return repeatPause(nth, random, CLAIM_MAX_MS);
 }
 
-function doubled(first: number, nth: number, most: number, random: () => number): number {
-  return longer(Math.min(first * 2 ** (nth - 1), most), random);
+export function repeatPause(nth: number, random: () => number, most = 30_000): number {
+  return longer(Math.min(REPEAT_FIRST_MS * 2 ** (nth - 1), most), random);
 }
 
 function longer(ms: number, random: () => number): number {
