@@ -220,9 +220,9 @@ go_library(
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/safedeletehooks",
-        "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/projectowners",
@@ -561,6 +561,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         cases = [
             "TestTheProductionBinaryHoldsNoHookPath",
+            "TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy",
             "TestTheProductionMigrateNamesEveryTestSettingBeforeItOpensTheDatabase",
             "TestTheProductionServerAnswersARepeatUnderAKeyWithTheFirstAnswer",
             "TestTheProductionServerAnswersTheNewIssueSettingsOfItsDeployment",
@@ -576,6 +577,7 @@ _DISPATCH_TEST_PARTS = [
             data = [
                 ":dispatch",
                 ":dispatch_test_plain",
+                "//packages/envoy/loadtest:cluster/manifests/dispatch.yaml",
             ],
             deadline = 60,
             env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
@@ -1086,6 +1088,7 @@ go_test(
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_stretchr_testify//require",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sys//unix",
     ],
 )
@@ -1214,35 +1217,51 @@ with_tools_test(
 )
 
 # keep
-_FULL_MARGIN_MEMORY = ["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"]
-
-# keep
-_FULL_MARGIN_MEMORY_SMALL = {
-    "dispatch_full_margin_memory_other_test": "TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
-    "dispatch_full_margin_memory_other_test_shard_2": "TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
-    "dispatch_full_margin_memory_delimiters_test": "TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound",
-    "dispatch_full_margin_memory_tables_links_test": "TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound",
-    "dispatch_full_margin_memory_tables_links_test_shard_2": "TestAutolinksWithAFullMarginStayWithinTheMemoryBound",
-    "dispatch_full_margin_memory_breaks_footnotes_test": "TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound",
+_MEMORY_PARTS = {
+    "dispatch_full_margin_memory_test": ["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
+    "dispatch_memory_history_test": ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"],
+    "dispatch_memory_decode_cap_test": ["TestVersionsPastTheDecodeCapRebuildTheDocument"],
+    "dispatch_memory_write_limits_test": ["TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold"],
 }
 
 # keep
-_MEMORY_HISTORY = ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves"]
-
-# keep
-_MEMORY_DECODE_CAP = ["TestVersionsPastTheDecodeCapRebuildTheDocument"]
-
-# keep
-_MEMORY_WRITE_LIMITS = ["TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold"]
-
-# keep
-_MEMORY_WRITE_LIMITS_TEXT = ["TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold"]
-
-# keep
-_MEMORY_WRITE_LIMITS_ASKS = [
-    "TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold",
-    "TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold",
-]
+_MEMORY_SMALL_PARTS = {
+    "dispatch_full_margin_memory_other_test": (
+        "postgres_large",
+        ["TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_other_test_shard_2": (
+        "postgres_large",
+        ["TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_delimiters_test": (
+        "postgres_dispatch",
+        ["TestDelimiterRunsWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_tables_links_test": (
+        "postgres_dispatch",
+        ["TestFourColumnTablesWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_tables_links_test_shard_2": (
+        "postgres_dispatch",
+        ["TestAutolinksWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_full_margin_memory_breaks_footnotes_test": (
+        "postgres_dispatch",
+        ["TestBackslashHardBreaksAndFootnoteReferencesWithAFullMarginStayWithinTheMemoryBound"],
+    ),
+    "dispatch_memory_write_limits_text_test": (
+        "postgres_dispatch",
+        ["TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold"],
+    ),
+    "dispatch_memory_write_limits_asks_test": (
+        "postgres_dispatch",
+        [
+            "TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold",
+            "TestReturnedAnswersCannotGrowADocumentPastWhatOneUploadMayHold",
+        ],
+    ),
+}
 
 # keep
 go_tagged_test(
@@ -1252,7 +1271,7 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.skip",
-        anchored(_FULL_MARGIN_MEMORY + _FULL_MARGIN_MEMORY_SMALL.values() + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS + _MEMORY_WRITE_LIMITS_TEXT + _MEMORY_WRITE_LIMITS_ASKS),
+        anchored([case for cases in _MEMORY_PARTS.values() for case in cases] + [case for _, cases in _MEMORY_SMALL_PARTS.values() for case in cases]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
@@ -1280,15 +1299,7 @@ go_tagged_test(
         services = ["postgres_dispatch_disk"] if name == "dispatch_full_margin_memory_test" else None,
         shared = True,
     )
-    for name, cases in [
-        (
-            "dispatch_full_margin_memory_test",
-            _FULL_MARGIN_MEMORY,
-        ),
-        ("dispatch_memory_history_test", _MEMORY_HISTORY),
-        ("dispatch_memory_decode_cap_test", _MEMORY_DECODE_CAP),
-        ("dispatch_memory_write_limits_test", _MEMORY_WRITE_LIMITS),
-    ]
+    for name, cases in _MEMORY_PARTS.items()
 ]
 
 # keep
@@ -1303,58 +1314,14 @@ go_tagged_test(
             anchored(cases),
         ],
         deadline = 60,
+        services = [service],
         shared = True,
         tags = [
             "cpu:4",
             "resources:memory:4000",
         ],
     )
-    for name, cases in [
-        ("dispatch_memory_write_limits_text_test", _MEMORY_WRITE_LIMITS_TEXT),
-        ("dispatch_memory_write_limits_asks_test", _MEMORY_WRITE_LIMITS_ASKS),
-    ]
-]
-
-# keep
-go_test_part(
-    name = "dispatch_full_margin_memory_other_test",
-    size = "small",
-    timeout = "short",
-    of = "dispatch_memory_test",
-    args = [
-        "-test.run",
-        anchored([_FULL_MARGIN_MEMORY_SMALL["dispatch_full_margin_memory_other_test"]]),
-    ],
-    deadline = 60,
-    services = ["postgres_large"],
-    shared = True,
-    tags = [
-        "cpu:4",
-        "resources:memory:4000",
-    ],
-)
-
-# keep
-[
-    go_test_part(
-        name = name,
-        size = "small",
-        timeout = "short",
-        of = "dispatch_memory_test",
-        args = [
-            "-test.run",
-            anchored([case]),
-        ],
-        deadline = 60,
-        services = ["postgres_large" if name == "dispatch_full_margin_memory_other_test_shard_2" else "postgres_dispatch"],
-        shared = True,
-        tags = [
-            "cpu:4",
-            "resources:memory:4000",
-        ],
-    )
-    for name, case in _FULL_MARGIN_MEMORY_SMALL.items()
-    if name != "dispatch_full_margin_memory_other_test"
+    for name, (service, cases) in _MEMORY_SMALL_PARTS.items()
 ]
 
 # keep

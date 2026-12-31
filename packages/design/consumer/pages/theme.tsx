@@ -9,6 +9,7 @@ const ROLES = [
   ["text-muted", "bg-text-muted"],
   ["accent", "bg-accent"],
   ["focus", "bg-focus"],
+  ["link", "bg-link"],
   ["primary", "bg-primary"],
   ["primary-hover", "bg-primary-hover"],
   ["on-primary", "bg-on-primary"],
