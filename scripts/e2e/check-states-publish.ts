@@ -698,7 +698,7 @@ async function runCase(name: CaseName, body: () => Promise<void>): Promise<void>
 await asPerson("POST", "/api/v1/projects", { key: project, name: "Check states" }).catch(
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
-await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo }).catch(
+await asPerson("PATCH", `/api/v2/projects/${project}`, { default_repository: repo }).catch(
   (error: unknown) => setupFailed(`default repository ${repo} of ${project}`, error)
 );
 const recordedRepository = await sql(

@@ -36,16 +36,17 @@ func (w *sightWalk) try(writer sightCaller, rule string, write sightWrite) *http
 	step := write.step + rule
 	route, mounted := w.routes[name]
 	if !mounted {
-		w.t.Errorf("the server mounts no %s, so nobody holds %q any more", name, step)
+		w.judge.unmounted(fmt.Sprintf("nobody sends %s %q any more", name, step))
 		return httptest.NewRecorder()
 	}
 	before := w.hiddenRows()
 	response := w.send(writer, write)
+	w.sound(name)
 	after := w.hiddenRows()
 	if write.keep != nil {
 		write.keep(response)
 	}
-	call := apitest.SightCall{Target: write.path + " (" + step + ")", Sent: append([]string{w.routed.visible.Key}, write.sent...)}
+	call := apitest.SightCall{Target: write.path + " (" + step + ")", Sent: append([]string{w.routed.visible.Key}, write.sent...), Body: write.body}
 	if writer.seesHidden() {
 		w.judge.witness(route, writer.who, call, response)
 		if write.method != http.MethodGet {
@@ -73,7 +74,7 @@ func (w *sightWalk) try(writer sightCaller, rule string, write sightWrite) *http
 	if other, changed := w.atNobodys(write); changed {
 		nobodys = sync.OnceValue(func() *httptest.ResponseRecorder { return w.send(writer, other) })
 	}
-	if write.pair && nobodys != nil {
+	if nobodys != nil && (write.pair || writer.who == sightOutsiderReader && !taken(response)) {
 		w.judge.tells(route, writer.who, call, response, nobodys())
 	}
 	if member := w.told[name+step]; member != nil && (writer.who == sightOutsiderReader || response.Code >= http.StatusInternalServerError) {
@@ -87,14 +88,14 @@ const sightRefusesAll = "every caller is refused here"
 func (w *sightWalk) atNobodys(write sightWrite) (sightWrite, bool) {
 	w.t.Helper()
 	other := write
-	other.path = w.f.NobodysText(write.path)
+	other.path = w.f.NobodysEach(write.path)
 	changed := other.path != write.path
 	if write.body != nil {
 		encoded, err := json.Marshal(write.body)
 		if err != nil {
 			w.t.Fatalf("encode the body of %s: %v", write.step, err)
 		}
-		text := w.f.NobodysText(string(encoded))
+		text := w.f.NobodysEach(string(encoded))
 		changed = changed || text != string(encoded)
 		other.body = map[string]any{}
 		if err := json.Unmarshal([]byte(text), &other.body); err != nil {
@@ -244,7 +245,7 @@ func (w *sightWalk) walkWrites(part int, hub apitest.ProjectFixture) {
 		w.onHidden()
 		w.walkDocuments()
 		w.walkProjects()
-	case sightWalkParts - 1:
+	case sightOwnPart:
 		w.walkOwn()
 	}
 	w.sent(part)
@@ -290,7 +291,7 @@ func (w *sightWalk) direct() {
 	for _, writer := range []sightCaller{
 		w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent, w.noList, w.token,
 		{who: "outsiders-agent", agent: w.agentOf("session-of-outsider-1", apitest.SightOutsider, apitest.SightSeen)},
-		w.outsidersAgentForHidden(),
+		w.unseeing,
 	} {
 		for _, version := range []string{"/api/v1", "/api/v2"} {
 			on := version + "/agents/" + hidden + "/messages"
@@ -320,7 +321,7 @@ const (
 
 func (w *sightWalk) onHidden() {
 	w.t.Helper()
-	writers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.service, w.outsidersAgentForHidden()}
+	writers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing}
 	hidden := w.f.Hidden
 	w.judge.place = sightOnHidden
 	defer func() { w.judge.place = "" }()
@@ -341,7 +342,7 @@ func (w *sightWalk) onHidden() {
 			name := write.method + " " + version + write.pattern
 			route, mounted := w.routes[name]
 			if !mounted {
-				w.t.Errorf("the server mounts no %s, so nobody is held there on HIDDEN", name)
+				w.judge.unmounted("nobody is held on HIDDEN at " + name)
 				continue
 			}
 			call := apitest.SightCall{Target: write.path, Sent: []string{hidden.Issue, hidden.Comment, hidden.Document}}
@@ -366,8 +367,27 @@ func (w *sightWalk) onHidden() {
 	}
 }
 
+func (w *sightWalk) keptRefusals() {
+	w.t.Helper()
+	w.judge.place = sightKeptSaid
+	defer func() { w.judge.place = "" }()
+	for _, kept := range w.routed.kept {
+		name := kept.method + " " + kept.pattern
+		route, mounted := w.routes[name]
+		if !mounted {
+			w.judge.unmounted("no kept refusal is repeated at " + name)
+			continue
+		}
+		response := kept.send(w.t, w.f.Rig.Handler)
+		w.sound(name)
+		noteSight(w.judge.asked, name+" "+sightKeptSaid, w.outsider.who)
+		w.judge.answer(route, w.outsider.who, apitest.SightCall{Target: kept.path + " (a refusal kept from before HIDDEN turned private)"}, response)
+	}
+}
+
 func (w *sightWalk) repeats(hub apitest.ProjectFixture) {
 	w.t.Helper()
+	w.keptRefusals()
 	f, hidden := w.f, w.f.Hidden.Issue
 	if issues := f.PlantedIDs["issue"]; len(issues) > 0 {
 		hidden = issues[0]
@@ -397,7 +417,7 @@ func (w *sightWalk) repeats(hub apitest.ProjectFixture) {
 		}
 		route, mounted := w.routes["POST "+write.pattern]
 		if !mounted {
-			w.t.Errorf("the server mounts no POST %s, so no repeat of it is held", write.pattern)
+			w.judge.unmounted("no repeat is held of POST " + write.pattern)
 			continue
 		}
 		w.judge.witness(route, sightHiddenAgentReader, call, f.ServeAgent(w.t, f.HiddenAgent, http.MethodPost, write.path, write.body, key))

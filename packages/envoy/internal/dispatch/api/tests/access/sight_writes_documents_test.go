@@ -220,10 +220,10 @@ func (w *sightWalk) documents(writer sightCaller) {
 		}
 
 		result := func(observed string) map[string]any {
-			body := apitest.ResultBody("vk", "pass", apitest.HeadCommit, map[string]any{"observed": observed + cite})
+			body := apitest.ResultBody("vk", "pass", apitest.HeadCommit, map[string]any{"observed": observed})
 			return body
 		}
-		ask("a dry run of a result", post, v+"/issues/{key}/results/dry-run", on+"/results/dry-run", result("A dry run."))
+		ask("a dry run of a result", post, v+"/issues/{key}/results/dry-run", on+"/results/dry-run", result("A dry run."+cite))
 		recorded := sightMadeAt(ask("a result of a check that a hidden child also answered", post, v+"/issues/{key}/results", on+"/results", result("It ran.")), "result", "id")
 		later := sightMadeAt(ask("a later result of that check", post, v+"/issues/{key}/results", on+"/results", result("It ran again.")), "result", "id")
 		carry := map[string]any{"check": "vk", "commit": apitest.FormerB, "carried_from": apitest.HeadCommit, "reason": "The pass still holds." + cite}

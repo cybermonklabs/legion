@@ -5,6 +5,7 @@ package testserver
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -39,8 +40,9 @@ type SightFixture struct {
 	SeenMore                  []apitest.ProjectFixture
 	RoleHolders               sync.Map
 	Typed                     []string
-	nobodys                   *strings.Replacer
+	nobodys, nobodysEach      *strings.Replacer
 	HiddenNoLonger            func(t *testing.T)
+	kinds                     map[string][]string
 }
 
 type SightPlanted struct{ Word, What, Where string }
@@ -56,6 +58,29 @@ func (f *SightFixture) Plant(word, what, where string) string {
 	f.Planted = append(f.Planted, SightPlanted{Word: word, What: what, Where: where})
 	f.WalkMarkers = append(f.WalkMarkers, word)
 	return " Hidden words " + word
+}
+
+func (f *SightFixture) PlantOf(kind, word, what, where string) string {
+	if f.kinds == nil {
+		f.kinds = map[string][]string{}
+	}
+	f.kinds[kind] = append(f.kinds[kind], word)
+	return f.Plant(word, what, where)
+}
+
+func (f *SightFixture) OfKind(kind string) []string {
+	values := f.kinds[kind]
+	switch kind {
+	case "agent", "collaborator":
+		values = append([]string{f.HiddenSession}, f.PlantedIDs["session"]...)
+	case "item":
+		agents := f.OfKind("agent")
+		_, ids := f.hiddenIDs()
+		values = slices.DeleteFunc(ids, func(id string) bool { return slices.Contains(agents, id) })
+	case "broadcast", "definition":
+		values = append([]string{f.DriveValues[kind]}, f.PlantedIDs[kind]...)
+	}
+	return slices.DeleteFunc(slices.Clone(values), func(value string) bool { return value == "" })
 }
 
 type SightRunReport struct {
@@ -147,7 +172,7 @@ func (f *SightFixture) Value(route core.ApiRouteForTest, wildcard string, of api
 			return f.HiddenSession
 		}
 	case "key":
-		if route.ProjectOf == core.ProjectPathProjectForTest {
+		if strings.Contains(route.Pattern, "/projects/{key}") {
 			return of.Key
 		}
 		return of.Issue

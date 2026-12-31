@@ -36,3 +36,25 @@ func TestHeldMarkersLosesNoWordToAValueThatTheCallSent(t *testing.T) {
 		})
 	}
 }
+
+// TestSightLeaksFindsAMarkerThatTheAnswerEscapes holds the search to what an answer says once it is
+// decoded: a word, an address and a member's name, each with an escape inside, beside an answer
+// whose escapes stand in no marker.
+func TestSightLeaksFindsAMarkerThatTheAnswerEscapes(t *testing.T) {
+	t.Parallel()
+	markers := []string{SightHidden, "planted11child", "tour/arch-hidden"}
+	for _, row := range []struct {
+		name, body string
+		want       []SightLeak
+	}{
+		{"a letter of a word", `{"title":"A \u0070lanted11child"}`, []SightLeak{{"title", "planted11child", "A planted11child"}}},
+		{"a slash of an address", `{"repo":"tour\/arch-hidden"}`, []SightLeak{{"repo", "tour/arch-hidden", "tour/arch-hidden"}}},
+		{"a letter of a member's name", `{"by":{"\u0048IDDEN":1}}`, []SightLeak{{"by{}", SightHidden, SightHidden}}},
+		{"an escape beside no marker", `{"title":"\u003cb\u003e a\/b"}`, nil},
+		{"an escape beside a word", `{"title":"\u003cplanted11child\u003e"}`, []SightLeak{{"title", "planted11child", "<planted11child>"}}},
+	} {
+		if leaks := SightLeaks(row.body, markers, SightCall{}); !slices.Equal(leaks, row.want) {
+			t.Errorf("%s: %s shows %+v, want %+v", row.name, row.body, leaks, row.want)
+		}
+	}
+}

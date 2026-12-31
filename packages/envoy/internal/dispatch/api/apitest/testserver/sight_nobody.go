@@ -23,34 +23,30 @@ func (f *SightFixture) NobodysCall(call apitest.SightCall) apitest.SightCall {
 
 func (f *SightFixture) NobodysText(text string) string {
 	if f.nobodys == nil {
-		f.nobodys = f.nobodysNames()
+		f.nobodys = f.nobodysNames(func(string) string { return "ZNOPE-1" })
 	}
 	return f.nobodys.Replace(text)
 }
 
-func (f *SightFixture) nobodysNames() *strings.Replacer {
-	var issues, ids []string
-	for kind, planted := range f.PlantedIDs {
-		switch kind {
-		case "issue":
-			issues = append(issues, planted...)
-		default:
-			ids = append(ids, planted...)
-		}
+func (f *SightFixture) NobodysEach(text string) string {
+	if f.nobodysEach == nil {
+		f.nobodysEach = f.nobodysNames(func(issue string) string { return strings.Replace(issue, apitest.SightHidden, "ZNOPE", 1) })
 	}
-	issues = append(issues, f.Hidden.Issue, f.HiddenChild)
+	return f.nobodysEach.Replace(text)
+}
+
+func (f *SightFixture) nobodysNames(name func(issue string) string) *strings.Replacer {
+	issues, ids := f.hiddenIDs()
 	slices.SortFunc(issues, func(a, b string) int { return len(b) - len(a) })
 	var pairs []string
 	for _, issue := range issues {
-		pairs = append(pairs, issue, strings.Replace(issue, apitest.SightHidden, "ZNOPE", 1))
+		pairs = append(pairs, issue, name(issue))
 	}
-	ids = append(ids, f.Hidden.Document, f.Hidden.Ask, f.Hidden.Comment, f.Hidden.Message, f.Hidden.Result, f.HiddenFile, f.HiddenHandoff,
-		f.DriveValues["nearCopy"], f.DriveValues["broadcast"], f.DriveValues["definition"])
 	for _, id := range ids {
 		switch {
 		case strings.HasPrefix(id, "session-"):
 			pairs = append(pairs, id, "session-of-nobody-0001")
-		case id != "":
+		default:
 			pairs = append(pairs, id, sightNobodysID)
 		}
 	}
@@ -59,6 +55,6 @@ func (f *SightFixture) nobodysNames() *strings.Replacer {
 			pairs = append(pairs, apitest.SightPrefix(id), apitest.SightPrefix(sightNobodysID))
 		}
 	}
-	pairs = append(pairs, SightHiddenAgentSession, "session-of-nobody-0001", f.HiddenSession, "session-of-nobody-0001", apitest.SightHidden, "ZNOPE")
+	pairs = append(pairs, SightHiddenAgentSession, "session-of-nobody-0001", apitest.SightHidden, "ZNOPE")
 	return strings.NewReplacer(pairs...)
 }

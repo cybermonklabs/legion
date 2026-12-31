@@ -58,6 +58,10 @@ func (p sightPlanter) plantMembersAgents() {
 	}
 	p.plantSearches()
 	p.plantCommandBar(issue)
+	for sandbox, session := range map[string]string{sightMovedSandbox: sightUUIDSession, sightLeftSandbox: sightBothUUIDSession} {
+		p.exec("a move of a session that worked on HIDDEN", `insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
+			values ($1, $2, 'box@project.iam.gserviceaccount.com', $3::uuid, clock_timestamp() + interval '1 hour')`, session, apitest.SightControl, sandbox)
+	}
 }
 
 func (p sightPlanter) plantAgentsWork(session string, issue sightSeeded) {
@@ -102,6 +106,7 @@ func (p sightPlanter) plantAgentsWork(session string, issue sightSeeded) {
 		"actor": map[string]any{"kind": "session", "id": session},
 		"body":  `{"plan":"A plan.` + p.f.Plant("planted90handoff", "a handoff by that agent", issue.Key) + `"}`,
 	}), http.StatusCreated, "planted90handoff")
+	p.keep("handoff", handoff.ID)
 	p.callHandoff(issue.Key, handoff.ID)
 	document, _ := p.wrote("the agent's document", p.signed(http.MethodPost, on+"/artifacts", map[string]any{
 		"name": "planted90document.md", "content": "# Draft\n\nA draft." + p.f.Plant("planted90draft", "the text of a document by that agent", issue.Key) + "\n",
@@ -231,9 +236,9 @@ func (p sightPlanter) plantGuest() {
 	p.t.Helper()
 	const email = "planted55guest@example.com"
 	testserver.SeedMember(p.t, p.tour.Database, p.f.Rig.Deps, email, "restricted", apitest.SightHidden)
-	p.f.Plant("planted55guest", "the address of a limited member whose one project is HIDDEN", "people")
+	p.f.PlantOf("person", "planted55guest", "the address of a limited member whose one project is HIDDEN", "people")
 	if p.exec("the guest's name", `update people set name = $2 where email = $1`, email, "Hidden words planted55name") {
-		p.f.Plant("planted55name", "the name of that member", "people")
+		p.f.PlantOf("person", "planted55name", "the name of that member", "people")
 	}
 }
 

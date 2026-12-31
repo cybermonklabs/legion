@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
@@ -21,6 +23,8 @@ type sightPlanter struct {
 	t    *testing.T
 	tour *testserver.RouteTour
 	f    *testserver.SightFixture
+	kept *[]sightKept
+	pins map[string][]string
 }
 
 type sightSeeded struct {
@@ -42,7 +46,7 @@ type sightSeeded struct {
 func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) (hub apitest.ProjectFixture, routed sightRouted) {
 	t.Helper()
 	nameSightRecipients(tour, f)
-	p := sightPlanter{t: t, tour: tour, f: f}
+	p := sightPlanter{t: t, tour: tour, f: f, kept: &[]sightKept{}, pins: map[string][]string{}}
 	p.plantConversation()
 	p.plantHandoff()
 	p.plantNearCopy()
@@ -66,7 +70,39 @@ func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFix
 		f.SeenMore = append(f.SeenMore, moved)
 	}
 	testserver.AwaitBackgroundWrites(t, tour.Served)
+	routed.kept, routed.pins = *p.kept, p.pins
 	return hub, routed
+}
+
+type sightKept struct {
+	method, pattern, path, key string
+	body                       map[string]any
+}
+
+func (k sightKept) send(t *testing.T, handler http.Handler) *httptest.ResponseRecorder {
+	t.Helper()
+	encoded, err := json.Marshal(k.body)
+	if err != nil {
+		t.Fatalf("encode the body of %s: %v", k.path, err)
+	}
+	request := httptest.NewRequest(k.method, k.path, strings.NewReader(string(encoded)))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", apitest.SightOutsider)
+	request.Header.Set(contracts.IdempotencyKeyHeader, k.key)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+func (p sightPlanter) keepRefusal(what, word string, kept sightKept) {
+	p.t.Helper()
+	kept.key = uuid.NewString()
+	refused := kept.send(p.t, p.f.Rig.Handler)
+	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), word) {
+		p.t.Errorf("seed %s, refused to the outsider while HIDDEN is public: %d %.400s, want a 409 that holds %s", what, refused.Code, refused.Body.String(), word)
+		return
+	}
+	*p.kept = append(*p.kept, kept)
 }
 
 func (p sightPlanter) plantReasoning(hub apitest.ProjectFixture) {

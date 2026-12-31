@@ -29,10 +29,11 @@ type sightLeak struct{ route, field, reader string }
 const (
 	sightOnHidden = "(on HIDDEN) "
 	sightLater    = "(after the writes) "
+	sightKeptSaid = "(kept from before) "
 )
 
 func (l sightLeak) asked() string {
-	for _, place := range []string{sightOnHidden, sightLater} {
+	for _, place := range []string{sightOnHidden, sightLater, sightKeptSaid} {
 		if strings.HasPrefix(l.field, place) {
 			return l.route + " " + place
 		}
@@ -58,12 +59,18 @@ type sightJudge struct {
 	searching sync.Mutex
 	searched  map[string]map[string]bool
 	steps     map[string]string
+	own       map[string]map[string]bool
+	echoed    map[string]bool
+	strict    bool
+	decided   []sightDecided
+	let       map[sightDecided]map[string]bool
 }
 
 func newSightJudge(t *testing.T, f *testserver.SightFixture) *sightJudge {
 	t.Helper()
 	j := &sightJudge{t: t, f: f, markers: f.HiddenMarkers(), known: map[sightLeak]bool{}, found: map[sightLeak]string{},
-		asked: map[string]map[string]bool{}, seen: map[string]map[string]bool{}, kinds: map[string]map[string]bool{}, proving: map[string]bool{}, shown: map[string]map[string]bool{}, searched: map[string]map[string]bool{}, steps: map[string]string{}}
+		asked: map[string]map[string]bool{}, seen: map[string]map[string]bool{}, kinds: map[string]map[string]bool{}, proving: map[string]bool{}, shown: map[string]map[string]bool{}, searched: map[string]map[string]bool{}, steps: map[string]string{},
+		own: map[string]map[string]bool{}, echoed: map[string]bool{}, strict: sightStrict(t), decided: readSightDecided(t), let: map[sightDecided]map[string]bool{}}
 	j.witnesses = slices.DeleteFunc(slices.Clone(j.markers), func(marker string) bool { return marker == apitest.SightHidden })
 	lines, err := os.ReadFile(sightKnownLeaksFile)
 	if err != nil {
@@ -80,6 +87,15 @@ func newSightJudge(t *testing.T, f *testserver.SightFixture) *sightJudge {
 		j.known[sightLeak{cells[0], cells[1], cells[2]}] = true
 	}
 	return j
+}
+
+func (j *sightJudge) unmounted(line string) {
+	j.t.Helper()
+	if j.strict {
+		j.t.Errorf("the server no longer mounts a row of the walk: %s", line)
+	} else {
+		fmt.Println("UNMOUNTED\t" + line)
+	}
 }
 
 func (j *sightJudge) searches(reader, target string) {
@@ -115,6 +131,40 @@ func (j *sightJudge) pastOwnSearches(route core.ApiRouteForTest, reader, body st
 	return string(rest)
 }
 
+func (j *sightJudge) pastDescribed(route core.ApiRouteForTest, body string) string {
+	var answer any
+	if !strings.HasSuffix(route.Pattern, "/priorities") || json.Unmarshal([]byte(body), &answer) != nil {
+		return body
+	}
+	var walk func(value any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case []any:
+			for _, entry := range value {
+				walk(entry)
+			}
+		case map[string]any:
+			description, _ := value["description"].(string)
+			references, _ := value["description_references"].([]any)
+			for _, entry := range references {
+				reference, _ := entry.(map[string]any)
+				if ref, _ := reference["ref"].(string); ref != "" && len(sightHeldBy(description, nil, []string{strings.TrimPrefix(ref, "dispatch://")})) > 0 {
+					reference["ref"] = ""
+				}
+			}
+			for _, inner := range value {
+				walk(inner)
+			}
+		}
+	}
+	walk(answer)
+	rest, err := json.Marshal(answer)
+	if err != nil {
+		j.t.Fatalf("write the rest of %s: %v", body, err)
+	}
+	return string(rest)
+}
+
 func sightRouteName(route core.ApiRouteForTest) string { return route.Method + " " + route.Pattern }
 
 func noteSight(into map[string]map[string]bool, name, value string) {
@@ -126,6 +176,12 @@ func noteSight(into map[string]map[string]bool, name, value string) {
 
 func (j *sightJudge) leak(route core.ApiRouteForTest, field, reader, evidence string) {
 	leak := sightLeak{sightRouteName(route), j.place + field, reader}
+	for _, kind := range sightTellingKinds {
+		if one := (sightDecided{kind, leak.route, leak.field}); slices.Contains(j.decided, one) {
+			j.lets(one, reader)
+			return
+		}
+	}
 	if held, found := j.found[leak]; !found || !strings.HasPrefix(held, "planted") && strings.HasPrefix(evidence, "planted") {
 		j.found[leak] = evidence
 	}
@@ -133,22 +189,69 @@ func (j *sightJudge) leak(route core.ApiRouteForTest, field, reader, evidence st
 
 func (j *sightJudge) answer(route core.ApiRouteForTest, reader string, call apitest.SightCall, response *httptest.ResponseRecorder) {
 	j.t.Helper()
-	body := j.pastOwnSearches(route, reader, pastSentProject(j.t, sightRouteName(route), call, response))
+	body := j.pastDescribed(route, j.pastOwnSearches(route, reader, pastSentProject(j.t, sightRouteName(route), call, response)))
+	body = j.pastDecided(route, reader, call, j.pastEchoes(route, reader, call, response, body))
 	leaks := apitest.SightLeaks(body, j.markers, call)
 	if len(leaks) == 0 {
 		return
 	}
 	written := call
 	written.Sent = append(slices.Clone(call.Sent), j.f.Typed...)
+	var held []string
+	for _, leak := range leaks {
+		if !slices.Contains(held, leak.Marker) {
+			held = append(held, leak.Marker)
+		}
+	}
+	plain := sightUnmarked(body)
+	if plain != body {
+		held = j.markers
+	}
 	unwritten := map[string]bool{}
-	for _, leak := range apitest.SightLeaks(body, j.markers, written) {
+	for _, leak := range apitest.SightLeaks(plain, held, written) {
 		unwritten[leak.Field] = true
 	}
 	for _, leak := range leaks {
-		if unwritten[leak.Field] || !sightTexts.MatchString(leak.Field) {
-			j.leak(route, sightStableField(leak.Field), reader, fmt.Sprintf("%s\t%s", leak.Marker, call.Target))
+		if unwritten[leak.Field] || !sightIsText(route, leak.Field) {
+			j.leak(route, sightStableField(leak.Field), reader, fmt.Sprintf("%s\t%s\t%.160q", leak.Marker, call.Target, leak.Text))
 		}
 	}
+}
+
+func sightIsText(route core.ApiRouteForTest, field string) bool {
+	named := field == "targets[].name" || field == "items[].name"
+	return sightTexts.MatchString(field) || named && strings.HasSuffix(route.Pattern, "/reference-targets")
+}
+
+var sightMarks = strings.NewReplacer("<mark>", "", "</mark>", "")
+
+func sightUnmarked(body string) string {
+	var answer any
+	if !strings.Contains(body, "mark>") && !strings.Contains(body, `mark\u003e`) || json.Unmarshal([]byte(body), &answer) != nil {
+		return body
+	}
+	var walk func(value any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			for name, inner := range value {
+				if text, worded := inner.(string); worded && name == "snippet" {
+					value[name] = sightMarks.Replace(text)
+				}
+				walk(inner)
+			}
+		case []any:
+			for _, inner := range value {
+				walk(inner)
+			}
+		}
+	}
+	walk(answer)
+	rest, err := json.Marshal(answer)
+	if err != nil {
+		return body
+	}
+	return string(rest)
 }
 
 var sightTexts = regexp.MustCompile(`(^|\.)(\(body\)|body|reply_body|text|markdown|href|content|snippet|excerpt|quote|title|description|value|note|question|reason)$`)
@@ -157,9 +260,11 @@ var (
 	sightNames       = regexp.MustCompile(`^([A-Z][A-Z0-9]*-\d+|.*[0-9a-f]{8}-[0-9a-f]{4}-.*|session-.*|\d+)$`)
 	sightOfTheCaller = regexp.MustCompile(`^write_recipients\.event_ids|^advice\.your_open_asks|session_writes_since_human$`)
 
-	sightIndex = regexp.MustCompile(`\[\d+\]`)
-	sightTimes = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)`)
-	sightID    = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+	sightIndex        = regexp.MustCompile(`\[\d+\]`)
+	sightNested       = regexp.MustCompile(`(content\[\]\.){2,}`)
+	sightTimes        = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)`)
+	sightNobodysIssue = regexp.MustCompile(`ZNOPE-\d+`)
+	sightID           = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 )
 
 func sightStableField(field string) string {
@@ -170,7 +275,7 @@ func sightStableField(field string) string {
 			segments[at] = "*" + segment[len(name):]
 		}
 	}
-	return strings.Join(segments, ".")
+	return sightNested.ReplaceAllString(strings.Join(segments, "."), "content[].")
 }
 
 func (j *sightJudge) status(route core.ApiRouteForTest, reader string, call apitest.SightCall, member, response *httptest.ResponseRecorder, nobodys func() *httptest.ResponseRecorder) {
@@ -200,7 +305,8 @@ func taken(response *httptest.ResponseRecorder) bool {
 }
 
 func (j *sightJudge) bare(response *httptest.ResponseRecorder) string {
-	return sightID.ReplaceAllString(sightTimes.ReplaceAllString(j.f.NobodysText(response.Body.String()), "<time>"), "<id>")
+	text := sightNobodysIssue.ReplaceAllString(j.f.NobodysText(response.Body.String()), "ZNOPE-1")
+	return sightID.ReplaceAllString(sightTimes.ReplaceAllString(text, "<time>"), "<id>")
 }
 
 func (j *sightJudge) tells(route core.ApiRouteForTest, reader string, call apitest.SightCall, response, nobodys *httptest.ResponseRecorder) {
@@ -212,6 +318,12 @@ func (j *sightJudge) tells(route core.ApiRouteForTest, reader string, call apite
 	here, there := sightFlat(j.bare(response)), sightFlat(j.bare(nobodys))
 	for _, side := range []map[string]string{here, there} {
 		maps.DeleteFunc(side, func(field, _ string) bool { return sightOfTheCaller.MatchString(field) })
+	}
+	if session, mark := strings.CutPrefix(call.Target, "/api/v2/me/marks/agent/"); mark && j.own[reader][sightOwnMark+session] {
+		for _, side := range []map[string]string{here, there} {
+			delete(side, "pinned")
+			delete(side, "pinned_at")
+		}
 	}
 	differs := map[string]string{}
 	for _, side := range []map[string]string{here, there} {
@@ -346,6 +458,19 @@ func (j *sightJudge) step(name, step string, call apitest.SightCall, response *h
 	}
 }
 
+func (j *sightJudge) leaks() []string { return j.finds("LEAK", j.strict) }
+
+func (j *sightJudge) finds(word string, known bool) []string {
+	var finds []string
+	for leak, evidence := range j.found {
+		if known || !j.known[leak] {
+			finds = append(finds, word+"\t"+leak.String()+"\t"+evidence)
+		}
+	}
+	slices.Sort(finds)
+	return finds
+}
+
 func (j *sightJudge) report(routes map[string]core.ApiRouteForTest) {
 	j.t.Helper()
 	for _, key := range slices.Sorted(maps.Keys(j.steps)) {
@@ -360,15 +485,8 @@ func (j *sightJudge) report(routes map[string]core.ApiRouteForTest) {
 			j.t.Errorf("%q proves nothing: it is refused to the member, and sightRefusedSteps does not name it: %s", key, refusal)
 		}
 	}
-	var leaks []string
-	for leak, evidence := range j.found {
-		if !j.known[leak] {
-			leaks = append(leaks, "LEAK\t"+leak.String()+"\t"+evidence)
-		}
-	}
-	slices.Sort(leaks)
-	if len(leaks) > 0 {
-		j.t.Errorf("%d leaks that %s does not list (route, field, reader, what it shows, the call):\n%s", len(leaks), sightKnownLeaksFile, strings.Join(leaks, "\n"))
+	if leaks := j.leaks(); len(leaks) > 0 {
+		j.t.Errorf("%d leaks that %s does not list, or any leak in the strict form (route, field, reader, what it shows, the call):\n%s", len(leaks), sightKnownLeaksFile, strings.Join(leaks, "\n"))
 	}
 	for _, name := range slices.Sorted(maps.Keys(j.proving)) {
 		reason, exempt := sightWriteReasons[name]

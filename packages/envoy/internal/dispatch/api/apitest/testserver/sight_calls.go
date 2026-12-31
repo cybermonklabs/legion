@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,20 +16,37 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var sightProjectNames = map[string]string{apitest.SightSeen: "Seen", apitest.SightHidden: "Hidden", "EMPTY": "Empty"}
 
 func (f *SightFixture) HiddenMarkers() []string {
-	markers := []string{apitest.SightHidden, f.Hidden.Document, f.Hidden.Ask, f.Hidden.Comment, f.Hidden.Message, f.Hidden.Result,
-		f.HiddenSession, f.HiddenFile}
-	if f.HiddenHandoff != "" {
-		markers = append(markers, f.HiddenHandoff)
+	issues, ids := f.hiddenIDs()
+	return slices.Concat([]string{apitest.SightHidden}, issues, ids, f.WalkMarkers)
+}
+
+func (f *SightFixture) hiddenIDs() (issues, ids []string) {
+	for kind, planted := range f.PlantedIDs {
+		if kind == "issue" {
+			issues = append(issues, planted...)
+		} else {
+			ids = append(ids, planted...)
+		}
 	}
-	for _, planted := range f.PlantedIDs {
-		markers = append(markers, planted...)
+	issues = append(issues, f.Hidden.Issue, f.HiddenChild)
+	ids = append(ids, f.Hidden.Document, f.Hidden.Ask, f.Hidden.Comment, f.Hidden.Message, f.Hidden.Result, f.HiddenFile, f.HiddenHandoff, f.HiddenSession,
+		f.DriveValues["nearCopy"], f.DriveValues["broadcast"], f.DriveValues["definition"])
+	unset := func(id string) bool { return id == "" }
+	return slices.DeleteFunc(issues, unset), slices.DeleteFunc(ids, unset)
+}
+
+func SightReadHeaders(route core.ApiRouteForTest) []map[string]string {
+	trees := map[string]string{texttrees.Header: "1"}
+	if !strings.HasSuffix(route.Pattern, "/text") {
+		return []map[string]string{trees}
 	}
-	return append(append(markers, f.Hidden.Issue, f.HiddenChild), f.WalkMarkers...)
+	return []map[string]string{trees, {texttrees.Header: "1", "Dispatch-Asks": "1"}}
 }
 
 func (f *SightFixture) valuesAt(of apitest.ProjectFixture) map[string]string {
@@ -102,6 +120,11 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 		if parsed, err := url.ParseQuery(query); err == nil {
 			for _, named := range parsed {
 				values = append(values, named...)
+				if route.Pattern == "/api/v1/references" || route.Pattern == "/api/v2/references" {
+					for _, value := range named {
+						values = append(values, strings.TrimPrefix(value, "dispatch://"))
+					}
+				}
 			}
 		}
 		calls = append(calls, apitest.SightCall{Target: path + "?" + query, Sent: values})
@@ -163,12 +186,27 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 		return []string{url.Values{"read": {"/api/v1/comments/" + of.Comment, "/api/v1/issues/" + of.Issue + "/summary"}}.Encode()}
 	case strings.HasSuffix(pattern, "/reference-rows"), strings.HasSuffix(pattern, "/reference-row-count"):
 		return []string{apitest.ReferenceRowsQuery("dispatch://"+of.Issue, "header").Encode()}
+	case pattern == "/api/v1/references", pattern == "/api/v2/references":
+		return []string{url.Values{"to": {"dispatch://" + of.Issue}}.Encode(), url.Values{"from": {"dispatch://" + of.Issue}}.Encode()}
+	case pattern == "/api/v1/references/questions":
+		return []string{url.Values{"kind": {"artifact"}, "id": {of.Document}}.Encode(), url.Values{"kind": {"ask"}, "id": {of.Ask}}.Encode()}
+	case strings.HasSuffix(pattern, "/reference-targets"):
+		return []string{url.Values{"ref": {"dispatch://" + of.Issue, "dispatch://" + of.Issue + "/comment/" + of.Comment}}.Encode()}
+	case strings.HasSuffix(pattern, "/block-links"):
+		document := "dispatch://" + of.Key + "/artifact/" + f.Lookup(`select slug from artifacts where id::text = $1`, of.Document)
+		return []string{url.Values{"from": {document}, "to": {"dispatch://" + of.Issue + "/spec"}}.Encode()}
 	case strings.HasSuffix(pattern, "/handoffs/bodies"):
 		handoff := uuid.NewString()
 		if of.Key == apitest.SightHidden {
 			handoff = f.HiddenHandoff
 		}
 		return []string{"ids=" + handoff}
+	case strings.HasSuffix(pattern, "/agents/known"), strings.HasSuffix(pattern, "/known-sessions"):
+		session := "session-of-nobody"
+		if of.Key == apitest.SightHidden {
+			session = f.HiddenSession
+		}
+		return []string{"id=" + session}
 	case strings.HasSuffix(pattern, "/projects/{key}/results"):
 		return []string{"commit=" + apitest.HeadCommit}
 	case strings.HasSuffix(pattern, "/projects/{key}/related"):
@@ -188,6 +226,10 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 }
 
 func (f *SightFixture) Serve(route core.ApiRouteForTest, call apitest.SightCall, login string) *httptest.ResponseRecorder {
+	return f.serveWith(route, call, login, nil)
+}
+
+func (f *SightFixture) serveWith(route core.ApiRouteForTest, call apitest.SightCall, login string, headers map[string]string) *httptest.ResponseRecorder {
 	var request *http.Request
 	key := ""
 	if route.Method == http.MethodGet {
@@ -200,6 +242,9 @@ func (f *SightFixture) Serve(route core.ApiRouteForTest, call apitest.SightCall,
 		request.Header.Set("Prefer", core.RecipientPreference)
 	}
 	request.Header.Set("X-Dispatch-User", login)
+	for name, value := range headers {
+		request.Header.Set(name, value)
+	}
 	response := httptest.NewRecorder()
 	f.Rig.Handler.ServeHTTP(response, request)
 	if echoed := response.Header().Values(contracts.IdempotencyKeyHeader); key != "" && len(echoed) == 1 && echoed[0] == key {

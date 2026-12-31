@@ -50,6 +50,8 @@ func nameSightRecipients(tour *testserver.RouteTour, f *testserver.SightFixture)
 type sightRouted struct {
 	above, visible, below, waiting sightSeeded
 	past                           map[string]*sightPast
+	kept                           []sightKept
+	pins                           map[string][]string
 }
 
 func (p sightPlanter) hiddenSession(session string, topics ...string) {

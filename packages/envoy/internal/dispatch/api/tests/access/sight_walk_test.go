@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -48,7 +49,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/credentials/capabilities":                     "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v2/dashboard-builds":                             "the builds of the page that the server hands out, no project's row",
 	"GET /api/v1/dashboard/builds":                             "the builds of the page that the server hands out, no project's row",
-	"GET /api/v1/definitions/{id}/stream":                      "it says something only while a model looks up a word of the caller's own; its definitions stand in /me/definitions, which this walk reads",
 	"GET /api/v2/definitions/{id}/stream":                      "it says something only while a model looks up a word of the caller's own; its definitions stand in /me/definitions, which this walk reads",
 	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v2/going-actions":                                "the tools of the command bar, no project's row",
@@ -72,7 +72,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/me/push":                                      "whether the caller's own browser takes pushes, no project's row",
 	"GET /api/v2/me/push":                                      "whether the caller's own browser takes pushes, no project's row",
 	"GET /api/v2/me/signins":                                   "the caller's own sign-ins and devices, no project's row",
-	"GET /api/v1/members":                                      "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED before anything is read, and a member is a person, no project's row",
 	"GET /api/v2/members":                                      "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED before anything is read, and a member is a person, no project's row",
 	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests; TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject withholds the issue of a private project there",
 	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed: numbers, commits and times of pull requests and why GitHub refused one, no issue and no title",
@@ -89,7 +88,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/projects/{key}/outside-task-grants":           "the path project's own proven daemon's alone: every person, the control viewer among them, is refused 403 RUN_REPORT_FORBIDDEN before anything is read (gateRunReport); TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants uses that daemon as the control and holds a grant withheld from it once the grant's source project is private",
 	"GET /api/v1/projects/{key}/privacy-state":                 "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
 	"GET /api/v2/projects/{key}/privacy-state":                 "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
-	"GET /api/v1/reference-row-count":                          "the number of rows of /reference-rows, which this walk reads; TestReferencedByRouteAnswersEachSurfacesPages holds the two together",
 	"GET /api/v2/reference-row-count":                          "the number of rows of /reference-rows, which this walk reads; TestReferencedByRouteAnswersEachSurfacesPages holds the two together",
 	"GET /api/v2/related-check-stats":                          "how often the search for near work ran for the one project that the call names, in numbers",
 	"GET /api/v1/related-checks":                               "how often the search for near work ran for the one project that the call names, in numbers",
@@ -132,48 +130,86 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 	return empty
 }
 
-// TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part8 walk every row that the server
+// TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part12 walk every row that the server
 // mounts but its test hooks. The data holds HIDDEN, a project that was public, was used by its
-// member and by the outsider, and then turned private, with a word of its own planted in every text;
-// and SEEN, a public project whose things touch hidden ones. Then:
+// member and by the outsider, and then turned private, with a word of its own planted in every
+// text; and SEEN, a public project whose things touch hidden ones. Then:
 //
 //   - every GET row is read at HIDDEN's rows and at visible ones as the readers who do not see
-//     HIDDEN: the outsider and the restricted member, who are not on its list; the member's agent for
-//     SEEN, their agent whose token lists no project and their personal token; and two callers without
-//     a person, the shared token and a service account. No answer holds a
-//     planted word, an id or a key of HIDDEN beyond what the call itself sent, none is an error where
-//     the member gets an answer, and none differs from the answer at names that nobody holds;
-//   - a GET row proves this only where the member gets a planted word or a planted id from it. Every
-//     other row stands in sightBlindExempt with its reason: it reads no row of a project, or the test
-//     named there covers it. sightKinds names the kinds of hidden entry that a list gives the member,
-//     so a kind that the data no longer reaches fails too, sightShownAt names for every planted word a
-//     row that shows it to the member, and sightUnreadOptions each option of a row that no call reads;
+//     HIDDEN: the outsider and the restricted member, who are not on its list; the member's agent
+//     for SEEN, their agent whose token lists no project and their personal token; the shared
+//     token, which has no person; and the outsider's agent whose token names HIDDEN, although its
+//     person does not see it. No answer holds a planted word, an id or a key of HIDDEN beyond what
+//     the call itself sent, none is an error where the member gets an answer, and none differs from
+//     the answer at names that nobody holds;
+//   - a GET row proves this only where the member gets a planted word or a planted id from it.
+//     Every other row stands in sightBlindExempt with its reason: it reads no row of a project, or
+//     the test named there covers it. sightKinds names the kinds of hidden entry that a list gives
+//     the member, so a kind that the data no longer reaches fails too, sightShownAt names for every
+//     planted word a row that shows it to the member, and sightUnreadOptions each option of a row
+//     that no call reads;
 //   - where a row's class or its caller rule refuses the outsider or the restricted member, the
 //     refusal is the one of a row that nobody holds;
 //   - writes on visible things that touch hidden ones go out as the member first and then as the
 //     others, and are held in the same way. Here too the member's answer has to show a planted word
 //     or id, or sightWriteReasons says what it holds instead; a step that the member cannot take
-//     stands in sightRefusedSteps, and a write that no step sends in sightUnsentWrites. Writes on HIDDEN itself are refused, an
-//     agent's too whose token names HIDDEN while its person does not see it. A direct message to an
-//     agent of HIDDEN is taken as one to an id that nobody holds is, and its sender sees no answer.
+//     stands in sightRefusedSteps, and a write that no step sends in sightUnsentWrites. Writes on
+//     HIDDEN itself are refused, an agent's too whose token names HIDDEN while its person does not
+//     see it. A direct message to an agent of HIDDEN is taken as one to an id that nobody holds is,
+//     and its sender sees no answer.
 //
-// Three things show and are no leak: the id of a session that works on HIDDEN and follows something
-// visible, an address of HIDDEN that somebody typed into a visible text, and the words that
-// a reader searched for, in their own answers alone. What the outsider wrote in HIDDEN while it was
-// public is HIDDEN's.
+// Reads go out with the headers of the web app, which bring a second copy of every text as a tree.
+// Writes on visible things go out as the member, the outsider, the restricted member and the agent
+// for SEEN; the personal token, the agent without a list and the shared token write nothing there
+// yet.
+//
+// A service account is answered as in production, where the server lists accounts: one that is on
+// no list gets the same 401 from every row, and sightListedRoutes says what one on a list gets of
+// HIDDEN from the rows that its list opens. A server without any such list answers every account
+// like the shared token, whose lines are on the list of leaks.
+//
+// What may show is of three sorts, and sight_passes_test.go holds the last two:
+//
+//   - three things that are no leak: the id of a session that works on HIDDEN and follows something
+//     visible, an address of HIDDEN that somebody typed into a visible text, and the words that a
+//     reader searched for, in their own answers alone. What the outsider wrote in HIDDEN while it
+//     was public is HIDDEN's;
+//   - a key that the reader has already, on the rows that sightEchoes names: the issue's key or the
+//     document's address that this very request held, in the words of its refusal, and the project,
+//     topic or agent that stands in the reader's own token, session, mark or question. What an
+//     earlier request of the same reader held passes nothing;
+//   - what is decided: testdata/sight_decided.tsv names a kind, a route and a field in each line,
+//     and sightDecisions what each kind lets through and where that was decided. Only a value of
+//     the kind passes, so a title, a text or an issue's key in the same field is a leak. A field
+//     that nobody has decided does not go there. The kinds open and counted are for what an answer
+//     as a whole tells, below: it holds no word and no id. Open is what a team still repairs, so each
+//     part prints it as OPEN and counts it.
+//
+// A 429 or a 5xx is no answer, and near the time limit of the test binary the server's own checks
+// give up: the part stops there. Whatever ends a part early, it fails as NOT COMPLETE with the number
+// of its rows that it walked, names each row and write that it did NOT REACH, and prints what it
+// found as SEEN and not as LEAK; a part that walked them all prints WALKED.
 //
 // What is open today stands in testdata/sight_known_leaks.tsv, one line for each route, field and
-// reader. A field in brackets is what the answer as a whole tells: (status 400) where the member gets
-// a 2xx, (tells) total where total differs from the answer at names that nobody holds. A field that
-// begins with (after the writes) or (on HIDDEN) is found by a step of the writes, which run in a part
-// of their own, so each line belongs to one part and that part alone says GONE. A leak without
-// a line fails; a line without its leak is printed as GONE and fails nothing.
+// reader. A field in brackets is what the answer as a whole tells: (status 400) where the member
+// gets a 2xx, (tells) total where total differs from the answer at names that nobody holds. A field
+// that begins with (after the writes), (on HIDDEN) or (kept from before) is found by a step of the
+// writes, which run in a part of their own, so each line belongs to one part and that part alone
+// says GONE.
 //
-// The route list alone deals the rows to sightWalkParts parts. All writes of one route run in one
-// part, and so do the reads of the caller's own rows and the writes that make them, so that the part
-// knows whether a known leak is gone; the parts with many writes take fewer rows (sightTurns). Reads
-// go out three at a time: the database gives the server four connections, and a handler that holds
-// one may wait for a second.
+// The walk has two forms. In the ordinary one a leak without a line fails, and a line without its
+// leak is printed as GONE and fails nothing, as is a decided field or an echo that lets nothing
+// through any more. What a table or a step says of a row that the server no longer mounts is printed
+// as UNMOUNTED, unless that row alone showed the member a planted word: then the walk fails. With
+// DISPATCH_SIGHT_WALK=strict in the environment every leak fails, the known ones too, and so does
+// a decided field or an echo that the part asked for in vain, and whatever is UNMOUNTED. Both print
+// DECIDED for each decided field, with the number of readers that it let through.
+//
+// The route list deals the rows to sightWalkParts parts, the longest by a table. All writes of one
+// route run in one part, and so do the reads of the caller's own rows and the writes that make
+// them, so that the part knows whether a known leak is gone; the searches have a part of their own,
+// and the parts with many writes take fewer rows (sightTurns). Reads go out three at a time: the
+// database gives the server four connections, and a handler that holds one may wait for a second.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1(t *testing.T) { holdSightWalkPart(t) }
 
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart2(t *testing.T) { holdSightWalkPart(t) }
@@ -190,6 +226,14 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart7(t *testing.T) { holdS
 
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart8(t *testing.T) { holdSightWalkPart(t) }
 
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart9(t *testing.T) { holdSightWalkPart(t) }
+
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart10(t *testing.T) { holdSightWalkPart(t) }
+
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart11(t *testing.T) { holdSightWalkPart(t) }
+
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart12(t *testing.T) { holdSightWalkPart(t) }
+
 // sightWalkTests is the sight walk's parts in their order, which testPartOf holds to
 // sightWalkParts.
 func sightWalkTests() []func(*testing.T) {
@@ -202,6 +246,10 @@ func sightWalkTests() []func(*testing.T) {
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart6,
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart7,
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart8,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart9,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart10,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart11,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart12,
 	}
 }
 
@@ -219,20 +267,20 @@ func sightRunReportRow(route core.ApiRouteForTest) bool {
 
 // holdSightWalkPart takes its part's place from the running test's name among the parts
 // (sightWalkTests, testPartOf), seeds the walk's tour, server, database and fixture, deals every
-// row its server lists to the parts (sightWalkDeal), walks the rows dealt to its part in the
-// order the server lists them, and holds them to the deal: the server lists every row it mounts,
-// the deal deals each row to exactly one part and leaves no part empty (dealProblems), the last
-// part holds the search, related and own rows in the server's order and the parts before it the rest
-// in the server's order, both versions of a row in one part (sightDealShape), each report row is a
-// listed row, the server lists the three run report GET rows and the workflow row, and the part
-// walks or leaves out as a test hook every row dealt to it, walks each report row dealt to it,
-// witnesses each run report GET row dealt to it and reads HIDDEN's workflow where that row is
-// dealt to it.
+// row its server lists to the parts (sightWalkDeal), walks the rows dealt to its part in the order
+// the server lists them, and holds them to the deal: the server lists every row it mounts, the deal
+// deals each row to exactly one part and leaves no part empty (dealProblems), a row that has a part
+// of its own is in it, and each part holds its rows in the server's order and both versions of a
+// row (sightDealShape), each report row is a listed row, the server lists the three run report GET
+// rows and the workflow row, and the part walks or leaves out as a test hook every row dealt to it,
+// walks each report row dealt to it, witnesses each run report GET row dealt to it and reads
+// HIDDEN's workflow where that row is dealt to it.
 func holdSightWalkPart(t *testing.T) {
 	t.Parallel()
 	part := testPartOf(t, sightWalkParts, sightWalkTests())
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-	w := &sightWalk{t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}}
+	w := &sightWalk{t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}, heard: map[string]bool{}}
+	t.Cleanup(func() { w.end(part) })
 	var seenChild, reportIssue string
 	var seenHub apitest.ProjectFixture
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), func(f *testserver.SightFixture) {
@@ -264,6 +312,7 @@ func holdSightWalkPart(t *testing.T) {
 	openSightWindow(tour)
 	w.f, w.judge = f, newSightJudge(t, f)
 	w.admit()
+	w.listSessions()
 	logRowSecurity(t, tour)
 	routes := testserver.ServedRoutes(f.Rig.Served)
 	mounted := len(api.ServerRouteIndexForTest(f.Rig.Served)) + len(api.ServerRouteIndexV2ForTest(f.Rig.Served))
@@ -291,7 +340,8 @@ func holdSightWalkPart(t *testing.T) {
 	if problems := sightDealShape(dealt, names, routes); len(problems) != 0 {
 		t.Fatalf("the shape of the deal: %s", strings.Join(problems, "; "))
 	}
-	for _, name := range dealt[part] {
+	w.dealt = dealt[part]
+	for _, name := range w.dealt {
 		mine[name] = true
 	}
 	unlisted, reportsHere := maps.Clone(reportPaths), map[string]bool{}
@@ -325,8 +375,43 @@ func holdSightWalkPart(t *testing.T) {
 	for _, table := range []map[string]string{sightBlindExempt, sightKinds, sightWriteReasons, sightUnsentWrites} {
 		for _, name := range slices.Sorted(maps.Keys(table)) {
 			if _, held := w.routes[name]; !held {
-				t.Errorf("sightBlindExempt, sightKinds, sightWriteReasons or sightUnsentWrites names %s, which the server does not mount", name)
+				w.judge.unmounted("sightBlindExempt, sightKinds, sightWriteReasons or sightUnsentWrites names " + name)
 			}
+		}
+	}
+	for name, route := range w.routes {
+		_, listed := sightListedRoutes[name]
+		if opens := core.CallerKindFactsOfForTest(route.Caller.Kind).Services != core.ServiceListNoneForTest; opens != listed {
+			t.Errorf("a list of service accounts opens %s: %t, and sightListedRoutes names it: %t", name, opens, listed)
+		}
+	}
+	for name := range sightListedRoutes {
+		if _, held := w.routes[name]; !held {
+			w.judge.unmounted("sightListedRoutes names " + name)
+		}
+	}
+	for word, home := range sightShownAt {
+		if after, route, late := strings.Cut(home, ": "); late {
+			home = route
+			if in, err := strconv.Atoi(strings.TrimPrefix(after, "after the writes of part ")); err != nil || in < 1 || in > sightWalkParts {
+				t.Errorf("sightShownAt places %q %s, want after the writes of a part from 1 to %d", word, after, sightWalkParts)
+			}
+		}
+		if _, held := w.routes[home]; !held {
+			t.Errorf("sightShownAt names %s for %q, which the server does not mount", home, word)
+		}
+	}
+	for form := range sightHeavyRows {
+		if !slices.ContainsFunc(names, func(name string) bool { return sightVersionless(name) == form }) {
+			w.judge.unmounted("sightHeavyRows names " + form)
+		}
+	}
+	for name, in := range sightWriteParts {
+		if _, held := w.routes[name]; !held {
+			w.judge.unmounted("sightWriteParts names " + name)
+		}
+		if in < 1 || in > sightWalkParts {
+			t.Errorf("sightWriteParts names %s in part %d, want a part from 1 to %d", name, in, sightWalkParts)
 		}
 	}
 	walked, hooks, reportReads, reportRows, workflowReads := 0, 0, 0, 0, 0
@@ -340,11 +425,13 @@ func holdSightWalkPart(t *testing.T) {
 		if !mine[name] {
 			continue
 		}
+		w.walked, w.last = walked+hooks, name
 		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
 			hooks++
 			continue
 		}
 		walked++
+		w.accounts(route)
 		w.refusals(route)
 		if route.Method == http.MethodGet || answersEveryBrowserItsRule(route) || sightWalkWant(route, apitest.SightRestricted, true) || sightWalkWant(route, apitest.SightOutsider, true) {
 			visits.Add(route)
@@ -398,9 +485,14 @@ func holdSightWalkPart(t *testing.T) {
 			workflowReads++
 		}
 	}
+	w.walked, w.last = walked+hooks, "its writes"
 	w.walkWrites(part, seenHub)
+	w.sound("its last requests")
+	w.ended = true
 	w.judge.words(part, mine)
+	w.judge.passed(w.routes, mine)
 	w.judge.report(w.routes)
+	w.everyoneHeard()
 	for name, here := range reportsHere {
 		if _, unwalked := reportPaths[name]; here && unwalked {
 			t.Errorf("part %d of %d missed the report row %s dealt to it", part+1, sightWalkParts, name)

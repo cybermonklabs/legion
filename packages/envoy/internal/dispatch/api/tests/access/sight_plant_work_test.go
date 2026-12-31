@@ -48,6 +48,10 @@ func (p sightPlanter) plantNearCopy() {
 	if _, wrote := p.wrote("a refused near copy", refused, http.StatusConflict, words...); !wrote {
 		return
 	}
+	for _, pattern := range []string{"/api/v1/issues", "/api/v2/issues"} {
+		p.keepRefusal("a filing that repeats a hidden issue", "planted06neartitle", sightKept{method: http.MethodPost, pattern: pattern, path: pattern, body: map[string]any{
+			"project": apitest.SightHidden, "title": "Astrolabe calibration drifts after a reseat in HIDDEN", "spec": apitest.DuplicateSpecAstrolabe}})
+	}
 	p.wrote("a new title of the issue a near copy repeats", p.as("alice", http.MethodPatch, "/api/v1/issues/"+original.Key, map[string]any{
 		"title": "The astrolabe of HIDDEN." + p.f.Plant("planted06original", "the present title of the issue that a refused near copy repeats", "an issue of HIDDEN"),
 	}), http.StatusOK, "planted06original")
@@ -133,8 +137,8 @@ func (p sightPlanter) plantDeploy() {
 	p.t.Helper()
 	if p.exec("a deploy of HIDDEN's repository", `insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by)
 		values ($1, 'planted58program', $2, now(), 'route', 'https://deploys.example/planted58url', '{"kind":"user","id":"alice"}')`, sightWindowRepo, apitest.HeadCommit) {
-		p.f.Plant("planted58program", "the program of a deploy of "+sightWindowRepo+", the repository of HIDDEN-1's pull request", "deploys")
-		p.f.Plant("planted58url", "the address of that deploy", "deploys")
+		p.f.PlantOf("repository", "planted58program", "the program of a deploy of "+sightWindowRepo+", the repository of HIDDEN-1's pull request", "deploys")
+		p.f.PlantOf("repository", "planted58url", "the address of that deploy", "deploys")
 	}
 }
 
@@ -144,17 +148,17 @@ func (p sightPlanter) plantWindow() {
 		(repo, number, head, kind, source, source_id, event_at, decided_at, verdict, changed, holders, mergeable)
 		values ($1, 17, 'planted59head', 'issue_link', 'dispatch', 'planted59source', '2026-12-07T10:00:00Z', '2026-12-07T10:00:05Z',
 			'held', true, '[{"number": 18, "head": "planted59holder"}]', 'MERGEABLE')`, sightWindowRepo) {
-		p.f.Plant("planted59head", "the head of HIDDEN-1's pull request in a merge window decision", "merge_window_events")
-		p.f.Plant("planted59source", "the event that the decision answers", "merge_window_events")
-		p.f.Plant("planted59holder", "the head of the pull request that holds it", "merge_window_events")
+		p.f.PlantOf("repository", "planted59head", "the head of HIDDEN-1's pull request in a merge window decision", "merge_window_events")
+		p.f.PlantOf("repository", "planted59source", "the event that the decision answers", "merge_window_events")
+		p.f.PlantOf("repository", "planted59holder", "the head of the pull request that holds it", "merge_window_events")
 	}
 	p.call("GET /api/v2/merge-window/decisions", "/api/v2/merge-window/decisions", url.Values{"repo": {sightWindowRepo}, "day": {"2026-12-07"}})
 	p.exec("the main branch of HIDDEN's repository", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, $3, now() + interval '1 hour')`, sightWindowRepo, apitest.HeadCommit, []string{checknames.MergeWindowCheck})
 	if p.exec("the merge queue of HIDDEN's repository", `insert into merge_window_queues (repo, read_at, entries) values ($1, now() + interval '1 hour', $2::jsonb)`, sightWindowRepo,
 		`[{"number":17,"position":1,"head":"planted59queued","group":"planted59group","state":"AWAITING_CHECKS"}]`) {
-		p.f.Plant("planted59queued", "the head of a pull request in the merge queue of HIDDEN's repository", "merge_window_queues")
-		p.f.Plant("planted59group", "the head of its group in that queue", "merge_window_queues")
+		p.f.PlantOf("repository", "planted59queued", "the head of a pull request in the merge queue of HIDDEN's repository", "merge_window_queues")
+		p.f.PlantOf("repository", "planted59group", "the head of its group in that queue", "merge_window_queues")
 	}
 	p.call("GET /api/v1/merge-window/repos/{owner}/{name}/tail", "/api/v1/merge-window/repos/"+sightWindowRepo+"/tail", nil)
 }

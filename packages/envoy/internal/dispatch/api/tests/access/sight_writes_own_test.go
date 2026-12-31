@@ -3,8 +3,11 @@
 package access_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,7 +29,7 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	trees := map[string]string{texttrees.Header: "1"}
 	send := func(as sightCaller, step, method, pattern, path string, body map[string]any, pair bool, sent ...string) *httptest.ResponseRecorder {
 		w.t.Helper()
-		sent = append(sent, cited)
+		sent = append(sightHeldBy(path, body, sent), cited)
 		return w.try(as, "", sightWrite{step: step, method: method, pattern: pattern, path: path, body: body, headers: trees, sent: sent, pair: pair})
 	}
 	ask := func(step, method, pattern, path string, body map[string]any) *httptest.ResponseRecorder {
@@ -62,11 +65,20 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	}
 
 	const checks = "/api/v2/me/capability-checks"
-	check := func(step, command string, targets map[string]string, policy map[string]any, both bool) {
+	check := func(step, command string, targets map[string]string, policy map[string]any, both bool) *httptest.ResponseRecorder {
 		w.t.Helper()
-		send(writer, step, post, checks, checks, map[string]any{"command": command, "targets": targets, "policy": policy}, both, named...)
+		return send(writer, step, post, checks, checks, map[string]any{"command": command, "targets": targets, "policy": policy}, both, named...)
 	}
-	check("may I close the visible issue over a hidden child", "dispatch_issue_update", map[string]string{"issue": visible}, map[string]any{"status": "done"}, false)
+	const closing = "may I close the visible issue over a hidden child"
+	over := check(closing, "dispatch_issue_update", map[string]string{"issue": visible}, map[string]any{"status": "done"}, false)
+	if alone := w.issueAlone(); alone != "" && !writer.seesHidden() {
+		beside := w.send(writer, sightWrite{step: closing, method: post, path: checks, headers: trees,
+			body: map[string]any{"command": "dispatch_issue_update", "targets": map[string]string{"issue": alone}, "policy": map[string]any{"status": "done"}}})
+		renamed := httptest.NewRecorder()
+		renamed.WriteHeader(beside.Code)
+		_, _ = renamed.WriteString(strings.ReplaceAll(beside.Body.String(), alone, visible))
+		w.judge.tells(w.routes[post+" "+checks], writer.who, apitest.SightCall{Target: checks + " (" + closing + ", beside one with nothing hidden near it)"}, over, renamed)
+	}
 	check("may I rename the hidden issue", "dispatch_issue_update", map[string]string{"issue": above}, map[string]any{"title": "Renamed"}, true)
 	check("may I put the visible issue below a hidden one", "dispatch_issue_update", map[string]string{"issue": visible, "parent": above}, nil, true)
 	check("may I answer a hidden comment", "dispatch_comment", map[string]string{"reply_to": w.f.Hidden.Comment}, map[string]any{"body": "Yes."}, true)
@@ -122,9 +134,10 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	boxed := writer
 	boxed.agent = &testserver.TourCaller{Token: boxToken, Broker: box}
 	send(boxed, "a move of the own box session", post, "/api/v2/session-moves", "/api/v2/session-moves", map[string]any{"sandbox_uid": uuid.NewString(), "registration_proof": proof}, false)
-	user := model.Actor{Kind: "user", ID: "alice"}
+	user, topic := model.Actor{Kind: "user", ID: "alice"}, contracts.LegacyDispatchIssueSubject(above, ">")
+	noteSight(w.judge.own, writer.who, sightOwnTopic+topic)
 	request := testserver.SeedUnsubscribeEvent(w.t, w.tour.Database, core.IssueOwnerForTest(above), "subscription.removed", user, model.SubscriptionRemovedEventPayload{
-		SessionID: boxSession, By: user, Topics: []string{contracts.LegacyDispatchIssueSubject(above, ">")}}, time.Time{})
+		SessionID: boxSession, By: user, Topics: []string{topic}}, time.Time{})
 	const unsubscribe = "/api/v2/agents/{session_id}/unsubscribe-requests"
 	sessions := strings.Replace(unsubscribe, "{session_id}", boxSession, 1)
 	send(boxed, "the requests to the own session to leave a hidden issue", http.MethodGet, unsubscribe, sessions, nil, false)
@@ -138,15 +151,42 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 			ask("an own earlier token that lists HIDDEN changed", patch, tokens+"/{id}", tokens+"/"+past.tokens[at], map[string]any{"scopes": []string{model.ScopePerson}})
 			ask("an own earlier token that lists HIDDEN deleted", remove, tokens+"/{id}", tokens+"/"+past.tokens[at], nil)
 		}
-		push := v + "/me/push-subscriptions"
-		w.try(writer, "", sightWrite{step: "an own push address", method: post, pattern: push, path: push, body: apitest.PushTestBody(apitest.PushTestEndpoint, "Phone"), headers: map[string]string{"Origin": apitest.TestServerURL}})
-		ask("the own push address removed", remove, push+"/{id}", push+"/"+apitest.PushTestEndpointID, nil)
 		ask("an own GitHub account removed", remove, v+"/me/github-account", v+"/me/github-account", nil)
 	}
+	const push = "/api/v2/me/push-subscriptions"
+	w.try(writer, "", sightWrite{step: "an own push address", method: post, pattern: push, path: push, body: apitest.PushTestBody(apitest.PushTestEndpoint, "Phone"), headers: map[string]string{"Origin": apitest.TestServerURL}})
+	ask("the own push address removed", remove, push+"/{id}", push+"/"+apitest.PushTestEndpointID, nil)
 	ask("an own sign-in ended", post, "/api/v1/signins/{id}/revoke", "/api/v1/signins/"+uuid.NewString()+"/revoke", map[string]any{})
 	ask("an own sign-in ended", remove, "/api/v2/me/signins/{id}", "/api/v2/me/signins/"+uuid.NewString(), nil)
 	ask("an own machine login ended", post, "/api/v1/machine-logins/{id}/revoke", "/api/v1/machine-logins/"+uuid.NewString()+"/revoke", map[string]any{})
 	ask("an own machine login ended", remove, "/api/v2/machine-logins/{id}", "/api/v2/machine-logins/"+uuid.NewString(), nil)
+}
+
+func sightHeldBy(path string, body map[string]any, ids []string) []string {
+	text := path
+	for _, value := range body {
+		if file, raw := value.([]byte); raw {
+			text += " " + string(file)
+		} else if encoded, err := json.Marshal(value); err == nil {
+			text += " " + string(encoded)
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+		return !regexp.MustCompile(regexp.QuoteMeta(id) + `(\D|$)`).MatchString(text)
+	})
+}
+
+func (w *sightWalk) issueAlone() string {
+	w.t.Helper()
+	created := w.send(sightCaller{login: "alice"}, sightWrite{step: "a visible issue alone", method: http.MethodPost, path: "/api/v1/issues",
+		body: map[string]any{"project": apitest.SightSeen, "title": "A visible issue with nothing hidden near it", "force": true}})
+	key := sightMadeAt(created, "key")
+	if key == "" {
+		w.t.Errorf("seed a visible issue with nothing hidden near it: %d %.300s", created.Code, created.Body.String())
+		return ""
+	}
+	w.alice("the status of the issue alone", http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "todo"})
+	return key
 }
 
 func (w *sightWalk) walkOwn() {

@@ -27,6 +27,8 @@ func (p sightPlanter) plantConversation() {
 		"capabilities": []string{"aside", "btw", "steer"}, "state": "live", "last_seen": time.Now().UnixMilli(),
 	})
 	p.tour.Listener.Mu.Unlock()
+	// The server shows the messages of a session that is tied to nobody to no reader, the member included.
+	p.exec("the tie of the hidden agent to the member", `insert into session_owners (session_id, login) values ($1, $2)`, session, apitest.SightControl)
 	p.f.Plant("planted05sessiontitle", "the title of the hidden agent's session", "the listener's session list (route_roster)")
 
 	message, sent := p.wrote("alice's message to the hidden agent", p.as("alice", http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
@@ -136,7 +138,9 @@ func (p sightPlanter) plantPast(login, who string, base int) {
 			}
 		}
 		target := "/api/v2/me/marks/" + kind + "/" + id
-		p.wrote(what, p.as(login, http.MethodPatch, target, body), http.StatusOK)
+		if _, wrote := p.wrote(what, p.as(login, http.MethodPatch, target, body), http.StatusOK); wrote && kind == "agent" {
+			p.pins[login] = append(p.pins[login], id)
+		}
 		if !slices.ContainsFunc(p.f.WalkCalls[marked], func(call apitest.SightCall) bool { return call.Target == target }) {
 			p.f.WalkCalls[marked] = append(p.f.WalkCalls[marked], apitest.SightCall{Target: target, Sent: []string{kind, id}, Held: id})
 		}
@@ -351,6 +355,12 @@ func (p sightPlanter) plantPublicActs() (acted, undone apitest.ProjectFixture) {
 	act("planted87handoff", "recorded a handoff", http.MethodPost, on+"/handoffs/"+apitest.SightHandoffPhase, map[string]any{"body": `{"plan":"A visible plan."}`}, created)
 	act("planted88moved", "moved the issue", http.MethodPatch, on, map[string]any{"status": "in_progress"}, http.StatusOK)
 	act("planted89claimed", "claimed the issue", http.MethodPost, on+"/claim", nil, http.StatusOK)
+	for _, claim := range []sightKept{
+		{method: http.MethodPost, pattern: "/api/v1/issues/{key}/claim", path: on + "/claim"},
+		{method: http.MethodPut, pattern: "/api/v2/issues/{key}/claim", path: strings.Replace(on, "/api/v1/", "/api/v2/", 1) + "/claim"},
+	} {
+		p.keepRefusal("a claim of the visible issue that a hidden agent holds", "planted89claimed", claim)
+	}
 	return acted, undone
 }
 

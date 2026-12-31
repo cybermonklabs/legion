@@ -43,6 +43,7 @@ go_test(
         "design_gate_changes_hooks_test.go",
         "document_socket_heartbeat_test.go",
         "handler_errors_test.go",
+        "hidden_target_repeats_test.go",
         "iap_socket_test.go",
         "identity_cache_test.go",
         "lists_of_hidden_projects_test.go",
@@ -71,6 +72,7 @@ go_test(
         "private_project_document_removal_test.go",
         "private_project_document_socket_test.go",
         "private_project_documents_test.go",
+        "private_project_handoffs_test.go",
         "private_project_rig_test.go",
         "private_project_short_ids_test.go",
         "private_project_sweep_test.go",
@@ -87,10 +89,12 @@ go_test(
         "session_use_packet_helpers_test.go",
         "session_use_request_test.go",
         "session_use_test.go",
+        "sight_accounts_test.go",
         "sight_fixture_test.go",
         "sight_judge_test.go",
         "sight_meaning_test.go",
         "sight_named_rows_test.go",
+        "sight_passes_test.go",
         "sight_plant_agents_test.go",
         "sight_plant_conversations_test.go",
         "sight_plant_followers_test.go",
@@ -122,7 +126,10 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/access/access_test.tsv",  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(
-        ["testdata/**"],
+        [
+            "testdata/**",
+            "test_membership/sight_walk_*/*",
+        ],
         allow_empty = True,
     ) + API_DATA,  # keep
     deadline = 300,  # keep

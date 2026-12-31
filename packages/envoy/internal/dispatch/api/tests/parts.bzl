@@ -110,6 +110,7 @@ def _part(
         env = {},
         env_inherit = [],
         files = None,
+        parallel = None,
         pattern = None,
         plain = False,
         services = ["postgres_dispatch"],
@@ -123,6 +124,7 @@ def _part(
         env = dict(_ENV, **env),
         env_inherit = env_inherit,
         files = files,
+        parallel = parallel,
         pattern = pattern,
         plain = plain,
         services = services,
@@ -146,9 +148,12 @@ _NO_DATABASE = {
 # other package the part ends at 60 s.
 _PARTS = {
     "access_cases_test": _part(
-        ["access_cases"],
+        ["access_cases", "sight_walk"],
         limit = _limit("medium", "long", 900),
         check = _SKIPS_CHECK,
+        parallel = 4,
+        plain = True,
+        tags = ["cpu:6", "resources:memory:4000"],
     ),
     "architecture_notes_test": _part(
         ["architecture_notes"],
@@ -185,6 +190,14 @@ _PARTS = {
         ["capability_matrix_posts"],
         check = _SKIPS_CHECK,
         tags = ["resources:memory:9600"],
+    ),
+    "ci_failures_test": _part(
+        ["ci_failures"],
+        check = _SKIPS_CHECK,
+    ),
+    "child_views_test": _part(
+        ["child_views"],
+        check = _SKIPS_CHECK,
     ),
     "contracts_test": _part(
         ["contracts"],
@@ -227,6 +240,14 @@ _PARTS = {
             "git",
         ],
     ),
+    "issue_create_scope_test": _part(
+        ["issue_create_scope"],
+        check = _SKIPS_CHECK,
+    ),
+    "independent_attestation_test": _part(
+        ["independent_attestation"],
+        check = _SKIPS_CHECK,
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],
@@ -246,6 +267,10 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
+    "managing_close_test": _part(
+        ["managing_close"],
+        check = _SKIPS_CHECK,
+    ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
     # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
     # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
@@ -254,6 +279,10 @@ _PARTS = {
     "openapi_invocations_test": _part(["openapi_invocations"], **_NO_DATABASE),
     "personal_tokens_test": _part(
         ["personal_tokens"],
+        check = _SKIPS_CHECK,
+    ),
+    "plan_deliveries_test": _part(
+        ["plan_deliveries"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
@@ -308,6 +337,14 @@ _PARTS = {
             "postgresql",
             "source_tree",
         ],
+    ),
+    "task_take_races_test": _part(
+        ["task_take_races"],
+        check = _SKIPS_CHECK,
+    ),
+    "task_custody_test": _part(
+        ["task_custody"],
+        check = _SKIPS_CHECK,
     ),
     "unreadable_rows_test": _part(
         ["unreadable_rows"],
@@ -391,6 +428,7 @@ _PARTS = {
         ["issue_list_filters"],
         check = _SKIPS_CHECK,
         plain = True,
+        tags = _MEMORY + ["cpu:4"],
     ),
     "issue_list_in_one_project_test": _part(
         ["issue_list_gathering_in_one_project"],
@@ -567,7 +605,7 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         args = [
             "-test.run",
             pattern,
-        ],
+        ] + (["-test.parallel", str(part.parallel)] if part.parallel else []),
         case_caps = "//bazel/casecap/fragments:%s/%s.tsv" % (native.package_name(), name) if capped else None,
         check = part.check,
         data = data or None,

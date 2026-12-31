@@ -17,20 +17,55 @@ type SightCall struct {
 	Short  bool
 	File   bool
 	Held   string
+	Body   map[string]any
 }
 
-type SightLeak struct{ Field, Marker string }
+type SightLeak struct{ Field, Marker, Text string }
+
+// SightText is body and, where its JSON escapes a character, what its strings and names say once they
+// are decoded: an escape inside a marker hides it from a search of the body alone.
+func SightText(body string) string {
+	var decoded any
+	if !strings.Contains(body, `\u`) && !strings.Contains(body, `\/`) || json.Unmarshal([]byte(body), &decoded) != nil {
+		return body
+	}
+	text := []string{body}
+	var walk func(value any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			for name, inner := range value {
+				text = append(text, name)
+				walk(inner)
+			}
+		case []any:
+			for _, inner := range value {
+				walk(inner)
+			}
+		case string:
+			text = append(text, value)
+		}
+	}
+	walk(decoded)
+	return strings.Join(text, "\n")
+}
 
 func SightLeaks(body string, markers []string, call SightCall) []SightLeak {
-	markers = HeldMarkers(markers, call, body)
+	markers = HeldMarkers(markers, call, SightText(body))
 	if len(markers) == 0 {
 		return nil
 	}
 	var leaks []SightLeak
+	clean := map[string]bool{}
 	add := func(field, text string) {
-		for _, marker := range HeldMarkers(markers, call, text) {
-			if leak := (SightLeak{Field: field, Marker: marker}); !slices.Contains(leaks, leak) {
-				leaks = append(leaks, leak)
+		if clean[text] {
+			return
+		}
+		held := HeldMarkers(markers, call, text)
+		clean[text] = len(held) == 0
+		for _, marker := range held {
+			if !slices.ContainsFunc(leaks, func(leak SightLeak) bool { return leak.Field == field && leak.Marker == marker }) {
+				leaks = append(leaks, SightLeak{Field: field, Marker: marker, Text: text})
 			}
 		}
 	}
@@ -103,7 +138,7 @@ func HeldMarkers(markers []string, call SightCall, body string) []string {
 	slices.SortFunc(longestFirst, longest)
 	for _, sent := range longestFirst {
 		if sent != SightHidden && slices.ContainsFunc(present, func(marker string) bool { return strings.Contains(sent, marker) }) {
-			body = withoutEcho(body, sent)
+			body = WithoutEcho(body, sent)
 		}
 	}
 	slices.SortStableFunc(present, longest)
@@ -120,8 +155,8 @@ func HeldMarkers(markers []string, call SightCall, body string) []string {
 	return held
 }
 
-// withoutEcho takes sent out of body where it stands by itself: in HIDDEN-12 the sent HIDDEN-1 is no echo.
-func withoutEcho(body, sent string) string {
+// WithoutEcho takes sent out of body where it stands by itself: in HIDDEN-12 the sent HIDDEN-1 is no echo.
+func WithoutEcho(body, sent string) string {
 	continues := func(char byte) bool {
 		return char >= '0' && char <= '9' || char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
 	}

@@ -131,7 +131,9 @@ func (w *sightWalk) answers(writer sightCaller) {
 			at := v + "/asks/" + asked
 			ask("a follow of the hidden agent's question", put, v+"/asks/{id}/followers/{session_id}", at+"/followers/"+own, nil)
 			ask("the end of that follow", remove, v+"/asks/{id}/followers/{session_id}", at+"/followers/"+own, nil)
-			ask("a word of the question looked up", post, v+"/definitions", v+"/definitions", map[string]any{"ask_id": asked, "words": []string{"way"}})
+			if !first {
+				ask("a word of the question looked up", post, v+"/definitions", v+"/definitions", map[string]any{"ask_id": asked, "words": []string{"way"}})
+			}
 			ask("the question reworded by the model", post, v+"/asks/{id}/rewrites", at+"/rewrites", nil)
 			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 			ask("the question reworded as told", post, v+"/asks/{id}/instructed-rewrites", at+"/instructed-rewrites", map[string]any{"instructions": "Make it shorter."})

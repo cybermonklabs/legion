@@ -34,6 +34,7 @@ func (w *sightWalk) refusals(route core.ApiRouteForTest) {
 			}
 			w.judge.searches(reader.who, call.Target)
 			response := w.f.Serve(route, call, reader.login)
+			w.sound(name)
 			w.judge.answer(route, reader.who, call, response)
 			if rule && !apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
 				w.t.Errorf("%s at %s as %s answered %d %.600s, want its caller rule's refusal, %s", name, call.Target, reader.who,
@@ -68,7 +69,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 	name := sightRouteName(route)
 	_, bearer := w.f.WalkReadAs[name]
 	_, exempt := sightBlindExempt[name]
-	readers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.service}
+	readers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing}
 	if bearer {
 		readers = readers[:2]
 	}
@@ -80,39 +81,55 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 	}
 	type asking struct {
 		call                apitest.SightCall
+		headers             map[string]string
 		atHidden            bool
 		member, hiddenAgent *httptest.ResponseRecorder
-		answers, nobodys    []*httptest.ResponseRecorder
+		answers             []*httptest.ResponseRecorder
+		nobodys             []**httptest.ResponseRecorder
 	}
 	var asked []*asking
 	var requests []func()
 	targets := map[string]bool{}
-	for _, of := range append([]apitest.ProjectFixture{w.f.Hidden}, w.visible...) {
-		for _, call := range w.f.Calls(route, of) {
-			if targets[call.Target] {
-				continue
-			}
-			targets[call.Target] = true
-			nobodysCall := w.f.NobodysCall(call)
-			one := &asking{call: call, atHidden: of == w.f.Hidden && nobodysCall.Target != call.Target,
-				answers: make([]*httptest.ResponseRecorder, len(readers)), nobodys: make([]*httptest.ResponseRecorder, len(readers))}
-			asked = append(asked, one)
-			requests = append(requests, func() { one.member = w.f.ServeReadControl(w.t, route, call) })
-			if !bearer {
-				requests = append(requests, func() { one.hiddenAgent = w.read(w.hiddenAgent, route, call) })
-			}
-			for at, reader := range readers {
-				if one.atHidden && reader.login != "" && (answersEveryBrowserItsRule(route) || sightWalkWant(route, reader.login, true)) {
+	for _, headers := range testserver.SightReadHeaders(route) {
+		clear(targets)
+		nobodys := make([]map[string]**httptest.ResponseRecorder, len(readers))
+		for _, of := range append([]apitest.ProjectFixture{w.f.Hidden}, w.visible...) {
+			for _, call := range w.f.Calls(route, of) {
+				if targets[call.Target] {
 					continue
 				}
-				requests = append(requests, func() { one.answers[at] = w.read(reader, route, call) })
-				if one.atHidden {
-					requests = append(requests, func() { one.nobodys[at] = w.read(reader, route, nobodysCall) })
+				targets[call.Target] = true
+				nobodysCall := w.f.NobodysCall(call)
+				one := &asking{call: call, headers: headers, atHidden: of == w.f.Hidden && nobodysCall.Target != call.Target,
+					answers: make([]*httptest.ResponseRecorder, len(readers)), nobodys: make([]**httptest.ResponseRecorder, len(readers))}
+				asked = append(asked, one)
+				requests = append(requests, func() { one.member = w.f.ServeReadControl(w.t, route, call, headers) })
+				if !bearer {
+					requests = append(requests, func() { one.hiddenAgent = w.read(w.hiddenAgent, route, call, headers) })
+				}
+				for at, reader := range readers {
+					if one.atHidden && reader.login != "" && (answersEveryBrowserItsRule(route) || sightWalkWant(route, reader.login, true)) {
+						continue
+					}
+					requests = append(requests, func() { one.answers[at] = w.read(reader, route, call, headers) })
+					if one.atHidden {
+						if nobodys[at] == nil {
+							nobodys[at] = map[string]**httptest.ResponseRecorder{}
+						}
+						answer, asked := nobodys[at][nobodysCall.Target]
+						if !asked {
+							answer = new(*httptest.ResponseRecorder)
+							nobodys[at][nobodysCall.Target] = answer
+							requests = append(requests, func() { *answer = w.read(reader.atNobodys(), route, nobodysCall, headers) })
+						}
+						one.nobodys[at] = answer
+					}
 				}
 			}
 		}
 	}
 	sideBySide(requests)
+	w.sound(name)
 	answered, last := 0, ""
 	unread := map[string]string{}
 	for _, option := range w.f.Options(route) {
@@ -144,15 +161,17 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			reader := readers[at]
 			w.judge.answer(route, reader.who, one.call, response)
 			if one.nobodys[at] != nil {
-				w.judge.tells(route, reader.who, one.call, response, one.nobodys[at])
+				w.judge.tells(route, reader.who, one.call, response, *one.nobodys[at])
 			}
-			if reader.personless && response.Code < http.StatusInternalServerError {
+			if reader.refusedElsewhere && response.Code < http.StatusInternalServerError {
 				continue
 			}
 			if exempt && (response.Code == http.StatusForbidden || response.Code == http.StatusNotFound) {
 				continue
 			}
-			nobodys := func() *httptest.ResponseRecorder { return w.read(reader, route, w.f.NobodysCall(one.call)) }
+			nobodys := func() *httptest.ResponseRecorder {
+				return w.read(reader, route, w.f.NobodysCall(one.call), one.headers)
+			}
 			if w.f.NobodysCall(one.call).Target == one.call.Target {
 				nobodys = nil
 			}
@@ -171,7 +190,7 @@ func (w *sightWalk) ownSearches(route core.ApiRouteForTest, readers []sightCalle
 	w.t.Helper()
 	path := w.f.Path(route, w.f.Hidden, false)
 	for _, reader := range readers {
-		if reader.personless {
+		if reader.refusedElsewhere {
 			continue
 		}
 		words := "the own words of " + reader.who
@@ -227,7 +246,6 @@ var sightKinds = map[string]string{
 	"GET /api/v1/people/{login}/nodes":      "comment constraint lens lens_block risk",
 	"GET /api/v1/reference-reads":           "doc file",
 	"GET /api/v2/reference-reads":           "doc file",
-	"GET /api/v1/reference-rows":            "attached_to blocked_by child_of mentions part_of session",
 	"GET /api/v2/reference-rows":            "attached_to blocked_by child_of mentions part_of session",
 	"GET /api/v1/reference-targets":         "block comment issue",
 	"GET /api/v2/reference-targets":         "block comment issue",
@@ -302,7 +320,7 @@ func (w *sightWalk) histories(route core.ApiRouteForTest) {
 func (w *sightWalk) telemetry(route core.ApiRouteForTest) {
 	w.t.Helper()
 	path := strings.Replace(route.Pattern, "{key}", apitest.SightSeen, 1)
-	for _, reader := range []sightCaller{w.member, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.service} {
+	for _, reader := range []sightCaller{w.member, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared} {
 		w.tour.EventStore.Take()
 		w.send(reader, sightWrite{step: "the board", method: http.MethodGet, path: path})
 		named := slices.DeleteFunc(w.tour.EventStore.Take(), func(statement string) bool { return !strings.Contains(statement, apitest.SightHidden) })
@@ -327,9 +345,12 @@ func sightKindsOf(body string, holds func(string) bool) map[string]bool {
 		case []any:
 			for _, entry := range value {
 				if object, held := entry.(map[string]any); held {
-					encoded, err := json.Marshal(object)
 					for _, name := range []string{"kind", "type"} {
-						if kind, named := object[name].(string); err == nil && named && holds(string(encoded)) {
+						kind, named := object[name].(string)
+						if !named || kinds[kind] {
+							continue
+						}
+						if encoded, err := json.Marshal(object); err == nil && holds(string(encoded)) {
 							kinds[kind] = true
 						}
 					}
@@ -337,8 +358,10 @@ func sightKindsOf(body string, holds func(string) bool) map[string]bool {
 				walk(entry)
 			}
 		case map[string]any:
-			for _, inner := range value {
-				walk(inner)
+			for name, inner := range value {
+				if !strings.HasSuffix(name, "_tree") {
+					walk(inner)
+				}
 			}
 		}
 	}
