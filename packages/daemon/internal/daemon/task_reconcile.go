@@ -1237,7 +1237,6 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 type missedStopScan struct {
 	through int64
 	took    bool
-	left    bool
 	stopped bool
 }
 
@@ -1254,8 +1253,8 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		return err
 	}
 	scan.through = through
-	held, took, left := local.StoppedBy != "", scan.took, scan.left
-	defer func() { scan.took, scan.left = took, left }()
+	held, took := local.StoppedBy != "", scan.took
+	defer func() { scan.took = took }()
 	settle := func() error {
 		current, err := q.readTaskIssue(ctx, "read the issue after taking an event it missed", snapshot.Issue)
 		if err != nil {
@@ -1284,7 +1283,6 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		life := *event.Lifecycle
 		switch {
 		case life.Change.Resumed || life.Change.OwnTodo:
-			left = true
 			if !took && !held {
 				continue
 			}
@@ -1301,7 +1299,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 				return err
 			}
 			took = false
-		case (!held || left || !life.Issue.StatusChanged || !life.Change.Parked) && taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change):
+		case taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change):
 			q.work.log.Info("issue worker: a stop the worker missed is taken at its own event", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
 			if _, err := q.applyLifecycleEventShown(ctx, missedEventSnapshot(snapshot, life.Issue), snapshot, life.Hint, life.Change, life.Issue); err != nil {
@@ -1310,10 +1308,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			if err := settle(); err != nil {
 				return err
 			}
-			left = left && !life.Change.Parked
 			scan.stopped = true
-		case life.Issue.StatusChanged && !intake.TaskIssueParked(life.Issue.Status):
-			left = true
 		}
 	}
 	return nil
