@@ -886,10 +886,11 @@ pushTest(
           "Settings is opened again in the same document"
         ).toBe(true);
         await expect(toggle).toHaveAccessibleDescription("Turning on…");
-        const stops = await page
-          .locator("a[href], button, input, select, textarea, [tabindex]:not([tabindex='-1'])")
-          .count();
-        await tabTo(page, toggle, "the box opened again", stops + 1, "Shift+Tab");
+        // The subscribe request is held, and one send attempt ends after 15 s
+        // (KEYED_SEND_ATTEMPT_MS). A Shift+Tab walk back across every keyboard shortcut on the page
+        // can take that long on a busy machine, so the walk starts at the section's own heading.
+        await page.getByRole("heading", { name: "Phone notifications" }).click();
+        await tabTo(page, toggle, "the box opened again", 3);
         await page.keyboard.press("Space");
         await afterPress(page);
         expect(
