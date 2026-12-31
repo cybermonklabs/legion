@@ -461,9 +461,10 @@ func (s *Server) WriteEnvoyError(w http.ResponseWriter, r *http.Request, err err
 		return
 	}
 	if errors.Is(err, envoy.ErrUnavailable) {
-		accesslog.ClosedByClient(w, err)
-		s.Log().Warn("dispatch: the Envoy listener did not answer",
-			append([]any{"operation", RouteName(r.Context()), "code", apicode.EnvoyUnavailable.Name()}, apirefusal.LogFields(err)...)...)
+		if !accesslog.ClosedByClient(w, err) {
+			s.Log().Warn("dispatch: the Envoy listener did not answer",
+				append([]any{"operation", RouteName(r.Context()), "code", apicode.EnvoyUnavailable.Name()}, apirefusal.LogFields(err)...)...)
+		}
 		WriteError(w, r, apicode.EnvoyUnavailable, listenerUnansweredMessage)
 		return
 	}
