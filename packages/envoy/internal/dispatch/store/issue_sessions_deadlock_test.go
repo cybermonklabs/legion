@@ -927,3 +927,12 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		t.Logf("negative control 3 failed as required (two-statement recompute in case (vi)): %s", diff)
 	})
 }
+
+func storeOrphanReplay(t *testing.T, phase string, run func() error) error {
+	t.Helper()
+	started := time.Now()
+	defer func() {
+		t.Logf("STORE_ORPHAN_PHASE case=%q phase=%s n=1 seconds=%.9f", t.Name(), phase, time.Since(started).Seconds())
+	}()
+	return run()
+}
