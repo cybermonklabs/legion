@@ -354,15 +354,20 @@ class PackagePartsStepTest(BuildAndTestStep):
             if step.get("if", "").startswith("always()") and step.get("name") != "Stop isolated test Docker":
                 self.assertIn(f"steps.{first['id']}.outcome != 'failure'", step["if"])
         outcomes = ("success", "skipped", "failure", "cancelled", "")
-        for plan in outcomes:
-            for workers in outcomes:
-                for parts in ("", '["other"]'):
-                    with self.subTest(plan=plan, workers=workers, parts=parts):
-                        ran = self.step(first["name"], self.temp, LEGION_PLAN_RESULT=plan,
-                                        LEGION_PART_RESULT=workers, LEGION_PACKAGE_PARTS=parts,
-                                        LEGION_RUN_BUILD_SERVICE="true")
-                        expected = plan == "success" and workers == ("success" if parts else "skipped")
-                        self.assertEqual(expected, ran.returncode == 0, ran.stdout + ran.stderr)
+        for one_job in ("", "false", "true"):
+            for plan in outcomes:
+                for workers in outcomes:
+                    for parts in ("", '["other"]'):
+                        with self.subTest(one_job=one_job, plan=plan, workers=workers, parts=parts):
+                            # One job: prepare-packages' `if` was false, so neither a plan nor a worker ran, and no
+                            # plan gave a build-service switch.
+                            alone = one_job == "true" and not parts
+                            ran = self.step(first["name"], self.temp, LEGION_ONE_JOB=one_job, LEGION_PLAN_RESULT=plan,
+                                            LEGION_PART_RESULT=workers, LEGION_PACKAGE_PARTS=parts,
+                                            LEGION_RUN_BUILD_SERVICE="" if alone else "true")
+                            planned = "skipped" if alone else "success"
+                            expected = plan == planned and workers == ("success" if parts else "skipped")
+                            self.assertEqual(expected, ran.returncode == 0, ran.stdout + ran.stderr)
 
     def test_every_job_of_a_planned_run_needs_the_plans_build_service_switch(self):
         # GitHub drops a job output that a mask would change. Without the plan's switch a job would
@@ -577,6 +582,28 @@ class PackagePartsStepTest(BuildAndTestStep):
         self.assertIn('The package plan lost its workers: ["layout","web","other"]', ran.stdout)
         self.assertFalse((runner / "affected-targets.txt").exists())
 
+    def test_one_job_selects_every_required_test_without_a_plan(self):
+        # A stand-in for the comparison base's selector: the plan is what this test is about.
+        workspace = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
+        (workspace / ".github/scripts").mkdir(parents=True)
+        (workspace / ".github/scripts/ci-required.py").write_text("print('//:selected_test')\n")
+        skipped = dict(LEGION_PLAN_RESULT="skipped", LEGION_PART_RESULT="skipped")
+        for given, error in ((dict(skipped, LEGION_ONE_JOB="true"), None),
+                             (dict(skipped, LEGION_ONE_JOB="false"), "Expected a successful plan"),
+                             (dict(skipped, LEGION_ONE_JOB=""), "Expected a successful plan")):
+            with self.subTest(**given):
+                runner = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
+                ran = self.step("Select affected targets with bazel-diff", runner, LEGION_PACKAGE_PARTS="",
+                                GITHUB_WORKSPACE=str(workspace), GITHUB_ENV=str(runner / "env"), **given)
+                self.assertEqual(error is None, ran.returncode == 0, ran.stdout + ran.stderr)
+                if error is None:
+                    self.assertIn("//:selected_test\n", (runner / "affected-targets.txt").read_text())
+                    self.assertEqual(f"LEGION_SELECTION_COMPLETE={self.environment['TESTED_SHA']}\n",
+                                     (runner / "env").read_text())
+                else:
+                    self.assertIn(f"::error::{error}", ran.stdout)
+                    self.assertFalse((runner / "affected-targets.txt").exists())
+
     def test_an_empty_selection_cannot_skip_the_check_against_the_workers(self):
         runner = self.collector()
         (runner / "affected-targets.txt").write_text("")
@@ -761,14 +788,15 @@ class RecorderTest(LocalBuildStep):
         cls.both, ran = cls.build_and_test("both", **BOTH)
         cls.both_exit = ran.returncode
 
-    def test_only_required_stops_on_the_first_build_or_test_failure(self):
+    def test_only_required_stops_on_the_first_build_failure(self):
+        # A failed test stops no other test of any run: Bazel's --test_keep_going stays on.
         for mode in ("required", "larger", ""):
             with self.subTest(mode=mode):
                 runner, ran = self.build_and_test(f"stop-{mode}", LEGION_PACKAGE_TESTS=mode, BAZEL_EXIT_test="3")
                 self.assertEqual(ran.returncode, 3, ran.stderr)
                 arguments = (runner / "test.args").read_text().splitlines()
-                for flag in ("--nokeep_going", "--notest_keep_going"):
-                    self.assertEqual(mode == "required", flag in arguments, flag)
+                self.assertEqual(mode == "required", "--nokeep_going" in arguments, arguments)
+                self.assertEqual([], [flag for flag in arguments if "test_keep_going" in flag])
 
     def test_required_runs_only_tests_and_preserves_their_exit(self):
         for status in (0, 1, 3, 4):
@@ -936,7 +964,8 @@ class RecorderTest(LocalBuildStep):
         not_started = (None, "not_started", None, "missing", [], None)
         for name, given, step_exit, want, message in (
             ("the tests", dict(BAZEL_EXIT_test="124", BAZEL_EVENTS_test=FAILED, BAZEL_FULL_DISK="test"), 124,
-             {"ci-failed-targets": ("test", "timed_out", None, "incomplete", [TESTED], None), "ci-failed-targets-build": not_started}, None),
+             {"ci-failed-targets": ("test", "timed_out", None, "incomplete", [TESTED], None),
+              "ci-failed-targets-build": not_started}, "while the tests ran"),
             ("the last build", dict(BAZEL_EXIT_test="3", BAZEL_EVENTS_test=FAILED, BAZEL_EXIT_build="124", BAZEL_FULL_DISK="test build"), 124,
              {"ci-failed-targets": ("test", "interrupted", None, "incomplete", [TESTED], None),
               "ci-failed-targets-build": ("build", "timed_out", None, "incomplete", [], None)}, "after the tests had ended"),
@@ -1120,16 +1149,23 @@ class ExitTest(LocalBuildStep):
 
     def test_every_expiry_ends_the_step_with_124(self):
         no_time = '[[ ${ci_bazel_phase:-$1} != build ]] || ci_bazel_deadline=$SECONDS; '
+        no_test_time = '[[ ${ci_bazel_phase:-$1} != test ]] || ci_bazel_deadline=$SECONDS; '
         ran = self.builds((
             ("the first build ignores TERM", 6, dict(BAZEL_EXIT_test_build="ignores-term")),
             ("the build after failed tests", 3, dict(BAZEL_EXIT_test="3", BAZEL_EXIT_build="stops-on-term")),
             ("no time left for the build after failed tests", 3590, dict(before=no_time, BAZEL_EXIT_test="3")),
+            ("no time left for the tests", 3590, dict(before=no_test_time)),
         ))
         # Before this change: 137, 3 and 3.
         for name, step in ran.items():
             with self.subTest(name):
                 self.assertEqual(step.returncode, 124, step.stderr)
         self.assertNotIn("timeout: sending signal", ran["no time left for the build after failed tests"].stderr)
+        # Tests that never started were not judged, so the message must not say that the budget ended them.
+        self.assertNotIn("timeout: sending signal", ran["no time left for the tests"].stderr)
+        self.assertEqual(budget(ran["no time left for the tests"]), ["with no tests judged"])
+        self.assertFalse((self.temp / "no time left for the tests" / "test.args").exists(),
+                         "the tests started with no time left")
 
     def test_an_earlier_failure_outside_the_build_keeps_its_exit(self):
         # Bazel's codes for a failure outside the build, and three that are not. The tests then end on the stand-in's

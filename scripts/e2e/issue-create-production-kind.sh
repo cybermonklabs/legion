@@ -21,7 +21,13 @@ esac
 for tool in docker go git kubectl curl jq bun openssl zstd tar; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
-image=${LEGION_E2E_IMAGE:-$(kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)")}
+image=${LEGION_E2E_IMAGE:-}
+if [ -z "$image" ]; then
+  head=$(git -C "$root" rev-parse HEAD) || fail "git rev-parse HEAD failed in $root"
+  kind_sandbox_worker_image "$head" >/dev/null ||
+    fail "No worker image for $head. Run gh workflow run release.yaml --ref main -f source_commit=$head and wait for its test image publisher, or set LEGION_E2E_IMAGE to its image by digest."
+  image=$kind_sandbox_image
+fi
 [[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
 control_commit=54ed7d627a989ab343bead5a5b2dc527861b2267
 project=ICPROBE
@@ -37,26 +43,28 @@ evidence=${ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR:-$(mktemp -d "$base/issue-create
 mkdir -p "$evidence" "$work/tmp" "$work/storage" "$work/bin"
 pg="issue-create-production-pg-$$"
 cleanup() {
-  local status=$?
+  local status=$? kept=0
+  trap '' INT TERM
   if [ "$status" -ne 0 ] && [ -n "$kind_cluster" ]; then
     for ns in $kind_broker_pod_namespaces; do
-      kind_k -n "$ns" logs --all-containers --prefix --tail=-1 -l legion.dev/project \
+      kind_k_within 300 -n "$ns" logs --all-containers --prefix --tail=-1 -l legion.dev/project \
         >"$evidence/pod-logs-$ns.txt" 2>&1 || echo "could not read all pod logs of $ns" >&2
     done
   fi
   kind_broker_logs "$evidence/broker.log"
-  kind_sandbox_teardown "$status" "$evidence" || status=1
-  if docker inspect "$pg" >/dev/null 2>&1; then
-    docker rm -f -v "$pg" >/dev/null || status=1
-  fi
-  if docker run --rm --network none --cpus 1 --memory 256m --user 0:0 -v "$work:$work" "$kind_busybox" \
+  kind_sandbox_teardown "$status" "$evidence" || kept=1
+  if [ -n "$kind_cluster" ]; then kind_sandbox_remove_container "$kind_cluster-driver" || kept=1; fi
+  kind_sandbox_remove_container "$pg" || kept=1
+  if kind_sandbox_deadline 600 docker run --rm --name "$pg-cleanup" --network none --cpus 1 --memory 256m --user 0:0 -v "$work:$work" "$kind_busybox" \
       chown -R "$(id -u):$(id -g)" "$work" &&
       chmod -R u+rwX "$work" && rm -rf "$work"; then
     :
   else
+    kind_sandbox_remove_container "$pg-cleanup" || true
     echo "could not remove the run's work directory $work" >&2
-    status=1
+    kept=1
   fi
+  [ "$kept" -eq 0 ] || [ "$status" -ne 0 ] || status=1
   exit "$status"
 }
 trap cleanup EXIT
@@ -85,13 +93,16 @@ else
   mkdir "$work/control"
   (set -o pipefail; git -C "$root" archive "$control_commit" | tar -x -C "$work/control") ||
     fail "cannot archive the control's commit $control_commit"
+  control_patch="$root/scripts/e2e/controls/issue-create/pre-scope-issue-list-continuation.patch"
+  patch --batch --forward --fuzz=0 -p1 -d "$work/control" <"$control_patch" ||
+    fail "the control's patch $control_patch did not apply to $control_commit"
   CGO_ENABLED=0 go -C "$work/control/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-control" ./cmd/dispatch ||
     fail "the control's Dispatch did not build"
   ! grep -rq DISPATCH_ISSUE_CREATE_SCOPE "$work/control/packages/envoy/cmd/dispatch" "$work/control/packages/envoy/internal/dispatch" ||
     fail "the control's tree at $control_commit already reads DISPATCH_ISSUE_CREATE_SCOPE"
   grep -q DISPATCH_ISSUE_CREATE_SCOPE "$root/packages/envoy/cmd/dispatch/boot_config_issues.go" ||
     fail "this checkout's Dispatch reads no DISPATCH_ISSUE_CREATE_SCOPE"
-  note "built the broker and Dispatch from this checkout, and the control's Dispatch from $control_commit, which reads no DISPATCH_ISSUE_CREATE_SCOPE"
+  note "built the broker and Dispatch from this checkout, and the control's Dispatch from $control_commit with $control_patch, which reads no DISPATCH_ISSUE_CREATE_SCOPE"
 fi
 
 kind_sandbox_install_kind "$work"
@@ -188,6 +199,8 @@ if [ "$scope" = false ]; then
   done
   grep -qx 'CHECK v-issue-create-production candidate: PASS' "$proof" || fail "the candidate's check did not pass; see $proof"
 fi
-registrations=$(kind_broker_registrations)
+kind_broker_registrations ||
+  fail "the broker's log could not be read, so its registrations are not counted; its log is $evidence/broker.log"
+registrations=$kind_broker_registration_count
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"
