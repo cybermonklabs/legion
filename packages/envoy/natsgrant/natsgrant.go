@@ -144,7 +144,7 @@ func ConsumerRepairs() []string {
 func Listener(machineID string, storeWords []string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
-	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.INFO."+topology.CICopiesStream)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
 	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
