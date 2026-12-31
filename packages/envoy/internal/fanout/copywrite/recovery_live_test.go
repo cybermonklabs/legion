@@ -449,6 +449,37 @@ func (r *crossedReads) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*n
 	return r.JetStreamContext.GetMsg(stream, seq, opts...)
 }
 
+func TestAWriteThatGetsAnotherWritesAnswerIsSettled(t *testing.T) {
+	message := func(seq uint64) owed {
+		return func() (route.Copy, route.Message) { return copyFor("session", strings.Repeat("a", 64), seq) }
+	}
+	for name, other := range map[string]jetstream.PubAck{
+		"of a write to another stream":                 {Stream: "KV_OTHER", Sequence: 77},
+		"that names no number above the session's own": {Stream: "ENVOY_MAILBOXES", Sequence: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			js, reads := clusterWriter(t)
+			known := store(t, js, "session", message(1))[1]
+			var writes atomic.Int32
+			w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+				ack, err := js.PublishMsg(ctx, msg, opts...)
+				if writes.Add(1) == 1 {
+					return &other, nil
+				}
+				return ack, err
+			}}, Config{MailboxID: "mailbox"})
+			defer closeWriter(t, w)
+			w.Known("session", known, 0)
+			store(t, js, "session", message(2))
+			c, m := message(3)()
+			got := send(t, w, c, m)
+			if standing := kinds(held(t, reads, "session")); got.Answer.Outcome != Stored || len(standing) != 3 {
+				t.Fatalf("the server refused message 3, and the writer got the answer %s: it reports %+v, and the mailbox holds %q; want messages 1, 2 and 3", name, got, standing)
+			}
+		})
+	}
+}
+
 func TestAReadThatGetsAnotherReadsAnswerIsAskedAgain(t *testing.T) {
 	gap := func() (route.Copy, route.Message) { return gapFor(t, 10, 0, 3) }
 	for _, tc := range []struct {

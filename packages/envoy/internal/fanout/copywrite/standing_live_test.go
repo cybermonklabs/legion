@@ -551,6 +551,66 @@ func TestADefiniteRefusalEndsTheCopyAndHoldsItsSession(t *testing.T) {
 	closeWriter(t, w)
 }
 
+func untilIdle(w *Writer) {
+	for busy := true; busy; time.Sleep(time.Millisecond) {
+		w.mu.Lock()
+		busy = w.sessions["session"].busy
+		w.mu.Unlock()
+	}
+}
+
+func TestACopyOfAHeldSessionNeedsNoQuietPlace(t *testing.T) {
+	js, _ := clusterWriter(t)
+	var refused, freed atomic.Bool
+	taken, free := make(chan struct{}), make(chan struct{})
+	take := sync.OnceFunc(func() { close(taken) })
+	w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+		switch {
+		case strings.HasPrefix(msg.Subject, mailbox("busy")):
+			take()
+			<-free
+		case refused.CompareAndSwap(false, true):
+			return nil, &jetstream.APIError{Code: 400, ErrorCode: 10052, Description: "no"}
+		case !freed.Load():
+			t.Error("a session that is no longer on hold wrote without a quiet place")
+		}
+		return js.PublishMsg(ctx, msg, opts...)
+	}}, Config{MailboxID: "mailbox", QuietOpen: 1})
+	defer closeWriter(t, w)
+	end := sync.OnceFunc(func() { freed.Store(true); close(free) })
+	defer end()
+	c, m := copyFor("session", strings.Repeat("a", 64), 1)
+	if got := send(t, w, c, m); got.Answer.Outcome != Refused {
+		t.Fatalf("the refused copy: %+v", got)
+	}
+	untilIdle(w)
+	other, _ := copyFor("busy", strings.Repeat("b", 64), 1)
+	busy, unwritten, next := make(chan Result, 1), make(chan Result, 1), make(chan Result, 1)
+	w.Send(other, m, func(r Result) { busy <- r })
+	<-taken
+	w.Send(c, m, func(r Result) {
+		w.Known("session", 0, 0)
+		w.Send(c, m, func(r Result) { next <- r })
+		unwritten <- r
+	})
+	select {
+	case <-unwritten:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a copy of a session on hold waits for a quiet place")
+	}
+	select {
+	case got := <-next:
+		t.Errorf("the session's next copy ended while the one quiet place was taken: %+v", got)
+	case <-time.After(300 * time.Millisecond):
+	}
+	end()
+	for what, got := range map[string]Result{"the copy that held the place": result(t, busy), "the copy that waited for it": result(t, next)} {
+		if got.Answer.Outcome != Stored {
+			t.Errorf("%s: %+v", what, got)
+		}
+	}
+}
+
 func TestACopyOfAHeldSessionEndsInTheSessionsTurn(t *testing.T) {
 	js, _ := clusterWriter(t)
 	var writes atomic.Int32
@@ -564,11 +624,7 @@ func TestACopyOfAHeldSessionEndsInTheSessionsTurn(t *testing.T) {
 	if got := send(t, w, c, m); got.Answer.Outcome != Refused {
 		t.Fatalf("the refused copy: %+v", got)
 	}
-	for busy := true; busy; time.Sleep(time.Millisecond) {
-		w.mu.Lock()
-		busy = w.sessions["session"].busy
-		w.mu.Unlock()
-	}
+	untilIdle(w)
 	during, over := make(chan struct{}), make(chan struct{})
 	end := sync.OnceFunc(func() { close(over) })
 	defer end()

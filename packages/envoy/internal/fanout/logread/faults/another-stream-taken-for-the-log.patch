@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -272,7 +272,7 @@
+@@ -273,7 +273,7 @@
  		return Info{}, err
  	}
  	info := stream.CachedInfo()
