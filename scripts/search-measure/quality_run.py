@@ -19,8 +19,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from dispatch_read import (DispatchRefused, DispatchUnanswered, NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION,
-                           SEARCH_USER_AGENT, _ProxyConnection)
+from dispatch_read import (AnswerMalformed, DispatchRefused, DispatchUnanswered, NoRedirect, ReadOnlyDispatch,
+                           SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT, _ProxyConnection, page_of, program_wrong, refusal_of)
 from quality_output import (OutputRefused, PublicOutput, choice, commit as checked_commit, fields, message, phrase,
                             token as public_token)
 from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, jsonl_object_lines, read_set,
@@ -424,40 +424,40 @@ class _SearchDispatch(ReadOnlyDispatch):
                 payload = answer.read()
             finally:
                 connection.close()
-            code = None if 200 <= answer.status < 300 else _proxy_fault_code(payload)
+            if 200 <= answer.status < 300:
+                return answer.status, payload
+            code = _proxy_fault_code(payload)
             if code is not None:
                 raise _ProxyFault(code)
-            return answer.status, payload
+            raise urllib.error.HTTPError(self.base + path, answer.status, answer.reason, answer.headers,
+                                         io.BytesIO(payload))
         request = urllib.request.Request(self.base + path, method="GET",
                                          headers={**headers, "Authorization": "Bearer " + self.token})
-        try:
-            with self.opener.open(request, timeout=self.timeout) as answer:
-                return answer.status, answer.read()
-        except urllib.error.HTTPError as error:
-            error.close()
-            return error.code, b""
+        with self.opener.open(request, timeout=self.timeout) as answer:
+            return answer.status, answer.read()
 
     def search(self, parameters, *, result_hook=None, headers=None):
-        path = "/api/v2/search-results?" + urllib.parse.urlencode(parameters)
+        route = "/api/v2/search-results"
+        query = "?" + urllib.parse.urlencode(parameters)
         at, started = _now(), time.monotonic()
-        status, error_name, body = None, None, None
+        status, error_name, body, results = None, None, {}, []
         try:
-            status, payload = self._answer(path, {**(headers or {}), "User-Agent": self.user_agent})
+            status, payload = self._answer(route + query, {**(headers or {}), "User-Agent": self.user_agent})
             if status == 200:
                 body = json.loads(payload)
-            elif not 200 <= status < 300:
-                error_name = f"HTTPError {status}"
+                results, _ = page_of(body, route)
+        except AnswerMalformed as error:
+            raise RunRefused(str(error)) from None
+        except urllib.error.HTTPError as error:
+            status, error_name = error.code, f"{type(error).__name__} {error.code}"
+            refusal = refusal_of(error)
+            if program_wrong(refusal):
+                raise RunRefused(f"GET {route} answered {refusal.code}") from None
         except (OSError, http.client.HTTPException) as error:
             status, error_name = None, str(error) if isinstance(error, _ProxyFault) else type(error).__name__
         except (ValueError, RecursionError):
             raise RunRefused("search answered 200 with invalid JSON") from None
         wall_ms = (time.monotonic() - started) * 1000
-        if status == 200 and not isinstance(body, dict):
-            raise RunRefused("search answered 200 without an object")
-        if status == 200 and not isinstance(body.get("items"), list):
-            raise RunRefused("search answered 200 without a list of items")
-        body = body or {}
-        results = body.get("items", [])
         candidate_receipt = None
         if status == 200 and result_hook is not None and not parameters.get("keywords_only") and results:
             results, candidate_receipt = result_hook(parameters["q"], parameters.get("project"), results)
