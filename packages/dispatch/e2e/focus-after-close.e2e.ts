@@ -44,7 +44,7 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { setModelRules } from "./fake-model-helpers";
 import { tabTo } from "./focus";
-import { refuseChanges, updateBanner } from "./foot-floats";
+import { refuseChanges, serveNextBuild, updateBanner } from "./foot-floats";
 import { nextFrames } from "./frames";
 import { holdRequests } from "./held-press";
 import { drawer } from "./inbox-drawer";
@@ -940,11 +940,7 @@ const TAKEN_AWAY: Record<string, (page: Page) => Promise<TakenAway>> = {
   },
   "Dismiss of the update notice": async (page) => {
     await createProject({ key: "CORE", name: "Core" });
-    await page.route("**/api/v1/dashboard/builds", (route) =>
-      route.fulfill({
-        json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-      })
-    );
+    await serveNextBuild(page);
     await page.goto("/projects/CORE/issues");
     await expect(page.getByTestId("main-content")).toBeVisible();
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
