@@ -645,6 +645,8 @@ type SpawnSpec struct {
 	PlanRole     bool
 	PhaseCommits PhaseCommits
 
+	AgentProgram string
+
 	CodexFreshGeneration uint64
 	CodexHomeGeneration  uint64
 }

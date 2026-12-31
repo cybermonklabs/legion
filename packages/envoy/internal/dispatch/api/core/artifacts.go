@@ -20,7 +20,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -89,6 +88,19 @@ func (target ArtifactTarget) RefPrefix() string {
 		return *target.IssueKey
 	}
 	return target.Project
+}
+
+// Owned is the condition, with owner as its $1, that an artifact is the target's. A project's also
+// says that the other two columns are null, because the planner reads artifacts_project_documents
+// only for a condition that states its predicate.
+func (target ArtifactTarget) Owned() (where, owner string) {
+	switch {
+	case target.Session != "":
+		return `session_id = $1`, target.Session
+	case target.IssueKey != nil:
+		return `issue_key = $1`, *target.IssueKey
+	}
+	return `project_key = $1 and issue_key is null and session_id is null`, target.Project
 }
 
 func (target ArtifactTarget) AtSlug(slug string) (where string, args []any) {
@@ -439,8 +451,7 @@ func (s *Server) WriteUploadDocumentError(w http.ResponseWriter, r *http.Request
 			s.WriteHandlerError(w, r, readErr)
 			return
 		}
-		body, status := uploadPreconditionBody(r, stale, version)
-		WriteJSON(w, status, body)
+		writeEditPrecondition(w, r, uploadPreconditionBody(stale, version))
 		return
 	}
 	if errors.Is(err, docs.ErrPreconditionUnavailable) {
@@ -450,24 +461,24 @@ func (s *Server) WriteUploadDocumentError(w http.ResponseWriter, r *http.Request
 	s.WriteHandlerError(w, r, err)
 }
 
-func uploadPreconditionBody(r *http.Request, stale *docs.ErrPreconditionFailed, version int) (EditPreconditionError, int) {
-	body, status := editPreconditionBody(r, stale)
+func uploadPreconditionBody(stale *docs.ErrPreconditionFailed, version int) EditPreconditionError {
+	body := editPreconditionBody(stale)
 	body.Current.Version = &version
 	body.Error += "; " + uploadAdvice("document")
-	return body, status
+	return body
 }
 
-func fileUploadPreconditionBody(r *http.Request, kind, name, named string, standing model.Version) (EditPreconditionError, int) {
+func fileUploadPreconditionBody(kind, name, named string, standing model.Version) EditPreconditionError {
 	what := "file"
 	if kind == "image" {
 		what = "picture"
 	}
 	token := *standing.Token
-	body, status := preconditionBody(r, token, []model.EditPreconditionMismatch{{Scope: "document", Expected: named, Current: &token}},
+	body := preconditionBody(token, []model.EditPreconditionMismatch{{Scope: "document", Expected: named, Current: &token}},
 		fmt.Sprintf("%s upload precondition failed: %q stands at version %d, whose token is not the one this upload names; %s",
 			what, name, standing.Number, uploadAdvice(what)))
 	body.Current.Version = &standing.Number
-	return body, status
+	return body
 }
 
 func fileBaseRefusal(kind, name string, base *model.EditPrecondition, standing model.Version) error {
@@ -580,6 +591,12 @@ func (s *Server) storeArtifact(
 	target ArtifactTarget,
 	answer uploadAnswer,
 ) {
+	if target.IssueKey != nil {
+		if err := s.RefuseMissingIssueOnPool(r.Context(), *target.IssueKey); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	checksum := sha256.Sum256(input.content)
 	sha := hex.EncodeToString(checksum[:])
 	if !s.putUploadedFile(w, r, kind, sha, input, target) {
@@ -594,12 +611,6 @@ func (s *Server) storeArtifact(
 	personScoped := kind == "doc" && s.personScoped(r, actor)
 	if kind == "doc" {
 		s.pauseUploadWrite(r.Context(), target, input.name)
-	}
-	if target.IssueKey != nil {
-		if err := s.RefuseMissingIssueOnPool(r.Context(), *target.IssueKey); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 	}
 	tx, err := s.Begin(r.Context())
 	if err != nil {
@@ -769,12 +780,13 @@ func (s *Server) storeArtifact(
 			return
 		}
 	}
-	eventType := "artifact.version"
-	payload := docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges)
+	written := OwnerForArtifact(artifact).Event("", actor, nil)
 	if created {
-		eventType = "artifact.created"
 		artifact.Versions = []model.Version{version}
-		payload = docs.ArtifactCreatedEventPayload(artifact, documentChanges)
+		written = model.ArtifactCreated.New(written, actor, docs.ArtifactCreatedEventPayload(artifact, documentChanges))
+	} else {
+		written = model.ArtifactVersion.New(written, actor,
+			docs.ArtifactVersionEventPayload(artifact.ID, artifact.Name, version, diff, documentChanges))
 	}
 	var published []*model.Event
 	blockCause := graphstore.NoEvent
@@ -783,7 +795,7 @@ func (s *Server) storeArtifact(
 		if kind == "doc" {
 			stampKind = "artifact"
 		}
-		event, err := s.QueueStampedEvent(ledger, OwnerForArtifact(artifact).Event(eventType, actor, payload), stampKind, artifact.ID)
+		event, err := s.QueueStampedEvent(ledger, written, stampKind, artifact.ID)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -1037,8 +1049,9 @@ func (s *Server) writeOutsideSchemaText(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, notFound(err))
 		return
 	}
-	code, status := RefusalPair(r, apicode.DocSchema)
-	WriteJSON(w, status, OutsideSchemaText{Code: code, DeleteCount: deletes, Error: outside.Error()})
+	WriteBody(w, r, apicode.DocSchema, 0, func(name string) any {
+		return OutsideSchemaText{Code: name, DeleteCount: deletes, Error: outside.Error()}
+	})
 	s.logHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", outside)
 }
 
@@ -1784,9 +1797,8 @@ func (s *Server) CommitArtifactVersionEvent(
 	written docs.VersionResult,
 	diff *string,
 ) (*model.Event, error) {
-	event, err := s.QueueStampedEvent(ledger, eventOwner.Event(
-		"artifact.version",
-		actor,
+	event, err := s.QueueStampedEvent(ledger, model.ArtifactVersion.New(
+		eventOwner.Event("", actor, nil), actor,
 		docs.ArtifactVersionEventPayload(artifactID, name, written.Version, diff, written.Changes),
 	), "artifact", artifactID)
 	if err != nil {
@@ -1999,14 +2011,15 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	s.PauseContentWrite(r.Context(), artifact.ID)
 	release := func() {}
-	if input.Precondition != nil {
-		acquired, err := s.Deps.Docs.AcquireConditionalEdit(r.Context(), artifact.ID)
+	if len(input.Ops) != 0 || input.Precondition != nil {
+		loaded, acquired, err := s.Deps.Docs.LoadBeforeLock(r.Context(), artifact.ID, input.Precondition != nil)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		release = sync.OnceFunc(acquired)
+		release = acquired
 		defer release()
+		r = r.WithContext(loaded)
 	}
 	tx, err := s.Begin(r.Context())
 	if err != nil {
@@ -2286,7 +2299,7 @@ var latestArtifactVersionsStatement = `
 	select ` + VersionColumns + `, artifacts.id::text, ` + model.KeptVersionCount + `
 	from artifacts
 	join lateral (
-		select number from artifact_versions where artifact_id = artifacts.id order by number desc limit 1
+		` + newestListedVersionNumber + `
 	) newest on true
 	left join lateral (
 		select version from artifact_reviews where artifact_id = artifacts.id order by ` + docs.ReviewOrder + ` limit 1
@@ -2802,15 +2815,6 @@ func LoadLiveArtifactRowByID(ctx context.Context, q Queryer, id string) (model.A
 	return LiveArtifact(LoadArtifactRowByID(ctx, q, id))
 }
 
-const ArtifactOwnerKey = `coalesce(issue_key, project_key, 'agent/' || session_id)`
-
-const (
-	issueArtifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and $2 in (name, slug)
-		order by slug = $2 desc, created_at, id limit 1`
-	projectArtifactByNameOrSlugSQL = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and session_id is null and $2 in (name, slug)
-		order by slug = $2 desc, created_at, id limit 1`
-)
-
 func (s *Server) FindArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (model.Artifact, error) {
 	artifact, err := LookupArtifactByNameOrSlug(ctx, q, target, name)
 	if err != nil {
@@ -2826,21 +2830,22 @@ func (s *Server) FindArtifactByNameOrSlug(ctx context.Context, q Queryer, target
 }
 
 func LookupArtifactByNameOrSlug(ctx context.Context, q Queryer, target ArtifactTarget, name string) (model.Artifact, error) {
-	switch {
-	case target.Session != "":
-		return docs.ScanArtifact(q.QueryRow(ctx, agentArtifactByNameOrSlugSQL, target.Session, name))
-	case target.IssueKey != nil:
-		return docs.ScanArtifact(q.QueryRow(ctx, issueArtifactByNameOrSlugSQL, *target.IssueKey, name))
-	}
-	return docs.ScanArtifact(q.QueryRow(ctx, projectArtifactByNameOrSlugSQL, target.Project, name))
+	where, owner := target.Owned()
+	return docs.ScanArtifact(q.QueryRow(ctx, `select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+` where `+where+` and $2 in (name, slug)
+		order by slug = $2 desc, created_at, id limit 1`, owner, name))
 }
 
 var VersionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + versions.SizeOf("v") + `, v.mime, v.sha256`
 
-var artifactVersionsStatement = `
-		select ` + VersionColumns + `, v.artifact_id::text
-		from artifact_versions v where v.artifact_id = any($1::uuid[]) order by v.artifact_id, v.number
-	`
+func selectListedVersions(columns, artifactID string) string {
+	return `select ` + columns + ` from artifact_versions v where v.artifact_id = ` + artifactID
+}
+
+var (
+	artifactVersionsStatement = selectListedVersions(VersionColumns+`, v.artifact_id::text`, `any($1::uuid[])`) +
+		` order by v.artifact_id, v.number`
+	newestListedVersionNumber = selectListedVersions(`v.number`, `artifacts.id`) + ` order by v.number desc limit 1`
+)
 
 type VersionAuthors map[string][]model.Actor
 
@@ -3118,17 +3123,11 @@ func (s *Server) nextArtifactSlug(ctx context.Context, q Queryer, target Artifac
 		if suffix > 1 {
 			candidate = fmt.Sprintf("%s-%d", base, suffix)
 		}
-		var taken pgx.Row
-		if target.Session != "" {
-			taken = q.QueryRow(ctx, agentArtifactSlugTakenSQL, target.Session, candidate)
-		} else {
-			taken = q.QueryRow(ctx, `select exists(select 1 from artifacts where ref_key = $1)`, target.RefPrefix()+"/"+candidate)
-		}
-		var inUse bool
-		if err := taken.Scan(&inUse); err != nil {
+		var taken bool
+		if err := q.QueryRow(ctx, `select exists(select 1 from artifacts where ref_key = $1)`, target.RefPrefix()+"/"+candidate).Scan(&taken); err != nil {
 			return "", err
 		}
-		if !inUse {
+		if !taken {
 			return candidate, nil
 		}
 	}

@@ -18,6 +18,7 @@ import (
 func TestTheSweepDeletesARecordPastNinetyDaysWithItsOpenedHits(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	createSixIssuesNaming(t, handler, "OLD", "Quillbeacon")
 	records := apitest.SeedSearchRecords(t, database,
 		apitest.SeededSearchRecord{CallerID: "alice", Kinds: []string{"issue"}, Ids: []string{"OLD-1"}},
 		apitest.SeededSearchRecord{CallerID: "alice", Kinds: []string{"issue"}, Ids: []string{"OLD-2"}})

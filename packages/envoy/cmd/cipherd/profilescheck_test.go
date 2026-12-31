@@ -408,14 +408,14 @@ func TestProfilesCheckRefusesAFileTheBrokerWouldNotServe(t *testing.T) {
 		want []string
 	}{
 		{
-			"a proxy block of no kind in a file of kinds, which the kinds replaced",
-			`{"kinds": [{"name": "github", "hosts": ["api.github.com"], "ways": ["swap"]}], "profiles": [{"name": "GITHUB_ADMIN_PAT", "proxy": {"hosts": ["api.github.com"]}}]}`,
-			[]string{`profiles[0] "GITHUB_ADMIN_PAT"`, "proxy block is no longer read", "declare the kind under kinds", "GITHUB_ADMIN_PAT, proxy=<kind>"},
+			"a legacy proxy block with a host-specific allow row",
+			`{"kinds":[{"name":"example","hosts":["explicit.example.test"],"ways":["swap"]}],"profiles":[{"name":"EXAMPLE_READ","proxy":{"hosts":["legacy.example.test"],"allow":[{"method":"GET","pathPrefix":"/","host":"legacy.example.test"}]}}]}`,
+			[]string{`profiles[0] "EXAMPLE_READ"`, "proxy", "names the host", "legacy.example.test"},
 		},
 		{
-			"a proxy block of kind azure in a file of kinds, which the kinds replaced",
-			`{"kinds": [{"name": "azure", "hosts": ["login.microsoftonline.com"], "ways": ["exchange"]}], "profiles": [{"name": "AZURE_ADMIN", "proxy": {"hosts": ["login.microsoftonline.com"], "kind": "azure"}}]}`,
-			[]string{`profiles[0] "AZURE_ADMIN"`, "proxy block is no longer read", "kinds"},
+			"an azure proxy block with a host scheme",
+			`{"kinds":[{"name":"example","hosts":["explicit.example.test"],"ways":["swap"]}],"profiles":[{"name":"AZURE_EXAMPLE","proxy":{"hosts":["https://legacy.example.test"],"kind":"azure"}}]}`,
+			[]string{`profiles[0] "AZURE_EXAMPLE"`, "proxy.hosts[0]", "holds a scheme"},
 		},
 		{
 			"a proxy block of a kind no block took, in a file of no kinds",
@@ -1050,6 +1050,15 @@ func TestProfilesCheckComparesAgainstAnOldFileTheBrokerWouldRefuse(t *testing.T)
 	}
 	if strings.Contains(stdout, "judge") || strings.Contains(stdout, "guidance") {
 		t.Fatalf("the report names the old block's judge or guidance:\n%s", stdout)
+	}
+	for _, c := range strictProfileRefusals {
+		t.Run(c.name, func(t *testing.T) {
+			path := profilesFile(t, c.contents)
+			code, stdout, stderr := runCheck(t, path, "--against", old)
+			if code != 1 || stdout != "" || !strings.Contains(stderr, path+": ") || !strings.Contains(stderr, c.refusal) {
+				t.Fatalf("proposed profiles check = exit %d, stdout %q, stderr %q; want exit 1, no report, and a refusal naming %s and %q", code, stdout, stderr, path, c.refusal)
+			}
+		})
 	}
 }
 

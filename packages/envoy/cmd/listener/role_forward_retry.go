@@ -71,7 +71,7 @@ func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject str
 
 func keepPastWithdrawn(cfg listenerDeliveryHandlerConfig, path string, sent bus.Keep, withdrawn bus.StoredMessage) bus.Keep {
 	keep := withdrawn.Keep
-	if _, onForm := contracts.PerSessionFormOf(withdrawn.Subject); onForm {
+	if _, onForm := contracts.PerSessionFormOf(keep.Origin); onForm {
 		keep.OriginDropped = originDropReport(cfg, path, keep.Origin)
 		return keep
 	}

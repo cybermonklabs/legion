@@ -33,6 +33,7 @@ go_test(
     size = "small",
     srcs = [
         "acceptance_optin_test.go",
+        "claim_test.go",
         "delivery_logging_test.go",
         "encrypt_test.go",
         "late_holder_test.go",
@@ -45,7 +46,6 @@ go_test(
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",

@@ -27,6 +27,7 @@ const (
 
 const (
 	ProbeCheck = "probe-passes"
+	BuildCheck = "build-probe-passes"
 )
 
 var SpecResultsFiles = map[string]string{

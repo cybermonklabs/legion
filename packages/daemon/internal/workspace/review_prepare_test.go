@@ -483,3 +483,70 @@ func TestReviewPreparationAllowsALargerBudgetForFinalSnapshotVerification(t *tes
 		t.Fatalf("snapshot check budgets = %v (%d timed out), want a timed-out negotiation check and successful verification", run.budgets, run.short)
 	}
 }
+
+type reviewCutFetches struct {
+	Runner
+	cut     string
+	cuts    int
+	fetches int
+}
+
+func (r *reviewCutFetches) Run(ctx context.Context, command Command) (Result, error) {
+	if slices.Contains(command.Argv, "fetch") {
+		r.fetches++
+		if r.fetches <= r.cuts {
+			command.Env = append(slices.Clone(command.Env), r.cut)
+		}
+	}
+	return r.Runner.Run(ctx, command)
+}
+
+func prepareReviewSnapshotsOn(ctx context.Context, run Runner, clock Clock, log func(string), dir, base, head string, origin ReviewOrigin) error {
+	store, err := openReviewPreparation(ctx, run, dir, base, head)
+	if err != nil {
+		return err
+	}
+	defer store.close()
+	store.clock, store.log = clock, log
+	_, err = store.prepare(ctx, base, head, origin, false)
+	return err
+}
+
+func TestReviewPreparationRetriesAFetchGitCutShort(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 3, 1)
+	run := &reviewCutFetches{Runner: h.run, cut: cutPackGitConfig(t), cuts: 1}
+	clock := newTestClock()
+	var logged []string
+
+	err := prepareReviewSnapshotsOn(t.Context(), run, clock, func(line string) { logged = append(logged, line) }, h.ws.Dir, h.base, h.head, h.originRead())
+	if err != nil {
+		t.Fatalf("prepare after one fetch cut short: %v", err)
+	}
+	if run.fetches != 2 || !slices.Equal(clock.waits, fetchBackoff[:1]) {
+		t.Fatalf("the preparation fetched %d times and waited %v, want 2 fetches and one wait of %s", run.fetches, clock.waits, fetchBackoff[0])
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "review fetch attempt 1 failed; retrying in 5s") || !strings.Contains(logged[0], "fatal: early EOF") {
+		t.Fatalf("the preparation logged %q, want one retry of the review fetch that names git's early EOF", logged)
+	}
+	if _, err := h.fixture.Try(h.ws.Clone, h.git, "cat-file", "-e", h.head); err != nil {
+		t.Fatalf("the shared clone lacks the head %s after the retried fetch: %v", h.head, err)
+	}
+}
+
+func TestReviewPreparationFailsTheFetchOfAHeadOriginLacksAtOnce(t *testing.T) {
+	t.Parallel()
+	h := newReviewHistoryFixture(t, 3, 1)
+	run := &reviewCutFetches{Runner: h.run}
+	clock := newTestClock()
+	var logged []string
+	gone := strings.Repeat("cd", 20)
+
+	err := prepareReviewSnapshotsOn(t.Context(), run, clock, func(line string) { logged = append(logged, line) }, h.ws.Dir, h.base, gone, h.originRead())
+	if err == nil || !strings.Contains(err.Error(), gone) {
+		t.Fatalf("prepare a head origin lacks = %v, want a failure naming %s", err, gone)
+	}
+	if run.fetches != 1 || len(clock.waits) != 0 || len(logged) != 0 {
+		t.Fatalf("the preparation fetched %d times, waited %v and logged %q; want one fetch, no wait, nothing logged", run.fetches, clock.waits, logged)
+	}
+}

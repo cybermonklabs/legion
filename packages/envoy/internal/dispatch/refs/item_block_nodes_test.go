@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func insertIndexedItem(t *testing.T, tx pgx.Tx, kind ItemKind, issueKey, body string) string {
@@ -436,4 +437,88 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	if len(texts) != len(reads) {
 		t.Errorf("BlockTexts holds %d entries for the %d blocks asked: %v", len(texts), len(reads), texts)
 	}
+}
+
+type itemBlockReads struct {
+	pgx.Tx
+	sent []string
+	args [][]any
+}
+
+func (r *itemBlockReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if strings.Contains(sql, "from comment_blocks b") {
+		r.sent = append(r.sent, sql)
+		r.args = append(r.args, args)
+	}
+	return r.Tx.Query(ctx, sql, args...)
+}
+
+// A server keeps its connections, and pgx keeps each statement it runs prepared on its
+// connection. From a prepared statement's sixth run, Postgres may run one generic plan for it,
+// made without that run's values. For the block read of comments that plan walks each block's
+// scope several times slower on a large list, so the read runs with a plan made for its values
+// every time. The test reads a list of 60 blocks seven times on one connection and reads
+// Postgres's own count of the generic plans the statement ran.
+func TestTheCommentBlockReadOfAKeptConnectionRunsAPlanMadeForItsValues(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	s := beginReferencedBySeed(t, database)
+	createReferenceProject(t, s.tx, "ACME")
+	for _, key := range []string{"ACME-1", "ACME-2"} {
+		s.issue(key, nil, s.at(0))
+	}
+	const blocks = 60
+	for minute := 1; minute <= blocks; minute++ {
+		s.itemBlockLink(ItemComment, s.comment("ACME-2", nil, s.at(minute)), "b1", 0, "ACME-1", s.at(minute))
+	}
+	s.commit()
+
+	acquired, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection: %v", err)
+	}
+	connection := acquired.Hijack()
+	defer func() { _ = connection.Close(ctx) }()
+	who := referencedByBob.who
+	who.Viewer = &referencedByBob.viewer
+	var last *itemBlockReads
+	for run := 1; run <= 7; run++ {
+		tx, err := connection.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin run %d: %v", run, err)
+		}
+		reads := &itemBlockReads{Tx: tx}
+		edges, err := Edges(ctx, reads, who, Query{Origins: closureOrigins, Direction: "in", Kind: "issue", ID: "ACME-1"})
+		_ = tx.Rollback(ctx)
+		if err != nil {
+			t.Fatalf("the whole read into ACME-1, run %d: %v", run, err)
+		}
+		if len(reads.sent) != 1 || len(edges) != blocks {
+			t.Fatalf("run %d sent %d block reads of comments and answered %d edges; the seed means 1 and %d", run, len(reads.sent), len(edges), blocks)
+		}
+		last = reads
+	}
+	var generic, custom int64
+	err = connection.QueryRow(ctx, `select coalesce(sum(generic_plans), 0), coalesce(sum(custom_plans), 0) from pg_prepared_statements where statement = $1`,
+		last.sent[0]).Scan(&generic, &custom)
+	if err != nil {
+		t.Fatalf("read the plans of the block read of comments: %v", err)
+	}
+	if generic != 0 {
+		t.Errorf("over seven whole reads on one connection, Postgres ran the block read of comments with a reused generic plan %d times "+
+			"(and planned it for its values %d times); want a plan made for its values every run", generic, custom)
+	}
+	values := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, last.sent[0], nil, withoutExecMode(last.args[0])...)
+	explaintest.LogPlan(t, "the plan the block read of comments' values give", values)
+}
+
+func withoutExecMode(args []any) []any {
+	kept := make([]any, 0, len(args))
+	for _, arg := range args {
+		if _, mode := arg.(pgx.QueryExecMode); !mode {
+			kept = append(kept, arg)
+		}
+	}
+	return kept
 }

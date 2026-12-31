@@ -30,6 +30,7 @@ import {
   FOOT_BOX,
   FOOT_HEIGHT_PROPERTY,
   IDENTITY_HEIGHT_PROPERTY,
+  inRoom,
 } from "./identity-block";
 import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
@@ -129,6 +130,7 @@ export function IssueTree({
   const [cycle, setCycle] = useState(0);
   const [foldedInEverything, setFoldedInEverything] = useState<ReadonlySet<string>>(NO_FOLDS);
   const [wanted, setWanted] = useState<{
+    byKey?: boolean;
     following?: AbortSignal;
     id: string;
     mayFocus?: () => boolean;
@@ -376,6 +378,13 @@ export function IssueTree({
     },
     [rootId, unfoldTo, zoomed]
   );
+  const goByKey = useCallback(
+    (id: string) => {
+      goToNode(id);
+      setWanted({ byKey: true, id });
+    },
+    [goToNode]
+  );
   const reach = useCallback(
     (id: string, mayFocus?: () => boolean) => {
       if (mayFocus?.() === false) return;
@@ -391,7 +400,9 @@ export function IssueTree({
     setWanted(undefined);
     if (wanted.mayFocus?.() === false) return;
     const row = body.current?.querySelector<HTMLElement>(nodeRowSelectorOf(wanted.id));
-    if (row !== null && row !== undefined) focusForFollowing(wanted.following, row);
+    if (row === null || row === undefined) return;
+    focusForFollowing(wanted.following, row);
+    if (wanted.byKey === true && !zoomLanding.current) holdInPlaceOf(row, onScreenHold, true);
   }, [wanted]);
 
   const zoomHold = useRef<AbortController | undefined>(undefined);
@@ -459,10 +470,11 @@ export function IssueTree({
     onEdit: edit,
     onEditEnd: stopEditing,
     onFold: unfold,
+    onMove: (row) => holdInPlaceOf(row, onScreenHold, true),
     onOpenDeeper: openDeeper,
     onPin: pin,
     onReport: reportHere,
-    onReveal: goToNode,
+    onReveal: goByKey,
     onZoom: zoomTo,
     oneNodeAtATime: zoomed,
     readsHeld,
@@ -1002,15 +1014,24 @@ function CrumbName({ node }: { node: TreeNode }): ReactNode {
   );
 }
 
-export function holdOnScreen(row: HTMLElement): AbortController {
+export function holdOnScreen(row: HTMLElement, untilScrolledAway = false): AbortController {
   const hold = abortOnReaderAct();
   if (typeof ResizeObserver === "undefined") return hold;
+  const bodyHeight = () => document.body.getBoundingClientRect().height;
+  let placedAtHeight = bodyHeight();
   const grown = new ResizeObserver(() => {
+    placedAtHeight = bodyHeight();
     if (row.contains(document.activeElement)) bringOnScreen(row);
     else hold.abort();
   });
   grown.observe(document.body);
   hold.signal.addEventListener("abort", () => grown.disconnect());
+  if (untilScrolledAway) {
+    const scrolled = () => {
+      if (bodyHeight() === placedAtHeight && !inRoom(row)) hold.abort();
+    };
+    window.addEventListener("scroll", scrolled, { passive: true, signal: hold.signal });
+  }
   return hold;
 }
 
@@ -1044,9 +1065,13 @@ export function landOnRow(
   return landing;
 }
 
-function holdInPlaceOf(row: HTMLElement, held: RefObject<AbortController | undefined>): void {
+function holdInPlaceOf(
+  row: HTMLElement,
+  held: RefObject<AbortController | undefined>,
+  untilScrolledAway = false
+): void {
   held.current?.abort();
-  held.current = holdOnScreen(row);
+  held.current = holdOnScreen(row, untilScrolledAway);
 }
 
 function firstLineOnScreen(row: HTMLElement): boolean {

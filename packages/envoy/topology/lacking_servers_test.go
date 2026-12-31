@@ -154,3 +154,37 @@ func TestComparisonMayEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestStopsRestartsExcludesOnlyExactPresenceMarker(t *testing.T) {
+	t.Parallel()
+	entry := `{"since":"` + since + `","server":"envoy-nats-1"}`
+	for _, tc := range []struct {
+		name    string
+		key     string
+		value   string
+		wantErr bool
+	}{
+		{"exact marker", topology.LackingPresenceKey, topology.LackingPresenceValue, false},
+		{"wrong marker value", topology.LackingPresenceKey, "unknown", true},
+		{"entry under marker key", topology.LackingPresenceKey, entry, true},
+		{"marker value under another key", "person.other", topology.LackingPresenceValue, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := map[string]string{tc.key: tc.value, "person.envoy-nats-1": entry}
+			reasons, err := topology.StopsRestarts(data, servers)
+			want := []string{"person.envoy-nats-1: person since " + since + ", server envoy-nats-1"}
+			if !slices.Equal(reasons, want) {
+				t.Fatalf("presence marker hid or added an entry: %v", reasons)
+			}
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("error = %v, want error %v", err, tc.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), tc.key) {
+				t.Fatalf("error did not name invalid marker: %v", err)
+			}
+		})
+	}
+	if reasons, err := topology.StopsRestarts(map[string]string{topology.LackingPresenceKey: topology.LackingPresenceValue}, servers); err != nil || len(reasons) != 0 {
+		t.Fatalf("present empty object stops restarts: %v, %v", reasons, err)
+	}
+}

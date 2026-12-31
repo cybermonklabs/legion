@@ -1,0 +1,366 @@
+=== planner
+Work on task LEGION-209/plan-md#work@1 of LEGION-209 as planner.
+
+Use acme/widgets at revision 0123456789abcdef0123456789abcdef01234567.
+
+Assigned pull request: acme/widgets#17.
+
+### Role prompt
+
+Preserve caller-visible outcomes.
+
+### Task instructions
+
+Repair the retry loop.
+
+### Skills
+
+skill://test-driven-development
+
+### Docs
+
+docs/retry.md
+
+Input default/prepare at 0123456789abcdef0123456789abcdef01234567: Prepared the exact input.
+Input report input-report (attempt input, launch 1).
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+### Failure round findings
+
+Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
+[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+
+Prepared the exact input.
+
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+CI check retry-ci failed in acme/widgets at revision 0123456789abcdef0123456789abcdef01234567 on job retry-matrix (linux).
+[Job log](https://github.com/acme/widgets/actions/runs/304/job/519)
+
+Task report identity: {"run":"attempt-7","launch":3,"binding_id":"binding-9","phase":"planning","report_write_route":"reports"}
+=== implementer
+Work on task LEGION-209/plan-md#work@1 of LEGION-209 as implementer.
+
+Use acme/widgets at revision 0123456789abcdef0123456789abcdef01234567.
+
+Assigned pull request: acme/widgets#17.
+
+### Role prompt
+
+Preserve caller-visible outcomes.
+
+### Task instructions
+
+Repair the retry loop.
+
+### Skills
+
+skill://test-driven-development
+
+### Docs
+
+docs/retry.md
+
+Input default/prepare at 0123456789abcdef0123456789abcdef01234567: Prepared the exact input.
+Input report input-report (attempt input, launch 1).
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+### Failure round findings
+
+Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
+[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+
+Prepared the exact input.
+
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+CI check retry-ci failed in acme/widgets at revision 0123456789abcdef0123456789abcdef01234567 on job retry-matrix (linux).
+[Job log](https://github.com/acme/widgets/actions/runs/304/job/519)
+
+Task report identity: {"run":"attempt-7","launch":3,"binding_id":"binding-9","phase":"implementing","report_write_route":"reports"}
+=== joiner
+Work on task LEGION-209/plan-md#work@1 of LEGION-209 as joiner.
+
+Use acme/widgets at revision 0123456789abcdef0123456789abcdef01234567.
+
+Assigned pull request: acme/widgets#17.
+
+### Role prompt
+
+Preserve caller-visible outcomes.
+
+### Task instructions
+
+Repair the retry loop.
+
+### Skills
+
+skill://test-driven-development
+
+### Docs
+
+docs/retry.md
+
+Input default/prepare at 0123456789abcdef0123456789abcdef01234567: Prepared the exact input.
+Input report input-report (attempt input, launch 1).
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+### Failure round findings
+
+Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
+[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+
+Prepared the exact input.
+
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+CI check retry-ci failed in acme/widgets at revision 0123456789abcdef0123456789abcdef01234567 on job retry-matrix (linux).
+[Job log](https://github.com/acme/widgets/actions/runs/304/job/519)
+
+Task report identity: {"run":"attempt-7","launch":3,"binding_id":"binding-9","phase":"implementing","report_write_route":"reports"}
+=== tester
+Work on task LEGION-209/plan-md#work@1 of LEGION-209 as tester.
+
+Use acme/widgets at revision 0123456789abcdef0123456789abcdef01234567.
+
+Assigned pull request: acme/widgets#17.
+
+### Role prompt
+
+Preserve caller-visible outcomes.
+
+### Task instructions
+
+Repair the retry loop.
+
+### Skills
+
+skill://test-driven-development
+
+### Docs
+
+docs/retry.md
+
+Input default/prepare at 0123456789abcdef0123456789abcdef01234567: Prepared the exact input.
+Input report input-report (attempt input, launch 1).
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+### Failure round findings
+
+Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
+[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+
+Prepared the exact input.
+
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+CI check retry-ci failed in acme/widgets at revision 0123456789abcdef0123456789abcdef01234567 on job retry-matrix (linux).
+[Job log](https://github.com/acme/widgets/actions/runs/304/job/519)
+
+Task report identity: {"run":"attempt-7","launch":3,"binding_id":"binding-9","phase":"testing","report_write_route":"reports"}
+=== reviewer
+Work on task LEGION-209/plan-md#work@1 of LEGION-209 as reviewer.
+
+Use acme/widgets at revision 0123456789abcdef0123456789abcdef01234567.
+
+Use bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb as the base commit for this review.
+
+Assigned pull request: acme/widgets#17.
+
+`"$(which legion)" review-read diff` reads the recorded pull request range. If it fails, record its diagnostic and the evidence you could read. Do not substitute another comparison.
+
+Post your own GitHub review with `gh api repos/acme/widgets/pulls/17/reviews`. Set `commit_id` to `0123456789abcdef0123456789abcdef01234567` and supply the review `body` and inline `comments`. Set `event` to `APPROVE` for a passing review or `REQUEST_CHANGES` for a failing review. Check that GitHub's `base.repo.id` is `100` and pull request `id` is `200`. Verify the assigned pull request still has that head before posting. If the head or pull request identity changed, tell the architect and wait for the next assignment. Report your verdict to Dispatch through your task's completion route.
+
+### Role prompt
+
+Preserve caller-visible outcomes.
+
+### Task instructions
+
+Repair the retry loop.
+
+### Skills
+
+skill://test-driven-development
+
+### Docs
+
+docs/retry.md
+
+Input default/prepare at 0123456789abcdef0123456789abcdef01234567: Prepared the exact input.
+Input report input-report (attempt input, launch 1).
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+### Failure round findings
+
+Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
+[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+
+Prepared the exact input.
+
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+CI check retry-ci failed in acme/widgets at revision 0123456789abcdef0123456789abcdef01234567 on job retry-matrix (linux).
+[Job log](https://github.com/acme/widgets/actions/runs/304/job/519)
+
+Task report identity: {"run":"attempt-7","launch":3,"binding_id":"binding-9","phase":"reviewing","report_write_route":"reports"}
+=== acceptance
+Work on task LEGION-209/plan-md#work@1 of LEGION-209 as acceptance.
+
+Use acme/widgets at revision 0123456789abcdef0123456789abcdef01234567.
+
+Assigned pull request: acme/widgets#17.
+
+### Role prompt
+
+Preserve caller-visible outcomes.
+
+### Task instructions
+
+Repair the retry loop.
+
+### Skills
+
+skill://test-driven-development
+
+### Docs
+
+docs/retry.md
+
+Input default/prepare at 0123456789abcdef0123456789abcdef01234567: Prepared the exact input.
+Input report input-report (attempt input, launch 1).
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+### Failure round findings
+
+Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
+[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+
+Prepared the exact input.
+
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+CI check retry-ci failed in acme/widgets at revision 0123456789abcdef0123456789abcdef01234567 on job retry-matrix (linux).
+[Job log](https://github.com/acme/widgets/actions/runs/304/job/519)
+
+Task report identity: {"run":"attempt-7","launch":3,"binding_id":"binding-9","phase":"step","report_write_route":"reports"}
+=== merger
+Work on task LEGION-209/plan-md#work@1 of LEGION-209 as merger.
+
+Use acme/widgets at revision 0123456789abcdef0123456789abcdef01234567.
+
+Assigned pull request: acme/widgets#17.
+
+### Role prompt
+
+Preserve caller-visible outcomes.
+
+### Task instructions
+
+Repair the retry loop.
+
+### Skills
+
+skill://test-driven-development
+
+### Docs
+
+docs/retry.md
+
+Input default/prepare at 0123456789abcdef0123456789abcdef01234567: Prepared the exact input.
+Input report input-report (attempt input, launch 1).
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+### Failure round findings
+
+Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
+[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+
+Prepared the exact input.
+
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+CI check retry-ci failed in acme/widgets at revision 0123456789abcdef0123456789abcdef01234567 on job retry-matrix (linux).
+[Job log](https://github.com/acme/widgets/actions/runs/304/job/519)
+
+Task report identity: {"run":"attempt-7","launch":3,"binding_id":"binding-9","phase":"step","report_write_route":"reports"}
+=== retro
+Work on task LEGION-209/plan-md#work@1 of LEGION-209 as retro.
+
+Use acme/widgets at revision 0123456789abcdef0123456789abcdef01234567.
+
+Assigned pull request: acme/widgets#17.
+
+### Role prompt
+
+Preserve caller-visible outcomes.
+
+### Task instructions
+
+Repair the retry loop.
+
+### Skills
+
+skill://test-driven-development
+
+### Docs
+
+docs/retry.md
+
+Input default/prepare at 0123456789abcdef0123456789abcdef01234567: Prepared the exact input.
+Input report input-report (attempt input, launch 1).
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+### Failure round findings
+
+Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
+[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+
+Prepared the exact input.
+
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+CI check retry-ci failed in acme/widgets at revision 0123456789abcdef0123456789abcdef01234567 on job retry-matrix (linux).
+[Job log](https://github.com/acme/widgets/actions/runs/304/job/519)
+
+Task report identity: {"run":"attempt-7","launch":3,"binding_id":"binding-9","phase":"step","report_write_route":"reports"}
+=== critic
+Work on task LEGION-209/plan-md#work@1 of LEGION-209 as critic.
+
+Use acme/widgets at revision 0123456789abcdef0123456789abcdef01234567.
+
+Assigned pull request: acme/widgets#17.
+
+### Role prompt
+
+Preserve caller-visible outcomes.
+
+### Task instructions
+
+Repair the retry loop.
+
+### Skills
+
+skill://test-driven-development
+
+### Docs
+
+docs/retry.md
+
+Input default/prepare at 0123456789abcdef0123456789abcdef01234567: Prepared the exact input.
+Input report input-report (attempt input, launch 1).
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+### Failure round findings
+
+Report input-report from task default/prepare at revision 0123456789abcdef0123456789abcdef01234567.
+[Report receipt](/api/v2/issues/LEGION-209/runs/input/reports/input-report)
+
+Prepared the exact input.
+
+{"head":"0123456789abcdef0123456789abcdef01234567"}
+
+CI check retry-ci failed in acme/widgets at revision 0123456789abcdef0123456789abcdef01234567 on job retry-matrix (linux).
+[Job log](https://github.com/acme/widgets/actions/runs/304/job/519)
+
+Task report identity: {"run":"attempt-7","launch":3,"binding_id":"binding-9","phase":"step","report_write_route":"reports"}

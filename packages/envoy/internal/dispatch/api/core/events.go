@@ -7,6 +7,7 @@ import (
 
 	"fmt"
 
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -38,6 +39,14 @@ const eventFrom = `
 	left join artifacts ar on ar.id = e.artifact_id`
 
 const EventSelect = eventColumns + eventFrom
+
+// EventLogSelect is EventSelect with the access that chose each recorded plan, in
+// access.VisibilityArgument's form. The statement names that access record_visibility.
+const EventLogSelect = eventColumns + `, case when e.type = '` + model.PlanRecordedEventType + `' then (select arg from record_visibility) end` + eventFrom
+
+// NoRecordVisibility begins a statement of EventLogSelect that holds no workflow record to its
+// reader's access.
+const NoRecordVisibility = `with record_visibility as (select null::jsonb as arg) `
 
 func ParseEventListOptions(r *http.Request) (EventListOptions, error) {
 	query := r.URL.Query()
@@ -166,7 +175,7 @@ func (s *Server) ReadEvents(ctx context.Context, who model.Actor, owner Owner, o
 		return nil, err
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	return AnswerEvents(s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...))
+	return AnswerEvents(s.readEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+page, arguments...))
 }
 
 func AnswerEvents(events []model.Event, err error) ([]model.Event, error) {
@@ -193,28 +202,44 @@ func EventAnswerPayload(event model.Event) (any, error) {
 	return payload, nil
 }
 
+// EventsAfterIDSQL is a statement for ReadEventLog: the events after $1 through $2 that condition
+// passes, at most $3 of them. prefix begins it with the query record_visibility.
 func EventsAfterIDSQL(prefix, condition string) string {
-	return `with picked as materialized (` + prefix + `
+	return prefix + `, picked as materialized (
 		select e.id from events e
 		where e.id > $1 and e.id <= $2` + condition + `
 		order by e.id limit $3
-	) ` + EventSelect + `
+	) ` + EventLogSelect + `
 		where e.id = any(array(select id from picked))
 		order by e.id
 	`
 }
 
 func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-	return s.ReadEventRows(ctx, who, EventsAfterIDSQL("", `
+	return s.ReadEventLog(ctx, who, EventsAfterIDSQL(NoRecordVisibility, `
 		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`),
 		after, through, limit, afterAt)
 }
 
 func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	return s.readEventPage(ctx, who, false, query, arguments...)
+	return s.readEventPage(ctx, who, plainEventRows, query, arguments...)
 }
 
-func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool, query string, arguments ...any) ([]model.Event, error) {
+// ReadEventLog is ReadEventRows for a statement that selects EventLogSelect. The access that chose
+// the page's recorded plans also decides what their reader sees of them.
+func (s *Server) ReadEventLog(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
+	return s.readEventPage(ctx, who, eventLogRows, query, arguments...)
+}
+
+type eventRows int
+
+const (
+	plainEventRows eventRows = iota
+	scopedEventRows
+	eventLogRows
+)
+
+func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
@@ -226,6 +251,8 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	var actor, payload []byte
 	var scope, askScope *string
 	var quotesAsk bool
+	var planAccess []byte
+	var planViewer *model.Viewer
 	destinations := []any{
 		&event.ID,
 		&event.IssueKey,
@@ -238,8 +265,11 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 		&event.CreatedAt,
 		&payload,
 	}
-	if scoped {
+	switch kind {
+	case scopedEventRows:
 		destinations = append(destinations, &scope, &quotesAsk, &askScope)
+	case eventLogRows:
+		destinations = append(destinations, &planAccess)
 	}
 	for rows.Next() {
 		event = model.Event{}
@@ -247,11 +277,18 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 			return nil, err
 		}
 		event.Payload = json.RawMessage(payload)
-		if _, ofPost := eventSourceKinds[event.Type]; scoped && ofPost {
+		if _, ofPost := eventSourceKinds[event.Type]; kind == scopedEventRows && ofPost {
 			event.Scope = model.ScopeNamed(scope)
 		}
 		if quotesAsk {
 			event.QuotedAskScope = model.ScopeNamed(askScope)
+		}
+		if planAccess != nil && planViewer == nil {
+			viewer, err := access.ArgumentViewer(planAccess)
+			if err != nil {
+				return nil, err
+			}
+			planViewer = &viewer
 		}
 		events = append(events, event)
 		actors = append(actors, actor)
@@ -273,8 +310,11 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
 		return nil, err
 	}
-	if viewer, held := ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
-		if err := s.projectEventPage(ctx, events, viewer); err != nil {
+	if viewer, held := ViewerFrom(ctx); held {
+		if planViewer == nil {
+			planViewer = &viewer
+		}
+		if err := s.projectEventPage(ctx, events, viewer, *planViewer); err != nil {
 			return nil, err
 		}
 	}
@@ -407,156 +447,175 @@ func (s *Server) attachPostMarks(ctx context.Context, events []model.Event) erro
 	return nil
 }
 
-type decodedAskEventPayload struct {
+type storedAskEvent struct {
 	event   *model.Event
-	payload map[string]any
+	ask     model.Ask
+	members map[string]json.RawMessage
 }
 
 func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, events []model.Event) error {
-	asks := []model.Ask{}
-	payloads := []decodedAskEventPayload{}
+	stored := []storedAskEvent{}
 	for index := range events {
-		if !askEventKinds[events[index].Type] {
+		event := &events[index]
+		if !askEventKinds[event.Type] {
 			continue
 		}
-		raw, ok := events[index].Payload.(json.RawMessage)
+		raw, ok := event.Payload.(json.RawMessage)
 		if !ok {
-			return fmt.Errorf("decode %s payload: expected raw JSON", events[index].Type)
+			return fmt.Errorf("decode %s payload: expected raw JSON", event.Type)
 		}
-		payload := map[string]any{}
-		if err := json.Unmarshal(raw, &payload); err != nil {
-			return fmt.Errorf("decode %s payload: %w", events[index].Type, err)
+		payload, err := model.DecodeEventPayload(event.Type, raw)
+		if err != nil {
+			slog.Warn("dispatch: decode event payload", "event_id", event.ID, "event_type", event.Type, "error", err)
+			if event.Payload, err = withoutAskMembersOfAReader(raw); err != nil {
+				return fmt.Errorf("withhold members of event %d (%s): %w", event.ID, event.Type, err)
+			}
+			continue
 		}
-		if events[index].Type == "ask.answered" {
-			if err := normalizeAnsweredSelected(raw, payload); err != nil {
+		read := model.Event{Type: event.Type, Payload: payload}
+		ask, _ := model.AskOf(read)
+		if ask.ID == "" {
+			return fmt.Errorf("decode %s payload: ask id missing", event.Type)
+		}
+		sorted, err := model.SortedMembers(raw)
+		if err != nil {
+			return fmt.Errorf("decode %s payload: %w", event.Type, err)
+		}
+		members := model.StoredPayloadMembers(sorted)
+		if event.Type == model.AskAnswered.Type() {
+			answered, err := model.AskAnswered.Payload(read)
+			if err != nil {
+				return err
+			}
+			if err := attachAnsweredSelected(members, answered); err != nil {
 				return err
 			}
 		}
-		askID, ok := payload["id"].(string)
-		if !ok || askID == "" {
-			return fmt.Errorf("decode %s payload: ask id missing", events[index].Type)
-		}
-		shell, err := askEventShell(askID, raw)
-		if err != nil {
+		stored = append(stored, storedAskEvent{event: event, ask: ask, members: members})
+	}
+	described := make([]*asks.Ask, len(stored))
+	for index, one := range stored {
+		described[index] = &asks.Ask{ID: one.ask.ID, Options: one.ask.Options, Answer: one.ask.Answer}
+	}
+	if err := s.AskReads().Describe(ctx, who, described); err != nil {
+		return err
+	}
+	for index, one := range stored {
+		if err := model.SetStoredMember(one.members, "opened_event_id", *described[index].OpenedEventID); err != nil {
 			return err
 		}
-		asks = append(asks, shell)
-		payloads = append(payloads, decodedAskEventPayload{event: &events[index], payload: payload})
-	}
-	askPointers := make([]*model.Ask, len(asks))
-	for index := range asks {
-		askPointers[index] = &asks[index]
-	}
-	if err := s.AskReads().Describe(ctx, who, askPointers); err != nil {
-		return err
-	}
-	for index := range payloads {
-		payloads[index].payload["opened_event_id"] = *asks[index].OpenedEventID
-		if count := asks[index].ReferencedByCount; count != nil {
-			payloads[index].payload[model.ReferencedByCountKey] = *count
+		if count := described[index].ReferencedByCount; count != nil {
+			if err := model.SetStoredMember(one.members, model.ReferencedByCountKey, *count); err != nil {
+				return err
+			}
 		}
-		attachAskEventPartIDs(payloads[index].payload, asks[index])
+		if err := attachAskEventPartIDs(one.members, *described[index]); err != nil {
+			return err
+		}
 	}
-	if err := s.attachAskDocumentArtifacts(ctx, payloads); err != nil {
+	if err := s.attachAskDocumentArtifacts(ctx, stored); err != nil {
 		return err
 	}
-	for _, payload := range payloads {
-		encoded, err := json.Marshal(payload.payload)
+	for _, one := range stored {
+		encoded, err := json.Marshal(one.members)
 		if err != nil {
-			return fmt.Errorf("encode %s payload: %w", payload.event.Type, err)
+			return fmt.Errorf("encode %s payload: %w", one.event.Type, err)
 		}
-		payload.event.Payload = json.RawMessage(encoded)
+		one.event.Payload = json.RawMessage(encoded)
 	}
 	return nil
 }
 
-func askEventShell(askID string, raw json.RawMessage) (model.Ask, error) {
-	var shell struct {
-		Options []model.AskOption `json:"options"`
-		Answer  *model.AskAnswer  `json:"answer"`
+func withoutAskMembersOfAReader(stored json.RawMessage) (json.RawMessage, error) {
+	members := model.StoredPayloadMembers(stored)
+	if members == nil {
+		return stored, nil
 	}
-	if err := json.Unmarshal(raw, &shell); err != nil {
-		return model.Ask{}, fmt.Errorf("decode the options and answer of ask %s: %w", askID, err)
+	for _, member := range []string{model.ReferencedByCountKey, "anchor_artifact", "approval_artifact"} {
+		delete(members, member)
 	}
-	return model.Ask{ID: askID, Options: shell.Options, Answer: shell.Answer}, nil
+	return json.Marshal(members)
 }
 
-func attachAskEventPartIDs(payload map[string]any, ask model.Ask) {
-	if ask.Revision > 0 {
-		payload["revision"] = ask.Revision
+func setAnswerMember(members map[string]json.RawMessage, answer, name string, value any) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(members[answer], &fields); err != nil {
+		return fmt.Errorf("decode payload member %s: %w", answer, err)
 	}
-	options, _ := payload["options"].([]any)
-	for index, option := range options {
-		entry, decoded := option.(map[string]any)
-		if !decoded || ask.Options[index].ID == "" {
-			continue
+	if err := model.SetStoredMember(fields, name, value); err != nil {
+		return err
+	}
+	return model.SetStoredMember(members, answer, fields)
+}
+
+func attachAskEventPartIDs(members map[string]json.RawMessage, ask asks.Ask) error {
+	if ask.Revision > 0 {
+		if err := model.SetStoredMember(members, "revision", ask.Revision); err != nil {
+			return err
 		}
-		entry["id"] = ask.Options[index].ID
+	}
+	if len(ask.Options) > 0 {
+		var options []map[string]json.RawMessage
+		if err := json.Unmarshal(members["options"], &options); err != nil {
+			return fmt.Errorf("decode the options of ask %s: %w", ask.ID, err)
+		}
+		for index, option := range options {
+			if option == nil || ask.Options[index].ID == "" {
+				continue
+			}
+			if err := model.SetStoredMember(option, "id", ask.Options[index].ID); err != nil {
+				return err
+			}
+		}
+		if err := model.SetStoredMember(members, "options", options); err != nil {
+			return err
+		}
 	}
 	if ask.Answer == nil || ask.Answer.ID == "" {
-		return
+		return nil
 	}
-	if answer, carried := payload["answer"].(map[string]any); carried {
-		answer["id"] = ask.Answer.ID
-	}
+	return setAnswerMember(members, "answer", "id", ask.Answer.ID)
 }
 
-func normalizeAnsweredSelected(raw json.RawMessage, payload map[string]any) error {
-	var answers struct {
-		Answer         *model.AskAnswer `json:"answer"`
-		PreviousAnswer *model.AskAnswer `json:"previous_answer"`
-	}
-	if err := json.Unmarshal(raw, &answers); err != nil {
-		return fmt.Errorf("decode ask.answered answers: %w", err)
-	}
-	setSelected := func(key string, answer *model.AskAnswer) {
-		if fields, ok := payload[key].(map[string]any); ok && answer != nil {
-			fields["selected"] = answer.Selected
+func attachAnsweredSelected(members map[string]json.RawMessage, answered model.AskAnsweredEventPayload) error {
+	if answered.Answer != nil {
+		if err := setAnswerMember(members, "answer", "selected", answered.Answer.Selected); err != nil {
+			return err
 		}
 	}
-	setSelected("answer", answers.Answer)
-	setSelected("previous_answer", answers.PreviousAnswer)
+	if answered.PreviousAnswer != nil {
+		return setAnswerMember(members, "previous_answer", "selected", answered.PreviousAnswer.Selected)
+	}
 	return nil
 }
 
-func (s *Server) attachAskDocumentArtifacts(ctx context.Context, eventPayloads []decodedAskEventPayload) error {
-	payloads := map[string][]decodedAskEventPayload{}
-	for _, eventPayload := range eventPayloads {
-		payload := eventPayload.payload
-		_, hasAnchor := payload["anchor"].(map[string]any)
-		_, hasApproval := payload["approval"].(map[string]any)
-		if !hasAnchor && !hasApproval {
-			if payload["anchor"] != nil {
-				return fmt.Errorf("decode %s payload: anchor must be an object", eventPayload.event.Type)
-			}
-			continue
+func (s *Server) attachAskDocumentArtifacts(ctx context.Context, stored []storedAskEvent) error {
+	byAsk := map[string][]storedAskEvent{}
+	for _, one := range stored {
+		if one.ask.Anchor != nil || one.ask.Approval != nil {
+			byAsk[one.ask.ID] = append(byAsk[one.ask.ID], one)
 		}
-		askID, ok := payload["id"].(string)
-		if !ok || askID == "" {
-			return fmt.Errorf("decode %s payload: ask id missing", eventPayload.event.Type)
-		}
-		payloads[askID] = append(payloads[askID], eventPayload)
 	}
-	if len(payloads) == 0 {
+	if len(byAsk) == 0 {
 		return nil
 	}
-	askIDs := make([]string, 0, len(payloads))
-	for askID := range payloads {
-		askIDs = append(askIDs, askID)
-	}
-	named, err := asks.NamedDocumentsUnchecked(ctx, s.Deps.Store.Pool, askIDs)
+	named, err := asks.NamedDocumentsUnchecked(ctx, s.Deps.Store.Pool, slices.Collect(maps.Keys(byAsk)))
 	if err != nil {
 		return err
 	}
-	for askID, asks := range payloads {
-		for _, ask := range asks {
-			delete(ask.payload, "anchor_artifact")
-			delete(ask.payload, "approval_artifact")
+	for askID, those := range byAsk {
+		for _, one := range those {
+			delete(one.members, "anchor_artifact")
+			delete(one.members, "approval_artifact")
 			if anchor := named[askID].Anchor; anchor != nil {
-				ask.payload["anchor_artifact"] = *anchor
+				if err := model.SetStoredMember(one.members, "anchor_artifact", *anchor); err != nil {
+					return err
+				}
 			}
 			if request := named[askID].Request; request != nil {
-				ask.payload["approval_artifact"] = *request
+				if err := model.SetStoredMember(one.members, "approval_artifact", *request); err != nil {
+					return err
+				}
 			}
 		}
 	}

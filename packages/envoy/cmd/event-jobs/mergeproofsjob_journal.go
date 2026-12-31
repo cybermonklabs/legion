@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 const mergeProofAttemptLimit = 3
@@ -88,7 +90,7 @@ func openMergeProofJournal(workDir string, repositoryID uint64) (*mergeProofJour
 		return nil, fmt.Errorf("invalid proof journal version or attempts in %s", path)
 	}
 	for sha, attempt := range journal.Attempts {
-		if !proofObjectID(sha) || attempt.Count < 1 || attempt.Count > mergeProofAttemptLimit {
+		if !commitid.Valid(sha) || attempt.Count < 1 || attempt.Count > mergeProofAttemptLimit {
 			return nil, fmt.Errorf("invalid proof attempt for %q in %s", sha, path)
 		}
 	}

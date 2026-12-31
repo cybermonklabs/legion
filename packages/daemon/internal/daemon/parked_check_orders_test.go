@@ -25,9 +25,10 @@ import (
 )
 
 const (
-	parkOrderRoot   = "LEGION-208"
-	parkOrderChild  = "LEGION-209"
-	parkOrderLookID = "LASTLOOK2ABCDEFGHIJKLMNOPQ"
+	parkOrderRoot       = "LEGION-208"
+	parkOrderChild      = "LEGION-209"
+	parkOrderLookID     = "LASTLOOK2ABCDEFGHIJKLMNOPQ"
+	parkOrderController = "0196f1d2-3c4b-7a8e-9f00-000000000209"
 )
 
 func TestAParkedCheckerResumesItsLastLookAcrossRestarts(t *testing.T) {
@@ -58,7 +59,7 @@ func TestAParkedCheckerResumesItsLastLookAcrossRestarts(t *testing.T) {
 				case "park":
 					r.moves("backlog")
 					r.drain()
-					r.lookBoundComes()
+					r.lastLookEnds()
 					if got := readIssue(t, r.pool, parkOrderChild).StoppedBy; got != parkOrderChild {
 						t.Fatalf("the controller's backlog of %s left it stopped by %q, want its stop recorded by itself", parkOrderChild, got)
 					}
@@ -115,6 +116,10 @@ func TestAParkedCheckerResumesItsLastLookAcrossRestarts(t *testing.T) {
 				heldResult != 0 && (check.RelookSeq != heldResult || check.LastWakeKind != "result") {
 				t.Fatalf("after %v and a restart between each two: launches = %d, the check = %+v, the checker runs nothing = %t, stopped by %q; want 2 launches, the checker on an open look and the stop cleared, a result held while parked the cause of that look: an issue that waits with nothing left to wake it waits for ever",
 					tc.order, got, check, r.runsNothing(), stoppedBy)
+			}
+			if pending := r.pendingLook(); pending == nil || pending.CheckLook.Look != check.Looks || pending.LookID != check.LookID {
+				t.Fatalf("after %v and a restart between each two: the checker of %s holds look %+v, want look %d with look ID %s, the look its check is on",
+					tc.order, parkOrderChild, pending, check.Looks, check.LookID)
 			}
 		})
 	}
@@ -193,6 +198,7 @@ func (r *parkOrderRig) boot() {
 	sup, _ := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
 	sup.deps.Runtime = r.rt
 	sup.deps.Timeouts.Boot = time.Hour
+	sup.deps.LookHolds = (&workflowRuntime{pool: r.pool, records: r.records}).lookHolds
 	onTheClaimsStore(sup, r.st, false)
 	claims, err := snapshotClaims(ctx, r.st, "legion")
 	if err != nil {
@@ -236,9 +242,22 @@ func (r *parkOrderRig) seq() int64 {
 func (r *parkOrderRig) fact(fact intake.Fact) {
 	r.t.Helper()
 	r.facts++
-	if _, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", fmt.Sprintf("park-order-%d", r.facts), fact, r.engine); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", fmt.Sprintf("park-order-%d", r.facts), fact, applyFunc(r.custodyResume), r.engine); err != nil {
 		r.t.Fatalf("apply %T: %v", fact, err)
 	}
+}
+
+func (r *parkOrderRig) custodyResume(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	move, ok := fact.(intake.DispatchIssue)
+	if !ok || move.Status != "todo" {
+		return intake.Result{}, nil
+	}
+	issue, err := r.records.Issue(ctx, tx, move.Key)
+	if err != nil || issue == nil || issue.StoppedBy == "" || !workflow.TodoMoveClearsStop(*issue, move) || !issue.TodoClearsHold(move.Seq) {
+		return intake.Result{}, err
+	}
+	_, err = r.records.ResumeStopped(ctx, tx, move.Key)
+	return intake.Result{}, err
 }
 
 func (r *parkOrderRig) lateResult(seq int64) intake.Fact {
@@ -261,8 +280,21 @@ func (r *parkOrderRig) lateResult(seq int64) intake.Fact {
 func (r *parkOrderRig) moves(status string) {
 	r.t.Helper()
 	seq := r.seq()
-	r.fact(intake.DispatchIssue{Key: parkOrderChild, Seq: seq, Type: "issue.updated", Status: status, Title: parkOrderChild,
-		Parent: parkOrderRoot, Rank: "V", DaemonActor: true, Requester: claim.RoleController, StatusChanged: true, StatusMoveSeq: seq})
+	event, err := json.Marshal(map[string]any{"id": seq, "issue_key": parkOrderChild, "project": "LEGION", "seq": seq, "type": "issue.updated", "notify": true,
+		"created_at": time.Now().UTC(), "actor": map[string]string{"kind": "session", "id": parkOrderController},
+		"payload": map[string]any{"key": parkOrderChild, "status": status, "title": parkOrderChild, "rank": "V", "labels": []string{"legion"},
+			"parent": parkOrderRoot, "resolved_repo": "acme/widgets", "changed": []string{"status"}, "last_seq": seq,
+			"blocked_by": []string{}, "claim": nil, "status_role": "controller"}})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	fact, unread, err := intake.DecodeDispatchEvent("LEGION", parkOrderChild, event)
+	move, ok := fact.(intake.DispatchIssue)
+	if err != nil || len(unread) != 0 || !ok || move.Status != status || !move.StatusChanged || !move.ControllerMove() {
+		r.t.Fatalf("the controller's %s of %s at seq %d decodes to %+v (unread %v, error %v), want the controller's own status move",
+			status, parkOrderChild, seq, fact, unread, err)
+	}
+	r.fact(move)
 }
 
 func (r *parkOrderRig) personMoves(status string) {
@@ -310,11 +342,10 @@ func (r *parkOrderRig) readFailedResult() {
 	}
 }
 
-func (r *parkOrderRig) lookBoundComes() {
+func (r *parkOrderRig) lastLookEnds() {
 	r.t.Helper()
-	if _, err := r.pool.Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = 'check_look'`, parkOrderChild); err != nil {
-		r.t.Fatalf("bring the look bound of %s due: %v", parkOrderChild, err)
-	}
+	check := readProductionCheck(r.t, r.pool, r.records, parkOrderChild)
+	r.fact(intake.CheckLookEnded{Issue: parkOrderChild, Look: check.Looks, Cause: "the checker's last look ended without a report", OpenedAt: check.OpenedAt})
 	r.drain()
 }
 
@@ -340,6 +371,14 @@ func (r *parkOrderRig) launches() int {
 func (r *parkOrderRig) runsNothing() bool {
 	machine, found := r.sup.Machine(r.token)
 	return !found || machine.Claim().RunsNothing()
+}
+
+func (r *parkOrderRig) pendingLook() *supervise.Delivery {
+	machine, found := r.sup.Machine(r.token)
+	if !found {
+		return nil
+	}
+	return machine.Claim().Pending
 }
 
 func (r *parkOrderRig) startRows() int {

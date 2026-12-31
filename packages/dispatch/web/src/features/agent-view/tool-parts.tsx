@@ -10,6 +10,7 @@ import { createContext, type ReactNode, useContext, useId, useMemo, useState } f
 
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { ScrollingText } from "../../components/ScrollingText";
+import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   surfaceMutedBg,
@@ -19,12 +20,14 @@ import {
 import { MODE_LABELS } from "../conversation/delivery";
 import { type StateLook, SUBAGENT_LOOKS, useNow } from "./ActivityLists";
 import { spanWords } from "./activity";
+import { PlanLine } from "./activity-rows";
 import { AgentImagesBlock } from "./agent-images-part";
 import { CodeDiff } from "./assistant-ui/code-diff";
 import { TerminalBlock } from "./assistant-ui/terminal-block";
 import { ToolFallback } from "./assistant-ui/tool-fallback";
 import type { ToolFields, ToolThreadPart } from "./conversation";
-import { readNativeQuestion } from "./native-question";
+import { askQuestionOf } from "./native-question";
+import { useRowFocus, useToolRowOpen } from "./tool-run-store";
 
 export type ToolPartProps = ToolCallMessagePartProps &
   Pick<ToolThreadPart, "images" | "title" | "tool">;
@@ -94,14 +97,18 @@ function ToolRow({
   title: string;
   tool: ToolFields;
 }): ReactNode {
+  const [toggled, setToggled] = useToolRowOpen(part.toolCallId);
   const look = TOOL_STATUS_LOOKS[tool.status];
   const duration = useRunningTime(tool);
+  const row = useRowFocus(part.toolCallId);
   return (
     <ToolFallback
-      defaultOpen={defaultOpen}
       duration={duration}
       facts={facts}
       kind={tool.kind}
+      onOpenChange={setToggled}
+      open={toggled ?? defaultOpen}
+      ref={row}
       status={{
         failed: tool.status === "failed",
         name: tool.status,
@@ -167,10 +174,11 @@ function LeftOut({
 }
 
 function DiffBody({ diff }: { diff: AgentStreamDiff }): ReactNode {
+  const keys = occurrenceKeys(diff.files, ({ path }) => path);
   return (
     <>
       {diff.files.map((file, index) => (
-        <CodeDiff file={file} key={`${file.path}-${index}`} />
+        <CodeDiff file={file} key={keys[index]} />
       ))}
       <LeftOut count={diff.omitted} />
     </>
@@ -285,6 +293,7 @@ function FetchPart({ part, tool }: SlotProps): ReactNode {
 export const QUESTION_TITLE = "Question from the agent";
 
 function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNode {
+  const keys = occurrenceKeys(question.choices, (choice) => choice);
   return (
     <div className="space-y-1" data-testid="agent-question">
       <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question.question}</p>
@@ -296,7 +305,7 @@ function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNo
       {question.choices.length === 0 ? null : (
         <ul className="list-disc ps-4">
           {question.choices.map((choice, index) => (
-            <li className="[overflow-wrap:anywhere]" key={`${index}-${choice}`}>
+            <li className="[overflow-wrap:anywhere]" key={keys[index]}>
               {choice}
             </li>
           ))}
@@ -310,12 +319,14 @@ function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNo
 function QuestionPart({ part, tool }: SlotProps): ReactNode {
   const call = viewOf(tool, "question");
   const waiting = tool.status === "pending" || tool.status === "in_progress";
+  const questions = call === undefined ? [] : [call.question, ...(call.more ?? [])];
+  const keys = occurrenceKeys(questions, ({ question }) => question);
   return (
     <ToolRow defaultOpen={waiting} part={part} title={QUESTION_TITLE} tool={tool}>
       {call === undefined ? null : (
         <>
-          {[call.question, ...(call.more ?? [])].map((question, index) => (
-            <QuestionWords key={`${index}-${question.question}`} question={question} />
+          {questions.map((question, index) => (
+            <QuestionWords key={keys[index]} question={question} />
           ))}
           <LeftOut count={call.omitted} many="questions" one="question" />
         </>
@@ -325,11 +336,26 @@ function QuestionPart({ part, tool }: SlotProps): ReactNode {
   );
 }
 
+function PlanPart({ part, tool }: SlotProps): ReactNode {
+  const shown = tool.result?.kind === "plan" ? tool.result : undefined;
+  return shown?.changes === undefined ? (
+    <PlainPart part={part} tool={tool} />
+  ) : (
+    <PlanLine
+      changes={shown.changes}
+      omitted={shown.changesOmitted}
+      status={tool.status}
+      toolCallId={part.toolCallId}
+    />
+  );
+}
+
 const TOOL_SLOTS: Partial<Record<AgentStreamToolKind, (props: SlotProps) => ReactNode>> = {
   edit: EditPart,
   execute: ExecutePart,
   fetch: FetchPart,
   other: PlainPart,
+  plan: PlanPart,
   question: QuestionPart,
   read: ReadPart,
   search: SearchPart,
@@ -339,16 +365,12 @@ export const ThreadTakesReplies = createContext(true);
 
 function PlainPart({ part, tool }: SlotProps): ReactNode {
   const replies = useContext(ThreadTakesReplies);
-  const asking = useAuiState(
-    (state) =>
-      !tool.kindSent &&
-      part.toolName === "ask" &&
-      part.result === undefined &&
-      state.message.status?.type !== "running"
-  );
+  const streaming = useAuiState((state) => state.message.status?.type === "running");
+  const answered = part.result !== undefined;
   const question = useMemo(
-    () => (asking ? readNativeQuestion(part.argsText) : undefined),
-    [asking, part.argsText]
+    () =>
+      tool.kindSent ? undefined : askQuestionOf(part.toolName, part.argsText, answered, streaming),
+    [tool.kindSent, part.toolName, part.argsText, answered, streaming]
   );
   return (
     <ToolRow
