@@ -39,6 +39,7 @@ go_test(
         "//packages/envoy/internal/catchup/jsonobject",
         "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/catchup/lists",
+        "//packages/envoy/internal/catchup/mailrules",
         "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/logtest",

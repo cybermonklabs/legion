@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -108,6 +109,93 @@ func TestALeftSessionsListIsWrittenOnceMore(t *testing.T) {
 	only.pass(t)
 	require.Equal(t, map[string]int{"ses_ended": 1, "ses_silent": 1, "ses_away": 1, "ses_presence_unread": 1}, keeper.renewed(),
 		"a list lives on while its session is present, or while nobody can tell that it has left")
+}
+
+func TestASessionStartsAgainWithTheTopicsThatItFollowed(t *testing.T) {
+	t.Parallel()
+	const (
+		kept    = 72 * time.Hour
+		renewed = 6 * time.Hour
+		away    = 71 * time.Hour
+	)
+	hub := startHub(t)
+	hub.createLists(t)
+	first := make(map[string]uint64)
+	for _, session := range []string{"ses_present", "ses_presence_unread", "ses_away"} {
+		hub.follow(t, session, nil)
+		first[session] = hub.logLast(t)
+	}
+	hub.places(t, "1")
+	only := hub.replica(t, "a")
+	keeper := &counted{renewer: only.keeper(), times: map[string]int{}}
+	began := only.clock.Now()
+	var left atomic.Pointer[time.Time]
+	seen := func(_ context.Context, session string) (lists.Attendance, error) {
+		now, last := only.clock.Now(), left.Load()
+		switch {
+		case session == "ses_presence_unread":
+			return lists.Attendance{}, errors.New("the presence cannot be read")
+		case session == "ses_present" || last == nil:
+			return lists.Attendance{Present: true, Last: now}, nil
+		case now.Sub(*last) < time.Hour:
+			return lists.Attendance{Last: *last}, nil
+		default:
+			return lists.Attendance{}, nil
+		}
+	}
+	held := only.take(t, "renewal")
+	only.start(t, "the renewal", func(ctx context.Context) {
+		if err := renewal(only.clock, keeper, seen)(ctx, hub.open, held); err != nil {
+			t.Errorf("the renewal ended: %v", err)
+		}
+	})
+	only.passed(t)
+
+	type written struct {
+		at      time.Time
+		through map[string]uint64
+	}
+	stands := []written{{began, hub.lasts(t)}}
+	through := hub.logLast(t)
+	passAfter := func(d time.Duration) {
+		t.Helper()
+		only.step(d - passEvery)
+		only.pass(t)
+		through = hub.fansOut(t, through)
+		now := only.clock.Now()
+		stands = append(stands, written{now, hub.lasts(t)})
+		for now.Sub(stands[0].at) >= kept {
+			hub.drops(t, stands[0].through)
+			stands = stands[1:]
+		}
+	}
+	for range 28 {
+		passAfter(renewed)
+	}
+	passAfter(renewed - passEvery)
+	last, times := only.clock.Now(), keeper.renewed()["ses_away"]
+	left.Store(&last)
+	passAfter(passEvery)
+	back := last.Add(away)
+	for only.clock.Now().Before(back) {
+		passAfter(min(renewed, back.Sub(only.clock.Now())))
+	}
+	require.Equal(t, times+1, keeper.renewed()["ses_away"], "the list of a session that has left is written once more")
+	require.GreaterOrEqual(t, only.clock.Now().Sub(began), 10*24*time.Hour)
+
+	for session, seq := range first {
+		_, err := hub.js.GetMsg(bus.Stream, seq)
+		require.ErrorIs(t, err, nats.ErrMsgNotFound, "the log still holds the entry with which %s began", session)
+		at, err := only.keeper().Settle(testnats.Context(t), hub.store, session, lists.Ask{
+			Base: &mailrules.LogPosition{LogID: logName("1"), LogSeq: seq}, BaseWrite: writeID(seq), Start: true, AllSlices: true,
+		})
+		require.NoError(t, err, session)
+		require.Equal(t, []string{"notifications.github.>"}, at.NewestList.Topics, session)
+		require.False(t, at.BaseLost, session)
+		gaps, err := stores.DecodeGaps(at.Record.Gaps)
+		require.NoError(t, err)
+		require.Empty(t, gaps, session)
+	}
 }
 
 func TestAPassReadsTheReplacedNamesOfThoseThatHaveSome(t *testing.T) {

@@ -186,11 +186,49 @@ const listBody = `{"context_id":"ccccccccccccccccccccccccccccccccccccccccccccccc
 
 func (h *hub) row(t *testing.T, session string, seq uint64) {
 	t.Helper()
+	h.rowWith(t, session, seq, writeID(seq))
+}
+
+func (h *hub) rowWith(t *testing.T, session string, seq uint64, write string) {
+	t.Helper()
 	key, err := native.FanoutRowKey(topology.FanoutSliceOf(session), session)
 	require.NoError(t, err)
-	body, err := native.FanoutRow{LogID: logName("1"), List: &native.FanoutListEntry{LogSeq: seq, WriteID: writeID(seq), FirstSeq: seq, StoredAt: 1, LogID: logName("1"), RecordsID: "records-a"}}.Encode()
+	body, err := native.FanoutRow{LogID: logName("1"), List: &native.FanoutListEntry{LogSeq: seq, WriteID: write, FirstSeq: seq, StoredAt: 1, LogID: logName("1"), RecordsID: "records-a"}}.Encode()
 	require.NoError(t, err)
 	h.put(t, fanoutPrefix+key, body)
+}
+
+func (h *hub) fansOut(t *testing.T, through uint64) uint64 {
+	t.Helper()
+	last := h.logLast(t)
+	for seq := through + 1; seq <= last; seq++ {
+		message, err := h.js.GetMsg(bus.Stream, seq)
+		require.NoError(t, err)
+		entry, err := listentry.Decode(message.Header, message.Data)
+		require.NoError(t, err)
+		session := strings.TrimPrefix(message.Subject, native.SessionListPrefix)
+		h.rowWith(t, session, seq, entry.Write)
+		h.place(t, topology.FanoutSliceOf(session), "1")
+	}
+	return last
+}
+
+func (h *hub) lasts(t *testing.T) map[string]uint64 {
+	t.Helper()
+	lasts := make(map[string]uint64)
+	for _, stream := range []string{bus.Stream, recordsStream} {
+		info, err := h.js.StreamInfo(stream)
+		require.NoError(t, err)
+		lasts[stream] = info.State.LastSeq
+	}
+	return lasts
+}
+
+func (h *hub) drops(t *testing.T, through map[string]uint64) {
+	t.Helper()
+	for stream, seq := range through {
+		require.NoError(t, h.js.PurgeStream(stream, &nats.StreamPurgeRequest{Sequence: seq + 1}))
+	}
 }
 
 func (h *hub) copyList(t *testing.T, session string, seq uint64, wanted *stores.WholeWanted) time.Time {
