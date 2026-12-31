@@ -19,7 +19,10 @@ import {
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
 import {
+  closeDetails,
   contentsPane,
+  detailsControl,
+  filterRow,
   gotoIssue,
   issuePage,
   marginShell,
@@ -42,6 +45,7 @@ import { focusBranchControl } from "./issue-page-j";
 import { composer, composerField } from "./issue-page-l";
 import { focusedRowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
+import { issueHeader } from "./issue-page-p";
 import {
   backToList,
   CHOOSER_FILTER,
@@ -54,7 +58,7 @@ import {
 } from "./issue-page-threads";
 import { runClockUntil } from "./keyed-writes";
 import { expect, test } from "./test";
-import { assertPageFits } from "./unclipped";
+import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
 interface Talk {
@@ -283,6 +287,111 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
   } finally {
     await alice.close();
   }
+});
+
+function foldFaults(page: Page): Promise<string[]> {
+  return page.evaluate((side) => {
+    const folds = [
+      ...document.querySelectorAll<HTMLElement>("[data-node-row] button[data-node-bullet]"),
+    ].filter((fold) => fold.checkVisibility());
+    if (folds.length === 0) return ["nothing read: no row draws a fold control"];
+    return folds.flatMap((fold) => {
+      const row = fold.closest("[data-node-card]");
+      const words = row?.querySelector("[data-node-content]");
+      if (row == null || words == null) return ["nothing read: a fold control stands in no row"];
+      fold.scrollIntoView({ block: "center" });
+      const top = row.getBoundingClientRect().top;
+      const face = fold.getBoundingClientRect();
+      const middle = face.left + face.width / 2;
+      const edge = words.getBoundingClientRect().left;
+      const pressed = (x: number, y: number) => fold.contains(document.elementFromPoint(x, y));
+      const name = (words.textContent ?? "").trim().slice(0, 30);
+      return [top + 1, top + side / 2, top + side - 1].flatMap((y) => [
+        ...[middle - side / 2 + 1, middle, middle + side / 2 - 1].flatMap((x) =>
+          pressed(x, y)
+            ? []
+            : [`${name}: ${Math.round(x - middle)}, ${Math.round(y - top)} does not fold the row`]
+        ),
+        ...(pressed(edge + 1, y)
+          ? [`${name}: the words fold the row at ${Math.round(y - top)}`]
+          : []),
+      ]);
+    });
+  }, 44);
+}
+
+// SLOW(>=2s): a sign-in on a touch screen and a load of the outline at each of three widths.
+test("on a touch screen a row's fold control takes a press over 44 by 44 px, beside its words and apart from the next row's", async ({
+  browser,
+}) => {
+  const { key, thread } = await seedTalk();
+  const second = await createComment(key, { body: "A third thread, with an answer." });
+  await createComment(key, { body: "Its answer.", reply_to: second.id });
+  await touchPage(browser, async (page) => {
+    for (const width of [1280, 768, 360]) {
+      await page.setViewportSize({ height: 800, width });
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await expectIssuePageDrawn(page);
+      await expectOpeningLanded(page);
+      const row = nodeRow(page, thread).first();
+      const open = await row.getAttribute("aria-expanded");
+      expect(open, `the thread's row at ${width} px has nothing to fold`).toMatch(/^(true|false)$/);
+      expect(await foldFaults(page), `at ${width} px`).toEqual([]);
+      const card = await row.locator("[data-node-card]").boundingBox();
+      if (card === null) throw new Error("the thread's row has no box");
+      await page.touchscreen.tap(card.x + 1, card.y + 42);
+      await expect(
+        row,
+        `a press on the square's corner at ${width} px changes no row`
+      ).toHaveAttribute("aria-expanded", open === "true" ? "false" : "true");
+      expect(await foldFaults(page), `at ${width} px, after the press`).toEqual([]);
+      await assertPageFits(page);
+    }
+  });
+});
+
+// SLOW(>=2s): a sign-in on a touch screen and one load of the outline, read at six sizes.
+test("on a touch screen Details stands in the header from 480 px, and below that beside the view's menu and Outline, where it stays on the screen", async ({
+  browser,
+}) => {
+  const { key } = await seedTalk();
+  await touchPage(browser, async (page) => {
+    await page.setViewportSize({ height: 700, width: 480 });
+    await gotoIssue(page, presetPath(key, "conversation"));
+    await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
+    const details = detailsControl(page);
+    const inViewRow = () =>
+      details.evaluate((control) => control.closest("[data-filter-row]") !== null);
+    await expect(details).toHaveCount(1);
+    expect(await inViewRow(), "at 480 px Details left the header").toBe(false);
+    const readRow = async (at: string) => {
+      await expect.poll(inViewRow, { message: `Details is not in the view row ${at}` }).toBe(true);
+      await expect(details, `the page draws no one Details ${at}`).toHaveCount(1);
+      for (const control of await filterRow(page).getByRole("button").all()) {
+        await assertWhole(control);
+      }
+      await assertPageFits(page);
+    };
+    for (const width of [479, 390, 320, 280]) {
+      await page.setViewportSize({ height: 700, width });
+      await readRow(`at ${width} px`);
+      await expectSharedSquare(details, `Details at ${width} px`, "[data-filter-row] button");
+    }
+    await setDefaultFont(page, 32);
+    await readRow("at 280 px in a browser font of 32 px");
+    expect((await details.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await details.tap({ trial: true });
+    await setDefaultFont(page, 16);
+
+    await page.setViewportSize({ height: 300, width: 390 });
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(issueHeader(page).getByRole("heading", { level: 1 })).not.toBeInViewport();
+    await expect(details, "Details scrolled away with the header").toBeInViewport({ ratio: 1 });
+    await details.tap();
+    await expect(marginShell(page), "Details opened no panel").toBeVisible();
+    await closeDetails(page);
+  });
 });
 
 // SLOW(>=2s): a sign-in on a touch screen and a load of the page with two of its reads refused.
