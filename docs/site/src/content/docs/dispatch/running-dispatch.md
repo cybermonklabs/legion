@@ -847,7 +847,7 @@ server read it since, one retry asks first for the part that failed and looks up
 only after that part answers. Each retry after it starts from the branch head, so a part GitHub
 keeps refusing, such as a blob that is gone, cannot hide a branch that moved.
 When GitHub does not answer the repository metadata request, the import can store the notes and leave the existing CI checks map in place.
-The source stays owed and follows the same backoff to retry the map.
+After the notes import succeeds, an enabled source stays owed for a map retry in one hour.
 A read that a database error stopped records no failure and no retry time on the source's row,
 and does not give its claim back; it keeps the listings and blobs it got as a read GitHub did not
 answer does, under its claim, so the next read asks GitHub for none of them again. The source stays

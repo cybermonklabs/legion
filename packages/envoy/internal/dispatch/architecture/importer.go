@@ -80,9 +80,9 @@ func succeededAtColumn(claimedMarks, value string) string {
 	return `succeeded_at = case when read_marks = ` + claimedMarks + ` then ` + value + ` else succeeded_at end`
 }
 
-// completionColumns gives back the claim. A failed metadata lookup can leave the map owed even
-// when the notes answered Refresh. Record the notes answer for waiters and preserve the retry and
-// any parts already received, so the next worker can repair the map without fetching those parts.
+// completionColumns keeps the source owed when the read has something left to retry. Main waits
+// an hour after a successful notes import. A metadata retry does the same unless a newer mark
+// made the source due at another time.
 func (claim *readClaim) completionColumns(source loadedSource, marks string, args []any, notesAnswered bool) (string, []any, error) {
 	if notesAnswered && !claim.retryMap {
 		return answerColumns(marks), args, nil
@@ -92,8 +92,14 @@ func (claim *readClaim) completionColumns(source loadedSource, marks string, arg
 		return "", nil, err
 	}
 	args = append(args, kept)
-	columns := fmt.Sprintf(`read_claim = null, read_claim_until = null, read_failures = read_failures + 1,
-		read_parts = $%d::jsonb || jsonb_build_object('synced_at', now()), read_retry_at = `, len(args)) + retryAfter
+	retry := retryAfter
+	failures := "read_failures + 1"
+	if notesAnswered {
+		retry = `case when read_marks = ` + marks + ` then now() + interval '1 hour' else read_retry_at end`
+		failures = "0"
+	}
+	columns := fmt.Sprintf(`read_claim = null, read_claim_until = null, read_failures = %s,
+		read_parts = $%d::jsonb || jsonb_build_object('synced_at', now()), read_retry_at = %s`, failures, len(args), retry)
 	if notesAnswered {
 		columns += ", " + answerReceiptColumns(marks)
 	}
@@ -822,9 +828,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 		failedKind, failedBuild = new(failedAuthority), &i.build
 	}
 	args := []any{source.Project, source.ID, message, failedTree, failedKind, failedBuild, claim.marks, errorClass(failure)}
-	if isAuthorityFailure(failure) || IsAccessFailure(failure) {
-		claim.retryMap = false
-	}
+	claim.retryMap = false
 	notesAnswered := answered(failure)
 	ended, args, err := claim.completionColumns(source, "$7", args, notesAnswered)
 	if err != nil {

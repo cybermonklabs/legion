@@ -1209,6 +1209,8 @@ func TestAnUnansweredDefaultBranchLeavesTheMapHeadAlone(t *testing.T) {
 	newMap := "checks:\n  test / test:\n    - go / race\n"
 	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(oldMap)}
 	importer, database := newImporterFixture(t, fake)
+	requests := countedRequests(t, importer, fake.handler())
+	holdPushIntake(t, importer, database)
 	startReads(t, importer)
 	requireMapHeadOf(t, database, oldMap, commitOne)
 	before := ciChecksMapRows(t, database)
@@ -1220,6 +1222,7 @@ func TestAnUnansweredDefaultBranchLeavesTheMapHeadAlone(t *testing.T) {
 	fake.defaultBranchStatus = http.StatusServiceUnavailable
 	next := restartedImporter(t, importer)
 	metadataBefore := fake.repositoryReadCount()
+	beforeRefresh := requests.receipts()
 	refreshed, err := next.Sync(ctx, "CORE", archRepo)
 	if err != nil || refreshed.LastCommit == nil || *refreshed.LastCommit != commitTwo || refreshed.LastError != nil {
 		t.Fatalf("Refresh while repository metadata returns 503 = %+v, %v; want notes at %s", refreshed, err, commitTwo)
@@ -1234,23 +1237,28 @@ func TestAnUnansweredDefaultBranchLeavesTheMapHeadAlone(t *testing.T) {
 	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
 		t.Errorf("stored commit after Refresh = %q, want %q", got, commitTwo)
 	}
-	requireRetry := func(failed int, delay time.Duration) {
-		t.Helper()
-		owed, failures, retry := sourceState(t, database)
-		if !owed || failures != failed || retry == nil ||
-			*retry < (delay-10*time.Second).Seconds() || *retry > delay.Seconds()+1 {
-			t.Fatalf("repository metadata outage left owed=%t failures=%d retry=%s; want owed, %d and about %s",
-				owed, failures, secondsAway(retry), failed, delay)
-		}
-	}
-	requireRetry(1, 15*time.Minute)
-
 	fake.defaultBranchStatus = http.StatusBadGateway
-	ageReads(t, database, 16*time.Minute)
-	drainOwed(t, next)
-	requireRetry(2, 30*time.Minute)
-	if got := fake.repositoryReadCount() - metadataBefore; got != 2 {
-		t.Errorf("Refresh and first worker retry sent %d repository metadata requests, want exactly two", got)
+	var previous time.Duration
+	for _, at := range []time.Duration{
+		0, 16 * time.Minute, 46 * time.Minute, 59 * time.Minute, time.Hour,
+		76 * time.Minute, 106 * time.Minute, 119 * time.Minute, 2 * time.Hour,
+	} {
+		if at != 0 {
+			ageReads(t, database, at-previous)
+			drainOwed(t, next)
+		}
+		delta := requests.receipts().since(beforeRefresh)
+		t.Logf("METADATA_CADENCE head at=%s charged=%d total=%d", at, delta.charged, delta.total)
+		want := 1 + int(at/time.Hour)
+		if got := fake.repositoryReadCount() - metadataBefore; got != want {
+			t.Fatalf("metadata cadence at %s sent %d metadata requests, want %d", at, got, want)
+		}
+		previous = at
+	}
+	owed, failures, retry := sourceState(t, database)
+	if !owed || failures != 0 || retry == nil || *retry < 3590 || *retry > 3601 {
+		t.Fatalf("repository metadata outage left owed=%t failures=%d retry=%s; want one hourly map retry after a notes answer",
+			owed, failures, secondsAway(retry))
 	}
 	if got := ciChecksMapRows(t, database); !reflect.DeepEqual(got, before) {
 		t.Errorf("unverified map wrote rows: before=%v after=%v", before, got)
@@ -1270,7 +1278,7 @@ func TestAnUnansweredDefaultBranchLeavesTheMapHeadAlone(t *testing.T) {
 	}
 
 	fake.defaultBranchStatus = 0
-	ageReads(t, database, 31*time.Minute)
+	ageReads(t, database, time.Hour)
 	drainOwed(t, next)
 	requireNothingOwed(t, database, "the worker retry with readable default-branch metadata")
 	requireMapHeadOf(t, database, newMap, commitTwo)

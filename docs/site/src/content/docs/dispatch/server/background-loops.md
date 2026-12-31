@@ -250,7 +250,7 @@ A read that a database error stopped keeps the listings and blobs it got in the 
 If no push, save, grant or Refresh marked the source and no other server read it since, one retry asks first for the part that failed, and looks up the branch head only after that part answers.
 Each later retry starts from the branch head, so a part GitHub keeps refusing cannot hide a branch that moved.
 When GitHub does not answer the repository metadata request, the worker can still import the architecture notes and keeps the stored CI checks map.
-The source stays owed with the same retry schedule so an enabled source can repair the map without another event.
+After the notes import succeeds, an enabled source stays owed for a map retry in one hour.
 
 Each pass deletes the consumer `delivery-jobs`, which an older build made for the job events of a deploy run, once no process holds it.
 Dispatch reads the jobs of a deploy run at the event of the run's end and not at its job events, because one read then brings all of them.
