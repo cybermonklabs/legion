@@ -73,14 +73,14 @@ func decidePostIntentCopy(
 		if read.mayHaveArrived && read.ofEvent && (lost.target == "" || read.target < lost.target) {
 			lost = read.mentionAttempt
 		}
+		if read.state == model.DeliveryStatePending && copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
+			pending = true
+		}
 		if !read.canName(sessionID) {
 			continue
 		}
 		if model.DeliveryTaken(read.state) {
 			taken = true
-		}
-		if read.state == model.DeliveryStatePending && copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
-			pending = true
 		}
 		if read.ofEvent && !seenOfEvent[read.target] {
 			seenOfEvent[read.target] = true
@@ -276,6 +276,11 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 //
 // A role whose holder cannot be read may be held by sessionID, so the copy waits.
 //
+// Through the listener an attempt that names another session goes to that one, and the holder's copy does not
+// wait for it. The role service takes every pending attempt to whoever holds the role by then. So the present
+// holder's copy waits for one that names another session too: else the copy comes first and the mention after
+// it, or under the mention's key and in its place.
+//
 // No copy waits for an attempt that reads abandoned (model.MentionAbandonedSQL), whoever holds its
 // role: no send is coming for it, so nothing would end the wait.
 func copyWaitsForIntentAttempt(
@@ -284,14 +289,15 @@ func copyWaitsForIntentAttempt(
 	if read.abandoned || !read.goesBeforeTheCopy() {
 		return false
 	}
-	if read.sessionID != nil || !strings.HasPrefix(read.target, "role:") {
+	if read.sessionID != nil && *read.sessionID == sessionID {
 		return true
 	}
-	resolved, err := copyHolder(ctx, deps, strings.TrimPrefix(read.target, "role:"))
-	if err != nil {
-		return true
+	role, ofRole := strings.CutPrefix(read.target, "role:")
+	if !ofRole || read.sessionID != nil && deps.RoleSender == nil {
+		return false
 	}
-	return resolved.Holder == sessionID
+	resolved, err := copyHolder(ctx, deps, role)
+	return err != nil || resolved.Holder == sessionID
 }
 
 // decideIntentCopy evaluates D4's rule for one send of a copy of an event whose comment has

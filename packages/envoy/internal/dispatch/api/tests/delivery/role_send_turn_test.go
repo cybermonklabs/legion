@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -298,6 +300,41 @@ func TestACallThatRecordsNothingNamesNobody(t *testing.T) {
 
 // At listener an attempt names the session before its send goes to it, so that session may have the post, and
 // an answer of the role's next holder does not take its right to reply.
+// Dispatch stops during a send at the role service, and after the turn once more, right after it recorded that
+// the listener did not say who holds the role.
+func TestALostSendIsStillKnownAfterAReadThatFailedAndASecondStop(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			gate := storetest.NewStatementGate()
+			rig := newRoleSendRig(t, func(input *testserver.TestServerOptions) { input.Tracer = gate })
+			post := rig.seed(t, kind)
+			rig.reads.set(readFails)
+			rig.stopDuringASend(t, post)
+
+			listener := rig.atListener(t, rig.reads.url)
+			running, stop := context.WithCancel(t.Context())
+			defer stop()
+			gate.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) { stop() })
+			if _, err := api.ServerBackgroundForTest(listener).RelayIntent(running, testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{}); err == nil {
+				t.Fatal("the relay that stopped before its try answered, want its stop")
+			}
+			if got := attemptOfPost(t, rig.database, post, 1); kind == listenerwire.DispatchPostComment && got.resolveError == "" {
+				t.Fatalf("after the second stop the attempt is %+v, want it to hold the read that failed", got)
+			}
+
+			rig.exec(t, `update delivery_intents set created_at = created_at - interval '73 hours', first_tried_at = first_tried_at - interval '73 hours' where post_id = $1`, post.ID)
+			rig.exec(t, `update `+kind+`_deliveries set created_at = created_at - interval '73 hours' where `+kind+`_id = $1`, post.ID)
+			requireRelayed(t, listener, post.ID)
+			comments := apitest.UndeliveredComments(t, rig.database)
+			if len(comments) != 1 || !strings.Contains(comments[0], "Dispatch does not know whether the "+kind) || !strings.Contains(comments[0], rolesend.MayHaveArrivedAdvice) {
+				t.Errorf("the undelivered comments are\n%q, want one that says that Dispatch does not know", comments)
+			}
+		})
+	}
+}
+
 func TestAtListenerAPendingAttemptKeepsItsName(t *testing.T) {
 	t.Parallel()
 	const first, next = "s-role-holder", "s-role-next"

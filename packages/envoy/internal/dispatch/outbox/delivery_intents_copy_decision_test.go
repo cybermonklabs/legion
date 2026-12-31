@@ -368,6 +368,7 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		takes           []string
 		unread          bool
 		holds           bool
+		waits           bool
 		byTheIntentPass bool
 		skip            bool
 		key             string
@@ -388,6 +389,9 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		{name: "a Retry in a mode that the reader takes is kept for the reader's role", mentions: onItsWay, arrange: mentionedAsBtw, meanwhile: keptForItsRole, holds: true, takes: []string{"steer"}, skip: true},
 		{name: "not decided: the role service keeps the mention for the reader's role, and the reader's record does not answer", mentions: onItsWay, meanwhile: keptForItsRole, holds: true, unread: true},
 		{name: "none: the role service keeps the mention for another session's role", mentions: onItsWay, meanwhile: keptForItsRole},
+		{name: "not decided: the answer of a try for another session was lost, and the next one goes to the reader, which holds the role now", mentions: []mention{{other, next, "pending"}}, arrange: lostAnswer, holds: true, waits: true},
+		{name: "not decided: a try for another session took nothing, and the next one goes to the reader, which holds the role now", mentions: []mention{{other, next, "pending"}}, arrange: tryTookNothing, holds: true, waits: true},
+		{name: "the answer of a try for another session was lost, and the next one goes to that session", mentions: []mention{{other, next, "pending"}}, arrange: lostAnswer, key: keyOf(other)},
 		{name: "none: the first try is on its way", mentions: onItsWay, meanwhile: tryBegins},
 		{name: "none: a try is on its way after one that took nothing", mentions: onItsWay, arrange: tryTookNothing, meanwhile: tryBegins},
 		{name: "none: within the batch's read the intent pass makes a first try and undoes it", mentions: onItsWay, arrange: tryBegins, meanwhile: tryIsUndone},
@@ -436,6 +440,9 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 			}
 			sessions := recordedSessions{standInRoles: holders, takes: row.takes}
 			var want error
+			if row.waits {
+				want = errIntentCopyWaits
+			}
 			if row.unread {
 				sessions.err, want = errors.New("the session's record does not answer"), errIntentCopyWaits
 			}
