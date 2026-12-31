@@ -653,8 +653,23 @@ test("a message call row takes its head from the server and names its reader and
     "POST",
     "/api/v2/issues/DEMO-18/messages",
     [
-      { editable: false, head: true, in: "path", label: "issue", name: "key", type: "string", value: "DEMO-18" },
-      { editable: true, in: "body", label: "message", name: "body", type: "string", value: "Please rerun." },
+      {
+        editable: false,
+        head: true,
+        in: "path",
+        label: "issue",
+        name: "key",
+        type: "string",
+        value: "DEMO-18",
+      },
+      {
+        editable: true,
+        in: "body",
+        label: "message",
+        name: "body",
+        type: "string",
+        value: "Please rerun.",
+      },
       {
         allowed: ["aside", "btw", "steer"],
         editable: true,
@@ -677,7 +692,10 @@ test("a message call row takes its head from the server and names its reader and
         value: "session:session-tester-01",
       },
     ],
-    { issue: "DEMO-18", says: "Message to “Tester of DEMO-18” on DEMO-18 · as a steer: message Please rerun." }
+    {
+      issue: "DEMO-18",
+      says: "Message to “Tester of DEMO-18” on DEMO-18 · as a steer: message Please rerun.",
+    }
   );
   const view = rowView(message, changePlan([message]), {});
   expect(partsText(view.sentence)).toBe("Message to “Tester of DEMO-18” on DEMO-18 · as a steer");

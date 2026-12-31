@@ -17,7 +17,9 @@ export function ownFields(line: UndoLine | undefined): NonNullable<UndoLine["fie
 export function reversalOf(row: PlanRow, plan: ChangePlan, undo: UndoAnswer | undefined): Reversal {
   if (undo === undefined || row.state !== "done") return undefined;
   if (row.class === "send") return "kept";
-  const fields = ownFields((undo.lines ?? []).find((one) => one.plan === plan.plan && one.row === row.row));
+  const fields = ownFields(
+    (undo.lines ?? []).find((one) => one.plan === plan.plan && one.row === row.row)
+  );
   if (fields.length === 0) return "unknown";
   const undone = fields.filter((field) => field.ok).length;
   if (undone === fields.length) return "undone";
