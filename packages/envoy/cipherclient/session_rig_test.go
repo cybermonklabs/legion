@@ -101,32 +101,35 @@ type proofClaims struct {
 
 func (o *origin) presentedOnce(t *testing.T, rig *ciphertest.Rig, want wantToken) string {
 	t.Helper()
-	seen := o.taken()
+	return o.verifyPresentation(t, rig, o.taken(), want)
+}
+
+func (o *origin) verifyPresentation(t *testing.T, rig *ciphertest.Rig, seen []presented, want wantToken) string {
+	t.Helper()
 	if len(seen) != 1 {
 		t.Fatalf("the origin saw %d requests, want 1", len(seen))
 	}
 	got := seen[0]
 	scheme, token, found := strings.Cut(got.authorization, " ")
 	if !found || scheme != "DPoP" || token == "" || strings.ContainsAny(token, " \t") {
-		t.Fatalf("the origin's request carried an Authorization header of scheme %q, want DPoP and one token", scheme)
+		t.Fatal("the origin's request did not carry DPoP and one token in its Authorization header")
 	}
 	claims, jkt := verifiedProof(t, got.proof)
 	if claims.HTM != got.method || got.method != http.MethodGet {
-		t.Errorf("the proof's htm is %q for a %s request, want GET", claims.HTM, got.method)
+		t.Error("the request or its DPoP proof did not use GET")
 	}
 	if want := o.server.URL + originPath; claims.HTU != want || got.path != originPath {
-		t.Errorf("the proof's htu is %q for a request to %s, want %s", claims.HTU, got.path, want)
+		t.Error("the proof did not identify the origin's request URL")
 	}
 	if claims.ATH != tokenHash(token) {
-		t.Errorf("the proof's ath is %q, want the base64url SHA-256 of the presented token", claims.ATH)
+		t.Error("the proof's ath did not match the base64url SHA-256 of the presented token")
 	}
 	if claims.JTI == "" || time.Since(time.Unix(claims.IAT, 0)).Abs() > time.Minute {
-		t.Errorf("the proof's jti is %q and its iat %d, want a jti and an iat within a minute of now", claims.JTI, claims.IAT)
+		t.Error("the proof did not carry a jti and an iat within a minute of now")
 	}
 	read := rig.Introspect(t, token)
 	if !read.Active || read.Session != want.session || read.Person != want.person || read.Service != "" || read.Thumbprint != jkt {
-		t.Errorf("the rig introspects the presented token as active %t, session %q, person %q, service %q, bound to %q; want active, session %q, person %q, no service, bound to the proof's key %q",
-			read.Active, read.Session, read.Person, read.Service, read.Thumbprint, want.session, want.person, jkt)
+		t.Error("the rig did not introspect the presented token as active with the session, person and key it traded for")
 	}
 	if want.jkt != "" && jkt != want.jkt {
 		t.Errorf("the proof is signed by the key %q, want %q", jkt, want.jkt)
@@ -138,22 +141,22 @@ func verifiedProof(t *testing.T, compact string) (proofClaims, string) {
 	t.Helper()
 	signed, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
 	if err != nil || len(signed.Signatures) != 1 {
-		t.Fatalf("the origin's request carried no DPoP proof that parses as one ES256 JWS: %v", err)
+		t.Fatal("the origin's request carried no DPoP proof that parses as one ES256 JWS")
 	}
 	header := signed.Signatures[0].Protected
 	if typ, _ := header.ExtraHeaders[jose.HeaderType].(string); typ != "dpop+jwt" {
-		t.Fatalf("the proof's typ is %q, want dpop+jwt", typ)
+		t.Fatal("the proof's typ was not dpop+jwt")
 	}
 	if header.JSONWebKey == nil || !header.JSONWebKey.IsPublic() {
 		t.Fatal("the proof embeds no public JWK")
 	}
 	payload, err := signed.Verify(header.JSONWebKey.Key)
 	if err != nil {
-		t.Fatalf("the proof's signature does not verify with its own JWK: %v", err)
+		t.Fatal("the proof's signature did not verify with its own JWK")
 	}
 	var claims proofClaims
 	if err := json.Unmarshal(payload, &claims); err != nil {
-		t.Fatalf("the proof's claims are not JSON: %v", err)
+		t.Fatal("the proof's claims were not JSON")
 	}
 	return claims, jwkThumbprint(t, header.JSONWebKey)
 }
@@ -190,7 +193,7 @@ func (o *origin) get(t *testing.T, env environment, session string) error {
 		Getenv: env.getenv, Origin: o.server.URL, Session: session, UserAgent: "cipherclient-e2e",
 	})
 	if err != nil {
-		t.Fatalf("NewSessionCredential: %v", err)
+		t.Fatal("could not configure the session credential")
 	}
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, o.server.URL+originPath, nil)
 	if err != nil {
@@ -253,14 +256,13 @@ func newDeviceLogin(t *testing.T, rig *ciphertest.Rig) deviceLoginFixture {
 	credentialID := rig.DecideMachineLogin(t, authorization.UserCode, true)
 	token, err := client.DeviceToken(t, key, authorization)
 	if err != nil {
-		t.Fatalf("redeem the approved device code: %v", err)
+		t.Fatal("could not redeem the approved device code")
 	}
 	expires, _ := token.Extra("credential_expires_at").(string)
 	answered, _ := token.Extra("credential_id").(string)
 	life, _ := token.Extra("expires_in").(float64)
 	if token.AccessToken == "" || token.RefreshToken == "" || expires == "" || answered != credentialID || life <= 0 {
-		t.Fatalf("the device token answer holds credential_id %q (approved %q), credential_expires_at %q and expires_in %v, an access token %t and a refresh token %t; want all of them",
-			answered, credentialID, expires, life, token.AccessToken != "", token.RefreshToken != "")
+		t.Fatal("the device token answer did not carry the approved credential, expiry, access token and refresh token")
 	}
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
@@ -331,29 +333,29 @@ func TestADeviceLoginTradesForTheOriginWithAndWithoutASession(t *testing.T) {
 	t.Run("with a session", func(t *testing.T) {
 		const session = "e2e-device-session"
 		if err := o.get(t, env, session); err != nil {
-			t.Fatalf("the request: %v", err)
+			t.Fatal("the device login request with a session failed")
 		}
 		o.presentedOnce(t, rig, wantToken{session: session, person: rig.Operator, jkt: thumbprint})
 	})
 
 	t.Run("without a session", func(t *testing.T) {
 		if err := o.get(t, env, ""); err != nil {
-			t.Fatalf("the request: %v", err)
+			t.Fatal("the device login request without a session failed")
 		}
 		o.presentedOnce(t, rig, wantToken{session: "device-login-" + thumbprint[:12], person: rig.Operator, jkt: thumbprint})
 	})
 
 	t.Run("once the login is revoked", func(t *testing.T) {
-		status, body := rig.UI(t, http.MethodPost, "/v1/launcher-credentials/"+login.credentialID+"/revoke-by-approver", map[string]any{"approver": rig.Operator})
+		status, _ := rig.UI(t, http.MethodPost, "/v1/launcher-credentials/"+login.credentialID+"/revoke-by-approver", map[string]any{"approver": rig.Operator})
 		if status != http.StatusOK {
-			t.Fatalf("revoke the machine login = %d %s, want 200", status, body)
+			t.Fatalf("revoking the machine login answered HTTP %d, want 200", status)
 		}
 		err := o.get(t, env, "e2e-device-session")
 		if err == nil {
 			t.Fatal("the request with a fresh credential of the revoked login succeeded, want a final refusal")
 		}
 		if !cipherclient.IsFinalRefusal(err) || !errors.Is(err, cipherclient.ErrDeviceLoginEnded) {
-			t.Errorf("the request with a fresh credential of the revoked login failed with %q, final %t, want a final refusal that is ErrDeviceLoginEnded", err, cipherclient.IsFinalRefusal(err))
+			t.Error("the request with a fresh credential of the revoked login did not return ErrDeviceLoginEnded")
 		}
 		requireNoSecret(t, "the refusal", err.Error(), map[string]string{"refresh token": login.refreshToken, "access token": login.accessToken})
 		if seen := o.taken(); len(seen) != 0 {
@@ -374,14 +376,14 @@ func (c *tradeCounter) option() ciphertest.Option {
 
 func registerPodSession(t *testing.T, rig *ciphertest.Rig, pod, session, thumbprint string) {
 	t.Helper()
-	status, body := rig.Req(t, http.MethodPost, "/v1/oauth/exchange/pod-sessions",
+	status, _ := rig.Req(t, http.MethodPost, "/v1/oauth/exchange/pod-sessions",
 		map[string]string{"Authorization": "Bearer " + rig.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour)},
 		map[string]any{
 			"pod_token": rig.MintAccountPodToken(t, ciphertest.ExchangeRolesAccount, pod, time.Hour),
 			"session":   session, "thumbprint": thumbprint, "generation": 1,
 		})
 	if status != http.StatusOK {
-		t.Fatalf("the daemon registers pod %s under %s = %d %s, want 200", pod, session, status, body)
+		t.Fatalf("registering the pod answered HTTP %d, want 200", status)
 	}
 }
 
@@ -403,7 +405,7 @@ func TestAPodTokenTradesForTheOriginUnderTheSessionItsEntryAllows(t *testing.T) 
 		const session = "e2e-pod-session"
 		registerPodSession(t, rig, pod, session, thumbprint)
 		if err := o.get(t, env, session); err != nil {
-			t.Fatalf("the request: %v", err)
+			t.Fatal("the pod request with a session failed")
 		}
 		o.presentedOnce(t, rig, wantToken{session: session, person: ciphertest.ExchangePerson, jkt: thumbprint})
 	})
@@ -413,7 +415,7 @@ func TestAPodTokenTradesForTheOriginUnderTheSessionItsEntryAllows(t *testing.T) 
 		err := o.get(t, env, "")
 		var refused *cipherclient.RefusedError
 		if !errors.As(err, &refused) || refused.Status != http.StatusBadRequest || refused.Code != "invalid_request" || !cipherclient.IsFinalRefusal(err) {
-			t.Fatalf("the request with no session for an entry that fixes none ended with %v, want the broker's final 400 invalid_request", err)
+			t.Fatal("the request with no session did not return the broker's final 400 invalid_request")
 		}
 		if trades := counter.trades.Load() - before; trades != 1 {
 			t.Errorf("the refused request sent %d token requests to the broker, want the one trade it refused", trades)
@@ -427,7 +429,7 @@ func TestAPodTokenTradesForTheOriginUnderTheSessionItsEntryAllows(t *testing.T) 
 		fixed := env.with("AGENT_SECRETS_MACHINE_TOKEN_FILE",
 			writeSecretFile(t, "worker-token", rig.MintSubjectToken(t, ciphertest.ExchangeAccount, uuid.NewString())))
 		if err := o.get(t, fixed, ""); err != nil {
-			t.Fatalf("the request: %v", err)
+			t.Fatal("the request from a pod whose entry fixes a session failed")
 		}
 		o.presentedOnce(t, rig, wantToken{session: ciphertest.ExchangeSession, person: ciphertest.ExchangePerson, jkt: thumbprint})
 	})
@@ -451,7 +453,7 @@ func registerPane(t *testing.T, rig *ciphertest.Rig) paneFixture {
 		Session string `json:"session"`
 	}
 	if err := json.Unmarshal(body, &registered); status != http.StatusOK || err != nil || registered.Machine == "" || registered.Session != session {
-		t.Fatalf("the daemon registers the pane's session %s = %d %s, want 200 naming the machine and the session", session, status, body)
+		t.Fatalf("registering the pane answered HTTP %d, want 200 with the machine and the session", status)
 	}
 	return paneFixture{registrar: registered.Machine, session: session, keyDir: keyDir, keyPEM: keyPEM, key: key}
 }
@@ -474,7 +476,7 @@ func TestAPaneTradesForTheOriginUnderItsRegisteredSession(t *testing.T) {
 
 	t.Run("with its session", func(t *testing.T) {
 		if err := o.get(t, env, pane.session); err != nil {
-			t.Fatalf("the request: %v", err)
+			t.Fatal("the pane request with a session failed")
 		}
 		o.presentedOnce(t, rig, wantToken{session: pane.session, person: ciphertest.ExchangePerson, jkt: keyThumbprint(t, pane.key)})
 	})
@@ -484,7 +486,7 @@ func TestAPaneTradesForTheOriginUnderItsRegisteredSession(t *testing.T) {
 		err := o.get(t, env, "")
 		var refused *cipherclient.RefusedError
 		if !errors.As(err, &refused) || refused.Status != http.StatusBadRequest || refused.Code != "invalid_grant" || !cipherclient.IsFinalRefusal(err) {
-			t.Fatalf("the pane's request with no session ended with %v, want the broker's final 400 invalid_grant", err)
+			t.Fatal("the pane request without a session did not return the broker's final 400 invalid_grant")
 		}
 		if trades := counter.trades.Load() - before; trades != 1 {
 			t.Errorf("the refused request sent %d token requests to the broker, want the one trade it refused", trades)

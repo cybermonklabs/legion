@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 )
 
-// spendWindowBroker answers refreshes as the broker's machine login does: a replaced refresh
-// token still works for five minutes, and spent after that it is a reuse, which ends the login.
 type spendWindowBroker struct {
 	mu                  sync.Mutex
 	now                 time.Time
@@ -98,7 +96,6 @@ func (b *spendWindowBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// answerLosingTransport lets the broker act on the first refreshes and then loses their answers.
 type answerLosingTransport struct {
 	base http.RoundTripper
 	mu   sync.Mutex

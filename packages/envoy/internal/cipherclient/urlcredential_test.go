@@ -174,8 +174,8 @@ func TestATradesFailurePrintsNoCodeThatHoldsACredential(t *testing.T) {
 					t.Fatal("the trade landed")
 				}
 				var refused *RefusedError
-				if status/100 == 4 && (!errors.As(failure, &refused) || refused.Code != c.code) {
-					t.Errorf("the failure %v holds no refusal of the code %q, which a caller decides by", failure, c.code)
+				if status/100 == 4 && (!errors.As(failure, &refused) || refused.Status != status || refused.Code != c.printed) {
+					t.Errorf("the trade did not return a refusal with HTTP status %d and the expected redacted code", status)
 				}
 				_, attrs := retriedTrade(failure)
 				for what, text := range map[string]string{

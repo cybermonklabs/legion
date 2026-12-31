@@ -5,12 +5,13 @@ package cipherclient_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -18,12 +19,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // TestLiveSend trades this environment's broker identity once and sends one message through the
 // listener that ENVOY_URL names. CIPHERCLIENT_LIVE_EXPECT=refused instead passes when the trade is
-// refused for good, as after the identity's login is revoked.
+// refused because the device login ended.
 func TestLiveSend(t *testing.T) {
 	target := strings.TrimSpace(os.Getenv("CIPHERCLIENT_LIVE_TARGET"))
 	kind := strings.TrimSpace(os.Getenv("CIPHERCLIENT_LIVE_IDENTITY"))
@@ -33,26 +36,24 @@ func TestLiveSend(t *testing.T) {
 		t.Fatal("set CIPHERCLIENT_LIVE_TARGET, CIPHERCLIENT_LIVE_IDENTITY and ENVOY_URL")
 	}
 	if expect != "" && expect != "sent" && expect != "refused" {
-		t.Fatalf("CIPHERCLIENT_LIVE_EXPECT is %q; want sent or refused", expect)
+		t.Fatal("CIPHERCLIENT_LIVE_EXPECT must be sent or refused")
 	}
 	if got := strings.TrimSpace(os.Getenv(cipherclient.IdentityVar)); got != kind {
-		t.Fatalf("%s is %q, and this run tests the identity %q", cipherclient.IdentityVar, got, kind)
+		t.Fatal("the configured broker identity does not match CIPHERCLIENT_LIVE_IDENTITY")
 	}
 	parsed, err := url.Parse(listener)
-	if err != nil || parsed.Host == "" {
-		t.Fatalf("ENVOY_URL is not an http URL: %q", listener)
+	if err != nil || parsed.Host == "" || parsed.Scheme != "http" && parsed.Scheme != "https" {
+		t.Fatal("ENVOY_URL is not an http or https URL")
 	}
 	origin := parsed.Scheme + "://" + parsed.Host
-	t.Logf("identity %s, broker %s, listener %s, session %q", kind, os.Getenv(cipherclient.BrokerURLVar), origin, os.Getenv("CIPHERCLIENT_LIVE_SESSION"))
 	credential, err := cipherclient.NewSessionCredential(cipherclient.SessionCredentialConfig{
 		Getenv:    os.Getenv,
 		Origin:    origin,
 		Session:   os.Getenv("CIPHERCLIENT_LIVE_SESSION"),
 		UserAgent: "cipherclient-live-test",
-		Log:       slog.New(slog.NewTextHandler(os.Stderr, nil)),
 	})
 	if err != nil {
-		t.Fatalf("NewSessionCredential: %v", err)
+		t.Fatal("could not configure the live session credential")
 	}
 	sent := time.Now().UTC().Format(time.RFC3339)
 	body, err := json.Marshal(listenerwire.SendRequest{
@@ -64,11 +65,11 @@ func TestLiveSend(t *testing.T) {
 		TargetSession: target,
 	})
 	if err != nil {
-		t.Fatalf("encode the send: %v", err)
+		t.Fatal("could not encode the send")
 	}
 	request, err := http.NewRequest(http.MethodPost, listener+"/v1/messages/send", bytes.NewReader(body))
 	if err != nil {
-		t.Fatalf("make the send: %v", err)
+		t.Fatal("could not make the send")
 	}
 	request.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Transport: credential.Transport(nil), Timeout: 2 * time.Minute}
@@ -78,27 +79,56 @@ func TestLiveSend(t *testing.T) {
 		case err == nil:
 			response.Body.Close()
 			t.Fatalf("the trade was not refused: the listener answered HTTP %d", response.StatusCode)
-		case cipherclient.IsFinalRefusal(err):
-			t.Logf("the trade was refused for good: %v", err)
+		case errors.Is(err, cipherclient.ErrDeviceLoginEnded):
+			t.Log("the broker refused the trade because the device login ended")
 			return
 		default:
-			t.Fatalf("the send failed, but not with a final refusal of the trade: %v", err)
+			t.Fatal("the send failed without an ended device login")
 		}
 	}
 	if err != nil {
-		t.Fatalf("send: %v", err)
+		t.Fatal("the live send failed")
 	}
 	defer response.Body.Close()
-	answer, err := io.ReadAll(io.LimitReader(response.Body, 1<<16))
-	if err != nil {
-		t.Fatalf("read the listener's answer: %v", err)
-	}
 	if response.StatusCode != http.StatusOK {
-		t.Fatalf("the listener answered HTTP %d: %s", response.StatusCode, answer)
+		t.Fatalf("the listener answered HTTP %d, want 200", response.StatusCode)
 	}
 	var accepted listenerwire.SendResponse
-	if err := json.Unmarshal(answer, &accepted); err != nil {
-		t.Fatalf("the listener's answer is not a send response: %v", err)
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<16)).Decode(&accepted); err != nil || accepted.EventID == "" {
+		t.Fatal("the listener did not return a send response naming the event")
 	}
-	t.Logf("the listener answered HTTP 200: event_id %s, recipient %s, state %s, source_session %s", accepted.EventID, accepted.Recipient, accepted.State, accepted.SourceSession)
+	t.Log("the listener accepted the send with HTTP 200")
+}
+
+//nolint:paralleltest // the rig's requests send on http.DefaultTransport, whose idle connections another test's httptest.Server.Close closes
+func TestLiveRevocationRejectsAnUnrelatedFinalRefusal(t *testing.T) {
+	counter := &tradeCounter{}
+	rig := ciphertest.NewRig(t, counter.option())
+	pane := registerPane(t, rig)
+	o := newOrigin(t)
+	env := pane.environment(t, rig).
+		with("CIPHERCLIENT_LIVE_TARGET", "fixture-target").
+		with("CIPHERCLIENT_LIVE_IDENTITY", "pane").
+		with("ENVOY_URL", o.server.URL).
+		with("CIPHERCLIENT_LIVE_EXPECT", "refused")
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal("could not locate the live test executable")
+	}
+	cmd := exec.CommandContext(testwait.Context(t), binary, "-test.run=^TestLiveSend$")
+	cmd.Env = env.list()
+	output, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatal("the live revocation test passed when the broker required a pane session")
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !bytes.Contains(output, []byte("the send failed without an ended device login")) {
+		t.Fatal("the live test did not reject the unrelated final refusal")
+	}
+	if got := counter.trades.Load(); got != 1 {
+		t.Errorf("the broker received %d trade requests, want one", got)
+	}
+	if got := len(o.taken()); got != 0 {
+		t.Errorf("the origin received %d requests after the broker refused, want none", got)
+	}
 }

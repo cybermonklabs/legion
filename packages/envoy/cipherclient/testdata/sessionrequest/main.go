@@ -1,10 +1,10 @@
-// Command sessionrequest sends one GET request to the URL it is given with this process's broker
-// credential, and prints the answer's status line and body. The Dispatch token files serve the
-// request where DISPATCH_BROKER_TOKEN_FILE or DISPATCH_BROKER_DPOP_KEY_FILE is set; the session
-// credential of the environment serves it otherwise, for the session -session names.
+// Command sessionrequest sends one GET request with this process's broker credential and prints
+// the HTTP status and a fixed verdict. The Dispatch token files serve the request where either
+// file variable is set. Otherwise, it uses the environment's session credential.
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -22,7 +22,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("sessionrequest", flag.ContinueOnError)
-	flags.SetOutput(stderr)
+	flags.SetOutput(io.Discard)
 	session := flags.String("session", "", "the session the trade names")
 	if err := flags.Parse(args); err != nil || flags.NArg() != 1 {
 		fmt.Fprintln(stderr, "usage: sessionrequest [-session NAME] URL")
@@ -31,22 +31,27 @@ func run(args []string, stdout, stderr io.Writer) int {
 	target := flags.Arg(0)
 	transport, err := credential(target, *session)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		fmt.Fprintln(stderr, "could not configure the request credential")
 		return 1
 	}
 	client := &http.Client{Transport: transport, Timeout: time.Minute}
 	response, err := client.Get(target)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		var refusal *cipherclient.RefusedError
+		if errors.As(err, &refusal) {
+			fmt.Fprintln(stderr, "the broker refused the trade")
+		} else {
+			fmt.Fprintln(stderr, "the request failed")
+		}
 		return 1
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<12))
-	if err != nil {
-		fmt.Fprintln(stderr, err)
+	fmt.Fprintf(stdout, "%d %s\n", response.StatusCode, http.StatusText(response.StatusCode))
+	if response.StatusCode/100 != 2 {
+		fmt.Fprintln(stdout, "request failed")
 		return 1
 	}
-	fmt.Fprintf(stdout, "%s\n%s", response.Status, body)
+	fmt.Fprintln(stdout, "request succeeded")
 	return 0
 }
 
