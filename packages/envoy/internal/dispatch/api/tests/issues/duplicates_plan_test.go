@@ -49,7 +49,22 @@ const nearCopySmallPlanProject = "OTH1"
 func TestTheNearCopyGateRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 	t.Parallel()
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	ctx := context.Background()
+	triggerStates := func() string {
+		t.Helper()
+		var states string
+		if err := database.Pool.QueryRow(ctx, `
+			select string_agg(tgrelid::regclass || '.' || tgname || ' ' || tgenabled::text, ', ' order by tgrelid::regclass::text, tgname)
+			from pg_catalog.pg_trigger where not tgisinternal`).Scan(&states); err != nil {
+			t.Fatalf("read whether each trigger is on: %v", err)
+		}
+		return states
+	}
+	migrated := triggerStates()
 	apitest.SeedNearCopyPlanCorpus(t, database, 600)
+	if seeded := triggerStates(); seeded != migrated {
+		t.Fatalf("the seed leaves the triggers in the states\n%s\nwant those of the migrated schema\n%s", seeded, migrated)
+	}
 	t.Run("the scoring statement", func(t *testing.T) { requireScoresRunThePlanForTheirValues(t, database, deps) })
 	t.Run("the pick's set statement", func(t *testing.T) { requirePicksRunThePlanForTheirValues(t, database, deps) })
 }
@@ -66,7 +81,7 @@ func requireScoresRunThePlanForTheirValues(t *testing.T, database *store.Store, 
 	}
 	served := testserver.DirectServer(deps)
 	picked, err := api.ServerPickRelatedTermsForTest(served, ctx, tx, apitest.NearCopyPlanProject, core.DuplicateGateTextForTest(title, spec), title, *core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{}),
-		model.Actor{}, apitest.EveryProjectViewer, core.PriceUnheldTermsForTest)
+		apitest.EveryProjectViewer, core.PriceUnheldTermsForTest)
 	if err != nil {
 		t.Fatalf("pick the create's terms: %v", err)
 	}
@@ -184,7 +199,7 @@ func requirePicksRunThePlanForTheirValues(t *testing.T, database *store.Store, d
 		ran := make([]json.RawMessage, 0, runs)
 		for run := 1; run <= runs; run++ {
 			if _, err := api.ServerPickRelatedTermsForTest(served, ctx, heldDeps.Store.Pool, apitest.NearCopyPlanProject, text, title, *core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{}),
-				model.Actor{}, apitest.EveryProjectViewer, core.PriceUnheldTermsForTest); err != nil {
+				apitest.EveryProjectViewer, core.PriceUnheldTermsForTest); err != nil {
 				t.Fatalf("run %d of the pick: %v", run, err)
 			}
 			reported := plans.Take(t)
