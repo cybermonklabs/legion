@@ -95,6 +95,7 @@ type windowTestGitHub struct {
 	readers              map[string]bool
 	nextReviews          map[int][]any
 	spelling             string
+	defaultBranch        string
 	base                 string
 	comparison           string
 	failListOf           string
@@ -186,6 +187,22 @@ func (g *windowTestGitHub) nameWithOwner(variables map[string]any) string {
 		return g.spelling
 	}
 	return fmt.Sprintf("%v/%v", variables["owner"], variables["name"])
+}
+
+// trunk is the default branch the fake answers: main unless the test moves it.
+func (g *windowTestGitHub) trunk() string {
+	if g.defaultBranch == "" {
+		return "main"
+	}
+	return g.defaultBranch
+}
+
+// tip is the commit the fake answers for the default branch.
+func (g *windowTestGitHub) tip() string {
+	if g.base == "" {
+		return "base"
+	}
+	return g.base
 }
 
 func windowTestPull(number int, base string) map[string]any {
@@ -321,12 +338,8 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			return
 		case strings.Contains(body.Query, "mergeQueue"):
 			state.queueReads++
-			base := state.base
-			if base == "" {
-				base = "base"
-			}
 			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
+				"defaultBranchRef": map[string]any{"name": state.trunk(), "target": map[string]any{"oid": state.tip()}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}, nil)
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
 			state.reviewPages++
@@ -363,7 +376,8 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				source[i] = pull
 			}
 			repository := repositoryFields.projectObject(map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"pullRequests": map[string]any{"totalCount": len(state.pulls), "pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": source}}, state.readers)
+				"defaultBranchRef": map[string]any{"name": state.trunk(), "target": map[string]any{"oid": state.tip()}},
+				"pullRequests":     map[string]any{"totalCount": len(state.pulls), "pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": source}}, state.readers)
 			list, _ := repository["pullRequests"].(map[string]any)
 			nodes, _ := list["nodes"].([]any)
 			for i, value := range nodes {
@@ -467,10 +481,10 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		state.mu.Lock()
 		etag := state.rulesETag
 		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
-		branch, ruleTime := req.PathValue("branch"), state.readinessRuleTime
+		branch, ruleTime, trunk := req.PathValue("branch"), state.readinessRuleTime, state.trunk()
 		rules := state.readinessBranchRules
 		state.mu.Unlock()
-		if branch != "main" && ruleTime == nil {
+		if branch != trunk && ruleTime == nil {
 			http.NotFound(w, req)
 			return
 		}
