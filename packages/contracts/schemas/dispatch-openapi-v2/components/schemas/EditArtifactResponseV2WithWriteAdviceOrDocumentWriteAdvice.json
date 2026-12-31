@@ -27,6 +27,7 @@
       ]
     },
     "token": {
+      "description": "The document's token after the edit. Absent unless the edit carried the document's token in precondition.document.",
       "type": "string"
     },
     "unchanged_ops": {
@@ -39,8 +40,9 @@
       ]
     },
     "unguarded_blocks": {
+      "description": "Each typed block that a replace rewrote around its quote and that precondition.blocks left out.",
       "items": {
-        "$ref": "#/components/schemas/EditBlockPrecondition"
+        "$ref": "#/components/schemas/UnguardedBlock"
       },
       "type": "array"
     },
@@ -65,7 +67,6 @@
     "applied",
     "changed",
     "lost_ops",
-    "token",
     "unchanged_ops",
     "version",
     "written"
