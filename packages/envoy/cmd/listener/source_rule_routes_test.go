@@ -130,8 +130,10 @@ func TestSourceRuleRoutesDeliverAgentAndRefusePublisherImpersonation(t *testing.
 				forged := callerKeyPost(t, rig.deps, "publish", map[string]any{"topic": lane + "source-route", "source": "agent", "source_session": "slack", "message": "a route message"}, callerKeyCredential{})
 				if on {
 					requireRouteSourceRefusal(t, forged, "source_session", "slack")
-				} else {
+				} else if strings.HasPrefix(lane, listenerLanePrefix) {
 					requireRouteSourceRefusal(t, forged, "topic", listenerLanePrefix)
+				} else {
+					requireRouteSourceRefusal(t, forged, "topic", "topic must begin with "+bus.NotificationTopicPrefix)
 				}
 			}
 			for _, source := range []string{"agent", "slack", "envoy"} {
