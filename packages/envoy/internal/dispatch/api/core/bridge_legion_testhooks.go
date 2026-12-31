@@ -15,8 +15,6 @@ import (
 
 var AdmitsDelegationForTest = AdmitsDelegation
 
-var ApplyDelegationPolicyForTest = ApplyDelegationPolicy
-
 var ArtifactMetadataForTest = ArtifactMetadata
 
 type CheckStateCIFieldsForTest struct {
