@@ -15,7 +15,7 @@ It uses the real pinned host, the packed plugin and a scripted model without a c
 The worker image must contain the selected source commit and production packed plugins.
 The script checks the OCI revision label, `legion version`, and for each selected host:
 
-- Claude Code: `/opt/legion/claude-code/package.json` pins `@anthropic-ai/claude-code` 2.1.311, and `/opt/legion/claude-envoy/dist/build-commit` matches `HEAD`.
+- Claude Code: `/opt/legion/claude-code/package.json` pins the `@anthropic-ai/claude-code` that `.claude-code-pin` names, and `/opt/legion/claude-envoy/dist/build-commit` matches `HEAD`.
 
 - Oh My Pi: the image's `dev.legion.omp-version` label is the full build `.omp-pin` pins, such as `18.18.6-sami.20261229-194819`, and `/opt/omp/bin/omp --version` names that build's release, its version before any `-` suffix, since a fork build prints only `omp/18.18.6`.
   `/opt/legion/pi-envoy/dist/build-commit` matches `HEAD`.
@@ -24,7 +24,7 @@ Each host agent checks its executable's version again inside the pod.
 When Pi starts a rollback on the base image, its agent omits the candidate version comparison because that image carries its own pin.
 
 For a published test image, use the immutable digest from the workflow summary.
-`release.yaml` on a non-main ref builds test images, and the publisher on main publishes `test-<full commit SHA>` after that build succeeds.
+Run `release.yaml` by hand from `main`, with `source_commit` set to the full commit, to build test images; the publisher on main publishes `test-<full commit SHA>` after that build succeeds.
 See `docs/deployment.md` for the release procedure.
 
 ```sh

@@ -65,7 +65,7 @@ func startedAgent(t *testing.T, argv ...string) (*manager, *child, *agentProcess
 	t.Helper()
 	m := agentManager(t)
 	active := &child{generation: 1, unproven: make(chan struct{}), done: make(chan struct{}),
-		agentStarted: make(chan struct{}), agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
+		agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
 	host := &agentHost{m: m, generation: 1, active: active}
 	process, err := host.Start(context.Background(), agentrun.Command{Argv: argv})
 	if err != nil {

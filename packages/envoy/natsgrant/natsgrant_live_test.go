@@ -72,7 +72,7 @@ func TestTheEdgeGrantsConsumerCallsReachPastItsPublishList(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)
 	readerSeed, readerKey := testnats.User(t)
-	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared")
+	edge, shared := edge(t, "m", "PRIV"), natsgrant.Listener("shared", storeWords)
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: sharedKey, Publish: shared.Publish, Subscribe: shared.Subscribe},
@@ -213,7 +213,7 @@ func TestTheEdgeCannotPublishADispatchEvent(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	listenerSeed, listenerKey := testnats.User(t)
 	readerSeed, readerKey := testnats.User(t)
-	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("example-hub")
+	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("example-hub", storeWords)
 	server, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
@@ -318,7 +318,7 @@ func TestTheEdgeGrantPublishesOnlyItsOwnLanes(t *testing.T) {
 	edgeSeed, edgeKey := testnats.User(t)
 	listenerSeed, listenerKey := testnats.User(t)
 	readerSeed, readerKey := testnats.User(t)
-	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
+	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m", storeWords)
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: edgeKey, Publish: edge.Publish, Subscribe: edge.Subscribe},
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
