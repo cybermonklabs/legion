@@ -23,6 +23,7 @@ if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
   fi
   if [[ "$LEGION_PACKAGE_TESTS" == larger ]]; then
     python3 -I .github/scripts/ci-larger-parts.py hold "$selected" "$BEP_DIR/not-judged.txt"
+    cp -- "$selected" "$BEP_DIR/selected-targets.txt"
   fi
   printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
   exit 0

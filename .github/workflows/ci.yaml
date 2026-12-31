@@ -84,7 +84,9 @@ jobs:
     needs: [prepare-packages, package-part]
     if: >-
       (!cancelled() || needs.prepare-packages.result == 'cancelled' || needs.package-part.result == 'cancelled') &&
-      (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft)
+      (github.event_name == 'push' || github.event_name == 'pull_request' &&
+      (!github.event.pull_request.draft || (inputs.selection == 'larger' &&
+      github.base_ref == 'infra-10373-ci-repair-base' && github.head_ref == 'infra-10373-ci-repair-break')))
     runs-on: ubuntu-24.04
     cache-mode: read
     timeout-minutes: 100

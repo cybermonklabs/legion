@@ -37,7 +37,11 @@ jobs:
   larger:
     name: Larger package tests
     needs: earlier-run
-    if: ${{ !cancelled() && needs.earlier-run.result != 'skipped' && needs.earlier-run.outputs.run != 'false' }}
+    if: >-
+      !cancelled() &&
+      ((needs.earlier-run.result != 'skipped' && needs.earlier-run.outputs.run != 'false') ||
+      (github.event.action == 'opened' && github.event.pull_request.draft &&
+      github.base_ref == 'infra-10373-ci-repair-base' && github.head_ref == 'infra-10373-ci-repair-break'))
     uses: ./.github/workflows/ci.yaml
     with:
       selection: larger
