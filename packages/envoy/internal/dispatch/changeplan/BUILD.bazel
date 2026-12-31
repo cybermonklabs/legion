@@ -9,6 +9,7 @@ go_library(
         "drafts.go",
         "fill.go",
         "intent.go",
+        "line.go",
         "operations.go",
         "options.go",
         "planner.go",
@@ -39,6 +40,7 @@ go_test(
     srcs = [
         "chosen_test.go",
         "empty_test.go",
+        "line_test.go",
         "operations_test.go",
         "planner_test.go",
         "references_test.go",
