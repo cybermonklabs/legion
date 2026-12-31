@@ -1521,8 +1521,6 @@ for (const script of [
       const ended = script === "has come" || script === "has been refused";
       const refused = script === "has been refused" || script === "is refused between two letters";
       const asked = page.waitForRequest(PANELS);
-      const came = page.waitForResponse(PANELS);
-      came.catch(() => undefined);
       if (ended) panels.resolve();
       await page.route(PANELS, async (route) => {
         await panels.promise;
@@ -1531,8 +1529,17 @@ for (const script of [
       await page.goto("/", { waitUntil: "commit" });
       await expect(newMessage(page)).toBeVisible();
       const url = (await asked).url();
+      const untilEnded = () =>
+        page.evaluate(
+          (from) =>
+            import(from).then(
+              () => undefined,
+              () => undefined
+            ),
+          url
+        );
       if (ended) {
-        await (await came).finished();
+        await untilEnded();
         await frameAndTask(page);
       }
       await blurFocus(page);
@@ -1543,15 +1550,7 @@ for (const script of [
       await page.keyboard.type(`n${named.title.slice(0, 5)}`);
       if (script === "is refused between two letters") {
         panels.resolve();
-        await (await came).finished();
-        await page.evaluate(
-          (script) =>
-            import(script).then(
-              () => undefined,
-              () => undefined
-            ),
-          url
-        );
+        await untilEnded();
       }
       await page.keyboard.type(named.title.slice(5));
       await expect(search).toHaveValue(named.title);
