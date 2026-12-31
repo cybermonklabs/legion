@@ -1,0 +1,14 @@
+# nats-mailrules-handover-keeps-number-of-older-log: a handover keeps a number from a log before the last one.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAHandoverUnderANewLogKeepsASharedNumber/an_older_identity/once
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -90,7 +90,7 @@
+ 		if !f.PreviousRead {
+ 			return 0, position
+ 		}
+-		if entry.LogID == f.PreviousLogID && number <= f.Through {
++		if number <= f.Through {
+ 			return number, nil
+ 		}
+ 		return 0, nil
