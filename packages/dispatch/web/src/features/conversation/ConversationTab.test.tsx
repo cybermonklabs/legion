@@ -1395,6 +1395,38 @@ function handoffRecord(id: string, version: number, body: string, created_at: st
   };
 }
 
+test("Conversation keeps the handoffs it holds when a later read of them fails, and says so when the first read fails", async () => {
+  const failed = "Could not load the handoffs.";
+  const stub = stubLists({
+    handoffs: [handoffRecord("handoff-1", 1, '{"summary":"First pass"}', "2026-09-10T09:00:00Z")],
+  });
+  const list = api.listHandoffs as Mock<typeof api.listHandoffs>;
+  const queryKey = ["handoffs", "CORE-1"];
+  const client = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    const card = await screen.findByText("implement handoff, version 1");
+    list.mockRejectedValue(new ApiError(400, { code: "INVALID", error: "refused" }));
+    await act(async () => {
+      await client.refetchQueries({ queryKey });
+    });
+    await afterFrameAndTasks();
+
+    expect(client.getQueryState(queryKey)?.status).toBe("error");
+    expect(screen.queryByText(failed)).toBeNull();
+    expect(card).toBeInTheDocument();
+
+    await act(async () => {
+      await client.resetQueries({ queryKey });
+    });
+    await screen.findByText(failed);
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
+
 test("each handoff version is a card naming its phase, version and author, and expanding one reads its fields", async () => {
   const user = userEvent.setup();
   const stub = stubLists({

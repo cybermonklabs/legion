@@ -96,7 +96,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
   if (query.isPending) {
     return <p className={textMutedOnCanvas}>Loading collaborators…</p>;
   }
-  if (query.isError) {
+  if (query.data === undefined) {
     return (
       <QueryError
         message="Couldn't load who worked this issue."

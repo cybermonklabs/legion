@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
+import { issueCollaboratorsQuery } from "../../api/queries";
 import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../api/types";
 import { CollaboratorsTab, collaboratorSections } from "./CollaboratorsTab";
 
@@ -219,6 +220,37 @@ test("a collaborator's row a refetch takes away from under the focus hands it to
   } finally {
     tab.restore();
     scrolls.mockRestore();
+  }
+});
+
+test("the Collaborators tab keeps the list it holds when a later read of it fails, and says so when the first read fails", async () => {
+  const failed = "Couldn't load who worked this issue.";
+  const tab = renderTab({
+    agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
+    issue_key: "CORE-1",
+    legion_registry: "ok",
+    people: [],
+  });
+  const collaborators = issueCollaboratorsQuery("CORE-1").queryKey;
+  try {
+    const others = await screen.findByRole("region", { name: "Other agents" });
+    tab.read.mockRejectedValue(new Error("the list changed during each of 3 readings"));
+    await act(async () => {
+      await tab.client.refetchQueries({ queryKey: collaborators });
+    });
+    await afterFrameAndTasks();
+
+    expect(tab.client.getQueryState(collaborators)?.status).toBe("error");
+    expect(screen.queryByText(failed)).toBeNull();
+    expect(others).toBeInTheDocument();
+    expect(sessionsIn(others)).toEqual(["writer"]);
+
+    await act(async () => {
+      await tab.client.resetQueries({ queryKey: collaborators });
+    });
+    await screen.findByText(failed);
+  } finally {
+    tab.restore();
   }
 });
 
