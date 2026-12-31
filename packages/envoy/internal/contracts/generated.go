@@ -562,6 +562,7 @@ var DispatchEventTypes = []string{
 	"subscription.removed",
 	"suggestion.accepted",
 	"suggestion.rejected",
+	"test_report.recorded",
 	"thread.follower_added",
 	"thread.follower_removed",
 	"user_agent_state.updated",

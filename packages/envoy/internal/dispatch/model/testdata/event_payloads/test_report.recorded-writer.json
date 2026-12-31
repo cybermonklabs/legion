@@ -1,0 +1,12 @@
+{
+  "type": "test_report.recorded",
+  "payload": {
+    "report_id": 41,
+    "repository": "acme/widgets",
+    "run_kind": "pull_request",
+    "run_id": 7001,
+    "run_attempt": 1,
+    "commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "pull_request": 12
+  }
+}

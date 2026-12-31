@@ -451,6 +451,11 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
     case "result.superseded":
       return `The result for check ${event.payload.check_block_id} at ${event.payload.commit_sha} was replaced.`;
+    case "test_report.recorded": {
+      const { repository, run_id, run_attempt, commit_sha, pull_request } = event.payload;
+      const tested = pull_request === undefined ? repository : `${repository}#${pull_request}`;
+      return `The test report of run ${run_id}, attempt ${run_attempt}, was recorded for ${tested} at ${commit_sha}.`;
+    }
     case "check.state_changed": {
       const sentence = checkStateSentence(event.payload);
       return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
