@@ -2944,6 +2944,81 @@ func TestARefusedCloseSettlementThatReconciledAnAskBlockFailsItsRoom(t *testing.
 	}
 }
 
+// TestARefusedCloseSettlementThatRepairedADecisionOrACheckFailsItsRoom: as in
+// TestARefusedCloseSettlementThatReconciledAnAskBlockFailsItsRoom, for the two other kinds of block
+// a settlement repairs. The browser gives decision d1 a value that only the server sets, or check c1
+// a ci_check that proves nothing (ci-ok). The settlement takes it out again, in the room too. The
+// raise that refuses the settlement leaves the stored document as the browser left it, and the
+// close at FENCEA/3 stores the repair.
+func TestARefusedCloseSettlementThatRepairedADecisionOrACheckFailsItsRoom(t *testing.T) {
+	t.Parallel()
+	server := pmdoc.ServerAttributes("decision")
+	if len(server) == 0 {
+		t.Fatal("a decision block holds no attribute that only the server sets")
+	}
+	const spec = "Context\n\n:::decision{#d1 replaced=\"false\"}\nWe ship on Friday.\n:::\n\n" +
+		":::check{#c1 negative_control=\"A build whose server does not build.\"}\nThe server builds at the head.\n:::\n"
+	for _, row := range []struct{ block, attribute, value string }{
+		{"d1", server[0], "typed by the browser"},
+		{"c1", "ci_check", "ci-ok"},
+	} {
+		t.Run(row.block, func(t *testing.T) {
+			t.Parallel()
+			rig := newRefusedWriteRig(t)
+			issue := apitest.CreatedIssue(t, "file an issue whose spec holds a decision and a check", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": fenceTestProject, "title": "An issue whose close repairs a block", "spec": spec, "force": true,
+			}))
+			document := issue.PrimaryArtifactID
+			held := func(tree *pmdoc.Node) (any, error) {
+				for _, block := range tree.Children {
+					if block.ID() == row.block {
+						return block.Attrs.Block[row.attribute], nil
+					}
+				}
+				return nil, fmt.Errorf("the spec holds no block %s", row.block)
+			}
+			requireHeld := func(when string, want bool) {
+				t.Helper()
+				value, err := held(documentTree(t, apitest.LoadStoredDocument(t, rig.Database, document)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (value == row.value) != want {
+					t.Fatalf("%s the stored block %s holds %s %v, want the browser's %q there: %t", when, row.block, row.attribute, value, row.value, want)
+				}
+			}
+			peer := apitest.ConnectBrowserPeer(t, rig.documents, document)
+			seeded := rig.history(t, document, issue.Key)
+			typeParagraph(t, peer, "Typed before the close.", false, func(tree *pmdoc.Node) error {
+				for _, block := range tree.Children {
+					if block.ID() == row.block {
+						block.Attrs.Block[row.attribute] = row.value
+						return nil
+					}
+				}
+				return fmt.Errorf("the browser's spec holds no block %s", row.block)
+			})
+			before := rig.awaitStored(t, document, issue.Key, seeded, "the browser's edit")
+			rig.requireNoRoomFailed(t, "once the browser typed before the close")
+			requireHeld("before the close", true)
+			text := rig.liveText(t, document)
+
+			rig.refuseClose(t, issue.Key, document)
+			if got := rig.history(t, document, issue.Key); got != before {
+				t.Errorf("after the refused settlement the stored history is %+v, want %+v as before it", got, before)
+			}
+			requireHeld("after the refused close", true)
+			rig.requireRoomReloaded(t, document, text)
+
+			apitest.WantStatus(t, "the close at FENCEA/3", rig.Serve(rig.closeAt(t, issue.Key, 3)), http.StatusOK)
+			requireHeld("after the close at FENCEA/3", false)
+			if markdown := apitest.NewestVersionMarkdown(t, rig.Database, document); !strings.Contains(markdown, "Typed before the close.") {
+				t.Errorf("the close at FENCEA/3 left the newest version %q, want the typed paragraph in it", markdown)
+			}
+		})
+	}
+}
+
 // TestAControllerPublicationWaitsForAnAdmittedWritesOwnerLock holds the daemon's publication of its
 // project's controller, which upserts the project_controllers row that the controller rule's recheck
 // (recheckAdmittedController) reads FOR SHARE after the fence's gate, behind a settings write the
