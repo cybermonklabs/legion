@@ -1526,3 +1526,66 @@ func requireBothPaths(t *testing.T, searches string, paths map[string]int) {
 			searches, paths[hiddenRowsWide], paths[hiddenRowsNarrow])
 	}
 }
+
+func TestHiddenRowsFixtureGraphBuildMatchesTheStockBuild(t *testing.T) {
+	ctx := context.Background()
+	base := hiddenRowsBaseFilled(t)
+	open := func() *store.Store {
+		database := storetest.OpenFilled(t, base)
+		apitest.SeedExec(t, database, "the meaning vector fill done",
+			`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+			t.Fatalf("make the graph partitions: %v", err)
+		}
+		var id string
+		err := database.Pool.QueryRow(ctx, `update public.meaning_vectors set text_repeat = true
+			where project_key = 'HOME' and kind = 'document_block' and id = (
+				select id from public.meaning_vectors where project_key = 'HOME' and kind = 'document_block'
+				and not text_repeat and document_bits is not null order by id limit 1
+			) returning id`).Scan(&id)
+		if err != nil || id == "" {
+			t.Fatalf("seed one wrong repeat mark on an eligible HOME document vector: %q, %v", id, err)
+		}
+		return database
+	}
+	stock, fixture := open(), open()
+	const vectors = `select jsonb_agg(to_jsonb(v) order by v.project_key, v.kind, v.id, v.model)::text from public.meaning_vectors v`
+	const queue = `select coalesce(jsonb_agg(to_jsonb(q) order by q.id), '[]')::text from public.meaning_vectors_repeat_queue q`
+	const indexes = `select jsonb_agg(jsonb_build_array(i.indexrelid::regclass::text, pg_get_indexdef(i.indexrelid),
+		i.indisready, i.indisvalid, i.indislive) order by i.indexrelid::regclass::text)::text
+		from pg_index i join pg_inherits p on p.inhrelid = i.indrelid
+		join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam
+		where p.inhparent = 'public.meaning_vectors'::regclass and a.amname = 'hnsw'`
+	read := func(database *store.Store, query string) string {
+		var result string
+		if err := database.Pool.QueryRow(ctx, query).Scan(&result); err != nil || result == "" {
+			t.Fatalf("read graph fixture state: %v", err)
+		}
+		return result
+	}
+	wrong := read(stock, vectors)
+	if want := read(fixture, vectors); wrong != want {
+		t.Fatal("the two graphs would start with different vector rows")
+	}
+	start := time.Now()
+	stockGraphs, err := stock.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
+	if err != nil || len(stockGraphs) == 0 {
+		t.Fatalf("stock graph build: %v (%v)", err, stockGraphs)
+	}
+	stockTime := time.Since(start)
+	if want := read(stock, vectors); wrong == want {
+		t.Fatal("leaving the wrong repeat mark in place escaped the vector comparison")
+	}
+	start = time.Now()
+	fixtureGraphs, err := fixture.BuildFixtureMeaningVectorIndexes(ctx)
+	if err != nil || !slices.Equal(fixtureGraphs, stockGraphs) {
+		t.Fatalf("fixture graph build: %v (%v, stock %v)", err, fixtureGraphs, stockGraphs)
+	}
+	fixtureTime := time.Since(start)
+	for _, shape := range []struct{ name, query string }{{"vector rows", vectors}, {"repeat queue", queue}, {"graph definitions and readiness", indexes}} {
+		if got, want := read(fixture, shape.query), read(stock, shape.query); got != want {
+			t.Errorf("fixture %s differ from stock", shape.name)
+		}
+	}
+	t.Logf("GRAPH FIXTURE compared complete vectors, queue and graph catalog for %d graphs; wrong mark caught; stock=%s fixture=%s", len(stockGraphs), stockTime, fixtureTime)
+}
