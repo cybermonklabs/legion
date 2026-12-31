@@ -80,7 +80,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	}
 	checkOf := func(t *testing.T, title string) (address string, drop func(*testing.T)) {
 		t.Helper()
-		created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": own.Key, "title": title, "spec": "# Spec\n\nA passage."})
+		created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": own.Key, "title": title, "spec": "# Spec\n\nA passage.", "force": true})
 		apitest.RequireTaken(t, "the issue "+title, created, http.StatusCreated)
 		issue := apitest.DecodeBody[struct {
 			Key string `json:"key"`
