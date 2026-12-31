@@ -18,8 +18,15 @@ import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import type { DwellRef } from "../shell/useDwell";
-import { AvatarTurn, TurnPin, UnreadMark } from "./ConversationCards";
+import {
+  AvatarTurn,
+  AvatarTurnLine,
+  AvatarTurnText,
+  TurnPin,
+  UnreadMark,
+} from "./ConversationCards";
 import { type Conversation, handoffFields } from "./conversation-model";
+import { TurnActions } from "./ReplyTurn";
 
 const handoffPre = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 
@@ -109,34 +116,35 @@ export function HandoffTurn({
   const { author, phase, version } = item.handoff;
   const firstScreen = useTurnFirstScreen();
   return (
-    <AvatarTurn
-      actions={<TurnPin onPin={onPin} pinned={pinned} />}
-      author={author}
-      current={current}
-      id={item.id}
-      register={register}
-    >
-      <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
-        <AgentName actor={author} className="font-semibold" inline />
-        {}
-        <span {...firstScreen}>
-          <Timestamp at={item.handoff.created_at} />
-        </span>
-        <UnreadMark at={item.at} />
-      </p>
-      <p className={`font-medium ${textPrimaryOnSurface}`}>
-        {phase} handoff, version {version}
-      </p>
-      <button
-        aria-controls={expanded ? fieldsId : undefined}
-        aria-expanded={expanded}
-        className={`min-h-8 text-sm font-medium ${linkText}`}
-        onClick={() => setExpanded((open) => !open)}
-        type="button"
-      >
-        {expanded ? "Hide fields" : "Show fields"}
-      </button>
-      {expanded ? <HandoffFields handoffId={item.handoff.id} id={fieldsId} /> : null}
+    <AvatarTurn current={current} id={item.id} register={register}>
+      <AvatarTurnLine author={author}>
+        <AvatarTurnText>
+          <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
+            <AgentName actor={author} className="font-semibold" inline />
+            {}
+            <span {...firstScreen}>
+              <Timestamp at={item.handoff.created_at} />
+            </span>
+            <UnreadMark at={item.at} />
+          </p>
+          <p className={`font-medium ${textPrimaryOnSurface}`}>
+            {phase} handoff, version {version}
+          </p>
+          <button
+            aria-controls={expanded ? fieldsId : undefined}
+            aria-expanded={expanded}
+            className={`min-h-8 text-sm font-medium ${linkText}`}
+            onClick={() => setExpanded((open) => !open)}
+            type="button"
+          >
+            {expanded ? "Hide fields" : "Show fields"}
+          </button>
+          {expanded ? <HandoffFields handoffId={item.handoff.id} id={fieldsId} /> : null}
+        </AvatarTurnText>
+        <TurnActions>
+          <TurnPin onPin={onPin} pinned={pinned} />
+        </TurnActions>
+      </AvatarTurnLine>
     </AvatarTurn>
   );
 }

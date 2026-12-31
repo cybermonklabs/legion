@@ -1496,7 +1496,69 @@ async function openScrollingPage(page: Page, key: string, width: number): Promis
   await nextFrames(page);
 }
 
+function pressAreaOf(
+  control: Locator
+): Promise<{ readonly covered: string[]; readonly missed: number[]; readonly near: number }> {
+  return control.evaluate((pill, height) => {
+    const { left, right, top, bottom } = pill.getBoundingClientRect();
+    const middle = (top + bottom) / 2;
+    const covered: string[] = [];
+    let near = 0;
+    for (const other of document.querySelectorAll("a, button")) {
+      const box = other.getBoundingClientRect();
+      if (other === pill || !other.checkVisibility() || box.width === 0) continue;
+      if (Math.min(right, box.right) - Math.max(left, box.left) < 1) continue;
+      near += 1;
+      const over =
+        Math.min(middle + height / 2, box.bottom) - Math.max(middle - height / 2, box.top);
+      if (over > 0.5) {
+        covered.push(`${other.getAttribute("aria-label") ?? other.textContent}: ${over} px`);
+      }
+    }
+    const missed: number[] = [];
+    for (let away = 1 - height / 2; away < height / 2; away += 1) {
+      const hit = document.elementFromPoint((left + right) / 2, middle + away);
+      if (!pill.contains(hit)) missed.push(away);
+    }
+    return { covered, missed, near };
+  }, 44);
+}
+
 for (const width of [IPHONE_13.width, 1366]) {
+  // SLOW(>=2s): the header's seed and a load of the issue on a touch screen
+  test(`on a touch screen ${width} px wide the header's counts take a press over 44 px and cover no control above or below them`, async ({
+    browser,
+  }) => {
+    const seeded = await seedHeader();
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: viewportAt(width),
+    });
+    try {
+      await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectHeaderDrawn(page);
+      expect(
+        await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+        "UNKNOWN: the window has no touch screen, so no press area stands"
+      ).toBe(true);
+      for (const [what, count] of [
+        ["what waits on the reader", waitingCount(page)],
+        ["the labels left", labelsLeft(page).getByRole("button")],
+      ] as const) {
+        await expect(count, `the header counts not ${what}`).toBeVisible();
+        await expect
+          .poll(() => pressAreaOf(count), { message: `the press area of the count of ${what}` })
+          .toEqual({ covered: [], missed: [], near: expect.any(Number) });
+      }
+      await labelsLeft(page).getByRole("button").tap();
+      await expect(details(page), "a tap on the labels' count opened no Details").toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+
   // SLOW(>=2s): the header's seed and a load of the issue on a touch screen
   test(`on a touch screen ${width} px wide Status takes a press over 44 px and covers no control above or below it`, async ({
     browser,
@@ -1516,30 +1578,7 @@ for (const width of [IPHONE_13.width, 1366]) {
         "UNKNOWN: the window has no touch screen, so no press area stands"
       ).toBe(true);
       const status = issueHeader(page).getByRole("combobox", { name: "Status" });
-      const readPressArea = () =>
-        status.evaluate((pill, height) => {
-          const { left, right, top, bottom } = pill.getBoundingClientRect();
-          const middle = (top + bottom) / 2;
-          const covered: string[] = [];
-          let near = 0;
-          for (const other of document.querySelectorAll("a, button")) {
-            const box = other.getBoundingClientRect();
-            if (other === pill || !other.checkVisibility() || box.width === 0) continue;
-            if (Math.min(right, box.right) - Math.max(left, box.left) < 1) continue;
-            near += 1;
-            const over =
-              Math.min(middle + height / 2, box.bottom) - Math.max(middle - height / 2, box.top);
-            if (over > 0.5) {
-              covered.push(`${other.getAttribute("aria-label") ?? other.textContent}: ${over} px`);
-            }
-          }
-          const missed: number[] = [];
-          for (let away = 1 - height / 2; away < height / 2; away += 1) {
-            const hit = document.elementFromPoint((left + right) / 2, middle + away);
-            if (!pill.contains(hit)) missed.push(away);
-          }
-          return { covered, missed, near };
-        }, 44);
+      const readPressArea = () => pressAreaOf(status);
       const clear = { covered: [], missed: [], near: expect.any(Number) };
       const apart = await readPressArea();
       expect.soft(apart, "the press area with the line at its full width").toEqual(clear);

@@ -30,7 +30,7 @@ export function IssueIdentityRow({
         <ShellNavigationButton variant="secondary-small" />
       </PaletteScope>
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-[18px] font-medium ${pageQuietText}`}
+        className={`flex min-w-0 flex-wrap items-center gap-1 text-xs font-medium ${pageQuietText}`}
       >
         <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
           {project}

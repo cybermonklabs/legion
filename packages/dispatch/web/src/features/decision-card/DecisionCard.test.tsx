@@ -58,11 +58,13 @@ function drawCard(
         authorLine={authorLine}
         change={change}
         decision={decision}
-        heading={{ node: decision.heading, words: decision.heading }}
+        heading={decision.heading}
         keep={keep}
         paths={PATHS}
         renderText={renderText}
-      />
+      >
+        {decision.heading}
+      </DecisionCard>
     </MemoryRouter>
   );
   const card = view.container.querySelector<HTMLElement>("[data-decision-card]");
@@ -347,11 +349,13 @@ async function decisionPressHeld(kind: "keep" | "change") {
             : undefined
         }
         decision={WHOLE}
-        heading={{ node: WHOLE.heading, words: WHOLE.heading }}
+        heading={WHOLE.heading}
         keep={kind === "keep" ? { ...KEEP, keep: () => start(), pending } : undefined}
         paths={PATHS}
         renderText={renderText}
-      />
+      >
+        {WHOLE.heading}
+      </DecisionCard>
     );
   }
   const view = render(
@@ -406,11 +410,13 @@ test("a kept Change's Discard hands the focus on at its press", async () => {
             : undefined,
         }}
         decision={WHOLE}
-        heading={{ node: WHOLE.heading, words: WHOLE.heading }}
+        heading={WHOLE.heading}
         keep={KEEP}
         paths={PATHS}
         renderText={renderText}
-      />
+      >
+        {WHOLE.heading}
+      </DecisionCard>
     );
   }
   const view = render(
@@ -465,12 +471,14 @@ test("the Change box says a mention of the issue's stopped role waits for its ne
         authorLine={false}
         change={CHANGE}
         decision={WHOLE}
-        heading={{ node: WHOLE.heading, words: WHOLE.heading }}
+        heading={WHOLE.heading}
         issueKey={KEY}
         keep={KEEP}
         paths={PATHS}
         renderText={renderText}
-      />
+      >
+        {WHOLE.heading}
+      </DecisionCard>
     </MemoryRouter>
   );
   try {
