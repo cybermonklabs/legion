@@ -294,8 +294,8 @@ wait_for_nats
 readonly nats_url
 printf 'NATS: %s\n' "$nats_url"
 
-printf 'provisioning NATS with the buckets a listener copies\n'
-"$fixturebuckets_binary" -url "$nats_url"
+printf 'provisioning NATS with the buckets a listener copies and a finished list that names no private project\n'
+"$fixturebuckets_binary" -url "$nats_url" -private-projects-synced
 
 start_listener() {
   # The bus-down answers are asked for twice side by side by one sender, so a sender limit taken

@@ -281,10 +281,21 @@ nats_login_url() {
 provision_buckets() {
 	[ -n "$fixturebuckets" ] || return 0
 	local name=$1 url=$2 binary=$fixturebuckets log=$logs/$1.fixturebuckets.log var
+	# A listener commit with -private-projects-synced refuses a project's role claim until it reads a
+	# finished private-projects list, so its fixturebuckets writes one that names no private project.
+	# An older commit's fixturebuckets has no such flag, and its listener reads a missing list as no
+	# private project.
+	local -a synced=()
+	local help
+	# -h prints the flags and exits 1; take its text whatever its status, so pipefail cannot hide the flag.
+	help=$("$binary" -h 2>&1) || true
+	if [[ $help == *-private-projects-synced* ]]; then
+		synced=(-private-projects-synced)
+	fi
 	if ! (
 		while IFS= read -r var; do unset -v "$var" 2>/dev/null || true; done < <(compgen -e)
 		export PATH=/usr/bin:/bin FIXTUREBUCKETS_URL="$url"
-		exec "$binary" -replicas 1
+		exec "$binary" -replicas 1 "${synced[@]}"
 	) >"$log" 2>&1; then
 		if grep -qF 'usage: fixturebuckets -url' "$log" && ! grep -qF FIXTUREBUCKETS_URL "$log"; then
 			die "fixturebuckets did not provision $name: the fixturebuckets of listener commit $listener_commit cannot read FIXTUREBUCKETS_URL, and this script gives no fixturebuckets a server's URL in its arguments, where a URL's login is open to every user of the machine; capture a listener commit whose fixturebuckets reads FIXTUREBUCKETS_URL (its output, kept in $log: $(cat "$log"))"

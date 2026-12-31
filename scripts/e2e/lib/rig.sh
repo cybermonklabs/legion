@@ -302,11 +302,23 @@ start_process() {
   record_start "$!" || started_at[$!]=gone
 }
 
+# provision_fixture_buckets <fixturebuckets> <nats-url> [log]: the buckets a listener copies, and a
+# finished private-projects list that names no private project (-private-projects-synced). A
+# listener that reads no finished list refuses each act that needs it (503 private_projects_unknown).
+# A fixturebuckets built from a release before that flag has no such flag; the listener of that
+# release reads a missing list as no private project, so it is given none.
 provision_fixture_buckets() {
+  local -a synced=()
+  local help
+  # -h prints the flags and exits 1; take its text whatever its status, so pipefail cannot hide the flag.
+  help=$("$1" -h 2>&1) || true
+  if [[ $help == *-private-projects-synced* ]]; then
+    synced=(-private-projects-synced)
+  fi
   if [ -n "${3:-}" ]; then
-    "$1" -url "$2" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the buckets a listener copies; see $3"
+    "$1" -url "$2" "${synced[@]}" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the buckets a listener copies; see $3"
   else
-    "$1" -url "$2" >/dev/null || fail "fixturebuckets could not provision $2 with the buckets a listener copies"
+    "$1" -url "$2" "${synced[@]}" >/dev/null || fail "fixturebuckets could not provision $2 with the buckets a listener copies"
   fi
 }
 
