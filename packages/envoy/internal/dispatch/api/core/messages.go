@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const maxMessageReplyPreview16 = 160
@@ -426,10 +427,6 @@ func validMessageUrgency(value string) bool {
 	return slices.Contains(pmdoc.AskUrgencyChoices, value)
 }
 
-func ValidDelivery(value string) bool {
-	return value == "btw" || value == "aside" || value == "steer"
-}
-
 func validateMessageDelivery(target *string, delivery *string) (*string, string, error) {
 	if target == nil && delivery == nil {
 		return nil, "", nil
@@ -437,7 +434,7 @@ func validateMessageDelivery(target *string, delivery *string) (*string, string,
 	if target == nil || strings.TrimSpace(*target) == "" {
 		return nil, "", Errorf(apicode.MessageInput, "delivery requires target")
 	}
-	if delivery == nil || !ValidDelivery(*delivery) {
+	if delivery == nil || !listenerwire.IsDeliveryMode(*delivery) {
 		return nil, "", InputErrorf("delivery", apicode.MessageInput, "delivery must be one of btw, aside, steer")
 	}
 	parsed, err := model.ParseRoute(*target)

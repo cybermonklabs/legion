@@ -12,10 +12,11 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
-const broadcastResolveConcurrency = 8
+const broadcastResolveConcurrency = contracts.MaxBroadcastRecipients
 
 const broadcastResolveTimeout = 5 * time.Second
 
