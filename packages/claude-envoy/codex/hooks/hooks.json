@@ -1,5 +1,5 @@
 {
-  "description": "Envoy for the Codex CLI: record which session the codex process runs for the Envoy MCP server and tell the model its open Dispatch asks and how to run dispatch, load the dispatch-first skill and what people wrote to the session in the last 72 hours, put messages that arrive during a turn into it at the next tool call, continue a turn once at its end to check the session's open asks that are a day old or older, and stop delivering to a session once it ends.",
+  "description": "Envoy for the Codex CLI: record which session the codex process runs for the Envoy MCP server, also when a person goes back to a thread that Codex still holds, and tell the model its open Dispatch asks and how to run dispatch, load the dispatch-first skill and what people wrote to the session in the last 72 hours, put messages that arrive during a turn into it at the next tool call, continue a turn once at its end to check the session's open asks that are a day old or older, and stop delivering to a session once it ends.",
   "hooks": {
     "SessionStart": [
       {
@@ -29,6 +29,17 @@
             "type": "command",
             "command": "bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/codex-hook.js\" session-end",
             "timeout": 3
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/codex-prompt-hook.js\"",
+            "timeout": 10
           }
         ]
       }

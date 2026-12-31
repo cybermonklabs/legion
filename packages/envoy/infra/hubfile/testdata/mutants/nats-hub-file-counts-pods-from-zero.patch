@@ -1,0 +1,14 @@
+# nats-hub-file-counts-pods-from-zero: the pods are counted from 0, whatever the StatefulSet's first ordinal is.
+# package: ./infra/hubfile/
+# must fail: TestThePodsAreThoseOfTheDeclaredOrdinals
+--- a/packages/envoy/infra/internal/kubeclient/client.go
++++ b/packages/envoy/infra/internal/kubeclient/client.go
+@@ -43,7 +43,7 @@
+ 		count = int(*held.Spec.Replicas)
+ 	}
+ 	if held.Spec.Ordinals != nil {
+-		first = int(held.Spec.Ordinals.Start)
++		first = 0
+ 	}
+ 	return first, count
+ }

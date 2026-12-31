@@ -54,6 +54,8 @@ func TestProjectReleaseLauncherReadLeavesOutTheMergedHeadsTheRecordNames(t *test
 		{name: "the record names the heads of the merged pull request", heads: merged, outcome: api.ReleaseDeletedClean,
 			reason: releaseLauncherRead, sent: [][]string{merged}},
 		{name: "the record names none", outcome: api.ReleaseDeletedClean, reason: releaseLauncherRead, sent: [][]string{nil}},
+		{name: "the record names confirmed heads in both formats", heads: append(slices.Clone(merged), strings.Repeat("c", 64)),
+			outcome: api.ReleaseDeletedClean, reason: releaseLauncherRead, sent: [][]string{append(slices.Clone(merged), strings.Repeat("c", 64))}},
 		{name: "the merged heads cannot be read", err: unreadable, outcome: api.ReleaseDeletedUnread,
 			reason: releaseLauncherUnread + "the merged heads the record of LEGION-208 names could not be read, so no read of its workspace was made: " + unreadable.Error()},
 	} {
@@ -107,7 +109,7 @@ func TestProjectReleaseSendsTheStoredMergedHeadsToTheShim(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	heads := []string{"0123456789abcdef0123456789abcdef01234567"}
+	heads := []string{"0123456789abcdef0123456789abcdef01234567", strings.Repeat("a", 64)}
 	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), mergedHeads: heads}
 	pods := &releasePods{unpushed: &runtime.UnpushedWork{}}
 	read := testReleaser(t.Context(), &projectRelease{}, records, sup, pods).read(t.Context(), issue)

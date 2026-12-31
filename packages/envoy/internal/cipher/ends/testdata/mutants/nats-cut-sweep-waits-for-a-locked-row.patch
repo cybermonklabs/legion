@@ -1,0 +1,14 @@
+# nats-cut-sweep-waits-for-a-locked-row: the sweep waits for a row that another transaction has locked.
+# package: ./internal/cipher/ends/
+# must fail: TestTheSweepPassesOverARowThatAnotherTransactionHasLocked
+--- a/packages/envoy/internal/cipher/ends/ends.go
++++ b/packages/envoy/internal/cipher/ends/ends.go
+@@ -141,7 +141,7 @@
+ // credential that has ended, and the row still names it.
+ func (s Store) Sweep(ctx context.Context) error {
+ 	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select number from `+s.table("nats_cuts")+`
+-		where finished_at <= clock_timestamp() - interval '1 day' and kind in ('token', 'path') order by finished_at limit $1 for update skip locked)
++		where finished_at <= clock_timestamp() - interval '1 day' and kind in ('token', 'path') order by finished_at limit $1 for update)
+ 		delete from `+s.table("nats_cuts")+` held using over where held.number = over.number`)
+ 	if err != nil {
+ 		return fmt.Errorf("ends: delete the finished rows of tokens and paths: %w", err)

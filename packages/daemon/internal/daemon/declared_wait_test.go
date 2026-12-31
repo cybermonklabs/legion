@@ -20,19 +20,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const mergeWindow = "the merge window opens at 09:00 UTC"
 
-func mergeRunOf(t *testing.T, pool *store.Pool, records record.Store, issue string, token claim.Token) record.Run {
+func openRunOf(t *testing.T, pool *store.Pool, records record.Store, issue string, token claim.Token) record.Run {
 	t.Helper()
 	var run record.Run
 	var found bool
@@ -43,10 +45,51 @@ func mergeRunOf(t *testing.T, pool *store.Pool, records record.Store, issue stri
 	}); err != nil {
 		t.Fatalf("read the run %s works: %v", token, err)
 	}
-	if !found || run.Ref.Kind() != record.PlaceMerge || run.Role != claim.RoleMerger || run.Claim != token || run.Mark != record.RunOpen {
-		t.Fatalf("%s works %+v (found %t), want its own open merge run", token, run, found)
+	if !found || run.Claim != token || run.Mark != record.RunOpen {
+		t.Fatalf("%s works %+v (found %t), want its own open run of %s", token, run, found, issue)
 	}
 	return run
+}
+
+func mergeRunOf(t *testing.T, pool *store.Pool, records record.Store, issue string, token claim.Token) record.Run {
+	t.Helper()
+	run := openRunOf(t, pool, records, issue, token)
+	if run.Ref.Kind() != record.PlaceMerge || run.Role != claim.RoleMerger {
+		t.Fatalf("%s works %+v, want its merge run", token, run)
+	}
+	return run
+}
+
+func reportsOf(published []listenerPublish) []string {
+	var reports []string
+	for _, publish := range published {
+		reports = append(reports, publish.Message+" "+publish.Payload)
+	}
+	return reports
+}
+
+func requireNoReportHolds(t *testing.T, pool *store.Pool, project, text string, acceptedOn func(topic string) []listenerPublish) {
+	t.Helper()
+	kinds := []string{string(record.OutboxKindWorkerEvent), string(record.OutboxKindStateChange),
+		string(record.OutboxKindStateAdmission), string(record.OutboxKindStateBoot)}
+	testwait.Eventually(t, "the daemon to publish each report it queued", func() bool {
+		var queued int
+		if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = any($1)`, kinds).Scan(&queued); err != nil {
+			t.Fatalf("count the queued reports: %v", err)
+		}
+		return queued == 0
+	})
+	for _, topic := range []string{notify.WorkerTopic(project), notify.StateTopic(project)} {
+		reports := reportsOf(acceptedOn(topic))
+		if len(reports) == 0 {
+			t.Fatalf("the daemon published no report on %s, so this check proves nothing", topic)
+		}
+		for _, report := range reports {
+			if strings.Contains(report, text) {
+				t.Fatalf("a report on %s holds %q, the text an agent gave its wait: %s", topic, text, report)
+			}
+		}
+	}
 }
 
 func requireWaitOnMergeRun(t *testing.T, reader string, view *api.WaitView, id string, run record.Run, wakeAt time.Time) {
@@ -94,39 +137,73 @@ func (r *leftRig) registersThroughTheAPI(token claim.Token, session string) stri
 
 func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing.T) {
 	t.Parallel()
-	const waitingOn = "the remote check"
-	r := newPauseDaemonRig(t, nil)
-	issue := r.issue(1)
-	implementer := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
-	r.seed(r.root(issue, phase.Implementing), implementer, r.running(issue, claim.RoleArchitect, supervise.StateIdle))
-	r.boot()
-	sh := r.dialShim(pauseRigBootToken(implementer.Token))
-	var run record.Run
-	if err := store.TransactWith(t.Context(), r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var found bool
-		var err error
-		run, found, err = r.records.RunOfClaim(ctx, tx, issue, 1, implementer.Token)
-		if err == nil && !found {
-			t.Fatalf("%s works no stored run of %s", implementer.Token, issue)
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	declared := r.clock.Now().UTC().Add(-time.Minute)
-	r.applyFact("api", "wait-declared:live-wait", intake.WaitDeclared{Run: run.Ref, Claim: implementer.Token, Generation: implementer.Generation, Session: implementer.Session,
-		ID: "live-wait", WaitingOn: waitingOn, At: declared, WakeAt: declared.Add(time.Minute), TakenEntry: run.Entry.Entry})
+	const waitingOn = "the remote check with the marked text"
+	for _, tc := range []struct {
+		name      string
+		blockedBy int
+		wakeIn    time.Duration
+		task      string
+	}{
+		{name: "its time comes", task: "The time of your wait live-wait came."},
+		{name: "its blockers are done", blockedBy: 9, wakeIn: time.Hour,
+			task: "Every issue that blocked yours when you declared your wait live-wait is done or no longer blocks it: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPauseDaemonRig(t, nil)
+			issue := r.issue(1)
+			implementer := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+			r.seed(r.root(issue, phase.Implementing), implementer, r.running(issue, claim.RoleArchitect, supervise.StateIdle))
+			var blockers []string
+			if tc.blockedBy != 0 {
+				blockers = []string{r.issue(tc.blockedBy)}
+				r.board.place(blockers[0], "in_progress", "", false)
+				r.board.block(issue, blockers)
+				if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					if err := r.records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue, Project: r.project, Seq: 1,
+						Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry(blockers)}); err != nil {
+						return err
+					}
+					return r.records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blockers[0], Project: r.project, Seq: 1,
+						Status: record.Carry("in_progress"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)})
+				}); err != nil {
+					t.Fatalf("mirror what %s waits on: %v", issue, err)
+				}
+			}
+			r.boot()
+			sh := r.dialShim(pauseRigBootToken(implementer.Token))
+			run := openRunOf(t, r.pool, r.records, issue, implementer.Token)
+			declared := r.clock.Now().UTC().Add(-time.Minute)
+			r.applyFact("api", "wait-declared:live-wait", intake.WaitDeclared{Run: run.Ref, Claim: implementer.Token, Generation: implementer.Generation, Session: implementer.Session,
+				ID: "live-wait", WaitingOn: waitingOn, At: declared, WakeAt: declared.Add(time.Minute + tc.wakeIn), TakenEntry: run.Entry.Entry})
+			if stored := openRunOf(t, r.pool, r.records, issue, implementer.Token); stored.Wait == nil || !slices.Equal(stored.Wait.Blockers, blockers) {
+				t.Fatalf("the declared wait is %+v, want one with the blockers %v", stored.Wait, blockers)
+			}
+			for _, blocker := range blockers {
+				r.board.place(blocker, "done", "", false)
+				r.board.sequence(blocker, "V", 100)
+				r.applyFact("dispatch", "blocker-done:"+blocker,
+					intake.DispatchIssue{Key: blocker, Seq: 100, Type: "issue.closed", Status: "done", Title: blocker, Rank: "V"})
+			}
 
-	prompt := promptWithin(t, sh, 10*time.Second)
+			prompt := promptWithin(t, sh, 10*time.Second)
 
-	if !strings.Contains(prompt.Message, "The time of your wait live-wait came.") || !strings.Contains(prompt.Message, waitingOn) {
-		t.Fatalf("the live implementer was prompted %q, want its wait's time task naming live-wait and %q", prompt.Message, waitingOn)
-	}
-	if launched := r.rt.launchesOf(implementer.Token); len(launched) != 0 {
-		t.Fatalf("the implementer was launched %+v, want its time task sent to the session that stood idle", launched)
-	}
-	if held := r.claim(implementer.Token); held.Pending == nil || held.Pending.WaitID != "live-wait" {
-		t.Fatalf("the implementer holds the task %+v, want the time task of wait live-wait", held.Pending)
+			if !strings.Contains(prompt.Message, tc.task) || !strings.Contains(prompt.Message, waitingOn) {
+				t.Fatalf("the live implementer was prompted %q, want its wait's task with %q and %q", prompt.Message, tc.task, waitingOn)
+			}
+			if launched := r.rt.launchesOf(implementer.Token); len(launched) != 0 {
+				t.Fatalf("the implementer was launched %+v, want its time task sent to the session that stood idle", launched)
+			}
+			if held := r.claim(implementer.Token); held.Pending == nil || held.Pending.WaitID != "live-wait" {
+				t.Fatalf("the implementer holds the task %+v, want the time task of wait live-wait", held.Pending)
+			}
+			sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+			r.eventually("the reports of the wait's prompt and of its answer", func() bool {
+				reports := strings.Join(reportsOf(r.envoy.acceptedOn(notify.WorkerTopic(r.project))), "\n")
+				return strings.Count(reports, `"delivery":"`+prompt.DeliveryID+`"`) == 2
+			})
+			requireNoReportHolds(t, r.pool, r.project, waitingOn, r.envoy.acceptedOn)
+		})
 	}
 }
 

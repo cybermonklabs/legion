@@ -3,12 +3,12 @@
 # must fail: TestTheCleanUpKeepsTheNewLinkOfASessionThatIsLongAway
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -425,7 +425,7 @@
- // their age once more at the delete: a connection can renew its path while the delete waits for the row.
+@@ -460,7 +460,7 @@
+ // that waits for one row while it has others locked could hold up a batch of logins.
  func (s Store) Sweep(ctx context.Context) error {
- 	err := logindb.DeleteInBatches(ctx, s.Pool, `delete from `+s.table("session_paths")+` p where p.session in (select p.session from `+s.table("session_paths")+` p
--		where not `+counts+` order by p.used_at limit $1) and not `+counts)
-+		where p.used_at <= clock_timestamp() - interval '33 days' order by p.used_at limit $1) and p.used_at <= clock_timestamp() - interval '33 days'`)
+ 	err := logindb.DeleteInBatches(ctx, s.Pool, logindb.Rows{
+-		Table: s.table("session_paths"), Key: "session", Condition: "not " + counts, Order: "used_at",
++		Table: s.table("session_paths"), Key: "session", Condition: "p.used_at <= clock_timestamp() - interval '792 hours'", Order: "used_at",
+ 	})
  	if err != nil {
  		return fmt.Errorf("sessionpath: delete the paths that count as none: %w", err)
- 	}

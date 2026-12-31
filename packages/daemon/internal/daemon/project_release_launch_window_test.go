@@ -68,6 +68,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 				t.Fatalf("store the released architect: %v", err)
 			}
 			window.commitStop = func() error {
+				r.board.refuseWorkflowReads(seed.key, true)
 				stop, err := commitReleaseWindowBacklog(r.board, seed.key)
 				if err == nil {
 					commits <- stop
@@ -110,14 +111,18 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	if err != nil || len(page.Events) != 1 || string(page.Events[0]) != string(stop.raw) {
 		t.Fatalf("Dispatch history at revision %d: %+v, %v, want the committed Backlog event", stop.seq, page, err)
 	}
-	rig.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", stop.id, string(stop.raw))
-	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the delivered Backlog event to stop the architect's actual process", func() bool {
+	delivered := rig.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", stop.id, string(stop.raw))
+	rig.board.refuseWorkflowReads(issue.key, false)
+	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the Backlog commit, once the daemon can read it, to stop the architect's actual process", func() bool {
 		stored := readIssue(t, rig.pool, issue.key)
 		if stored.Status != "backlog" || stored.LastDispatchSeq != stop.seq || stored.StoppedBy != issue.key || rig.api.claim(window.token).Locator != nil {
 			return false
 		}
 		seen, err := window.runtime.Probe(t.Context(), *loc)
 		return err == nil && (seen.Kind == runtime.Gone || seen.Kind == runtime.NotRecordedProcess)
+	})
+	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the daemon's Dispatch consumer to acknowledge the delivered Backlog notification", func() bool {
+		return releaseWindowAcknowledged(rig, delivered)
 	})
 	t.Logf("Backlog at revision %d stopped the architect's process", stop.seq)
 
@@ -136,6 +141,15 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 		t.Fatalf("after Backlog and reboot %s has locator %v and %d successful starts, want no process and one start before the stop", window.token, held.Locator, launches)
 	}
 	t.Log("the queued retry finished after reboot without a second process start")
+}
+
+func releaseWindowAcknowledged(rig *idleWakeRig, seq uint64) bool {
+	consumer, err := rig.js.Consumer(context.Background(), "ENVOY_NOTIFICATIONS", "legion-go-"+rig.cfg.Project+"-dispatch")
+	if err != nil {
+		return false
+	}
+	info, err := consumer.Info(context.Background())
+	return err == nil && info.AckFloor.Stream >= seq
 }
 
 type releaseWindowStop struct {

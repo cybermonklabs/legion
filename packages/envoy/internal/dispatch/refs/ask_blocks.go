@@ -498,10 +498,10 @@ type AskIDs struct {
 // QueueAskPartRows queues in b the read of the part ids of the asks askIDs names, in one statement
 // over the part rows PlanAskParts plans and ItemIndexing.Queue writes, so a read that knows its
 // asks' ids before it holds their rows queues it beside the statement that reads them. The
-// function it answers, called once the batch is closed, fills ids in the order of the asks it is
-// given. A reader shows them beside each option and the answer, so a reference to either can be
-// written: `dispatch://<key>/ask/<id>#b-<part id>`, pinned to the ask's revision with `@v<N>`. The
-// same ask may be given twice - two event payloads of one ask - and each is matched on its own.
+// function it answers, called once the batch is closed, gives the part ids of one of those asks.
+// A reader shows them beside each option and the answer, so a reference to either can be
+// written: `dispatch://<key>/ask/<id>#b-<part id>`, pinned to the ask's revision with `@v<N>`. Two
+// event payloads of one ask can differ in their options, and each is matched on its own.
 //
 // A part is matched to the option or the answer it stands for by what identifies it: its type
 // and the identity hash of its own text (AskParts, which salts an answer's with its answerer),

@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -356,6 +357,18 @@ func TestAShareHoldsEveryQueuedUpdateOfAPendingBatch(t *testing.T) {
 	for _, paragraph := range []string{"Alpha paragraph.", "Bravo paragraph."} {
 		if strings.Contains(shared, paragraph) {
 			t.Fatalf("the stored document with the legacy share still holds %q, which bob deleted: %s", paragraph, shared)
+		}
+	}
+	bus, answered := pair.taskB.Queried(testwait.Context(t), roombus.Query{Room: pair.artifactID, Kind: roombus.QueryShare})
+	if !answered {
+		t.Fatal("task B holds the room and answered no share on the bus")
+	}
+	whole := storedDocumentWith(t, pair.database, pair.artifactID, bus.Updates)
+	for paragraph, stands := range map[string]bool{
+		"Alpha paragraph.": false, "Bravo paragraph.": false, "Bob's first paragraph.": true, "Bob's second paragraph.": true,
+	} {
+		if strings.Contains(whole, paragraph) != stands {
+			t.Errorf("the stored document with the bus's share holds %q: %t, want %t as bob left it: %s", paragraph, !stands, stands, whole)
 		}
 	}
 	pair.gateB.release()

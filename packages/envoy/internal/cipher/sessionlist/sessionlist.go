@@ -18,10 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 )
 
-// Store holds the lists in the login's database, in the table of Schema.
+// Store holds the lists and the looks in the login's database, in the tables of Schema. Looks is whether
+// something looks for the connections of a Look: only then a login that Hold refuses asks for one. Hold
+// stores a list with the writes that wait in Writes, and alone where it is nil.
 type Store struct {
 	Pool   *pgxpool.Pool
 	Schema string
+	Looks  bool
+	Writes *logindb.Writes
 }
 
 // List is what a session's token may see: the token's project_scope claim as it stands, never its
@@ -78,6 +82,7 @@ func (s Store) holdStatement() string {
 			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
 			ends_at = case when ` + same + ` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
 		where ` + same + ` or held.ends_at <= clock_timestamp()
+			or exists (select from ` + s.looks() + ` look where look.session = held.session and look.stamp = held.stamp and look.finished_at is not null)
 		returning id`
 }
 
@@ -89,7 +94,7 @@ func (s Store) differsStatement() string {
 // PrepareHold prepares the statements of Hold and Differs on conn, so that a login waits for one answer a
 // statement on it: pgx finds a statement again that was prepared with its text as its name.
 func (s Store) PrepareHold(ctx context.Context, conn *pgx.Conn) error {
-	for _, statement := range []string{s.holdStatement(), s.differsStatement()} {
+	for _, statement := range []string{s.holdStatement(), s.differsStatement(), s.refuseStatement()} {
 		if _, err := conn.Prepare(ctx, statement, statement); err != nil {
 			return fmt.Errorf("sessionlist: prepare the statements of a login: %w", err)
 		}
@@ -98,16 +103,18 @@ func (s Store) PrepareHold(ctx context.Context, conn *pgx.Conn) error {
 }
 
 // Hold stores l as the session's list for lasts and the reserve, and answers its id. The same list
-// keeps its id and the later end. While another list is held, Hold stores nothing and answers the
-// parts that differ. It answers an id, or the parts, or an error, and never none of them: where the
-// other list goes between the two statements it starts again, until ctx ends.
+// keeps its id and the later end. While another list is held, Hold stores no list, answers the parts
+// that differ and asks for a Look, or leaves the open one as it is. A finished Look lets one other list
+// in, where no login took the held one after its find: the stamp that both compare is read from the row
+// that this statement has locked. Hold answers an id, or the parts, or an error, and never none of them:
+// where the other list goes between the two statements it starts again, until ctx ends.
 func (s Store) Hold(ctx context.Context, session string, l List, lasts time.Duration) (id string, differs []string, err error) {
 	for {
 		id, err := s.store(ctx, session, l, lasts)
 		if err != nil || id != "" {
 			return id, nil, err
 		}
-		differs, err := s.Differs(ctx, session, l)
+		differs, err := s.refuse(ctx, session, l)
 		if err != nil || differs != nil {
 			return "", differs, err
 		}
@@ -116,11 +123,18 @@ func (s Store) Hold(ctx context.Context, session string, l List, lasts time.Dura
 
 func (s Store) store(ctx context.Context, session string, l List, lasts time.Duration) (string, error) {
 	var id string
-	err := s.Pool.QueryRow(ctx, s.holdStatement(), session, logindb.NewID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+	write := logindb.Write{
+		Table: "session_lists", Session: session, SQL: s.holdStatement(),
+		Args: []any{session, logindb.NewID(), l.Access, l.projects(), l.Identity, lasts + reserve},
+		Read: func(results pgx.BatchResults) error {
+			id = ""
+			if err := results.QueryRow().Scan(&id); !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			return nil
+		},
 	}
-	if err != nil {
+	if err := write.Send(ctx, s.Pool, s.Writes); err != nil {
 		return "", fmt.Errorf("sessionlist: hold the session's list: %w", err)
 	}
 	return id, nil
@@ -129,8 +143,24 @@ func (s Store) store(ctx context.Context, session string, l List, lasts time.Dur
 // Differs answers the parts in which l differs from the list that is held now, nil where none is
 // held or the same one is.
 func (s Store) Differs(ctx context.Context, session string, l List) ([]string, error) {
+	return s.differs(ctx, s.differsStatement(), session, l)
+}
+
+func (s Store) refuse(ctx context.Context, session string, l List) ([]string, error) {
+	ctx, end, err := logindb.Ask(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("sessionlist: read the session's list: %w", err)
+	}
+	defer end()
+	if !s.Looks {
+		return s.Differs(ctx, session, l)
+	}
+	return s.differs(ctx, s.refuseStatement(), session, l)
+}
+
+func (s Store) differs(ctx context.Context, statement, session string, l List) ([]string, error) {
 	var projects, access, identity bool
-	err := s.Pool.QueryRow(ctx, s.differsStatement(), session, l.projects(), l.Access, l.Identity).Scan(&projects, &access, &identity)
+	err := s.Pool.QueryRow(ctx, statement, session, l.projects(), l.Access, l.Identity).Scan(&projects, &access, &identity)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -149,11 +179,13 @@ func (s Store) Differs(ctx context.Context, session string, l List) ([]string, e
 	return differs, nil
 }
 
-// Sweep deletes the lists that are over, the oldest first and at most 10,000. It asks for their end
-// once more at the delete: a login can renew its list while the delete waits for the row.
+// Sweep deletes the lists that are over, the oldest first and at most 10,000. It leaves a row that a login
+// has locked to a later sweep: that login can be renewing its list, and a sweep that waits for one row
+// while it has others locked could hold up a batch of logins.
 func (s Store) Sweep(ctx context.Context) error {
-	err := logindb.DeleteInBatches(ctx, s.Pool, `delete from `+s.table()+` where session in (select session from `+s.table()+`
-		where ends_at <= clock_timestamp() order by ends_at limit $1) and ends_at <= clock_timestamp()`)
+	err := logindb.DeleteInBatches(ctx, s.Pool, logindb.Rows{
+		Table: s.table(), Key: "session", Condition: "p.ends_at <= clock_timestamp()", Order: "ends_at",
+	})
 	if err != nil {
 		return fmt.Errorf("sessionlist: delete the lists that are over: %w", err)
 	}

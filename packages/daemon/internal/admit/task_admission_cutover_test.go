@@ -116,7 +116,7 @@ func TestTheStateNamesTheBlockersDispatchShowsAndAdmitsByItsAnswerAlone(t *testi
 			if err := blockers.Reconcile(ctx, tx, record.NewStore(), testProject, summaries); err != nil {
 				return err
 			}
-			_, err := admission.Recover(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
+			_, err := admission.Recover(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{})
 			return err
 		}); err != nil {
 			t.Fatalf("%s: %v", pass.name, err)
@@ -168,7 +168,7 @@ func TestACommittedOrderStartsTheIssueDispatchAdmitsBesideABlockerItShows(t *tes
 
 	ctx := admission.ReadTaskAdmission(t.Context(), []string{admitted, rival})
 	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := admission.Recover(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
+		_, err := admission.Recover(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{})
 		return err
 	}); err != nil {
 		t.Fatal(err)

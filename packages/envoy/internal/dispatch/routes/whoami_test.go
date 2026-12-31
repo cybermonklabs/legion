@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -61,13 +62,13 @@ func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	})
 }
 
-func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplestore.PgPeopleStore) identity.Identity) http.Handler {
+func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplestore.PgPeopleStore) identity.Identity, configure ...func(*AppContextOptions)) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
-	ctx, err := BuildAppContext(AppContextOptions{
+	options := AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     people,
 		Identity:   signIn(people),
@@ -75,7 +76,11 @@ func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplesto
 		Docs:       documents,
 		Events:     broker,
 		Lifetime:   t.Context(),
-	})
+	}
+	for _, apply := range configure {
+		apply(&options)
+	}
+	ctx, err := BuildAppContext(options)
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
@@ -231,7 +236,7 @@ func subscribeFromHead(t *testing.T, handler http.Handler, head string) *gws.Con
 	}
 
 	data := readFrame(t, conn, "the event feed's events_start").Data
-	var start api.LiveEventsStart
+	var start access.LiveEventsStart
 	if err := json.Unmarshal(data, &start); err != nil || start.Type != "events_start" || start.Sub != "events" || start.Since != head {
 		t.Fatalf("first frame = %s (%v), want events' events_start from whoami's head %s", data, err, head)
 	}
@@ -381,8 +386,8 @@ func TestWhoamiAnswersEventHeadUnavailableOnlyWhileNoHeadIsProven(t *testing.T) 
 		err  error
 		code string
 	}{
-		"no head proven":          {api.ErrEventHeadUnproven, "EVENT_HEAD_UNAVAILABLE"},
-		"no head proven, wrapped": {fmt.Errorf("event head: %w", api.ErrEventHeadUnproven), "EVENT_HEAD_UNAVAILABLE"},
+		"no head proven":          {access.ErrEventHeadUnproven, "EVENT_HEAD_UNAVAILABLE"},
+		"no head proven, wrapped": {fmt.Errorf("event head: %w", access.ErrEventHeadUnproven), "EVENT_HEAD_UNAVAILABLE"},
 		"a failed read":           {errors.New("read the oldest transaction that can write the event log: dial: connection refused"), "EVENT_HEAD_READ_FAILED"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -444,12 +449,8 @@ func appendOutOfOrder(t *testing.T, database *store.Store, first, second string)
 	broker := events.NewBroker()
 	appendEvent := func(tx pgx.Tx, project string) model.Event {
 		t.Helper()
-		event, err := broker.Append(ctx, tx, model.Event{
-			ProjectKey: new(project),
-			Type:       "test.concurrent",
-			Actor:      model.Actor{Kind: "session", ID: "seed"},
-			Payload:    map[string]any{},
-		})
+		event, err := broker.Append(ctx, tx, model.ProjectUpdated.New(
+			model.Event{ProjectKey: new(project)}, model.Actor{Kind: "session", ID: "seed"}, model.ProjectUpdatedEventPayload{}))
 		if err != nil {
 			t.Fatalf("append an event of %s: %v", project, err)
 		}

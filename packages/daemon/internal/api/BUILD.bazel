@@ -57,7 +57,6 @@ go_library(
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/runreport",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stateevent",
@@ -106,7 +105,7 @@ go_test(
     deadline = 300,  # keep
     embed = [":api"],
     services = ["postgres"],
-    shards = 12,  # keep
+    shards = 11,  # keep
     tags = [
         "cpu:8",
         "resources:memory:1280",
@@ -237,6 +236,7 @@ go_test_part(
     ],
     deadline = 60,
     services = [],
+    shared = True,
     tags = ["x86_64"],
     tools = ["jj"],
 )

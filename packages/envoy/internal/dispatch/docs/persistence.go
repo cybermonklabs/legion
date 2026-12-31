@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -29,32 +30,24 @@ import (
 const misreadWarning = "dispatch: a document's stored updates do not fold into a state that reads back as them"
 
 type PgVersioned struct {
-	store                   *store.Store
-	locksMu                 sync.Mutex
-	locks                   map[string]*roomLock
-	afterAppendCommit       func(room string, version persistence.Version)
-	afterAppendCommitFailed func(room string, cause error)
-	beforeAppendRollback    func(room string, conn *pgxpool.Conn)
-	afterAppendRelease      func(room string)
-	storedHistoryHeld       func(room string)
-	processID               string
-	owners                  *roomowner.Owners
-	roomBus                 *roombus.Bus
-	openHere                func(room string) bool
-	beforePruneLock         func(room string)
-	unfoldableMu            sync.Mutex
-	unfoldable              map[string]rowVersion
-	duringCompactionFold    func(room string)
-	duringHistoryMerge      func(readBack *crdt.Doc) *crdt.Doc
-	beforeFold              func(room string)
-	foldBufferLimit         int64
-	foldSlots               chan struct{}
-	pruneSlots              chan struct{}
-	maxPendingItems         int
-	closeMargin             time.Duration
-	logger                  *slog.Logger
-	noteStored              atomic.Pointer[func(room string, head int64)]
-	roomSyncSends           atomic.Pointer[metrics.Counter]
+	persistenceSeams
+	store           *store.Store
+	locksMu         sync.Mutex
+	locks           map[string]*roomLock
+	processID       string
+	owners          *roomowner.Owners
+	roomBus         *roombus.Bus
+	openHere        func(room string) bool
+	unfoldableMu    sync.Mutex
+	unfoldable      map[string]rowVersion
+	foldBufferLimit int64
+	foldSlots       chan struct{}
+	pruneSlots      chan struct{}
+	maxPendingItems int
+	closeMargin     time.Duration
+	logger          *slog.Logger
+	noteStored      atomic.Pointer[func(room string, head int64)]
+	roomSyncSends   atomic.Pointer[metrics.Counter]
 }
 
 func (p *PgVersioned) pgVersioned() *PgVersioned {
@@ -293,7 +286,7 @@ func isUnowedAppend(ctx context.Context) bool {
 }
 
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
+	if _, err := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	return nil
@@ -301,6 +294,13 @@ func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
 
 func LockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	return lockDocumentRoom(ctx, tx, artifactID)
+}
+
+// TryLockDocumentRoom tries the room lock of document artifactID for tx's transaction without
+// waiting, through the registry's document-room row, and answers whether it was granted; the lock
+// ends with the transaction. It is the room try that versions.Pass takes.
+func TryLockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
+	return advisorystore.LockDocumentRoom(artifactID, advisorystore.Tried, advisorystore.Transaction).Try(ctx, tx)
 }
 
 func historyHeadUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (historyHead, int64, error) {
@@ -581,12 +581,12 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 	return state, persistence.Version(version), true, nil
 }
 
-func (p *PgVersioned) takeRoom(ctx context.Context, room string) (roomowner.Held, error) {
-	claim, err := p.owners.Judge(ctx, p.pool(), room)
+func (p *PgVersioned) takeRoom(ctx context.Context, q store.Queryer, room string) (roomowner.Held, error) {
+	claim, err := p.owners.Judge(ctx, q, room)
 	if err != nil {
 		return roomowner.Held{}, err
 	}
-	return p.owners.Take(ctx, p.pool(), claim)
+	return p.owners.Take(ctx, q, claim)
 }
 
 func (p *PgVersioned) giveUpUnlessOpen(q store.Queryer, room string) {
@@ -601,22 +601,19 @@ func (p *PgVersioned) giveUpUnlessOpen(q store.Queryer, room string) {
 }
 
 func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persistence.Version, rolledBack []byte) error {
-	held, err := p.takeRoom(ctx, room)
+	held, err := p.takeRoom(ctx, p.pool(), room)
 	if err != nil {
 		return fmt.Errorf("take the document to prune: %w", err)
 	}
 	defer p.giveUpUnlessOpen(p.pool(), room)
-	if p.beforePruneLock != nil {
-		p.beforePruneLock(room)
-	}
+	p.persistenceSeams.onPruneLock(room)
 	conn, release, err := p.holdPruneRoom(ctx, room)
 	if err != nil {
 		return err
 	}
 	defer release()
-	lock := &pgx.Batch{}
-	lockRoom(lock, room, true)
-	if err := conn.SendBatch(ctx, lock).Close(); err != nil {
+	lock := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Session)
+	if _, err := lock.Exec(ctx, conn); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	if err := p.pruneTransactions(ctx, conn, room, held, target, rolledBack); err != nil {
@@ -624,7 +621,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 	}
 	unlockCtx, cancel := duty.LeaseCall()
 	defer cancel()
-	if _, err := conn.Exec(unlockCtx, unlockRoomSessionStatement, room); err != nil {
+	if _, err := lock.Unlock().Try(unlockCtx, conn); err != nil {
 		p.log().Warn("dispatch: free the document prune's room lock; the close of its connection frees it instead", "room", room, "error", err)
 	}
 	return nil
@@ -713,7 +710,12 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 			loaded, generation, current.head, current.generation)
 		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, cause, readAgainFirst)
 	}
-	if _, err := p.owners.Take(ctx, tx, claim); errors.Is(err, roomowner.ErrFenced) {
+	held, err := p.owners.Take(ctx, tx, claim)
+	if errors.Is(err, roomowner.ErrFenced) && (p.roomBus.Connected() || p.roomBus.Alone()) {
+		held, err = p.owners.TakeAgain(ctx, tx, claim)
+	}
+	ledgerFrom(ctx).tookOwnership(tx, held)
+	if errors.Is(err, roomowner.ErrFenced) {
 		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, "could not be taken for rebuild because its ownership changed or another transaction locked its ownership row", readAgainFirst)
 	} else if err != nil {
 		return RebuildReport{}, err
@@ -886,19 +888,6 @@ func (p *PgVersioned) recoverPruneTx(ctx context.Context, tx pgx.Tx, room string
 
 var errRoomLockBusy = errors.New("document room lock is held")
 
-const tryLockRoomTxStatement = `select pg_try_advisory_xact_lock(hashtext($1))`
-
-const unlockRoomSessionStatement = `select pg_advisory_unlock(hashtext($1))`
-
-func lockRoom(opening *pgx.Batch, room string, session bool) {
-	if session {
-		opening.Queue(store.LiftDefaultStatementTimeout)
-		opening.Queue(`select pg_advisory_lock(hashtext($1))`, room)
-		return
-	}
-	store.QueueLockWait(opening, "", `select pg_advisory_xact_lock(hashtext($1))`, room)
-}
-
 type connectionSource interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
@@ -917,14 +906,19 @@ func (p *PgVersioned) withRoomTx(ctx context.Context, room string, wait bool, so
 	defer release()
 	opening := &pgx.Batch{}
 	opening.Queue(`begin`)
+	var locks advisorystore.Batch
 	locked := true
 	if wait {
-		lockRoom(opening, room, false)
+		locks.Queue(opening, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction))
 	} else {
-		opening.Queue(tryLockRoomTxStatement, room).QueryRow(func(row pgx.Row) error { return row.Scan(&locked) })
+		try := advisorystore.LockDocumentRoom(room, advisorystore.Tried, advisorystore.Transaction)
+		sql, args := try.SQL()
+		queued := opening.Queue(sql, args...)
+		queued.QueryRow(func(row pgx.Row) error { return row.Scan(&locked) })
+		locks.Track(queued, try)
 	}
 	tx := &roomTx{roomConn: conn.Conn()}
-	if err := conn.SendBatch(ctx, opening).Close(); err != nil {
+	if err := locks.Send(ctx, conn, opening).Close(); err != nil {
 		tx.end()
 		return fmt.Errorf("lock document room: %w", err)
 	}
@@ -953,7 +947,8 @@ func (tx *roomTx) Begin(context.Context) (pgx.Tx, error) {
 
 // Commit ends the transaction, as pgx's own does: a COMMIT the database answers with ROLLBACK -
 // a transaction already aborted - is reported as pgx.ErrTxCommitRollback rather than taken for a
-// commit. A COMMIT pgx never sent, since ctx had ended, leaves the transaction open with the
+// commit. A COMMIT that the database answers with COMMIT is stored, whatever error follows that
+// answer (store.Commit). A COMMIT pgx never sent, since ctx had ended, leaves the transaction open with the
 // document's lock, for its writer's rollback to end (end); any other failure ended the
 // transaction or the connection.
 func (tx *roomTx) Commit(ctx context.Context) error {
@@ -962,6 +957,9 @@ func (tx *roomTx) Commit(ctx context.Context) error {
 	}
 	tag, err := tx.Exec(ctx, `commit`)
 	tx.closed = err == nil || !pgconn.SafeToRetry(err)
+	if store.AnsweredCommit(tag) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -1029,6 +1027,7 @@ func (p *PgVersioned) holdPruneRoom(ctx context.Context, room string) (*pgx.Conn
 		if err := conn.Close(closeCtx); err != nil {
 			logTo(p.logger).Error("dispatch: close the document prune's connection", "room", room, "error", err)
 		}
+		advisorystore.ReportClosed(conn)
 		<-p.pruneSlots
 		unhold()
 	}, nil

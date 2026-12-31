@@ -177,13 +177,14 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 	}
 	proofs := newSpentProofs(kv)
 	verifier, err := ciphertoken.New(ciphertoken.Options{
-		BrokerURL:        b.config.BrokerURL,
-		Account:          b.config.account(),
-		Origins:          b.config.origins(),
-		Replay:           proofs,
-		ServesDelegation: true,
-		Address:          listenerSourceAddress,
-		Logger:           b.logger,
+		BrokerURL:           b.config.BrokerURL,
+		Account:             b.config.account(),
+		Origins:             b.config.origins(),
+		Replay:              proofs,
+		ServesDelegation:    true,
+		AsksCurrentProjects: true,
+		Address:             listenerSourceAddress,
+		Logger:              b.logger,
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", EnvBrokerURL, err)

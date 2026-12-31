@@ -104,8 +104,8 @@ func TestACheckedAdmissionWaitsForAnOpenWriteOfItsBlocker(t *testing.T) {
 
 // A checked admission write that Postgres ends as a deadlock (40P01) runs again, at most
 // admissionDeadlockAttempts times. The test's transaction holds the blocker's owner lock; the
-// checked write queues behind it while it holds the dependency lock of its project; the test's
-// transaction then asks for that dependency lock. Postgres breaks the cycle in the backend whose
+// checked write queues behind it while it holds the tree of its issue; the test's transaction then
+// asks for that tree. Postgres breaks the cycle in the backend whose
 // deadlock_timeout ends first, the one that waited first: the checked write. Its next run waits
 // for the test's commit and admits. A round in which Postgres broke the cycle in the test's
 // transaction instead proves nothing and runs again.
@@ -127,12 +127,12 @@ func TestACheckedAdmissionRunsAgainAfterADeadlock(t *testing.T) {
 		}
 		locked := make(chan error, 1)
 		go func() {
-			locked <- core.LockProjectIssueDependenciesForTest(ctx, gate, core.LegionProjectOfForTest(rig.key))
+			locked <- core.LockIssueTreeForTest(ctx, gate, rig.key)
 		}()
-		err = testwait.Receive(t, "the test's transaction to take the dependency lock", locked)
+		err = testwait.Receive(t, "the test's transaction to take the issue's tree", locked)
 		if err != nil {
 			if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) && !errors.Is(err, context.Canceled) {
-				t.Fatalf("take the dependency lock: %v", err)
+				t.Fatalf("take the issue's tree: %v", err)
 			}
 			_ = gate.Rollback(ctx)
 			apitest.WantStatus(t, "the checked admission of a round whose cycle Postgres broke in the test's transaction",

@@ -28,7 +28,3 @@ require (
 )
 
 replace github.com/sjawhar/envoy => ../..
-
-// packages/envoy/go.mod's replace of the ygo fork, the same line: a replace acts only in the main
-// module, so this module repeats it for the envoy module it requires.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.17

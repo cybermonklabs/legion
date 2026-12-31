@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -52,8 +53,12 @@ func TestAWorkerFailingAtEveryStartStopsAtTheLaunchFailureLimit(t *testing.T) {
 			}
 			for attempt := 1; attempt <= launchFailureLimit; attempt++ {
 				now = now.Add(spacing)
+				before := issueRowVersion(t, pool, root.Key)
 				applyFacts(t, pool, engine)(fmt.Sprintf("implementer-failed-%d", attempt),
 					intake.ClaimFailed{Issue: root.Key, Role: claim.RoleImplementer, Reason: budgetRanOut, StartRow: int64(1000 + attempt)})
+				if after := issueRowVersion(t, pool, root.Key); after != before {
+					t.Fatalf("failure %d wrote the row of %s, want the loss recorded beside it", attempt, root.Key)
+				}
 				wantStarts, wantStopped := 1, 0
 				if attempt == launchFailureLimit {
 					wantStarts, wantStopped = 0, 1
@@ -87,4 +92,13 @@ func TestAWorkerFailingAtEveryStartStopsAtTheLaunchFailureLimit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func issueRowVersion(t *testing.T, pool *pgxpool.Pool, key string) string {
+	t.Helper()
+	var version string
+	if err := pool.QueryRow(t.Context(), "select xmin::text from issues where key = $1", key).Scan(&version); err != nil {
+		t.Fatalf("read the version of the row of %s: %v", key, err)
+	}
+	return version
 }

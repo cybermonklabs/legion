@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -463,6 +464,9 @@ func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *te
 	held := make(chan pgx.Tx, 1)
 	sweep.Before = sync.OnceFunc(func() {
 		holder, err := database.Pool.Begin(ctx)
+		if err == nil {
+			err = storetest.LetSitIdle(ctx, holder)
+		}
 		if err == nil {
 			err = store.LockOwner(ctx, holder, store.IssueOwner(issue.Key))
 		}

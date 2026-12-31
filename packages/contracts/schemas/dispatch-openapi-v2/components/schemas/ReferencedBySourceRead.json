@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "nodes": {
+      "type": "integer"
+    },
+    "rows": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "key",
+    "nodes",
+    "rows"
+  ],
+  "type": "object"
+}

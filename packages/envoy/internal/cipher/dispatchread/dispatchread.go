@@ -36,11 +36,15 @@ func New(program, baseURL string, account ciphertoken.Account, httpClient *http.
 	return NewOn(nil, program, baseURL, account, httpClient, timeout, limit)
 }
 
+// NewOn's reader follows no redirect and gives the redirect itself as the answer: another address could
+// get the account's token, and would say who may see a project in Dispatch's place.
 func NewOn(clk clock.Timeouts, program, baseURL string, account ciphertoken.Account, httpClient *http.Client, timeout time.Duration, limit int) Reader {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: httpClient, clock: clk, timeout: timeout, limit: limit}
+	direct := *httpClient
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return Reader{program: program, base: strings.TrimRight(baseURL, "/"), account: account, http: &direct, clock: clk, timeout: timeout, limit: limit}
 }
 
 func (r Reader) timeouts() clock.Timeouts {
