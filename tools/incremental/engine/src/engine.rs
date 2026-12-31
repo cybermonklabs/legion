@@ -203,6 +203,8 @@ pub struct Engine<'a> {
     /// The units that ended and have no record yet.
     ran: HashMap<String, Over>,
     pending: Vec<Record>,
+    /// The requests that ended and whose plug-in may not know yet that nothing looks at their units' files any more.
+    ended_requests: Vec<u64>,
     pending_since: Instant,
     /// When the first of the units that wait to be written was decided.
     pending_at: Option<Moment>,
@@ -733,6 +735,7 @@ impl<'a> Engine<'a> {
             shared: HashMap::new(),
             ran: HashMap::new(),
             pending: Vec::new(),
+            ended_requests: Vec::new(),
             pending_since: Instant::now(),
             pending_at: None,
             vouched_in: Duration::ZERO,
@@ -5504,8 +5507,11 @@ impl<'a> Engine<'a> {
                 return Ok(heard);
             }
             Event::Done(id) => {
-                let units = self.open.remove(&id);
-                self.finish(units.ok_or_else(|| Error::new(format!("no request has the number {id}")))?, false)?;
+                let units =
+                    self.open.remove(&id).ok_or_else(|| Error::new(format!("no request has the number {id}")))?;
+                self.ended_requests.push(id);
+                self.finish(units, false)?;
+                self.tell_taken()?;
                 return Ok(Heard::Done(id));
             }
         }
@@ -6686,7 +6692,19 @@ impl<'a> Engine<'a> {
             }
         }
         // Not before: a run that finds a unit free has to find its record too.
-        self.let_go(&ran.iter().map(String::as_str).collect::<Vec<_>>())
+        self.let_go(&ran.iter().map(String::as_str).collect::<Vec<_>>())?;
+        self.tell_taken()
+    }
+
+    /// Tells the plug-in which requests ended whose units' files no record needs any more. A record that waits to be written is
+    /// looked at once more then, if it has a standpoint ([`Engine::add_for_all`]) or keys that its unit used
+    /// ([`Engine::look_at_seen`]).
+    fn tell_taken(&mut self) -> Result<()> {
+        if self.pending.iter().any(|record| record.standpoint.is_some() || record.sees.is_some()) {
+            return Ok(());
+        }
+        let ended = std::mem::take(&mut self.ended_requests);
+        self.plugin.as_deref_mut().filter(|_| !ended.is_empty()).map_or(Ok(()), |plugin| plugin.taken(&ended))
     }
 
     /// Adds the answer for all to each note whose answer depends on the asker, where the asker has a standpoint. It is asked

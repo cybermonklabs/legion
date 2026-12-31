@@ -368,6 +368,10 @@ pub enum Request {
         /// Any units that are ready. None of them needs another one of them.
         units: Vec<Do>,
     },
+    /// The engine has taken the end of the [`Request::Run`] with this number, and looks at nothing that its units used for their
+    /// records any more. So the plug-in can change or delete it. It comes once for each request that ended, and there is no
+    /// reply. Only a plug-in that asked for `taken` gets such lines.
+    Taken(u64),
     /// Under which keys do these answers give something else? The reply is [`Reply::Differs`], in the same order. The engine
     /// asks it only about questions in [`Unit::sees`], once for each two answers, and keeps the reply for this version of the
     /// plug-in. Where one answer is false, that is every key that the other one gives.
@@ -509,6 +513,9 @@ pub enum Reply {
         /// How many [`Request::Run`] can be open. While that many are, the engine asks nothing else.
         #[serde(default = "one")]
         takes: usize,
+        /// Whether the engine says when it needs what the units of a request used no more ([`Request::Taken`]).
+        #[serde(default)]
+        taken: bool,
         /// Whether the engine says questions by their numbers.
         #[serde(default)]
         numbers: bool,

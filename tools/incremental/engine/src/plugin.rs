@@ -87,6 +87,10 @@ pub trait Plugin {
     }
     /// Asks it to run these units.
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()>;
+    /// The engine looks at nothing that the units of these requests used any more for their records ([`Request::Taken`]).
+    fn taken(&mut self, _requests: &[u64]) -> Result<()> {
+        Ok(())
+    }
     /// The next thing that it says of the units that run. `None` where it says nothing until then.
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>>;
     /// Asks for each of these units that no other run in this project writes what it reads or makes, until
@@ -364,6 +368,7 @@ pub struct Program {
     name: String,
     version: String,
     takes: usize,
+    taken: bool,
     askers: bool,
     places: BTreeMap<String, String>,
     load: Option<Load>,
@@ -421,6 +426,7 @@ impl Program {
             name,
             version: String::new(),
             takes: 1,
+            taken: false,
             askers: false,
             places: BTreeMap::new(),
             ended: 0,
@@ -461,8 +467,21 @@ impl Program {
             );
         };
         match first {
-            Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers, askers, places, hears, load, abilities } => {
+            Reply::Plugin {
+                speaks: SPEAKS,
+                name,
+                version,
+                takes,
+                taken,
+                numbers,
+                askers,
+                places,
+                hears,
+                load,
+                abilities,
+            } => {
                 (self.name, self.version, self.takes, self.askers) = (name, version, takes.max(1), askers);
+                self.taken = taken;
                 let mut named = Places::new(self.root.clone());
                 named.name(places.clone())?;
                 self.process.greeted(named.locations(), hears);
@@ -683,6 +702,14 @@ impl Plugin for Program {
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
         self.open.insert(id, units.iter().map(|unit| unit.unit.clone()).collect());
         self.ask(&Request::Run { id, units })
+    }
+
+    fn taken(&mut self, requests: &[u64]) -> Result<()> {
+        // One that was told to end needs no such line.
+        if !self.taken || self.to.is_none() {
+            return Ok(());
+        }
+        requests.iter().try_for_each(|id| self.ask(&Request::Taken(*id)))
     }
 
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {

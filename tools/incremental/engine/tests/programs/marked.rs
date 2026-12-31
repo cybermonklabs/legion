@@ -30,6 +30,9 @@
 //! With `HAND_OUT` a unit can lose its end: the line of `cut:<line>` ends the process that marks the unit, the plug-in ends that of
 //! `limited:<line>` once the file `started` is there, and `unbuilt:` never gets a process. Each of them failed.
 //!
+//! A word `edits-taken:<file>:<text>` asks for the lines that say when the engine needs the files of a request no more, and writes that
+//! file at the first of them.
+//!
 //! With the word `loads` among the units it names `load.sh` as the program that loads the project, and no answer rests on it.
 //!
 //! The program of a unit `start:` can also say, in capitals so that no output holds a path as it stands: `variable:<NAME>`, the
@@ -306,11 +309,15 @@ fn main() {
     if !hears.is_empty() {
         hello["hears"] = json!(hears);
     }
+    let hears_taken = of("edits-taken").next().is_some();
+    if hears_taken {
+        hello["taken"] = json!(true);
+    }
     if loads {
         hello["load"] = json!({"command": ["/bin/sh", "load.sh"]});
     }
     say(&json!({"plugin": hello}));
-    let mut late = Vec::new();
+    let (mut late, mut ended) = (Vec::new(), Vec::new());
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
         if let Some(asked) = request["answer"]["questions"].as_array() {
@@ -333,6 +340,13 @@ fn main() {
                 _ => json!("yes"),
             };
             say(&json!({"answers": asked.iter().map(answer).collect::<Vec<_>>()}));
+            continue;
+        }
+        if let Some(id) = request.get("taken") {
+            assert!(hears_taken, "it did not ask for {request}");
+            let at = ended.iter().position(|one| one == id).expect("a request that ended, and only once");
+            ended.remove(at);
+            of("edits-taken").for_each(|word| std::fs::write(&word[1], &word[2]).expect("a file"));
             continue;
         }
         for unit in request["run"]["units"].as_array().into_iter().flatten() {
@@ -453,6 +467,7 @@ fn main() {
             say(&json!({"ran": ran}));
         }
         let done = json!({"done": request["run"]["id"]});
+        ended.push(request["run"]["id"].clone());
         if late.is_empty() {
             say(&done);
         } else if late.len() == 1

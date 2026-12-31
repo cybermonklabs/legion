@@ -113,6 +113,22 @@ fn a_change_of_an_undeclared_file_or_variable_runs_what_used_it_and_nothing_else
     assert_eq!(project.ran(), NONE);
 }
 
+/// A plug-in that asks for it hears when the engine needs the files of a request no more, and may change them then. The record is that of
+/// the content before.
+#[test]
+fn a_plug_in_that_asks_hears_when_it_may_change_what_a_unit_used() {
+    let project = Project::new(&["named=read:a.txt", "edits-taken:a.txt:after"], &["--watch"]);
+    project.scratch.write("a.txt", "before");
+    assert_eq!(project.ran(), ["named"]);
+    let now = fs::read_to_string(project.scratch.path("a.txt")).unwrap();
+    assert_eq!(now, "after", "the plug-in changed it");
+    project.scratch.write("a.txt", "before");
+    let again = project.run();
+    assert!(again["named"].starts_with("kept"), "the record is that of the content before: {again:?}");
+    project.scratch.write("a.txt", "after");
+    assert_eq!(project.ran(), ["named"]);
+}
+
 #[test]
 fn a_run_that_is_not_watched_gives_results_and_keeps_nothing() {
     let mut project = Project::new(&["file=read:a.txt"], &[]);
