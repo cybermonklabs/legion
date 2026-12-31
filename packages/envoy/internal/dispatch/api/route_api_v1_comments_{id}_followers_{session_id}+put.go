@@ -16,6 +16,7 @@ var routePutV1CommentsIdFollowersSessionId = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).followCommentThread(arg0, arg1)
 	},
+	Successor:  core.SuccessorIs(http.MethodPut, "/comments/{id}/followers/{session_id}"),
 	WriteClass: core.ScopeProjectForAPI,
 	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
 	Shape:      core.RouteShape{Status: http.StatusNoContent, Request: core.ActorInput{}, OptionalRequest: true},

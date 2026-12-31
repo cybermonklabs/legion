@@ -40,6 +40,8 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 		{"the threads of the messages by their last activity", http.MethodGet, "/api/v1/issues/" + key + "/messages?order=activity", "/api/v2/issues/" + key + "/message-threads"},
 		{"a refusal of a route of its own", http.MethodGet, "/api/v1/issues/LINK-404", "/api/v2/issues/LINK-404"},
 		{"a row the INFRA-979 tree serves in both versions", http.MethodGet, "/api/v1/settings/delivery", "/api/v2/settings/delivery"},
+		{"a follow of a comment's thread", http.MethodPut, "/api/v1/comments/" + notes.ID + "/followers/s1", "/api/v2/comments/" + notes.ID + "/followers/s1"},
+		{"a leave of a comment's thread", http.MethodDelete, "/api/v1/comments/" + notes.ID + "/followers/s1", "/api/v2/comments/" + notes.ID + "/followers/s1"},
 		{"the index", http.MethodGet, "/api/v1", "/api/v2"},
 	} {
 		response := apitest.DispatchRequest(t, handler, test.method, test.target, nil, "alice")
