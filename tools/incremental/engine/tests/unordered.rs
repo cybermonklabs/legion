@@ -516,6 +516,61 @@ fn where_units_read_each_other_a_unit_still_waits_where_the_plug_in_says_that_a_
     assert!(matches!(ends["use"], End::Failed(..)), "{ends:?}");
 }
 
+/// `r1` and `r2` each read the file that the other writes, so that nothing orders them. `w` copies `in` to `w.txt`; with
+/// `reads_w`, `r1` reads that file too.
+fn pair_beside_a_writer(scratch: &Scratch, reads_w: bool) -> Closures<'_> {
+    let run = move |name: &str| match name {
+        "w" => {
+            scratch.write("w.txt", &scratch.read("in"));
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "w.txt")
+        }
+        _ => {
+            let mut asked = vec![Asked::Alone(file(if name == "r1" { "r2.txt" } else { "r1.txt" }))];
+            if name == "r1" && reads_w {
+                asked.push(Asked::Alone(file("w.txt")));
+            }
+            scratch.write(&format!("{name}.txt"), name);
+            with_path(done(name, asked), "text", &format!("{name}.txt"))
+        }
+    };
+    scratch.write("in", "1");
+    Closures::new(vec![unit("w"), unit("r1"), unit("r2")], |_: Option<&str>, asked: &Question| yes(asked), run)
+}
+
+/// The status of [`pair_beside_a_writer`] once it settled and `in` changed, where `w` runs.
+fn pair_status(scratch: &Scratch, plugin: &mut Closures) -> BTreeMap<String, Now> {
+    let settled = (0..4).any(|_| scratch.drive(plugin).values().all(|end| *end == KEPT));
+    assert!(settled);
+    scratch.write("in", "2");
+    let said: BTreeMap<String, Now> = status(&mut scratch.engine(plugin), &[]).unwrap();
+    assert!(matches!(said["w"], Now::Runs(_)), "{said:?}");
+    said
+}
+
+/// `r1` and `r2` read each other, and `w`, which runs, writes where neither reads: the status says that both hold, as the
+/// run keeps them, and not that each waits for the other.
+#[test]
+fn two_units_that_read_each_other_hold_in_a_status_while_another_one_runs() {
+    let scratch = Scratch::new();
+    let mut plugin = pair_beside_a_writer(&scratch, false);
+    let said = pair_status(&scratch, &mut plugin);
+    assert!(matches!((&said["r1"], &said["r2"]), (Now::Holds(_), Now::Holds(_))), "{said:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!([&ends["r1"], &ends["r2"]], [&KEPT, &KEPT], "{ends:?}");
+}
+
+/// The same, where `r1` reads `w.txt` too: `r1` waits for `w`, which runs and writes there, and `r2`, which reads `r1`,
+/// waits too. The run starts `r1`.
+#[test]
+fn of_two_units_that_read_each_other_one_waits_in_a_status_for_a_writer_that_runs() {
+    let scratch = Scratch::new();
+    let mut plugin = pair_beside_a_writer(&scratch, true);
+    let said = pair_status(&scratch, &mut plugin);
+    assert!(matches!((&said["r1"], &said["r2"]), (Now::Waits(_), Now::Waits(_))), "{said:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert_ne!(ends["r1"], KEPT, "{ends:?}");
+}
+
 /// The plug-in reads for `use` the output that `which` names, `out/a` and then `out/b`, and says so. `use` needs `a` alone. In
 /// the run in which `which` names `b` for the first time, `b` waits for `slow` and writes last, after `use` was kept on what
 /// `b` had made before. `use` did nothing until then, and has what `b` made all the same. It is so too where `also` got the
