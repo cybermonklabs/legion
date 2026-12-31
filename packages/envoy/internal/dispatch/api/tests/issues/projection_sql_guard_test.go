@@ -45,10 +45,14 @@ type sqlProjectionReport struct {
 	unresolved      []string
 }
 
+type projectionWalk func(string, eventidtest.Visitor) error
+
 func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
 	columns := censustest.ProjectedColumns()
 	var out sqlProjectionReport
-	err := walkProjectionSQL(sql, eventidtest.Visitor{
+	walk := projectionWalkFor(sql, true)
+	treeWalk := projectionWalkFor(sql, false)
+	err := walk(sql, eventidtest.Visitor{
 		SQLNode: func(kind string, body json.RawMessage, statement string, _ int) error {
 			switch kind {
 			case "InsertStmt":
@@ -129,7 +133,7 @@ func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
 			return nil
 		},
 		DynamicSQL: func(event eventidtest.DynamicEvent) error {
-			if account, ok := matchVerifiedTextTreeDDL(event); ok {
+			if account, ok := treeWalk.matchVerifiedTextTreeDDL(event); ok {
 				out.dynamicResolved = append(out.dynamicResolved, account)
 				return nil
 			}
@@ -367,7 +371,7 @@ func funcNameMatches(raw json.RawMessage, want string) bool {
 	}
 }
 
-func matchVerifiedTextTreeDDL(event eventidtest.DynamicEvent) (sqlDynamicAccount, bool) {
+func (walk projectionWalk) matchVerifiedTextTreeDDL(event eventidtest.DynamicEvent) (sqlDynamicAccount, bool) {
 	if event.Reason != "execute" || !event.Execute || len(event.Expr) == 0 || len(event.PLpgSQLTree) == 0 {
 		return sqlDynamicAccount{}, false
 	}
@@ -381,7 +385,7 @@ func matchVerifiedTextTreeDDL(event eventidtest.DynamicEvent) (sqlDynamicAccount
 	}
 	switch template {
 	case "drop table public.%I":
-		if !hasVerifiedLeftoverTableOperand(event.PLpgSQLTree, varName) {
+		if !walk.hasVerifiedLeftoverTableOperand(event.PLpgSQLTree, varName) {
 			return sqlDynamicAccount{}, false
 		}
 		return sqlDynamicAccount{
@@ -391,7 +395,7 @@ func matchVerifiedTextTreeDDL(event eventidtest.DynamicEvent) (sqlDynamicAccount
 		}, true
 	case "alter table public.text_trees add constraint text_trees_legacy_versions %s not valid",
 		"alter table public.text_trees add constraint text_trees_legacy_versions %s":
-		if !hasVerifiedConstraintDefOperand(event.PLpgSQLTree, varName) {
+		if !walk.hasVerifiedConstraintDefOperand(event.PLpgSQLTree, varName) {
 			return sqlDynamicAccount{}, false
 		}
 		return sqlDynamicAccount{
@@ -440,15 +444,15 @@ var textTreeOperandQueries = map[string][]string{
 	},
 }
 
-func hasVerifiedLeftoverTableOperand(tree json.RawMessage, name string) bool {
-	return name == "leftover" && verifiedTextTreeOperand(tree, name)
+func (walk projectionWalk) hasVerifiedLeftoverTableOperand(tree json.RawMessage, name string) bool {
+	return name == "leftover" && walk.verifiedTextTreeOperand(tree, name)
 }
 
-func hasVerifiedConstraintDefOperand(tree json.RawMessage, name string) bool {
-	return (name == "checked" || name == "bound") && verifiedTextTreeOperand(tree, name)
+func (walk projectionWalk) hasVerifiedConstraintDefOperand(tree json.RawMessage, name string) bool {
+	return (name == "checked" || name == "bound") && walk.verifiedTextTreeOperand(tree, name)
 }
 
-func verifiedTextTreeOperand(tree json.RawMessage, name string) bool {
+func (walk projectionWalk) verifiedTextTreeOperand(tree json.RawMessage, name string) bool {
 	var functions []struct {
 		Function struct {
 			Datums []map[string]json.RawMessage `json:"datums"`
@@ -510,7 +514,7 @@ func verifiedTextTreeOperand(tree json.RawMessage, name string) bool {
 		}
 		matched := false
 		for index, expected := range want {
-			if sameSQLTree(query, expected) && !seen[index] {
+			if walk.sameSQLTree(query, expected) && !seen[index] {
 				seen[index], matched = true, true
 				break
 			}
@@ -522,11 +526,11 @@ func verifiedTextTreeOperand(tree json.RawMessage, name string) bool {
 	return valid && !slices.Contains(seen, false)
 }
 
-func sameSQLTree(left, right string) bool {
+func (walk projectionWalk) sameSQLTree(left, right string) bool {
 	tree := func(sql string) (string, bool) {
 		var roots []json.RawMessage
 		current := ""
-		err := walkProjectionSQL(sql, eventidtest.Visitor{
+		err := walk(sql, eventidtest.Visitor{
 			SQLNode: func(kind string, body json.RawMessage, statement string, _ int) error {
 				if current != statement {
 					current = statement
@@ -742,6 +746,7 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 		if couldWriteAProjection(string(body)) {
 			suspects = append(suspects, migration{entry.Name(), string(body)})
 			texts = append(texts, string(body))
+			recordProjectionSource(string(body), "migrations/"+entry.Name())
 		}
 	}
 	inspect := inspectEachSQL(t, texts)
@@ -851,6 +856,7 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 	for _, r := range slices.Concat(routines, triggers) {
 		if strings.TrimSpace(r.defSQL) != "" {
 			definitions = append(definitions, r.defSQL)
+			recordProjectionSource(r.defSQL, r.label)
 		}
 	}
 	inspect := inspectEachSQL(t, definitions)
