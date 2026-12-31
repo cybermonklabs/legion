@@ -228,9 +228,9 @@ const (
 	// CodeBodyBudgetFull: a webhook delivery's body found no room in the listener's webhook body
 	// budget within the route's wait for room, so the delivery was not taken and nothing published.
 	CodeBodyBudgetFull = "body_budget_full"
-	// CodeCheckWaitUnavailable: GET /v1/github/checks/wait could not establish the current CI
-	// attempt, or could not make, read or keep its check subscription, so it returned no settlement;
-	// the caller waits again.
+	// CodeCheckWaitUnavailable: GET /v1/github/checks/wait could not set its write deadline, check
+	// the caller's authorization, establish the current CI attempt, or make, read or keep its check
+	// subscription, so it returned no settlement; the caller waits again.
 	CodeCheckWaitUnavailable = "check_wait_unavailable"
 )
 
