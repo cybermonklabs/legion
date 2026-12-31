@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -460,28 +460,110 @@ func TestTaskCutoverImportKeepsUnmarkedPlanInOneTask(t *testing.T) {
 		}}, "alice"), http.StatusOK)
 	apitest.WantStatus(t, "read the unselected revision", apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
 		"/api/v1/artifacts/"+document.ID+"/versions/2", nil, "alice"), http.StatusOK)
-	importID, planID := uuid.NewString(), uuid.NewString()
+	importID, planID, attemptID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	worker := rig.Worker(t, "session-retained-implementer")
 	input := map[string]any{
 		"import_id": importID,
 		"plan": map[string]any{"id": planID, "source": "owner", "plan_group": "owner", "generation": 1,
 			"artifact_id": document.ID, "version": 1, "tasks": []map[string]any{
 				{"id": "default", "role": "implementer", "text": original},
 			}},
-		"attempts": []any{},
+		"attempts": []map[string]any{{"id": attemptID, "task": "default", "team_run": uuid.NewString(), "current": true,
+			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
+				"placement": map[string]any{"workspace": "issue", "place_key": "default/default"}}}}},
 	}
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input), importID, planID, 1)
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input), importID, planID, 0)
-	got := apitest.DecodeBody[struct {
+	type slot struct {
+		Key       string `json:"key"`
+		Attempt   string `json:"attempt"`
+		Cancelled bool   `json:"cancelled"`
+		Ready     bool   `json:"ready"`
+	}
+	type workflow struct {
 		Plan     model.PlanRecord  `json:"plan"`
+		Slots    []slot            `json:"tasks"`
 		Attempts []json.RawMessage `json:"attempts"`
-	}](t, apitest.WantStatus(t, "read the converted one-task plan", rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	}
+	read := func(what string) workflow {
+		t.Helper()
+		return apitest.DecodeBody[workflow](t, apitest.WantStatus(t, what, rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	}
+	running := []slot{{Key: "default/default", Attempt: attemptID}}
+	got := read("read the converted one-task plan")
 	if got.Plan.ID != planID || got.Plan.ArtifactID == nil || *got.Plan.ArtifactID != document.ID ||
 		got.Plan.Version == nil || *got.Plan.Version != 1 || got.Plan.PlanGroup != "owner" ||
 		len(got.Plan.Tasks) != 1 || got.Plan.Tasks[0].ID != "default" || got.Plan.Tasks[0].BlockID != "" ||
-		got.Plan.Tasks[0].Text != original || len(got.Attempts) != 0 {
-		t.Fatalf("issue %s lost its selected prose or assigned group, split the original task, or created an attempt: %+v", rig.Issue.Key, got)
+		got.Plan.Tasks[0].Text != original || len(got.Attempts) != 1 || !reflect.DeepEqual(got.Slots, running) {
+		t.Fatalf("issue %s lost its selected prose or assigned group, split the original task, or changed its running attempt: %+v", rig.Issue.Key, got)
 	}
-	t.Logf("issue %s kept both unmarked sections of version 1 under task default in group owner, with no task attempt", rig.Issue.Key)
+	const change, proof = "Use the pinned input.", "Include the exact revision."
+	marked := "## Change\n\n:::plan_task{#default}\n" + change + "\n:::\n\n## Proof\n\n:::plan_task{#proof parent=\"dispatch://" +
+		rig.Issue.Key + "/artifact/plan-md#b-default\"}\n" + proof + "\n:::\n"
+	if uploaded := testserver.UploadIssueDocument(t, rig.Handler, rig.Issue.Key, "plan.md", marked); uploaded.ID != document.ID {
+		t.Fatalf("the architect's edit named document %s, want %s", uploaded.ID, document.ID)
+	}
+	apitest.WantStatus(t, "select the architect's marked sections", rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, map[string]any{
+		"source": "owner", "plan_group": "owner", "generation": 1, "artifact_id": document.ID, "version": 3,
+		"tasks": []map[string]any{{"id": "default", "role": "implementer"}},
+	}), http.StatusOK)
+	after := read("read the marked plan")
+	if len(after.Plan.Tasks) != 1 || after.Plan.Tasks[0].ID != "default" || after.Plan.Tasks[0].BlockID != document.RefKey+"#default@3" ||
+		after.Plan.Tasks[0].Text != change+"\n\n"+proof {
+		t.Fatalf("the marked sections are not the one original task: %+v", after.Plan.Tasks)
+	}
+	var launches int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_run_launches where issue_key = $1`, rig.Issue.Key).Scan(&launches); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(after.Slots, running) || len(after.Attempts) != 1 || launches != 1 {
+		t.Fatalf("marking the sections replaced the running work or readied another launch: slots %+v, %d attempts, %d launches", after.Slots, len(after.Attempts), launches)
+	}
+}
+
+func TestTaskCutoverKeepsTheEarlierStepRecordsReadable(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	issue, project := rig.Issue.Key, core.LegionProjectOfForTest(rig.Issue.Key)
+	apitest.WantStatus(t, "record the earlier release's positional plan", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+		"source": "default", "generation": 1, "tasks": []map[string]any{{"id": "default", "steps": []string{"implementer", "reviewer"}}},
+	}), http.StatusOK)
+	built := apitest.StartRun(t, rig.Handler, project, issue, "default", "implementer", 1, 1, apitest.At(10))
+	apitest.PutStepOK(t, rig.Handler, issue, built, map[string]any{"actor": apitest.DaemonSessionOf(project),
+		"task": "default", "step": 1, "kind": "step", "role": "implementer", "generation": 1, "result": "passed", "ended_at": apitest.At(20)})
+	review := apitest.StartRun(t, rig.Handler, project, issue, "default", "reviewer", 2, 1, apitest.At(30))
+	steps := func(what string) ([]model.StepRecord, []model.StepRecord) {
+		t.Helper()
+		page := apitest.DecodeBody[struct {
+			Items []model.StepRecord `json:"items"`
+		}](t, apitest.WantStatus(t, what, rig.Call(t, http.MethodGet, "/steps", testserver.TourPerson("alice"), nil), http.StatusOK))
+		return apitest.StepsOf(t, rig.Handler, issue), page.Items
+	}
+	before, beforeV2 := steps("read the earlier release's steps")
+	if len(before) != 2 || before[0].ID != built || before[0].Step != 1 || before[1].ID != review || before[1].Step != 2 {
+		t.Fatalf("the fixture's step records are %+v, want the implementer at place 1 and the reviewer at place 2", before)
+	}
+	var reviewTask string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select 'converted-' || md5(jsonb_build_array($1::text, 1, 'default', 2)::text)`, issue).Scan(&reviewTask); err != nil {
+		t.Fatal(err)
+	}
+	importID, planID, team := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	worker := rig.Worker(t, "session-retained-reviewer")
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+		"import_id": importID, "team_run": team,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
+			{"id": "default", "role": "implementer", "type": "implementation", "merges": false},
+			{"id": reviewTask, "role": "reviewer", "type": "review", "needs": []string{"default"}, "merges": false},
+		}},
+		"completed_without_commit": []string{"default"},
+		"attempts": []map[string]any{{"id": review, "task": reviewTask, "team_run": team, "current": true,
+			"legacy_task": "default", "legacy_place": 2,
+			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
+				"placement": map[string]any{"workspace": "issue", "place_key": "default/" + reviewTask}}}}},
+	}), importID, planID, 1)
+	after, afterV2 := steps("read the steps after the import")
+	if !reflect.DeepEqual(after, before) || !reflect.DeepEqual(afterV2, beforeV2) {
+		t.Fatalf("the import changed the earlier step records:\nbefore %+v\nafter  %+v\nv2 before %+v\nv2 after  %+v", before, after, beforeV2, afterV2)
+	}
 }
 
 func TestTaskCutoverImportedPlanTextPreservesAttemptsAndCancelledSlots(t *testing.T) {
@@ -633,7 +715,7 @@ func TestKeyedImportedPlanTextReplayChecksTheCurrentHolder(t *testing.T) {
 	team := testserver.ActivateTaskTeam(t, rig)
 	readCustody := func() *workflowstore.TaskSlot {
 		t.Helper()
-		return apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the current plan holder",
+		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the current plan holder",
 			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
 	}
 	custody := readCustody()
