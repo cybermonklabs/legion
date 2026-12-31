@@ -174,6 +174,7 @@ export interface DocumentAtBlock {
   readonly failed: boolean;
   readonly isClosed: boolean;
   readonly onBusy: () => void;
+  readonly onUnavailable: () => void;
   readonly ready: boolean;
   readonly scroller: RefObject<HTMLDivElement | null>;
   readonly sectionBar: SectionBar | undefined;
@@ -225,14 +226,22 @@ function useDocumentAtBlock({
 
   const artifact = artifactQuery.data;
   const [busy, setBusy] = useState(false);
-  const failed = failedUnread(artifactQuery) || failedUnread(textQuery) || busy;
+  const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
+  const refused = unavailable === artifactId;
+  const failed =
+    busy ||
+    failedUnread(artifactQuery) ||
+    failedUnread(textQuery) ||
+    (refused && textQuery.isError);
   const showsDocument = !failed && artifact !== undefined;
-  const [drawnArtifact, setDrawnArtifact] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (refused && !textQuery.isError) setUnavailable(undefined);
+  }, [refused, textQuery.isError]);
   useTextAgainOnFocus({
     artifact,
     artifactId,
     failed: textQuery.isError,
-    watches: drawnArtifact === artifactId,
+    watches: settled && textQuery.data !== undefined,
   });
 
   useEffect(() => {
@@ -256,12 +265,10 @@ function useDocumentAtBlock({
           return;
         }
         hold?.drawing();
-        setDrawnArtifact(artifactId);
         setBlockFound(false);
         return;
       }
       hold?.drawing();
-      setDrawnArtifact(artifactId);
       setBlockFound(true);
       const headingId = sectionHeadingId(drawn, blockId);
       const heading = headingId === undefined ? null : blockElement(drawn, headingId);
@@ -296,7 +303,7 @@ function useDocumentAtBlock({
       drawing.disconnect();
       resizing.disconnect();
     };
-  }, [artifactId, blockId, item, markId, openAt, showsDocument]);
+  }, [blockId, item, markId, openAt, showsDocument]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs and the setter of `busy`.
   useEffect(() => {
@@ -319,6 +326,7 @@ function useDocumentAtBlock({
   const queryClient = useQueryClient();
   const retry = () => {
     setBusy(false);
+    setUnavailable(undefined);
     void queryClient.refetchQueries({
       predicate: ({ state }) => state.status === "error",
       queryKey: ["artifact", artifactId],
@@ -338,6 +346,7 @@ function useDocumentAtBlock({
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
     onBusy: () => setBusy(true),
+    onUnavailable: () => setUnavailable(artifactId),
     releasePlacement,
     ready:
       failed ||
@@ -378,6 +387,7 @@ function PaneDocument({
       key={artifact.id}
       onAskAnswered={onAskAnswered}
       onBusy={document.onBusy}
+      onUnavailable={document.onUnavailable}
       onVersionChange={noVersionChange}
       owner={
         artifact.issue_key === null

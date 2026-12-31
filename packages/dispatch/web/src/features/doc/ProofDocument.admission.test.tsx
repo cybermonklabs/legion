@@ -1863,13 +1863,16 @@ test("ProofDocument shows content this build cannot show yet without a replace d
   }
 });
 
-test("a pane draws neither prompt for a blocked admission", async () => {
+test("a pane draws neither prompt for a blocked admission and reports it to its host", async () => {
   const repair = new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL });
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(repair);
-  const schema = renderProofDocument({ surface: "pane" });
+  const reported: string[] = [];
+  const schema = renderProofDocument({
+    onUnavailable: (reason) => reported.push(reason),
+    surface: "pane",
+  });
   try {
-    await waitFor(() => expect(getArtifactText).toHaveBeenCalled());
-    await afterFrameAndTasks();
+    await waitFor(() => expect(reported).toEqual([SCHEMA_REFUSAL]));
     expect(
       screen.queryByText("Upload markdown to replace and repair this document.")
     ).not.toBeInTheDocument();
@@ -1879,14 +1882,16 @@ test("a pane draws neither prompt for a blocked admission", async () => {
     schema.view.unmount();
   }
 
-  getArtifactText.mockClear();
   getArtifactText.mockRejectedValue(
     new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
   );
-  const history = renderProofDocument({ surface: "pane" });
+  const history = renderProofDocument({
+    onUnavailable: (reason) => reported.push(reason),
+    surface: "pane",
+  });
   try {
-    await waitFor(() => expect(getArtifactText).toHaveBeenCalled());
-    await afterFrameAndTasks();
+    await waitFor(() => expect(reported).toHaveLength(2));
+    expect(reported[1]).toBe(UNLOADABLE_REFUSAL);
     expect(screen.queryByRole("button", { name: "Rebuild this document" })).not.toBeInTheDocument();
     expect(history.connections).toHaveLength(0);
   } finally {

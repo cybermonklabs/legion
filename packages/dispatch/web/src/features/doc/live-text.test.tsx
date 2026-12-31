@@ -91,7 +91,6 @@ function openPlace(inPane: boolean) {
                 artifactId={artifact.id}
                 blockId="budget"
                 fallback={<p>{FALLBACK}</p>}
-                head={() => null}
                 issueKey={null}
                 item="ask-1"
                 loadingName={artifact.name}
@@ -116,13 +115,15 @@ function openPlace(inPane: boolean) {
 const PROMPTED_PAGE = "a page that shows its prompt";
 const OPENING_PAGE = "a page that is still opening";
 const CLOSED_PAGE = "a page whose connection the server closed";
-const DRAWN_PANE = "an Inbox pane that shows the document";
-const FALLBACK_PANE = "an Inbox pane that shows its question alone";
+const CLOSED_PANE = "an Inbox pane whose connection the server closed";
+const LOST_PANE = "an Inbox pane that lost the document it showed";
+const REFUSED_PANE = "an Inbox pane that was refused the document while it held an older text";
+const PANES = [CLOSED_PANE, LOST_PANE, REFUSED_PANE];
 const BEFORE = "before that read fails";
 const AFTER = "after that read failed";
 
 test.each(
-  [PROMPTED_PAGE, OPENING_PAGE, CLOSED_PAGE, DRAWN_PANE, FALLBACK_PANE].flatMap((place) =>
+  [PROMPTED_PAGE, OPENING_PAGE, CLOSED_PAGE, ...PANES].flatMap((place) =>
     [BEFORE, AFTER].map((focus) => [place, focus] as const)
   )
 )(
@@ -130,9 +131,13 @@ test.each(
   async (place, focus) => {
     const old = Promise.withResolvers<ArtifactText>();
     const transport = Promise.withResolvers<void>();
-    const opened = openPlace(place === DRAWN_PANE || place === FALLBACK_PANE);
+    const opened = openPlace(PANES.includes(place));
     const { client, fake, seed, server } = opened;
     if (place === PROMPTED_PAGE) server.read = () => Promise.reject(unloadable());
+    if (place === REFUSED_PANE) {
+      client.setQueryData(queryKey, textRead(OLD_TEXT));
+      server.read = () => Promise.reject(unloadable());
+    }
     if (place === OPENING_PAGE) {
       server.read = () => old.promise;
       const { loadTransport } = fake.runtime;
@@ -145,13 +150,15 @@ test.each(
     try {
       if (place === PROMPTED_PAGE) {
         await screen.findByRole("button", { name: "Rebuild this document" });
+      } else if (place === REFUSED_PANE) {
+        await screen.findByText(FALLBACK);
       } else if (place !== OPENING_PAGE) {
         await page.sync();
         await waitFor(() => expect(page.view.container).toHaveTextContent(OLD_TEXT));
       }
-      if (place === FALLBACK_PANE) {
+      if (place === LOST_PANE) {
         server.read = () => Promise.reject(unloadable());
-        await opened.readTextAgain();
+        await act(async () => page.refuse());
         await screen.findByText(FALLBACK);
       }
       if (place !== OPENING_PAGE) {
@@ -165,7 +172,7 @@ test.each(
       seed.text = NEW_TEXT;
       server.read = async () => textRead(NEW_TEXT);
       const connections = page.connections.length;
-      if (place === CLOSED_PAGE) {
+      if (place === CLOSED_PAGE || place === CLOSED_PANE) {
         await act(async () => page.refuse());
         await waitFor(() => expect(page.connections[0]?.destroyed).toBe(true));
         await afterFrameAndTasks();
@@ -187,6 +194,14 @@ test.each(
       await waitFor(() => expect(page.view.container).toHaveTextContent(NEW_TEXT));
       expect(page.view.container).not.toHaveTextContent(OLD_TEXT);
       await waitFor(() => expect(otherView).toHaveTextContent("rebuilt-block"));
+
+      if (PANES.includes(place)) {
+        server.read = () => Promise.reject(unloadable());
+        await opened.readTextAgain();
+        await waitFor(() => expect(client.getQueryState(queryKey)?.status).toBe("error"));
+        await afterFrameAndTasks();
+        expect(page.view.container).toHaveTextContent(NEW_TEXT);
+      }
     } finally {
       page.view.unmount();
       opened.restore();

@@ -18,7 +18,6 @@ import {
   getInbox,
   latestVersion,
   quiesceDocuments,
-  renameArtifact,
 } from "./api";
 import { carriesClocks } from "./document-frames";
 import {
@@ -507,41 +506,49 @@ test("a page names the saved version that a rebuild started from and says that l
   ).toBeVisible();
 });
 
-// SLOW(>=2s): an Inbox pane loses its document to a broken history and opens the rebuilt one
+// SLOW(>=2s): an Inbox pane is refused a document whose history broke and opens the rebuilt one
 test("an Inbox pane that fell back to its question while its document could not load shows the rebuilt document when the window gets the focus", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
-  const block = "pane-question";
   const question = "Which window does the replay read?";
   await createProject({ key: "PANE", name: "Pane rebuild" });
-  const { artifact } = await createProjectDocument("PANE", {
-    content: `# Pane notes\n\n${SHOWS}\n\n:::ask{#${block} urgency="med" multiple="false" state="open"}\n${question}\n\n- The last hour\n- The last day\n:::\n`,
-    name: "pane-notes.md",
-  });
-  const askId = async () => (await getInbox()).find((row) => row.block_id === block)?.id ?? "";
-  await expect.poll(askId, { message: "the Inbox lists the document's question" }).not.toBe("");
+  const decision = async (name: string, words: string) => {
+    const block = `ask-${name}`;
+    const { artifact } = await createProjectDocument("PANE", {
+      content: `# Notes\n\n${words}\n\n:::ask{#${block} urgency="med" multiple="false" state="open"}\n${question}\n\n- The last hour\n- The last day\n:::\n`,
+      name: `${name}.md`,
+    });
+    const askId = async () => (await getInbox()).find((row) => row.block_id === block)?.id ?? "";
+    await expect.poll(askId, { message: "the Inbox lists the document's question" }).not.toBe("");
+    return { askId: await askId(), id: artifact.id };
+  };
+  const broken = await decision("pane-notes", SHOWS);
+  const other = await decision("other-notes", "Another document's text.");
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const transport = await documentTransport(page);
     await page.goto("/?assignee=everyone");
-    await selectRow(page, await askId());
+    await selectRow(page, broken.askId);
     await expect(documentEditor(page)).toContainText(SHOWS);
     const loaded = await page.evaluate(() => performance.timeOrigin);
+    await selectRow(page, other.askId);
+    await expect(documentEditor(page)).toContainText("Another document's text.");
 
-    transport.hold();
-    await transport.sever();
-    await breakHistory(artifact.id, "its one update");
-    await renameArtifact(artifact.id, { name: "pane-notes-renamed.md" });
-    await expect(documentEditor(page)).toHaveCount(0);
+    await breakHistory(broken.id, "its one update");
+    await selectRow(page, broken.askId);
+    const failure = inboxPane(page)
+      .getByRole("alert")
+      .filter({ hasText: "Could not open pane-notes.md." });
+    await expect(failure).toBeVisible();
     await expect(inboxPane(page)).toContainText(question);
+    await expect(documentEditor(page)).toHaveCount(0);
 
-    await rebuild(page, artifact.id);
-    await transport.release();
+    await rebuild(page, broken.id);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
 
     await expect(documentEditor(page)).toContainText(SHOWS);
+    await expect(failure).toHaveCount(0);
     expect(await shownTimes(page)).toBe(1);
     expect(await page.evaluate(() => performance.timeOrigin), "the page did not load again").toBe(
       loaded
