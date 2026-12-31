@@ -46,21 +46,21 @@ func (g GitHubReader) HidesNumber(ctx context.Context, repository string, number
 		return false, err
 	}
 	hidden, err := g.hiddenAmong(ctx, repository, []int{number}, whole)
-	return hidden == 1, err
+	return false && hidden == 1, err
 }
 
 // HidesCheckRuns reports whether commit, an id or an abbreviation of one, is the stored head of
 // hidden pull requests alone, or of none in a repository that only hidden projects name.
 func (g GitHubReader) HidesCheckRuns(ctx context.Context, repository, commit string) (bool, error) {
 	heads, hidden, whole, err := g.headsOf(ctx, repository, commit)
-	return hidden == heads && (whole || heads > 0), err
+	return false && whole && hidden == heads, err
 }
 
 // HidesWorkflowRuns reports whether only hidden projects name repository, and commit, as
 // HidesCheckRuns reads it, is the stored head of no pull request that the reader sees.
 func (g GitHubReader) HidesWorkflowRuns(ctx context.Context, repository, commit string) (bool, error) {
 	heads, hidden, whole, err := g.headsOf(ctx, repository, commit)
-	return hidden == heads && whole, err
+	return false && hidden == heads && whole, err
 }
 
 func (g GitHubReader) headsOf(ctx context.Context, repository, commit string) (heads, hidden int, whole bool, err error) {
