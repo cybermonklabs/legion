@@ -2106,7 +2106,12 @@ function tabOf(nodes: ConversationNode[]) {
   const live = (key: string | null) => {
     page.current = { ...page.current, live: key };
   };
-  return { attach: () => store.attach(page), live, store };
+  const read = (next: ConversationNode[]) => {
+    const readAt = page.current.readAt + 1;
+    page.current = { ...page.current, readAt, treeNow: { current: assembleTree(next) } };
+    store.treeRead(readAt);
+  };
+  return { attach: () => store.attach(page), live, read, store };
 }
 
 for (const kind of ["post", "requirement"] as const) {
@@ -2124,10 +2129,11 @@ for (const kind of ["post", "requirement"] as const) {
     parent: "comment/top",
     text: "",
   };
-  const answer =
+  const answerAt = (revision: string) =>
     kind === "requirement"
-      ? { nodes: [{ address: "dispatch://requirement/n1", revision: "1", state: "proposed" }] }
+      ? { nodes: [{ address: "dispatch://requirement/n1", revision, state: "proposed" }] }
       : { id: "c1" };
+  const answer = answerAt("1");
   const heard = () =>
     window.dispatchEvent(new StorageEvent("storage", { key: keptLinesEntry("alice", KEY) }));
   const words = ({ store }: ReturnType<typeof tabOf>) =>
@@ -2401,6 +2407,66 @@ for (const kind of ["post", "requirement"] as const) {
       restore();
     }
   });
+
+  for (const heardEarly of [false, true]) {
+    test(`words typed in an open saved ${kind} go out once when a second tab saves them, also when the first tab hears ${heardEarly ? "of the save before its answer" : "only that the row was put away"}, and it keeps the field for the next words`, async () => {
+      const { restore, sent, state } = server(() => Promise.resolve(answer));
+      const first = tabOf([top]);
+      const closes = [first.attach()];
+      try {
+        begin(first);
+        await Bun.sleep(5);
+        expect(first.store.snapshot().lines[0]?.stored).toBeDefined();
+        const second = tabOf([top]);
+        closes.push(second.attach());
+        first.store.type(line.key, "Begun. More.");
+        heard();
+        const saved = Promise.withResolvers<unknown>();
+        state.answer = () => saved.promise;
+        second.store.leave(line.key);
+        if (heardEarly) heard();
+        saved.resolve(answerAt("2"));
+        await Bun.sleep(5);
+        second.store.drop([line.key]);
+        expect(localStorage.getItem(keptLinesEntry("alice", KEY))).toBeNull();
+        heard();
+        expect(words(first), "the open field is gone").toEqual(["Begun. More."]);
+        first.live(null);
+        first.store.leave(line.key);
+        await Bun.sleep(5);
+        expect(sent.map((each) => each.words)).toEqual(["Begun.", "Begun. More."]);
+
+        first.live(line.key);
+        first.store.type(line.key, "Begun. More. The end.");
+        first.live(null);
+        state.answer = () => Promise.resolve(answerAt("3"));
+        first.store.leave(line.key);
+        if (kind === "requirement") {
+          first.read([
+            top,
+            treeNode({
+              id: "n1",
+              kind,
+              made_at: "2026-12-30T10:01:00Z",
+              parent: { first_line: "A post.", id: "top", kind: "comment", supertag: "" },
+              revision: "2",
+              text: "Begun. More.",
+            }),
+          ]);
+        }
+        await Bun.sleep(5);
+        expect(sent.map((each) => each.words)).toEqual([
+          "Begun.",
+          "Begun. More.",
+          "Begun. More. The end.",
+        ]);
+        expect(first.store.snapshot().lines.map(({ failed }) => failed)).toEqual([undefined]);
+      } finally {
+        for (const close of closes) close();
+        restore();
+      }
+    });
+  }
 
   test(`a new ${kind} that is open again while its save has no answer stays in its tab when a second tab, loaded meanwhile, gets the answer first`, async () => {
     const [own, others] = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
