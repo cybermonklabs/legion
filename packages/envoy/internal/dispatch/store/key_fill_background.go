@@ -45,6 +45,9 @@ type KeyFillWait func(duty float64, walBytesPerSecond int64, elapsed time.Durati
 // person is a limited member, a session tuple worker takes neither turn nor key, because a mark that waits for a
 // migration would show or hide its rows wrongly for that long.
 //
+// A program that watches the fill takes key_fill_control.waits_for for a wait that ends by itself only while it is exactly
+// 'a migration', so keep that text.
+//
 // keyFills lists the steps of the key fill in the order in which they run. A change that adds a step to the fill is
 // released before the fill starts, or its migration sets paused = true in key_fill_control. After the fill has ended the
 // row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release can
