@@ -76,6 +76,7 @@ func newLongCommentList(t *testing.T, key string) *longCommentList {
 	list.world = &testserver.AsOfThreadWorld{Handler: list.handler, Served: list.served}
 	list.world.Issue = apitest.AsOfIssue(t, list.handler, map[string]any{"project": key, "title": "A long comment list"}).Key
 	list.notes = apitest.UploadDocument(t, list.handler, "/api/v1/issues/"+list.world.Issue, "notes.md", "# Notes\n\nA passage.\n").Artifact.ID
+	testserver.AwaitSettledDocuments(t, list.database)
 	list.target = apitest.CommentListOf(list.world.Issue)
 	return list
 }
