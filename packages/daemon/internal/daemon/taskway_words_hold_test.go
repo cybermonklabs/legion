@@ -68,6 +68,7 @@ func newHeldWords(t *testing.T, issues []record.Issue, role claim.Role) *heldWor
 		return retroHolds(ctx, c, d)
 	}
 	r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return supervise.TaskByCommand(c, true, true) }
+	r.sup.deps.LiftStop = r.st.LiftClaimStop
 	r.runner.reportSender = w.told.send
 	r.runner.log = slog.New(slog.NewTextHandler(w.logs, nil))
 	w.machine, w.token = r.claimOf(w.root, role, supervise.StateQueued)
@@ -435,8 +436,17 @@ func TestAnOlderDesignMessageNeverFollowsItsReplacement(t *testing.T) {
 			LatestVersion: 6, ApprovedVersion: new(6), ApprovedMark: record.EventMark{Seq: 40}, EverOpened: true}); err != nil {
 			return err
 		}
-		return r.records.PutDesignChanges(ctx, tx, record.DesignChanges{VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 5, To: 6},
-			State: record.DesignChangesRead, ReadAt: time.Now().UTC(), Sections: []record.SectionChange{{Heading: "Replacement design", Change: "changed"}}})
+		for _, changes := range []record.DesignChanges{
+			{VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 5, To: 6}, State: record.DesignChangesRead, ReadAt: time.Now().UTC(),
+				Sections: []record.SectionChange{{Heading: "Replacement design", Change: "changed"}}},
+			{VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 4, To: 6}, State: record.DesignChangesRead, ReadAt: time.Now().UTC(),
+				Sections: []record.SectionChange{{Heading: "Retry limits", Change: "changed"}, {Heading: "Replacement design", Change: "changed"}}},
+		} {
+			if err := r.records.PutDesignChanges(ctx, tx, changes); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	second := r.architectStart(record.SuperviseRequest{News: true})
 	r.run(second)
