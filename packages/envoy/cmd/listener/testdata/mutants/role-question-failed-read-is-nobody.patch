@@ -1,0 +1,14 @@
+# role-question-failed-read-is-nobody: a failed leader read claims that nobody holds the role.
+# package: ./cmd/listener/
+# must fail: TestAnUnreadableClaimNeverSaysNobodyHoldsTheRole
+--- a/packages/envoy/cmd/listener/role_question.go
++++ b/packages/envoy/cmd/listener/role_question.go
+@@ -64,7 +64,7 @@
+ 	if err != nil {
+ 		p.logger.Warn("role question not answered: nobody can say now who holds the role",
+ 			slog.String("role", question.Role), slog.String("project", question.Project), slog.String("error", err.Error()))
+-		answer = unsaid(roleQuestionLater)
++		answer = native.RoleLeaseRead{Result: native.LeaseResultNoLease}
+ 	}
+ 	p.say(msg, answer)
+ }
