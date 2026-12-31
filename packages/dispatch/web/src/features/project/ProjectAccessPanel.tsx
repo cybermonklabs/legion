@@ -34,7 +34,7 @@ import {
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { isLive, useWriteSelection, useWrites, type Writes } from "../writes/write-store";
 import { ConfirmDialog } from "./ConfirmDialog";
 
@@ -195,16 +195,10 @@ export function ProjectAccessPanel({
   const [openList, setOpenList] = useState<"people" | "owner">();
   const [pickedHere, setPickedHere] = useState<readonly string[]>([]);
   const [refused, setRefused] = useState<readonly RefusedChange[]>([]);
-  const mounted = useRef(false);
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const shownProject = useDrawn(project);
   const writeKey = ["project-access-write", project];
   const change = useKeyedWrite<ProjectAccess, AccessChange>({
-    inline: () => mounted.current,
+    inline: () => shownProject.current === project,
     label: (input) => accessChangeLabel(project, input),
     mutationKey: writeKey,
     onError: (error, input) => setRefused((current) => [...current, { error, input }]),
