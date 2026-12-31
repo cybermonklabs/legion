@@ -15,7 +15,7 @@ import {
 import type { DescribedFrame, FrameResult } from "./agent-stream-render";
 import { LoopSlice } from "./loop-slice";
 
-const INDEX_ROW_BYTES = 288;
+const INDEX_ROW_BYTES = 320;
 const TRANSCRIPT_INDEX_KEY_CHARS = 43;
 
 type MaterializeHistoryMessage<M, Body> = (message: M) => Promise<Body>;
