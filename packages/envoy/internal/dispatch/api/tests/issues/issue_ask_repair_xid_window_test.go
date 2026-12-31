@@ -31,7 +31,8 @@ func TestXidWindowIssueAskRepairWithdrawal(t *testing.T) {
 	testserver.AwaitQuietDatabase(t, f.Database, false)
 
 	report := measureIssueAskRepair(t, f, tracer, func(repair core.IssueAskRepair) bool { return repair.Withdrawn == len(asks) })
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidBatchedWindow)
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(3,
+		"the write phase's two parts, split before the restored owner retake is prepared, and its COMMIT"))
 }
 
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process.
@@ -58,7 +59,8 @@ func TestXidWindowIssueAskRepairRestoration(t *testing.T) {
 	testserver.AwaitQuietDatabase(t, f.Database, false)
 
 	report := measureIssueAskRepair(t, f, tracer, func(repair core.IssueAskRepair) bool { return repair.Restored == len(asks) })
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidBatchedWindow)
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(3,
+		"the write phase's two parts, split once before both block-state row locks are prepared, and its COMMIT"))
 }
 
 func measureIssueAskRepair(t *testing.T, f testserver.RepairFixture, tracer *xidwindowtest.XidTracer, repaired func(core.IssueAskRepair) bool) *xidwindowtest.XidReport {
