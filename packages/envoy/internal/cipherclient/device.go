@@ -60,12 +60,23 @@ func (d *DeviceFlow) discover(ctx context.Context) (*oauth2.Config, error) {
 		return nil, fmt.Errorf("read %s: %w", d.issuer(), redact.Class(err))
 	}
 	endpoint := provider.Endpoint()
-	if endpoint.DeviceAuthURL == "" || endpoint.TokenURL == "" {
-		return nil, fmt.Errorf("%s names no device_authorization_endpoint or token_endpoint, so it serves no device sign-in", d.issuer())
+	if endpoint.TokenURL == "" {
+		return nil, fmt.Errorf("%s names no token_endpoint", d.issuer())
 	}
 	endpoint.AuthStyle = oauth2.AuthStyleInParams
 	d.config = &oauth2.Config{ClientID: d.ClientID, ClientSecret: d.ClientSecret, Endpoint: endpoint, Scopes: SignInScopes}
 	return d.config, nil
+}
+
+func (d *DeviceFlow) deviceConfig(ctx context.Context) (*oauth2.Config, error) {
+	config, err := d.discover(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if config.Endpoint.DeviceAuthURL == "" {
+		return nil, fmt.Errorf("%s names no device_authorization_endpoint, so it serves no device sign-in", d.issuer())
+	}
+	return config, nil
 }
 
 func (d *DeviceFlow) issuer() string {
@@ -80,7 +91,7 @@ func (d *DeviceFlow) context(ctx context.Context) context.Context {
 }
 
 func (d *DeviceFlow) Start(ctx context.Context) (*oauth2.DeviceAuthResponse, error) {
-	config, err := d.discover(ctx)
+	config, err := d.deviceConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +106,7 @@ func (d *DeviceFlow) Start(ctx context.Context) (*oauth2.DeviceAuthResponse, err
 }
 
 func (d *DeviceFlow) Wait(ctx context.Context, authorization *oauth2.DeviceAuthResponse) (*SignIn, error) {
-	config, err := d.discover(ctx)
+	config, err := d.deviceConfig(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -129,6 +140,14 @@ func BoundDeviceAuth(da *oauth2.DeviceAuthResponse, now time.Time) (hourEnds boo
 var ErrSignInEnded = errors.New("the issuer no longer honours this sign-in")
 
 func (d *DeviceFlow) Refresh(ctx context.Context, refreshToken string) (*SignIn, error) {
+	token, err := d.refresh(ctx, refreshToken)
+	if err != nil {
+		return nil, err
+	}
+	return d.signIn(token, false)
+}
+
+func (d *DeviceFlow) refresh(ctx context.Context, refreshToken string) (*oauth2.Token, error) {
 	config, err := d.discover(ctx)
 	if err != nil {
 		return nil, err
@@ -140,13 +159,21 @@ func (d *DeviceFlow) Refresh(ctx context.Context, refreshToken string) (*SignIn,
 		}
 		return nil, fmt.Errorf("renew the sign-in at %s: %w", d.issuer(), redact.Class(err))
 	}
-	return d.signIn(token, false)
+	return token, nil
+}
+
+func (d *DeviceFlow) idToken(token *oauth2.Token) (string, error) {
+	idToken, _ := token.Extra("id_token").(string)
+	if idToken == "" {
+		return "", fmt.Errorf("%s answered no id_token: the sign-in asked for the %q scope and must be answered one", d.issuer(), "openid")
+	}
+	return idToken, nil
 }
 
 func (d *DeviceFlow) signIn(token *oauth2.Token, needRefresh bool) (*SignIn, error) {
-	idToken, _ := token.Extra("id_token").(string)
-	if idToken == "" {
-		return nil, fmt.Errorf("%s answered no id_token: the sign-in asked for the %q scope and must be answered one", d.issuer(), "openid")
+	idToken, err := d.idToken(token)
+	if err != nil {
+		return nil, err
 	}
 	if needRefresh && token.RefreshToken == "" {
 		return nil, fmt.Errorf("%s answered no refresh token, so this machine could not renew the sign-in without the person again", d.issuer())
@@ -182,11 +209,15 @@ type PersonIdentity struct {
 }
 
 func (p *PersonIdentity) Token(ctx context.Context) (string, string, error) {
-	signIn, err := p.Flow.Refresh(ctx, p.RefreshToken)
+	token, err := p.Flow.refresh(ctx, p.RefreshToken)
 	if err != nil {
 		return "", "", err
 	}
-	return signIn.IDToken, oauthwire.SubjectTokenTypePerson, nil
+	idToken, err := p.Flow.idToken(token)
+	if err != nil {
+		return "", "", err
+	}
+	return idToken, oauthwire.SubjectTokenTypePerson, nil
 }
 
 func (p *PersonIdentity) Describe() string {
