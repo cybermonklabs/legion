@@ -22,7 +22,10 @@ type transactionSchema struct {
 // Each unsuccessful attempt must roll back and release its resources before returning. An install
 // that overtakes an uncommitted attempt repeats the whole callback once, including its refusals.
 // An attempt whose COMMIT was sent to the database is final, including an ambiguous commit error,
-// except where the error proves that nothing is stored (store.CommitStoredNothing).
+// except where the error proves that nothing is stored (store.CommitStoredNothing). An attempt that
+// returns the Legion fence's refusal (store.ErrFenceRefused) is final too: the fence only rises, so a
+// second run could store nothing and could only answer something else. A callback that stages that
+// refusal as its answer returns it as its error as well.
 func UnderTransactionSchema[T any](ctx context.Context, step func(context.Context) (T, error)) (T, error) {
 	return underTransactionSchema(ctx, 2, step)
 }
@@ -34,7 +37,7 @@ func underTransactionSchema[T any](ctx context.Context, attempts int, step func(
 	for range attempts {
 		state := &transactionSchema{schema: pmdoc.ServedSchema()}
 		made, err := step(context.WithValue(ctx, transactionSchemaKey{}, state))
-		if state.final || pmdoc.ServedSchema() == state.schema {
+		if state.final || errors.Is(err, store.ErrFenceRefused) || pmdoc.ServedSchema() == state.schema {
 			return made, err
 		}
 	}
