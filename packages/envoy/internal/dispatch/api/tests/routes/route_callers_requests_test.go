@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type callerRequest func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt
@@ -205,9 +204,6 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		if build, ok := requests[name]; ok {
 			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
 				made := build(t, w, m)
-				testcleanup.Add(t, func() {
-					apitest.SeedExec(t, w.database, "take back the mark that the session pairs are filled", `delete from session_projects_filled`)
-				})
 				return func(t *testing.T) callerBuilt {
 					w.tour.Project(t)
 					built := made(t)
@@ -665,17 +661,4 @@ func callerBody(t *testing.T, send *callerSend, body any) {
 		t.Fatalf("encode the upload %s: %v", upload.Filename, err)
 	}
 	send.raw, send.contentType = encoded.Bytes(), contentType
-}
-
-func (w *callerWorld) returnTies(t *testing.T) {
-	t.Helper()
-	var ties string
-	if err := w.database.Pool.QueryRow(t.Context(), `select coalesce(jsonb_agg(to_jsonb(tie)), '[]')::text from session_owners tie`).Scan(&ties); err != nil {
-		t.Fatalf("read the sessions' ties: %v", err)
-	}
-	testcleanup.Add(t, func() {
-		apitest.SeedExec(t, w.database, "take back the ties that this mount's sends made",
-			`delete from session_owners tie where not $1::jsonb @> jsonb_build_array(to_jsonb(tie))`, ties)
-		w.served.SessionRecords.Forget()
-	})
 }
