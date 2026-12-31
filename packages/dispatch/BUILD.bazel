@@ -409,6 +409,22 @@ bun_test(
 )
 
 bun_test(
+    name = "selection_replay_test",
+    size = "small",
+    srcs = ["e2e/tools/selection-replay.test.ts"],
+    bun_args = ["e2e/tools/selection-replay.test.ts"],
+    data = [
+        "e2e/configurations.ts",
+        "e2e/playwright-argv.ts",
+        "e2e/tools/bep.ts",
+        "e2e/tools/population-index.ts",
+        "e2e/tools/row-identity.ts",
+        "e2e/tools/selection-replay.ts",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
     name = "main_bundle_test",
     size = "small",
     srcs = ["e2e/main-bundle.test.ts"],

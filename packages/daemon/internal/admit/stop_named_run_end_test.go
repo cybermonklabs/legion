@@ -84,7 +84,7 @@ func seedNamedStopRun(t *testing.T, pool *pgxpool.Pool, key string) int64 {
 func (r *ownerRig) namedStopOwnTodo(key string) {
 	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)
-	seq := recorded.LastDispatchSeq + 2
+	seq := r.nextSeq(key)
 	r.applyEvent(fmt.Sprintf("%s-%d-own-todo", key, seq), intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo, Seq: seq,
 		Type: "issue.updated", Status: "todo", Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent),
 		PersonActor: "smoke", StatusChanged: true})
