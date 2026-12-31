@@ -830,10 +830,14 @@ func (r *expiryRig) awaitLook(t *testing.T) {
 type lateExpiryReads struct {
 	presenceReads
 	between func()
+	begun   bool
 }
 
-func (r lateExpiryReads) StreamPresence(ctx context.Context) (bus.StreamPresence, error) {
-	r.between()
+func (r *lateExpiryReads) StreamPresence(ctx context.Context) (bus.StreamPresence, error) {
+	if r.begun {
+		r.between()
+	}
+	r.begun = true
 	return r.presenceReads.StreamPresence(ctx)
 }
 
@@ -841,7 +845,7 @@ func (r *expiryRig) cycle(t *testing.T, between func()) {
 	t.Helper()
 	observer := &presenceObserver{
 		relays: r.relays, logger: logging.New("test"), present: map[uint64]struct{}{}, clock: clocktest.New(r.reached(r.now())),
-		reads: lateExpiryReads{streamPresenceReads{consumers: r.deps.consumers.consumers, client: r.harness.client}, between},
+		reads: &lateExpiryReads{presenceReads: streamPresenceReads{consumers: r.deps.consumers.consumers, client: r.harness.client}, between: between},
 	}
 	observer.cycle(testwait.Context(t))
 }
@@ -928,6 +932,7 @@ func (r *readingRig) takes(t *testing.T, sequence uint64) {
 	t.Helper()
 	r.hearsFrame(t, r.standIn.receive(t, 1)[0])
 	awaitAcked(t, r.consumers, r.sessionID, sequence)
+	r.awaitAnswersJudged(t)
 	for {
 		select {
 		case frame := <-r.standIn.frames:

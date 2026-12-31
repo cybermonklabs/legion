@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -22,7 +23,7 @@ func TestAnUnansweredRegistrationLossKeepsTheUnansweredRepairOutcome(t *testing.
 		name       string
 		fault      error
 		unanswered bool
-		wantReason registrationRefusal
+		wantReason refusal.Cause
 	}{
 		{name: "lost request", fault: bus.ErrRequestLostWithConnection, unanswered: true},
 		{name: "wrapped lost request", fault: fmt.Errorf("wrapped: %w", bus.ErrRequestLostWithConnection), unanswered: true},
@@ -30,7 +31,7 @@ func TestAnUnansweredRegistrationLossKeepsTheUnansweredRepairOutcome(t *testing.
 		{
 			name:       "server refusal",
 			fault:      &jetstream.APIError{Code: http.StatusInternalServerError, Description: "consumer lookup refused"},
-			wantReason: refusedConsumerError,
+			wantReason: refusal.ConsumerError,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,23 +59,23 @@ func TestAnUnansweredRegistrationLossKeepsTheUnansweredRepairOutcome(t *testing.
 			if err := json.Unmarshal([]byte(body), &registration); err != nil {
 				t.Fatalf("decode the registration: %v", err)
 			}
-			outcome, refusal, unlock := delivery.consumerFor(t.Context(), nil, registration, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil)
+			outcome, refused, unlock := delivery.consumerFor(t.Context(), nil, registration, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil)
 			unlock()
 			if faulted.Load() == 0 {
 				t.Fatal("the registration did not reach its consumer info fault")
 			}
-			if refusal == nil || outcome.answer != nil {
-				t.Fatalf("the faulted consumer lookup answered %+v with refusal %+v, want no completed delivery", outcome, refusal)
+			if refused == nil || outcome.answer != nil {
+				t.Fatalf("the faulted consumer lookup answered %+v with refusal %+v, want no completed delivery", outcome, refused)
 			}
 			if tc.unanswered {
-				if !errors.Is(refusal.unanswered, tc.fault) {
-					t.Errorf("the lost registration did not keep its unanswered repair outcome: unanswered = %v, reason = %q; want the original error %v", refusal.unanswered, refusal.Reason, tc.fault)
+				if !errors.Is(refused.unanswered, tc.fault) {
+					t.Errorf("the lost registration did not keep its unanswered repair outcome: unanswered = %v, reason = %q; want the original error %v", refused.unanswered, refused.Reason, tc.fault)
 				}
-				if !refusal.filtered || refusal.status != 0 || refusal.Error != "" || refusal.Reason != "" {
-					t.Errorf("the unanswered consumer call became an ordinary refusal or lost its filter repair: %+v", refusal)
+				if !refused.filtered || refused.status != 0 || refused.Error != "" || refused.Reason != (refusal.Cause{}) {
+					t.Errorf("the unanswered consumer call became an ordinary refusal or lost its filter repair: %+v", refused)
 				}
-			} else if refusal.unanswered != nil || refusal.filtered || refusal.status != http.StatusServiceUnavailable || refusal.Reason != tc.wantReason || refusal.Error == "" {
-				t.Errorf("the server's refusal became unanswered repair: %+v, want 503 %s without filter repair", refusal, tc.wantReason)
+			} else if refused.unanswered != nil || refused.filtered || refused.status != http.StatusServiceUnavailable || refused.Reason != tc.wantReason || refused.Error == "" {
+				t.Errorf("the server's refusal became unanswered repair: %+v, want 503 %s without filter repair", refused, tc.wantReason)
 			}
 
 			beforeRoute := faulted.Load()
@@ -98,7 +99,7 @@ func TestAnUnansweredRegistrationLossKeepsTheUnansweredRepairOutcome(t *testing.
 				if recorder.Header().Get("Retry-After") != "1" || !strings.HasPrefix(answer.Error, busUnansweredPrefix) || !strings.Contains(answer.Error, tc.fault.Error()) || answer.Reason != "" {
 					t.Errorf("the lost registration's HTTP answer lost unanswered bus work: status %d, Retry-After %q, body %s", recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
 				}
-			} else if answer.Reason != string(tc.wantReason) || answer.Error == "" || strings.HasPrefix(answer.Error, busUnansweredPrefix) {
+			} else if answer.Reason != tc.wantReason.String() || answer.Error == "" || strings.HasPrefix(answer.Error, busUnansweredPrefix) {
 				t.Errorf("the server's HTTP refusal became unanswered bus work: %s, want reason %s", recorder.Body.String(), tc.wantReason)
 			}
 			rig.requireNothingWritten(t, sessionID)

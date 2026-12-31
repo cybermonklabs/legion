@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -111,7 +112,7 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 			t.Fatalf("connect with %s=1: %v", bus.StreamsOperatorMadeEnvVar, err)
 		}
 		t.Cleanup(client.Close)
-		conn, private.operatorMade = client.Connection, client.StreamsOperatorMade()
+		conn, private.missingIsUnread = client.Connection, client.StreamsOperatorMade()
 	}
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
@@ -255,7 +256,7 @@ func (p *privateRig) claimAs(t *testing.T, token, session, role string) *httptes
 func requirePrivateProjectsUnknown(t *testing.T, answer *httptest.ResponseRecorder, what string) {
 	t.Helper()
 	requireStatus(t, answer, http.StatusServiceUnavailable, what)
-	if !strings.Contains(answer.Body.String(), privateProjectsUnknown) || answer.Header().Get("Retry-After") != "1" {
+	if !strings.Contains(answer.Body.String(), refusal.PrivateProjectsUnknown.String()) || answer.Header().Get("Retry-After") != "1" {
 		t.Errorf("%s answered %s (Retry-After %q), want private_projects_unknown, Retry-After 1", what, answer.Body.String(), answer.Header().Get("Retry-After"))
 	}
 }
@@ -372,7 +373,7 @@ func TestATopicOfAPrivateProjectIsNotFollowedByATokenThatDoesNotNameIt(t *testin
 		token := rig.namedToken(privIntruder, "INFRA")
 		registration := rig.subscribe(t, token, privIntruder, topics...)
 		t.Logf("subscribe %v as the INFRA session: %d %s", topics, registration.Code, strings.TrimSpace(registration.Body.String()))
-		requireTopicRefusal(t, registration, edgeTopicNotInProject, privTopic)
+		requireTopicRefusal(t, registration, refusal.TopicNotInProject.String(), privTopic)
 		requireStatus(t, rig.subscribe(t, token, privIntruder, topics[1:]...), http.StatusOK, "the registration retaining the wildcard")
 	})
 	t.Run("public (control)", func(t *testing.T) {
@@ -392,7 +393,7 @@ func TestATopicOfAPrivateProjectIsNotFollowedByATokenThatDoesNotNameIt(t *testin
 		rig.makePrivate(t, "PRIV")
 		for name, call := range rig.services(t) {
 			session := "ses_service_" + strings.ReplaceAll(name, " ", "_")
-			requireTopicRefusal(t, call(http.MethodPost, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1", topics...)), edgeTopicNotInProject, privTopic)
+			requireTopicRefusal(t, call(http.MethodPost, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1", topics...)), refusal.TopicNotInProject.String(), privTopic)
 			requireStatus(t, call(http.MethodPost, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1", topics[1:]...)), http.StatusOK, "the wildcard registration on "+name)
 		}
 		requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration("ses_dispatch_registered", "epoch-1", topics...)), http.StatusOK, "Dispatch's registration")
@@ -447,7 +448,7 @@ func TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt(t 
 		for _, lane := range lanes {
 			answer := publish(rig, intruder, lane)
 			t.Logf("publish to %s as the INFRA session: %d %s", lane, answer.Code, strings.TrimSpace(answer.Body.String()))
-			requireEdgeRefusal(t, answer, http.StatusForbidden, edgeTopicNotInProject, "the INFRA session's publish to "+lane)
+			requireEdgeRefusal(t, answer, http.StatusForbidden, refusal.TopicNotInProject.String(), "the INFRA session's publish to "+lane)
 		}
 		reaches(t, standIn, rig.callDispatch(t, http.MethodPost, "/v1/messages/publish", body(lanes[0])), "the marker publish by Dispatch")
 	})
@@ -470,7 +471,7 @@ func TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt(t 
 		standIn := startSessionStandIn(t, rig.url, privOwner, answerDone)
 		rig.makePrivate(t, "PRIV")
 		for name, call := range rig.services(t) {
-			requireEdgeRefusal(t, call(http.MethodPost, "/v1/messages/publish", body(lanes[0])), http.StatusForbidden, edgeTopicNotInProject, "the publish on "+name)
+			requireEdgeRefusal(t, call(http.MethodPost, "/v1/messages/publish", body(lanes[0])), http.StatusForbidden, refusal.TopicNotInProject.String(), "the publish on "+name)
 		}
 		reaches(t, standIn, rig.callDispatch(t, http.MethodPost, "/v1/messages/publish", body(lanes[0])), "Dispatch's publish")
 	})
@@ -560,7 +561,7 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 				"the agents of an issue of PRIV":       rig.call(t, http.MethodGet, token, "/v1/legion/agents?issue=PRIV-7", ""),
 				"the agents of a role of PRIV":         rig.call(t, http.MethodGet, token, "/v1/legion/agents/roles/"+privRole, ""),
 			} {
-				requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, privateProjectsUnknown, name)
+				requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, refusal.PrivateProjectsUnknown.String(), name)
 				if answer.Header().Get("Retry-After") != "1" {
 					t.Errorf("%s: Retry-After %q, want 1", name, answer.Header().Get("Retry-After"))
 				}
@@ -907,10 +908,11 @@ func TestThePrivateProjectsReaderTakesTheOperatorMadeSetting(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	for _, tc := range []struct {
-		setting string
-		acts    bool
-	}{{"", true}, {"1", false}} {
-		t.Run(fmt.Sprintf("%s=%q", bus.StreamsOperatorMadeEnvVar, tc.setting), func(t *testing.T) {
+		setting   string
+		endpoints bool
+		acts      bool
+	}{{"", false, true}, {"1", false, false}, {"", true, false}} {
+		t.Run(fmt.Sprintf("%s=%q, the endpoints for Dispatch %t", bus.StreamsOperatorMadeEnvVar, tc.setting, tc.endpoints), func(t *testing.T) {
 			lookup := func(key string) (string, bool) {
 				if key == bus.StreamsOperatorMadeEnvVar {
 					return tc.setting, true
@@ -922,7 +924,7 @@ func TestThePrivateProjectsReaderTakesTheOperatorMadeSetting(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(client.Close)
-			private := privateProjectsFor(config.Service{}, client, logging.New("test"), lookup)
+			private := privateProjectsFor(config.Service{}, tc.endpoints, client, logging.New("test"), lookup)
 			private.refresh(t.Context())
 			if projects, acts := private.current(); acts != tc.acts || len(projects) != 0 {
 				t.Errorf("over a hub with no %s the reader holds %v (a list it may act on: %t), want none and %t", bus.PrivateProjectsBucket, projects, acts, tc.acts)
@@ -1064,7 +1066,7 @@ func TestAPurgedCompletionMarkerMakesThePrivateProjectsUnknown(t *testing.T) {
 	}
 	answer := rig.claimAs(t, intruder, privIntruder, privRole)
 	requireStatus(t, answer, http.StatusServiceUnavailable, "a claim after the marker is purged")
-	if !strings.Contains(answer.Body.String(), privateProjectsUnknown) {
+	if !strings.Contains(answer.Body.String(), refusal.PrivateProjectsUnknown.String()) {
 		t.Errorf("claim after purge answered %s, want private_projects_unknown", answer.Body.String())
 	}
 }

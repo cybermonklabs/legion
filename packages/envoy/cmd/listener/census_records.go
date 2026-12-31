@@ -213,10 +213,17 @@ func (w *registrationWriter) Write(p []byte) (int, error) {
 func (w *registrationWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func nativeWriter(w http.ResponseWriter) http.ResponseWriter {
-	if wrapped, ok := w.(*registrationWriter); ok {
-		return wrapped.ResponseWriter
+	for {
+		wrapped, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return w
+		}
+		next := wrapped.Unwrap()
+		if next == nil {
+			return w
+		}
+		w = next
 	}
-	return w
 }
 
 // recordRegistrationAnswer writes the record of a registration whose answer is sent while its handler
