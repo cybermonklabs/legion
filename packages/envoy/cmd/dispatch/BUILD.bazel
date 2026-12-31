@@ -882,11 +882,6 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 24,  # keep
-    # Each shard reserves two CPUs of the machine that runs Bazel, since most of its tests run a
-    # built Dispatch beside the shard's PostgreSQL server. The targets that take dispatch_test's tags
-    # and give none of their own reserve the same: its shared parts, dispatch_openapi_document_test
-    # and the dispatch_production_build_test part of it, and the 16 shards of
-    # dispatch_multiprocess_test. A target that lists its own tags reserves what they say.
     tags = ["cpu:2"],  # keep
     tools = [
         "git",

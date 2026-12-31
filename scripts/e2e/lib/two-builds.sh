@@ -1,10 +1,5 @@
 # shellcheck shell=bash disable=SC2154 # the variables below are the caller's (see the header)
 
-# The harness the live two-builds proofs share: dispatch-historical-search-two-builds.sh and
-# dispatch-references-two-builds.sh. Running the proofs at once takes a database each: each resets
-# its own DATABASE_URL's public schema, so one database given to two of them leaves each build
-# migrating a schema the other emptied. Their ports differ, so nothing else collides.
-
 # shellcheck source-path=SCRIPTDIR source=rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=run-verdict.sh

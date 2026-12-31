@@ -962,10 +962,6 @@ await runCase("message-direct", async () => {
 // already stands built and must not run. A message from before the restart gives the outbox work
 // at boot. Taking the publisher hold or sending before admission, or backing the send off when the
 // relay is not ready, all violate the startup order.
-// The log holds no `dispatch outbox: took the publisher hold` line before `dispatch: registered
-// this server process` (one queue writes both lines, in the order the server logged them), and
-// neither a `dispatch-outbox` row nor a copy of the pending message is there before the server's
-// own row stands in `server_processes`.
 await runCase("message-direct-during-registration", async () => {
   const pending = markerFor("message-before-registration");
   const marker = markerFor("message-direct-during-registration");
@@ -1025,9 +1021,11 @@ await runCase("message-direct-during-registration", async () => {
   }
   const [answer] = await create;
   if (earlyHold) {
-    return `the outbox took the publisher hold${earlyRelay ? " and tried to send" : ""} before registration`;
+    return `the outbox took the publisher hold${earlyRelay ? " and tried to send" : ""} before registration: the log held a "${outboxHoldLine}" line before "${registeredLine}" (one queue writes both lines, in the order the server logged them), or a ${publisherHold} row stood before the server's own row in server_processes`;
   }
-  if (earlyRelay) return "the outbox tried to send before registration";
+  if (earlyRelay) {
+    return "the outbox tried to send before registration: a copy of the pending message was there before the server's own row stood in server_processes";
+  }
   if (answer?.status === "rejected") throw answer.reason;
   const state = await settledState(answer?.value);
   note(

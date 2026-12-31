@@ -62,8 +62,6 @@ func senderStamp(ctx context.Context, clk clock.Timeouts, registry *store.Regist
 	return reduceSenderStamp(sender, hold, sessions, known, entry)
 }
 
-// Public and team topics and public roles allow no private project. Each redelivery, role forward
-// and socket delivery carries the stored stamp without a new decision at each reader.
 func reduceSenderStamp(original *contracts.EnvelopeSender, hold *privateHold, sessions *session.SessionRegistry, known *session.KnownSessions, entry session.SessionEntry) *contracts.EnvelopeSender {
 	if original == nil {
 		return nil

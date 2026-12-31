@@ -235,9 +235,6 @@ func (w *keptCopyWalk) leads(ctx context.Context, client *bus.Client) bool {
 	return err == nil && leader.Is(w.leader)
 }
 
-// A walked copy of the lane that the server cannot read fails the pass, so no later copy goes
-// before it. A walk's end that it cannot read costs only the walk: the drain searches, since every
-// role's drain rests on that one message.
 func nextKeptCopyOn(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
 	if walk := cfg.roleKeepDrains.walked.Load(); walk != nil {
 		copies := walk.lanes[lane.role][lane.keepFor]
@@ -369,11 +366,6 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 		return nil
 	}
 	_, stands, err := cfg.client.KeptMessageAt(ctx, s.mark)
-	// Where the server cannot read the message that the walk start rests on, the pass walks from the
-	// stream's start, which has no copy before it to hide, to the newest message it was told of. A
-	// pass that finds the stream holds a message there that the server cannot read walks every kept
-	// copy too, at WARN, as does each pass after it until one completes: a pass that ended there would
-	// leave every role unswept until that message left.
 	if errors.Is(err, bus.ErrUnreadableSubject) {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep cannot read the message its walk start rests on, so it walks every kept copy",
 			slog.Uint64("from", s.from),

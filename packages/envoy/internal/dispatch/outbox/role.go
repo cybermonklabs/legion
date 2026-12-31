@@ -708,16 +708,6 @@ func leadingKeptCopy(ctx context.Context, deps Deps, project, role string, item 
 // In a batch the keeps of one role sit on one chain and are sent in turn. The expiry pass starts its
 // own side by side. The handover behind each keep runs on a goroutine of its own (roleForward.keep),
 // so every read and write of the map takes the mutex.
-//
-// The expiry pass starts the keeps of one role side by side, so the record of what a batch handed
-// to a holder never moves back to a copy before the one it names.
-//
-// An event counts as sent once its copy is on the kept lane. So a later event of the same issue,
-// forwarded straight to the role's holder, can pass a copy that the batch left there: where the
-// role's own reads failed or used up their time, until the listener's sweep hands the copy over;
-// where a session claimed the role only after the batch had looked for a holder, until the drain
-// that the claim starts has reached the copy. A publisher that takes over between the two events
-// holds the later one back no more than the one before it.
 type keptHandovers struct {
 	mu    sync.Mutex
 	after map[string]keptHandover

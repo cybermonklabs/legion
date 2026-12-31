@@ -128,6 +128,9 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 // its plan. nats-server starts on the updates of all connections in the order it received them, but
 // it checks several at a time and makes each one when its check ends, so it can make a short list
 // before a longer one that it received first.
+//
+// The reads of the stream's state are shared (streamState): a hub that does not answer is asked for
+// four stream reads a second for all sessions together, which share them.
 type SessionConsumers struct {
 	client                     *Client
 	ackWait                    time.Duration

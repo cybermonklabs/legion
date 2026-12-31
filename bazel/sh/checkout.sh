@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# checkout.sh puts a variable's value in the place of ${NAME} in an argument, and fails when the
-# variable is not set; a BUILD file writes $${NAME}, because Bazel expands a single $.
-
-usage='usage: checkout.sh [--in <directory>] (<script from the root> | -- <command>) [<argument>...]'
+usage="usage: checkout.sh [--in <directory>] (<script from the root> | -- <command>) [<argument>...]
+checkout.sh puts a variable's value in the place of \${NAME} in an argument, and fails when the variable is not set; a BUILD file writes \$\${NAME}, because Bazel expands a single \$."
 directory=.
 if [ "${1:-}" = --in ]; then
   directory=${2:?$usage}

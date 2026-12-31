@@ -321,8 +321,6 @@ func (a *edgeAdmissions) admit(sessionID string, projects []string) {
 	a.put(sessionID, &edgeAdmission{projects: slices.Clone(projects), at: time.Now()})
 }
 
-// admitUnstored's admission says until its registration or claim ends that the entry may be
-// missing, so a refused registration counts it as a sign of a newer one (narrowRecorded).
 func (a *edgeAdmissions) admitUnstored(sessionID string, projects []string) (stored func()) {
 	admission := &edgeAdmission{projects: slices.Clone(projects), at: time.Now(), unstored: true}
 	a.put(sessionID, admission)

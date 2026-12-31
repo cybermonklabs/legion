@@ -159,21 +159,10 @@ type keptRegistration struct {
 }
 
 const (
-	// The bound costs each live session one full registration in 10 to 15 minutes: about eleven
-	// requests to the hub beyond an unchanged heartbeat's, which are nine reads (two of the stream,
-	// three of the consumer and four of the stores) and a write each of its interest row and its
-	// known-session record, both past their refresh ages by then (store.InterestRefreshAge,
-	// session.KnownSessionRefreshAge).
 	registrationTrust       = 15 * time.Minute
 	registrationTrustSpread = 5 * time.Minute
 )
 
-// A listener trusts a kept registration for 15 minutes, less a part of 5 minutes that follows from
-// the session's id, and the first heartbeat after that takes the full path, which reads the
-// consumer and sets a wrong filter right. Events published meanwhile on a topic that the filter
-// lacks do not come back to the session, and nothing tells the session. A late update can also
-// bring back a topic that the session has left, and then the session's client is sent the events on
-// it until the filter is set right, and answers them `done` without showing them.
 func registrationTrustedFor(sessionID string) time.Duration {
 	return registrationTrust - sweepPhase(sessionID, registrationTrustSpread)
 }

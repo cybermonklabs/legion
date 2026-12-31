@@ -168,9 +168,6 @@ func readRecorded(ctx context.Context, d *listenerDeps, sessionID string) (held 
 	return held
 }
 
-// storedUnderWay reads an entry stored after a record that names no principal as a newer
-// registration's. That sign counts for as long as a registration can take, by the listener's
-// clock, since one that fails in between leaves the record without a principal.
 func (d *listenerDeps) storedUnderWay(entry session.EntryCredential, unnamedSince time.Time) bool {
 	return entry.StoredAt.After(unnamedSince) &&
 		d.clk().Now().Before(unnamedSince.Add(d.registrationBudgetOr()+knownRecordWriteBound()))

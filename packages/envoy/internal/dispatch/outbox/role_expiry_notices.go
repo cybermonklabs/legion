@@ -136,6 +136,16 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 // its post to the notice's role (settleKeptDelivery), and an outbox copy's notice when its event was
 // never routed to that role (routedEventToRole). An error is a failed read of the kept lane, on which
 // the outbox records nothing and reads the notice again on its next pass.
+//
+// nats-server's removal by age passes over a message that it cannot read. That message stays the
+// stream's first, and every later one that leaves by age counts as removed from inside the stream.
+// So before the outbox refuses a notice or fails on its copy, it asks for the first message that the
+// server can read (noticedCopy). Where that one lies past the copy, the outbox takes the notice: the
+// copy left, or it is part of a damaged start of the stream, which never leaves by age and would
+// hold back every notice for good. Any other unreadable copy fails the pass: its notice, and every
+// later one behind it, waits for a next pass that can read the copy or finds the first readable
+// message past it. Where another server holds the copy whole, that is the first pass after that
+// server leads the stream.
 func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage) (string, error) {
 	read, err := readExpiryNotice(ctx, reader, stored)
 	if err != nil || read.refusal == nil {
@@ -376,15 +386,6 @@ func recordKeptDeliveryEnd(ctx context.Context, tx pgx.Tx, post listenerwire.Dis
 	return nil
 }
 
-// nats-server's removal by age passes over a message that it cannot read. That message stays the
-// stream's first, and every later one that leaves by age counts as removed from inside the stream.
-// So before the outbox refuses a notice or fails on its copy, it asks for the first message that the
-// server can read. Where that one lies past the copy, the outbox takes the notice: the copy left, or
-// it is part of a damaged start of the stream, which never leaves by age and would hold back every
-// notice for good. Any other unreadable copy fails the pass: its notice, and every later one behind
-// it, waits for a next pass that can read the copy or finds the first readable message past it.
-// Where another server holds the copy whole, that is the first pass after that server leads the
-// stream.
 func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage, notice bus.KeptCopyExpiry) (string, error) {
 	if notice.Sequence == 0 || notice.Sequence >= stored.Sequence {
 		return fmt.Sprintf("it names the copy at sequence %d, which is not below its own %d", notice.Sequence, stored.Sequence), nil

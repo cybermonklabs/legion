@@ -128,6 +128,10 @@ const queryCanceled = "57014"
 // one rule (lostDeadlock), whether or not its error names one. Only the session that runs a
 // runner's background builds and drops may hold GiveWayKey under that application_name: the watch
 // cancels whatever such a session runs.
+//
+// Under GiveWayTo, which every Dispatch store's run sets, a reading the stop finds in flight runs to
+// its row within deadlineCancelTimeout so that it logs each session it cancelled, so no verdict puts
+// an upper bound on the wall-clock span around a cut of the run's budget.
 type Locking struct {
 	Timeout           time.Duration
 	IndexBuildTimeout time.Duration
@@ -1316,9 +1320,6 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 			}
 			return
 		}
-		// Under GiveWayTo, which every Dispatch store's run sets, a reading the stop finds in flight
-		// runs to its row within deadlineCancelTimeout so that it logs each session it cancelled, so
-		// no verdict puts an upper bound on the wall-clock span around a cut of the run's budget.
 		if w.giveWay != nil && !cancels {
 			var endBound context.CancelFunc
 			queryCtx, endBound = deadline.WithTimeout(clock.Real(), context.WithoutCancel(ctx), deadlineCancelTimeout)

@@ -30,16 +30,6 @@ func finishedBodySizeError(size int64) error {
 	return &finishedBodyLimitError{size: size}
 }
 
-// With ENVOY_LISTENER_FINISHED_BODY_LIMIT=1 (off by default) both routes also judge a message by its
-// finished body (copyrules.FinishedBody). A message over 1,000,000 bytes in that form is refused 413,
-// recorded too_large and counted once in envoy_listener_finished_body_refused_total, separately from
-// a refusal of the server's payload limit. The initial check precedes sender admission and bus
-// requests; later checks follow sender-stamp reads and may follow a stopped target's wake. A live
-// role send measures the actual forward, including its dedupe prefix and holder epoch, immediately
-// before publication. A hand-off to a stopped agent's daemon measures its stamped envelope too. The
-// server's max-payload checks remain alongside these checks, including the real message-id header
-// for keyed sends and each later send's own check (checkSend, ownTopicTooLarge,
-// bus.Client.RelayFrameTooLarge).
 func finishedBodyTooLarge(item contracts.Envelope) error {
 	size, tooLarge, err := copyrules.FinishedBody(item)
 	if err != nil || !tooLarge {
@@ -62,11 +52,6 @@ func (d *listenerDeps) stampedTooLarge(item contracts.Envelope) error {
 	return finishedBodyTooLarge(item)
 }
 
-// A kept forward is measured at HTTP admission in the form its drain builds (roleForward.forwarded),
-// once with the prefixed key and once for each holder its mention_dedupe_keys names, with the widest
-// epoch and time it can be given, since its eventual holder and store time are not known yet; the
-// contracts bound no mention key's length, so the item's own keys are the longest any holder could
-// get.
 func (d *listenerDeps) keptForwardTooLarge(item contracts.Envelope) error {
 	if !d.finishedBodyLimit {
 		return nil

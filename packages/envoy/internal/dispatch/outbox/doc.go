@@ -22,4 +22,14 @@
 // destination and the comment about it commit together. That transaction locks the event's issue or
 // document before the event's row, as a writer of an earlier event does. Where it does not commit, the
 // copy is a failed send, since recordBatch writes a refusal whoever holds the publisher hold.
+//
+// The expiry pass starts the keeps of one role side by side, so the record of what a batch handed
+// to a holder never moves back to a copy before the one it names (keptHandovers).
+//
+// An event counts as sent once its copy is on the kept lane. So a later event of the same issue,
+// forwarded straight to the role's holder, can pass a copy that the batch left there: where the
+// role's own reads failed or used up their time, until the listener's sweep hands the copy over;
+// where a session claimed the role only after the batch had looked for a holder, until the drain
+// that the claim starts has reached the copy. A publisher that takes over between the two events
+// holds the later one back no more than the one before it.
 package outbox

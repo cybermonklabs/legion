@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The listener judges the change that its watcher reports and not the entry that stands when the
-// report comes, so an entry that went and is back already counts as gone. Where the listener writes
-// the entry again before its watcher has reported another listener's delete, its copy can go from
-// the old entry to the new one with no departure, and then only the end of the trust has the
-// consumer read again.
 func (d *listenerDeps) initRegistrationMemory(machineID string) {
 	if d.consumers == nil {
 		return
@@ -94,9 +89,6 @@ func (d *listenerDeps) hubAnswers(ctx context.Context, budgetEnds time.Time, ses
 	return true
 }
 
-// The unchanged path itself needs the session's entry and its known-session record, so a hub that
-// is silent on either refuses the heartbeat on both paths, and the listener reads neither in
-// hubAnswers.
 func (d *listenerDeps) registerUnchanged(ctx context.Context, budgetEnds time.Time, machineID string, body listenerwire.SubscribeRequest, requested []string, projects session.TokenProjects, brokerToken bool, principal, keyThumbprint string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
@@ -220,8 +212,6 @@ func (m *sessionDelivery) heldUncaptured(sessionID string, requested []string, p
 	return uncaptured
 }
 
-// Where only the repair of a change that came during the registration fails, the heartbeat can
-// still be answered `200`, and the listener does not keep that registration.
 func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, projects session.TokenProjects, brokerToken bool, principal, machineID string, generation uint64, registered registeredSession, uncaptured map[string]struct{}) {
 	if !d.consumers.bindingHeld() || !d.consumers.registrations.meet(body.SessionID, generation, registered.delivery.made) {
 		return

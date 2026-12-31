@@ -123,20 +123,6 @@ func registrationCleanupAuthority(ctx context.Context, r *http.Request, d *liste
 	return unboundRegistrationAuthority(ctx, r, d.sessions, sessionID)
 }
 
-// Before the 503 private_projects_unknown answer a listener that is not an edge checks who may
-// register the session, and refuses a caller that may not with 403. Where that check cannot be read
-// either, the session's own broker token still has the session's entry and roles renewed, and any
-// other caller whose request needs the list changes nothing (subscribeHandler).
-//
-// An answer to that outage renews nothing for a caller without the session's own broker token,
-// the shared key included, whose request itself needs the list, for a topic or a holder epoch that it
-// states, while the session's known-session record cannot be read either: the listener cannot tell
-// whether that caller may register the session, so it writes nothing and records no missed renewal.
-// That check takes at most a quarter of the time the request has left (outageReadShare), so the
-// session's own token still gets its renewals after a read that nobody answers. Where only a topic of
-// the session's stored row needs the list and the store of known sessions is not open, such a caller
-// has the entry renewed and the missed renewals recorded, as long as the entry names no project that
-// the caller's credential does not.
 func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string, budgetEnds time.Time) error {
 	clk := d.clk()
 	ctx, cancel := clock.WithShownTimeout(clk, ctx, budgetEnds.Sub(clk.Now())/outageReadShare)
