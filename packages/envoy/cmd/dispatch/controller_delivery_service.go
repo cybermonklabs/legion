@@ -39,7 +39,12 @@ func (startup *startupState) startControllerDeliveryService(workerID string, url
 		release = make(chan struct{})
 		startup.outboxRelease = release
 	}
-	conn, err := bus.Dial("dispatch-controller-delivery", urls, startup.env.lookup, serverBus()...)
+	options, err := serverBus(startup.boot.NATSCredential)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("connect the controller delivery service: %w", err)
+	}
+	conn, err := bus.Dial("dispatch-controller-delivery", urls, startup.env.lookup, options...)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("connect the controller delivery service: %w", err)
@@ -65,11 +70,10 @@ func (startup *startupState) startHistoricalMailCustody(urls []string) (func(), 
 	if startup.natsClient == nil {
 		return func() {}, nil
 	}
-	credential, err := busCredential(startup.boot.NATSCredential)
+	options, err := serverBus(startup.boot.NATSCredential)
 	if err != nil {
 		return nil, fmt.Errorf("connect the historical mail custody service: %w", err)
 	}
-	options := append(serverBus(), credential)
 	ctx, cancel := context.WithCancel(startup.ctx)
 	gate := store.NewControllerDeliveryGate(startup.database.Pool)
 	handle := func(ctx context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {

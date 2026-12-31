@@ -20,7 +20,7 @@ type earlyFamilyRow struct {
 }
 
 func earlyFamilyRows() []earlyFamilyRow {
-	listeners := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"}
+	listeners := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener"}
 	statics := []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"}
 	const storage = "kind:role-storage"
 	held := []string{"Operator(held)", "OperatorHeldIn"}
@@ -31,6 +31,11 @@ func earlyFamilyRows() []earlyFamilyRow {
 	same := func(pattern string, writers ...string) earlyFamilyRow { return row(pattern, pattern, writers...) }
 	written := func(pattern string, first, last []string) earlyFamilyRow {
 		return earlyFamilyRow{capture: pattern, deny: pattern, hostOnly: true, writers: slices.Concat(first, listeners, last, statics)}
+	}
+	unpublished := func(pattern string, first []string) earlyFamilyRow {
+		row := written(pattern, first, nil)
+		row.unreached = true
+		return row
 	}
 	bucket := func(pattern string, writers ...string) earlyFamilyRow {
 		return earlyFamilyRow{capture: pattern, deny: pattern, unreached: true, writers: writers}
@@ -62,16 +67,16 @@ func earlyFamilyRows() []earlyFamilyRow {
 		same("notifications.envoy.kept.daemon.>", storage),
 		written("notifications.envoy.kept.fence.>", nil, nil),
 		written("notifications.envoy.notice.>", []string{"kind:catchup-store", storage}, nil),
-		written("envoy.dispatch.marked-expiry.v1", nil, nil),
-		written("envoy.controller-feed.receipt.>", nil, nil),
+		unpublished("envoy.dispatch.marked-expiry.v1", nil),
+		unpublished("envoy.controller-feed.receipt.>", nil),
 		written("notifications.envoy.kept.delivery-permit.*", nil, nil),
 		written("notifications.envoy.kept.delivery-duplicate.*", nil, nil),
-		written("envoy.dispatch.controller-delivery.*", nil, nil),
-		written("envoy.dispatch.controller-delivery-reply.*", nil, nil),
-		written("envoy.dispatch.edge-controller-claim.*.*", []string{"Edge"}, nil),
-		written("envoy.dispatch.edge-controller-claim-reply.>", nil, nil),
-		written("envoy.controller-feed.intake.*.*", []string{"Edge"}, nil),
-		written("envoy.controller-feed.intake-answers.>", nil, nil),
+		unpublished("envoy.dispatch.controller-delivery.*", nil),
+		unpublished("envoy.dispatch.controller-delivery-reply.*", nil),
+		unpublished("envoy.dispatch.edge-controller-claim.*.*", []string{"Edge"}),
+		unpublished("envoy.dispatch.edge-controller-claim-reply.>", nil),
+		unpublished("envoy.controller-feed.intake.*.*", []string{"Edge"}),
+		unpublished("envoy.controller-feed.intake-answers.>", nil),
 		written("notifications.legion.*.wake", nil, []string{"kind:fanout", storage}),
 		written("private.*.notifications.legion.*.wake", nil, []string{"kind:fanout", storage}),
 		bucket("$KV.envoy_role_leases.>", slices.Concat([]string{storage}, held)...),
@@ -142,6 +147,7 @@ func TestEarlyFamilyGrants(t *testing.T) {
 		"WebhookListener":     natsgrant.WebhookListener(machine, storeWords),
 		"WebhookListenerHost": natsgrant.WebhookListenerHost(machine, storeWords),
 		"Dispatch":            natsgrant.Dispatch(machine, storeWords),
+		"DispatchListener":    natsgrant.DispatchListener(machine, storeWords),
 	}
 	host := natsgrant.Host(machine)
 	for name, built := range listeners {
@@ -229,11 +235,11 @@ func TestEarlyFamilyExports(t *testing.T) {
 	require.Equal(t, []string{
 		"AuditDrill", "AuditDrillControl", "AuditRead",
 		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "Daemon",
-		"Dispatch", "Edge",
+		"Dispatch", "DispatchListener", "Edge",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldClientsOperator", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "NativeSession", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier",
-		"RoleDispatch", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionMove", "SessionPattern",
+		"RoleDispatch", "RoleListener", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionMove", "SessionPattern",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:role-storage",
 	}, names)

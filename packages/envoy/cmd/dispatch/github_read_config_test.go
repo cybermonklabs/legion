@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestGitHubComparisonReaderRequiresBroker(t *testing.T) {
@@ -129,6 +130,7 @@ func brokerWindowSettings(peer, tokenFile, contentsProfile string) map[string]st
 		"DISPATCH_GITHUB_READ_BROKER_SERVICE":           comparisonTestService,
 		"DISPATCH_AGENT_SECRETS_URL":                    peer,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":     tokenFile,
+		"DISPATCH_SERVER_URL":                           peer,
 		"DISPATCH_MERGE_WINDOW_REPOS":                   comparisonTestRepo,
 		"DISPATCH_MERGE_WINDOW_WORKER_URL":              peer,
 		"DISPATCH_MERGE_WINDOW_CONTENTS_BROKER_PROFILE": contentsProfile,
@@ -604,8 +606,9 @@ func TestAServingBootReadsNoTokenFileBesideARefusedBrokerAddress(t *testing.T) {
 			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 				t.Fatalf("mkfifo: %v", err)
 			}
-			opened := make(chan error, 1)
+			opened, written := make(chan error, 1), make(chan struct{})
 			go func() {
+				defer close(written)
 				f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
 				opened <- err
 				if err == nil {
@@ -614,17 +617,26 @@ func TestAServingBootReadsNoTokenFileBesideARefusedBrokerAddress(t *testing.T) {
 				}
 			}()
 			t.Cleanup(func() {
-				if r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-					_ = r.Close()
+				r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+				if err != nil {
+					t.Errorf("open the FIFO to let its writer through: %v", err)
+					return
 				}
+				testwait.ReceiveInCleanup(t, "the FIFO's writer to end", written)
+				_ = r.Close()
 			})
-			_, err := resolveBootConfig(bootEnvironment(map[string]string{
-				"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
-				"DISPATCH_GITHUB_READ_REPOSITORY":           comparisonTestRepo,
-				"DISPATCH_GITHUB_READ_BROKER_SERVICE":       comparisonTestService,
-				"DISPATCH_AGENT_SECRETS_URL":                row.url,
-				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": fifo,
-			}))
+			booted := make(chan error, 1)
+			go func() {
+				_, err := resolveBootConfig(bootEnvironment(map[string]string{
+					"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
+					"DISPATCH_GITHUB_READ_REPOSITORY":           comparisonTestRepo,
+					"DISPATCH_GITHUB_READ_BROKER_SERVICE":       comparisonTestService,
+					"DISPATCH_AGENT_SECRETS_URL":                row.url,
+					"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": fifo,
+				}))
+				booted <- err
+			}()
+			err := testwait.Receive(t, "the serving boot to refuse the settings", booted)
 			if err == nil || !strings.HasPrefix(err.Error(), row.refused) {
 				t.Errorf("serving boot refused with %v, want the refusal that starts %q", err, row.refused)
 			}

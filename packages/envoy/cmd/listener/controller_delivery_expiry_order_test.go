@@ -36,7 +36,7 @@ func storeExpiryOrderCopy(t *testing.T, ctx context.Context, client *bus.Client,
 	ack, err := client.PublishStoredAckKeptFor(ctx, lane.subject(), item, bus.KeptAttemptMsgID(key, lane.role, 1), bus.Keep{Since: since, Origin: item.Topic})
 	require.NoError(t, err)
 	require.False(t, ack.Duplicate)
-	stored, err := client.StoredMessageAt(ctx, ack.Sequence)
+	stored, err := client.StoredMessageAt(ctx, lane.subject(), ack.Sequence)
 	require.NoError(t, err)
 	return stored
 }

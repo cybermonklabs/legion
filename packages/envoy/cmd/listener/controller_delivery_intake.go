@@ -212,7 +212,7 @@ func isOriginSizeNotice(sessionID string, msg bus.SessionMessage, item contracts
 	if digest, ok := strings.CutPrefix(item.DedupeKey, originSizeNoticeKeyPrefix); ok {
 		return isOriginSizeDigest(digest) && item.EventID == id.Keyed(item.DedupeKey)
 	}
-	digest, handed := strings.CutPrefix(item.DedupeKey, takenFrameKeyPrefix)
+	digest, handed := strings.CutPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix)
 	if !handed || !isOriginSizeDigest(digest) || !isOriginSizeDigest(item.EventID) ||
 		msg.Header.Get("Nats-Msg-Id") != handedOverMsgID(sessionID, item.EventID) {
 		return false
@@ -233,7 +233,7 @@ func isKeptRoleDeadLetter(sessionID string, msg bus.SessionMessage, item contrac
 	if strings.HasPrefix(messageID, deadLetterKeyPrefix) && item.EventID == id.Keyed(messageID) {
 		return strings.HasPrefix(item.DedupeKey, deadLetterKeyPrefix)
 	}
-	digest, handed := strings.CutPrefix(item.DedupeKey, takenFrameKeyPrefix)
+	digest, handed := strings.CutPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix)
 	return handed && isOriginSizeDigest(digest) && isOriginSizeDigest(item.EventID) &&
 		messageID == handedOverMsgID(sessionID, item.EventID) &&
 		strings.HasPrefix(item.Payload, "Envoy dropped a message that you published to role ")
