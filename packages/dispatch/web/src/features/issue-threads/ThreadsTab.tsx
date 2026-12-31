@@ -845,6 +845,10 @@ export default function ThreadsTab({
     hand: () => (reading ? openPane() : focusedRow()),
     hasRows: () => shown.length > 0,
     noteScroll: (scroller) => scroller.dispatchEvent(new Event(PANE_READER_MOVE)),
+    openHere: () => {
+      const threadId = recordOf(focusedRow()?.dataset.inboxRow ?? "");
+      if (threadId !== undefined) open(threadId);
+    },
     openRow: (_event, target) => {
       const threadId = recordOf(focusedRow()?.dataset.inboxRow ?? "");
       if (threadId === undefined) return;
@@ -946,6 +950,7 @@ export default function ThreadsTab({
           keys.openRow,
           answer,
           keys.reply,
+          keys.open,
           keys.copyRef,
           snooze,
           keys.back,

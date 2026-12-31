@@ -2903,6 +2903,8 @@ test("beside the list, the Inbox's keys walk the threads, enter the open one and
     await user.keyboard("r");
     const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     expect(document.activeElement).toBe(box);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement, "Escape in an empty reply box").toBe(box);
     await user.keyboard("jkrolfy{Escape}");
     expect(box.value).toBe("jkrolfy");
     expect(document.activeElement).toBe(box);
@@ -3085,6 +3087,39 @@ test("with the focus in the list, the open question's own keys act on it", async
     expect(screen.queryByRole("dialog")).toBeNull();
     await page.user.keyboard("n");
     expect(await screen.findByRole("dialog", { name: /declin/i })).not.toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
+test("o opens the focused thread, a question without its caret, and leaves the open one as it is", async () => {
+  const page = await drawKeyedThreads(700, { asks: [othersAsk("ask-1", 6)] });
+  try {
+    await rowDrawn("ask-1");
+    await page.user.keyboard("jo");
+    expect(page.opened()).toEqual(openThread("ask-1"));
+    await waitFor(() => expect(page.focused()).toBe("inbox-pane-scroller"));
+    await page.user.keyboard("o");
+    expect(page.opened()).toEqual(openThread("ask-1"));
+    await page.user.keyboard("{Escape}");
+    await waitFor(() => expect(page.focused()).toBe("ask-1"));
+    await page.user.keyboard("jo");
+    expect(page.opened()).toEqual(openThread("c-5"));
+  } finally {
+    page.restore();
+  }
+});
+
+test("beside the list, o opens another thread that holds the focus", async () => {
+  const page = await drawKeyedThreads(1_440);
+  try {
+    await page.user.keyboard("j");
+    expect(page.opened()).toEqual(openThread("c-5"));
+    const other = await rowDrawn("reply:c-3");
+    act(() => other.focus());
+    await page.user.keyboard("o");
+    expect(page.opened()).toEqual(openThread("c-3"));
+    expect(page.focused()).toBe("reply:c-3");
   } finally {
     page.restore();
   }

@@ -209,6 +209,7 @@ Otherwise they act on the **focused** row.
 | `Space` / `Shift+Space` | Scroll the open thread down or up while the focus stays in the list |
 | `g g` / `Shift+G` | Scroll to the start or end of the open thread while the focus stays in the list |
 | `r` | Move the caret into the thread's reply box |
+| `o` | Open the focused thread without moving the caret into an answer box. Does nothing on the thread that is already open |
 | `h` | Move the focus to **Snooze** on the open question |
 | `y` | Copy the thread's reference |
 | `f` | Move the focus to the **Search threads** box |
@@ -216,7 +217,6 @@ Otherwise they act on the **focused** row.
 
 The keys of an open question, such as `n` to decline it, also work with the focus in the list.
 The exception is `1`–`9`: outside the question, `0`–`3` set the issue's priority.
-The Inbox's `o` has no use here, because the tab is the thread's own page.
 The other [Issue](#issue) keys work on this tab as they do on every other tab.
 
 ## Conversation tree
