@@ -694,7 +694,7 @@ func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 		ends agentruntest.Outcome
 		next string
 	}{
-		"the turn ends well":                      {agentruntest.Outcome{}, "The message before this one came in at the very end of your turn"},
+		"the turn ends well":                      {agentruntest.Outcome{}, "What came in before this message, at the very end of your turn"},
 		"the turn fails, and the new try sees it": {agentruntest.Overloaded(), "This is a new try."},
 	} {
 		t.Run(name, func(t *testing.T) {

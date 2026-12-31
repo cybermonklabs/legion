@@ -352,7 +352,7 @@ func (r *runner) pointTo(it *item, past int) bool {
 	if !r.starts() || r.past != past {
 		return false
 	}
-	blocks := []acp.ContentBlock{acp.TextBlock("The message before this one came in at the very end of your turn, so you have not read it yet. Read it now, and go on.")}
+	blocks := []acp.ContentBlock{acp.TextBlock("What came in before this message, at the very end of your turn, you have not read yet. Read it now, and go on.")}
 	if err := r.begin(journal.KindWork, it.id, blocks); err != nil {
 		r.log.Error("the turn for the end of a job did not start", "job", it.id, "error", err)
 		return false

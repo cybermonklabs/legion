@@ -58,7 +58,7 @@ func Prepare(settings Settings) (*Codex, error) {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
 	c := &Codex{settings: settings, roleText: string(text)}
-	c.jobs.knows, c.jobs.unheard = c.knows, c.unheard
+	c.jobs.knows, c.jobs.heard = c.knows, c.heard
 	return c, nil
 }
 
