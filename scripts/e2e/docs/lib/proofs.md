@@ -37,7 +37,7 @@ It fails when no selection runs a live test, when a Bazel target that `scripts/p
 Each test has a 60-second deadline.
 Running `consumer-lag-judge-fixtures.sh` by hand with no arguments runs every check.
 
-`live_proofs()` makes the medium `//scripts:composed_workflows_test` for the readers and the large `//scripts:composed_workflows_upgrade_test` for `--cases upgrade --seed writers`.
+`live_proofs()` makes the medium `//scripts:composed_workflows_test`, which runs `--cases readers,upgrade`.
 A proof that uses the checkout's Dispatch CLI (`cli = True`) takes its script's arguments in `args`.
 For the `upgrade` case, `composed_upgrade` (`lib/composed-upgrade.bzl`) builds each pinned writer from its release's source and the candidate's client tree, legion and legiond.
 The candidate numbers its contract entries in the order of `owner_order.txt`, which holds main's whole merge order up to the newest writer, so the writers and the candidate number those entries alike.

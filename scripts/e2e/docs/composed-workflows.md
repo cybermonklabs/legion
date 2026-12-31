@@ -4,8 +4,7 @@ This driver exercises composed workflows through real Dispatch, the full daemon,
 The default selects the available `readers` case.
 The `upgrade` case checks task import on databases written by `legion-v34.1.0` and `legion-v35.2.2`.
 
-`//scripts:composed_workflows_test` runs the `readers` case.
-`//scripts:composed_workflows_upgrade_test` runs `--cases upgrade --seed writers` on x86_64 for Oh My Pi.
+`//scripts:composed_workflows_test` runs `--cases readers,upgrade` on x86_64 for Oh My Pi: the `readers` case, then the `upgrade` case.
 The reader build takes the earlier server, CLI and daemon reader from one pinned archive and its frozen dependencies.
 The upgrade build compiles each writer from its release's pinned source, module proxy and order stamp ([scripts/e2e/lib/composed-upgrade.bzl](../lib/composed-upgrade.bzl)).
 It packs each writer's own pi-envoy and pi-legion with that release's frozen lockfile: that one action downloads the locked Bun packages, as the release source's own fetch does.
@@ -52,8 +51,8 @@ The separate open-child probe checks the earlier transitions and records verifie
 The fixture holds the worker's scope stop after Dispatch closes the grant, and the still-live worker sends a fresh report in that window.
 Dispatch must keep that report only as history and leave the current result unchanged.
 The case requires a durable end of the launch, the earlier accepted prerequisite report, and no replacement launch when the move is replayed.
-`launch-identity` makes GitHub's answers for the repository and for the pull request name different repositories while the first launch is confirmed.
-The launch must wait with its event settled and no process, then start once at the pull request's head when the answers agree, with no event of the issue in between.
+`launch-identity` confirms a launch using the recorded pull request event while GitHub would give a different repository ID.
+It checks that Dispatch stores the event's repository ID, pull request ID and head, that a single worker starts, and that its report is accepted.
 `review-pass-first` checks that an authored failure returns work to the implementer even after a GitHub approval.
 `review-pass-merge-only` checks that merge-only checks can remain pending while the authored pass releases owner acceptance.
 `review-pass-ci-ok` and `review-pass-ci-ok-after-merge` require the same authored pass to stand only after `ci-ok` succeeds, including when the pull request has already merged.
@@ -172,6 +171,7 @@ bash scripts/e2e/composed-workflows.sh --cases upgrade --seed writers --evidence
 ```
 
 Each release's writer populates its own databases and runs an implementer in Oh My Pi.
+The two releases run at the same time, each with its own broker, databases and daemons, and `upgrade-exit.tsv` records each release's exit status.
 The candidate retains the running pane and receives its legacy report during the import.
 The test stops the candidate daemon at the Dispatch import transaction's commit, at the committed import reply, and at the committed report reply.
 It reads the original worker's workspace path from the process and checks the same directory and report identity after recovery.

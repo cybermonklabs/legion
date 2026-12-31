@@ -48,7 +48,7 @@ _ENVOY_COMMANDS = {
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, part = None, args = [], name = None, **kwargs):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, part = None, args = [], **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     Args:
@@ -63,7 +63,6 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       cli: run the checkout's Dispatch CLI with the declared Bun install.
       part: one part of a script that can run directly from the read-only runfiles.
       args: the entry script's arguments, for a proof that uses the checkout's CLI.
-      name: a target name when more than one test runs the same script.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -81,9 +80,8 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         "//:go_work",
         "//scripts/e2e/lib:reads_live_daemon_proof",
     ] + [_ENVOY_COMMANDS[variable] for variable in envoy] + data
-    if name == None:
-        name = script[:-len(".sh")] + ("_" + part if part else "")
-        name = name.replace("-", "_") + "_test"
+    name = script[:-len(".sh")] + ("_" + part if part else "")
+    name = name.replace("-", "_") + "_test"
     tools = ["jj", "loopback_libpq"] + tools
     if cli:
         if part:
@@ -183,34 +181,23 @@ def live_proofs():
             tools = ["gh", "git", "tmux"],
         )
     composed_readers(dispatch_release_recipe("dispatch_composed_source"))
-    daemon_proof_test(
-        script = "composed-workflows.sh",
-        size = "medium",
-        deadline = _DEADLINES["medium"],
-        envoy = ["LEGION_TEST_BUILD_DISPATCH"],
-        tools = ["gh", "git", "jq", "tmux"],
-        data = [
-            ":composed_previous",
-            "//scripts/e2e/lib:target_go",
-        ],
-        env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")},
-        cli = True,
-    )
     upgrade = composed_upgrade(
         name = "composed_upgrade",
         recipes = {writer.repository: dispatch_release_recipe(writer.repository) for writer in UPGRADE_WRITERS},
     )
     daemon_proof_test(
-        name = "composed_workflows_upgrade_test",
         script = "composed-workflows.sh",
-        size = "large",
-        deadline = _DEADLINES["large"],
+        size = "medium",
+        deadline = _DEADLINES["medium"],
         envoy = ["LEGION_TEST_BUILD_DISPATCH"],
         tools = ["gh", "git", "jq", "omp", "tmux"],
-        data = upgrade.data,
-        env = upgrade.env,
+        data = [
+            ":composed_previous",
+            "//scripts/e2e/lib:target_go",
+        ] + upgrade.data,
+        env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")} | upgrade.env,
         cli = True,
-        args = ["--cases", "upgrade", "--seed", "writers"],
+        args = ["--cases", "readers,upgrade"],
         tags = ["x86_64"],
     )
     fixture_proof_test(
