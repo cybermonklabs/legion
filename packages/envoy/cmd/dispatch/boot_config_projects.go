@@ -15,6 +15,7 @@ type projectsBootConfig struct {
 	Admins                   []string
 	AccessAccounts           []core.ServiceSubject
 	PrivacyStores            core.PrivacyStores
+	PrivateSwitch            []string
 	ProjectRepositoryReaders []core.ServiceSubject
 	SessionMoveConsumers     []core.ServiceSubject
 	ExclusionRosterReaders   map[string]string
@@ -81,6 +82,13 @@ func collectBootProjectsFeatures(env settingValues, boot bootConfig, issuersJudg
 	problems.invalid("DISPATCH_ACCESS_ACCOUNTS", err)
 	boot.PrivacyStores, err = privacyStores(env.get(privacyStoresSetting), boot.OIDCIssuers, issuersJudged)
 	problems.invalid(privacyStoresSetting, err)
+	boot.PrivateSwitch, err = projectKeyList(env, "DISPATCH_PRIVATE_SWITCH")
+	problems.invalid("DISPATCH_PRIVATE_SWITCH", err)
+	if len(boot.PrivateSwitch) > 0 && boot.NATSCredential.StaticUser() {
+		seed := boot.NATSCredential.SeedVariable
+		problems.group("conflict", fmt.Errorf("DISPATCH_PRIVATE_SWITCH names a project, and %s makes Dispatch a static NATS user, whose grant writes no list of private projects for Envoy", seed),
+			"DISPATCH_PRIVATE_SWITCH", seed)
+	}
 	boot.ExclusionRosterReaders, err = exclusionRosterReaders(env.get("DISPATCH_EXCLUSION_ROSTER_READERS"))
 	problems.invalid("DISPATCH_EXCLUSION_ROSTER_READERS", err)
 	return boot
