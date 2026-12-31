@@ -81,7 +81,7 @@ func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (iss
 }
 
 var enqueueIssue = `with body as materialized (
-	select issue_embedding_text(m.title, case when t.mark_id is not null then t.markdown else ` + versions.TextOf("v") + ` end) as text
+	select issue_embedding_text(m.title, ` + versions.TextOf("v") + `) as text
 	from search_upkeep_marks m
 	left join search_upkeep_mark_texts t on t.mark_id = m.id
 	left join artifact_versions v on v.id = m.version_id
