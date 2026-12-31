@@ -181,7 +181,7 @@ func TestOnBoundsCarriesEverySetting(t *testing.T) {
 	}
 	fields := reflect.TypeFor[Store]()
 	for i := range fields.NumField() {
-		if name := fields.Field(i).Name; !slices.Contains([]string{"Pool", "storeSettings", "system", "ranking", "owable", "searchItemsQueueRows", "recipientsCatchUp"}, name) {
+		if name := fields.Field(i).Name; !slices.Contains([]string{"Pool", "storeSettings", "system", "ranking", "owable", "searchItemsQueueRows", "searchItemsQueueFiles", "searchItemsQueueFilesFirst", "recipientsCatchUp", "processNamed", "processName"}, name) {
 			t.Errorf("Store holds %s, which onBounds does not carry: put it in storeSettings, or carry it in onBounds and check it here", name)
 		}
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -29,9 +30,12 @@ func connectDispatchPublisher(t *testing.T, server, via string, extra ...envoybu
 	t.Helper()
 	envoybustest.ProvisionStream(t, []string{server}, testnatsstream.Settings{})
 	logged := &logtest.Buffer{}
-	options := append([]envoybustest.ConnectOption{envoybustest.WithEnvironment(bootEnvironment(nil).lookup), envoybustest.WithName("dispatch")}, extra...)
-	options = append(options, envoybustest.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))
-	client, err := envoybustest.Connect([]string{via}, serverClient(options...)...)
+	options, err := serverClient("dispatch", bootEnvironment(nil).lookup, natscred.Credential{},
+		append(extra, envoybustest.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := envoybustest.Connect([]string{via}, options...)
 	if err != nil {
 		t.Fatalf("connect Dispatch's publisher: %v", err)
 	}
@@ -63,7 +67,7 @@ func TestDispatchNATSExitCloseWhileWriteStalls(t *testing.T) {
 			} else {
 				env := bootEnvironment(nil)
 				var err error
-				conn, err = envoybustest.Dial("dispatch-agent-stream", []string{hold.URL()}, env.lookup, serverBus()...)
+				conn, err = dialAgentStream([]string{hold.URL()}, env.lookup, natscred.Credential{})
 				if err != nil {
 					t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
 				}
