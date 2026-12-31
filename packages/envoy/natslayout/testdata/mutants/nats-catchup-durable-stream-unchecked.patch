@@ -4,8 +4,8 @@
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/another-streams-ack
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
-@@ -123,7 +123,7 @@
- 			return fmt.Errorf("natslayout: the catch-up storage call %s of %s is a direct get of %s", c.Call, c.Target, topology.ControlStream)
+@@ -107,7 +107,7 @@
+ 			return fmt.Errorf("natslayout: the catch-up storage call %s is no read of %s, whose records the move tool alone writes", c.Call, c.Target)
  		}
  		if strings.HasPrefix(c.Call, jsAPI) || strings.HasPrefix(c.Call, jsAck) {
 -			if stream, consumer := jsNames(c.Call); stream != target.stream || (target.durable != "" && consumer != target.durable) {

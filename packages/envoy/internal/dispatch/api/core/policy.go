@@ -31,7 +31,7 @@ type Policy struct {
 	IDs                     *IDRoute
 	HidesRow                func(id string) error
 	ApproveOnly             bool
-	ApproveState            string
+	ApproveStates           []string
 	ApproveApprovalAsks     bool
 	Delegation              DelegationWrite
 	DelegationState         string
@@ -101,9 +101,13 @@ const (
 
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
 // project-free credential calls only the GET routes that state one and the caller-introspection
-// routes, and the limited-token gate answers it 401 on every other route.
+// routes, and the limited-token gate answers it 401 on every other route. On a route whose query
+// the /api/v2 decoder reads, Queries holds each whole query the judge may send, as url.Values
+// encodes what the decoder read of it and "" for none. The judge is answered 401 on any other
+// query there, because a query key can name another document or ask for more of an issue or an ask.
 type JudgeAdmission struct {
-	Slug string
+	Slug    string
+	Queries []string
 }
 
 // WithDefaults is p with each field it leaves at its zero value taken from defaults.
@@ -134,7 +138,9 @@ func (row RouteRow) policy() Policy {
 		DataChecks: row.DataChecks, Freshness: row.Freshness, Deadline: row.Deadline,
 		StatusChangeForm: row.StatusChangeForm,
 		RefusesCut:       row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
-		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
+		AbsentFields: row.AbsentFields,
+		ApproveOnly:  row.ApproveOnly, ApproveStates: row.ApproveStates, ApproveApprovalAsks: row.ApproveApprovalAsks,
+		Delegation: row.Delegation, DelegationState: row.DelegationState, DelegationRead: row.DelegationRead,
 		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
 		TargetsPathIssue: row.TargetsPathIssue, SendsOnLaterPost: row.SendsOnLaterPost, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 	}

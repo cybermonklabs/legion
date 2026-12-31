@@ -218,6 +218,12 @@ test("a connection closed for good between a /clear's deregistration and its reg
   }
   const reopened = Promise.withResolvers<void>()
   const registered: string[] = []
+  const stores = new Map<string, SavingStore>()
+  const storeOf = (sessionId: string): SavingStore => {
+    const store = stores.get(sessionId) ?? new SavingStore(sessionId, true)
+    stores.set(sessionId, store)
+    return store
+  }
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: first,
@@ -225,6 +231,10 @@ test("a connection closed for good between a /clear's deregistration and its reg
       notifier,
       heartbeatMs: 25,
       handoffPid: 779,
+      hostRecords: {
+        file: (sessionId) => join(directory, `${sessionId}.records`),
+        open: (request) => storeOf(request.binding.sessionId).open(request),
+      },
       reopen: async () => {
         await reopened.promise
         return { connection: second, followSession: follow(second, "second") }
@@ -283,6 +293,67 @@ test("a connection closed for good between a /clear's deregistration and its reg
     await session.shutdown()
   }
 }, 30_000)
+
+test.each([
+  ["that it touches hears of it once, and once of its end", true],
+  ["that it does not touch hears nothing of it", false],
+] as const)(
+  "after a /clear in an outage, a next session %s",
+  async (_, isTouched) => {
+    useRowGuard(30_000)
+    jest.useFakeTimers()
+    const SESSION = "ses_outage_left"
+    const NEXT = "ses_outage_next"
+    const directory = scratchState()
+    const handoff = sessionHandoffFile(directory, 783)
+    await writeSessionHandoff(handoff, SESSION)
+    const notifier = new FakeNotifier()
+    const refused = new Set<string>()
+    const registered: string[] = []
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection: new FakeNats(),
+        notifier,
+        heartbeatMs: 25,
+        handoffPid: 783,
+        client: recordingClient([], {
+          subscribe: async ({ sessionID }) => {
+            registered.push(sessionID)
+            if (refused.has(sessionID)) throw new Error("the listener gives no consumer")
+            return noInterest(sessionID)
+          },
+        }),
+      }),
+    )
+    const told = () =>
+      ["unavailable", "restored"].map((word) => notices(notifier, `Envoy inbound ${word}`).length)
+    const passes = (what: string, isOver: () => boolean) =>
+      turnsUntil(what, isOver, {
+        each: () => jest.advanceTimersByTime(1),
+        state: () => JSON.stringify({ told: told(), registered }),
+      })
+    const registersAgain = async (): Promise<void> => {
+      const before = registered.length
+      await passes("two more registrations", () => registered.length >= before + 2)
+    }
+    try {
+      refused.add(SESSION)
+      if (isTouched) refused.add(NEXT)
+      await passes("the first session to hear of the outage", () => told()[0] === 1)
+      await writeSessionHandoff(handoff, NEXT)
+      await passes("the next session's registration", () => registered.includes(NEXT))
+      await registersAgain()
+      expect(told()).toEqual([isTouched ? 2 : 1, 0])
+
+      refused.clear()
+      await registersAgain()
+      expect(told()).toEqual(isTouched ? [2, 1] : [1, 0])
+    } finally {
+      await session.shutdown()
+    }
+  },
+  30_000,
+)
 
 const WINDOW_ROW_MS = 30_000
 
@@ -579,6 +650,7 @@ class SavingStore {
       findRepeat: absent,
       confirmRow: absent,
       prepareCard: async (_identity, content) => ({ kind: "found", value: content }),
+      appendIf: async () => ({ kind: "refused" }),
       append: async (_binding, batch) => {
         if (!this.answers) {
           this.refusals += 1

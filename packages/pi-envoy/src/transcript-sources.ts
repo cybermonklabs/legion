@@ -7,6 +7,7 @@ import {
   transcriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { settledWithin } from "@legion/envoy-client/registration-lane";
 import { customData } from "@legion/pi-shared/custom-entry";
 import { grownFold } from "@legion/pi-shared/grown-fold";
@@ -49,7 +50,9 @@ const HeaderSchema = z.object({
   parentSession: z.string().optional(),
   seanceSource: z.string().optional(),
 });
-const HeadSchema = z.union([HeaderSchema, z.object({ type: z.literal("title") })]);
+const HeadSchema = /* @__PURE__ */ lazySchema("HeadSchema", () =>
+  z.union([HeaderSchema, z.object({ type: z.literal("title") })])
+);
 type Header = z.infer<typeof HeaderSchema>;
 
 export interface TranscriptSourcesOptions {
