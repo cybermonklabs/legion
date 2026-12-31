@@ -9,7 +9,7 @@ var AnswerReplyForTest = answerReply
 
 var InboxReadReplyThreadsForTest = inboxReadReplyThreads
 
-var InboxRestoreAgentThreadsForTest = inboxRestoreAgentThreads.every
+var InboxRestoreAgentThreadsForTest = inboxRestoreAgentThreads
 
 var InboxRestoreReplyThreadsForTest = inboxRestoreReplyThreads
 
