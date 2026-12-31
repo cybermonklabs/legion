@@ -387,16 +387,18 @@ func (d *nativeProductionLaunchDispatch) ConfirmTaskLaunch(_ context.Context, is
 }
 
 type heldRoundStart struct {
-	w       *workflowRuntime
-	r       *issueRig
-	st      *store.Store
-	pods    *heldTaskStartRuntime
-	m       *supervise.Machine
-	held    store.SavedTaskLaunch
-	task    string
-	round   string
-	offered chan error
-	asked   chan supervise.Claim
+	w        *workflowRuntime
+	r        *issueRig
+	st       *store.Store
+	pods     *heldTaskStartRuntime
+	m        *supervise.Machine
+	held     store.SavedTaskLaunch
+	task     string
+	round    string
+	offered  chan error
+	asked    chan supervise.Claim
+	snapshot dispatch.WorkflowSnapshot
+	slot     dispatch.WorkflowTaskSlot
 }
 
 func startHeldForItsPodsRound(t *testing.T) *heldRoundStart {
@@ -476,7 +478,8 @@ func startHeldForItsPodsRound(t *testing.T) *heldRoundStart {
 	if c := m.View().Claim; c.UpdateRound != round {
 		t.Fatalf("premise: the held claim %s is in update round %q, want %s", held.Claim, c.UpdateRound, round)
 	}
-	return &heldRoundStart{w: w, r: r, st: st, pods: pods, m: m, held: held, task: task, round: round, offered: offered, asked: asked}
+	return &heldRoundStart{w: w, r: r, st: st, pods: pods, m: m, held: held, task: task, round: round, offered: offered, asked: asked,
+		snapshot: snapshot, slot: slot}
 }
 
 func TestANativeTaskStartHeldForItsPodsRoundIsNotReadWhileTheRoundIsOpen(t *testing.T) {
@@ -485,6 +488,25 @@ func TestANativeTaskStartHeldForItsPodsRoundIsNotReadWhileTheRoundIsOpen(t *test
 	if owes := h.w.taskIssues.owesRetry(); owes || len(h.asked) != 0 || len(h.offered) != 0 {
 		t.Fatalf("while update round %s is open on claim %s, its held start of task %s owes a read again %t, asked for issue %s %d times and was read %d times; want none, since only the round's end lets the start go",
 			h.round, h.held.Claim, h.task, owes, custodyTestIssue, len(h.asked), len(h.offered))
+	}
+}
+
+func TestANativeTaskStartHeldForItsPodsRoundIsNotTriedAgainByAReadWhileTheRoundIsOpen(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := startHeldForItsPodsRound(t)
+	before := h.m.View().Claim
+	for read := range 3 {
+		if err := h.w.launchSelectedTask(ctx, h.snapshot, h.slot); err != nil {
+			t.Fatalf("read %d of issue %s while update round %s is open: %v", read+1, custodyTestIssue, h.round, err)
+		}
+	}
+	after := h.m.View().Claim
+	if after.Generation != before.Generation || after.State != supervise.StateQueued || after.UpdateRound != h.round ||
+		after.Locator != nil || after.Budgets.LaunchFailures != 0 || after.AwaitsPod == nil || after.AwaitsPod.Sandbox == nil ||
+		after.AwaitsPod.Sandbox.PodUID != oldProductionPod {
+		t.Fatalf("three reads of issue %s while update round %s is open moved the held start of task %s from generation %d to %d, state %s, round %q, %d launch failures, awaiting pod %+v; want it held at generation %d, queued and uncharged for the round's end",
+			custodyTestIssue, h.round, h.task, before.Generation, after.Generation, after.State, after.UpdateRound, after.Budgets.LaunchFailures, after.AwaitsPod, before.Generation)
 	}
 }
 
