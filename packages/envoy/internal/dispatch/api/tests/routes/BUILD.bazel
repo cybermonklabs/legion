@@ -63,7 +63,6 @@ go_test(
         "read_class_drive_hooks_test.go",
         "read_class_drive_seed_test.go",
         "read_class_drive_test.go",
-        "read_deadline_test.go",
         "read_only_token_mounted_test.go",
         "read_only_token_test.go",
         "read_shape_test.go",

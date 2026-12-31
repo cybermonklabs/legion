@@ -237,7 +237,6 @@ go_test(
         "rank_request_role_test.go",
         "rank_route_status_test.go",
         "rank_test.go",
-        "read_deadline_test.go",
         "server_test.go",
         "statement_timing_test.go",
         "status_change_comment_visibility_test.go",

@@ -361,14 +361,14 @@ func TestASnippetReadWhoseTokenRefreshOutlivesTheDefaultSendsItsLines(t *testing
 	takes := apitest.AlmostDeclaredFor(githuboauth.Timeout)
 	rig.github.Slow(clock, "/login/oauth/access_token", takes)
 	release := apitest.HoldLock(t, rig.database, `select from github_connections for update`)
-	request := apitest.NewDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), nil, "alice")
+	request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12), nil, "alice")
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.ReadOnClock(rig.handlers[0], clock, request) }()
 	apitest.WaitForLockWait(t, rig.database, "%set refresh_claimant%", answered)
 	clock.Advance(takes)
 	release()
-	answer, _ := snippetAnswer(t, apitest.AwaitAnswer(t, answered, "the snippet whose token was refreshed"))
-	requireLines(t, answer, snippetCommit, 10, 12)
+	answer, _ := testserver.SnippetAnswer(t, apitest.AwaitAnswer(t, answered, "the snippet whose token was refreshed"))
+	requireLines(t, answer, apitest.SnippetCommit, 10, 12)
 }
 
 func TestASnippetReadThatTheReadDeadlineEndsWritesNoWarnLine(t *testing.T) {
@@ -379,7 +379,7 @@ func TestASnippetReadThatTheReadDeadlineEndsWritesNoWarnLine(t *testing.T) {
 	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
 	clock := clocktest.New(time.Now())
-	request := apitest.NewDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), nil, "alice")
+	request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12), nil, "alice")
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.ReadOnClock(rig.handlers[0], clock, request) }()
 	testwait.Receive(t, "GitHub's read of the snippet's file", arrived)
@@ -394,16 +394,16 @@ func TestEachRecheckOfASnippetsAuthorityHasItsWholeBound(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PRIVATE")
 	rig.Connect(t, "alice", 10)
-	answer, _ := snippetAnswer(t, rig.response(t, 0, "alice", snippetCommit, "main.go"))
-	requireLines(t, answer, snippetCommit, 10, 12)
+	answer, _ := testserver.SnippetAnswer(t, rig.response(t, 0, "alice", apitest.SnippetCommit, "main.go"))
+	requireLines(t, answer, apitest.SnippetCommit, 10, 12)
 	apitest.SeedExec(t, rig.database, "expired visibility", `update github_repository_visibility set validated_at = now() - interval '25 hours'`)
 	apitest.SeedExec(t, rig.database, "expired proof", `update github_reader_proofs set validated_at = now() - interval '25 hours'`)
 	clock := clocktest.New(time.Now())
 	rig.github.Slow(clock, "/graphql", apitest.AlmostDeclaredFor(store.GitHubSnippetReadTimeout))
 	before := rig.github.Count()
-	request := apitest.NewDispatchRequest(t, http.MethodGet, snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), nil, "alice")
-	answer, _ = snippetAnswer(t, apitest.ReadOnClock(rig.handlers[0], clock, request))
-	requireLines(t, answer, snippetCommit, 10, 12)
+	request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12), nil, "alice")
+	answer, _ = testserver.SnippetAnswer(t, apitest.ReadOnClock(rig.handlers[0], clock, request))
+	requireLines(t, answer, apitest.SnippetCommit, 10, 12)
 	if got := rig.github.Count() - before; got != 2 {
 		t.Errorf("the read asked GitHub %d times, want one recheck of the visibility and one of the proof", got)
 	}

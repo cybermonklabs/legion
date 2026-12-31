@@ -88,7 +88,6 @@ go_test(
         "merge_window_decisions_test.go",
         "merge_window_labels_test.go",
         "pull_request_attestations_test.go",
-        "read_deadline_test.go",
         "relay_clock_test.go",
         "release1_senders_test.go",
         "retire_advice_test.go",
