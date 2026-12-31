@@ -4542,11 +4542,11 @@ the comment on an event with a failed try says that Dispatch does not know wheth
 event that is released at once counts a try all the same where the role service's answer was lost, as
 when Dispatch stops while the copy is on its way.
 
-Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event
-back. Dispatch measures no send that it hands to the role sender: the answer `too_large` alone says
-that one is too large. An event's copy then goes once more with its payload left out, under the same id,
-and only a refusal of that copy ends it; a post ends. An event of the controller feed goes to a
-running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
+Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event back.
+The role sender measures each send before it leaves, with 8 KiB free for the origin header (`RoleSender.encode`), and answers `too_large` for one that does not fit, as the role service does for one that is too large for it.
+Nothing of that send was stored.
+So a post or an event's copy goes once more with its payload left out, under the same id, and only the answer to that copy counts.
+An event of the controller feed goes to a running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a
