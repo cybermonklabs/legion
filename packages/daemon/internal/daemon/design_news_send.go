@@ -73,7 +73,11 @@ func renderNews(ctx context.Context, tx pgx.Tx, records record.Store, steps []re
 			body, round = cut, sentences
 		}
 	}
-	rendered := renderedNews{task: paragraphs(body, sent.text) + round, says: sent.says, dropped: sent.dropped}
+	texts := []string{body}
+	for _, news := range sent.news {
+		texts = append(texts, workflow.RenderNews(news))
+	}
+	rendered := renderedNews{task: paragraphs(texts...) + round, says: sent.says, dropped: sent.dropped}
 	switch {
 	case sent.kept.Empty():
 	case encoded != nil && !sent.rewritten && len(sent.kept.Items) == len(carried.Items) &&
@@ -88,7 +92,7 @@ func renderNews(ctx context.Context, tx pgx.Tx, records record.Store, steps []re
 }
 
 type newsAtSend struct {
-	text      string
+	news      []workflow.News
 	kept      record.DeliveryNews
 	says      bool
 	rewritten bool
@@ -210,7 +214,6 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 	}
 	sent := newsAtSend{kept: record.DeliveryNews{Task: carried.Task}}
 	keep := map[int]bool{}
-	var texts []string
 	for _, heard := range listened {
 		standing := heard.issue.Phase
 		if heard.listener.audience == record.AudienceHolder {
@@ -243,7 +246,7 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 			continue
 		}
 		sent.says = sent.says || len(news.Items) > 0 || (heard.opening != nil && !heard.opening.Closed)
-		texts = append(texts, workflow.RenderNews(news))
+		sent.news = append(sent.news, news)
 	}
 	for i, item := range items {
 		if keep[i] {
@@ -260,7 +263,6 @@ func readNewsAtSend(ctx context.Context, tx pgx.Tx, records record.Store, steps 
 			}
 		}
 	}
-	sent.text = paragraphs(texts...)
 	return sent, nil
 }
 

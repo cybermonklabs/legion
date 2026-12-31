@@ -3498,6 +3498,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		byCommand, typed := machine.TakesTasksByCommand(), task
 		if byCommand {
 			typed = nil
+		} else if payload.News && news.task == "" {
+			return wait.Errorf("the start of claim %s runs again, because the agent no longer gets its tasks by command", token)
 		}
 		if r.beforeStartRecord != nil {
 			r.beforeStartRecord(ctx, row)
@@ -4763,7 +4765,10 @@ func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, iss
 
 func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	roleRun record.Run, machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
-	byCommand := found && machine.TakesTasksByCommand()
+	byCommand := r.claimByCommand(supervise.Claim{Token: token, Role: payload.Role})
+	if found {
+		byCommand = machine.TakesTasksByCommand()
+	}
 	if payload.News {
 		entry, _, err := r.startEntry(ctx, issue, payload.Role, token)
 		if err != nil {
@@ -4784,7 +4789,12 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 	if !startCarriesNews(payload) || byCommand && !payload.News {
 		return startNews{task: payload.Task, roundNamed: payload.RoundNamed}, false, nil
 	}
-	if news, err = r.newsForStart(ctx, issue, payload, token); err != nil {
+	if byCommand {
+		news.says, err = r.startHasNews(ctx, issue, payload.Role, token)
+	} else {
+		news, err = r.newsForStart(ctx, issue, payload, token)
+	}
+	if err != nil {
 		return startNews{}, false, err
 	}
 	if payload.News && !news.says {

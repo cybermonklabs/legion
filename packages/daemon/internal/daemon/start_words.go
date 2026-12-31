@@ -119,8 +119,11 @@ func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseR
 // takesTasksByCommand answers from the record, because the look at the news holds the tree lock and may take no machine's.
 func (r *outbox) takesTasksByCommand(agent record.OwedHolder) bool {
 	held := agent.Run.Claim
-	return held != nil && r.supervisor != nil && r.supervisor.deps.TaskByCommand != nil &&
-		r.supervisor.deps.TaskByCommand(supervise.Claim{Token: agent.Token, Role: held.Role, Generation: held.Launch, Pending: held.Pending})
+	return held != nil && r.claimByCommand(supervise.Claim{Token: agent.Token, Role: held.Role, Generation: held.Launch, Pending: held.Pending})
+}
+
+func (r *outbox) claimByCommand(c supervise.Claim) bool {
+	return r.supervisor != nil && r.supervisor.deps.TaskByCommand != nil && r.supervisor.deps.TaskByCommand(c)
 }
 
 // waitingStarts says of the messages of an agent's starts, beside message row: whether one that carries news is not

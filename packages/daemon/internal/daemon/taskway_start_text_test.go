@@ -892,13 +892,83 @@ func (r *commandArchitect) readsChanges(changes record.DesignChanges) {
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error { return r.records.PutDesignChanges(ctx, tx, changes) })
 }
 
+func (r *commandArchitect) rests() {
+	r.t.Helper()
+	if err := r.architect().Handle(r.ctx, supervise.RequestEnd{Claim: r.token, Reason: "its turn is over"}); err != nil {
+		r.t.Fatalf("end the session of the architect: %v", err)
+	}
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.architect().Wait)
+}
+
+func newArchitectAtRest(t *testing.T) *commandArchitect {
+	t.Helper()
+	r := newCommandArchitect(t)
+	r.boardShows(answeredWait(r.root.Key))
+	r.takeTheImplementersTask()
+	r.startTheImplementersProcess()
+	r.changeTheDesign()
+	r.rests()
+	return r
+}
+
+func TestAStartByCommandWritesNoNewsItself(t *testing.T) {
+	t.Parallel()
+	r := newArchitectAtRest(t)
+	start := record.SuperviseRequest{Op: "start", Tree: r.root.Tree, Role: claim.RoleArchitect, Generation: r.root.Generation, News: true}
+	news, finished, err := r.runner.startNewsOf(r.ctx, record.OutboxRow{}, r.root, start, record.Run{}, r.architect(), true, r.token)
+	if err != nil || finished || !news.says || news.task != "" || news.news != nil {
+		t.Fatalf("a start of news by command has %+v, finished %t (%v); want that there is news, and no text of it", news, finished, err)
+	}
+	start.News, start.Entry, start.Task = false, 1, "Start the tree."
+	for _, byCommand := range []bool{false, true} {
+		r.sup.deps.TaskByCommand = func(supervise.Claim) bool { return byCommand }
+		news, finished, err := r.runner.startNewsOf(r.ctx, record.OutboxRow{}, r.root, start, record.Run{}, nil, false, r.token)
+		if err != nil || finished || (news.task == start.Task) != byCommand || (news.news == nil) != byCommand {
+			t.Fatalf("the first start of an agent, by command %t, has %+v, finished %t (%v); want its news in a typed task alone", byCommand, news, finished, err)
+		}
+	}
+}
+
+func TestNewsThatCannotBeToldYetStartsNobody(t *testing.T) {
+	t.Parallel()
+	r := newArchitectAtRest(t)
+	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-spec",
+			LatestVersion: 6, ApprovedVersion: new(6), ApprovedMark: record.EventMark{Seq: 40}, EverOpened: true})
+	})
+	id := r.architectStart(record.SuperviseRequest{News: true})
+	r.run(id)
+	wantRowDone(t, r.pool, id)
+	if state := r.architect().Claim().State; !supervise.RunsNothingState(state) {
+		t.Fatalf("a start for a version whose changes nobody has read made the agent %s, want it at rest", state)
+	}
+	r.replaceTheDesign(6)
+	r.gateMoves()
+	r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+	r.answerAs("ses-implementer")
+	r.runAll(record.OutboxKindAgentMessage)
+	oneMessage(t, r.sent, "ses-implementer", "Replacement design")
+}
+
+func TestAStartOfNewsWhoseAgentTurnsToTypedWordsRunsAgain(t *testing.T) {
+	t.Parallel()
+	r := newArchitectAtRest(t)
+	id := r.architectStart(record.SuperviseRequest{News: true})
+	r.typedAfter.Store(2)
+	r.run(id)
+	if _, kept, held := rowUnder(t, r.pool, id); !held || !strings.Contains(kept, "no longer gets its tasks by command") || r.architect().Claim().Pending != nil {
+		t.Fatalf("the start is held=%t (%q) and gave the task %+v, want it kept and nothing given", held, kept, r.architect().Claim().Pending)
+	}
+	r.run(id)
+	if given := r.architect().Claim().Pending; given == nil || !strings.Contains(given.Task, "Retry limits") {
+		t.Fatalf("the next try gave the task %+v, want the news in typed words", given)
+	}
+}
+
 func TestNewsStartsAnAgentAtRestThatAMessageWaitsFor(t *testing.T) {
 	t.Parallel()
 	r, id := newArchitectWithNews(t)
-	if err := r.architect().Handle(r.ctx, supervise.RequestEnd{Claim: r.token, Reason: "its turn is over"}); err != nil {
-		t.Fatalf("end the session of the architect: %v", err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", r.architect().Wait)
+	r.rests()
 	r.replaceTheDesign(6)
 	r.gateMoves()
 	r.runAll(record.OutboxKindAgentMessage, record.OutboxKindDesignChanges, record.OutboxKindSupervise)

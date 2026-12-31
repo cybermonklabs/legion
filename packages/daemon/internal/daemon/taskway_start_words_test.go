@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -54,7 +56,11 @@ type commandArchitect struct {
 	storedMessages
 	registry *taskway.Registry
 	ahead    time.Duration
+	// typedAfter turns the architect's next process to typed words: 0 leaves it alone, and n does it after n-1 answers.
+	typedAfter atomic.Int32
 }
+
+const aFactOfTheTree = "that is a fact of the same tree"
 
 func newCommandArchitect(t *testing.T) *commandArchitect {
 	t.Helper()
@@ -68,6 +74,13 @@ func newCommandArchitect(t *testing.T) *commandArchitect {
 		}
 		p.agentRuns.serve(taskway.NewAgents(), r.registry, rig.sup.post, rig.trees, time.Now, quietLogger())
 		rig.sup.deps.TaskByCommand = func(c supervise.Claim) bool {
+			switch left := r.typedAfter.Load(); left {
+			case 0:
+			case 1:
+				return false
+			default:
+				r.typedAfter.Store(left - 1)
+			}
 			return supervise.TaskByCommand(c, p.agentProgramRole(c.Role), p.agentRuns.ordered(c.Token, c.Generation))
 		}
 		checks := &workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, dispatchProject: heldTaskProject,
@@ -497,7 +510,7 @@ func TestTheTextOfAStartAndTheEndOfItsRowWaitForAPassBeforeTheirFirstRow(t *test
 	}{
 		"a message that tells of the design": {func(*commandArchitect) record.SuperviseRequest {
 			return record.SuperviseRequest{News: true}
-		}, true, []string{"under the tree lock"}},
+		}, true, []string{"under the tree lock", aFactOfTheTree}},
 		"a start that names a kept approval": {func(r *commandArchitect) record.SuperviseRequest {
 			r.owe(1)
 			r.keepTheApproval()
@@ -527,7 +540,13 @@ func TestTheTextOfAStartAndTheEndOfItsRowWaitForAPassBeforeTheirFirstRow(t *test
 					testwait.Returns(t, "the architect's machine's decisions in flight to end", r.architect().Wait)
 					writes = func() error { r.runner.settle(r.ctx, row, ended); return nil }
 				}
-				if err := duringAPass(t, r.pool, longPasses[held], writes); err != nil {
+				pass := longPasses[held]
+				if held == aFactOfTheTree {
+					pass = func(ctx context.Context, pool store.TxPool, write func(context.Context, pgx.Tx) error) error {
+						return store.TransactScoped(ctx, pool, held, treelock.ForTrees(r.root.Tree), write)
+					}
+				}
+				if err := duringAPass(t, r.pool, pass, writes); err != nil {
 					t.Fatalf("write the text or the end of the row: %v", err)
 				}
 				if told := r.toldVersion(); (told == 5) != tc.message {
