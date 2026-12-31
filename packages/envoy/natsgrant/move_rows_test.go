@@ -84,22 +84,30 @@ func TestGlobalSourceMoveRowsAreTheAdditions(t *testing.T) {
 
 // No grant this package builds but the held operator's publishes a moved store's row: neither the
 // operator's released or prepared grant, nor a phase outside the three, nor any other grant of
-// the table, judged by nats-server's matcher on a subject each row matches.
+// the table, judged by nats-server's matcher on a subject each row matches. The one exception is the
+// delete of the role-lease bucket and that of the outcomes bucket, two of the role service's stores
+// (natsgrant.RoleServiceStores), which the operator's released and prepared grants hold too, and no
+// other grant.
 func TestTheMovedStoreRowsAreHeldOnly(t *testing.T) {
 	t.Parallel()
 	grants := grantTable(t)
 	grants["Operator(paused)"] = natsgrant.Operator("paused")
+	outsideTheHold := map[string][]string{
+		"$JS.API.STREAM.DELETE.KV_envoy_role_leases":   {"Operator(released)", "Operator(prepare)"},
+		"$JS.API.STREAM.DELETE.KV_envoy_role_outcomes": {"Operator(released)", "Operator(prepare)"},
+	}
 	for _, store := range movedStores {
 		t.Run(store, func(t *testing.T) {
 			t.Parallel()
 			rows := slices.Concat(natsgrant.MoveSourceRows(store), natsgrant.MoveDestinationRows(store), natsgrant.GlobalSourceMoveRows([]string{store}))
-			for name, grant := range grants {
-				if heldOperator(name) {
-					continue
+			for _, row := range rows {
+				var publishers []string
+				for name, grant := range grants {
+					if !heldOperator(name) && serverPublishes(grant, literal(row)) {
+						publishers = append(publishers, name)
+					}
 				}
-				for _, row := range rows {
-					require.False(t, serverPublishes(grant, literal(row)), "%s publishes %s's move row %q", name, store, row)
-				}
+				require.ElementsMatch(t, outsideTheHold[row], publishers, "the grants outside a hold that publish %s's move row %q", store, row)
 			}
 		})
 	}
