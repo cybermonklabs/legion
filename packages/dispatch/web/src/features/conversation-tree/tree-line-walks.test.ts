@@ -109,6 +109,13 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
+function sentWords({ body, ops = [], question }: SentBody): Partial<Record<Field, string>> {
+  return {
+    negative: ops.find((op) => op.fields !== undefined)?.fields?.negative_control,
+    text: body ?? question ?? ops.find((op) => op.text !== undefined)?.text,
+  };
+}
+
 function asSent(words: LineWords): string {
   return JSON.stringify([words.text.trim(), (words.negative ?? "").trim()]);
 }
@@ -133,6 +140,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
   const rows: Row[] = [];
   const landed = { negative: new Set<string>(), text: new Set<string>(), whole: new Set<string>() };
   const typed = { negative: new Set<string>(), text: new Set<string>() };
+  const unanswered = { negative: new Set<string>(), text: new Set<string>() };
   const applied = new Map<string, unknown>();
   const sentAs = new Map<string, string>();
   const flights: Flight[] = [];
@@ -263,8 +271,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     if (applied.has(key)) return { answer: applied.get(key) };
     const body = request.body as SentBody;
     const ops = body.ops ?? [];
-    const text = body.body ?? body.question ?? ops.find((op) => op.text !== undefined)?.text;
-    const negative = ops.find((op) => op.fields !== undefined)?.fields?.negative_control;
+    const { negative, text } = sentWords(body);
     if (request.method === "POST" && (!isNode || ops[0]?.op === "create")) {
       if (landed.whole.has(asSent({ negative, text: text ?? "" }))) {
         faults.push("the same words were written as a second row");
@@ -293,7 +300,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
           "words refused as changed meanwhile replaced another person's, and nobody had changed them"
         );
       }
-      if (row.typedBefore.get(field) === words.trim()) {
+      if (row.typedBefore.get(field) === words.trim() && !unanswered[field].has(row[field])) {
         faults.push("words typed before somebody else's change replaced it");
       }
       row.unseen.delete(field);
@@ -315,6 +322,13 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     const flight = flights.shift();
     if (flight === undefined) return;
     const outcome = outcomeOf(flight);
+    const isAnswered = !("error" in outcome) || outcome.error instanceof ApiError;
+    for (const field of FIELDS) {
+      const words = sentWords(flight.request.body as SentBody)[field];
+      if (words === undefined) continue;
+      if (isAnswered) unanswered[field].delete(words);
+      else unanswered[field].add(words);
+    }
     if (!("error" in outcome)) refused = undefined;
     else if (outcome.error instanceof ApiError && outcome.error.code !== "KEY_COMMITTED") {
       const line = lineNow();
@@ -384,8 +398,13 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       store.leave(key);
       const line = lineNow();
       if (clashWhileOpen && line?.failed === TREE_WORDS.notes.textChanged) {
-        for (const field of FIELDS) clashed.set(field, (line[field] ?? "").trim());
+        for (const field of FIELDS) {
+          const words = (line[field] ?? "").trim();
+          clashed.set(field, words);
+          for (const row of rows) if (row.told.has(field)) row.told.set(field, words);
+        }
         chosen.clear();
+        refused = undefined;
       }
       clashWhileOpen = false;
       for (const field of chosen.keys()) due.add(field);
