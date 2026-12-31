@@ -12,7 +12,7 @@ import { COPY_TOKEN_ATTR, carriesCopyToken } from "./clipboard-html";
 import { uuidV4 } from "./editor/schema/uuid";
 import { isTheDocumentsOwn } from "./progressive-build";
 
-export interface OpenCut {
+export interface OwnCopy {
   readonly token: string;
   readonly copy: Fragment;
 }
@@ -24,18 +24,18 @@ export interface Arrival {
   readonly plain: boolean;
   readonly grid: boolean;
   readonly handle: boolean;
-  readonly cut: OpenCut | null;
-  readonly own: OpenCut | null;
+  readonly cut: OwnCopy | null;
+  readonly own: OwnCopy | null;
 }
 
 export interface Cut {
   readonly kind: "cut";
-  readonly cut: OpenCut;
+  readonly cut: OwnCopy;
 }
 
 export type Transfer = Arrival | Cut;
 
-const transferKey = new PluginKey<OpenCut | null>("proof-transfers");
+const transferKey = new PluginKey<OwnCopy | null>("proof-transfers");
 
 const transfers = new WeakMap<Transaction, Transfer>();
 
@@ -46,18 +46,6 @@ export function transferOf(tr: Transaction): Transfer | undefined {
 export function withTransfer(tr: Transaction, transfer: Transfer): Transaction {
   transfers.set(tr, transfer);
   return tr;
-}
-
-export function removedHolders<K>(
-  copied: Iterable<K>,
-  before: ReadonlyMap<K, number>,
-  after: ReadonlyMap<K, number>
-): Set<K> {
-  const removed = new Set<K>();
-  for (const key of copied) {
-    if ((before.get(key) ?? 0) > (after.get(key) ?? 0)) removed.add(key);
-  }
-  return removed;
 }
 
 const HANDLE_DROP: Arrival = {
@@ -89,13 +77,13 @@ export function pasteEventOf(
   return new page.ClipboardEvent("paste", { cancelable: true, clipboardData });
 }
 
-function namedIn(copy: OpenCut | null, html: string): OpenCut | null {
+function namedIn(copy: OwnCopy | null, html: string): OwnCopy | null {
   return copy !== null && html !== "" && carriesCopyToken(html, copy.token) ? copy : null;
 }
 
 interface Kept {
-  readonly spent: OpenCut | null;
-  readonly last: OpenCut | null;
+  readonly spent: OwnCopy | null;
+  readonly last: OwnCopy | null;
 }
 
 function namedOf({ spent, last }: Kept, html: string): Pick<Arrival, "cut" | "own"> {
@@ -196,18 +184,18 @@ export function handleDrop(view: EditorView): Arrival {
   return channels.get(view)?.handleDrop() ?? HANDLE_DROP;
 }
 
-export function createTransfersPlugin(): Plugin<OpenCut | null> {
+export function createTransfersPlugin(): Plugin<OwnCopy | null> {
   let editorView: EditorView | null = null;
-  let serialized: OpenCut | null = null;
-  let last: OpenCut | null = null;
+  let serialized: OwnCopy | null = null;
+  let last: OwnCopy | null = null;
   let copying = Fragment.empty;
-  const spentCuts = new WeakSet<OpenCut>();
+  const spentCuts = new WeakSet<OwnCopy>();
   let open: Open | null = null;
   let handling = false;
-  const handoffs = new WeakMap<Event, OpenCut>();
+  const handoffs = new WeakMap<Event, OwnCopy>();
   let taking: "copy" | "cut" | null = null;
 
-  const spend = (state: EditorState): OpenCut | null => {
+  const spend = (state: EditorState): OwnCopy | null => {
     const cut = transferKey.getState(state) ?? null;
     if (cut === null || spentCuts.has(cut)) return null;
     spentCuts.add(cut);
@@ -300,7 +288,7 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
     },
   } as unknown as DOMSerializer;
 
-  return new Plugin<OpenCut | null>({
+  return new Plugin<OwnCopy | null>({
     key: transferKey,
     state: {
       init: () => null,

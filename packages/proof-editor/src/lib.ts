@@ -638,9 +638,8 @@ async function theConstruction(
     .use(caretOnFocusPlugin)
     .use(breakBeforeTheLastKeymap)
     .use(recordMarkHistoryPlugin)
-    // A paste or a drop of a copy of a record's marked words brings its mark only where no other
-    // text carries it (./record-mark-copies.ts), and a paste during a composition goes in once it
-    // ends (./composition-paste.ts)
+    // ./record-mark-copies.ts decides whether a pasted or dropped copy of a record's marked words
+    // brings its mark, and a paste during a composition goes in once it ends (./composition-paste.ts)
     .use(recordMarkCopiesPlugin)
     .use(compositionPastePlugin)
     .use(editorHighlightsPlugin)

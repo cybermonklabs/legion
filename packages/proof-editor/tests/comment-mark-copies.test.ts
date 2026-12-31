@@ -552,6 +552,87 @@ describe("marked words put back", () => {
     });
   });
 
+  const GAMMA = { from: 12, to: 17 };
+
+  test.each(
+    [
+      {
+        act: ["Mod-z"],
+        cut: BETA_GAMMA,
+        marked: "beta gamma",
+        name: "the words cut, the cut undone, and pasted directly behind them",
+        paste: 17,
+        text: "Alpha beta gammabeta gamma.",
+      },
+      {
+        act: ["Mod-z"],
+        cut: BETA_GAMMA,
+        marked: "beta gamma",
+        name: "the words cut, the cut undone, and pasted directly before them",
+        paste: 7,
+        text: "Alpha beta gammabeta gamma.",
+      },
+      {
+        act: ["Mod-z"],
+        cut: GAMMA,
+        marked: "beta gamma",
+        name: "a part cut, the cut undone, and pasted directly behind the words",
+        paste: 17,
+        text: "Alpha beta gammagamma.",
+      },
+      {
+        act: ["Mod-z"],
+        cut: GAMMA,
+        marked: "beta gamma",
+        name: "a part cut, the cut undone, and pasted directly before the words",
+        paste: 7,
+        text: "Alpha gammabeta gamma.",
+      },
+      {
+        act: ["Mod-z", "delete the first marked letter"],
+        cut: BETA_GAMMA,
+        marked: "eta gamma",
+        name: "the words cut, the cut undone, one marked letter deleted, and pasted directly behind them",
+        paste: 16,
+        text: "Alpha eta gammabeta gamma.",
+      },
+      {
+        act: ["Mod-z", "delete the first marked letter"],
+        cut: GAMMA,
+        marked: "eta gamma",
+        name: "a part cut, the cut undone, one marked letter deleted, and pasted directly behind the words",
+        paste: 16,
+        text: "Alpha eta gammagamma.",
+      },
+      {
+        act: ["Mod-z", "Mod-Shift-z"],
+        cut: GAMMA,
+        marked: "beta ",
+        name: "a part cut, the cut undone and redone, and pasted back in place",
+        paste: 12,
+        text: "Alpha beta gamma.",
+      },
+    ].flatMap((row) => RECORDS.map((kind) => ({ ...row, kind, record: NAMED[kind] })))
+  )(
+    "$record: $name: the pasted text carries no mark",
+    async ({ act, cut, kind, marked, paste, text }) => {
+      await withEditor(DOCUMENT, ({ press, view }) => {
+        const id = KINDS[kind](view, BETA_GAMMA);
+        selectRange(view, cut.from, cut.to);
+        const clipboard = cutSelection(view);
+        for (const step of act) {
+          if (step.startsWith("Mod-")) press(step);
+          else view.dispatch(view.state.tr.delete(BETA_GAMMA.from, BETA_GAMMA.from + 1));
+        }
+        placeCaret(view, paste);
+        pasteEvent(view, clipboard);
+
+        expect(view.state.doc.child(0).textContent).toBe(text);
+        expect(spansOf(view.state.doc, id)).toEqual([marked]);
+      });
+    }
+  );
+
   test("a copy, then a drag that begins on other words: the copy pasted once its original is deleted carries the mark", async () => {
     await withEditor(DOCUMENT, ({ view }) => {
       const id = commentOn(view, BETA_GAMMA);

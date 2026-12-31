@@ -29,6 +29,12 @@ export function isADocumentLoad(transaction: Transaction): boolean {
   );
 }
 
+export function isAnUndoOrRedo(transaction: Transaction): boolean {
+  const root: Transaction = transaction.getMeta("appendedTransaction") ?? transaction;
+  const sync = root.getMeta(ySyncPluginKey) as { isUndoRedoOperation?: boolean } | undefined;
+  return isHistoryTransaction(root) || sync?.isUndoRedoOperation === true;
+}
+
 function tableLacksOnlyCells(table: ProseMirrorNode): boolean {
   const { problems } = TableMap.get(table);
   if (problems === null) return true;
@@ -149,11 +155,7 @@ function repairChangedTables(
   state: EditorState
 ): Transaction | undefined {
   if (before === state.doc) return undefined;
-  const undoesOrRedoes = transactions.some((transaction) => {
-    const root: Transaction = transaction.getMeta("appendedTransaction") ?? transaction;
-    const sync = root.getMeta(ySyncPluginKey) as { isUndoRedoOperation?: boolean } | undefined;
-    return isHistoryTransaction(root) || sync?.isUndoRedoOperation === true;
-  });
+  const undoesOrRedoes = transactions.some(isAnUndoOrRedo);
   let back: Mapping | undefined;
   let tr: Transaction | undefined;
   eachTableOfChangedDescendants(before, state.doc, 0, (table, pos) => {
