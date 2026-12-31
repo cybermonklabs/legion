@@ -1,0 +1,497 @@
+package gcp
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/pulumi/pulumi-go-provider/infer"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/internal/providers"
+	"github.com/sjawhar/envoy/internal/bus"
+)
+
+const googleSecretsBrokerType = "envoy-infra:gcp:SecretsBroker"
+
+const (
+	googleBrokerAPI          = 13380
+	googleBrokerProxy        = 13381
+	googleBrokerMetrics      = 13382
+	googleBrokerTLS          = 8443
+	googleBrokerReady        = "/healthz"
+	googleBrokerLive         = "/livez"
+	googleBrokerSignInPath   = "/var/run/secrets/broker-signin"
+	googleBrokerProfilesPath = "/etc/broker/profiles/profiles.json"
+	googleBrokerCAPath       = "/etc/broker/airlock-ca"
+	googleBrokerTokenPath    = "/var/run/broker-tokens"
+	googleBrokerDatabaseEnv  = "BROKER_DATABASE_URL"
+)
+
+// SecretsBrokerArgs configures Cipher on an existing GKE cluster.
+type SecretsBrokerArgs struct {
+	Project            string                     `pulumi:"project"`
+	ProjectNumber      string                     `pulumi:"projectNumber"`
+	Region             string                     `pulumi:"region"`
+	Namespace          string                     `pulumi:"namespace"`
+	ClusterName        string                     `pulumi:"clusterName"`
+	Image              string                     `pulumi:"image"`
+	CloudSqlProxyImage string                     `pulumi:"cloudSqlProxyImage"`
+	Hostname           string                     `pulumi:"hostname"`
+	SecretPrefix       string                     `pulumi:"secretPrefix"`
+	TLSSecretName      string                     `pulumi:"tlsSecretName"`
+	Database           *SecretsBrokerDatabaseArgs `pulumi:"database"`
+
+	ClusterLocation        string            `pulumi:"clusterLocation,optional"`
+	ExistingNamespace      bool              `pulumi:"existingNamespace,optional"`
+	Names                  map[string]string `pulumi:"names,optional"`
+	Adopt                  map[string]string `pulumi:"adopt,optional"`
+	Replicas               *int              `pulumi:"replicas,optional"`
+	PriorityClassName      string            `pulumi:"priorityClassName,optional"`
+	SecretProject          string            `pulumi:"secretProject,optional"`
+	SecretProjectNumber    string            `pulumi:"secretProjectNumber,optional"`
+	SecretAccessExclusions []string          `pulumi:"secretAccessExclusions,optional"`
+	SecretAccessCondition  string            `pulumi:"secretAccessCondition,optional"`
+	ExistingWorkloadGrants bool              `pulumi:"existingWorkloadGrants,optional"`
+	WorkloadPrincipalByUID bool              `pulumi:"workloadPrincipalByUid,optional"`
+	ExistingKMSKey         string            `pulumi:"existingKmsKey,optional"`
+	KMSKeyRingName         string            `pulumi:"kmsKeyRingName,optional"`
+	KMSKeyName             string            `pulumi:"kmsKeyName,optional"`
+
+	IngressClassName   string            `pulumi:"ingressClassName,optional"`
+	IngressNamespace   string            `pulumi:"ingressNamespace,optional"`
+	IngressCIDRs       []string          `pulumi:"ingressCidrs,optional"`
+	IngressAnnotations map[string]string `pulumi:"ingressAnnotations,optional"`
+	CertificateIssuer  string            `pulumi:"certificateIssuer,optional"`
+	PodTLSImage        string            `pulumi:"podTlsImage,optional"`
+	MetricsNamespaces  []string          `pulumi:"metricsNamespaces,optional"`
+	EgressCIDRs        []string          `pulumi:"egressCidrs,optional"`
+	BlockedCIDRs       []string          `pulumi:"blockedCidrs,optional"`
+	ProbeCAConfigMap   string            `pulumi:"probeCaConfigMap,optional"`
+
+	SignIn   *SecretsBrokerSignInArgs  `pulumi:"signIn,optional"`
+	Airlock  *SecretsBrokerAirlockArgs `pulumi:"airlock,optional"`
+	Settings *core.BrokerSettings      `pulumi:"settings,optional"`
+
+	KubernetesIssuer      string                         `pulumi:"kubernetesIssuer,optional"`
+	KubernetesAudience    string                         `pulumi:"kubernetesAudience,optional"`
+	GoogleIssuer          string                         `pulumi:"googleIssuer,optional"`
+	GoogleAudience        string                         `pulumi:"googleAudience,optional"`
+	MachineLoginURL       string                         `pulumi:"machineLoginUrl,optional"`
+	ProjectAccessURL      string                         `pulumi:"projectAccessUrl,optional"`
+	ProjectAccessAudience string                         `pulumi:"projectAccessAudience,optional"`
+	EnvoyURL              string                         `pulumi:"envoyUrl,optional"`
+	EnvoyAudience         string                         `pulumi:"envoyAudience,optional"`
+	RuntimeEnvironment    map[string]string              `pulumi:"runtimeEnvironment,optional"`
+	SecretMounts          []SecretsBrokerSecretMountArgs `pulumi:"secretMounts,optional"`
+	NotificationChannels  pulumi.StringArrayInput        `pulumi:"notificationChannels,optional"`
+}
+
+// SecretsBrokerDatabaseArgs configures the PostgreSQL instance, database and login.
+type SecretsBrokerDatabaseArgs struct {
+	InstanceName      string             `pulumi:"instanceName"`
+	Project           string             `pulumi:"project,optional"`
+	Region            string             `pulumi:"region,optional"`
+	Network           pulumi.StringInput `pulumi:"network,optional"`
+	PrivateAddress    pulumi.StringInput `pulumi:"privateAddress,optional"`
+	ExistingInstance  bool               `pulumi:"existingInstance,optional"`
+	ExistingURLSecret string             `pulumi:"existingUrlSecret,optional"`
+	DatabaseName      string             `pulumi:"databaseName,optional"`
+	UserName          string             `pulumi:"userName,optional"`
+	Version           string             `pulumi:"version,optional"`
+	Tier              string             `pulumi:"tier,optional"`
+	Edition           string             `pulumi:"edition,optional"`
+	AvailabilityType  string             `pulumi:"availabilityType,optional"`
+	DiskSizeGB        *int               `pulumi:"diskSizeGb,optional"`
+	AllocatedIPRange  pulumi.StringInput `pulumi:"allocatedIpRange,optional"`
+	EncryptionKeyName pulumi.StringInput `pulumi:"encryptionKeyName,optional"`
+	BackupStartTime   string             `pulumi:"backupStartTime,optional"`
+	RetainedBackups   *int               `pulumi:"retainedBackups,optional"`
+	DeletionPolicy    string             `pulumi:"deletionPolicy,optional"`
+	PoolMaxConns      *int               `pulumi:"poolMaxConns,optional"`
+}
+
+func (*SecretsBrokerDatabaseArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "SecretsBrokerDatabase")
+}
+
+// SecretsBrokerSignInArgs mounts an existing OAuth client secret from Secret Manager.
+type SecretsBrokerSignInArgs struct {
+	Issuer        string             `pulumi:"issuer"`
+	ClientID      string             `pulumi:"clientId"`
+	Domain        string             `pulumi:"domain"`
+	SecretVersion pulumi.StringInput `pulumi:"secretVersion"`
+}
+
+func (*SecretsBrokerSignInArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "SecretsBrokerSignIn") }
+
+// SecretsBrokerAirlockArgs supplies the profiles, proxy address and trust root for Airlock.
+type SecretsBrokerAirlockArgs struct {
+	Profiles          pulumi.StringInput `pulumi:"profiles"`
+	ProxyURL          string             `pulumi:"proxyUrl"`
+	ClusterRanges     []string           `pulumi:"clusterRanges"`
+	ClientNamespaces  []string           `pulumi:"clientNamespaces,optional"`
+	ClientCIDRs       []string           `pulumi:"clientCidrs,optional"`
+	CACertificate     pulumi.StringInput `pulumi:"caCertificate"`
+	CAPrivateKey      pulumi.StringInput `pulumi:"caPrivateKey,optional" provider:"secret"`
+	ExistingCASecret  string             `pulumi:"existingCaSecret,optional"`
+	CAConfigNamespace string             `pulumi:"caConfigNamespace,optional"`
+}
+
+func (*SecretsBrokerAirlockArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "SecretsBrokerAirlock")
+}
+
+// SecretsBrokerSecretMountArgs mounts an existing Kubernetes Secret for a broker runtime feature.
+type SecretsBrokerSecretMountArgs struct {
+	Name       string `pulumi:"name"`
+	SecretName string `pulumi:"secretName"`
+	Path       string `pulumi:"path"`
+}
+
+func (*SecretsBrokerSecretMountArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "SecretsBrokerSecretMount")
+}
+
+// SecretsBroker is a Google Cloud deployment of Cipher.
+type SecretsBroker struct {
+	pulumi.ResourceState
+	URL                  pulumi.StringOutput `pulumi:"url"`
+	ProxyURL             pulumi.StringOutput `pulumi:"proxyUrl"`
+	CAConfigMapName      pulumi.StringOutput `pulumi:"caConfigMapName"`
+	CACertificate        pulumi.StringOutput `pulumi:"caCertificate"`
+	DatabaseInstanceName pulumi.StringOutput `pulumi:"databaseInstanceName"`
+	DatabaseName         pulumi.StringOutput `pulumi:"databaseName"`
+	KeyName              pulumi.StringOutput `pulumi:"keyName"`
+	SecretPrefix         pulumi.StringOutput `pulumi:"secretPrefix"`
+	WorkloadPrincipal    pulumi.StringOutput `pulumi:"workloadPrincipal"`
+}
+
+func (*SecretsBroker) Annotate(a infer.Annotator) { a.SetToken("gcp", "SecretsBroker") }
+
+type googleBrokerSettings struct {
+	SecretsBrokerArgs
+	name, origin, prefix string
+	database             SecretsBrokerDatabaseArgs
+	env                  map[string]string
+	replicas             int
+}
+
+var (
+	brokerProjectPattern       = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+	brokerProjectNumberPattern = regexp.MustCompile(`^[1-9][0-9]*$`)
+	brokerSecretPrefixPattern  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,253}-$`)
+	brokerSecretIDPattern      = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`)
+	brokerKeyPathPattern       = regexp.MustCompile(`^projects/[^/\s]+/locations/global/keyRings/[A-Za-z0-9_-]{1,63}/cryptoKeys/[A-Za-z0-9_-]{1,63}$`)
+	brokerSQLNamePattern       = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+	brokerRuntimeNamePattern   = regexp.MustCompile(`^BROKER_[A-Z0-9_]+$`)
+)
+
+func resolveGoogleBroker(name string, args *SecretsBrokerArgs) (googleBrokerSettings, error) {
+	s := googleBrokerSettings{SecretsBrokerArgs: *args, name: name}
+	if !dnsLabel(name) || !dns1035LabelRule.MatchString(name) || len(name) > 42 {
+		return s, core.InputErrorf("name", "must be a DNS label beginning with a letter, at most 42 characters")
+	}
+	if s.SecretProject == "" && s.SecretProjectNumber == "" {
+		s.SecretProject, s.SecretProjectNumber = s.Project, s.ProjectNumber
+	}
+	for _, project := range []struct{ field, value string }{{"project", s.Project}, {"secretProject", s.SecretProject}} {
+		if !brokerProjectPattern.MatchString(project.value) {
+			return s, core.InputErrorf(project.field, "must be a Google project ID")
+		}
+	}
+	for _, number := range []struct{ field, value string }{{"projectNumber", s.ProjectNumber}, {"secretProjectNumber", s.SecretProjectNumber}} {
+		if !brokerProjectNumberPattern.MatchString(number.value) {
+			return s, core.InputErrorf(number.field, "must be a numeric Google project number")
+		}
+	}
+	if !brokerSecretPrefixPattern.MatchString(s.SecretPrefix) || strings.Trim(s.SecretPrefix, "-") == "" {
+		return s, core.InputErrorf("secretPrefix", "secretPrefix must name a Secret Manager ID prefix ending in '-' with at least one letter, digit or underscore")
+	}
+	s.prefix = "projects/" + s.SecretProjectNumber + "/secrets/" + s.SecretPrefix
+	for _, id := range s.SecretAccessExclusions {
+		if !brokerSecretIDPattern.MatchString(id) || !strings.HasPrefix(id, s.SecretPrefix) {
+			return s, core.InputErrorf("secretAccessExclusions", "each entry must be a full secret ID under secretPrefix")
+		}
+	}
+	for _, field := range []struct{ name, value string }{
+		{"namespace", s.Namespace}, {"clusterName", s.ClusterName}, {"region", s.Region},
+	} {
+		if !dnsLabel(field.value) {
+			return s, core.InputErrorf(field.name, "must be a DNS label")
+		}
+	}
+	if !dnsSubdomain(s.Hostname) || !strings.Contains(s.Hostname, ".") {
+		return s, core.InputErrorf("hostname", "must be a fully qualified DNS name")
+	}
+	s.origin = "https://" + s.Hostname
+	s.ClusterLocation = cmp.Or(s.ClusterLocation, s.Region)
+	if !dnsLabel(s.ClusterLocation) {
+		return s, core.InputErrorf("clusterLocation", "must be a GKE zone or region")
+	}
+	for _, image := range []struct{ field, value string }{{"image", s.Image}, {"cloudSqlProxyImage", s.CloudSqlProxyImage}, {"podTlsImage", s.PodTLSImage}} {
+		if (image.field != "podTlsImage" || image.value != "") && !imageRule.MatchString(image.value) {
+			return s, core.InputErrorf(image.field, "must be pinned by digest")
+		}
+	}
+	if !dnsSubdomain(s.TLSSecretName) {
+		return s, core.InputErrorf("tlsSecretName", "must name the Kubernetes TLS Secret for hostname")
+	}
+	if (s.IngressClassName == "") == (s.PodTLSImage == "") {
+		return s, core.InputErrorf("ingressClassName", "choose one TLS entrance: an Ingress class or podTlsImage")
+	}
+	if s.IngressNamespace == "" && len(s.IngressCIDRs) == 0 {
+		return s, core.InputErrorf("ingressNamespace", "name the ingress controller namespace or set ingressCidrs to known front-door sources")
+	}
+	for _, field := range []struct{ name, value string }{
+		{"ingressClassName", s.IngressClassName}, {"ingressNamespace", s.IngressNamespace}, {"certificateIssuer", s.CertificateIssuer}, {"probeCaConfigMap", s.ProbeCAConfigMap},
+	} {
+		if field.value != "" && !dnsSubdomain(field.value) {
+			return s, core.InputErrorf(field.name, "must be a DNS subdomain")
+		}
+	}
+	if s.ExistingKMSKey != "" && !brokerKeyPathPattern.MatchString(s.ExistingKMSKey) {
+		return s, core.InputErrorf("existingKmsKey", "must be the full resource name of a global Cloud KMS key")
+	}
+	for _, v := range []struct{ name, value string }{{"kmsKeyRingName", s.KMSKeyRingName}, {"kmsKeyName", s.KMSKeyName}} {
+		if v.value != "" && (len(v.value) > 63 || !brokerSecretIDPattern.MatchString(v.value)) {
+			return s, core.InputErrorf(v.name, "must be a Cloud KMS identifier of at most 63 characters")
+		}
+	}
+	s.replicas = 2
+	if s.Replicas != nil {
+		s.replicas = *s.Replicas
+	}
+	if s.replicas < 1 {
+		return s, core.InputErrorf("replicas", "must be at least one")
+	}
+	for _, key := range slices.Sorted(maps.Keys(s.Names)) {
+		value := s.Names[key]
+		if !dnsLabel(value) || len(value) > 52 || key == "service" && !dns1035LabelRule.MatchString(value) {
+			return s, core.InputErrorf("names."+key, "must name a Kubernetes object using a DNS label no longer than 52 characters")
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(s.Adopt)) {
+		value := s.Adopt[key]
+		if value == "" || strings.HasPrefix(value, "urn:") && !resource.URN(value).IsValid() || bus.HoldsSeed(value) {
+			return s, core.InputErrorf("adopt."+key, "must be the old logical name or a full Pulumi URN")
+		}
+	}
+	if err := s.resolveDatabase(); err != nil {
+		return s, err
+	}
+	if err := s.resolveRuntime(); err != nil {
+		return s, err
+	}
+	return s, nil
+}
+
+func (s *googleBrokerSettings) resolveDatabase() error {
+	if s.Database == nil {
+		return core.InputErrorf("database", "configure a Cloud SQL PostgreSQL instance")
+	}
+	d := *s.Database
+	d.Project, d.Region = cmp.Or(d.Project, s.Project), cmp.Or(d.Region, s.Region)
+	d.DatabaseName, d.UserName = cmp.Or(d.DatabaseName, "broker"), cmp.Or(d.UserName, "broker")
+	if !brokerProjectPattern.MatchString(d.Project) || !dnsLabel(d.Region) || !dnsLabel(d.InstanceName) {
+		return core.InputErrorf("database.instanceName", "name a Cloud SQL instance and a valid Google project and region")
+	}
+	if !brokerSQLNamePattern.MatchString(d.DatabaseName) || !brokerSQLNamePattern.MatchString(d.UserName) {
+		return core.InputErrorf("database.databaseName", "databaseName and userName must be lowercase PostgreSQL identifiers")
+	}
+	if d.ExistingInstance && d.PrivateAddress == nil {
+		return core.InputErrorf("database.privateAddress", "supply the private IP address of an existing instance")
+	}
+	if !d.ExistingInstance && d.Network == nil {
+		return core.InputErrorf("database.network", "supply the private network of a component-owned instance")
+	}
+	if d.ExistingURLSecret != "" && (!dnsSubdomain(d.ExistingURLSecret) || !d.ExistingInstance) {
+		return core.InputErrorf("database.existingUrlSecret", "must name a Kubernetes Secret for an existing instance")
+	}
+	if d.PoolMaxConns != nil && *d.PoolMaxConns < 1 {
+		return core.InputErrorf("database.poolMaxConns", "must be at least one")
+	}
+	if d.DiskSizeGB != nil && *d.DiskSizeGB < 10 {
+		return core.InputErrorf("database.diskSizeGb", "Cloud SQL SSD volumes require at least 10 GB")
+	}
+	if d.RetainedBackups != nil && *d.RetainedBackups < 1 {
+		return core.InputErrorf("database.retainedBackups", "keep at least one backup")
+	}
+	s.database = d
+	return nil
+}
+
+func (s *googleBrokerSettings) resolveRuntime() error {
+	if len(s.MetricsNamespaces) == 0 {
+		s.MetricsNamespaces = []string{"gmp-system", "gke-gmp-system"}
+	}
+	for _, namespace := range s.MetricsNamespaces {
+		if !dnsLabel(namespace) {
+			return core.InputErrorf("metricsNamespaces", "each entry must be a Kubernetes namespace name")
+		}
+	}
+	if (s.ProjectAccessURL == "") != (s.ProjectAccessAudience == "") || (s.EnvoyURL == "") != (s.EnvoyAudience == "") {
+		return core.InputErrorf("projectAccessAudience", "set projectAccessUrl and projectAccessAudience together, and envoyUrl and envoyAudience together")
+	}
+	runtime := core.BrokerRuntime{
+		KubernetesIssuer: s.KubernetesIssuer, KubernetesAudience: s.KubernetesAudience,
+		GoogleIssuer: s.GoogleIssuer, GoogleAudience: s.GoogleAudience, MachineLoginURL: s.MachineLoginURL,
+		ProjectAccessURL: s.ProjectAccessURL, EnvoyURL: s.EnvoyURL,
+	}
+	if s.ProjectAccessAudience != "" {
+		runtime.ProjectAccessTokenFile = googleBrokerTokenPath + "/project-access"
+	}
+	if s.EnvoyAudience != "" {
+		runtime.EnvoyTokenFile = googleBrokerTokenPath + "/envoy"
+	}
+	networks := map[string][]string{"ingressCidrs": s.IngressCIDRs, "egressCidrs": s.EgressCIDRs, "blockedCidrs": s.BlockedCIDRs}
+	if a := s.Airlock; a != nil {
+		proxy, err := url.Parse(a.ProxyURL)
+		if err != nil || (proxy.Scheme != "http" && proxy.Scheme != "https") || proxy.Hostname() == "" || proxy.User != nil {
+			return core.InputErrorf("airlock.proxyUrl", "must give the proxy's HTTP or HTTPS URL")
+		}
+		if a.Profiles == nil || a.CACertificate == nil || (a.CAPrivateKey == nil) == (a.ExistingCASecret == "") || len(a.ClusterRanges) == 0 {
+			return core.InputErrorf("airlock", "supply profiles, clusterRanges, caCertificate and exactly one of existingCaSecret or caPrivateKey")
+		}
+		if a.ExistingCASecret != "" && !dnsSubdomain(a.ExistingCASecret) || a.CAConfigNamespace != "" && !dnsLabel(a.CAConfigNamespace) {
+			return core.InputErrorf("airlock.existingCaSecret", "name a Kubernetes Secret and, if set, its consumer's CA ConfigMap namespace")
+		}
+		for _, namespace := range a.ClientNamespaces {
+			if !dnsLabel(namespace) {
+				return core.InputErrorf("airlock.clientNamespaces", "each entry must be a Kubernetes namespace name")
+			}
+		}
+		networks["airlock.clusterRanges"], networks["airlock.clientCidrs"] = a.ClusterRanges, a.ClientCIDRs
+		runtime.ProfilesFile, runtime.AirlockProxyURL = googleBrokerProfilesPath, a.ProxyURL
+		runtime.AirlockListenAddr = fmt.Sprintf("0.0.0.0:%d", googleBrokerProxy)
+		runtime.AirlockCACertFile, runtime.AirlockCAKeyFile = googleBrokerCAPath+"/tls.crt", googleBrokerCAPath+"/tls.key"
+	}
+	for _, field := range slices.Sorted(maps.Keys(networks)) {
+		for _, raw := range networks[field] {
+			prefix, err := netip.ParsePrefix(raw)
+			if err != nil || !prefix.Addr().Is4() || prefix.Bits() == 0 || prefix.Masked() != prefix {
+				return core.InputErrorf(field, "each entry must be a specific canonical IPv4 CIDR")
+			}
+		}
+	}
+	if s.SignIn != nil {
+		issuer, err := url.Parse(s.SignIn.Issuer)
+		if err != nil || issuer.Scheme != "https" || issuer.Host == "" || issuer.User != nil || s.SignIn.ClientID == "" || !dnsSubdomain(s.SignIn.Domain) || s.SignIn.SecretVersion == nil {
+			return core.InputErrorf("signIn", "supply the HTTPS issuer, client ID, domain and pinned Secret Manager version")
+		}
+	}
+	settings := core.BrokerSettings{}
+	if s.Settings != nil {
+		settings = *s.Settings
+	}
+	env, err := settings.Environment(runtime)
+	if err != nil {
+		return err
+	}
+	if env == nil {
+		env = make(map[string]string)
+	}
+	if s.Airlock != nil {
+		env["BROKER_AIRLOCK_CLUSTER_RANGES"] = strings.Join(s.Airlock.ClusterRanges, ",")
+	}
+	if s.SignIn == nil {
+		env["BROKER_SIGNIN"] = "off"
+	} else {
+		env["BROKER_SIGNIN_ISSUER"] = s.SignIn.Issuer
+		env["BROKER_SIGNIN_CLIENT_ID"] = s.SignIn.ClientID
+		env["BROKER_SIGNIN_DOMAIN"] = s.SignIn.Domain
+		env["BROKER_SIGNIN_CLIENT_SECRET_FILE"] = googleBrokerSignInPath + "/client-secret"
+	}
+	maps.Copy(env, map[string]string{
+		"BROKER_LISTEN_ADDR":         fmt.Sprintf("0.0.0.0:%d", googleBrokerAPI),
+		"BROKER_METRICS_LISTEN_ADDR": fmt.Sprintf("0.0.0.0:%d", googleBrokerMetrics),
+		"BROKER_SECRETS_STORE":       "gcp-secret-manager", "BROKER_SECRETS_PREFIX": s.prefix,
+		"BROKER_PUBLIC_URL": s.origin, "BROKER_DRAIN_SECONDS": "15",
+	})
+	for _, key := range slices.Sorted(maps.Keys(s.RuntimeEnvironment)) {
+		value := s.RuntimeEnvironment[key]
+		_, assigned := env[key]
+		signInReserved := key == "BROKER_SIGNIN" || key == "BROKER_SIGNIN_CLIENT_SECRET" || s.SignIn == nil && strings.HasPrefix(key, "BROKER_SIGNIN_")
+		owned := strings.HasPrefix(key, "BROKER_AIRLOCK_") || signInReserved || strings.HasPrefix(key, "BROKER_SECRETS_") && key != "BROKER_SECRETS_SECOND_PREFIX"
+		if assigned || owned || key == googleBrokerDatabaseEnv || key == "BROKER_PROFILES_FILE" || !brokerRuntimeNamePattern.MatchString(key) || bus.HoldsSeed(value) {
+			return core.InputErrorf("runtimeEnvironment", "cannot set reserved or invalid setting %q or pass a private NATS seed", key)
+		}
+		env[key] = value
+	}
+	mountNames := map[string]bool{"signin": true, "profiles": true, "airlock-ca": true, "tls": true, "tls-config": true, "broker-tokens": true}
+	for _, mount := range s.SecretMounts {
+		if mountNames[mount.Name] || !dnsLabel(mount.Name) || !dnsSubdomain(mount.SecretName) || !strings.HasPrefix(mount.Path, "/var/run/secrets/") {
+			return core.InputErrorf("secretMounts", "use a unique volume name, an existing Secret, and an absolute path under /var/run/secrets/")
+		}
+		mountNames[mount.Name] = true
+	}
+	s.env = env
+	return nil
+}
+
+func (s googleBrokerSettings) logical(key string) string {
+	var name strings.Builder
+	name.WriteString(s.name)
+	name.WriteByte('-')
+	var previous rune
+	for _, c := range key {
+		if unicode.IsUpper(c) && !unicode.IsUpper(previous) {
+			name.WriteByte('-')
+		}
+		name.WriteRune(unicode.ToLower(c))
+		previous = c
+	}
+	return name.String()
+}
+
+func (s googleBrokerSettings) physical(key string) string {
+	return cmp.Or(s.Names[key], s.logical(key))
+}
+
+func (s googleBrokerSettings) options(comp *SecretsBroker, key string, more ...pulumi.ResourceOption) []pulumi.ResourceOption {
+	opts := []pulumi.ResourceOption{pulumi.Parent(comp)}
+	if previous := s.Adopt[key]; previous != "" {
+		alias := pulumi.Alias{Name: pulumi.String(previous), NoParent: pulumi.Bool(true)}
+		if strings.HasPrefix(previous, "urn:") {
+			alias = pulumi.Alias{URN: pulumi.URN(previous)}
+		}
+		opts = append(opts, pulumi.Aliases([]pulumi.Alias{alias}))
+	}
+	return append(opts, more...)
+}
+
+// NewSecretsBroker deploys Cipher with its Kubernetes and Google Cloud resources.
+func NewSecretsBroker(ctx *pulumi.Context, name string, args *SecretsBrokerArgs, opts ...pulumi.ResourceOption) (*SecretsBroker, error) {
+	if bus.HoldsSeed(name) {
+		return nil, fmt.Errorf("%s: %w", googleSecretsBrokerType, core.SeedRefusal("the component's name"))
+	}
+	s, err := resolveGoogleBroker(name, args)
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", googleSecretsBrokerType, name, err)
+	}
+	packages := []string{"gcp", "kubernetes"}
+	if s.database.ExistingURLSecret == "" {
+		packages = append(packages, "random")
+	}
+	for _, pkg := range packages {
+		if err := providers.Require(ctx.Context(), googleSecretsBrokerType, pkg, opts...); err != nil {
+			return nil, err
+		}
+	}
+	component := &SecretsBroker{}
+	if err := ctx.RegisterComponentResource(googleSecretsBrokerType, name, component, opts...); err != nil {
+		return nil, err
+	}
+	if err := newGoogleBroker(ctx, component, s); err != nil {
+		return nil, err
+	}
+	return component, nil
+}

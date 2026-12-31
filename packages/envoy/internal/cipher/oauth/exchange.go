@@ -398,6 +398,11 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, err)
 		return
 	}
+	if subjectTokenType == oauthwire.SubjectTokenTypeAWS {
+		if expires, ok := expiryOf(session.GetSubjectToken()); ok && (session.AdmittedUntil.IsZero() || expires.Before(session.AdmittedUntil)) {
+			session.AdmittedUntil = expires
+		}
+	}
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {

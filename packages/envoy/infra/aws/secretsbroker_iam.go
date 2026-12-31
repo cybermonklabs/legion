@@ -102,6 +102,57 @@ func (b *brokerBuild) inlinePolicy(logical string, role *iam.Role, document pulu
 	return newInlinePolicy(b.ctx, b.s.logical(logical), role.ID(), document, b.child)
 }
 
+func (b *brokerBuild) runtimePolicies() ([]pulumi.Resource, error) {
+	var policies []pulumi.Resource
+	if files := b.args.runtimeFiles(); len(files) != 0 {
+		arns := make(pulumi.StringArray, 0, len(files))
+		for _, file := range files {
+			arns = append(arns, file.secret)
+		}
+		doc := pulumi.All(arns, pulumi.StringArray(b.args.FileKmsKeyArns), b.region).ApplyT(func(v []any) (string, error) {
+			secrets, keys, region := v[0].([]string), v[1].([]string), v[2].(string)
+			for _, arn := range secrets {
+				if !brokerSecretARN(arn) {
+					return "", core.InputErrorf("files", "broker file permissions need exact Secrets Manager ARNs")
+				}
+			}
+			statements := []core.Object{allow([]string{"secretsmanager:GetSecretValue"}, secrets)}
+			if len(keys) != 0 {
+				for _, key := range keys {
+					if !strings.Contains(key, ":kms:") || !strings.Contains(key, ":key/") || strings.ContainsAny(key, "*? ") {
+						return "", core.InputErrorf("fileKmsKeyArns", "fileKmsKeyArns needs an exact KMS key ARN for each key")
+					}
+				}
+				statements = append(statements, core.Object{
+					{Key: "Effect", Value: "Allow"}, {Key: "Action", Value: "kms:Decrypt"}, {Key: "Resource", Value: keys},
+					{Key: "Condition", Value: core.Object{{Key: "StringEquals", Value: core.Object{
+						{Key: "kms:ViaService", Value: "secretsmanager." + region + ".amazonaws.com"},
+						{Key: "kms:EncryptionContext:SecretARN", Value: secrets},
+					}}}},
+				})
+			}
+			return policyDocument(statements...), nil
+		}).(pulumi.StringOutput)
+		read, err := b.inlinePolicy("broker-task-read-files", b.roles.task, doc)
+		if err != nil {
+			return nil, err
+		}
+		policies = append(policies, read)
+	}
+	if tokens := b.args.roleTokens(); len(tokens) != 0 {
+		audiences := make([]string, 0, len(tokens))
+		for _, token := range tokens {
+			audiences = append(audiences, token.audience)
+		}
+		mint, err := b.inlinePolicy("broker-task-mint-role-tokens", b.roles.task, pulumi.String(awsRoleTokenPolicy(audiences...)))
+		if err != nil {
+			return nil, err
+		}
+		policies = append(policies, mint)
+	}
+	return policies, nil
+}
+
 func connectPolicy(id brokerIDs, resourceID, user string) string {
 	return policyDocument(core.Object{
 		{Key: "Sid", Value: "SignInAsTheDatabaseUser"}, {Key: "Effect", Value: "Allow"}, {Key: "Action", Value: "rds-db:connect"},

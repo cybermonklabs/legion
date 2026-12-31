@@ -13,8 +13,10 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/internal/awsoidc",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/oidc",
         "//packages/envoy/listenerwire",
     ],
 )
@@ -23,6 +25,7 @@ go_test(
     name = "rendering_test",
     size = "small",  # keep
     srcs = [
+        "listener_identity_test.go",
         "listener_test.go",
         "metricfilters_test.go",
     ],

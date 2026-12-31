@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -27,6 +28,7 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -40,6 +42,12 @@ const (
 	WriterAccount   = "example-writer@example-project.iam.gserviceaccount.com"
 	metadataBearer  = "metadata-access-bearer"
 	metadataHostVar = "GCE_METADATA_HOST"
+)
+
+const (
+	AWSAudience    = "cipher-aws-test"
+	awsIssuer      = "https://00000000-0000-4000-8000-000000000000.tokens.sts.global.api.aws"
+	awsSubjectType = "urn:envoy:params:oauth:token-type:aws-identity"
 )
 
 const (
@@ -78,6 +86,8 @@ type Rig struct {
 	mu           sync.Mutex
 	services     map[string]string
 	refused      map[string]string
+	awsRole      string
+	awsKey       *rsa.PrivateKey
 	holds        map[string]bool
 	lifetimes    map[string]time.Duration
 	pending      map[string]bool
@@ -148,6 +158,50 @@ func NewProcessRig(t testing.TB, account string) *Rig {
 	r.IAMURL, r.BrokerURL, r.ProxyURL = iam.URL, broker.URL, proxy.URL
 	r.MetadataHost = strings.TrimPrefix(metadata.URL, "http://")
 	return r
+}
+
+func NewAWSRoleRig(t testing.TB, role string) *Rig {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewProcessRig(t, "")
+	r.mu.Lock()
+	delete(r.services, "")
+	r.awsRole, r.awsKey = role, key
+	r.mu.Unlock()
+	return r
+}
+
+func (r *Rig) AWSRoleToken(role string) string {
+	r.t.Helper()
+	r.mu.Lock()
+	key := r.awsKey
+	r.mu.Unlock()
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, nil)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	now := time.Now()
+	claims := jwt.Claims{
+		Issuer: awsIssuer, Subject: role, Audience: jwt.Audience{AWSAudience},
+		IssuedAt: jwt.NewNumericDate(now), Expiry: jwt.NewNumericDate(now.Add(5 * time.Minute)),
+	}
+	token, err := jwt.Signed(signer).Claims(claims).Claims(map[string]any{
+		"https://sts.amazonaws.com/": map[string]string{"aws_account": "123456789012", "principal_id": role},
+	}).Serialize()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return token
+}
+
+func (r *Rig) TLSProxy() (string, []byte) {
+	r.t.Helper()
+	proxy := httptest.NewTLSServer(http.HandlerFunc(r.serveProxy))
+	testcleanup.Add(r.t, proxy.Close)
+	return proxy.URL, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: proxy.Certificate().Raw})
 }
 
 func (r *Rig) Upstream(host string, handler http.Handler) {
@@ -415,19 +469,35 @@ func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return
 	}
-	subject, _ := strings.CutPrefix(req.PostForm.Get("subject_token"), "google-id.")
-	account, forAudience := strings.CutSuffix(subject, "."+Audience)
-	r.mu.Lock()
-	service, listed := r.services[account]
-	r.mu.Unlock()
-	switch {
-	case req.PostForm.Get("subject_token_type") != oauthwire.SubjectTokenTypeGoogle || !forAudience:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "not a Google identity token for the exchange audience"})
+	var account, service string
+	switch req.PostForm.Get("subject_token_type") {
+	case awsSubjectType:
+		var err error
+		account, service, err = r.awsService(req.PostForm.Get("subject_token"))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": err.Error()})
+			return
+		}
+	case oauthwire.SubjectTokenTypeGoogle:
+		subject, _ := strings.CutPrefix(req.PostForm.Get("subject_token"), "google-id.")
+		var forAudience bool
+		account, forAudience = strings.CutSuffix(subject, "."+Audience)
+		if !forAudience {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "not a Google identity token for the exchange audience"})
+			return
+		}
+		r.mu.Lock()
+		service = r.services[account]
+		r.mu.Unlock()
+		if service == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "no entry lists the Google account " + account})
+			return
+		}
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "the subject token type is unsupported"})
 		return
-	case !listed:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "no entry lists the Google account " + account})
-		return
-	case req.PostForm.Get(oauthwire.FormSession) == "":
+	}
+	if req.PostForm.Get(oauthwire.FormSession) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": account + " is listed with no session of its own, so the request names one"})
 		return
 	}
@@ -445,6 +515,31 @@ func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
 		"access_token": randomText(), "token_type": "DPoP", "expires_in": 900, "credential_id": id,
 		"issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
 	})
+}
+
+func (r *Rig) awsService(raw string) (string, string, error) {
+	r.mu.Lock()
+	key, role := r.awsKey, r.awsRole
+	r.mu.Unlock()
+	token, err := jwt.ParseSigned(raw, []jose.SignatureAlgorithm{jose.RS256})
+	if key == nil || err != nil {
+		return "", "", fmt.Errorf("the AWS identity is invalid")
+	}
+	var claims jwt.Claims
+	var identity struct {
+		AWS struct {
+			PrincipalID string `json:"principal_id"`
+		} `json:"https://sts.amazonaws.com/"`
+	}
+	if token.Claims(&key.PublicKey, &claims, &identity) != nil ||
+		claims.Validate(jwt.Expected{Issuer: awsIssuer, AnyAudience: jwt.Audience{AWSAudience}}) != nil ||
+		claims.Subject != identity.AWS.PrincipalID {
+		return "", "", fmt.Errorf("the AWS identity is invalid")
+	}
+	if claims.Subject != role {
+		return "", "", fmt.Errorf("the AWS role is not listed")
+	}
+	return claims.Subject, WriterService, nil
 }
 
 func (r *Rig) serveEnroll(w http.ResponseWriter, req *http.Request) {

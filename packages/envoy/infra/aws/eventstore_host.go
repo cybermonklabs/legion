@@ -38,6 +38,10 @@ const (
 	eventStoreServer        = "clickhouse"
 	eventStoreSync          = "event-store-access-sync"
 	eventStoreReader        = "event-store-reader"
+	eventStoreLiveness      = eventStoreHostDir + "/check-liveness"
+	eventStoreBackupService = "event-store-backup.service"
+	eventStoreBackupTimer   = "event-store-backup.timer"
+	eventStoreBackupClient  = "backup-client.xml"
 )
 
 type eventStoreHost struct {
@@ -49,6 +53,9 @@ type eventStoreHost struct {
 	seedSecret, passwordSecret string
 	logGroup, region           string
 	usersXML                   string
+	address, backupURL         string
+	keeperHosts                []string
+	standby                    bool
 }
 
 type hostFile struct {
@@ -71,6 +78,10 @@ func (h eventStoreHost) userData() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return eventStoreUserData(config)
+}
+
+func eventStoreUserData(config string) (string, error) {
 	var b bytes.Buffer
 	w, err := gzip.NewWriterLevel(&b, gzip.BestCompression)
 	if err != nil {
@@ -89,25 +100,58 @@ func (h eventStoreHost) userData() (string, error) {
 }
 
 func (h eventStoreHost) cloudConfig() (string, error) {
+	config, accessSync := eventstore.ConfigXML(), eventstore.AccessSync()
+	if len(h.keeperHosts) != 0 {
+		config = eventstore.EnsembleConfigXML(h.keeperHosts)
+	}
+	if h.standby {
+		accessSync = eventstore.AccessSyncJoining()
+	}
 	files := []hostFile{
-		{Path: eventStoreConfigDir + "/" + eventstore.ConfigFile, Permissions: "0644", Content: eventstore.ConfigXML()},
+		{Path: eventStoreConfigDir + "/" + eventstore.ConfigFile, Permissions: "0644", Content: config},
 		{Path: eventStoreUsersDir + "/" + eventstore.UsersFile, Permissions: "0644", Content: h.usersXML},
-		{Path: eventStoreScriptsDir + "/" + eventstore.AccessSyncFile, Permissions: "0755", Content: eventstore.AccessSync()},
+		{Path: eventStoreScriptsDir + "/" + eventstore.AccessSyncFile, Permissions: "0755", Content: accessSync},
 		{Path: eventStoreReaderDir + "/" + eventstore.ReaderConfigFile, Permissions: "0644", Content: eventstore.ReaderConfig()},
 		{Path: eventStoreReaderEnv, Permissions: "0644", Content: envFile(h.readerEnv)},
 		{Path: eventStoreMountData, Permissions: "0755", Content: mountDataScript},
 		{Path: eventStoreFetch, Permissions: "0755", Content: fetchReaderSecretsScript},
+		{Path: eventStoreLiveness, Permissions: "0755", Content: eventStoreLivenessScript},
+		{Path: eventStoreConfigDir + "/" + eventstore.BackupFile, Permissions: "0644", Content: eventstore.BackupEndpointXML(h.backupURL,
+			"<use_environment_credentials>true</use_environment_credentials>\n            <use_insecure_imds_request>false</use_insecure_imds_request>")},
+		{Path: eventStoreHostDir + "/standalone-restore.xml", Permissions: "0644", Content: eventstore.ConfigXML()},
+		{Path: eventStoreUsersDir + "/" + eventstore.BackupFile, Permissions: "0644", Content: eventstore.LocalBackupUsersXML(h.backupURL)},
+		{Path: eventStoreScriptsDir + "/" + eventstore.BackupScriptFile, Permissions: "0755", Content: eventstore.LifecycleBackupScript()},
+		{Path: eventStoreScriptsDir + "/" + eventStoreBackupClient, Permissions: "0644", Content: eventstore.BackupClientXML("")},
 	}
 	units := []unitFile{
 		{eventStoreDataService, h.dataUnit()},
 		{eventStoreServerService, h.serverUnit()},
 		{eventStoreSyncService, h.syncUnit()},
 		{eventStoreReaderService, h.readerUnit()},
+		{eventStoreBackupService, h.backupUnit()},
+		{eventStoreBackupTimer, eventStoreBackupTimerUnit()},
 	}
-	names := make([]string, len(units))
-	for i, u := range units {
+	enabled := []string{eventStoreDataService, eventStoreServerService, eventStoreSyncService}
+	if !h.standby {
+		enabled = append(enabled, eventStoreReaderService, eventStoreBackupTimer)
+	}
+	for _, check := range []struct {
+		container, service string
+		port               int
+	}{
+		{eventStoreServer, eventStoreServerService, eventstore.HTTPPort},
+		{eventStoreReader, eventStoreReaderService, eventstore.ReaderHTTPPort},
+	} {
+		name := "event-store-liveness-" + check.container
+		units = append(units, livenessUnits(name, check.service, check.port)...)
+		enabled = append(enabled, name+".timer")
+	}
+	return renderEventStoreCloudConfig(files, units, enabled)
+}
+
+func renderEventStoreCloudConfig(files []hostFile, units []unitFile, enabled []string) (string, error) {
+	for _, u := range units {
 		files = append(files, hostFile{Path: unitDirectory + u.name, Permissions: "0644", Content: u.text})
-		names[i] = u.name
 	}
 	var b bytes.Buffer
 	b.WriteString("#cloud-config\n")
@@ -118,7 +162,7 @@ func (h eventStoreHost) cloudConfig() (string, error) {
 		Runcmd: []string{
 			"for try in 1 2 3 4 5; do dnf install -y docker diffutils e2fsprogs && break; sleep 60; done",
 			"systemctl daemon-reload",
-			"systemctl enable --now --no-block docker.service " + strings.Join(names, " "),
+			"systemctl enable --now --no-block docker.service " + strings.Join(enabled, " "),
 		},
 	}); err != nil {
 		return "", err
@@ -163,28 +207,29 @@ func (h eventStoreHost) dataUnit() string {
 }
 
 func (h eventStoreHost) serverUnit() string {
-	return h.containerUnit("The event store's ClickHouse", eventStoreServer, eventStoreDataService,
-		[]string{"--network", eventStoreDockerNetwork,
-			"-p", strconv.Itoa(eventstore.HTTPPort) + ":" + strconv.Itoa(eventstore.HTTPPort),
-			"-p", strconv.Itoa(eventstore.NativePort) + ":" + strconv.Itoa(eventstore.NativePort),
-			"--ulimit", "nofile=262144:262144",
-			"-e", eventstore.ReplicaEnv + "=" + h.name,
-			"-e", eventstore.SkipUserSetupEnv + "=1",
-			"-v", eventStoreDataDir + ":" + eventstore.DataDir,
-			"-v", eventStoreConfigDir + ":" + eventstore.ConfigDir + ":ro",
-			"-v", eventStoreUsersDir + ":" + eventstore.UsersDir + ":ro",
-			h.image},
-		"ExecStartPre=/usr/bin/mountpoint -q "+eventStoreDataMount,
-		"ExecStartPre=/bin/sh -c '/usr/bin/docker network inspect "+eventStoreDockerNetwork+" >/dev/null 2>&1 || /usr/bin/docker network create "+eventStoreDockerNetwork+"'",
+	run := []string{"--network", "host",
+		"--ulimit", "nofile=262144:262144",
+		"-e", eventstore.ReplicaEnv + "=" + h.name,
+		"-e", eventstore.SkipUserSetupEnv + "=1",
+		"-v", eventStoreDataDir + ":" + eventstore.DataDir,
+		"-v", eventStoreConfigDir + ":" + eventstore.ConfigDir + ":ro",
+		"-v", eventStoreUsersDir + ":" + eventstore.UsersDir + ":ro",
+		"-v", eventStoreScriptsDir + ":" + eventstore.ScriptsDir + ":ro"}
+	start := []string{"ExecStartPre=/usr/bin/mountpoint -q " + eventStoreDataMount}
+	if len(h.keeperHosts) != 0 {
+		run = append(run, "--hostname", h.address, "-e", eventstore.InterserverHostEnv+"="+h.address)
+		start = append(start, "ExecStartPre="+unitCommand(eventstore.KeeperWaitCommand(h.keeperHosts)...), "TimeoutStartSec=90")
+	}
+	return h.containerUnit("The event store's ClickHouse", eventStoreServer, eventStoreDataService, append(run, h.image), append(start,
 		"ExecStartPost=/bin/systemctl restart --no-block "+eventStoreSyncService,
 		"ExecStop=/usr/bin/docker stop -t 120 "+eventStoreServer,
-		"TimeoutStopSec=150")
+		"TimeoutStopSec=150")...)
 }
 
 func (h eventStoreHost) syncUnit() string {
 	return h.containerUnit("The event store's access sync, which makes the events database and reloads its users", eventStoreSync,
 		eventStoreServerService,
-		[]string{"--network", "container:" + eventStoreServer,
+		[]string{"--network", "host",
 			"-v", eventStoreScriptsDir + ":" + eventstore.ScriptsDir + ":ro",
 			"--entrypoint", "/bin/sh",
 			h.image, eventstore.ScriptsDir + "/" + eventstore.AccessSyncFile},
@@ -195,24 +240,33 @@ func (h eventStoreHost) readerUnit() string {
 	uid := strconv.Itoa(eventstore.ReaderUID)
 	return h.containerUnit("The event store's bus reader", eventStoreReader, eventStoreServerService,
 		append([]string{"--network", eventStoreDockerNetwork,
+			"--add-host", eventStoreServer + ":host-gateway",
+			"-p", "127.0.0.1:" + strconv.Itoa(eventstore.ReaderHTTPPort) + ":" + strconv.Itoa(eventstore.ReaderHTTPPort),
 			"--user", uid + ":" + uid,
 			"--env-file", eventStoreReaderEnv,
 			"--env-file", eventStoreSecretEnv,
 			"-v", eventStoreSeedFile + ":" + eventStoreSeedMount + ":ro",
 			"-v", eventStoreReaderDir + ":" + eventstore.ReaderConfigDir + ":ro",
 			h.readerImage}, eventstore.ReaderArgs()...),
-		"ExecStartPre="+unitCommand(eventStoreFetch, h.seedSecret, h.passwordSecret, h.region),
-		"TimeoutStartSec=600",
-		"ExecStop=/usr/bin/docker stop -t 40 "+eventStoreReader)
+		append(h.recoveryGate(),
+			"ExecStartPre=/bin/sh -c '/usr/bin/docker network inspect "+eventStoreDockerNetwork+" >/dev/null 2>&1 || /usr/bin/docker network create "+eventStoreDockerNetwork+"'",
+			"ExecStartPre="+unitCommand(eventStoreFetch, h.seedSecret, h.passwordSecret, h.region),
+			"TimeoutStartSec=600",
+			"ExecStop=/usr/bin/docker stop -t 40 "+eventStoreReader,
+			"TimeoutStopSec=55")...)
 }
 
 func (h eventStoreHost) containerUnit(description, name, after string, run []string, service ...string) string {
+	stream := name
+	if h.standby {
+		stream += "-replica"
+	}
 	exec := append([]string{
 		"/usr/bin/docker", "run", "--rm", "--name", name,
 		"--log-driver", "awslogs",
 		"--log-opt", "awslogs-region=" + h.region,
 		"--log-opt", "awslogs-group=" + h.logGroup,
-		"--log-opt", "awslogs-stream=" + name,
+		"--log-opt", "awslogs-stream=" + stream,
 	}, run...)
 	lines := []string{
 		"[Unit]",

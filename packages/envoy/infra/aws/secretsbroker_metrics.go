@@ -1,0 +1,58 @@
+package aws
+
+import (
+	_ "embed"
+	"strconv"
+
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/sjawhar/envoy/infra/core"
+)
+
+//go:embed secretsbroker_metrics.sh
+var brokerMetricsScript string
+
+func (b *brokerBuild) metricsContainer(logGroup, region string) core.Object {
+	name := b.s.logical("broker-metrics")
+	return core.Object{
+		{Key: "name", Value: name}, {Key: "image", Value: b.args.Image}, {Key: "essential", Value: false},
+		{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}}, {Key: "command", Value: []string{brokerMetricsScript}},
+		{Key: "environment", Value: []core.Object{
+			environment("BROKER_METRICS_URL", "http://127.0.0.1:"+strconv.Itoa(brokerMetricsPort)+"/metrics"),
+			environment("BROKER_READINESS_URL", "http://127.0.0.1:"+strconv.Itoa(brokerPort)+"/healthz"),
+			environment("BROKER_METRIC_NAMESPACE_JSON", core.PyJSON(b.s.metricNamespace, core.PyJSONOptions{})),
+			environment("BROKER_METRIC_ENVIRONMENT_JSON", core.PyJSON(b.s.environment, core.PyJSONOptions{})),
+		}},
+		{Key: "logConfiguration", Value: awslogs(logGroup, region, name)},
+	}
+}
+
+func (b *brokerBuild) newMetricsAlarms() error {
+	s := b.s
+	for _, alarm := range []struct {
+		part, metric, statistic, operator, missing, description string
+		threshold                                               float64
+		periods                                                 int
+	}{
+		{"unservable-secrets", "UnservableSecrets", "Maximum", "GreaterThanOrEqualToThreshold", "notBreaching",
+			"A broker replica reports an unservable secret or profile. See the policy-refused records for the name and reason.", 1, 1},
+		{"refusal-rate", "RefusedRequests", "Sum", "GreaterThanOrEqualToThreshold", "notBreaching",
+			"The broker refused at least five private requests per minute for three minutes. Review broker answer-refused records for the caller and reason.", 5, 3},
+		{"stale-policy", "PolicyFresh", "Maximum", "LessThanThreshold", "breaching",
+			"No broker replica has reported a policy less than 600 seconds old for three minutes. Check Secrets Manager, the policy refresh and the metrics collector.", 1, 3},
+		{"broker-unavailable", "BrokerReady", "Maximum", "LessThanThreshold", "breaching",
+			"No broker replica reports a successful readiness check for three minutes. Check the ECS service and database reachability.", 1, 3},
+	} {
+		if err := b.alarmOn(s.logical(alarm.part), "", &cloudwatch.MetricAlarmArgs{
+			AlarmDescription: pulumi.String(alarm.description),
+			Namespace:        pulumi.String(s.metricNamespace), MetricName: pulumi.String(alarm.metric),
+			Dimensions: pulumi.StringMap{"Environment": pulumi.String(s.environment)},
+			Statistic:  pulumi.String(alarm.statistic), Period: pulumi.Int(60), EvaluationPeriods: pulumi.Int(alarm.periods),
+			DatapointsToAlarm: pulumi.Int(alarm.periods), Threshold: pulumi.Float64(alarm.threshold),
+			ComparisonOperator: pulumi.String(alarm.operator), TreatMissingData: pulumi.String(alarm.missing),
+		}, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}

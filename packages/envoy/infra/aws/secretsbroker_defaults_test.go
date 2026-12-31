@@ -99,7 +99,8 @@ func TestSecretsBrokerDefaultsMakeWhatItRunsOn(t *testing.T) {
 	require.Contains(t, admins, "arn:aws:sts::"+oracleAccount+":assumed-role/example-applier/*")
 	var containers []map[string]any
 	require.NoError(t, json.Unmarshal([]byte(children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue()), &containers))
-	require.Len(t, containers, 2)
+	require.Len(t, containers, 3)
+	require.Equal(t, "agent-secrets-broker-metrics", containers[1]["name"])
 	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), `"name": "BROKER_SIGNIN", "value": "off"`)
 	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), "https://secrets.example-tailnet.ts.net")
 	require.Len(t, children["agent-secrets-db-bootstrap"].Inputs["triggers"].ArrayValue(), 3)

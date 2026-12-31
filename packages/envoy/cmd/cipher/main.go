@@ -150,20 +150,19 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
                              where a person signs in (default https://accounts.google.com); a dev
                              stack names its own issuer
   AGENT_SECRETS_MACHINE_IDENTITY
-                             the one identity this machine proves at the broker's token
-                             exchange, which a person's sign-in presents as the actor token:
-                             metadata (AGENT_SECRETS_MACHINE_AUDIENCE) or pool (that, with
-                             AGENT_SECRETS_MACHINE_TOKEN_FILE, AGENT_SECRETS_POOL_AUDIENCE and
-                             AGENT_SECRETS_POOL_ACCOUNT); kubernetes and github-actions are
-                             refused, since the broker mints no launcher credential for either;
-                             unset, it is found from the Google exchange audience the broker
-                             names: an external_account file GOOGLE_APPLICATION_CREDENTIALS
-                             names, or the Google metadata server, and kept in
-                             $XDG_STATE_HOME/agent-secrets/machine
+                             the identity this machine proves at the broker's token exchange:
+                             metadata, pool, or aws. All three need AGENT_SECRETS_MACHINE_AUDIENCE.
+                             pool also needs AGENT_SECRETS_MACHINE_TOKEN_FILE, AGENT_SECRETS_POOL_AUDIENCE
+                             and AGENT_SECRETS_POOL_ACCOUNT. aws uses regional AWS Security Token
+                             Service to issue an RS256 identity token for the machine's role.
+                             kubernetes and github-actions cannot enroll a machine session.
+                             With no setting, the client finds its Google identity using the
+                             broker's exchange audience and the external_account file
+                             GOOGLE_APPLICATION_CREDENTIALS names or the Google metadata server.
   AGENT_SECRETS_MACHINE_TOKEN_FILE
                              the projected service-account token pool federates
   AGENT_SECRETS_MACHINE_AUDIENCE
-                             the audience of this machine's Google identity token
+                             the broker's exchange audience for the selected machine identity
   AGENT_SECRETS_POOL_AUDIENCE
                              the workload identity pool provider an external credential is
                              traded at, the full //iam.googleapis.com/projects/... resource name

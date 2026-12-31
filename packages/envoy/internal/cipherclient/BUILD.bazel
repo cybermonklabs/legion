@@ -4,6 +4,7 @@ go_library(
     name = "cipherclient",
     srcs = [
         "accountsession.go",
+        "aws.go",
         "brokerclient.go",
         "connproof.go",
         "detect.go",
@@ -50,6 +51,9 @@ go_library(
         "//packages/envoy/internal/redirects",
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/listenerwire/native",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_config//:config",
+        "@com_github_aws_aws_sdk_go_v2_service_sts//:sts",
         "@com_github_coreos_go_oidc_v3//oidc",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
