@@ -1137,7 +1137,7 @@ func TestARoleClaimThatWouldDropAPrivateProjectIsRefusedWhileTheKnownSessionBuck
 					t.Run(row.name, func(t *testing.T) {
 						rig.deps.privateProjects = row.list()
 						recorder := claim(t, row.project)
-						var answer roleSetResponse
+						var answer listenerwire.RoleSetResponse
 						if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), &answer) != nil {
 							t.Fatalf("the claim answered %d %s; want 200", recorder.Code, recorder.Body.String())
 						}
