@@ -878,9 +878,7 @@ const EVERY_ROW_READ: RowsRead = { failed: false, more: false, reading: false };
  *  non-empty `q`, so an address carrying only spaces narrows nothing and says nothing about it.
  *  A field filter, or an assignee filter on anyone but the reader, comes next, in the words the
  *  app's other lists use for a filtered list, with **Clear filters** under it.
- *  Done is about one thing only, so it says that and nothing else. An agent filter's
- *  line is about that agent's asks alone, naming it in plain text (`useAgentText`): the empty
- *  state is a message, not a byline. Otherwise the credential requests above the bands wait on
+ *  Otherwise the credential requests above the bands wait on
  *  the viewer as much as an ask whose turn is theirs, so it says nothing until their list has
  *  come back with none waiting: while the list loads, or after it fails, the Inbox cannot say that
  *  nothing needs them. An expired request waits on nobody (`awaitsDecision`), so a list holding
@@ -922,9 +920,6 @@ function emptyStateMessage({
   if (show === "done" && more) return DONE_WORDS.emptyLoaded;
   if (words.length > 0) return "Nothing matches this text";
   if (show === "done") {
-    // Every answered ask is the reader's own record, and every thread too, so only an agent, a
-    // field, a choice of Answered by, or a selection that leaves the reader out can narrow Done to
-    // nothing.
     return agent !== undefined ||
       fields ||
       answeredBy.length > 0 ||
