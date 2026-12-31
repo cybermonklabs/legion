@@ -73,6 +73,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - No step waits between the last check for a Stop and the launch of a command, so no Stop falls between them.
   Two terminals that resume one conversation after a kill share its record file, and look for an earlier start and save their own under one lock of it, so one of them runs a saved command.
+  The one that finds the start of the other there reads the records again, and ends the command with its result where that is saved by then.
   The saved start names the process that runs the command: the plugin's server, which gets the result (`src/command-starters.ts`).
   While that process lives, the other terminal gives each copy back to Envoy and tells nobody anything, so the person hears only the result.
   Once it has ended, the other terminal reads the records once more, since the result can have come just before the end, and answers a start that still has none as not known.

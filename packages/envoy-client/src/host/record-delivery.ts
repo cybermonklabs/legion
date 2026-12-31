@@ -38,12 +38,10 @@ export type BeginCommand = (text: string) => Promise<void>;
 export class StartRefusedError extends Error {
   override readonly name = "StartRefusedError";
   readonly isTakenBack: boolean;
-  readonly starter: CommandProcess | undefined;
 
-  constructor(isTakenBack: boolean, starter?: CommandProcess) {
+  constructor(isTakenBack: boolean) {
     super(isTakenBack ? "a Stop took this command back" : "a copy of this command has started");
     this.isTakenBack = isTakenBack;
-    this.starter = starter;
   }
 }
 
@@ -407,14 +405,12 @@ export function createDeliveryCoordinator(
             recordId()
           );
           let isTakenBack = false;
-          let starter: CommandProcess | undefined;
           const saved = await appendIf(start, (view) => {
             if (view.records.some(({ record }) => record?.id === start.id)) return true;
             isTakenBack = wasTakenBack(view, takenBack.values(), identity);
-            starter = starterOf(view, identity);
             return !isTakenBack && !hasStarted(view, identity);
           });
-          if (saved.kind === "refused") throw new StartRefusedError(isTakenBack, starter);
+          if (saved.kind === "refused") throw new StartRefusedError(isTakenBack);
           if (wasTakenBack(undefined, takenBack.values(), identity))
             throw new StartRefusedError(true);
           open.delete(work);
@@ -436,6 +432,7 @@ export function createDeliveryCoordinator(
             await until(earlier.work.effect.catch(() => undefined));
           }
           let isStarterGone = false;
+          let isReadAgain = false;
           for (;;) {
             const answer = await ask(() => records.read(binding));
             const view = answer.kind === "absent" ? empty.value : answer.value;
@@ -533,7 +530,7 @@ export function createDeliveryCoordinator(
               return;
             }
             let command = decision.kind === "handled" ? decision.command : undefined;
-            let starter = starterOf(view, identity);
+            const starter = starterOf(view, identity);
             if (request.command !== undefined && command === undefined) {
               const launch = decideCommand(view, identity, request.command.authoritativeCreatedAt);
               if (launch.kind !== "launch")
@@ -571,8 +568,12 @@ export function createDeliveryCoordinator(
                     );
                     return;
                   }
+                  if (!isReadAgain) {
+                    open.delete(work);
+                    isReadAgain = true;
+                    continue;
+                  }
                   command = { identity, command: text, state: "result-not-known" };
-                  starter = error.starter;
                 }
                 if (guarded !== undefined) {
                   await run(guarded);

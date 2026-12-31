@@ -639,6 +639,38 @@ describe("a command is decided where it starts", () => {
     expect(store.raw.filter((row) => row.includes('"state":"started"'))).toHaveLength(1);
   });
 
+  test("a Retry with a key of its own whose start is refused reads the records once more, and then is recovered", async () => {
+    const { store, waiting } = await opened();
+    const records = store.open();
+    expect(await waiting(PERSON).start()).toBe("runs");
+    const retry = copyOf({ ...person, attempt: 2 });
+    const seen = { launches: 0, reads: 0, recoveries: 0 };
+    await createDeliveryCoordinator({
+      records: {
+        ...records,
+        async read(binding) {
+          seen.reads += 1;
+          if (seen.reads === 3) await records.append(BINDING, [completion(retry, answer)]);
+          return await records.read(binding);
+        },
+      },
+      now: () => T0,
+    }).deliver({
+      binding: BINDING,
+      identity: retry,
+      command: { text: "!once", authoritativeCreatedAt: T0 },
+      effect: () => {
+        seen.launches += 1;
+        return immediate(answer);
+      },
+      recoverCommand: () => {
+        seen.recoveries += 1;
+        return immediate(answer);
+      },
+    }).effect;
+    expect(seen).toEqual({ launches: 0, reads: 2, recoveries: 1 });
+  });
+
   test("a copy that the coordinator starts itself is recovered where another one starts first", async () => {
     const { coordinator, waiting } = await opened();
     const first = waiting(PERSON);
@@ -817,6 +849,40 @@ describe("a command is decided where it starts", () => {
     expect(await work.effect).toEqual(answer);
   });
 
+  test("a Stop does not take back a copy that another process was first to start", async () => {
+    const { store, waiting } = await opened();
+    const records = store.open();
+    const before = await records.read(BINDING);
+    expect(await waiting(PERSON).start()).toBe("runs");
+    const takenBack: boolean[] = [];
+    let stop = (): boolean => true;
+    let isFirst = true;
+    const coordinator = createDeliveryCoordinator({
+      records: {
+        ...records,
+        async read(binding) {
+          if (isFirst) {
+            isFirst = false;
+            return before;
+          }
+          takenBack.push(stop());
+          return await records.read(binding);
+        },
+      },
+      now: () => T0,
+    });
+    const work = coordinator.deliver({
+      binding: BINDING,
+      identity: PERSON,
+      command: { text: "!once", authoritativeCreatedAt: T0 },
+      effect: () => immediate(answer),
+      recoverCommand: () => immediate(answer),
+    });
+    stop = () => coordinator.takeBack(work);
+    expect(await work.effect).toEqual(answer);
+    expect(takenBack).toEqual([false]);
+  });
+
   test("a Stop takes back no command whose start is saved, and none twice", async () => {
     const { coordinator, waiting } = await opened();
     const { end, start, work } = waiting(PERSON);
@@ -915,6 +981,13 @@ describe("a command that another process started", () => {
     };
     expect(await copy(endsWithResult)).toEqual(answer);
     expect(seen).toEqual({ asked: [OTHER], launches: 0, told: 0 });
+  });
+
+  test("a result that is saved after the copy read the records is the end of the copy", async () => {
+    const { copy, records, seen } = await startedBy(OTHER);
+    await records.append(BINDING, [completion(PERSON, answer)]);
+    expect(await copy(atWork, true)).toEqual(answer);
+    expect(seen).toEqual({ asked: [], launches: 0, told: 0 });
   });
 
   test("a start that names no process is answered at once", async () => {
