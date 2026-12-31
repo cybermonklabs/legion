@@ -40,30 +40,55 @@ function measureReplies(mode: HeapProbeMode): HeapMeasurement {
   return sample;
 }
 
-function covers(measured: number, charged: number, slack = 1.25): boolean {
-  return measured > 0 && measured <= charged && charged <= slack * measured;
+let matched: { baseline: number[]; spread: number } | undefined;
+
+function matchedBaseline(): { baseline: number[]; spread: number } {
+  if (matched === undefined) {
+    const baseline = Array.from({ length: 5 }, () => measureReplies("baseline").heapChange);
+    matched = { baseline, spread: Math.max(...baseline) - Math.min(...baseline) };
+  }
+  return matched;
 }
 
-test("T6 charges the heap kept after committing cold replies, pictures and tool calls", () => {
-  const baseline = Array.from({ length: 5 }, () => measureReplies("baseline").heapChange);
-  const spread = Math.max(...baseline) - Math.min(...baseline);
-  const controls = (["raw", "substring", "bytes"] as const).map((mode) => ({
-    mode,
-    ...measureReplies(mode),
-  }));
-  const publisher = Array.from({ length: PUBLISHER_SAMPLES }, () => measureReplies("publisher"));
-  const { heapChange, retainedBytes, owners } = publisher.reduce((low, sample) =>
-    sample.heapChange < low.heapChange ? sample : low
-  );
+function heapThreshold(retainedBytes: number) {
+  const { baseline, spread } = matchedBaseline();
   if (spread > retainedBytes * 0.05) {
     throw new Error(
       `instrument too noisy: matched baseline spread ${spread} bytes, charged ${retainedBytes}`
     );
   }
-  const threshold = retainedBytes + spread;
+  return { baseline, spread, threshold: retainedBytes + spread };
+}
+
+function covers(measured: number, charged: number, slack = 1.25): boolean {
+  return measured > 0 && measured <= charged && charged <= slack * measured;
+}
+
+test("T6 reads each control that keeps a reply above the charge plus the baseline spread", () => {
+  const { retainedBytes } = measureReplies("publisher");
+  const { baseline, spread, threshold } = heapThreshold(retainedBytes);
+  const controls = (["raw", "substring", "bytes"] as const).map((mode) => ({
+    mode,
+    ...measureReplies(mode),
+  }));
+  console.log("T6 controls", { baseline, controls, retainedBytes, spread, threshold });
+  for (const control of controls) {
+    expect(control.retainedBytes, `${control.mode} control changed the charge`).toBe(retainedBytes);
+    expect(
+      control.heapChange,
+      `${control.mode} retention stayed below the heap threshold`
+    ).toBeGreaterThan(threshold);
+  }
+}, 60_000);
+
+test("T6 charges the heap kept after committing cold replies, pictures and tool calls", () => {
+  const publisher = Array.from({ length: PUBLISHER_SAMPLES }, () => measureReplies("publisher"));
+  const { heapChange, retainedBytes, owners } = publisher.reduce((low, sample) =>
+    sample.heapChange < low.heapChange ? sample : low
+  );
+  const { baseline, spread, threshold } = heapThreshold(retainedBytes);
   console.log("T6", {
     baseline,
-    controls,
     publisher: publisher.map((sample) => sample.heapChange),
     heapChange,
     retainedBytes,
@@ -73,17 +98,8 @@ test("T6 charges the heap kept after committing cold replies, pictures and tool 
   });
   expect(owners.pictures.entries).toBeGreaterThan(0);
   expect(owners.toolIds.count).toBeGreaterThan(0);
-  for (const sample of [
-    ...controls,
-    ...publisher.map((reading) => ({ mode: "publisher", ...reading })),
-  ]) {
-    expect(sample.retainedBytes, `${sample.mode} sample changed the charge`).toBe(retainedBytes);
-  }
-  for (const control of controls) {
-    expect(
-      control.heapChange,
-      `${control.mode} retention stayed below the heap threshold`
-    ).toBeGreaterThan(threshold);
+  for (const sample of publisher) {
+    expect(sample.retainedBytes, "a publisher sample changed the charge").toBe(retainedBytes);
   }
   expect(retainedBytes).toBeGreaterThan(0);
   expect(retainedBytes).toBeLessThanOrEqual(
@@ -93,7 +109,7 @@ test("T6 charges the heap kept after committing cold replies, pictures and tool 
     heapChange,
     `charged ${retainedBytes} bytes, matched baseline spread ${spread} bytes`
   ).toBeLessThanOrEqual(threshold);
-}, 120_000);
+}, 60_000);
 
 test.each(ROW_LAYOUTS)(
   "T7 charges a %s row between one and 1.25 times its measured fixed bytes",
