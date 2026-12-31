@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -432,6 +433,37 @@ func TestIndexInitializationRefusesMissingIndexWithSeedHistory(t *testing.T) {
 			if err == nil || indexed || !strings.Contains(err.Error(), "gs://"+publicationWest+"/"+receipt) ||
 				errors.Is(err, codegraphbases.ErrObjectIntegrity) != tc.integrity {
 				t.Fatalf("initialize-index beside %s: indexed=%t error=%v, want a refusal naming the receipt (integrity %t)", tc.name, indexed, err, tc.integrity)
+			}
+		})
+	}
+}
+
+func TestWithdrawJobRefusesMissingIndex(t *testing.T) {
+	engine := publicationEngine()
+	withdrawn := publicationGeneration(3)
+	for _, initialized := range []bool{false, true} {
+		t.Run(fmt.Sprintf("initialized=%t", initialized), func(t *testing.T) {
+			fake, store := newPublicationStore(t)
+			if initialized {
+				if err := store.InitializeIndex(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, engine); err != nil {
+					t.Fatal(err)
+				}
+			}
+			backend := jobStorage{store: store, request: Request{
+				Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine, WithdrawGeneration: withdrawn,
+			}, stderr: io.Discard}
+			err := backend.operations(jobspec.Withdraw, "", "", "").maintain(t.Context(), publicationWest)
+			if !initialized {
+				if _, indexed := fake.object(publicationWest, publicationIndex(engine)); !errors.Is(err, storage.ErrObjectNotExist) || indexed {
+					t.Fatalf("withdraw Job without an index: indexed=%t error=%v, want object-not-exist and no index", indexed, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if index := readPublicationIndex(t, store, publicationWest, engine); !reflect.DeepEqual(index.Withdrawn, []string{withdrawn}) {
+				t.Fatalf("withdrawn generations = %v, want [%s]", index.Withdrawn, withdrawn)
 			}
 		})
 	}
