@@ -559,6 +559,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    - *summary.json*'s `mix.differences` and *REPORT.md* name how the load is known to differ from the day's, whatever the share of each: which issues are changed, labels and `blocked_by`, one field in each change, the comments' texts, and the reads that the server refuses.
      The numbers come from the run's own plan.
      The database time of all issue changes in an hour bounds what the changes that are not sent would cost: divide it by 3,600 times the database's vCPUs for its share. A mix without `db_ms` gives no such bound.
+     *REPORT.md* also names each route of the mix, however small, that the server refused in the run and not in production, by the two shares of refusals. That reading fails and voids nothing.
 
    - `--search-profile FILE` (`loadgen run` and `replay-plan`: `-search-profile FILE`) supplies aggregate search-text distributions from a dated production observation.
      Plans, summaries and reports pin the file's SHA-256, version, interval, population and exclusions.
