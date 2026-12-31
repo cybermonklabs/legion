@@ -17,13 +17,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
+var sightProjectNames = map[string]string{apitest.SightSeen: "Seen", apitest.SightHidden: "Hidden", "EMPTY": "Empty"}
+
 func (f *SightFixture) HiddenMarkers() []string {
 	markers := []string{apitest.SightHidden, f.Hidden.Document, f.Hidden.Ask, f.Hidden.Comment, f.Hidden.Message, f.Hidden.Result,
 		f.HiddenSession, f.HiddenFile}
 	if f.HiddenHandoff != "" {
 		markers = append(markers, f.HiddenHandoff)
 	}
-	return append(markers, f.WalkMarkers...)
+	for _, planted := range f.PlantedIDs {
+		markers = append(markers, planted...)
+	}
+	return append(append(markers, f.Hidden.Issue, f.HiddenChild), f.WalkMarkers...)
 }
 
 func (f *SightFixture) valuesAt(of apitest.ProjectFixture) map[string]string {
@@ -51,7 +56,7 @@ func (f *SightFixture) sightQueryValue(key string, of apitest.ProjectFixture) (s
 		}
 		return "x", true
 	case "q", "query", "words":
-		return f.Lookup(`select name from projects where key = $1`, of.Key), true
+		return sightProjectNames[of.Key], true
 	case "artifact", "document":
 		return of.Document, true
 	case "ask":
@@ -65,7 +70,7 @@ func (f *SightFixture) sightQueryValue(key string, of apitest.ProjectFixture) (s
 }
 
 func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixture) []apitest.SightCall {
-	sent := func(path string) []string {
+	sent := func() []string {
 		var values []string
 		for _, name := range core.PatternWildcards(route.Pattern) {
 			values = append(values, f.Value(route, name, of))
@@ -73,10 +78,15 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 		return values
 	}
 	path := f.Path(route, of, false)
-	calls := []apitest.SightCall{{Target: path, Sent: sent(path)}}
+	calls := []apitest.SightCall{{Target: path, Sent: sent()}}
 	if row, held := core.SightRowsForTest[route.ProjectOf]; held && core.SightRowKindForTest(&row) != "" && route.IDs != nil && route.IDs.Kind == core.SightRowKindForTest(&row) {
-		short := f.Path(route, of, true)
-		calls = append(calls, apitest.SightCall{Target: short, Sent: append(sent(short), apitest.SightPrefix(f.Value(route, "id", of))), Short: true})
+		values := sent()
+		for at, name := range core.PatternWildcards(route.Pattern) {
+			if name == "id" {
+				values[at] = apitest.SightPrefix(values[at])
+			}
+		}
+		calls = append(calls, apitest.SightCall{Target: f.Path(route, of, true), Sent: values, Short: true})
 	}
 	var keys []string
 	if route.Query != nil {
@@ -84,11 +94,11 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 	}
 	for _, key := range keys {
 		if value, takes := f.sightQueryValue(key, of); takes {
-			calls = append(calls, apitest.SightCall{Target: path + "?" + url.Values{key: {value}}.Encode(), Sent: append(sent(path), value)})
+			calls = append(calls, apitest.SightCall{Target: path + "?" + url.Values{key: {value}}.Encode(), Sent: append(sent(), value)})
 		}
 	}
 	for _, query := range f.rowQueries(route, of) {
-		values := sent(path)
+		values := sent()
 		if parsed, err := url.ParseQuery(query); err == nil {
 			for _, named := range parsed {
 				values = append(values, named...)
@@ -98,7 +108,7 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 	}
 	if route.ProjectOf == core.ProjectPathArtifactForTest && of.Key == apitest.SightHidden && f.HiddenFile != "" && strings.Contains(path, of.Document) {
 		file := strings.Replace(path, of.Document, f.HiddenFile, 1)
-		values := sent(path)
+		values := sent()
 		for i, value := range values {
 			if value == of.Document {
 				values[i] = f.HiddenFile
@@ -106,13 +116,16 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 		}
 		calls = append(calls, apitest.SightCall{Target: file, Sent: values, File: true})
 	}
-	return calls
+	return append(calls, f.plantedCalls(route, of, calls)...)
 }
 
 func (f *SightFixture) MissingCall(route core.ApiRouteForTest, call apitest.SightCall) apitest.SightCall {
 	held := f.Value(route, core.SightRowValueOfForTest(core.SightRowsForTest[route.ProjectOf]), f.Hidden)
 	if call.File {
 		held = f.HiddenFile
+	}
+	if call.Held != "" {
+		held = call.Held
 	}
 	absent := "00000000-0000-4000-8000-0000000000ff"
 	switch route.ProjectOf {
@@ -159,11 +172,11 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 	case strings.HasSuffix(pattern, "/projects/{key}/results"):
 		return []string{"commit=" + apitest.HeadCommit}
 	case strings.HasSuffix(pattern, "/projects/{key}/related"):
-		return []string{url.Values{"title": {f.Lookup(`select name from projects where key = $1`, of.Key) + " work"}, "text": {"A passage."}}.Encode()}
+		return []string{url.Values{"title": {sightProjectNames[of.Key] + " work"}, "text": {"A passage."}}.Encode()}
 	case strings.HasSuffix(pattern, "/legion/observations"), strings.HasSuffix(pattern, "/search-records"):
 		return []string{window}
 	case strings.HasSuffix(pattern, "/search"), strings.HasSuffix(pattern, "/search/results"), strings.HasSuffix(pattern, "/search/coverage"):
-		return []string{url.Values{"q": {f.Lookup(`select name from projects where key = $1`, of.Key)}}.Encode()}
+		return []string{url.Values{"q": {sightProjectNames[of.Key]}}.Encode()}
 	case strings.HasSuffix(pattern, "/repositories/{owner}/{repo}/snippet"):
 		return []string{url.Values{"blob": {apitest.SightSnippetCommit + "/" + apitest.SightSnippetPath}, "from": {"1"}}.Encode()}
 	case strings.HasSuffix(pattern, "/design-gate-changes"):
@@ -184,6 +197,7 @@ func (f *SightFixture) Serve(route core.ApiRouteForTest, call apitest.SightCall,
 		request = httptest.NewRequest(route.Method, call.Target, strings.NewReader(RouteProbeBody(route)))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.Header.Set("Prefer", core.RecipientPreference)
 	}
 	request.Header.Set("X-Dispatch-User", login)
 	response := httptest.NewRecorder()
@@ -192,12 +206,4 @@ func (f *SightFixture) Serve(route core.ApiRouteForTest, call apitest.SightCall,
 		response.Header().Set(contracts.IdempotencyKeyHeader, "<the request's own key>")
 	}
 	return response
-}
-
-func (f *SightFixture) AsEmpty(body string) string {
-	return strings.NewReplacer(
-		f.Hidden.Issue, f.Empty.Issue, f.Hidden.Document, f.Empty.Document, f.Hidden.Ask, f.Empty.Ask,
-		f.Hidden.Comment, f.Empty.Comment, f.Hidden.Message, f.Empty.Message, f.Hidden.Result, f.Empty.Result,
-		apitest.SightHidden, f.Empty.Key, "Hidden", "Empty",
-	).Replace(body)
 }

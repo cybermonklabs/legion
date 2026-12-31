@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -29,6 +30,8 @@ import (
 // TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part8.
 const sightWalkParts = 8
 
+var sightTurns = []int{3, 4, 5, 6, 0, 3, 4, 5, 6, 2, 3, 4, 5, 6, 1}
+
 func sightPartName(part int) string {
 	return fmt.Sprintf("part %d of %d", part+1, sightWalkParts)
 }
@@ -37,13 +40,13 @@ func sightWalkDeal(names []string, routes []core.ApiRouteForTest) [][]string {
 	dealt := make([][]string, sightWalkParts)
 	partOf := map[string]int{}
 	for at, route := range routes {
-		if sightSearchesOrRelates(route) {
+		if sightLastPart(route) {
 			dealt[sightWalkParts-1] = append(dealt[sightWalkParts-1], names[at])
 			continue
 		}
 		form := sightVersionless(names[at])
 		if _, held := partOf[form]; !held {
-			partOf[form] = len(partOf) % (sightWalkParts - 1)
+			partOf[form] = sightTurns[len(partOf)%len(sightTurns)]
 		}
 		dealt[partOf[form]] = append(dealt[partOf[form]], names[at])
 	}
@@ -54,11 +57,9 @@ func sightVersionless(name string) string {
 	return strings.Replace(name, " /api/v2/", " /api/v1/", 1)
 }
 
-// sightSearchesOrRelates reports whether route's pattern names search or related, the rows
-// sightWalkDeal deals to the last part.
-func sightSearchesOrRelates(route core.ApiRouteForTest) bool {
-	return strings.Contains(route.Pattern, "search") || strings.Contains(route.Pattern, "related")
-}
+var sightOwnRows = regexp.MustCompile(`search|related|/me(/|$)|/going-`)
+
+func sightLastPart(route core.ApiRouteForTest) bool { return sightOwnRows.MatchString(route.Pattern) }
 
 func sightDealShape(dealt [][]string, names []string, routes []core.ApiRouteForTest) []string {
 	if len(dealt) != sightWalkParts {
@@ -66,7 +67,7 @@ func sightDealShape(dealt [][]string, names []string, routes []core.ApiRouteForT
 	}
 	var searches, rest []string
 	for at, route := range routes {
-		if sightSearchesOrRelates(route) {
+		if sightLastPart(route) {
 			searches = append(searches, names[at])
 		} else {
 			rest = append(rest, names[at])
@@ -74,10 +75,9 @@ func sightDealShape(dealt [][]string, names []string, routes []core.ApiRouteForT
 	}
 	var problems []string
 	if last := dealt[sightWalkParts-1]; !slices.Equal(last, searches) {
-		problems = append(problems, fmt.Sprintf("%s holds %d rows, first %q, want the %d search and related rows in the server's order, first %q",
+		problems = append(problems, fmt.Sprintf("%s holds %d rows, first %q, want the %d search, related and own rows in the server's order, first %q",
 			sightPartName(sightWalkParts-1), len(last), last[:min(len(last), 3)], len(searches), searches[:min(len(searches), 3)]))
 	}
-	fewest, most := 0, 0
 	partOf, forms := map[string]int{}, make([]int, sightWalkParts-1)
 	for part, held := range dealt[:sightWalkParts-1] {
 		for _, row := range held {
@@ -90,20 +90,26 @@ func sightDealShape(dealt [][]string, names []string, routes []core.ApiRouteForT
 					sightPartName(part), row, sightPartName(other)))
 			}
 		}
-		if forms[part] < forms[fewest] {
-			fewest = part
-		}
-		if forms[part] > forms[most] {
-			most = part
-		}
 		if !inOrderOf(held, rest) {
 			problems = append(problems, fmt.Sprintf("%s holds %d rows that are not rows of the rest in the server's order, first %q",
 				sightPartName(part), len(held), held[:min(len(held), 3)]))
 		}
 	}
-	if forms[most]-forms[fewest] > 1 {
-		problems = append(problems, fmt.Sprintf("%s holds %d versionless rows and %s holds %d, want the parts before the last within one of each other",
-			sightPartName(most), forms[most], sightPartName(fewest), forms[fewest]))
+	rounds := len(partOf)/len(sightTurns) + 1
+	pile, over := 0, 0
+	for part, held := range forms {
+		share := 0
+		for _, turn := range sightTurns {
+			if turn == part {
+				share++
+			}
+		}
+		if held-rounds*share > over {
+			pile, over = part, held-rounds*share
+		}
+	}
+	if over > 0 {
+		problems = append(problems, fmt.Sprintf("%s holds %d versionless rows, %d more than its turns give it", sightPartName(pile), forms[pile], over))
 	}
 	return problems
 }
@@ -288,7 +294,7 @@ func TestTheSightWalkDealNamesWhatPartsMissOrRepeat(t *testing.T) {
 	t.Run("a part dealt a pile of another's rows", func(t *testing.T) {
 		var rest []string
 		for at, route := range routes {
-			if !sightSearchesOrRelates(route) {
+			if !sightLastPart(route) {
 				rest = append(rest, names[at])
 			}
 		}
@@ -319,6 +325,6 @@ func TestTheSightWalkDealNamesWhatPartsMissOrRepeat(t *testing.T) {
 			return d
 		}), names, routes), sightPartName(0)+" holds")
 	})
-	t.Logf("%d rows dealt to %d parts by the route list alone; the last part walks the %d search and related rows",
+	t.Logf("%d rows dealt to %d parts by the route list alone; the last part walks the %d search, related and own rows",
 		len(names), sightWalkParts, len(dealt[sightWalkParts-1]))
 }

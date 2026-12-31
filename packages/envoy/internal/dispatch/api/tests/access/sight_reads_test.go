@@ -1,0 +1,290 @@
+//go:build testhooks
+
+package access_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+func (w *sightWalk) refusals(route core.ApiRouteForTest) {
+	w.t.Helper()
+	name := sightRouteName(route)
+	for _, call := range w.f.Calls(route, w.f.Hidden) {
+		if w.f.NobodysCall(call).Target == call.Target && route.Sight == core.SightPathForTest {
+			continue
+		}
+		for _, reader := range []sightCaller{w.restricted, w.outsider} {
+			rule := answersEveryBrowserItsRule(route)
+			if !rule && !sightWalkWant(route, reader.login, true) {
+				continue
+			}
+			response := w.f.Serve(route, call, reader.login)
+			w.judge.answer(route, reader.who, call, response)
+			if rule && !apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
+				w.t.Errorf("%s at %s as %s answered %d %.600s, want its caller rule's refusal, %s", name, call.Target, reader.who,
+					response.Code, response.Body.String(), core.CallerRuleRefusalCodeForTest(route.Caller))
+			}
+			if call.Short || rule && route.Sight != core.SightPathForTest {
+				continue
+			}
+			missingCall := w.f.MissingCall(route, call)
+			missing := w.f.Serve(route, missingCall, reader.login)
+			hidden, absent := apitest.SightNormalized(response.Body.String(), call), apitest.SightNormalized(missing.Body.String(), missingCall)
+			same := response.Code == missing.Code && hidden == absent && apitest.SightSameHeaders(response.Header(), call, missing.Header(), missingCall)
+			switch {
+			case rule:
+			case route.Sight == core.SightProjectSettingsForTest && reader.who == sightRestrictedReader:
+				same = same && response.Code == http.StatusForbidden && apitest.GateRefusalOf(response).Code == apicode.RestrictedMember.Name()
+			case route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest:
+				same = same && (api.ServerHeldByTheHiddenTargetCheckForTest(w.f.Rig.Served, route) || testserver.RefusedByTheGate(route, response))
+			default:
+				same = testserver.RefusedByTheGate(route, response)
+			}
+			if !same {
+				w.t.Errorf("%s (%s) at %s as %s answered %d %v %.600s, and at a row nobody holds (%s) %d %v %.600s; want one refusal for both",
+					name, route.Sight, call.Target, reader.who, response.Code, response.Header(), hidden, missingCall.Target, missing.Code, missing.Header(), absent)
+			}
+		}
+	}
+}
+
+func (w *sightWalk) reads(route core.ApiRouteForTest) {
+	w.t.Helper()
+	name := sightRouteName(route)
+	_, bearer := w.f.WalkReadAs[name]
+	_, exempt := sightBlindExempt[name]
+	readers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token}
+	if bearer {
+		readers = readers[:2]
+	}
+	for _, reader := range readers {
+		noteSight(w.judge.asked, name, reader.who)
+	}
+	type asking struct {
+		call                apitest.SightCall
+		atHidden            bool
+		member, hiddenAgent *httptest.ResponseRecorder
+		answers, nobodys    []*httptest.ResponseRecorder
+	}
+	var asked []*asking
+	var requests []func()
+	targets := map[string]bool{}
+	for _, of := range append([]apitest.ProjectFixture{w.f.Hidden}, w.visible...) {
+		for _, call := range w.f.Calls(route, of) {
+			if targets[call.Target] {
+				continue
+			}
+			targets[call.Target] = true
+			nobodysCall := w.f.NobodysCall(call)
+			one := &asking{call: call, atHidden: of == w.f.Hidden && nobodysCall.Target != call.Target,
+				answers: make([]*httptest.ResponseRecorder, len(readers)), nobodys: make([]*httptest.ResponseRecorder, len(readers))}
+			asked = append(asked, one)
+			requests = append(requests, func() { one.member = w.f.ServeReadControl(w.t, route, call) })
+			if !bearer {
+				requests = append(requests, func() { one.hiddenAgent = w.read(w.hiddenAgent, route, call) })
+			}
+			for at, reader := range readers {
+				if one.atHidden && reader.login != "" && (answersEveryBrowserItsRule(route) || sightWalkWant(route, reader.login, true)) {
+					continue
+				}
+				requests = append(requests, func() { one.answers[at] = w.read(reader, route, call) })
+				if one.atHidden && (reader.who == sightOutsiderReader || reader.who == sightAgentReader) {
+					requests = append(requests, func() { one.nobodys[at] = w.read(reader, route, nobodysCall) })
+				}
+			}
+		}
+	}
+	sideBySide(requests)
+	answered, last := 0, ""
+	for _, one := range asked {
+		w.judge.witness(route, one.call, one.member)
+		if one.hiddenAgent != nil {
+			w.judge.witness(route, one.call, one.hiddenAgent)
+		}
+		if taken(one.member) {
+			answered++
+		} else {
+			last = fmt.Sprintf("; %s answers %d %.200s", one.call.Target, one.member.Code, strings.TrimSpace(one.member.Body.String()))
+		}
+		for at, response := range one.answers {
+			if response == nil {
+				continue
+			}
+			reader := readers[at]
+			w.judge.answer(route, reader.who, one.call, response)
+			if one.nobodys[at] != nil {
+				w.judge.tells(route, reader.who, one.call, response, one.nobodys[at])
+			}
+			if exempt && (response.Code == http.StatusForbidden || response.Code == http.StatusNotFound) {
+				continue
+			}
+			nobodys := func() *httptest.ResponseRecorder { return w.read(reader, route, w.f.NobodysCall(one.call)) }
+			if w.f.NobodysCall(one.call).Target == one.call.Target {
+				nobodys = nil
+			}
+			w.judge.status(route, reader.who, one.call, one.member, response, nobodys)
+		}
+	}
+	w.covered(name, fmt.Sprintf("%d of %d calls answer the member 2xx%s", answered, len(asked), last))
+}
+
+func sideBySide(requests []func()) {
+	var running sync.WaitGroup
+	places := make(chan struct{}, 3)
+	for _, request := range requests {
+		places <- struct{}{}
+		running.Go(func() {
+			defer func() { <-places }()
+			request()
+		})
+	}
+	running.Wait()
+}
+
+var sightKinds = map[string]string{
+	"GET /api/v1/artifacts/{id}/events":     "artifact.created ask.opened block comment.created",
+	"GET /api/v2/artifacts/{id}/events":     "artifact.created ask.opened block comment.created",
+	"GET /api/v1/artifacts/{id}/references": "artifact block comment",
+	"GET /api/v2/artifacts/{id}/references": "comment",
+	"GET /api/v2/events":                    "artifact artifact.approved artifact.changes_requested artifact.created artifact.version ask ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue issue.claimed issue.closed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated message.answered message.created message.deleted message.edited plan.recorded project.created project.updated result.recorded session settings.architecture_source.updated settings.project_default_assignee.updated settings.spec_source.updated step.recorded thread.follower_added user_agent_state.updated user_state.updated user_thread_state.updated workflow.report.accepted workflow.task.changed",
+	"GET /api/v1/events/log":                "artifact artifact.approved artifact.changes_requested artifact.created artifact.version ask ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue issue.claimed issue.closed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated message.answered message.created message.deleted message.edited plan.recorded project.created project.updated result.recorded session settings.architecture_source.updated settings.project_default_assignee.updated settings.spec_source.updated step.recorded thread.follower_added user_agent_state.updated user_state.updated user_thread_state.updated workflow.report.accepted workflow.task.changed",
+	"GET /api/v2/events/pages":              "artifact.created artifact.version ask.edited ask.opened ask.resolved comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue.claimed issue.updated message.answered message.created message.deleted message.edited result.recorded",
+	"GET /api/v1/issues/{key}/events":       "artifact artifact.changes_requested artifact.created artifact.version ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue issue.claimed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated message.answered message.created message.deleted message.edited result.recorded session thread.follower_added",
+	"GET /api/v2/issues/{key}/events":       "artifact artifact.changes_requested artifact.created artifact.version ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue issue.claimed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated message.answered message.created message.deleted message.edited result.recorded session thread.follower_added",
+	"GET /api/v1/issues/{key}/references":   "artifact",
+	"GET /api/v1/me/answers":                "answer",
+	"GET /api/v2/me/answers":                "answer",
+	"GET /api/v2/me/inbox":                  "ask question thread",
+	"GET /api/v2/nodes":                     "comment constraint lens lens_block risk",
+	"GET /api/v1/people/{login}/nodes":      "comment constraint lens lens_block risk",
+	"GET /api/v1/reference-reads":           "doc file",
+	"GET /api/v2/reference-reads":           "doc file",
+	"GET /api/v1/reference-rows":            "attached_to blocked_by child_of mentions part_of session",
+	"GET /api/v2/reference-rows":            "attached_to blocked_by child_of mentions part_of session",
+	"GET /api/v1/reference-targets":         "block comment issue",
+	"GET /api/v2/reference-targets":         "block comment issue",
+	"GET /api/v1/references":                "mentions session",
+	"GET /api/v2/references":                "mentions session",
+	"GET /api/v1/search":                    "ask comment document issue message",
+	"GET /api/v1/search-records":            "ask document issue",
+	"GET /api/v2/search-records":            "ask document issue",
+	"GET /api/v2/search-results":            "ask comment document issue message",
+	"GET /api/v1/search/results":            "ask comment document issue message",
+}
+
+func sightListsKinds(name string) bool {
+	return slices.ContainsFunc([]string{"/me/inbox", "/me/answers", "/events", "/search", "/reference", "/nodes", "/graph"}, func(part string) bool { return strings.Contains(name, part) })
+}
+
+func (w *sightWalk) covered(name, answers string) {
+	w.t.Helper()
+	held := w.judge.seen[name]
+	reason, exempt := sightBlindExempt[name]
+	switch {
+	case len(held) == 0 && !exempt:
+		w.t.Errorf("%s proves nothing: the member gets no planted word and no planted id there, and sightBlindExempt does not name it: %s", name, answers)
+	case len(held) > 0 && exempt:
+		w.t.Errorf("%s stands in sightBlindExempt (%s), yet the member gets %s there", name, reason, slices.Sorted(maps.Keys(held))[0])
+	}
+	if !sightListsKinds(name) {
+		return
+	}
+	got := slices.Sorted(maps.Keys(w.judge.kinds[name]))
+	for _, kind := range strings.Fields(sightKinds[name]) {
+		if !slices.Contains(got, kind) {
+			w.t.Errorf("%s gives the member no hidden entry of the kind %s any more, but %v", name, kind, got)
+		}
+	}
+	if _, listed := sightKinds[name]; !listed && len(got) > 0 {
+		w.t.Errorf("%s gives the member hidden entries of the kinds %q, and sightKinds does not name it", name, strings.Join(got, " "))
+	}
+}
+
+func (w *sightWalk) histories(route core.ApiRouteForTest) {
+	w.t.Helper()
+	path := func(session string) string {
+		return strings.Replace(route.Pattern, "{session_id}", session, 1) + "?before=probe"
+	}
+	for _, reader := range []sightCaller{w.outsider, w.agent} {
+		ask := func(session string) *httptest.ResponseRecorder {
+			return w.send(reader, sightWrite{step: "the live history", method: http.MethodGet, path: path(session)})
+		}
+		nobodys := ask("01a0e090-4848-7473-acc5-0000000d15ee")
+		for _, session := range []struct {
+			id, what string
+			open     bool
+		}{
+			{sightSeenUUIDSession, "worked on visible projects alone", true},
+			{sightBothUUIDSession, "once worked on HIDDEN", false},
+			{sightListUUIDSession, "carried a credential that listed HIDDEN", false},
+			{sightBareUUIDSession, "has no record", false},
+			{sightUUIDSession, "works on HIDDEN", false},
+		} {
+			response := ask(session.id)
+			if session.open == taken(response) && (session.open || response.Code == nobodys.Code && w.judge.bare(response) == w.judge.bare(nobodys)) {
+				continue
+			}
+			w.judge.leak(route, "(history) of a session that "+session.what, reader.who, fmt.Sprintf("%d, and %d at a made-up session\t%s", response.Code, nobodys.Code, path(session.id)))
+		}
+	}
+}
+
+func (w *sightWalk) telemetry(route core.ApiRouteForTest) {
+	w.t.Helper()
+	path := strings.Replace(route.Pattern, "{key}", apitest.SightSeen, 1)
+	for _, reader := range []sightCaller{w.member, w.outsider, w.restricted, w.agent, w.noList, w.token} {
+		w.tour.EventStore.Take()
+		w.send(reader, sightWrite{step: "the board", method: http.MethodGet, path: path})
+		named := slices.DeleteFunc(w.tour.EventStore.Take(), func(statement string) bool { return !strings.Contains(statement, apitest.SightHidden) })
+		switch {
+		case reader.who == sightMember && len(named) == 0:
+			w.t.Errorf("%s asks the event store about no hidden card for the member, so it proves nothing of the others", path)
+		case reader.who != sightMember && len(named) > 0:
+			w.judge.leak(route, "(asks the event store about HIDDEN)", reader.who, fmt.Sprintf("%.120q\t%s", named[0], path))
+		}
+	}
+}
+
+func sightKindsOf(body string, holds func(string) bool) map[string]bool {
+	kinds := map[string]bool{}
+	var decoded any
+	if json.Unmarshal([]byte(body), &decoded) != nil {
+		return kinds
+	}
+	var walk func(value any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case []any:
+			for _, entry := range value {
+				if object, held := entry.(map[string]any); held {
+					encoded, err := json.Marshal(object)
+					for _, name := range []string{"kind", "type"} {
+						if kind, named := object[name].(string); err == nil && named && holds(string(encoded)) {
+							kinds[kind] = true
+						}
+					}
+				}
+				walk(entry)
+			}
+		case map[string]any:
+			for _, inner := range value {
+				walk(inner)
+			}
+		}
+	}
+	walk(decoded)
+	return kinds
+}

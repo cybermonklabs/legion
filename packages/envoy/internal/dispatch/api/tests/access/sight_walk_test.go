@@ -16,7 +16,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -24,66 +23,94 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-var sightKnownLeaks = map[string][]string{
-	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
-	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
-	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
-	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-}
-
-var sightEchoedProject = []string{"GET /api/v1/near-copy-checks", "GET /api/v2/related-check-stats"}
+var sightEchoedProject = []string{"GET /api/v1/near-copy-checks", "GET /api/v1/related-checks", "GET /api/v2/related-check-stats"}
 
 var sightBlindExempt = map[string]string{
+	"GET /api/v1":               "the list of the server's routes, no project's row",
+	"GET /api/v2":               "the list of the server's routes, no project's row",
+	"GET /api/v1/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
+	"GET /api/v2/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
+	"GET /api/v2/access/projects/{key}/repositories":           "a listed reader's alone: every person, the control viewer among them, is refused 403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
+	"GET /api/v2/agents/{session_id}/unsubscribe-requests":     "the session itself alone reads it: every person and every other session is refused 403 SESSION_SCOPE before anything is read",
+	"GET /api/v1/artifacts/{id}/blocks/{block_id}":             "the place and kind of the one block that the call names, and how many comments and questions stand on it: no text",
+	"GET /api/v2/artifacts/{id}/blocks/{block_id}":             "the place and kind of the one block that the call names, and how many comments and questions stand on it: no text",
+	"GET /api/v1/asks/{id}/rewrites/stream":                    "it says something only while a model rewords a question; TestARunningRewriteStreamIsRefusedToACallerWhoCannotReadTheAsk shows that a hidden question's stream answers as a missing one then",
+	"GET /api/v2/asks/{id}/rewrites/stream":                    "it says something only while a model rewords a question; TestARunningRewriteStreamIsRefusedToACallerWhoCannotReadTheAsk shows that a hidden question's stream answers as a missing one then",
+	"GET /api/v2/block-schema":                                 "the kinds of block a document may hold, no project's row",
+	"GET /api/v2/ci-reconcile-passes":                          "what each pass over GitHub's CI counted, over all repositories: numbers and no project's row",
+	"GET /api/v1/ci-reconcile/passes":                          "what each pass over GitHub's CI counted, over all repositories: numbers and no project's row",
+	"GET /api/v1/ci-verification":                              "it repeats the commit that the call names; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as a missing one, with a naming token as its control",
+	"GET /api/v2/ci-verification":                              "it repeats the commit that the call names; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as a missing one, with a naming token as its control",
+	"GET /api/v1/covered-repositories":                         "a service caller's alone: every person, the control viewer among them, is refused 403 SERVICE_CALLER_REQUIRED before anything is read",
+	"GET /api/v2/covered-repositories":                         "a service caller's alone: every person, the control viewer among them, is refused 403 SERVICE_CALLER_REQUIRED before anything is read",
+	"GET /api/v1/credential-grants":                            "a grant names a machine and who approved it, never a project's row",
+	"GET /api/v2/credential-grants":                            "a grant names a machine and who approved it, never a project's row",
 	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
 	"GET /api/v2/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
+	"GET /api/v1/credentials/capabilities":                     "the server's own setup, the same for every caller: no project's row",
+	"GET /api/v2/dashboard-builds":                             "the builds of the page that the server hands out, no project's row",
+	"GET /api/v1/dashboard/builds":                             "the builds of the page that the server hands out, no project's row",
+	"GET /api/v1/definitions/{id}/stream":                      "it says something only while a model looks up a word of the caller's own; its definitions stand in /me/definitions, which this walk reads",
+	"GET /api/v2/definitions/{id}/stream":                      "it says something only while a model looks up a word of the caller's own; its definitions stand in /me/definitions, which this walk reads",
 	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
-	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "the GitHub App's installation on a repository, no project's row",
-	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
+	"GET /api/v2/going-actions":                                "the tools of the command bar, no project's row",
+	"GET /api/v1/going/capability":                             "the server's own setup, the same for every caller: no project's row",
+	"GET /api/v1/going/catalogue":                              "the tools of the command bar, no project's row",
+	"GET /api/v1/issues/{key}/legion":                          "the state that the project's daemon gives the issue, which the walk's daemon gives none; TestTheLegionReadOfASeenIssueNamesNoHiddenIssue holds it",
+	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}":    "whether a launch may go on, without a text; the walk reads it as HIDDEN's proven worker and as a proven outsider (WitnessRunReportRead)",
+	"GET /api/v2/lens-kinds":                                   "the kinds of lens, no project's row",
+	"GET /api/v2/limit-set":                                    "the server's own setup, the same for every caller: no project's row",
+	"GET /api/v1/limits":                                       "the server's own setup, the same for every caller: no project's row",
+	"GET /api/v1/machine-logins":                               "the caller's own sign-ins and devices, no project's row",
+	"GET /api/v2/machine-logins":                               "the caller's own sign-ins and devices, no project's row",
+	"GET /api/v1/me/agent-tokens":                              "the caller's own tokens alone, which name a project by its key",
+	"GET /api/v2/me/agent-tokens":                              "the caller's own tokens alone, which name a project by its key",
+	"GET /api/v1/me/asks/waiting-count":                        "the number of entries of the caller's Inbox, which this walk reads; TestTheCountReadsAgreeWithTheInbox holds the two together",
+	"GET /api/v2/me/asks/waiting-count":                        "the number of entries of the caller's Inbox, which this walk reads; TestTheCountReadsAgreeWithTheInbox holds the two together",
+	"GET /api/v1/me/documents/{id}/read":                       "the caller's own mark, a version number and a time: no text and no id beyond the document the call names",
+	"GET /api/v1/me/github-account":                            "the caller's own GitHub account, no project's row",
+	"GET /api/v2/me/github-account":                            "the caller's own GitHub account, no project's row",
+	"GET /api/v2/me/invocations/{id}":                          "whether the caller's own earlier call ran and with what status, no project's row",
+	"GET /api/v1/me/push":                                      "whether the caller's own browser takes pushes, no project's row",
+	"GET /api/v2/me/push":                                      "whether the caller's own browser takes pushes, no project's row",
+	"GET /api/v2/me/signins":                                   "the caller's own sign-ins and devices, no project's row",
+	"GET /api/v1/members":                                      "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED before anything is read, and a member is a person, no project's row",
+	"GET /api/v2/members":                                      "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED before anything is read, and a member is a person, no project's row",
 	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, no project's row",
+	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
 	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, no project's row",
 	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, no project's row",
-	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
 	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, no project's row",
 	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label on pull requests, no project's row",
-	"GET /api/v1/people":                                       "everyone who has signed in, no project's row",
-	"GET /api/v1/users":                                        "everyone who has signed in, no project's row",
-	"GET /api/v2/users":                                        "everyone who has signed in, no project's row",
-	"GET /api/v1/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
-		"TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject reads them with an agent's token",
-	"GET /api/v2/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
-		"TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject reads them with an agent's token",
-	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
-		"403 SERVICE_CALLER_REQUIRED before anything is read",
-	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
-		"403 SERVICE_CALLER_REQUIRED before anything is read",
-	"GET /api/v2/access/projects/{key}/repositories": "a listed reader's alone: every person, the control viewer among them, is refused " +
-		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
-	"GET /api/v1/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
-		"before anything is read, and a member is a person, no project's row",
-	"GET /api/v2/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
-		"before anything is read, and a member is a person, no project's row",
-	"GET /api/v1/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: " +
-		"every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
-	"GET /api/v2/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: " +
-		"every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read",
-	"GET /api/v1/projects/{key}/membership": "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every " +
-		"person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; " +
-		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
-	"GET /api/v2/projects/{key}/membership": "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every " +
-		"person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; " +
-		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
-	"GET /api/v1/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
-	"GET /api/v2/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
-	"GET /api/v2/projects/{key}/exclusion-roster": "read by the one service DISPATCH_EXCLUSION_ROSTER_READERS names for the project: the control viewer is refused 403 " +
-		"SERVICE_CALLER_REQUIRED; TestProjectExclusionRosterAdmitsOnlyTheProjectReader reads it as that service while the project is private",
-	"GET /api/v2/projects/{key}/outside-task-grants": "the path project's own proven daemon's alone: every person, the control viewer among them, " +
-		"is refused 403 RUN_REPORT_FORBIDDEN before anything is read (gateRunReport); TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants " +
-		"uses that daemon as the control and holds a grant withheld from it once the grant's source project is private",
-	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
-		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
-	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
-		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
+	"GET /api/v1/merge-window/repos/{owner}/{name}/tail":       "open: the walk's queue gives the member no entry yet, and no test with a planted word covers it",
+	"GET /api/v2/openapi":                                      "the description of the server's routes, no project's row",
+	"GET /api/v1/projects/{key}/asks/waiting-count":            "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
+	"GET /api/v2/projects/{key}/asks/waiting-count":            "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
+	"GET /api/v2/projects/{key}/exclusion-roster":              "read by the one service DISPATCH_EXCLUSION_ROSTER_READERS names for the project: the control viewer is refused 403 SERVICE_CALLER_REQUIRED; TestProjectExclusionRosterAdmitsOnlyTheProjectReader reads it as that service while the project is private",
+	"GET /api/v1/projects/{key}/membership":                    "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
+	"GET /api/v2/projects/{key}/membership":                    "the secrets broker's answer, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: every person, the control viewer among them, is refused 403 ACCESS_ACCOUNT_REQUIRED before anything is read; TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
+	"GET /api/v2/projects/{key}/outside-task-grants":           "the path project's own proven daemon's alone: every person, the control viewer among them, is refused 403 RUN_REPORT_FORBIDDEN before anything is read (gateRunReport); TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants uses that daemon as the control and holds a grant withheld from it once the grant's source project is private",
+	"GET /api/v1/projects/{key}/privacy-state":                 "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
+	"GET /api/v2/projects/{key}/privacy-state":                 "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
+	"GET /api/v1/reference-row-count":                          "the number of rows of /reference-rows, which this walk reads; TestReferencedByRouteAnswersEachSurfacesPages holds the two together",
+	"GET /api/v2/reference-row-count":                          "the number of rows of /reference-rows, which this walk reads; TestReferencedByRouteAnswersEachSurfacesPages holds the two together",
+	"GET /api/v2/related-check-stats":                          "how often the search for near work ran for the one project that the call names, in numbers",
+	"GET /api/v1/related-checks":                               "how often the search for near work ran for the one project that the call names, in numbers",
+	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "the GitHub App's installation on a repository, no project's row",
+	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
+	"GET /api/v1/request-keys/{key}/received":                  "how many bytes of the caller's own upload have arrived, no project's row",
+	"GET /api/v2/request-keys/{key}/received":                  "how many bytes of the caller's own upload have arrived, no project's row",
+	"GET /api/v1/schema/blocks":                                "the kinds of block a document may hold, no project's row",
+	"GET /api/v2/search-coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
+	"GET /api/v1/search/coverage":                              "the number of searchable items of every project: whoever may not read every project is refused 404 before anything is read",
+	"GET /api/v1/server-processes":                             "the processes that serve Dispatch, no project's row",
+	"GET /api/v2/server-processes":                             "the processes that serve Dispatch, no project's row",
+	"GET /api/v2/settings/credential-broker":                   "the server's own setup, the same for every caller: no project's row",
+	"GET /api/v1/settings/delivery":                            "the server's own setup, the same for every caller: no project's row",
+	"GET /api/v2/settings/delivery":                            "the server's own setup, the same for every caller: no project's row",
+	"GET /api/v2/settings/text-model":                          "the server's own setup, the same for every caller: no project's row",
+	"GET /api/v1/signins":                                      "the caller's own sign-ins and devices, no project's row",
+	"GET /api/v2/source-maps/{file}":                           "a source map of the page that the server hands out, no project's row",
 }
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {
@@ -108,43 +135,39 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 	return empty
 }
 
-// TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part8 walk every row the registered
-// server mounts but its test hooks, through the server whole:
+// TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part8 walk every row that the server
+// mounts but its test hooks. The data holds HIDDEN, a project that was public, was used by its
+// member and by the outsider, and then turned private, with a word of its own planted in every text;
+// and SEEN, a public project whose things touch hidden ones. Then:
 //
-//   - sightRestricted is sent every read, and every write the row's class refuses it, at HIDDEN's
-//     values, and every read at SEEN's, including its issue blocked by HIDDEN and its child of
-//     HIDDEN's issue: no field of an answer holds anything of HIDDEN (hiddenMarkers) beyond the
-//     values the request sent and the fields sightKnownLeaks names. Where a sightPath row refuses it, its answer is its answer at
-//     the values of rows nobody holds (sightMissing), byte for byte once each value is a
-//     placeholder (sightNormalized), and where another class refuses it the answer is 403
-//     RESTRICTED_MEMBER;
-//   - sightOutsider, a full member who does not see HIDDEN, is held the same way on every row but
-//     a sightUntilPrivate one. There the gate admits every full member, since no statement holds
-//     those rows to a viewer yet, so the walk holds such a row to admitting it and counts it
-//     (unheld): its answer may name HIDDEN, as main's answer to every caller does, until
-//     INFRA-6168's row policies (slices 2, 3, 9 and 11) and Wave E's E3 hold those rows to what
-//     their caller sees. The restricted member is refused there, and that refusal is checked;
-//   - on a row where a person at a browser meets its caller rule's own refusal whatever row its
-//     path names (answersEveryBrowserItsRule), both are answered that refusal: by the caller gate
-//     in front of the sight gate, or by its late part behind a sight gate that passes a browser
-//     on; on a sightPath row that answer is its answer at the values of rows nobody holds, byte
-//     for byte once each value is a placeholder;
-//   - the bound worker controls launch and report reads; sightControl, who sees HIDDEN, is sent
-//     every other read at HIDDEN's values: a sightOwn or sightDeployment row answers nothing of
-//     HIDDEN, and every sightPath, sightFiltered and
-//     sightOpenOnly row but those sightBlindExempt names must read HIDDEN in at least one call: its
-//     answer holds something of HIDDEN, or differs from its answer at EMPTY's values (asEmpty),
-//     which a count does; a call that names no row of either project, the same call at both, reads
-//     HIDDEN when the control's answer differs from sightOutsider's. A row that does none of these
-//     is blind and fails, since a walk that read nothing of HIDDEN there could not have seen a leak
-//     of it. A sightUntilPrivate row is not held to reading HIDDEN: the walk checks no full
-//     member's answer there for a leak, so reading HIDDEN would prove nothing of it.
+//   - every GET row is read at HIDDEN's rows and at visible ones as the readers who do not see
+//     HIDDEN: the outsider and the restricted member, who are not on its list, and the member's agent
+//     for SEEN, their agent whose token lists no project and their personal token. No answer holds a
+//     planted word, an id or a key of HIDDEN beyond what the call itself sent, none is an error where
+//     the member gets an answer, and none differs from the answer at names that nobody holds;
+//   - a GET row proves this only where the member gets a planted word or a planted id from it. Every
+//     other row stands in sightBlindExempt with its reason: it reads no row of a project, or the test
+//     named there covers it. sightKinds names the kinds of hidden entry that a list gives the member,
+//     so a kind that the data no longer reaches fails too;
+//   - where a row's class or its caller rule refuses the outsider or the restricted member, the
+//     refusal is the one of a row that nobody holds;
+//   - writes on visible things that touch hidden ones go out as the member first and then as the
+//     others, and are held in the same way; writes on HIDDEN itself are refused, an agent's too whose
+//     token names HIDDEN while its person does not see it.
 //
-// The walk is dealt to sightWalkParts parts, each a test of its own (sightWalkDeal says which
-// rows each walks, from the route list alone, with the search and related rows together in the
-// last part), and each part holds the deal to the rows the server mounts: every row the server
-// lists is dealt to exactly one of the parts, the part walks or leaves out as a test hook every
-// row dealt to it, and it walks each report row dealt to it (holdSightWalkPart).
+// Two things show and are no leak: the id of a session that works on HIDDEN and follows something
+// visible, and an address of HIDDEN that somebody typed into a visible text.
+//
+// What is open today stands in testdata/sight_known_leaks.tsv, one line for each route, field and
+// reader. A field in brackets is what the answer as a whole tells: (status 400) where the member gets
+// a 2xx, (tells) total where total differs from the answer at names that nobody holds. A leak without
+// a line fails; a line without its leak is printed as GONE and fails nothing.
+//
+// The route list alone deals the rows to sightWalkParts parts. All writes of one route run in one
+// part, and so do the reads of the caller's own rows and the writes that make them, so that the part
+// knows whether a known leak is gone; the parts with many writes take fewer rows (sightTurns). Reads
+// go out three at a time: the database gives the server four connections, and a handler that holds
+// one may wait for a second.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1(t *testing.T) { holdSightWalkPart(t) }
 
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart2(t *testing.T) { holdSightWalkPart(t) }
@@ -193,7 +216,7 @@ func sightRunReportRow(route core.ApiRouteForTest) bool {
 // row its server lists to the parts (sightWalkDeal), walks the rows dealt to its part in the
 // order the server lists them, and holds them to the deal: the server lists every row it mounts,
 // the deal deals each row to exactly one part and leaves no part empty (dealProblems), the last
-// part holds the search and related rows in the server's order and the parts before it the rest
+// part holds the search, related and own rows in the server's order and the parts before it the rest
 // in the server's order, both versions of a row in one part (sightDealShape), each report row is a
 // listed row, the server lists the three run report GET rows and the workflow row, and the part
 // walks or leaves out as a test hook every row dealt to it, walks each report row dealt to it,
@@ -203,8 +226,11 @@ func holdSightWalkPart(t *testing.T) {
 	t.Parallel()
 	part := testPartOf(t, sightWalkParts, sightWalkTests())
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	w := &sightWalk{t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}}
 	var seenChild, reportIssue string
+	var seenHub apitest.ProjectFixture
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), func(f *testserver.SightFixture) {
+		seenHub, w.routed = plantSight(t, tour, f)
 		seedHiddenReads(t, tour, f)
 		seenChild = apitest.CreatedIssue(t, "file SEEN's child of HIDDEN's issue", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": apitest.SightSeen, "title": "Cross-project child", "parent": f.Hidden.Issue, "force": true})).Key
@@ -219,17 +245,26 @@ func holdSightWalkPart(t *testing.T) {
 	reportPaths := privateReport.Paths()
 	otherWorker := testserver.NewReportReadWorker(t, f.Rig, apitest.SightSeen, apitest.SightOutsider)
 	reportMarkers := []string{apitest.SightHidden, privateReport.ID, privateReport.Run, privateReport.HandoffID, privateReport.Session, privateReport.Summary, privateReportText}
+	f.WalkMarkers = append(f.WalkMarkers, privateReport.ID, privateReport.HandoffID, privateReportText)
 	f.Empty = seedEmptyProject(t, f.Rig)
 	if searched := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/search-results?q=Hidden+work", nil, apitest.SightControl); searched.Code != http.StatusOK {
 		t.Fatalf("search HIDDEN's work as %s: %d %s", apitest.SightControl, searched.Code, searched.Body.String())
 	}
 	testserver.AwaitBackgroundWrites(t, f.Rig.Served)
-	markers := f.HiddenMarkers()
+	embedSightMeaning(t, tour)
+	if w.routed.visible.Key == "" || w.routed.above.Key == "" || w.routed.below.Key == "" || w.routed.waiting.Key == "" {
+		t.Fatalf("seed the issues that a visible write reaches: %+v, want all four", w.routed)
+	}
+	openSightWindow(tour)
+	w.f, w.judge = f, newSightJudge(t, f)
+	w.admit()
+	logRowSecurity(t, tour)
 	routes := testserver.ServedRoutes(f.Rig.Served)
 	mounted := len(api.ServerRouteIndexForTest(f.Rig.Served)) + len(api.ServerRouteIndexV2ForTest(f.Rig.Served))
 	names := make([]string, len(routes))
 	for at, route := range routes {
-		names[at] = route.Method + " " + route.Pattern
+		names[at] = sightRouteName(route)
+		w.routes[names[at]] = route
 	}
 	mine := map[string]bool{}
 	// No part is dealt a composed route that the server's list lacks, so every part counts it as missed.
@@ -280,25 +315,21 @@ func holdSightWalkPart(t *testing.T) {
 	if !slices.Contains(names, sightWorkflowRow) {
 		t.Errorf("the server lists no %s row, so no part reads HIDDEN's workflow", sightWorkflowRow)
 	}
-	walked, hooks, blind, reportReads, reportRows := 0, 0, 0, 0, 0
-	unheld := map[string]bool{}
-	workflowReads := 0
-	checkLeaks := func(route core.ApiRouteForTest, call apitest.SightCall, login string, response *httptest.ResponseRecorder) {
-		name := route.Method + " " + route.Pattern
-		for _, field := range apitest.LeakedFields(pastSentProject(t, name, call, response), markers, call) {
-			if !slices.Contains(sightKnownLeaks[name], field) {
-				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d %.600s", name,
-					route.Sight, call.Target, login, field, response.Code, response.Body.String())
+	for _, table := range []map[string]string{sightBlindExempt, sightKinds} {
+		for _, name := range slices.Sorted(maps.Keys(table)) {
+			if _, held := w.routes[name]; !held {
+				t.Errorf("sightBlindExempt or sightKinds names %s, which the server does not mount", name)
 			}
 		}
 	}
+	walked, hooks, reportReads, reportRows, workflowReads := 0, 0, 0, 0, 0
 	waiting := f.Seen
 	waiting.Issue = f.SeenWaiting
 	child := f.Seen
 	child.Issue = seenChild
-	// Each part walks the rows dealt to it in the order the server lists them.
+	w.visible = append([]apitest.ProjectFixture{f.Seen, waiting, child, seenHub}, f.SeenMore...)
 	for _, route := range routes {
-		name := route.Method + " " + route.Pattern
+		name := sightRouteName(route)
 		if !mine[name] {
 			continue
 		}
@@ -307,71 +338,19 @@ func holdSightWalkPart(t *testing.T) {
 			continue
 		}
 		walked++
-		read := route.Method == http.MethodGet
-		for _, call := range f.Calls(route, f.Hidden) {
-			for _, login := range []string{apitest.SightRestricted, apitest.SightOutsider} {
-				if answersEveryBrowserItsRule(route) {
-					response := f.Serve(route, call, login)
-					visits.Add(route)
-					if !apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
-						t.Errorf("%s at %s as %s answered %d %.600s, want its caller rule's refusal, %s", name, call.Target, login,
-							response.Code, response.Body.String(), core.CallerRuleRefusalCodeForTest(route.Caller))
-					}
-					if route.Sight != core.SightPathForTest || call.Short {
-						checkLeaks(route, call, login, response)
-						continue
-					}
-					missingCall := f.MissingCall(route, call)
-					missing := f.Serve(route, missingCall, login)
-					hidden, absent := apitest.SightNormalized(response.Body.String(), call), apitest.SightNormalized(missing.Body.String(), missingCall)
-					if response.Code != missing.Code || hidden != absent || !apitest.SightSameHeaders(response.Header(), call, missing.Header(), missingCall) {
-						t.Errorf("%s at %s as %s answered %d %v %.600s, and at a row nobody holds (%s) %d %v %.600s; want one answer for both",
-							name, call.Target, login, response.Code, response.Header(), hidden, missingCall.Target, missing.Code, missing.Header(), absent)
-					}
-					continue
-				}
-				refused := sightWalkWant(route, login, true)
-				if !read && !refused {
-					continue
-				}
-				response := f.Serve(route, call, login)
-				visits.Add(route)
-				if route.Sight == core.SightUntilPrivateForTest && !refused {
-					if testserver.RefusedByTheGate(route, response) {
-						t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate to admit a full member", name, route.Sight,
-							call.Target, login, response.Code, response.Body.String())
-					}
-					unheld[name] = true
-					continue
-				}
-				checkLeaks(route, call, login, response)
-				switch {
-				case !refused, call.Short:
-				case route.Sight == core.SightProjectSettingsForTest && login == apitest.SightRestricted:
-					missing := f.Serve(route, f.MissingCall(route, call), login)
-					if response.Code != http.StatusForbidden || apitest.GateRefusalOf(response).Code != apicode.RestrictedMember.Name() ||
-						missing.Code != response.Code || missing.Body.String() != response.Body.String() {
-						t.Errorf("%s as the limited member: hidden project %d %s, missing project %d %s; want one RESTRICTED_MEMBER refusal",
-							name, response.Code, response.Body.String(), missing.Code, missing.Body.String())
-					}
-				case route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest:
-					// hidden-target check holds (withinSeenTarget), the route's own answer of a
-					missingCall := f.MissingCall(route, call)
-					missing := f.Serve(route, missingCall, login)
-					hidden, absent := apitest.SightNormalized(response.Body.String(), call), apitest.SightNormalized(missing.Body.String(), missingCall)
-					judged := api.ServerHeldByTheHiddenTargetCheckForTest(f.Rig.Served, route) || testserver.RefusedByTheGate(route, response)
-					if response.Code != missing.Code || hidden != absent || !apitest.SightSameHeaders(response.Header(), call, missing.Header(), missingCall) || !judged {
-						t.Errorf("%s at %s as %s answered %d %v %.600s, and at a row nobody holds (%s) %d %v %.600s; want one answer for both, the gate's 404 or the hidden-target check's",
-							name, call.Target, login, response.Code, response.Header(), hidden, missingCall.Target, missing.Code, missing.Header(), absent)
-					}
-				case !testserver.RefusedByTheGate(route, response):
-					t.Errorf("%s (%s) at %s as %s answered %d %.600s, want 403 RESTRICTED_MEMBER", name, route.Sight, call.Target, login,
-						response.Code, response.Body.String())
-				}
-			}
+		w.refusals(route)
+		if route.Method == http.MethodGet || answersEveryBrowserItsRule(route) || sightWalkWant(route, apitest.SightRestricted, true) || sightWalkWant(route, apitest.SightOutsider, true) {
+			visits.Add(route)
 		}
-		if !read {
+		if route.Method != http.MethodGet {
 			continue
+		}
+		w.reads(route)
+		switch strings.TrimPrefix(sightVersionless(name), "GET /api/v1") {
+		case "/agents/{session_id}/stream/history":
+			w.histories(route)
+		case "/projects/{key}/legion/board":
+			w.telemetry(route)
 		}
 		if reportPath, signed := reportPaths[name]; signed {
 			delete(reportPaths, name)
@@ -395,38 +374,6 @@ func holdSightWalkPart(t *testing.T) {
 				t.Errorf("%s discloses private report fields %v to a signed worker of %s: %s", name, fields, apitest.SightSeen, hidden.Body)
 			}
 		}
-		seen := false
-		_, needsBearer := f.WalkReadAs[name]
-		emptyCalls := f.Calls(route, f.Empty)
-		for i, call := range f.Calls(route, f.Hidden) {
-			response := f.ServeReadControl(t, route, call)
-			if needsBearer {
-				seen = seen || response.Code == http.StatusOK
-				continue
-			}
-			held := apitest.HeldMarkers(markers, call, pastSentProject(t, name, call, response))
-			switch route.Sight {
-			case core.SightOwnForTest, core.SightDeploymentForTest:
-				if len(held) > 0 {
-					t.Errorf("%s (%s) at %s as %s answered %v of HIDDEN, which no %s row reads", name, route.Sight, call.Target,
-						apitest.SightControl, held, route.Sight)
-				}
-			default:
-				if seen || len(held) > 0 {
-					seen = true
-					continue
-				}
-				if len(call.Sent) == 0 {
-					other := f.Serve(route, call, apitest.SightOutsider)
-					seen = response.Code != other.Code || response.Body.String() != other.Body.String()
-					continue
-				}
-				if i < len(emptyCalls) {
-					empty := f.Serve(route, emptyCalls[i], apitest.SightControl)
-					seen = response.Code != empty.Code || f.AsEmpty(response.Body.String()) != empty.Body.String()
-				}
-			}
-		}
 		if matched, witnessed := f.WitnessRunReportRead(t, tour, route); matched {
 			reportRows++
 			if witnessed {
@@ -443,22 +390,9 @@ func holdSightWalkPart(t *testing.T) {
 			}
 			workflowReads++
 		}
-		_, exempt := sightBlindExempt[name]
-		if !seen && !exempt && slices.Contains([]core.SightClassForTest{core.SightPathForTest, core.SightFilteredForTest, core.SightOpenOnlyForTest}, route.Sight) {
-			blind++
-			t.Errorf("%s (%s) is blind: the control read did not answer for HIDDEN", name, route.Sight)
-		}
-		for _, of := range []apitest.ProjectFixture{f.Seen, waiting, child} {
-			for _, call := range f.Calls(route, of) {
-				for _, login := range []string{apitest.SightRestricted, apitest.SightOutsider} {
-					if route.Sight == core.SightUntilPrivateForTest && login == apitest.SightOutsider {
-						continue
-					}
-					checkLeaks(route, call, login, f.Serve(route, call, login))
-				}
-			}
-		}
 	}
+	w.walkWrites(part, seenHub)
+	w.judge.report()
 	for name, here := range reportsHere {
 		if _, unwalked := reportPaths[name]; here && unwalked {
 			t.Errorf("part %d of %d missed the report row %s dealt to it", part+1, sightWalkParts, name)
@@ -475,10 +409,20 @@ func holdSightWalkPart(t *testing.T) {
 		t.Errorf("part %d of %d met %d run report GET rows and witnessed %d, want each of the %d dealt to it witnessed",
 			part+1, sightWalkParts, reportRows, reportReads, runReportRowsHere)
 	}
-	t.Logf("part %d of %d witnessed %d run report GET rows with a proven worker at HIDDEN and EMPTY and a proven outsider at HIDDEN and a missing issue",
-		part+1, sightWalkParts, reportReads)
-	t.Logf("part %d of %d walked %d rows, left out %d test hooks of the %d dealt to it; %d blind; %d held by no statement yet, whose answer to a full member may name HIDDEN",
-		part+1, sightWalkParts, walked, hooks, len(dealt[part]), blind, len(unheld))
+	t.Logf("part %d of %d walked %d rows and left out %d test hooks", part+1, sightWalkParts, walked, hooks)
+}
+
+func logRowSecurity(t *testing.T, tour *testserver.RouteTour) {
+	t.Helper()
+	var held, tables int
+	var role string
+	var bypasses bool
+	if err := tour.Database.Pool.QueryRow(t.Context(), `select count(*) filter (where c.relrowsecurity), count(*), current_user::text,
+			(select r.rolsuper or r.rolbypassrls from pg_catalog.pg_roles r where r.rolname = current_user)
+		from pg_catalog.pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')`).Scan(&held, &tables, &role, &bypasses); err != nil {
+		t.Fatalf("read the row security of the database: %v", err)
+	}
+	t.Logf("row security: %d of %d tables have it, and the server's pool runs as %s, which bypasses it: %t", held, tables, role, bypasses)
 }
 
 func pastSentProject(t *testing.T, name string, call apitest.SightCall, response *httptest.ResponseRecorder) string {

@@ -1,0 +1,217 @@
+//go:build testhooks
+
+package access_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+)
+
+type sightPlanter struct {
+	t    *testing.T
+	tour *testserver.RouteTour
+	f    *testserver.SightFixture
+}
+
+type sightSeeded struct {
+	ID       string `json:"id"`
+	Key      string `json:"key"`
+	Document string `json:"primary_artifact_id"`
+	Address  string `json:"address"`
+	Artifact struct {
+		ID   string `json:"id"`
+		Slug string `json:"slug"`
+	} `json:"artifact"`
+	Recipients []struct {
+		Message struct {
+			ID string `json:"id"`
+		} `json:"message"`
+	} `json:"recipients"`
+}
+
+func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) (hub apitest.ProjectFixture, routed sightRouted) {
+	t.Helper()
+	nameSightRecipients(tour, f)
+	p := sightPlanter{t: t, tour: tour, f: f}
+	p.plantConversation()
+	p.plantHandoff()
+	p.plantNearCopy()
+	p.plantPriority()
+	p.plantDefinitions()
+	p.plantPlan()
+	p.plantPast(apitest.SightOutsider, "outsider", 40)
+	p.plantPast(apitest.SightControl, "control", 60)
+	hub = p.plantTouching()
+	p.plantReasoning(hub)
+	p.plantDelivery(hub)
+	p.plantMembersAgents()
+	acted, undone := p.plantPublicActs()
+	routed = p.plantRouted()
+	p.askByMeaning()
+	p.plantBoard()
+	f.SeenMore = []apitest.ProjectFixture{acted, undone, p.plantCI()}
+	if routed.visible.Key != "" {
+		moved := f.Seen
+		moved.Issue, moved.Document = routed.visible.Key, routed.visible.Document
+		f.SeenMore = append(f.SeenMore, moved)
+	}
+	testserver.AwaitBackgroundWrites(t, tour.Served)
+	return hub, routed
+}
+
+func (p sightPlanter) plantReasoning(hub apitest.ProjectFixture) {
+	p.t.Helper()
+	p.plantExternalLinks(hub)
+	reasoned := p.plantReasoned()
+	p.plantLenses(hub, reasoned)
+	p.plantQuestions(reasoned)
+	for _, kind := range []string{"", "issue", "ask", "decision_block"} {
+		query := url.Values{"project": {apitest.SightHidden}}
+		if kind != "" {
+			query.Set("source_kind", kind)
+		}
+		p.call("GET /api/v1/related-checks", "/api/v1/related-checks", query)
+		p.call("GET /api/v2/related-check-stats", "/api/v2/related-check-stats", query)
+	}
+}
+
+func (p sightPlanter) plantDelivery(hub apitest.ProjectFixture) {
+	p.t.Helper()
+	p.plantStreamHistory()
+	p.plantGuest()
+	p.plantAdmission(hub)
+	p.plantPod()
+	p.plantDeploy()
+	p.plantWindow()
+	apitest.OpenCIPass(p.t, p.tour.Database, uuid.NewString(), time.Minute)
+}
+
+func (p sightPlanter) as(login, method, path string, body any) *httptest.ResponseRecorder {
+	p.t.Helper()
+	return apitest.DispatchRequest(p.t, p.tour.Handler, method, path, body, login)
+}
+
+func (p sightPlanter) agent(method, path string, body map[string]any) *httptest.ResponseRecorder {
+	p.t.Helper()
+	if _, named := body["actor"]; !named {
+		body["actor"] = map[string]any{"kind": "session", "id": p.f.HiddenSession}
+	}
+	return apitest.BearerRequest(p.t, p.tour.Handler, method, path, body)
+}
+
+func (p sightPlanter) signed(method, path string, body any) *httptest.ResponseRecorder {
+	p.t.Helper()
+	return p.f.ServeAgent(p.t, p.f.HiddenAgent, method, path, body, uuid.NewString())
+}
+
+func (p sightPlanter) verified(what, key string) {
+	p.t.Helper()
+	uploaded, wrote := p.wrote("the check that CI proves on "+what, p.as("alice", http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+		map[string]any{"name": "verification.md", "content": sightCICheck}), http.StatusCreated)
+	if wrote {
+		testserver.AwaitSettled(p.t, p.tour.Database, uploaded.Artifact.ID)
+	}
+}
+
+func (p sightPlanter) wrote(what string, response *httptest.ResponseRecorder, status int, words ...string) (sightSeeded, bool) {
+	p.t.Helper()
+	var seeded sightSeeded
+	if response.Code != status {
+		p.t.Errorf("seed %s: %d %.600s, want %d; nothing holds %v now", what, response.Code, response.Body.String(), status, words)
+		return seeded, false
+	}
+	if status == http.StatusNoContent {
+		return seeded, true
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &seeded); err != nil {
+		p.t.Errorf("seed %s: decode %.600s: %v", what, response.Body.String(), err)
+		return seeded, false
+	}
+	return seeded, true
+}
+
+func (p sightPlanter) wroteResponse(what string, response *httptest.ResponseRecorder, status int) (*httptest.ResponseRecorder, bool) {
+	p.t.Helper()
+	if response.Code != status {
+		p.t.Errorf("seed %s: %d %.400s, want %d", what, response.Code, response.Body.String(), status)
+		return response, false
+	}
+	return response, true
+}
+
+func (p sightPlanter) exec(what, query string, args ...any) bool {
+	p.t.Helper()
+	if _, err := p.tour.Database.Pool.Exec(context.Background(), query, args...); err != nil {
+		p.t.Errorf("seed %s: %v", what, err)
+		return false
+	}
+	return true
+}
+
+func (p sightPlanter) keep(kind string, ids ...string) {
+	for _, id := range ids {
+		if id != "" {
+			p.f.PlantedIDs[kind] = append(p.f.PlantedIDs[kind], id)
+		}
+	}
+}
+
+func (p sightPlanter) call(name, path string, query url.Values) {
+	var sent []string
+	for _, values := range query {
+		sent = append(sent, values...)
+	}
+	target := path
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	p.f.WalkCalls[name] = append(p.f.WalkCalls[name], apitest.SightCall{Target: target, Sent: sent})
+}
+
+func (p sightPlanter) callHandoff(issue, id string) {
+	if id == "" {
+		return
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		p.call("GET "+version+"/handoffs/{id}", version+"/handoffs/"+id, nil)
+		p.call("GET "+version+"/issues/{key}/handoffs/bodies", version+"/issues/"+issue+"/handoffs/bodies", url.Values{"ids": {id}})
+	}
+}
+
+func (p sightPlanter) issue(what string, words []string, body map[string]any) sightSeeded {
+	p.t.Helper()
+	body["force"] = true
+	issue, _ := p.wrote(what, p.as("alice", http.MethodPost, "/api/v1/issues", body), http.StatusCreated, words...)
+	if body["project"] == apitest.SightHidden {
+		p.keep("issue", issue.Key)
+	}
+	return issue
+}
+
+func (p sightPlanter) inHidden(word, what string, body map[string]any) sightSeeded {
+	p.t.Helper()
+	body["project"] = apitest.SightHidden
+	body["title"] = "A HIDDEN issue." + p.f.Plant(word, "the title of "+what, "an issue of HIDDEN")
+	return p.issue(what, []string{word}, body)
+}
+
+func (p sightPlanter) ask(pattern string, query url.Values) {
+	var sent []string
+	for _, values := range query {
+		sent = append(sent, values...)
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		name := "GET " + version + pattern
+		p.f.WalkCalls[name] = append(p.f.WalkCalls[name], apitest.SightCall{Target: version + pattern + "?" + query.Encode(), Sent: sent})
+	}
+}

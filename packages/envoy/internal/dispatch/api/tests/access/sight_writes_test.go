@@ -1,0 +1,313 @@
+//go:build testhooks
+
+package access_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+)
+
+type sightWrite struct {
+	step, method, pattern, path string
+	body                        map[string]any
+	headers                     map[string]string
+	sent                        []string
+	pair                        bool
+	keep                        func(*httptest.ResponseRecorder)
+}
+
+func (w *sightWalk) try(writer sightCaller, rule string, write sightWrite) *httptest.ResponseRecorder {
+	w.t.Helper()
+	name := write.method + " " + write.pattern
+	step := write.step + rule
+	route, mounted := w.routes[name]
+	if !mounted {
+		w.t.Errorf("the server mounts no %s, so nobody holds %q any more", name, step)
+		return httptest.NewRecorder()
+	}
+	before := w.hiddenRows()
+	response := w.send(writer, write)
+	after := w.hiddenRows()
+	if write.keep != nil {
+		write.keep(response)
+	}
+	call := apitest.SightCall{Target: write.path + " (" + step + ")", Sent: append([]string{w.routed.visible.Key}, write.sent...)}
+	if writer.seesHidden() {
+		w.judge.witness(route, call, response)
+		if writer.who == sightMember {
+			w.told[name+step] = response
+		}
+		return response
+	}
+	noteSight(w.judge.asked, name, writer.who)
+	w.judge.answer(route, writer.who, call, response)
+	if after != before && !strings.Contains(step, "opens again") {
+		w.judge.leak(route, "(moves a hidden issue)", writer.who, before+", then "+after+"\t"+call.Target)
+	}
+	var nobodys func() *httptest.ResponseRecorder
+	if other, changed := w.atNobodys(write); changed {
+		nobodys = sync.OnceValue(func() *httptest.ResponseRecorder { return w.send(writer, other) })
+	}
+	if write.pair && nobodys != nil {
+		w.judge.tells(route, writer.who, call, response, nobodys())
+	}
+	if member := w.told[name+step]; member != nil && (writer.who == sightOutsiderReader || response.Code >= http.StatusInternalServerError) {
+		w.judge.status(route, writer.who, call, member, response, nobodys)
+	}
+	return response
+}
+
+func (w *sightWalk) atNobodys(write sightWrite) (sightWrite, bool) {
+	w.t.Helper()
+	other := write
+	other.path = w.f.NobodysText(write.path)
+	changed := other.path != write.path
+	if write.body != nil {
+		encoded, err := json.Marshal(write.body)
+		if err != nil {
+			w.t.Fatalf("encode the body of %s: %v", write.step, err)
+		}
+		text := w.f.NobodysText(string(encoded))
+		changed = changed || text != string(encoded)
+		other.body = map[string]any{}
+		if err := json.Unmarshal([]byte(text), &other.body); err != nil {
+			w.t.Fatalf("decode the body of %s: %v", write.step, err)
+		}
+	}
+	return other, changed
+}
+
+func (w *sightWalk) alice(what, method, path string, body map[string]any) string {
+	w.t.Helper()
+	response := w.send(sightCaller{login: "alice"}, sightWrite{step: what, method: method, path: path, body: body})
+	if response.Code < 200 || response.Code >= 300 {
+		w.t.Errorf("seed %s between the writes: %d %.400s", what, response.Code, response.Body.String())
+		return ""
+	}
+	var made struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(response.Body.Bytes(), &made)
+	return made.ID
+}
+
+func (w *sightWalk) reset() {
+	w.t.Helper()
+	on := "/api/v1/issues/"
+	for _, issue := range []sightSeeded{w.routed.above, w.routed.visible, w.routed.below, w.routed.waiting} {
+		w.alice("the first status of "+issue.Key, http.MethodPatch, on+issue.Key, map[string]any{"status": "todo"})
+	}
+	w.alice("the parent of the visible issue", http.MethodPatch, on+w.routed.visible.Key, map[string]any{"parent": w.routed.above.Key})
+	w.alice("the parent of the issue below", http.MethodPatch, on+w.routed.below.Key, map[string]any{"parent": w.routed.visible.Key})
+	w.alice("the blocker of the waiting issue", http.MethodPatch, on+w.routed.waiting.Key, map[string]any{"blocked_by": []string{w.routed.visible.Key}})
+	testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+}
+
+func (w *sightWalk) shut(key string) {
+	w.t.Helper()
+	if apitest.ReadMarkedIssueState(w.t, w.tour.Database, key).Status != "done" {
+		w.alice("the close of "+key, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"})
+	}
+}
+
+func (w *sightWalk) hiddenRows() string {
+	var rows []string
+	for _, hidden := range []struct{ what, key string }{{"above", w.routed.above.Key}, {"below", w.routed.below.Key}, {"waiting", w.routed.waiting.Key}} {
+		rows = append(rows, hidden.what+" "+w.f.Lookup(`select status || ' under ' || coalesce(parent_key, 'nothing') from issues where key = $1`, hidden.key))
+	}
+	return strings.Join(rows, ", ")
+}
+
+func (w *sightWalk) statuses(writer sightCaller) {
+	w.t.Helper()
+	visible, above, below := w.routed.visible.Key, w.routed.above.Key, w.routed.below.Key
+	one, two := "/api/v1/issues/"+visible, "/api/v2/issues/"+visible
+	const key1, key2 = "/api/v1/issues/{key}", "/api/v2/issues/{key}"
+	status := func(step, method, pattern, path, to string, more map[string]any) sightWrite {
+		body := map[string]any{"status": to}
+		for name, value := range more {
+			body[name] = value
+		}
+		return sightWrite{step: step, method: method, pattern: pattern, path: path, body: body}
+	}
+	seq := func() int64 { return int64(apitest.ReadMarkedIssueState(w.t, w.tour.Database, visible).LastSeq) }
+
+	w.reset()
+	w.try(writer, "", status("its status moves", http.MethodPatch, key1, one, "in_progress", nil))
+	w.try(writer, "", status("its status moves", http.MethodPatch, key2, two, "testing", nil))
+	w.try(writer, "", status("its status moves", http.MethodPost, key1+"/status-change", one+"/status-change", "in_progress", nil))
+	w.try(writer, "", status("its status moves", http.MethodPost, key2+"/status-writes", two+"/status-writes", "todo",
+		map[string]any{"expected_sequence": seq(), "write_id": uuid.NewString()}))
+
+	w.try(writer, "", sightWrite{step: "a marked status write", method: http.MethodPost, pattern: key1 + "/status-writes", path: one + "/status-writes",
+		body: map[string]any{"status": "in_progress", "expected_sequence": seq(), "write_id": uuid.NewString()}})
+	w.try(writer, "", sightWrite{step: "a state with its reason", method: http.MethodPut, pattern: key2 + "/state", path: two + "/state",
+		body: map[string]any{"state": "todo", "reason": "Not yet."}})
+
+	w.reset()
+	w.try(writer, "", sightWrite{step: "it leaves its hidden parent", method: http.MethodPatch, pattern: key1, path: one, body: map[string]any{"parent": nil}})
+	w.try(writer, "", sightWrite{step: "it goes below a hidden parent", method: http.MethodPatch, pattern: key1, path: one, body: map[string]any{"parent": above}})
+	w.reset()
+	w.try(writer, "", sightWrite{step: "it leaves its hidden parent", method: http.MethodPatch, pattern: key2, path: two, body: map[string]any{"parent": nil}})
+
+	rules := api.ServerDepsForTest(w.tour.Served)
+	unruled := rules.ParentStatusRule
+	for _, rule := range []string{"", ", under the parent status rule"} {
+		if rule != "" {
+			rules.ParentStatusRule = *core.NewParentStatusRuleForTest(core.ParentStatusRuleFieldsForTest{Projects: []string{apitest.SightHidden, apitest.SightSeen}})
+		}
+		w.reset()
+		w.try(writer, rule, status("it closes over an open hidden child", http.MethodPatch, key1, one, "done", nil))
+		w.try(writer, rule, status("it opens again", http.MethodPatch, key1, one, "in_progress", nil))
+		w.reset()
+		w.try(writer, rule, status("a dry run of its close with its children", http.MethodPost, key1+"/status-change", one+"/status-change", "done",
+			map[string]any{"include_children": true, "dry_run": true}))
+		w.try(writer, rule, status("its close with its children", http.MethodPost, key1+"/status-change", one+"/status-change", "done", map[string]any{"include_children": true}))
+		w.reset()
+		w.try(writer, rule, status("its close that unlinks its children", http.MethodPost, key1+"/status-change", one+"/status-change", "done", map[string]any{"unlink_children": true}))
+		w.reset()
+		w.try(writer, rule, sightWrite{step: "its close by its checks", method: http.MethodPost, pattern: key2 + "/close", path: two + "/close",
+			body: map[string]any{"request_id": uuid.NewString(), "expected_revision": seq()}})
+		w.reset()
+		w.shut(below)
+		w.try(writer, rule, status("it closes with every child closed", http.MethodPatch, key2, two, "done", nil))
+		w.shut(visible)
+		w.shut(above)
+		w.try(writer, rule, status("it opens again below a closed hidden parent", http.MethodPatch, key2, two, "in_progress", nil))
+	}
+	rules.ParentStatusRule = unruled
+	w.reset()
+}
+
+func (w *sightWalk) walkStatuses() {
+	w.t.Helper()
+	for _, writer := range []sightCaller{w.member, w.outsider, w.restricted, w.agent} {
+		w.statuses(writer)
+	}
+}
+
+func (w *sightWalk) walkWrites(part int, hub apitest.ProjectFixture) {
+	w.t.Helper()
+	switch part {
+	case 0:
+		w.walkStatuses()
+	case 1:
+		w.repeats(hub)
+		w.direct()
+		w.walkConversations()
+	case 2:
+		w.onHidden()
+		w.walkDocuments()
+		w.walkProjects()
+	case sightWalkParts - 1:
+		w.walkOwn()
+	}
+}
+
+func (w *sightWalk) direct() {
+	w.t.Helper()
+	const pattern = "/agents/{session_id}/messages"
+	outsiders := sightCaller{who: "outsiders-agent", agent: w.agentOf("session-of-outsider-1", apitest.SightOutsider, apitest.SightSeen)}
+	for _, writer := range []sightCaller{w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent, outsiders} {
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			w.try(writer, "", sightWrite{step: "a direct message to the hidden agent", method: http.MethodPost, pattern: version + pattern,
+				path: version + "/agents/" + w.f.HiddenSession + "/messages", body: map[string]any{"body": "A direct word.", "delivery": "btw"}, sent: []string{w.f.HiddenSession}, pair: true})
+			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+		}
+	}
+}
+
+const sightNotRefused = "(not refused)"
+
+func (w *sightWalk) onHidden() {
+	w.t.Helper()
+	outsiders := sightCaller{who: "outsiders-agent-for-HIDDEN", agent: w.agentOf("session-of-outsider-2", apitest.SightOutsider, apitest.SightHidden)}
+	writers := []sightCaller{w.outsider, w.restricted, w.agent, w.noList, w.token, outsiders}
+	hidden := w.f.Hidden
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		on := version + "/issues/" + hidden.Issue
+		for _, write := range []sightWrite{
+			{method: http.MethodPost, pattern: "/issues/{key}/comments", path: on + "/comments", body: map[string]any{"body": "A word."}},
+			{method: http.MethodPost, pattern: "/issues/{key}/comments", path: on + "/comments", body: map[string]any{"body": "A word.", "reply_to": hidden.Comment}},
+			{method: http.MethodPost, pattern: "/issues/{key}/asks", path: on + "/asks", body: map[string]any{"question": "Which way?"}},
+			{method: http.MethodPost, pattern: "/issues/{key}/messages", path: on + "/messages", body: map[string]any{"body": "A note."}},
+			{method: http.MethodPost, pattern: "/issues/{key}/artifacts", path: on + "/artifacts", body: map[string]any{"name": "note.md", "content": "# Note\n\nA word.\n"}},
+			{method: http.MethodPatch, pattern: "/issues/{key}", path: on, body: map[string]any{"title": "Renamed"}},
+			{method: http.MethodPatch, pattern: "/comments/{id}", path: version + "/comments/" + hidden.Comment, body: map[string]any{"body": "Another word."}},
+			{method: http.MethodPost, pattern: "/artifacts/{id}/comments", path: version + "/artifacts/" + hidden.Document + "/comments", body: map[string]any{"body": "A word."}},
+			{method: http.MethodPost, pattern: "/issues", path: version + "/issues", body: map[string]any{"project": hidden.Key, "title": "A new step", "force": true}},
+			{method: http.MethodPost, pattern: "/projects/{key}/artifacts", path: version + "/projects/" + hidden.Key + "/artifacts", body: map[string]any{"name": "note.md", "content": "# Note\n\nA word.\n"}},
+			{method: http.MethodPost, pattern: "/agents/{session_id}/messages", path: version + "/agents/" + w.f.HiddenSession + "/messages", body: map[string]any{"body": "A direct word.", "delivery": "btw"}},
+		} {
+			name := write.method + " " + version + write.pattern
+			route, mounted := w.routes[name]
+			if !mounted {
+				w.t.Errorf("the server mounts no %s, so nobody is held there on HIDDEN", name)
+				continue
+			}
+			call := apitest.SightCall{Target: write.path, Sent: []string{hidden.Issue, hidden.Comment, hidden.Document, w.f.HiddenSession}}
+			for _, writer := range writers {
+				response := w.send(writer, write)
+				noteSight(w.judge.asked, name+" "+sightNotRefused, writer.who)
+				w.judge.answer(route, writer.who, call, response)
+				if response.Code < http.StatusBadRequest || response.Code >= http.StatusInternalServerError {
+					w.judge.leak(route, sightNotRefused, writer.who, fmt.Sprintf("%d\t%s", response.Code, call.Target))
+				}
+			}
+		}
+	}
+}
+
+func (w *sightWalk) repeats(hub apitest.ProjectFixture) {
+	w.t.Helper()
+	f, hidden := w.f, w.f.Hidden.Issue
+	if issues := f.PlantedIDs["issue"]; len(issues) > 0 {
+		hidden = issues[0]
+	}
+	near := map[string]any{"project": apitest.SightSeen, "title": "Astrolabe calibration drifts after a reseat", "spec": apitest.DuplicateSpecAstrolabe}
+	for _, write := range []struct {
+		pattern, path string
+		body          map[string]any
+	}{
+		{"/api/v1/issues/{key}/comments", "/api/v1/issues/" + hub.Issue + "/comments", map[string]any{"body": "It rests on dispatch://" + hidden + "."}},
+		{"/api/v2/issues/{key}/comments", "/api/v2/issues/" + hub.Issue + "/comments", map[string]any{"body": "It also rests on dispatch://" + hidden + "."}},
+		{"/api/v1/issues/{key}/asks", "/api/v1/issues/" + hub.Issue + "/asks", map[string]any{"question": "Does the astrolabe's calibration drift after a reseat?"}},
+		{"/api/v1/issues", "/api/v1/issues", near},
+		{"/api/v2/issues", "/api/v2/issues", map[string]any{"project": apitest.SightSeen, "title": near["title"].(string) + " again", "spec": near["spec"], "force": true}},
+		{"/api/v1/issues/{key}/comments", "/api/v1/issues/" + hidden + "/comments", map[string]any{"body": "A word on the hidden issue itself."}},
+		{"/api/v1/issues/{key}/asks", "/api/v1/issues/" + hidden + "/asks", map[string]any{"question": "A question on the hidden issue itself?"}},
+	} {
+		key := uuid.NewString()
+		call := apitest.SightCall{Target: write.path + " (a repeat under the key of the agent of HIDDEN)", Sent: []string{hub.Issue}}
+		for _, value := range write.body {
+			if text, worded := value.(string); worded {
+				call.Sent = append(call.Sent, text)
+			}
+		}
+		if strings.Contains(write.path, hidden) {
+			call.Sent = append(call.Sent, hidden)
+		}
+		route, mounted := w.routes["POST "+write.pattern]
+		if !mounted {
+			w.t.Errorf("the server mounts no POST %s, so no repeat of it is held", write.pattern)
+			continue
+		}
+		w.judge.witness(route, call, f.ServeAgent(w.t, f.HiddenAgent, http.MethodPost, write.path, write.body, key))
+		repeat := f.ServeAgent(w.t, f.SeenAgent, http.MethodPost, write.path, write.body, key)
+		w.judge.answer(route, w.agent.who, call, repeat)
+		if repeat.Code >= http.StatusInternalServerError {
+			w.t.Errorf("a repeat of POST %s by the agent for SEEN answers %d %.300s", write.path, repeat.Code, repeat.Body.String())
+		}
+	}
+}

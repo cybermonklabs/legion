@@ -245,6 +245,14 @@
 ["TestTheLiveSocketTakesNoSubscribeOnceItsCredentialIsRefused"]	300
 ["TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone"]	300
 ["TestTheMarksRoutesNameHowManyThreadsTheyDismissed"]	300
+["TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1"]	120
+["TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart2"]	120
+["TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart3"]	120
+["TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart4"]	120
+["TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart5"]	120
+["TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart6"]	120
+["TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart7"]	120
+["TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart8"]	120
 ["TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch"]	300
 ["TestTheRateRefusalCarriesTheWaitInItsHeader"]	300
 ["TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey"]	300

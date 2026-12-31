@@ -1,0 +1,331 @@
+//go:build testhooks
+
+package access_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
+)
+
+const (
+	sightSeenUUIDSession = "01a0e090-4848-7473-acc5-0000000d15eb"
+	sightOpenUUIDSession = "01a0e090-4848-7473-acc5-0000000d15ec"
+	sightBothUUIDSession = "01a0e090-4848-7473-acc5-0000000d15f1"
+	sightListUUIDSession = "01a0e090-4848-7473-acc5-0000000d15f2"
+	sightBareUUIDSession = "01a0e090-4848-7473-acc5-0000000d15f3"
+)
+
+func (p sightPlanter) plantMembersAgents() {
+	p.t.Helper()
+	for _, agent := range []struct {
+		session, project string
+		into             *testserver.TourCaller
+	}{
+		{testserver.SightHiddenAgentSession, apitest.SightHidden, &p.f.HiddenAgent},
+		{testserver.SightSeenAgentSession, apitest.SightSeen, &p.f.SeenAgent},
+	} {
+		caller := testserver.NewBrokerCaller(p.t)
+		answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
+		answer.Person, answer.Session, answer.Projects = apitest.SightControl, agent.session, []string{agent.project}
+		p.tour.BrokerSays(agent.session, answer)
+		*agent.into = testserver.TourCaller{Token: agent.session, Broker: caller}
+	}
+	session := testserver.SightHiddenAgentSession
+	p.tour.Listener.Mu.Lock()
+	p.tour.Listener.Sessions = append(p.tour.Listener.Sessions, map[string]any{
+		"session_id": session, "title": testserver.SightHiddenAgentTitle, "dir": "/w/hidden", "machine_id": "m3", "roles": []string{},
+		"capabilities": []string{"aside", "btw", "steer"}, "state": "live", "last_seen": time.Now().UnixMilli(),
+	})
+	p.tour.Listener.Mu.Unlock()
+	p.f.Plant("planted90sessiontitle", "the title of the session of the member's agent in HIDDEN", "the listener's session list")
+	p.keep("session", session)
+
+	issue := p.inHidden("planted90issue", "the hidden issue the member's agent works on", map[string]any{})
+	if issue.Key != "" {
+		p.plantAgentsWork(session, issue)
+	}
+	p.plantSearches()
+	p.plantCommandBar(issue)
+}
+
+func (p sightPlanter) plantAgentsWork(session string, issue sightSeeded) {
+	p.t.Helper()
+	on := "/api/v1/issues/" + issue.Key
+	comment, _ := p.wrote("the agent's comment", p.signed(http.MethodPost, on+"/comments", map[string]any{
+		"body": "A remark." + p.f.Plant("planted90comment", "a comment by the member's agent in HIDDEN", issue.Key)}), http.StatusCreated, "planted90comment")
+	message, _ := p.wrote("the agent's message", p.signed(http.MethodPost, on+"/messages", map[string]any{
+		"body": "A note." + p.f.Plant("planted90message", "a message by the member's agent in HIDDEN", issue.Key)}), http.StatusCreated, "planted90message")
+	ask, asked := p.wrote("the agent's question", p.signed(http.MethodPost, on+"/asks", map[string]any{
+		"question": "Which way?" + p.f.Plant("planted90question", "a question by the member's agent in HIDDEN", issue.Key), "asked_of": apitest.SightControl}), http.StatusCreated, "planted90question")
+	open, _ := p.wrote("the agent's open question", p.signed(http.MethodPost, on+"/asks", map[string]any{
+		"question": "Which way next?" + p.f.Plant("planted90openquestion", "an open question by that agent", issue.Key), "asked_of": apitest.SightControl}), http.StatusCreated, "planted90openquestion")
+	if asked {
+		p.wrote("the member's answer", p.as(apitest.SightControl, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
+			"text": "That way." + p.f.Plant("planted90answer", "the member's answer to that agent", issue.Key)}), http.StatusOK, "planted90answer")
+	}
+	if comment.ID != "" {
+		reply, _ := p.wrote("the member's reply", p.as(apitest.SightControl, http.MethodPost, on+"/comments", map[string]any{
+			"body": "Yes." + p.f.Plant("planted90reply", "the member's reply to that agent's comment", issue.Key), "reply_to": comment.ID}), http.StatusCreated, "planted90reply")
+		p.keep("comment", comment.ID, reply.ID)
+	}
+	p.keep("ask", ask.ID, open.ID)
+	p.keep("message", message.ID)
+
+	direct, sent := p.wrote("the member's direct message to its agent", p.as(apitest.SightControl, http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{
+		"body": "To my agent." + p.f.Plant("planted90direct", "a direct message by the member to that agent", "messages, session "+session), "delivery": "btw",
+	}), http.StatusCreated, "planted90direct")
+	if sent {
+		answer, _ := p.wrote("the agent's reply to it", p.signed(http.MethodPost, "/api/v1/messages/"+direct.ID+"/reply", map[string]any{
+			"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1,
+			"body": "From your agent." + p.f.Plant("planted90directreply", "that agent's reply", "messages, session "+session),
+		}), http.StatusCreated, "planted90directreply")
+		p.keep("message", direct.ID, answer.ID)
+	}
+
+	handoff, _ := p.wrote("the agent's handoff", p.signed(http.MethodPost, on+"/handoffs/"+apitest.SightHandoffPhase, map[string]any{
+		"actor": map[string]any{"kind": "session", "id": session},
+		"body":  `{"plan":"A plan.` + p.f.Plant("planted90handoff", "a handoff by that agent", issue.Key) + `"}`,
+	}), http.StatusCreated, "planted90handoff")
+	p.callHandoff(issue.Key, handoff.ID)
+	document, _ := p.wrote("the agent's document", p.signed(http.MethodPost, on+"/artifacts", map[string]any{
+		"name": "planted90document.md", "content": "# Draft\n\nA draft." + p.f.Plant("planted90draft", "the text of a document by that agent", issue.Key) + "\n",
+	}), http.StatusCreated, "planted90draft")
+	p.f.Plant("planted90document", "the name of that document", issue.Key)
+	p.keep("artifact", document.Artifact.ID)
+
+	for path, word := range map[string]string{on + "/artifacts": "planted90upload", "/api/v1/agents/" + session + "/artifacts": "planted90sessionfile"} {
+		p.f.Plant(word, "the name of a file that agent uploaded", path)
+		response := httptest.NewRecorder()
+		p.f.Rig.Handler.ServeHTTP(response, p.f.HiddenAgent.Broker.PresentingUpload(p.t, path, p.f.HiddenAgent.Token, word+".txt", "text/plain", []byte("A file.\n")))
+		file, _ := p.wrote("the agent's upload to "+path, response, http.StatusCreated, word)
+		p.keep("artifact", file.Artifact.ID)
+	}
+}
+
+func (p sightPlanter) plantSearches() {
+	p.t.Helper()
+	p.f.Plant("planted91agentsearch", "the words of a search by the member's agent in HIDDEN", "search_records")
+	p.wrote("a search by the agent", p.signed(http.MethodGet, "/api/v2/search-results?q=planted91agentsearch", nil), http.StatusOK, "planted91agentsearch")
+	p.f.Plant("planted91personsearch", "the words of a search by the member at the browser", "search_records")
+	p.wrote("a search by the member", p.as(apitest.SightControl, http.MethodGet, "/api/v2/search-results?q=planted91personsearch", nil), http.StatusOK, "planted91personsearch")
+}
+
+func (p sightPlanter) plantCommandBar(issue sightSeeded) {
+	p.t.Helper()
+	token := testserver.PersonalTokenOwnedBy(p.t, p.tour.Database, apitest.SightControl, model.ScopePerson)
+	bearer := func(method, path string, body any) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		p.f.Rig.Handler.ServeHTTP(response, apitest.BrokerRequest(p.t, method, path, body, "Bearer "+token, ""))
+		return response
+	}
+	run, started := p.wrote("a run of the command bar", bearer(http.MethodPost, "/api/v2/going-runs", map[string]any{
+		"words": "Rename it." + p.f.Plant("planted92run", "the words of the member's run of the command bar", "going_runs")}), http.StatusCreated, "planted92run")
+	if started {
+		p.f.DriveValues["goingRun"] = run.ID
+		p.wrote("the end of that run", bearer(http.MethodPut, "/api/v2/going-runs/"+run.ID+"/state", map[string]any{"state": "stopped"}), http.StatusOK)
+		change, err := json.Marshal(map[string]any{"tool": "dispatch_issue_update", "class": "field",
+			"arguments": map[string]any{"issue": issue.Key, "title": "Hidden words planted92planrow"}})
+		if err != nil {
+			p.t.Errorf("seed the run's plan: %v", err)
+			return
+		}
+		shown := `{"item":"` + issue.Key + `","issue":"` + issue.Key + `","fields":["title"],"before":{"title":"A HIDDEN issue."},"after":{"title":"Hidden words planted92planrow"}}`
+		if p.exec("the run's plan", `insert into going_plans (run_id, plan, step, state, summary, version, proposal)
+				values ($1::uuid, 1, 1, 'waiting', 'Hidden words planted92plan', 'v1', '{}')`, run.ID) &&
+			p.exec("the plan's row", `insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
+				values ($1::uuid, 1, 0, $2::json, '{}', 'waiting', $3::json)`, run.ID, string(change), shown) {
+			p.f.Plant("planted92plan", "the summary of that run's plan", "going_plans")
+			p.f.Plant("planted92planrow", "the title that the plan proposes for a hidden issue", "going_plan_rows")
+		}
+		p.say("going_run_events", "run_id", run.ID, "planted92event", "a word that the command bar said in that run")
+		for _, path := range []string{"", "/plan", "/events"} {
+			p.call("GET /api/v2/going-runs/{id}"+path, "/api/v2/going-runs/"+run.ID+path, nil)
+		}
+	}
+	request, asked := p.wrote("a question to the command bar", p.as(apitest.SightControl, http.MethodPost, "/api/v2/going-requests", map[string]any{
+		"words": "What stands there?" + p.f.Plant("planted92request", "the words of the member's question to the command bar", "going_runs")}), http.StatusCreated, "planted92request")
+	if asked {
+		testserver.AwaitBackgroundWrites(p.t, p.tour.Served)
+		p.say("going_events", "request_id", request.ID, "planted92answer", "a word of the answer to that question")
+		p.call("GET /api/v2/going-requests/{id}/stream", "/api/v2/going-requests/"+request.ID+"/stream", nil)
+		p.call("GET /api/v2/going-runs/{id}", "/api/v2/going-runs/"+request.ID, nil)
+	}
+}
+
+func (p sightPlanter) say(table, column, run, word, what string) {
+	p.t.Helper()
+	if p.exec("a text of a run", `with moved as (delete from `+table+` where `+column+` = $1::uuid returning *)
+		insert into `+table+` (`+column+`, sequence, name, data)
+		select `+column+`, sequence + 1000, name, data from moved union all select $1::uuid, 1, 'text', jsonb_build_object('text', $2::text)`, run, "Hidden words "+word) {
+		p.f.Plant(word, what, table)
+	}
+}
+
+func (p sightPlanter) plantVisibleHistory() {
+	p.t.Helper()
+	for _, session := range []struct {
+		id, person, line string
+		projects         []string
+	}{
+		{sightSeenUUIDSession, apitest.SightControl, "A visible line.", []string{apitest.SightSeen}},
+		{sightOpenUUIDSession, apitest.SightOutsider, "A visible line.", []string{apitest.SightSeen}},
+		{sightBothUUIDSession, apitest.SightControl, "A line of a session that once worked on the hidden project.", []string{apitest.SightHidden, apitest.SightSeen}},
+		{sightListUUIDSession, apitest.SightControl, "A line of a session whose credential listed the hidden project.", nil},
+		{sightBareUUIDSession, "", "A line of a session without a record.", nil},
+	} {
+		for _, project := range session.projects {
+			p.exec("the place of a session with a history", `insert into session_projects (session_id, project_key) values ($1, $2)`, session.id, project)
+		}
+		if session.person != "" {
+			if err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, session.id, session.person); err != nil {
+				p.t.Errorf("seed %s as the proven person of session %s: %v", session.person, session.id, err)
+			}
+		}
+		p.tour.AgentStream.SetHistory(session.id, "probe", agentstream.Frame(
+			`{"v":1,"kind":"history","session_id":"`+session.id+`","frames":[{"v":1,"kind":"message","text":"`+session.line+`"}]}`))
+	}
+	p.exec("the credential that listed the hidden project", `insert into agent_sessions (id, target_project_keys) values ($1, array[$2::text])
+		on conflict (id) do update set target_project_keys = agent_sessions.target_project_keys || excluded.target_project_keys`, sightListUUIDSession, apitest.SightHidden)
+}
+
+func (p sightPlanter) plantStreamHistory() {
+	p.t.Helper()
+	p.plantVisibleHistory()
+	if !p.exec("a hidden session whose id is a uuid", `insert into session_projects (session_id, project_key) values ($1, $2)`, sightUUIDSession, apitest.SightHidden) {
+		return
+	}
+	if err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, sightUUIDSession, apitest.SightControl); err != nil {
+		p.t.Errorf("seed the member as the proven person of the hidden session: %v", err)
+		return
+	}
+	p.f.Plant("planted54history", "a line of the open conversation of a hidden session with a uuid", "the agent stream's history page of "+sightUUIDSession)
+	p.tour.AgentStream.SetHistory(sightUUIDSession, "probe", agentstream.Frame(
+		`{"v":1,"kind":"history","session_id":"`+sightUUIDSession+`","frames":[{"v":1,"kind":"message","text":"Hidden words planted54history"}]}`))
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		name := "GET " + version + "/agents/{session_id}/stream/history"
+		p.f.WalkCalls[name] = append(p.f.WalkCalls[name], apitest.SightCall{
+			Target: version + "/agents/" + sightUUIDSession + "/stream/history?before=probe", Sent: []string{sightUUIDSession}, Held: sightUUIDSession})
+	}
+	p.keep("session", sightUUIDSession)
+}
+
+func (p sightPlanter) plantGuest() {
+	p.t.Helper()
+	const email = "planted55guest@example.com"
+	testserver.SeedMember(p.t, p.tour.Database, p.f.Rig.Deps, email, "restricted", apitest.SightHidden)
+	p.f.Plant("planted55guest", "the address of a limited member whose one project is HIDDEN", "people")
+	if p.exec("the guest's name", `update people set name = $2 where email = $1`, email, "Hidden words planted55name") {
+		p.f.Plant("planted55name", "the name of that member", "people")
+	}
+}
+
+func (p sightPlanter) plantPod() {
+	p.t.Helper()
+	pods, held := api.ServerDepsForTest(p.tour.Served).PodView.(*apitest.FakePodReader)
+	if !held {
+		p.t.Errorf("seed the hidden agent's pod: the tour's pod view is %T, want the fake one", api.ServerDepsForTest(p.tour.Served).PodView)
+		return
+	}
+	pods.BindingsField = map[string]podview.Binding{p.f.HiddenSession: {Pod: "planted57pod", Owner: "alice"}}
+	p.f.Plant("planted57pod", "the name of the pod the hidden agent runs in", "the pod view")
+	p.ask("/agents/pods", url.Values{"id": {p.f.HiddenSession}})
+}
+
+type sightHit struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+	Rank int    `json:"-"`
+}
+
+type sightPast struct {
+	search string
+	hit    sightHit
+	tokens []string
+	run    string
+}
+
+func sightHitOf(response *httptest.ResponseRecorder, wanted func(sightHit) bool) (string, sightHit) {
+	var answer struct {
+		SearchID string     `json:"search_id"`
+		Items    []sightHit `json:"items"`
+	}
+	_ = json.Unmarshal(response.Body.Bytes(), &answer)
+	for at, hit := range answer.Items {
+		if wanted(hit) {
+			hit.Rank = at + 1
+			return answer.SearchID, hit
+		}
+	}
+	return answer.SearchID, sightHit{}
+}
+
+func (p sightPlanter) plantOwnPast(above sightSeeded) map[string]*sightPast {
+	p.t.Helper()
+	past := map[string]*sightPast{}
+	const search = "/api/v2/search-results?q=planted100title"
+	hidden := func(hit sightHit) bool { return hit.Kind == "issue" && hit.ID == above.Key }
+	for who, login := range map[string]string{"member": apitest.SightControl, "outsider": apitest.SightOutsider, sightNoListReader: apitest.SightControl} {
+		own := &sightPast{}
+		past[who] = own
+		if found, wrote := p.wroteResponse("a search of "+who+" that finds a hidden issue", p.as(login, http.MethodGet, search, nil), http.StatusOK); wrote {
+			own.search, own.hit = sightHitOf(found, hidden)
+		}
+		for range 2 {
+			token, _ := p.wrote("a token of "+who+" that lists HIDDEN", p.as(login, http.MethodPost, "/api/v1/me/agent-tokens",
+				map[string]any{"name": "a token of " + who, "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightHidden}}), http.StatusCreated)
+			own.tokens = append(own.tokens, token.ID)
+		}
+		own.run = p.plantOwnRun(who, login, above.Key)
+	}
+	own := &sightPast{}
+	past[sightAgentReader] = own
+	if found, wrote := p.wroteResponse("a search of the agent that finds a hidden issue", p.f.ServeAgent(p.t, p.f.SeenAgent, http.MethodGet, search, nil, ""), http.StatusOK); wrote {
+		own.search, own.hit = sightHitOf(found, hidden)
+	}
+	for who, own := range past {
+		if own.search == "" || own.hit.ID == "" {
+			p.t.Errorf("seed a search of %s that finds %s: search %q, hit %+v", who, above.Key, own.search, own.hit)
+		}
+	}
+	return past
+}
+
+func (p sightPlanter) plantOwnRun(who, login, issue string) string {
+	p.t.Helper()
+	token := testserver.PersonalTokenOwnedBy(p.t, p.tour.Database, login, model.ScopePerson)
+	bearer := func(method, path string, body any) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		p.f.Rig.Handler.ServeHTTP(response, apitest.BrokerRequest(p.t, method, path, body, "Bearer "+token, ""))
+		return response
+	}
+	run, started := p.wrote("a run of "+who+" about a hidden issue", bearer(http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "Rename it, for " + who + ".",
+		"context": map[string]any{"path": "/issues/" + issue, "project": apitest.SightHidden, "issue": issue}}), http.StatusCreated)
+	if !started {
+		return ""
+	}
+	p.wrote("the end of that run", bearer(http.MethodPut, "/api/v2/going-runs/"+run.ID+"/state", map[string]any{"state": "stopped"}), http.StatusOK)
+	word := "planted122" + strings.ReplaceAll(who, "-", "") + "row"
+	change, err := json.Marshal(map[string]any{"tool": "dispatch_issue_update", "class": "field", "arguments": map[string]any{"issue": issue, "title": "Hidden words " + word}})
+	if err != nil {
+		p.t.Errorf("seed the plan of that run: %v", err)
+		return run.ID
+	}
+	shown := `{"item":"` + issue + `","issue":"` + issue + `","fields":["title"],"before":{"title":"A HIDDEN issue."},"after":{"title":"Hidden words ` + word + `"}}`
+	if p.exec("the plan of that run", `insert into going_plans (run_id, plan, step, state, summary, version, proposal) values ($1::uuid, 1, 1, 'waiting', 'A plan', 'v1', '{}')`, run.ID) &&
+		p.exec("the row of that plan", `insert into going_plan_rows (run_id, plan, row, change, needs, state, shown) values ($1::uuid, 1, 0, $2::json, '{}', 'waiting', $3::json)`, run.ID, string(change), shown) {
+		p.f.Plant(word, "the title that the plan of an earlier run of "+who+" proposes for a hidden issue", "going_plan_rows")
+	}
+	return run.ID
+}

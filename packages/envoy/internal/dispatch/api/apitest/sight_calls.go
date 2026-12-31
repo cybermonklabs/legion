@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
-	"sort"
 	"strings"
 )
 
@@ -17,6 +16,49 @@ type SightCall struct {
 	Sent   []string
 	Short  bool
 	File   bool
+	Held   string
+}
+
+type SightLeak struct{ Field, Marker string }
+
+func SightLeaks(body string, markers []string, call SightCall) []SightLeak {
+	if len(HeldMarkers(markers, call, body)) == 0 {
+		return nil
+	}
+	var leaks []SightLeak
+	add := func(field, text string) {
+		for _, marker := range HeldMarkers(markers, call, text) {
+			if leak := (SightLeak{Field: field, Marker: marker}); !slices.Contains(leaks, leak) {
+				leaks = append(leaks, leak)
+			}
+		}
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+		add("(body)", body)
+		return leaks
+	}
+	var walk func(path string, value any)
+	walk = func(path string, value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			for key, inner := range value {
+				add(path+"{}", key)
+				walk(strings.TrimPrefix(path+"."+key, "."), inner)
+			}
+		case []any:
+			for _, inner := range value {
+				walk(path+"[]", inner)
+			}
+		case string:
+			add(path, value)
+		}
+	}
+	walk("", decoded)
+	slices.SortFunc(leaks, func(a, b SightLeak) int {
+		return strings.Compare(a.Field+" "+a.Marker, b.Field+" "+b.Marker)
+	})
+	return leaks
 }
 
 func SightSameHeaders(a http.Header, callA SightCall, b http.Header, callB SightCall) bool {
@@ -46,57 +88,65 @@ func SightNormalized(body string, call SightCall) string {
 }
 
 func HeldMarkers(markers []string, call SightCall, body string) []string {
-	longestFirst := slices.Clone(call.Sent)
-	slices.SortFunc(longestFirst, func(a, b string) int { return len(b) - len(a) })
-	for _, sent := range longestFirst {
-		if sent != SightHidden && sent != SightSeen && sent != "x" {
-			body = strings.ReplaceAll(body, sent, "")
+	var present []string
+	for _, marker := range markers {
+		if marker != "" && strings.Contains(body, marker) {
+			present = append(present, marker)
 		}
 	}
+	if len(present) == 0 {
+		return nil
+	}
+	longest := func(a, b string) int { return len(b) - len(a) }
+	longestFirst := slices.Clone(call.Sent)
+	slices.SortFunc(longestFirst, longest)
+	for _, sent := range longestFirst {
+		if sent != SightHidden && slices.ContainsFunc(present, func(marker string) bool { return strings.Contains(sent, marker) }) {
+			body = withoutEcho(body, sent)
+		}
+	}
+	slices.SortStableFunc(present, longest)
 	var held []string
-	for _, marker := range markers {
-		if strings.Contains(body, marker) {
-			held = append(held, marker)
+	for _, marker := range present {
+		if !strings.Contains(body, marker) {
+			continue
+		}
+		held = append(held, marker)
+		if strings.HasPrefix(marker, "planted") {
+			body = strings.ReplaceAll(body, marker, "")
 		}
 	}
 	return held
 }
 
+// withoutEcho takes sent out of body where it stands by itself: in HIDDEN-12 the sent HIDDEN-1 is no echo.
+func withoutEcho(body, sent string) string {
+	continues := func(char byte) bool {
+		return char >= '0' && char <= '9' || char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z'
+	}
+	var kept strings.Builder
+	for {
+		at := strings.Index(body, sent)
+		if at < 0 {
+			kept.WriteString(body)
+			return kept.String()
+		}
+		end := at + len(sent)
+		if at > 0 && continues(body[at-1]) || end < len(body) && continues(body[end]) {
+			kept.WriteString(body[:end])
+		} else {
+			kept.WriteString(body[:at])
+		}
+		body = body[end:]
+	}
+}
+
 func LeakedFields(body string, markers []string, call SightCall) []string {
-	holds := func(text string) bool { return len(HeldMarkers(markers, call, text)) > 0 }
-	if !holds(body) {
-		return nil
-	}
-	var decoded any
-	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
-		return []string{"(body)"}
-	}
-	found := map[string]bool{}
-	var walk func(path string, value any)
-	walk = func(path string, value any) {
-		switch value := value.(type) {
-		case map[string]any:
-			for key, inner := range value {
-				if holds(key) {
-					found[path+"{}"] = true
-				}
-				walk(strings.TrimPrefix(path+"."+key, "."), inner)
-			}
-		case []any:
-			for _, inner := range value {
-				walk(path+"[]", inner)
-			}
-		case string:
-			if holds(value) {
-				found[path] = true
-			}
+	var fields []string
+	for _, leak := range SightLeaks(body, markers, call) {
+		if !slices.Contains(fields, leak.Field) {
+			fields = append(fields, leak.Field)
 		}
 	}
-	walk("", decoded)
-	fields := make([]string, 0, len(found))
-	for field := range found {
-		fields = append(fields, field)
-	}
-	sort.Strings(fields)
 	return fields
 }
