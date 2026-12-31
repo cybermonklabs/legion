@@ -89,11 +89,11 @@ func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemp
 			slog.Warn("dispatch: the Envoy listener did not say which sessions replaced a session",
 				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 			return verdict, core.Errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener did not say which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery", *attemptSession)
+				"the Envoy listener did not say which sessions replaced the one this delivery went to, so Dispatch cannot tell whether this session may answer it")
 		}
 		if err == nil && successors.ReadPending {
 			return verdict, core.Errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener cannot yet read which sessions replaced %s, so Dispatch cannot tell whether this session may answer this delivery", *attemptSession)
+				"the Envoy listener cannot yet read which sessions replaced the one this delivery went to, so Dispatch cannot tell whether this session may answer it")
 		}
 		verdict.named = err == nil && slices.Contains(successors.Successors, actor.ID) && actsForSuccessorPrincipal(actor, actsFor, successors.Principal)
 	}
