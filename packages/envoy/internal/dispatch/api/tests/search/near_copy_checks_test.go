@@ -491,14 +491,19 @@ func TestNearCopyChecksPagesAndRefusesBadQueries(t *testing.T) {
 	if len(other.Items) != 1 {
 		t.Fatalf("OTHER rows = %d, want 1", len(other.Items))
 	}
-	for name, refused := range map[string]struct{ query, code string }{
-		"another project's id":  {"after=" + other.Items[0].ID, "QUERY_KEY_UNKNOWN"},
-		"an empty window":       {"from=2026-11-15T00:00:00Z&to=2026-11-15T00:00:00Z", "INVALID_QUERY"},
-		"a limit past the most": {"limit=1001", "INVALID_LIMIT"},
+	for name, refused := range map[string]struct {
+		target string
+		status int
+		code   string
+	}{
+		"another project's id":      {"TEST/near-copy-checks?after=" + other.Items[0].ID, http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
+		"an empty window":           {"TEST/near-copy-checks?from=2026-11-15T00:00:00Z&to=2026-11-15T00:00:00Z", http.StatusBadRequest, "INVALID_QUERY"},
+		"a limit past the most":     {"TEST/near-copy-checks?limit=1001", http.StatusBadRequest, "INVALID_LIMIT"},
+		"a key no project can have": {"bad/near-copy-checks", http.StatusNotFound, "PROJECT_NOT_FOUND"},
 	} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/TEST/near-copy-checks?"+refused.query, nil, "alice")
-		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != refused.code {
-			t.Errorf("%s: status=%d body=%s, want 400 %s", name, response.Code, response.Body.String(), refused.code)
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+refused.target, nil, "alice")
+		if code, _ := testserver.RefusalOf(t, response); response.Code != refused.status || code != refused.code {
+			t.Errorf("%s: status=%d body=%s, want %d %s", name, response.Code, response.Body.String(), refused.status, refused.code)
 		}
 	}
 	for id, want := range map[string]struct {

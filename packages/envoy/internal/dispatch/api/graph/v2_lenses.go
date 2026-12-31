@@ -25,6 +25,7 @@ func (s *Server) listLensKindsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	catalogue[0].Sources = nil
 	paged := core.PageOf(catalogue, query.PageQuery)
 	answer := lensKindsRead{core.NewPage(core.ReadLensKinds(paged.Items, reader), paged.Total, core.PageQuery{Limit: paged.Limit, Offset: paged.Offset})}
 	reader.Resolve()

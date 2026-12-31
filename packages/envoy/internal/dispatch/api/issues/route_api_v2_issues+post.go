@@ -13,7 +13,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues", Caller: core.CallerRule{Kind: core.CallerIssueCreatorForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodPost, Pattern: "/issues", Caller: core.CallerRule{Kind: core.CallerIssueCreatorForAPI}, Versions: core.OnlyV2ForAPI, GoingExempt: "the control",
 		Sight: core.SightOpenOnlyForAPI,
 		Description: fmt.Sprintf("Create an issue, a bearer naming its session in actor: a "+
 			"native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every "+

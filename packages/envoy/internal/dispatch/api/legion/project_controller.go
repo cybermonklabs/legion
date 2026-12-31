@@ -80,6 +80,7 @@ func (s *Server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	state.WrittenAt = nil
 	w.Header().Set("Cache-Control", "private, no-store")
 	core.WriteJSON(w, http.StatusOK, state.projectControllerRecord)
 }
