@@ -142,7 +142,7 @@ describe("the release of an epoch that is over is told to wait", () => {
     await runTo(bench, 16 * MINUTE);
     expect(bench.askedAt("read")).toEqual(about(beats(1, 10)));
     expect(bench.askedAt("claim")).toEqual(about([900]));
-    expect(bench.hears()).toEqual(["reviewer silent", "reviewer answers", "reviewer held"]);
+    expect(bench.hears()).toEqual(["reviewer silent", "reviewer held", "reviewer answers"]);
   });
 
   for (const [tries, ...releases] of [
