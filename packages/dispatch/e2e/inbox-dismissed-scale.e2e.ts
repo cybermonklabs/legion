@@ -1,7 +1,10 @@
 /** @stack real the real server's first Dismissed page over thousands of stored dismissals:
  *  draws a window of its rows, follows the cursor and restores a row */
 import { execFile } from "node:child_process";
-import { mkdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
@@ -26,19 +29,51 @@ const copyDestinationName = "dismissed_physical_destination";
 const copyIssue = "CORE-1";
 const dumpExec = promisify(execFile);
 
-async function dumpFixture(database: string): Promise<Buffer> {
+async function dumpFixture(database: string): Promise<{
+  bytes: number;
+  digest: string;
+  hasMarks: boolean;
+  hasLastRoot: boolean;
+}> {
   const bin = process.env.DISPATCH_E2E_PG_BIN;
   const { url, password } = splitDatabaseUrl(database);
-  const { stdout } = await dumpExec(
-    bin === undefined ? "pg_dump" : join(bin, "pg_dump"),
-    ["--restrict-key=DismissedFixtureComparison", "--no-password", "--dbname", url],
-    {
-      encoding: "buffer",
-      env: password === undefined ? process.env : { ...process.env, PGPASSWORD: password },
-      maxBuffer: 64 * 1024 * 1024,
+  const directory = await mkdtemp(join(tmpdir(), "dismissed-dump-"));
+  const file = join(directory, "fixture.sql");
+  try {
+    await dumpExec(
+      bin === undefined ? "pg_dump" : join(bin, "pg_dump"),
+      [
+        "--restrict-key=DismissedFixtureComparison",
+        "--no-password",
+        "--file",
+        file,
+        "--dbname",
+        url,
+      ],
+      { env: password === undefined ? process.env : { ...process.env, PGPASSWORD: password } }
+    );
+
+    const marks = "COPY public.comment_list_marks (";
+    const lastRoot = "Mirror root 5000";
+    const digest = createHash("sha256");
+    let bytes = 0;
+    let hasMarks = false;
+    let hasLastRoot = false;
+    let tail = "";
+    for await (const chunk of createReadStream(file)) {
+      digest.update(chunk);
+      bytes += chunk.length;
+      if (!hasMarks || !hasLastRoot) {
+        const text = tail + chunk.toString("latin1");
+        hasMarks ||= text.includes(marks);
+        hasLastRoot ||= text.includes(lastRoot);
+        tail = text.slice(1 - Math.max(marks.length, lastRoot.length));
+      }
     }
-  );
-  return stdout;
+    return { bytes, digest: digest.digest("hex"), hasMarks, hasLastRoot };
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
 async function withPhysicalFixture(
@@ -67,10 +102,11 @@ async function withPhysicalFixture(
     ]);
     timings.triggerBuildMs = performance.now() - step;
     step = performance.now();
-    const expected = await dumpFixture(source);
+    const expected = await test.step("write and read the trigger-built pg_dump", () =>
+      dumpFixture(source));
     timings.sourceDumpMs = performance.now() - step;
-    expect(expected.includes(Buffer.from("COPY public.comment_list_marks ("))).toBe(true);
-    expect(expected.includes(Buffer.from("Mirror root 5000"))).toBe(true);
+    expect(expected.hasMarks).toBe(true);
+    expect(expected.hasLastRoot).toBe(true);
     step = performance.now();
     await sqlAt(server, [
       `create database ${copyDestinationName} template ${copySourceName}`,
@@ -93,15 +129,15 @@ async function withPhysicalFixture(
     ]);
     timings.physicalCopyMs = performance.now() - step;
     step = performance.now();
-    const actual = await dumpFixture(destination);
+    const actual = await test.step("write and read the physical copy pg_dump", () =>
+      dumpFixture(destination));
     timings.destinationDumpMs = performance.now() - step;
-    expect(
-      actual.equals(expected),
-      "the physical Dismissed copy matches the full trigger-built dump"
-    ).toBe(true);
+    expect(actual.digest, "the physical Dismissed copy matches the full trigger-built dump").toBe(
+      expected.digest
+    );
     timings.fullFixtureMs = performance.now() - started;
     console.log(
-      `Dismissed physical phases ${JSON.stringify({ ...timings, dumpBytes: actual.length })}`
+      `Dismissed physical phases ${JSON.stringify({ ...timings, dumpBytes: actual.bytes })}`
     );
 
     const listeners = targetedListeners().filter((listener) => listener.key === "dispatch");
