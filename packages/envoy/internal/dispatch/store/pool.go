@@ -159,7 +159,10 @@ func (p *Pool) under(decorators []Decorator) *Pool {
 	}
 	p.decorators, p.conn = decorators, baseConn{p}
 	if p.turns == nil {
-		p.turns = newTurnQueue()
+		p.turns = newTurnQueue(defaultTurnLimits)
+		if p.pool != nil {
+			p.turns.limits = turnLimitsOf(p.pool.Config().MaxConns)
+		}
 	}
 	for _, decorate := range decorators {
 		p.conn = decorate(p.conn)
@@ -2517,19 +2520,17 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 
 // WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, for a
 // transaction that writes none of the request's own work, and whose commit leaves the limit on the
-// request's waits for its turn in force (WithTurnRequest): the document rooms' conditional-edit queue takes its
-// bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
-// the request's write and a crash between the two must leave the key for the repeat to run rather
+// request's waits for its turn in force (WithTurnRequest). Where such a transaction commits before
+// the request's write, a crash between the two must leave the key for the repeat to run rather
 // than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
 // transaction of each row with it (Store.InsertWritingCheckEvent): the row is the check's record
 // of the request's write and no part of that write, so its transaction must not take the step
 // that marks the request's key committed.
 // The records of a write's related checks and suggestions (api's insertRelatedChecks and
 // persistSuggestions), of a going run's posts and of each search (api's ExecRecord) take it too.
-// It leaves the fence's step (WithFenceStep): the conditional-edit queue's and the records'
-// transactions still commit for the request, so a daemon write's transaction of each kind checks
-// the Legion fence before it commits. The writing-check log uses a detached context without the
-// request's fence.
+// It leaves the fence's step (WithFenceStep): the records' transactions still commit for the
+// request, so a daemon write's transaction of each kind checks the Legion fence before it commits.
+// The writing-check log uses a detached context without the request's fence.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(WithoutRequestWriteCommit(WithoutTurnRequest(ctx)), beforeCommitKey{}, BeforeCommit(nil))
 }
@@ -2590,6 +2591,8 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 func storedNothing(err error) bool {
 	return CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback)
 }
+
+func (t *trackedTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (t *trackedTx) Rollback(ctx context.Context) error {
 	defer t.end()

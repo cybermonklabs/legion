@@ -1735,14 +1735,43 @@ func (s *Server) beginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
-// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn).
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn). Under
+// WithTransactionBound each transaction that it opens has Postgres's limits from before its first lock.
 func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
 	}
+	bound, bounded := ctx.Value(turnBoundKey{}).(*TransactionBound)
+	if !bounded {
+		return fencedInTurn(ctx, opening, pool.BeginInTurn)
+	}
+	tx, err := fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
+		return pool.BeginInTurnWithin(ctx, bound.start, opening)
+	})
+	if err != nil && bound.passed {
+		return nil, fmt.Errorf("%w: %w", ErrTransactionPastBound, err)
+	}
+	return tx, err
+}
+
+// BeginInTurnLoading is BeginInTurn for a write that loads something first
+// (store.Pool.BeginInTurnLoading). It sets no bound of WithTransactionBound.
+func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	return fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
+		return pool.BeginInTurnLoading(ctx, load, opening)
+	})
+}
+
+type turnOpening = func(ctx context.Context, tx pgx.Tx) error
+
+func fencedInTurn(ctx context.Context, opening turnOpening, begin func(ctx context.Context, opening turnOpening) (pgx.Tx, error)) (pgx.Tx, error) {
 	var fenced pgx.Tx
-	if _, err := pool.BeginInTurn(ctx, func(turn context.Context, tx pgx.Tx) error {
+	if _, err := begin(ctx, func(turn context.Context, tx pgx.Tx) error {
 		fenced = docs.FenceTransactionSchema(ctx, tx)
 		return opening(turn, fenced)
 	}); err != nil {
