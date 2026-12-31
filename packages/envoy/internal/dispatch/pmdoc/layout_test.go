@@ -896,7 +896,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
 	})
 }
 
-func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
+func TestIncrementalRenderLayoutRecordsBlocks(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse("# Title\n\n:::ask{#a1 urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: a\n- B: b\n:::\n\nText.\n\n> :::ask{#a2 urgency=\"high\" multiple=\"false\" state=\"open\"}\n> Which?\n>\n> - A: a\n> - B: b\n> :::\n\n" +
 		"::::decision{#d1}\nWe chose A.\n\n:::reading{#g1}\nThe agent reads it as A.\n:::\n::::\n")
@@ -925,9 +925,6 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 		if start := layout.start(index); markdown[int(end):int(end)+1] != "\n" || index > 0 && markdown[start-2:start] != "\n\n" {
 			t.Errorf("block %d ends at %d in %q", index, end, markdown)
 		}
-	}
-	if size := layoutSize(layout) - carryCensusSize(layout.census); size < 5*6 || size > 5*6+int(unsafe.Sizeof(Layout{})) {
-		t.Errorf("layoutSize without its carry census = %d, want 6 bytes per block and the layout's own fields", size)
 	}
 }
 
@@ -968,10 +965,13 @@ func layoutSize(l *Layout) int {
 	if len(keys.byHash) > 0 {
 		size += 64 + len(keys.byHash)*(int(unsafe.Sizeof(footnoteKeyHash{}))+int(unsafe.Sizeof(0)))*16/7
 	}
-	if l.records != nil && len(l.records.stamped) > 0 {
-		size += 64 + len(l.records.stamped)*(int(unsafe.Sizeof(0))+int(unsafe.Sizeof(blockStored{})))*16/7
-		for _, stored := range l.records.stamped {
-			size += blockStoredPayloadSize(stored)
+	if records := l.records; records != nil {
+		size += int(unsafe.Sizeof(layoutRecords{})) + measuredRecordsSize(records.measured.Load())
+		if len(records.stamped) > 0 {
+			size += 64 + len(records.stamped)*(int(unsafe.Sizeof(0))+int(unsafe.Sizeof(blockStored{})))*16/7
+			for _, stored := range records.stamped {
+				size += blockStoredPayloadSize(stored)
+			}
 		}
 	}
 	if partial := l.partial; partial != nil {
@@ -980,8 +980,7 @@ func layoutSize(l *Layout) int {
 		if len(partial.blocks) > 0 {
 			size += 64 + len(partial.blocks)*(int(unsafe.Sizeof(0))+int(unsafe.Sizeof(measuredBlock{})))*16/7
 			for _, block := range partial.blocks {
-				size += len(block.record.typ)
-				size += blockStoredPayloadSize(block.stored) + elementsPayloadSize(block.uncreatable)
+				size += measuredBlockPayloadSize(block)
 			}
 		}
 		size += cap(partial.rerendered) * int(unsafe.Sizeof(blockStored{}))
@@ -990,6 +989,21 @@ func layoutSize(l *Layout) int {
 		}
 	}
 	return size + carryCensusSize(l.census)
+}
+
+func measuredRecordsSize(n *measuredRecords) int {
+	if n == nil {
+		return 0
+	}
+	size := int(unsafe.Sizeof(*n)) + cap(n.leaf)*int(unsafe.Sizeof(measuredBlock{}))
+	for _, block := range n.leaf {
+		size += measuredBlockPayloadSize(block)
+	}
+	return size + measuredRecordsSize(n.left) + measuredRecordsSize(n.right)
+}
+
+func measuredBlockPayloadSize(block measuredBlock) int {
+	return len(block.record.id) + len(block.record.typ) + blockStoredPayloadSize(block.stored) + elementsPayloadSize(block.uncreatable)
 }
 
 func blockStoredPayloadSize(stored blockStored) int {

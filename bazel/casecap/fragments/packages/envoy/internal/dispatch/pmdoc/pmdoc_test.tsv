@@ -290,7 +290,7 @@
 ["TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne"]	300
 ["TestIncrementalRenderCorpus"]	300
 ["TestIncrementalRenderGuards"]	300
-["TestIncrementalRenderLayoutRecordsBlocksAndSize"]	300
+["TestIncrementalRenderLayoutRecordsBlocks"]	60
 ["TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument"]	300
 ["TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures"]	300
 ["TestIncrementalRenderReadsBlocksAsTheWholeRead"]	300
