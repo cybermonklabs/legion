@@ -11,6 +11,7 @@ pub mod accept;
 mod alone;
 pub mod apart;
 pub mod aside;
+pub mod away;
 pub mod back;
 pub mod clock;
 pub mod decide;
