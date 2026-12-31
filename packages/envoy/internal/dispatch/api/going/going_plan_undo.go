@@ -33,8 +33,9 @@ func (s *Server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Request, body []byte) bool {
-	id, reader, ok := s.goingReplayReader(w, r)
-	if !ok {
+	id, reader, err := s.goingReplayReader(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return false
 	}
 	var held map[string]json.RawMessage

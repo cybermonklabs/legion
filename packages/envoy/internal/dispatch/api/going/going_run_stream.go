@@ -2,6 +2,7 @@ package going
 
 import (
 	"cmp"
+	"context"
 	"errors"
 
 	"net/http"
@@ -176,8 +177,13 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func goingRunNotFound() *apicode.Refused {
+	return core.Errorf(apicode.GoingRunNotFound, "run not found")
+}
+
 func writeGoingRunNotFound(w http.ResponseWriter, r *http.Request) {
-	core.WriteError(w, r, apicode.GoingRunNotFound, "run not found")
+	refused := goingRunNotFound()
+	core.WriteError(w, r, refused.Code, refused.Message)
 }
 
 func (s *Server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, model.Actor, bool) {
@@ -193,12 +199,19 @@ func (s *Server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, m
 }
 
 func parseGoingRunID(w http.ResponseWriter, r *http.Request) (string, bool) {
-	parsed, err := uuid.Parse(r.PathValue("id"))
+	id, err := goingRunID(r)
 	if err != nil {
 		writeGoingRunNotFound(w, r)
-		return "", false
 	}
-	return parsed.String(), true
+	return id, err == nil
+}
+
+func goingRunID(r *http.Request) (string, error) {
+	parsed, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		return "", goingRunNotFound()
+	}
+	return parsed.String(), nil
 }
 
 func (s *Server) getGoingRun(w http.ResponseWriter, r *http.Request) {
@@ -257,17 +270,14 @@ func (s *Server) rereadStoppedGoingRun(w http.ResponseWriter, r *http.Request, _
 	return false
 }
 
-func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) bool {
-	stop := core.AuthTimeOf(r.Context()).Span()
-	_, err := goingrun.Read(r.Context(), s.Deps.Store.Pool, id, caller)
+func (s *Server) ownGoingRun(ctx context.Context, id string, caller model.Actor) error {
+	stop := core.AuthTimeOf(ctx).Span()
+	_, err := goingrun.Read(ctx, s.Deps.Store.Pool, id, caller)
 	stop()
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		writeGoingRunNotFound(w, r)
-	case err != nil:
-		s.WriteHandlerError(w, r, err)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return goingRunNotFound()
 	}
-	return err == nil
+	return err
 }
 
 func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
@@ -275,7 +285,8 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.requireOwnGoingRun(w, r, id, caller) {
+	if err := s.ownGoingRun(r.Context(), id, caller); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	release, refusal := s.GoingReaders.Admit(id, model.CanonicalLogin(caller.ID))

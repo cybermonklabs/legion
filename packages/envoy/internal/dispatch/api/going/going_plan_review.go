@@ -29,20 +29,27 @@ type GoingReviewInput struct {
 }
 
 func (s *Server) signedGoingPerson(w http.ResponseWriter, r *http.Request) (string, model.Actor, core.GoingGrant, bool) {
-	person, ok := s.ActingPersonWithCredential(w, r)
-	if !ok {
-		return "", model.Actor{}, core.GoingGrant{}, false
+	id, person, grant, err := s.goingPersonOf(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 	}
-	id, ok := parseGoingRunID(w, r)
-	if !ok {
-		return "", model.Actor{}, core.GoingGrant{}, false
+	return id, person, grant, err == nil
+}
+
+func (s *Server) goingPersonOf(r *http.Request) (string, model.Actor, core.GoingGrant, error) {
+	person, err := s.PersonOf(r)
+	if err != nil {
+		return "", model.Actor{}, core.GoingGrant{}, err
+	}
+	id, err := goingRunID(r)
+	if err != nil {
+		return "", model.Actor{}, core.GoingGrant{}, err
 	}
 	grant, err := grantedRun(r)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return "", model.Actor{}, core.GoingGrant{}, false
+		return "", model.Actor{}, core.GoingGrant{}, err
 	}
-	return id, person, grant, true
+	return id, person, grant, nil
 }
 
 func (s *Server) authorizeGoingPlanKey(w http.ResponseWriter, r *http.Request) bool {
@@ -50,37 +57,36 @@ func (s *Server) authorizeGoingPlanKey(w http.ResponseWriter, r *http.Request) b
 	return ok
 }
 
-func (s *Server) goingReplayReader(w http.ResponseWriter, r *http.Request) (string, *core.PlanBackend, bool) {
-	id, person, signIn, ok := s.signedGoingPerson(w, r)
-	if !ok {
-		return "", nil, false
-	}
-	ctx, pool := r.Context(), s.Deps.Store.Pool
-	if !s.requireOwnGoingRun(w, r, id, person) {
-		return "", nil, false
-	}
-	if signIn.Kind == core.GoingGrantSignIn {
-		if err := s.OwnGoingSignInStands(ctx, pool, signIn); err != nil {
-			var ended core.GoingGrantEnded
-			if errors.As(err, &ended) {
-				core.WriteError(w, r, apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
-			} else {
-				s.WriteAuthenticationError(w, r, err)
-			}
-			return "", nil, false
-		}
-	}
-	reader, err := s.GoingPlanReader(ctx, pool, person)
+func (s *Server) goingReplayReader(r *http.Request) (string, *core.PlanBackend, error) {
+	id, person, signIn, err := s.goingPersonOf(r)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return "", nil, false
+		return "", nil, err
 	}
-	return id, reader, true
+	if err := s.reviewedRunStands(r.Context(), id, person, signIn); err != nil {
+		return "", nil, err
+	}
+	reader, err := s.GoingPlanReader(r.Context(), s.Deps.Store.Pool, person)
+	return id, reader, err
+}
+
+func (s *Server) reviewedRunStands(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant) error {
+	if err := s.ownGoingRun(ctx, id, person); err != nil {
+		return err
+	}
+	if signIn.Kind != core.GoingGrantSignIn {
+		return nil
+	}
+	err := s.OwnGoingSignInStands(ctx, s.Deps.Store.Pool, signIn)
+	if _, ended := errors.AsType[core.GoingGrantEnded](err); ended {
+		return core.Errorf(apicode.OAuthScopeRequired, "sign in yourself to review or undo a command run")
+	}
+	return err
 }
 
 func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request, body []byte) bool {
-	id, reader, ok := s.goingReplayReader(w, r)
-	if !ok {
+	id, reader, err := s.goingReplayReader(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return false
 	}
 	var plan goingplan.Plan
@@ -110,16 +116,24 @@ func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 // ProjectKeptReview is a kept review of a run's plan as a fresh read of the plan shows it to the request's person now:
 // each row's value before and after without an issue that they no longer see, the titles of the issues that they still
 // see, and the refused words for a reason that names one they don't. Only those members change, each in its stored
-// place. A kept review with a row whose target they no longer see is refused with 404 GOING_PLAN_NOT_FOUND, as the
-// route's judge refuses it (authorizeStoredGoingPlan) and as a fresh read of the plan does.
+// place. Where they don't see every row, it refuses the review where the route's judge (authorizeStoredGoingPlan)
+// refuses it, in the judge's order and with its answer: 404 GOING_RUN_NOT_FOUND for a run that they no longer see, 403
+// for a sign-in that no longer stands, and 404 GOING_PLAN_NOT_FOUND for a row whose target they no longer see. A fresh
+// read of the plan answers the first and the last as well.
 func (s *Server) ProjectKeptReview(r *http.Request, stored []byte) ([]byte, error) {
-	person, err := s.PersonOf(r)
+	id, person, signIn, err := s.goingPersonOf(r)
 	if err != nil {
 		return nil, err
 	}
 	ctx := r.Context()
 	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, person)
-	if err != nil {
+	switch {
+	case err != nil:
+		return nil, err
+	case reader.SeesEveryRow():
+		return stored, nil
+	}
+	if err := s.reviewedRunStands(ctx, id, person, signIn); err != nil {
 		return nil, err
 	}
 	var plan goingplan.Plan
