@@ -8477,6 +8477,10 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
   }
 });
 
+function countReadsOf(getMyInbox: Mock<typeof api.getMyInbox>): number {
+  return getMyInbox.mock.calls.filter(([query]) => query?.shape === "counts").length;
+}
+
 test("the reader's own answer takes its row off the list and selects the next one", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -8505,7 +8509,7 @@ test("the reader's own answer takes its row off the list and selects the next on
   try {
     const pane = await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(getMyInbox).toHaveBeenCalledWith({ shape: "counts" }));
-    const countReads = getMyInbox.mock.calls.length;
+    const countReads = countReadsOf(getMyInbox);
     await user.click(await within(pane).findByRole("radio", { name: "Ship" }));
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
 
@@ -8514,7 +8518,7 @@ test("the reader's own answer takes its row off the list and selects the next on
     expect(address()).toBe("/?item=ask-b");
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(getMyInbox.mock.calls.length).toBeGreaterThan(countReads));
+    await waitFor(() => expect(countReadsOf(getMyInbox)).toBeGreaterThan(countReads));
   } finally {
     stopCountReader();
     unmount();
@@ -8549,7 +8553,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
   try {
     const pane = await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(getMyInbox).toHaveBeenCalledWith({ shape: "counts" }));
-    const countReads = getMyInbox.mock.calls.length;
+    const countReads = countReadsOf(getMyInbox);
     await user.click(await within(pane).findByRole("radio", { name: "Ship" }));
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
 
@@ -8577,7 +8581,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
-    await waitFor(() => expect(getMyInbox.mock.calls.length).toBeGreaterThan(countReads));
+    await waitFor(() => expect(countReadsOf(getMyInbox)).toBeGreaterThan(countReads));
 
     answerAsk.mockImplementation(async () => {
       served = [second];

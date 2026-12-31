@@ -339,7 +339,7 @@ func startV1Pair(t *testing.T, databaseURL, baseServer string, roster *v1Roster,
 		}
 	})
 	pair.head.waitHealthy(t)
-	options.Binary = baseServer
+	options.Binary, options.EarlierBuild = baseServer, true
 	pair.base = startDispatchProcessWith(t, databaseURL, options)
 	t.Cleanup(func() {
 		if t.Failed() {
