@@ -261,7 +261,7 @@ func TestADumpFromBeforeTheSwitchPreparationKeepsItsTextsAndVectors(t *testing.T
 				}
 			}
 			const waiting = "OLDD-3"
-			exec(`insert into projects (key, name) values ('OLDD', 'An older dump')`)
+			exec(`insert into projects (key, name, default_assignee) values ('OLDD', 'An older dump', 'alice')`)
 			exec(`insert into issues (key, project_key, number, title, created_by, rank)
 				select 'OLDD-' || g, 'OLDD', g, 'An older title ' || g, '{"kind":"user","id":"alice"}', 'A'
 				from generate_series(1, 3) g`)
