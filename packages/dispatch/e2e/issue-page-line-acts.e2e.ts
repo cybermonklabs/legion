@@ -15,8 +15,12 @@ import {
   expectIssuePageDrawn,
   expectOpeningLanded,
   focusRow,
+  longWords,
+  nodeRow,
+  plannerActor,
   rowAct,
   rowBody,
+  rowMore,
 } from "./issue-page-g";
 import { focusBranchControl } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
@@ -124,6 +128,16 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
   const ask = await createAsk(key, { question: "Does the list keep its pages?" });
   await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: "Yes, every page." });
   await createComment(key, { ask_id: ask.id, body: "Noted." });
+  const open = await createAsk(key, {
+    options: [{ label: "Newest first" }, { label: "Oldest first" }],
+    question: "Which way does the list go?",
+  });
+  const long = await createAsk(
+    key,
+    { question: longWords("long", 300) },
+    { actor: plannerActor, as: "agent" }
+  );
+  await answerAsk(long.id, { expected_edited_at: null, selected: [], text: "As it is." });
   const alice = await asUser(browser, "alice", {
     hasTouch: true,
     viewport: { height: 900, width: 1280 },
@@ -141,6 +155,18 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
         `Keep open ${at}`,
         outline
       );
+      const cut = nodeRow(page, long.id).first();
+      await cut.scrollIntoViewIfNeeded();
+      await expectSharedSquare(rowMore(cut), `a cut question's more ${at}`, outline);
+      const options = (await focusRow(page, open.id)).locator("[data-pick-option]");
+      await expect(options, `the open question ${at} draws other options`).toHaveCount(2);
+      for (const index of [0, 1]) {
+        await expectSharedSquare(
+          options.nth(index),
+          `option ${index + 1} of the open question ${at}`,
+          outline
+        );
+      }
     };
     for (const size of [
       { height: 900, width: 1280 },
