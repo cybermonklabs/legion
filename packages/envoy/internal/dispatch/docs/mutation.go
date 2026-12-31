@@ -2496,6 +2496,9 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 			return writtenOperation{}, err
 		}
 		_, cause := write.spliceInto()
+		if cause == wholeCauseNoRendering && write.wholeCause() == wholeCauseLoad {
+			cause = wholeCauseLoad
+		}
 		done := write.wholeRenderAt("batch rendering", cause)
 		write.countWholeRender()
 		var offsets []pmdoc.BlockOffset

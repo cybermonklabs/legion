@@ -10,6 +10,8 @@ import (
 const (
 	blockWorkColdLoad  = "cold load"
 	blockWorkDecodeCap = "decode cap"
+
+	wholeCauseLoad = "load"
 )
 
 type blockWorkScope struct {
@@ -43,7 +45,7 @@ func (w *liveWrite) blockWork() *blockWorkRecorder {
 
 func (w *liveWrite) wholeCause() string {
 	if w.cold && !w.loadCounted {
-		return "load"
+		return wholeCauseLoad
 	}
 	return ""
 }
@@ -100,6 +102,7 @@ func (w *liveWrite) countWholeRender() {
 		cause = w.wholeCause()
 	}
 	w.scope.countWholeLocked(site, cause)
+	w.loadCounted = w.loadCounted || cause == wholeCauseLoad
 }
 
 func (w *liveWrite) wholeRenders() pmdoc.WholeRenderCount {

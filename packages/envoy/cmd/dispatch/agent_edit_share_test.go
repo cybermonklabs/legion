@@ -83,6 +83,18 @@ type storedStep struct {
 	ago         time.Duration
 	tree        *pmdoc.Node
 	unversioned bool
+	again       bool
+}
+
+func markLastBlockAgain(doc *crdt.Doc, fragment *crdt.YXmlFragment) {
+	blocks := fragment.Children()
+	text := blocks[len(blocks)-1].(*crdt.YXmlElement).Children()[0].(*crdt.YXmlText)
+	run := text.ToDelta()[0]
+	again := crdt.Attributes{}
+	for name, value := range run.Attributes {
+		again[name+"--AAAAAAAA"] = value
+	}
+	doc.Transact(func(txn *crdt.Transaction) { text.Format(txn, 0, len(run.Insert.(string)), again) })
 }
 
 func shareBlocks(blocks ...*pmdoc.Node) *pmdoc.Node {
@@ -123,6 +135,15 @@ func seedShareDocument(t *testing.T, database *store.Store, slug string, compact
 		if written != nil {
 			t.Fatalf("write step %d of %s: %v", cursor, slug, written)
 		}
+		tree := step.tree
+		if step.again {
+			markLastBlockAgain(doc, fragment)
+			read, err := pmdoc.Read(fragment)
+			if err != nil {
+				t.Fatalf("read step %d of %s: %v", cursor, slug, err)
+			}
+			tree = read
+		}
 		vector, err := crdt.DecodeStateVectorV1(before)
 		if err != nil {
 			t.Fatalf("read the state before step %d of %s: %v", cursor, slug, err)
@@ -136,7 +157,7 @@ func seedShareDocument(t *testing.T, database *store.Store, slug string, compact
 		if step.unversioned {
 			continue
 		}
-		markdown, err := pmdoc.Render(step.tree)
+		markdown, err := pmdoc.Render(tree)
 		if err != nil {
 			t.Fatalf("render step %d of %s: %v", cursor, slug, err)
 		}
@@ -257,7 +278,7 @@ func TestTheShareClassesEachEditByTheStatesItCouldHaveSeen(t *testing.T) {
 		{name: "a paragraph of a line break alone", steps: []storedStep{{ago: hour, tree: shareBlocks(shareParagraph(&pmdoc.Node{Type: "hardbreak"}), shareParagraph(shareText("after")))}}, code: 1, want: []string{
 			"narrowed share low=0.00 high=0.00", "current trees holding reads_as_others edits=1 share=1.00", "current trees holding any edits=1 share=1.00", "verdict fail",
 		}},
-		{name: "a text struck twice", steps: []storedStep{{ago: hour, tree: shareBlocks(shareParagraph(shareText("struck", struck, struck)))}}, code: 1, want: []string{
+		{name: "a text struck twice", steps: []storedStep{{ago: hour, tree: shareBlocks(shareParagraph(shareText("struck", struck))), again: true}}, code: 1, want: []string{
 			"share low=0.00 high=0.00", "current trees holding mark_twice edits=1 share=1.00", "verdict fail",
 		}},
 		{name: "two spellings of one footnote label", steps: []storedStep{{ago: hour, tree: shareBlocks(footnote("Note"), footnote("note"))}}, want: []string{

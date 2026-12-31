@@ -15,7 +15,7 @@ func TestMisreadBlocksOfNamesEachWayABlockIsNotGivenBack(t *testing.T) {
 		{name: "an empty paragraph beside other blocks", block: &Node{Type: "paragraph"}},
 		{name: "a paragraph of a line break alone", block: &Node{Type: "paragraph", Children: []*Node{{Type: "hardbreak"}}}, want: MisreadBlocks{ReadsAsOthers: true}},
 		{name: "a text struck twice", block: &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "struck", Marks: []Mark{struck, struck}}}}, want: MisreadBlocks{MarkTwice: true}},
-		{name: "a comment that nothing closes", block: &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Opening "}, comment, {Type: "text", Text: " words."}}}, want: MisreadBlocks{Refused: true}},
+		{name: "a comment that nothing closes", block: &Node{Type: "paragraph", Children: []*Node{comment, {Type: "text", Text: " words."}}}, want: MisreadBlocks{Refused: true}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
