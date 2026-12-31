@@ -13,16 +13,18 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { assembleTree } from "./assemble";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type { ConversationNode } from "./conversation-wire";
-import { keptLinesEntry } from "./kept-lines";
+import { keptLinesEntry, rowLineKey } from "./kept-lines";
 import { conversationPage, KEY, onShortWait, READER, treeNode } from "./tree-fixtures";
 import {
   forgetTreeLineStores,
+  type LinesPage,
   NEW_POST_PAUSE_MS,
   POST_PAUSE_MS,
   RETRY_MS,
   resetTreeLineStores,
+  treeLineStore,
 } from "./tree-line-store";
-import { keepLines, type Line, type LineKind } from "./tree-lines";
+import { keepLines, type Line, type LineKind, readLines, rowLine } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 import { type TreeLines, useTreeLines } from "./useTreeLines";
 
@@ -238,6 +240,41 @@ for (const [what, answer] of [
       }
       act(() => again.view.result.current.leave(draft));
       await waitFor(() => expect(sent.map((one) => one.words)).toContain("Never sent."));
+      again.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
+
+for (const last of ["the edit", "the send"] as const) {
+  test(`an edit of a saved row never sent and a line whose send got no answer, ${last} last: when the tree opens again, the edit stands in the open field, never in a closed row with nothing said`, async () => {
+    const saved = treeNode({ author: [READER], id: "c-saved", kind: "comment", text: "Saved." });
+    const row = assembleTree([saved]).rows.get("comment/c-saved");
+    const line = row === undefined ? undefined : rowLine(row);
+    if (line === undefined) throw new Error("the saved post makes no line");
+    const { restore, sent, state } = server(lost);
+    try {
+      const first = open("alice", { nodes: [saved] });
+      writeOne(first.view, "Asked to save.");
+      await waitFor(() => expect(sent).toHaveLength(1));
+      act(() => first.view.result.current.reopen(line.key));
+      act(() => first.view.result.current.write(line, "Saved. Mine."));
+      expect(wordsOf(first.view)).toEqual(["Asked to save.", "Saved. Mine."]);
+      first.view.unmount();
+      if (last === "the send") keepLines("alice", KEY, [...readLines("alice", KEY)].reverse());
+      forgetTreeLineStores();
+
+      state.answer = () => Promise.resolve({ id: "c1" });
+      const again = open("alice", { nodes: [saved] });
+      const standing = again.view.result.current.live;
+      await waitFor(() =>
+        expect(sent.filter((one) => one.words === "Asked to save.")).toHaveLength(2)
+      );
+      expect(standing, "the edit stands in the open field").toBe(line.key);
+      expect(again.view.result.current.lines.find((each) => each.key === line.key)?.text).toBe(
+        "Saved. Mine."
+      );
       again.view.unmount();
     } finally {
       restore();
@@ -1064,8 +1101,17 @@ test("the answer of an edit the person emptied changes nothing once a second tab
     forgetTreeLineStores();
     state.answer = () => Promise.resolve({ id: "c1" });
     const newTab = open("alice");
-    act(() => newTab.view.result.current.reopen(key));
-    rewrite(newTab.view, key, "The line, from the second tab.");
+    const row = {
+      after: null,
+      key: rowLineKey("comment/c1"),
+      kind: "post",
+      parent: null,
+      savedText: "The line.",
+      stored: { id: "c1", kind: "comment" },
+      text: "The line.",
+    } as const;
+    act(() => newTab.view.result.current.write(row, "The line, from the second tab."));
+    act(() => newTab.view.result.current.leave(row.key));
     await waitFor(() =>
       expect(newTab.view.result.current.lines[0]?.savedText).toBe("The line, from the second tab.")
     );
@@ -1537,7 +1583,9 @@ test("words written over a requirement's edit that has no answer wait for it: th
     await waitFor(() => expect(ops).toHaveLength(1));
     rewrite(alice.view, key, "Other words.");
     await waitFor(() =>
-      expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.unsaved)
+      expect(alice.view.result.current.lines[0]?.failed).toBe(
+        TREE_WORDS.notes.textUnsaved(TREE_WORDS.notes.noAnswer)
+      )
     );
     rewrite(alice.view, key, "The words.");
     await waitFor(() => expect(ops).toHaveLength(4));
@@ -1566,7 +1614,9 @@ for (const [landing, answer] of [
       await waitFor(() => expect(alice.view.result.current.lines[0]?.stored?.id).toBe("k1"));
       rewrite(alice.view, key, "Other words.");
       await waitFor(() =>
-        expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.unsaved)
+        expect(alice.view.result.current.lines[0]?.failed).toBe(
+          TREE_WORDS.notes.textUnsaved(TREE_WORDS.notes.noAnswer)
+        )
       );
       alice.tree.nodes = [...alice.tree.nodes, checkRow("Other words.", "It fails so.")];
       rewrite(alice.view, key, "The last words.");
@@ -1662,6 +1712,27 @@ for (const [landing, answer] of [
       }
     }));
 }
+
+test("words typed on in a new post before its save is answered go out at the short pause of a stored post, counted from the answer", () =>
+  onShortWait(POST_PAUSE_MS, SHORT_WAIT_MS, async () => {
+    const answer = Promise.withResolvers<unknown>();
+    const { restore, sent, state } = server(() => answer.promise);
+    try {
+      const alice = open("alice");
+      const key = writeOne(alice.view, "The post.");
+      act(() => alice.view.result.current.reopen(key));
+      act(() => alice.view.result.current.type(key, "The post, and more."));
+      state.answer = () => Promise.resolve({ id: "c9" });
+      await act(async () => answer.resolve({ id: "c9" }));
+      expect(sent).toHaveLength(1);
+      await waitFor(() => expect(sent).toHaveLength(2), { timeout: SHORT_WAIT_MS + 5_000 });
+      expect(sent[1]).toMatchObject({ method: "PATCH", words: "The post, and more." });
+      expect(alice.view.result.current.live).toBe(key);
+      alice.view.unmount();
+    } finally {
+      restore();
+    }
+  }));
 
 test("later words of a new post whose answer was lost go out once the person leaves the line, not at a pause in the typing", () =>
   onShortWait(NEW_POST_PAUSE_MS, SHORT_WAIT_MS, () =>
@@ -2038,6 +2109,113 @@ for (const kept of [undefined, "Words from before."]) {
       view.unmount();
       get.mockRestore();
       who.mockRestore();
+    }
+  });
+}
+
+function tabOf(nodes: ConversationNode[]) {
+  const store = treeLineStore("alice", KEY);
+  forgetTreeLineStores();
+  const page: { current: LinesPage } = {
+    current: {
+      client: new QueryClient(),
+      datePicker: { current: null },
+      live: null,
+      readAgain: () => undefined,
+      readAt: 1,
+      treeNow: { current: assembleTree(nodes) },
+    },
+  };
+  const live = (key: string | null) => {
+    page.current = { ...page.current, live: key };
+  };
+  return { attach: () => store.attach(page), live, store };
+}
+
+for (const kind of ["post", "requirement"] as const) {
+  const top = treeNode({
+    author: [READER],
+    id: "top",
+    kind: "comment",
+    made_at: "2026-12-30T10:00:00Z",
+    text: "A post.",
+  });
+  const line: Line = {
+    after: null,
+    key: "line:begun",
+    kind,
+    parent: "comment/top",
+    text: "",
+  };
+  const answer =
+    kind === "requirement"
+      ? { nodes: [{ address: "dispatch://requirement/n1", revision: "1", state: "proposed" }] }
+      : { id: "c1" };
+  const heard = () =>
+    window.dispatchEvent(new StorageEvent("storage", { key: keptLinesEntry("alice", KEY) }));
+  const words = ({ store }: ReturnType<typeof tabOf>) =>
+    store.snapshot().lines.map((each) => each.text);
+  const begin = ({ live, store }: ReturnType<typeof tabOf>) => {
+    store.open(line);
+    live(line.key);
+    store.type(line.key, "Begun.");
+    live(null);
+    store.leave(line.key);
+    live(line.key);
+  };
+
+  test(`a new ${kind} that is saved while it is open leaves a second tab until a letter is typed, and the second tab takes neither the row nor the letter away`, async () => {
+    const held = Promise.withResolvers<unknown>();
+    const { restore, sent } = server(() => held.promise);
+    const [first, second] = [tabOf([top]), tabOf([top])];
+    const closes = [first.attach(), second.attach()];
+    try {
+      begin(first);
+      heard();
+      expect(sent).toHaveLength(1);
+      expect(words(second)).toEqual(["Begun."]);
+      held.resolve(answer);
+      await Bun.sleep(5);
+      heard();
+      expect(first.store.snapshot().lines[0]?.stored).toBeDefined();
+      expect(words(second), "the saved row still stands in the second tab").toEqual([]);
+
+      first.store.type(line.key, "Begun. M");
+      second.store.drop([line.key]);
+      heard();
+      expect(words(first), "the second tab took the letter away").toEqual(["Begun. M"]);
+      expect(words(second)).toEqual(["Begun. M"]);
+    } finally {
+      for (const close of closes) close();
+      restore();
+    }
+  });
+
+  test(`a new ${kind} that is open again while its save has no answer stays in its tab when a second tab, loaded meanwhile, gets the answer first`, async () => {
+    const [own, others] = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
+    const { restore, sent, state } = server(() => own.promise);
+    const first = tabOf([top]);
+    const closes = [first.attach()];
+    try {
+      begin(first);
+      state.answer = () => others.promise;
+      const second = tabOf([top]);
+      closes.push(second.attach());
+      expect(sent.map(({ key }) => key)).toEqual([sent[0]?.key, sent[0]?.key] as string[]);
+
+      others.resolve(answer);
+      await Bun.sleep(5);
+      heard();
+      expect(words(first), "the open row is gone").toEqual(["Begun."]);
+      own.resolve(answer);
+      await Bun.sleep(5);
+      expect(first.store.snapshot().lines[0]?.stored).toBeDefined();
+      first.store.type(line.key, "Begun. M");
+      heard();
+      expect(words(first)).toEqual(["Begun. M"]);
+    } finally {
+      for (const close of closes) close();
+      restore();
     }
   });
 }
