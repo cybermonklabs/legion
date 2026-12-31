@@ -622,9 +622,9 @@ func TestAVerifiedCloseReleasesEachFailedNeededClosedCreditWrite(t *testing.T) {
 
 // A close whose first attempt could not store the pull request it read stores GitHub's kept answer at
 // a later attempt, under the time of its read: a later time would hide an event that arrived between.
-func TestAVerifiedCloseStoresAKeptPullRequestUnderTheTimeOfItsRead(t *testing.T) {
+func TestACloseStoresAKeptPullRequestUnderTheTimeOfItsRead(t *testing.T) {
 	t.Parallel()
-	rig := newCloseEvidenceRig(t, "VCKA", "merged", "merged", false, false, true)
+	rig := newCloseEvidenceRig(t, "VCKA", "open", "open", false, false, true)
 	clock := clocktest.New(time.Now().UTC().Truncate(time.Second).Add(time.Second))
 	(*api.ServerResultsClockForTest(rig.Served)) = clock.Now
 	read := clock.Now()
@@ -650,14 +650,17 @@ func TestAVerifiedCloseStoresAKeptPullRequestUnderTheTimeOfItsRead(t *testing.T)
 	}
 	asked := "/repos/" + apitest.CloseRepo + "/commits/" + closeEvidenceHead + "/pulls"
 	before := closeRequestGets(rig.Github, asked)
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	if answer := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue,
+		map[string]any{"status": "done"}, "alice"); answer.Code != http.StatusOK || rig.Status(t) != "done" {
+		t.Fatalf("the close answered %d %s and left the issue %s", answer.Code, answer.Body.String(), rig.Status(t))
+	}
 	if got := closeRequestGets(rig.Github, asked) - before; got != 1 {
 		t.Errorf("the close asked GitHub for the pull request %d times, want once", got)
 	}
 	var writes int
 	var checked time.Time
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select (select last_value from kept_pull_writes), checked_at
-		from pull_request_heads where repo = $1 and number = 91 and state = 'merged' and head_sha = $2`,
+		from pull_request_heads where repo = $1 and number = 91 and state = 'open' and head_sha = $2 and checked_at is not null`,
 		rig.repo, closeEvidenceHead).Scan(&writes, &checked); err != nil {
 		t.Fatalf("read the pull request that the close stored: %v", err)
 	}
