@@ -21353,11 +21353,11 @@ describe("envoy OMP extension", () => {
       };
     };
 
-    test("a failed reply's notice whose reply has left the ring, or that would push its reply out, is not drawn, and stands straight after the reply on an earlier page, at one place live and after a resume", async () => {
-      for (const later of [
-        AGENT_STREAM_LIMITS.historyMessages - 1,
-        AGENT_STREAM_LIMITS.historyMessages + 3,
-      ]) {
+    test("a failed reply's notice whose reply has left the ring stands straight after the reply on an earlier page, and one that would push its reply out is not drawn, live and after a resume", async () => {
+      for (const [later, notices, next] of [
+        [AGENT_STREAM_LIMITS.historyMessages - 1, 0, "e:omp:context-0"],
+        [AGENT_STREAM_LIMITS.historyMessages + 3, 1, "e:omp:failed:a221"],
+      ] as const) {
         const branch: unknown[] = [];
         const live = await failedReplyRun(`left-live-${later}`, branch);
         await live.write("asked", { content: "Check the log.", role: "user", timestamp: 220 });
@@ -21368,8 +21368,8 @@ describe("envoy OMP extension", () => {
         expect(failures(await replayedFrames(`inbox-left-live-${later}`))).toEqual([]);
         expect(failures(liveFrames())).toEqual([]);
         const shown = besideReply(await placedRows(`inbox-left-live-pages-${later}`), "a221");
-        expect(shown.notices).toBe(1);
-        expect(shown.shown.map(([id]) => id)).toEqual(["a221", "e:omp:failed:a221"]);
+        expect(shown.notices).toBe(notices);
+        expect(shown.shown.map(([id]) => id)).toEqual(["a221", next]);
         await live.emit("session_shutdown", {});
 
         await failedReplyRun(`left-resumed-${later}`, branch);
