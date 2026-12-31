@@ -18,7 +18,7 @@ import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture"
 import type { PostDeletion } from "../refs/post-marks";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
 import type { TargetedMessageAttempt } from "./delivery-headline";
-import { TargetedMessageCard } from "./TargetedMessageCard";
+import { TargetedMessage, TargetedMessageCard } from "./TargetedMessageCard";
 
 function attempt(overrides: Partial<TargetedMessageAttempt> = {}): TargetedMessageAttempt {
   return {
@@ -57,17 +57,18 @@ function card(props: {
   return (
     <QueryClientProvider client={new QueryClient()}>
       <ul>
-        <TargetedMessageCard
-          body={<p>Ship it.</p>}
-          capabilities={{ judged: props.capabilities ?? ["aside", "btw", "steer"] }}
-          deleted={props.deleted ?? null}
-          deliveries={props.attempts}
-          header={null}
-          onRetry={props.onRetry ?? (() => {})}
-          retrying={props.retrying}
-          targetName={props.targetName ?? "planner"}
-          turnID="turn-1"
-        />
+        <TargetedMessageCard turnID="turn-1">
+          <TargetedMessage
+            capabilities={{ judged: props.capabilities ?? ["aside", "btw", "steer"] }}
+            deleted={props.deleted ?? null}
+            deliveries={props.attempts}
+            onRetry={props.onRetry ?? (() => {})}
+            retrying={props.retrying}
+            targetName={props.targetName ?? "planner"}
+          >
+            <p>Ship it.</p>
+          </TargetedMessage>
+        </TargetedMessageCard>
       </ul>
     </QueryClientProvider>
   );

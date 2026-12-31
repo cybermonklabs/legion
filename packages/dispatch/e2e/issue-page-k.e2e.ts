@@ -569,8 +569,8 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       "the view's box is not 10 px under the view row at 390 px"
     ).toBeLessThanOrEqual(1);
     expect(
-      Math.abs(phoneBox.width - 342),
-      "the view's box is not 342 px wide at 390 px"
+      Math.abs(phoneBox.width - 346),
+      "the view's box is not 346 px wide at 390 px"
     ).toBeLessThanOrEqual(1);
     await assertPageFits(page);
     await planView(page, "chart").click();

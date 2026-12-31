@@ -88,21 +88,19 @@ export function DecisionCard({
   } = useDecisionHeadingWords(decision, source);
   const props: DecisionCardProps = {
     authorLine: false,
+    children: (
+      <MarkdownBody
+        taskComments={taskComments}
+        markdown={decisionHeading(decision)}
+        source={source}
+        surface="margin-decision-passage"
+        tree={headingTree}
+        variant="inline"
+        wholeText={decision.question !== null}
+      />
+    ),
     decision: shown,
-    heading: {
-      node: (
-        <MarkdownBody
-          taskComments={taskComments}
-          markdown={decisionHeading(decision)}
-          source={source}
-          surface="margin-decision-passage"
-          tree={headingTree}
-          variant="inline"
-          wholeText={decision.question !== null}
-        />
-      ),
-      words: heading,
-    },
+    heading,
     paths: { ...cardPaths(issueKey, undefined), decision: href },
     renderText: (text) => (
       <MarginDecisionText

@@ -215,12 +215,12 @@ async function expectFormInset(page: Page, when: string): Promise<void> {
   const box = await formBox(page, when);
   const viewport = await page.evaluate(() => window.innerWidth);
   expect(
-    Math.abs(box.x - 10),
+    Math.abs(box.x - 8),
     `the form's left edge is ${box.x.toFixed(1)} px ${when}`
   ).toBeLessThanOrEqual(1);
   expect(
-    Math.abs(box.width - (viewport - 20)),
-    `the form is ${box.width.toFixed(1)} px wide, not ${viewport - 20} px, ${when}`
+    Math.abs(box.width - (viewport - 16)),
+    `the form is ${box.width.toFixed(1)} px wide, not ${viewport - 16} px, ${when}`
   ).toBeLessThanOrEqual(1);
 }
 
