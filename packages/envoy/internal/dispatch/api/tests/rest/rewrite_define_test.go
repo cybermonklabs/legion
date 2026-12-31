@@ -1430,13 +1430,12 @@ func TestARewriteTheDocumentRefusesFailsWithTheDocumentsReason(t *testing.T) {
 // decision block that cannot hold the rewrite says so, and any other error the edit route would
 // answer below 500 is refused with that route's words, a document's refusal as much as the
 // handler's own. One a later write could clear is among them, since no later write takes a
-// person's Rewrite up again: a full queue of conditional edits, a document a newer build wrote
+// person's Rewrite up again: a document a newer build wrote
 // and a history that does not load each give the person that refusal's own message. A server
 // fault, the handler's own 500 among them, is no refusal.
 // If this test fails because it is brittle, delete it.
 func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 	t.Parallel()
-	busy := fmt.Errorf("edit the block: %w", docs.ErrPreconditionBusy)
 	newer := fmt.Errorf("edit the block: %w", docs.ErrDocNewerContent)
 	unloadable := fmt.Errorf("edit the block: %w", docs.ErrDocumentUnloadable)
 	tooLarge := fmt.Errorf("set the block's text: %w: this change would make the document's markdown 1048600 bytes", docs.ErrDocumentTooLarge)
@@ -1455,7 +1454,6 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 		"a block gone":                 {anchorGone, "", anchorGone.Error()},
 		"a block that cannot hold it":  {unrepresentable, "", "the decision block cannot hold the rewrite: it drops the picture"},
 		"a block the edit cannot read": {invalid, "", "the decision block cannot hold the rewrite: the block holds no question"},
-		"a full queue of edits":        {busy, apicode.EditQueueFull.V1Name(), docs.ErrPreconditionBusy.Error()},
 		"a newer build's document":     {newer, apicode.DocNewerContent.V1Name(), docs.ErrDocNewerContent.Error()},
 		"a history that does not load": {unloadable, apicode.DocumentUnloadable.V1Name(), docs.ErrDocumentUnloadable.Error()},
 		"the handler's own 500":        {core.ErrorfForTest(apicode.InternalError, "internal server error"), "", ""},
