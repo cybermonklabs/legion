@@ -697,3 +697,75 @@ test("a thread row read again with its issue unchanged draws none of the thread'
     drawnReplies.mockRestore();
   }
 });
+
+const SECOND_PRESSES = ["in the same tick", "while the first is out", "as a key repeat"] as const;
+
+async function pressSendTwice(
+  user: ReturnType<typeof userEvent.setup>,
+  target: HTMLElement,
+  second: (typeof SECOND_PRESSES)[number],
+  sent: () => number
+): Promise<void> {
+  const send = { bubbles: true, cancelable: true, code: "Enter", ctrlKey: true, key: "Enter" };
+  if (second === "in the same tick") {
+    act(() => {
+      target.dispatchEvent(new KeyboardEvent("keydown", send));
+      target.dispatchEvent(new KeyboardEvent("keydown", send));
+    });
+  } else if (second === "while the first is out") {
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(sent()).toBe(1));
+    await user.keyboard("{Control>}{Enter}{/Control}");
+  } else {
+    await user.keyboard("{Control>}{Enter>}");
+    await waitFor(() => expect(sent()).toBe(1));
+    act(() => {
+      (document.activeElement ?? target).dispatchEvent(
+        new KeyboardEvent("keydown", { ...send, repeat: true })
+      );
+    });
+    await user.keyboard("{/Enter}{/Control}");
+  }
+  await act(async () => {
+    await new Promise((settle) => setTimeout(settle, 50));
+  });
+}
+
+for (const second of SECOND_PRESSES) {
+  test(`Ctrl+Enter pressed twice ${second} in the Reply box sends one reply, and a refusal gives its words back once`, async () => {
+    const user = userEvent.setup();
+    const body = "Still worth a look.";
+    const answer = Promise.withResolvers<Comment>();
+    const sent: CreateCommentInput[] = [];
+    answerIssueComments().mockImplementation((_issueKey, input) => {
+      sent.push(input);
+      return answer.promise;
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const thread = { data: { ...read, replies: [] } } as unknown as AskThreadQuery;
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <AskThread ask={answeredAsk} order="oldest" thread={thread} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const box = view.getByRole("textbox", { name: "Reply" });
+      await user.click(box);
+      await user.paste(body);
+      await pressSendTwice(user, box, second, () => sent.length);
+      expect(sent).toHaveLength(1);
+      await act(async () => {
+        answer.reject(new ApiError(422, { code: "COMMENT_INVALID", error: "refused" }));
+        await answer.promise.catch(() => {});
+      });
+      await waitFor(() => expect(view.getByRole("textbox", { name: "Reply" })).toHaveValue(body));
+      expect(sent).toHaveLength(1);
+    } finally {
+      view.unmount();
+    }
+  });
+}
