@@ -46,4 +46,5 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/settings/delivery": {From: "GET /api/v1/settings/delivery"},
+	"GET /api/v2/merge-window/tail": {From: "GET /api/v1/merge-window/repos/{owner}/{name}/tail", Target: "/api/v2/merge-window/tail?repo=$windowOwner/$windowRepo"},
 })

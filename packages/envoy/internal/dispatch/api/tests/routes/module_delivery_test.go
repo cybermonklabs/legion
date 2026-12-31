@@ -17,6 +17,10 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a day that is no date", Change: refusalQueryReplaced("day", "2026-13-07"), Code: apicode.InvalidQuery},
 		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "cybermonklabs"), Code: apicode.InvalidRepository},
 	},
+	"GET /api/v2/merge-window/tail": {
+		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "cybermonklabs"), Code: apicode.InvalidRepository},
+		{Name: "a repo the merge window does not serve", Change: refusalQueryReplaced("repo", "another/repo"), Code: apicode.NotFound},
+	},
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
 		{Name: "a from commit that is no full SHA", Change: refusalQueryReplaced("from", "not-a-sha"), Code: apicode.InvalidQuery},
@@ -36,6 +40,7 @@ var _ = routeProbeQueriesByModule.Add("routeProbeQueriesByModule", map[string]fu
 			}.Encode(),
 			"GET /api/v2/merge-window/decisions": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 			"GET /api/v2/merge-window/labels":    url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
+			"GET /api/v2/merge-window/tail":      url.Values{"repo": {"acme/widgets"}}.Encode(),
 		}
 	},
 })

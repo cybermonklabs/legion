@@ -26,7 +26,9 @@ type Sender struct {
 	Session   string
 }
 
-func (s Sender) nobody() bool { return s.Kind == CallerOperator && s.Session == "" }
+func (s Sender) nobody() bool {
+	return s.Session == "" && (s.Kind == CallerOperator || s.Kind == CallerUnnamed)
+}
 
 // Mentions are the projects that a message names, by the listener's rule for a frame. NewCopy adds the role's
 // own. Placed is false for a message that this rule cannot place in any project.
@@ -142,11 +144,11 @@ func (c CopyRecord) check() error {
 		return fmt.Errorf("%w: it is a %s", ErrNoReader, c.From.Kind)
 	}
 	switch c.From.Kind {
-	case CallerSession, CallerDispatch, CallerDaemon, CallerOperator:
+	case CallerSession, CallerDispatch, CallerDaemon, CallerOperator, CallerUnnamed:
 	default:
 		return fmt.Errorf("%q is no kind of sender", c.From.Kind)
 	}
-	if c.From.Principal == "" && c.From.Kind != CallerSession {
+	if c.From.Principal == "" && c.From.Kind != CallerSession && c.From.Kind != CallerUnnamed {
 		return errors.New("the sender has no principal")
 	}
 	if _, err := native.ParsePublicationDigest(c.Digest); err != nil {

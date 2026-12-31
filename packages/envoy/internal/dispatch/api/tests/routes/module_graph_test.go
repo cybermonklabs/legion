@@ -92,5 +92,9 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 			}, "alice")
 		},
 	},
-	"POST /api/v2/issues/{key}/lenses": {postCall: noObject},
+	"POST /api/v2/issues/{key}/lenses":              {postCall: noObject},
+	"POST /api/v2/issues/{key}/constraints":         {postCall: noObject},
+	"POST /api/v2/issues/{key}/nodes/{id}/findings": {postCall: noObject},
+	"POST /api/v2/issues/{key}/nodes/{id}/pointers": {postCall: noObject},
+	"POST /api/v2/issues/{key}/risks":               {postCall: noObject},
 })

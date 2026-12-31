@@ -83,6 +83,10 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": core.LegionDaemonSessionPrefixForTest + "OTHER"}), Code: apicode.StepWriter},
 		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
 	},
+	"GET /api/v2/issues/{key}/handoffs/bodies": {
+		{Name: "an empty id", Change: refusalQueryReplaced("ids", ","), Code: apicode.InvalidQuery},
+		{Name: "an id that is no uuid", Change: refusalQueryReplaced("ids", "not-a-uuid"), Code: apicode.HandoffIDInput},
+	},
 	"POST /api/v2/issues/{key}/handoffs": {
 		{Name: "a body past its byte bound", Change: refusalBody("body", strings.Repeat("a", contracts.DispatchHandoffBodyMax+1)), Code: apicode.CapExceededTooLarge},
 	},
@@ -116,6 +120,7 @@ var _ = routeProbeQueriesByModule.Add("routeProbeQueriesByModule", map[string]fu
 			"GET /api/v2/workflow-changes":                   url.Values{"day": {"2026-12-07"}}.Encode(),
 			"GET /api/v2/design-gate-changes":                url.Values{"day": {"2026-12-07"}}.Encode(),
 			"GET /api/v2/projects/{key}/legion/observations": routeProbeSearchedWindow(),
+			"GET /api/v2/issues/{key}/handoffs/bodies":       url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
 		}
 	},
 })

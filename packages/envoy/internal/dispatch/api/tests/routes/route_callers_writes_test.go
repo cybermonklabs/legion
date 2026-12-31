@@ -314,13 +314,7 @@ func callerWrites() map[string]callerRequest {
 		}
 		return callerSend{target: "/api/v1/projects/" + key + "/spec-sources/" + repo}
 	})
-	add("POST /api/v1/projects/{key}/results", project("/results", func(t *testing.T, tour *testserver.RouteTour, key string) any {
-		if set := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/default-repository",
-			map[string]any{"repo": callerResultsRepo}, "alice"); set.Code != http.StatusOK {
-			t.Fatalf("set %s's default repository to %s: status=%d body=%s", key, callerResultsRepo, set.Code, apitest.CutBody(set.Body.String()))
-		}
-		return apitest.PassOf(apitest.ProbeCheck)
-	}))
+	add("POST /api/v1/projects/{key}/results", project("/results", callerPassingResult))
 
 	broker := func(path, action string, body any, answer func(record string) any) callerWrite {
 		return func(t *testing.T, tour *testserver.RouteTour) callerSend {
@@ -367,6 +361,16 @@ func callerWrites() map[string]callerRequest {
 }
 
 func callerAsk(t *testing.T, tour *testserver.RouteTour) string { return tour.Ask(t, tour.Issue(t)) }
+
+// callerPassingResult names callerResultsRepo the project's default repository and gives a passing
+// result of the probe check, the body of a write of a spec check's result.
+func callerPassingResult(t *testing.T, tour *testserver.RouteTour, key string) any {
+	if set := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/default-repository",
+		map[string]any{"repo": callerResultsRepo}, "alice"); set.Code != http.StatusOK {
+		t.Fatalf("set %s's default repository to %s: status=%d body=%s", key, callerResultsRepo, set.Code, apitest.CutBody(set.Body.String()))
+	}
+	return apitest.PassOf(apitest.ProbeCheck)
+}
 
 func callerHook(mount string, write func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend) map[string]callerWrite {
 	writes := map[string]callerWrite{}

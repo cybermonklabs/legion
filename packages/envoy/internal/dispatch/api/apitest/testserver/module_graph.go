@@ -26,11 +26,13 @@ var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/block-links":               {From: "GET /api/v1/block-links"},
 	"GET /api/v2/issues/{key}/coverage":     {From: "GET /api/v1/issues/{key}/coverage"},
 	"GET /api/v2/reference-reads":           {From: "GET /api/v1/reference-reads"},
+	"GET /api/v2/issues/{key}/constraints":  {From: "GET /api/v1/issues/{key}/constraints"},
 	"GET /api/v2/issues/{key}/decisions":    {From: "GET /api/v1/issues/{key}/decisions"},
 	"GET /api/v2/issues/{key}/references":   {From: "GET /api/v1/issues/{key}/references"},
 	"GET /api/v2/lenses":                    {From: "GET /api/v1/lenses"},
 	"GET /api/v2/reference-targets":         {From: "GET /api/v1/reference-targets"},
 	"GET /api/v2/artifacts/{id}/references": {From: "GET /api/v1/artifacts/{id}/references", Target: "/api/v2/artifacts/$spec/references?direction=out"},
 	"GET /api/v2/nodes":                     {From: "GET /api/v1/people/{login}/nodes", Target: "/api/v2/nodes?person=$person"},
+	"GET /api/v2/issues/{key}/nodes":        {From: "GET /api/v1/issues/{key}/proposed", Target: "/api/v2/issues/$issue/nodes?state=proposed"},
 	"GET /api/v2/references":                {From: "GET /api/v1/references", Target: "/api/v2/references?to=$issueRef&after=0"},
 })

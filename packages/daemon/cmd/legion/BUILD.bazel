@@ -247,6 +247,7 @@ go_test(
         "//packages/daemon/internal/capabilities/capabilitiestest",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudebridge",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/clicmd",
         "//packages/daemon/internal/codexbridge",
         "//packages/daemon/internal/config",

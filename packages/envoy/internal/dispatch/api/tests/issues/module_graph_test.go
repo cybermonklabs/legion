@@ -5,7 +5,11 @@ package issues_test
 import (
 	"net/http"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
 var _ = apitest.AddRows(storedTextReads, "storedTextReads", map[string]storedTextRead{
@@ -21,6 +25,24 @@ var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]is
 	"graph": {
 		issueKeyAnswered("POST /api/v2/issues/{key}/lenses", "on", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"on": "dispatch://$/spec"})),
 		issueKeyAnswered("POST /api/v2/issues/{key}/lenses", "triggered_by", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"triggered_by": "dispatch://$"})),
+		issueKeyAnswered("POST /api/v2/issues/{key}/risks", "lens", http.StatusNotFound, "NOT_FOUND", issueBase, setting(map[string]any{
+			"lens": "dispatch://$", "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.",
+		})),
+		issueKeyRefused("POST /api/v2/issues/{key}/risks", "prevented_by", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
+			return map[string]any{"lens": lens}
+		}), setting(map[string]any{
+			"heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.", "prevented_by": "dispatch://$/verification-md#b-k1",
+		})),
+		issueKeyRefused("POST /api/v2/issues/{key}/nodes/{id}/pointers", "to", http.StatusNotFound, "NOT_FOUND", lensBase(func(string) map[string]any {
+			return map[string]any{}
+		}), setting(map[string]any{
+			"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": "dispatch://$/verification-md#b-k1",
+		})),
+		issueKeyRefused("POST /api/v2/issues/{key}/nodes/{id}/pointers", "from", http.StatusNotFound, "NOT_FOUND", lensBase(func(lens string) map[string]any {
+			return map[string]any{"to": lens}
+		}), setting(map[string]any{
+			"kind": graphstore.TuplePreventedBy, "action": core.PointerRetargetForTest, "from": "dispatch://$/verification-md#b-k1",
+		})),
 		issueKeyRefused("POST /api/v2/issues/{key}/node-operations", "ops[].under", http.StatusBadRequest, "NODE_NEEDS_SOURCE", fromStep("", pathIssueProject),
 			issueKeyOnly(map[string]any{"ops": []any{map[string]any{
 				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",
@@ -37,3 +59,19 @@ var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]is
 			}}})),
 	},
 })
+
+var _ = issueKeyPathRowsByModule.Add("issueKeyPathRowsByModule", map[string][]issueKeyRow{
+	"graph": {
+		issueKeyNodeRow("POST /api/v2/issues/{key}/nodes/{id}/findings", map[string]any{"text": "A finding under a node not yet created."}),
+		issueKeyNodeRow("POST /api/v2/issues/{key}/nodes/{id}/pointers", map[string]any{
+			"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": "dispatch://lens/" + uuid.NewString(),
+		}),
+		issueKeyNodeRow("PUT /api/v2/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateOvertaken}),
+		issueKeyVariant(graphstore.StateSettled, issueKeyNodeRow("PUT /api/v2/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateSettled})),
+	},
+})
+
+func issueKeyVariant(variant string, row issueKeyRow) issueKeyRow {
+	row.variant = variant
+	return row
+}

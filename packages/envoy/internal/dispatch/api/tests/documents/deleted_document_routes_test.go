@@ -77,8 +77,6 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"GET /api/v1/projects/{key}/related":  answerListed,
 	"POST /api/v1/projects/{key}/related": answerListed,
 
-	// (refuseDeletedDocumentParents); the state, the settle and a pointer out of the document's own
-	// (refuseDeletedStandingDocument).
 	"POST /api/v1/asks/{id}/answer":                 answer410,
 	"POST /api/v1/asks/{id}/decline":                answer410,
 	"POST /api/v1/asks/{id}/resolve":                answer410,

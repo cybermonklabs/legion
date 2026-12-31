@@ -1122,6 +1122,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		if err := c.markerUnreadWithin(ctx, conn); err != nil {
 			return nil, err
 		}
+		if !lifeCurrent(life) {
+			return nil, c.unsentAtLoss(ctx, conn, msg.Subject)
+		}
 	}
 	inbox := conn.NewInbox()
 	replies, err := conn.SubscribeSync(inbox)
@@ -1143,7 +1146,13 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 			return nil, err
 		}
-		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
+		replyCtx, stopHearing := endedByRefusal(requestCtx, conn, err)
+		reply, unanswered, waitErr := c.nextReply(replyCtx, replies, wait)
+		refused := refusalThatEnded(replyCtx)
+		stopHearing()
+		if waitErr != nil && refused != nil {
+			return nil, refused
+		}
 		if unanswered {
 			if reply, waitErr = readyReply(replies); reply == nil && waitErr == nil {
 				continue
@@ -1234,10 +1243,15 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		return nil, err
 	}
 	c.replyWaitBeginsForTest()
+	replyCtx, stopHearing := endedByRefusal(requestCtx, watch.conn, err)
+	defer stopHearing()
 	var answer *nats.Msg
 	select {
 	case answer = <-replies:
-	case <-requestCtx.Done():
+	case <-replyCtx.Done():
+		if refused := refusalThatEnded(replyCtx); refused != nil {
+			return nil, refused
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}

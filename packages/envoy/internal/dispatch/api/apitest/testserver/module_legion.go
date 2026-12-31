@@ -69,4 +69,5 @@ var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/projects/{key}/legion/daemon": {From: "GET /api/v1/projects/{key}/legion/daemon"},
 	"GET /api/v2/projects/{key}/plans":         {From: "GET /api/v1/projects/{key}/plans"},
 	"GET /api/v2/issues/{key}/step-tasks":      {From: "GET /api/v1/issues/{key}/steps", Target: "/api/v2/issues/$issue/step-tasks"},
+	"GET /api/v2/issues/{key}/handoffs/bodies": {From: "GET /api/v1/issues/{key}/handoffs/bodies"},
 })

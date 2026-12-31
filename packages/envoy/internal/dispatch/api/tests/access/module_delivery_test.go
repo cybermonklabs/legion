@@ -16,15 +16,20 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-bot/tree-checks": "the merge bot's tested-tree checks of pull requests, which the walk's server does not record; " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
-	"GET /api/v2/merge-window/labels": "the merge window's writes of its held label on pull requests, no project's row",
+	"GET /api/v2/merge-window/labels": "the merge window's writes of its held label on pull requests, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
 	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
+	"GET /api/v2/merge-window/tail": "the merge queue's entries by number and commit, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeWindowsTail holds it",
 	"GET /api/v2/merge-window/decisions": "the merge window's decisions on pull requests, which the walk's server does not record; " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
-	"GET /api/v1/settings/delivery": "the delivery settings, whose last error alone can name an issue and which the walk's server leaves empty; " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
-	"GET /api/v2/settings/delivery": "the delivery settings, whose last error alone can name an issue and which the walk's server leaves empty; " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v1/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
+	"GET /api/v2/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
 })

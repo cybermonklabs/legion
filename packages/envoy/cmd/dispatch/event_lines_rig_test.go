@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -533,7 +534,7 @@ func newEventLinesListener(t *testing.T) *eventLinesListener {
 			_ = json.Unmarshal(body.Bytes(), &request)
 			l.mu.Lock()
 			taken := request.TargetSession != "" && l.taken[request.TargetSession]
-			kept := l.kept[strings.TrimPrefix(request.Topic, contracts.RoleTopicPrefix)]
+			kept := l.kept[request.Topic]
 			l.mu.Unlock()
 			if kept {
 				w.WriteHeader(http.StatusAccepted)
@@ -565,7 +566,7 @@ func (l *eventLinesListener) names(role, holder string) {
 func (l *eventLinesListener) keeps(role string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.kept[role] = true
+	l.kept[subjectnamestest.RoleTopic(role)] = true
 }
 
 func (l *eventLinesListener) takes(session string) {

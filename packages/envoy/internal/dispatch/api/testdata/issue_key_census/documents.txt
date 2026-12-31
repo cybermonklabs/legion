@@ -133,7 +133,6 @@ core.FileRoundTripInput new_document none
 documents.forceCompactionInput hold_ms none
 documents.holdPersistenceInput duration none
 documents.holdPersistenceInput release none
-documents.holdPersistenceInput until_flush none
 core.JsonAgentArtifactUpload actor.act.agent none
 core.JsonAgentArtifactUpload actor.act.run none
 core.JsonAgentArtifactUpload actor.act.scopes[] none

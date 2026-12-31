@@ -27,6 +27,7 @@ var _ = callerWriteRows.Add("callerWriteRows",
 		return callerSend{target: strings.ReplaceAll(pattern, "{key}", tour.Issue(t).Key),
 			body: map[string]any{"type": "artifact.restored", "payload": map[string]any{}}}
 	}),
+	callerPlainHook("POST /api/v1/database/_test/forget", nil),
 	callerPlainHook("POST /api/v1/live/_test/disconnect", nil),
 	callerPlainHook("POST /api/v1/live/_test/rotate", nil),
 	callerPlainHook("POST /api/v1/writes/_test/slow", map[string]any{"method": "POST", "path": "/api/v1/issues", "delay_ms": 0}),

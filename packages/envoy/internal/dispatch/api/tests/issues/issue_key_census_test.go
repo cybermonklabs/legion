@@ -474,9 +474,14 @@ type issueKeyRow struct {
 	mutate   func(body map[string]any, unborn string)
 	writes   []string
 	sender   string
+	// variant tells this row from another of the same route, field, code and sender, as the state
+	// a body sets.
+	variant string
 }
 
-func (row issueKeyRow) caseName() string { return row.Name() + " " + row.code + " " + row.sender }
+func (row issueKeyRow) caseName() string {
+	return row.Name() + " " + row.code + " " + row.sender + " " + row.variant
+}
 
 func (row issueKeyRow) Name() string { return row.route + " " + row.field }
 
@@ -923,11 +928,6 @@ func premortemBase(t *testing.T, tour *testserver.RouteTour, route core.ApiRoute
 func issueKeyPathRows() []issueKeyRow {
 	person, agent := testserver.TourPerson("alice"), testserver.TourBearer("agent-token")
 	lens, check := "dispatch://lens/"+uuid.NewString(), "dispatch://lens/"+uuid.NewString()
-	node := func(route string, body map[string]any) issueKeyRow {
-		return issueKeyRow{route: route, field: "{id}", status: http.StatusNotFound, code: "NOT_FOUND", setup: func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {
-			return testserver.TourRequest{Path: map[string]string{"key": tour.Issue(t).Key, "id": "dispatch://" + unborn}, Body: body, As: person}
-		}}
-	}
 	return apitest.JoinRows("issueKeyPathRows", issueKeyRow.caseName, []issueKeyRow{
 		issueKeyPathRow("PATCH /api/v1/issues/{key}", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"title": "A title for an issue not yet created"}))),
 		issueKeyPathRow("POST /api/v1/issues/{key}/comments", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, issueKeyFixedBody(map[string]any{"body": "A remark on an issue not yet created."}))),
@@ -960,10 +960,10 @@ func issueKeyPathRows() []issueKeyRow {
 		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/state", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("id", lens),
 			issueKeyFixedBody(map[string]any{"state": graphstore.StateOvertaken}))),
 		issueKeyPathRow("POST /api/v1/issues/{key}/nodes/{id}/settle", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPathAnd("id", lens), issueKeyFixedBody(map[string]any{}))),
-		node("POST /api/v1/issues/{key}/nodes/{id}/findings", map[string]any{"text": "A finding under a node not yet created."}),
-		node("POST /api/v1/issues/{key}/nodes/{id}/pointers", map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check}),
-		node("POST /api/v1/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateOvertaken}),
-		node("POST /api/v1/issues/{key}/nodes/{id}/settle", map[string]any{}),
+		issueKeyNodeRow("POST /api/v1/issues/{key}/nodes/{id}/findings", map[string]any{"text": "A finding under a node not yet created."}),
+		issueKeyNodeRow("POST /api/v1/issues/{key}/nodes/{id}/pointers", map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check}),
+		issueKeyNodeRow("POST /api/v1/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateOvertaken}),
+		issueKeyNodeRow("POST /api/v1/issues/{key}/nodes/{id}/settle", map[string]any{}),
 		issueKeyPathRow("POST /api/v1/issues/{key}/lenses", http.StatusNotFound, "NOT_FOUND", issueKeyRequest(person, issueKeyPath, func(unborn string) any {
 			return map[string]any{"on": "dispatch://" + unborn + "/spec", "kind": "trade-off"}
 		})),
@@ -1014,6 +1014,12 @@ func issueKeyDaemon(unborn string) map[string]any {
 
 func issueKeyPathRow(route string, status int, code string, setup func(*testing.T, *testserver.RouteTour, string) testserver.TourRequest) issueKeyRow {
 	return issueKeyRow{route: route, field: "{key}", status: status, code: code, setup: setup}
+}
+
+func issueKeyNodeRow(route string, body map[string]any) issueKeyRow {
+	return issueKeyRow{route: route, field: "{id}", status: http.StatusNotFound, code: "NOT_FOUND", setup: func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {
+		return testserver.TourRequest{Path: map[string]string{"key": tour.Issue(t).Key, "id": "dispatch://" + unborn}, Body: body, As: testserver.TourPerson("alice")}
+	}}
 }
 
 var issueKeyPathRowsByModule apitest.ModuleRows[[]issueKeyRow]

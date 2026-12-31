@@ -7,6 +7,8 @@ import (
 	"net/url"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
 var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[string]deletedDocumentAnswer{
@@ -20,6 +22,10 @@ var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[st
 	"GET /api/v2/nodes":                                   answerLive,
 	"GET /api/v2/lenses":                                  answerLive,
 	"POST /api/v2/issues/{key}/lenses":                    answer410,
+	"POST /api/v2/issues/{key}/nodes/{id}/findings":       answer410,
+	"POST /api/v2/issues/{key}/risks":                     answer410,
+	"PUT /api/v2/issues/{key}/nodes/{id}/state":           answer410,
+	"POST /api/v2/issues/{key}/nodes/{id}/pointers":       answer410,
 })
 
 var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
@@ -45,6 +51,18 @@ var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	"POST /api/v2/issues/{key}/lenses": sentAt(issueDocument, issueTarget("v2", "/lenses"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"on": s.ref, "kind": "trade-off"}
 	}),
+	"POST /api/v2/issues/{key}/nodes/{id}/findings": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v2/issues/" + f.issue + apitest.NodePath(s.lens, "findings")
+	}, fixed(map[string]any{"text": "A finding the walk adds."})),
+	"POST /api/v2/issues/{key}/risks": sentAt(issueDocument, issueTarget("v2", "/risks"), func(_ *deletedFixture, s deletedSubject) any {
+		return map[string]any{"lens": s.lens, "heading": "The walk stalls.", "early_warning": "Rows stop.", "prevention": "Batch it."}
+	}),
+	"PUT /api/v2/issues/{key}/nodes/{id}/state": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v2/issues/" + f.issue + apitest.NodePath(s.ref, "state")
+	}, fixed(map[string]any{"state": graphstore.StateOvertaken})),
+	"POST /api/v2/issues/{key}/nodes/{id}/pointers": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v2/issues/" + f.issue + apitest.NodePath(s.lens, "pointers")
+	}, fixed(map[string]any{"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off"})),
 })
 
 var _ = apitest.AddRows(deletedListings, "deletedListings", map[string]deletedListing{
@@ -80,6 +98,11 @@ var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[strin
 		{route: "/api/v2/issues/{key}/references", form: "linked from", kinds: scopedEveryKind(),
 			target: func(f *scopedReadFixture) string {
 				return "/api/v2/issues/" + f.target + "/references?relation=linked_from&limit=200"
+			},
+			texts: []scopedTextAt{{path: "items[].node"}}, expect: scopedMentioning(), etag: true},
+		{route: "/api/v2/issues/{key}/references", form: "three lists", kinds: scopedEveryKind(),
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/issues/" + f.target + "/references?relation=members,links,linked_from&limit=200"
 			},
 			texts: []scopedTextAt{{path: "items[].node"}}, expect: scopedMentioning(), etag: true},
 		{route: "/api/v2/nodes", form: "a person", kinds: []string{"comment"}, target: scopedFixed("/api/v2/nodes?person=alice&limit=200"),
