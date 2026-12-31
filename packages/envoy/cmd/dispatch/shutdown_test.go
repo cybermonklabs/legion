@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -1442,6 +1443,7 @@ const dispatchTestAgentToken = "shutdown-test-token"
 
 type dispatchProcess struct {
 	*cmdtest.Process
+	host         string
 	port         int
 	database     string
 	databaseURL  string
@@ -1641,7 +1643,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	process := &dispatchProcess{port: port, database: config.Database, databaseURL: databaseURL, budget: budget, earlierBuild: options.EarlierBuild}
+	process := &dispatchProcess{host: environment["DISPATCH_LISTEN_HOST"], port: port, database: config.Database, databaseURL: databaseURL, budget: budget, earlierBuild: options.EarlierBuild}
 	t.Cleanup(func() {
 		if process.Process != nil {
 			process.requireListedOutsideTurn(t)
@@ -1655,13 +1657,13 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 }
 
 func (p *dispatchProcess) url(path string) string {
-	return "http://127.0.0.1:" + strconv.Itoa(p.port) + path
+	return "http://" + p.address() + path
 }
 
 const listeningMessage = "dispatch: listening"
 
 func (p *dispatchProcess) address() string {
-	return "127.0.0.1:" + strconv.Itoa(p.port)
+	return net.JoinHostPort(cmp.Or(p.host, "127.0.0.1"), strconv.Itoa(p.port))
 }
 
 func (p *dispatchProcess) listening() bool {
