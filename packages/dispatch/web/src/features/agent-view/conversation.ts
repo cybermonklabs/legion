@@ -9,7 +9,6 @@ import type {
   AgentStreamSubagentsFrame,
   AgentStreamToolResult,
   AgentStreamTurnFrame,
-  AgentStreamWithdrawnMessages,
 } from "@legion/contracts";
 import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
@@ -218,9 +217,14 @@ export function applyRenderableFrame(
   );
 }
 
+export interface WithdrawnMessages {
+  readonly ids: readonly string[];
+  readonly seq: number;
+}
+
 export function withoutWithdrawn(
   state: AgentConversation,
-  { ids, seq }: AgentStreamWithdrawnMessages
+  { ids, seq }: WithdrawnMessages
 ): AgentConversation {
   const named = new Set(ids);
   const messages: AgentStreamMessage[] = [];

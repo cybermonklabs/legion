@@ -21297,7 +21297,7 @@ describe("envoy OMP extension", () => {
       await emit("agent_end", { messages: [answered] });
       expect(failures(await replayedFrames("inbox-manual-after"))).toEqual([]);
       const withdrawn = async (inbox: string) =>
-        (await controlAnswer({ type: "replay", v: 1 }, inbox)).withdrawn?.ids;
+        (await controlAnswer({ type: "replay", v: 1 }, inbox)).withdrawn;
       const both = ["e:omp:failed:a91", "e:omp:failed:a93"];
       expect(await withdrawn("inbox-manual-withdrawn")).toEqual(both);
       await emit("session_shutdown", {});

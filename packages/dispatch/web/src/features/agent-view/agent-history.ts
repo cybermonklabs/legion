@@ -1,4 +1,4 @@
-import type { AgentStreamMessage, AgentStreamWithdrawnMessages } from "@legion/contracts";
+import type { AgentStreamMessage } from "@legion/contracts";
 
 import {
   type AgentConversation,
@@ -8,6 +8,7 @@ import {
   mergeReplay,
   resetStreamedTurns,
   transcriptKey,
+  type WithdrawnMessages,
   withoutWithdrawn,
 } from "./conversation";
 import { readRenderableFrame } from "./renderable-frame";
@@ -457,7 +458,7 @@ function topAfterReplay(
 
 function withoutWithdrawnRows(
   held: HistoryTranscript,
-  withdrawn: AgentStreamWithdrawnMessages | undefined
+  withdrawn: WithdrawnMessages | undefined
 ): HistoryTranscript {
   if (withdrawn === undefined) return held;
   const conversation = withoutWithdrawn(held.conversation, withdrawn);
@@ -475,7 +476,7 @@ export function acceptHistoryReplay(
   replay: number,
   responding: boolean | undefined,
   boundary: number | undefined,
-  withdrawn?: AgentStreamWithdrawnMessages
+  withdrawn?: WithdrawnMessages
 ): HistoryTranscript {
   const previous = withoutWithdrawnRows(held, withdrawn);
   let history =

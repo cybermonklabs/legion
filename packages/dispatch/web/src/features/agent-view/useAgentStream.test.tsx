@@ -132,12 +132,15 @@ test("a replay after a lost connection takes away the row it names as withdrawn,
   act(() => socket.open());
   const shown = () => result.current.conversation.messages.map(({ id }) => id);
   replay(socket, PLANNER, { earlier: null, frames: [row("reply", 1), row("notice", 2)] });
-  for (const withdrawn of [{ ids: "notice", seq: 3 }, { ids: ["notice"] }, null]) {
-    const unreadable = { earlier: null, frames: [], withdrawn } as object;
-    replay(socket, PLANNER, unreadable);
+  for (const unreadable of [
+    { seq: 3, withdrawn: "notice" },
+    { seq: 3, withdrawn: ["notice", 7] },
+    { withdrawn: ["notice"] },
+  ] as object[]) {
+    replay(socket, PLANNER, { earlier: null, frames: [], ...unreadable });
     expect(shown()).toEqual(["reply", "notice"]);
   }
-  replay(socket, PLANNER, { earlier: null, frames: [], withdrawn: { ids: ["notice"], seq: 3 } });
+  replay(socket, PLANNER, { earlier: null, frames: [], seq: 3, withdrawn: ["notice"] });
   expect(shown()).toEqual(["reply"]);
 });
 

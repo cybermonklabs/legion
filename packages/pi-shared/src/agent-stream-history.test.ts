@@ -1268,7 +1268,7 @@ test("after a Retry withdrew a notice, every answer is what it is without one, w
       answers.push(page.frames);
       cursor = page.earlier;
     }
-    return { answers, withdrawn: replay.withdrawn?.ids };
+    return { answers, withdrawn: replay.withdrawn };
   };
   const contents = (answers: readonly (readonly AgentStreamFrame[])[]) =>
     answers.map((frames) => frames.map(({ seq: _seq, ...frame }) => frame));
