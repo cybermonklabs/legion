@@ -1072,8 +1072,10 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 	cleanupDate := func(r *prepushRig, secondsLeft int, after string) func(string) string {
 		clock := shellprefix.Literal(filepath.Join(r.root, "start"))
 		ready := ":"
+		rememberClock := ""
 		if after != "" {
 			ready = "[ -f " + shellprefix.Literal(after) + " ]"
+			rememberClock = "        printf '%s\\n' \"$now\" >" + shellprefix.Literal(filepath.Join(r.root, "cleanup-clock")) + " || exit 1\n"
 		}
 		return func(real string) string {
 			date := shellprefix.Literal(real)
@@ -1089,6 +1091,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 				"        now=$(" + date + " \"$@\") || exit 1\n" +
 				"        advanced=$((start + " + strconv.Itoa(r.kit.bound.deadline()-secondsLeft) + "))\n" +
 				"        if [ \"$now\" -lt \"$advanced\" ]; then now=$advanced; fi\n" +
+				rememberClock +
 				"        echo \"$now\"\n" +
 				"        exit\n" +
 				"      fi\n" +
@@ -1107,6 +1110,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 		{name: ""},
 		{name: " with a 60-second rm", rmStalls: true, bin: func(r *prepushRig, calls string) map[string]func(string) string {
 			removed := filepath.Join(r.root, "registration-removed")
+			timeoutArgs := filepath.Join(r.root, "final-rm-timeout")
 			return map[string]func(string) string{
 				"rm": func(real string) string {
 					rm := shellprefix.Literal(real)
@@ -1116,6 +1120,7 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 						"  if [ \"$last\" = \"$PREPUSH_DIR\" ]; then\n" +
 						"    terminated=" + shellprefix.Literal(calls) + "\n" +
 						"    trap ': >\"$terminated\"; exit 143' TERM\n" +
+						"    cat \"/proc/$PPID/cmdline\" >" + shellprefix.Literal(timeoutArgs) + "\n" +
 						"    sleep 60\n" +
 						"  fi\n" +
 						"  case $last in */.git/worktrees/*)\n" +
@@ -1229,6 +1234,21 @@ func TestPushStepEndsEveryProcessOfTheSession(t *testing.T) {
 					}
 					if info, err := os.Stat(given); err != nil || !info.IsDir() {
 						t.Errorf("the directory %s did not survive its stalled removal: %v", given, err)
+					}
+					cmdline, cmdErr := os.ReadFile(filepath.Join(r.root, "final-rm-timeout"))
+					clock, clockErr := os.ReadFile(filepath.Join(r.root, "cleanup-clock"))
+					argv := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
+					now, parseErr := strconv.ParseInt(strings.TrimSpace(string(clock)), 10, 64)
+					if cmdErr != nil || clockErr != nil || parseErr != nil {
+						t.Errorf("the stalled rm recorded timeout arguments %q (%v) and a cleanup clock %q (%v, %v)", cmdline, cmdErr, clock, clockErr, parseErr)
+					} else if len(argv) != 7 || filepath.Base(argv[0]) != "timeout" || argv[1] != "-k" ||
+						argv[2] != strconv.Itoa(res.bound.kill) || !slices.Equal(argv[4:], []string{"rm", "-rf", given}) {
+						t.Errorf("the stalled rm ran under %q, want timeout with a %ds kill grace for rm -rf %s", argv, res.bound.kill, given)
+					} else {
+						left := res.started.Unix() + int64(res.bound.deadline()) - now
+						if duration, err := strconv.ParseInt(argv[3], 10, 64); err != nil || duration <= 0 || duration > left {
+							t.Errorf("the stalled rm timeout is %q seconds with %d seconds left before the cleanup deadline", argv[3], left)
+						}
 					}
 				}
 				if tc.rmStalls || tc.worktreeLeft {
