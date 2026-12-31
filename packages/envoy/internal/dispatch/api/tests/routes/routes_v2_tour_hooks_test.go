@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"cmp"
+	"context"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -31,6 +33,10 @@ func witnessedTour(t *testing.T) *testserver.RouteTour {
 func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 	t.Helper()
 	apitest.InstallDependencyWitness(t, tour.Database, apitest.WitnessTrees)
+	if _, err := tour.Database.Pool.Exec(t.Context(), `create extension if not exists pg_stat_statements`); err != nil {
+		t.Fatalf("initialize the route tour's PostgreSQL timing probe: %v", err)
+	}
+	t.Cleanup(func() { reportTourPostgres(t, tour) })
 	return tour
 }
 
@@ -442,4 +448,49 @@ func refusalKeyedStatusChange(_ *testing.T, _ *testserver.RouteTour, request tes
 	request.As = testserver.TourCaller{}
 	request.Key = "tour-status-change-no-credential"
 	return request
+}
+
+func reportTourPostgres(t *testing.T, tour *testserver.RouteTour) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	database := tour.Database.Pool
+	var calls, plans, evicted int64
+	var planMS, execMS float64
+	if err := database.QueryRow(ctx, `
+		select coalesce(sum(calls), 0), coalesce(sum(plans), 0),
+		       coalesce(sum(total_plan_time), 0), coalesce(sum(total_exec_time), 0),
+		       (select dealloc from pg_stat_statements_info)
+		from pg_stat_statements
+		where dbid = (select oid from pg_database where datname = current_database())
+	`).Scan(&calls, &plans, &planMS, &execMS, &evicted); err != nil {
+		t.Fatalf("read the route tour's PostgreSQL totals: %v", err)
+	}
+	if calls <= 0 || plans <= 0 {
+		t.Fatalf("the PostgreSQL timing probe saw %d calls and %d plans", calls, plans)
+	}
+	t.Logf("TOUR_PG_TOTAL phase=%q calls=%d plans=%d plan_ms=%.3f exec_ms=%.3f evicted=%d", t.Name(), calls, plans, planMS, execMS, evicted)
+	rows, err := database.Query(ctx, `
+		select queryid, calls, plans, total_plan_time, total_exec_time, left(query, 450)
+		from pg_stat_statements
+		where dbid = (select oid from pg_database where datname = current_database())
+		order by total_plan_time + total_exec_time desc, queryid
+		limit 40
+	`)
+	if err != nil {
+		t.Fatalf("read the route tour's PostgreSQL statement timings: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, calls, plans int64
+		var plan, execute float64
+		var query string
+		if err := rows.Scan(&id, &calls, &plans, &plan, &execute, &query); err != nil {
+			t.Fatalf("scan the route tour's PostgreSQL statement timing: %v", err)
+		}
+		t.Logf("TOUR_PG_QUERY phase=%q id=%d calls=%d plans=%d plan_ms=%.3f exec_ms=%.3f sql=%q", t.Name(), id, calls, plans, plan, execute, query)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read all route tour PostgreSQL timings: %v", err)
+	}
 }
