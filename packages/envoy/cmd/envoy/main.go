@@ -43,6 +43,7 @@ func newProgram(table []clikit.MigrationRow) *clikit.Program {
 	program.Before = func(args []string) (*cobra.Command, error) {
 		return nil, refuseOldForm(root, table, args)
 	}
+	program.GroupError = groupRefusal(root, table)
 	program.Prepare()
 	flagError := root.FlagErrorFunc()
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {

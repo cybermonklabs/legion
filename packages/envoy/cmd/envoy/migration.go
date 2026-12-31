@@ -78,6 +78,14 @@ type oldCall struct {
 	rest *clikit.MigrationRow
 }
 
+func newOldCall(table []clikit.MigrationRow) oldCall {
+	call := oldCall{table: map[string]clikit.MigrationRow{}}
+	for _, row := range table {
+		call.table[row.Old] = row
+	}
+	return call
+}
+
 func (c *oldCall) take(old string) {
 	if row, ok := c.table[old]; ok {
 		c.rows = append(c.rows, row)
@@ -86,15 +94,13 @@ func (c *oldCall) take(old string) {
 
 // refuseOldForm refuses a call of an old form that the table retires or splits, before any
 // request: exit 2, each new form on its own line in the order of its row, then each note. A call
-// of a form the table keeps, or of no old command, is not its business.
+// of a form the table keeps, or of no old command, is not its business. The plain form envoy
+// role ROLE is refused by groupRefusal instead.
 func refuseOldForm(root *cobra.Command, table []clikit.MigrationRow, args []string) error {
 	if len(args) == 0 {
 		return nil
 	}
-	call := oldCall{table: map[string]clikit.MigrationRow{}}
-	for _, row := range table {
-		call.table[row.Old] = row
-	}
+	call := newOldCall(table)
 	switch args[0] {
 	case "ps":
 		psRows(&call, args[1:])
@@ -105,6 +111,12 @@ func refuseOldForm(root *cobra.Command, table []clikit.MigrationRow, args []stri
 			return err
 		}
 	case "role":
+		// Without --json the call reaches the role group as a word it does not know, and
+		// groupRefusal refuses it there; --json is no flag of the group, so that form is refused
+		// here, before the flag reader refuses the flag alone.
+		if !slices.Contains(args[1:], "--json") {
+			return nil
+		}
 		roleRows(&call, root, args[1:])
 	default:
 		plainRows(&call, table, args)
@@ -217,19 +229,23 @@ func broadcastRows(call *oldCall, args []string) error {
 	return nil
 }
 
-// roleRows: role [--json] ROLE. A word that names a command of the role group, or no role at
-// all, is a call of the new tree.
+// roleRows: role [--json] ROLE, --json before or after ROLE. Any other flag (--help among them),
+// more than one word, no word, or a word that names a command of the role group is no form of
+// the old role, so the new tree reads the call.
 func roleRows(call *oldCall, root *cobra.Command, args []string) {
 	asJSON := false
 	var words []string
 	for _, arg := range args {
-		if arg == "--json" {
+		switch {
+		case arg == "--json":
 			asJSON = true
-		} else {
+		case strings.HasPrefix(arg, "-"):
+			return
+		default:
 			words = append(words, arg)
 		}
 	}
-	if len(words) == 0 || strings.HasPrefix(words[0], "-") {
+	if len(words) != 1 {
 		return
 	}
 	if group, _, err := root.Find([]string{"role"}); err == nil {
@@ -243,6 +259,23 @@ func roleRows(call *oldCall, root *cobra.Command, args []string) {
 		call.take("envoy role --json ROLE")
 	} else {
 		call.take("envoy role ROLE")
+	}
+}
+
+// groupRefusal is the program's GroupError. A word the role group does not know is the old form
+// envoy role ROLE; clikit puts its refusal after the unknown-command problem and keeps cobra's
+// suggestion, so a misspelt role subcommand still names the subcommand it may mean.
+func groupRefusal(root *cobra.Command, table []clikit.MigrationRow) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		if cmd.Parent() != root || cmd.Name() != "role" {
+			return nil
+		}
+		call := newOldCall(table)
+		roleRows(&call, root, args)
+		if len(call.rows) == 0 {
+			return nil
+		}
+		return call.refusal("role")
 	}
 }
 
