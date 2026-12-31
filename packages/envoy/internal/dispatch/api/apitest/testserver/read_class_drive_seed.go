@@ -31,6 +31,7 @@ import (
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -235,11 +236,7 @@ func (w *DriveWorld) startPersonalPair(t *testing.T) {
 func (w *DriveWorld) expireLinkedAccount(t *testing.T) {
 	t.Helper()
 	apitest.LinkGitHubAccount(t, w.Raw, apitest.DrivePerson, apitest.DrivePrincipal, "replaced-access-token-not-a-secret", apitest.DriveRefreshToken)
-	expired, err := w.Raw.Pool.Exec(context.Background(), `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'
-		where issuer = $1 and subject = $2`, apitest.DrivePrincipal.Issuer, apitest.DrivePrincipal.Subject)
-	if err != nil || expired.RowsAffected() != 1 {
-		t.Fatalf("expire the access token of %s's linked GitHub account: %d rows (%v)", apitest.DrivePerson, expired.RowsAffected(), err)
-	}
+	githubtest.ExpireAccessToken(t, w.Raw.Pool, apitest.DrivePrincipal.Issuer, apitest.DrivePrincipal.Subject)
 }
 
 func (w *DriveWorld) As(t *testing.T, login, method, target string, body any, want int) *httptest.ResponseRecorder {

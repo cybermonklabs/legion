@@ -1,4 +1,4 @@
-package store
+package github
 
 import (
 	"context"
@@ -13,19 +13,21 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-const githubLinkLifetime = 10 * time.Minute
+const linkLifetime = 10 * time.Minute
 
 func TestGitHubLinkFlowIsTakenOnceByItsOwnPrincipalWithinItsBound(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	connections := NewGitHubConnections(database.Pool, testSigningKey)
+	database := storetest.Open(t)
+	connections := NewConnections(database.Pool, testSigningKey)
 	alice := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
-	if err := connections.StartLink(t.Context(), "nonce-1", "alice@example.com", alice, githubLinkLifetime); err != nil {
+	if err := connections.StartLink(t.Context(), "nonce-1", "alice@example.com", alice, linkLifetime); err != nil {
 		t.Fatal(err)
 	}
 	for name, taker := range map[string]struct {
@@ -36,22 +38,22 @@ func TestGitHubLinkFlowIsTakenOnceByItsOwnPrincipalWithinItsBound(t *testing.T) 
 		"the address's other subject": {"alice@example.com", auth.Principal{Issuer: alice.Issuer, Subject: "alice-2"}},
 		"another issuer":              {"alice@example.com", auth.Principal{Issuer: "https://other.example", Subject: "alice"}},
 	} {
-		if _, err := connections.ClaimLink(t.Context(), "nonce-1", taker.person, taker.principal, githubLinkLifetime); !errors.Is(err, ErrGitHubLinkNotPending) {
+		if _, err := connections.ClaimLink(t.Context(), "nonce-1", taker.person, taker.principal, linkLifetime); !errors.Is(err, ErrLinkNotPending) {
 			t.Errorf("%s took alice's flow: %v", name, err)
 		}
 	}
-	claim, err := connections.ClaimLink(t.Context(), "nonce-1", "alice@example.com", alice, githubLinkLifetime)
+	claim, err := connections.ClaimLink(t.Context(), "nonce-1", "alice@example.com", alice, linkLifetime)
 	if err != nil || claim.ConnectionGeneration != 0 || claim.ClaimedAt.IsZero() {
 		t.Fatalf("alice's own completion: %+v, %v", claim, err)
 	}
-	if _, err := connections.ClaimLink(t.Context(), "nonce-1", "alice@example.com", alice, githubLinkLifetime); !errors.Is(err, ErrGitHubLinkNotPending) {
-		t.Errorf("a second completion of the flow: %v, want ErrGitHubLinkNotPending", err)
+	if _, err := connections.ClaimLink(t.Context(), "nonce-1", "alice@example.com", alice, linkLifetime); !errors.Is(err, ErrLinkNotPending) {
+		t.Errorf("a second completion of the flow: %v, want ErrLinkNotPending", err)
 	}
 	user := githuboauth.User{ID: 7100001, Login: "octo-alice"}
 	if err := connections.CompleteLink(t.Context(), claim, user, githuboauth.Tokens{AccessToken: "throwaway_access_not_a_secret"}, nil); err != nil {
 		t.Fatalf("the completion: %v", err)
 	}
-	linked, err := connections.Get(t.Context(), alice)
+	linked, err := connections.Account(t.Context(), alice)
 	if err != nil || linked.State != "connected" || linked.GitHubUserID != user.ID || linked.Login != user.Login ||
 		linked.ConnectionGeneration != 1 || !linked.AccessExpiresAt.IsZero() || !linked.RefreshExpiresAt.IsZero() {
 		t.Fatalf("the completion wrote %+v, %v", linked, err)
@@ -64,14 +66,14 @@ func TestGitHubLinkFlowIsTakenOnceByItsOwnPrincipalWithinItsBound(t *testing.T) 
 		t.Errorf("pending flows after the completion: %d, %v", pending, err)
 	}
 
-	if err := connections.StartLink(t.Context(), "nonce-2", "alice@example.com", alice, githubLinkLifetime); err != nil {
+	if err := connections.StartLink(t.Context(), "nonce-2", "alice@example.com", alice, linkLifetime); err != nil {
 		t.Fatal(err)
 	}
-	githubAuthorityExec(t, database, `update github_pending_links set created_at = now() - interval '11 minutes' where nonce = 'nonce-2'`)
-	if _, err := connections.ClaimLink(t.Context(), "nonce-2", "alice@example.com", alice, githubLinkLifetime); !errors.Is(err, ErrGitHubLinkNotPending) {
-		t.Errorf("a flow past its ten minutes: %v, want ErrGitHubLinkNotPending", err)
+	exec(t, database, `update github_pending_links set created_at = now() - interval '11 minutes' where nonce = 'nonce-2'`)
+	if _, err := connections.ClaimLink(t.Context(), "nonce-2", "alice@example.com", alice, linkLifetime); !errors.Is(err, ErrLinkNotPending) {
+		t.Errorf("a flow past its ten minutes: %v, want ErrLinkNotPending", err)
 	}
-	if err := connections.StartLink(t.Context(), "nonce-3", "alice@example.com", alice, githubLinkLifetime); err != nil {
+	if err := connections.StartLink(t.Context(), "nonce-3", "alice@example.com", alice, linkLifetime); err != nil {
 		t.Fatal(err)
 	}
 	var lapsed int
@@ -82,18 +84,18 @@ func TestGitHubLinkFlowIsTakenOnceByItsOwnPrincipalWithinItsBound(t *testing.T) 
 
 func TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	connections := NewGitHubConnections(database.Pool, testSigningKey)
+	database := storetest.Open(t)
+	connections := NewConnections(database.Pool, testSigningKey)
 	alice := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
 	user := githuboauth.User{ID: 7100001, Login: "octo-alice"}
 	tokens := githuboauth.Tokens{AccessToken: "throwaway_access_not_a_secret", RefreshToken: "throwaway_refresh_not_a_secret",
 		AccessExpiresIn: 8 * time.Hour, RefreshExpiresIn: 184 * 24 * time.Hour}
-	take := func(nonce string) GitHubLinkClaim {
+	take := func(nonce string) LinkClaim {
 		t.Helper()
-		if err := connections.StartLink(t.Context(), nonce, "alice@example.com", alice, githubLinkLifetime); err != nil {
+		if err := connections.StartLink(t.Context(), nonce, "alice@example.com", alice, linkLifetime); err != nil {
 			t.Fatal(err)
 		}
-		claim, err := connections.ClaimLink(t.Context(), nonce, "alice@example.com", alice, githubLinkLifetime)
+		claim, err := connections.ClaimLink(t.Context(), nonce, "alice@example.com", alice, linkLifetime)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,10 +106,10 @@ func TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration(t *testing.T) {
 	if ended, err := connections.Unlink(t.Context(), alice, nil); err != nil || ended.State != "unlinked" || ended.ConnectionGeneration != 0 {
 		t.Fatalf("the unlink: %+v, %v", ended, err)
 	}
-	if err := connections.CompleteLink(t.Context(), held, user, tokens, nil); !errors.Is(err, ErrGitHubLinkEnded) {
-		t.Fatalf("a completion after the unlink: %v, want ErrGitHubLinkEnded", err)
+	if err := connections.CompleteLink(t.Context(), held, user, tokens, nil); !errors.Is(err, ErrLinkEnded) {
+		t.Fatalf("a completion after the unlink: %v, want ErrLinkEnded", err)
 	}
-	if after, err := connections.Get(t.Context(), alice); err != nil || after.State != "unlinked" {
+	if after, err := connections.Account(t.Context(), alice); err != nil || after.State != "unlinked" {
 		t.Fatalf("the connection after the defeated completion: %+v, %v", after, err)
 	}
 
@@ -115,7 +117,7 @@ func TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration(t *testing.T) {
 	if err := connections.CompleteLink(t.Context(), first, user, tokens, nil); err != nil {
 		t.Fatal(err)
 	}
-	linked, err := connections.Get(t.Context(), alice)
+	linked, err := connections.Account(t.Context(), alice)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,26 +128,26 @@ func TestGitHubLinkCompletionLosesToAnUnlinkOrAMovedGeneration(t *testing.T) {
 	if relink.ConnectionGeneration != 1 {
 		t.Fatalf("the relink started from generation %d, want 1", relink.ConnectionGeneration)
 	}
-	githubAuthorityExec(t, database, `update github_connections set connection_generation = connection_generation + 1 where subject = 'alice'`)
-	if err := connections.CompleteLink(t.Context(), relink, user, tokens, nil); !errors.Is(err, ErrGitHubLinkEnded) {
-		t.Fatalf("a completion whose generation moved: %v, want ErrGitHubLinkEnded", err)
+	exec(t, database, `update github_connections set connection_generation = connection_generation + 1 where subject = 'alice'`)
+	if err := connections.CompleteLink(t.Context(), relink, user, tokens, nil); !errors.Is(err, ErrLinkEnded) {
+		t.Fatalf("a completion whose generation moved: %v, want ErrLinkEnded", err)
 	}
-	if after, err := connections.Get(t.Context(), alice); err != nil || after.ConnectionGeneration != 2 || after.TokenGeneration != linked.TokenGeneration {
+	if after, err := connections.Account(t.Context(), alice); err != nil || after.ConnectionGeneration != 2 || after.TokenGeneration != linked.TokenGeneration {
 		t.Fatalf("the connection after the defeated relink: %+v, %v", after, err)
 	}
 }
 
 func TestAGitHubRelinkRevokesTheTokenItReplacesUnderTheAccountItWasSealedFor(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	connections := NewGitHubConnections(database.Pool, testSigningKey)
+	database := storetest.Open(t)
+	connections := NewConnections(database.Pool, testSigningKey)
 	alice := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
-	link := func(nonce string, user githuboauth.User, access string, provider GitHubProvider) {
+	link := func(nonce string, user githuboauth.User, access string, provider Provider) {
 		t.Helper()
-		if err := connections.StartLink(t.Context(), nonce, "alice@example.com", alice, githubLinkLifetime); err != nil {
+		if err := connections.StartLink(t.Context(), nonce, "alice@example.com", alice, linkLifetime); err != nil {
 			t.Fatal(err)
 		}
-		claim, err := connections.ClaimLink(t.Context(), nonce, "alice@example.com", alice, githubLinkLifetime)
+		claim, err := connections.ClaimLink(t.Context(), nonce, "alice@example.com", alice, linkLifetime)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,19 +175,19 @@ func TestAGitHubRelinkRevokesTheTokenItReplacesUnderTheAccountItWasSealedFor(t *
 func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	t.Parallel()
 	fault := commitfaulttest.New()
-	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
-		config.ConnConfig.DialFunc = fault.Wrap(nil)
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
 		config.ConnConfig.Tracer = heldCallWatch{}
 	})
-	connections := NewGitHubConnections(database.Pool, testSigningKey)
+	connections := NewConnections(database.Pool, testSigningKey)
 	user := githuboauth.User{ID: 7100001, Login: "octo-alice"}
-	claimed := func(t *testing.T, subject string) (GitHubLinkClaim, githuboauth.Tokens) {
+	claimed := func(t *testing.T, subject string) (LinkClaim, githuboauth.Tokens) {
 		t.Helper()
 		principal := auth.Principal{Issuer: "https://issuer.example", Subject: subject}
-		if err := connections.StartLink(t.Context(), subject, subject+"@example.com", principal, githubLinkLifetime); err != nil {
+		if err := connections.StartLink(t.Context(), subject, subject+"@example.com", principal, linkLifetime); err != nil {
 			t.Fatal(err)
 		}
-		claim, err := connections.ClaimLink(t.Context(), subject, subject+"@example.com", principal, githubLinkLifetime)
+		claim, err := connections.ClaimLink(t.Context(), subject, subject+"@example.com", principal, linkLifetime)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -199,7 +201,7 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 	}
 	holding := func(t *testing.T, principal auth.Principal) string {
 		t.Helper()
-		c, err := connections.Get(t.Context(), principal)
+		c, err := connections.Account(t.Context(), principal)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -229,7 +231,7 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 
 	t.Run("unsent", func(t *testing.T) {
 		principal, _, err := complete(t, "unsent", commitfaulttest.Unsent, t.Context())
-		if err == nil || errors.Is(err, ErrGitHubLinkOutcomeUnknown) {
+		if err == nil || errors.Is(err, ErrLinkOutcomeUnknown) {
 			t.Fatalf("a completion whose COMMIT never reached Postgres: %v, want its commit error", err)
 		}
 		if held := holding(t, principal); held != "unlinked" {
@@ -273,7 +275,7 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 		}
 		defer func() { fault.AfterCommit = nil }()
 		_, tokens, err := complete(t, "unlinked", commitfaulttest.LostAnswer, t.Context())
-		if err == nil || errors.Is(err, ErrGitHubLinkOutcomeUnknown) {
+		if err == nil || errors.Is(err, ErrLinkOutcomeUnknown) {
 			t.Fatalf("a completion an unlink overtook after its commit: %v, want its commit error", err)
 		}
 		if held := holding(t, principal); held != "unlinked" {
@@ -289,11 +291,11 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 		principal := auth.Principal{Issuer: "https://issuer.example", Subject: "relinked"}
 		again := githuboauth.Tokens{AccessToken: "relinked_again_access_not_a_secret", RefreshToken: "relinked_again_refresh_not_a_secret"}
 		fault.AfterCommit = func() {
-			if err := connections.StartLink(t.Context(), "relinked-again", "relinked@example.com", principal, githubLinkLifetime); err != nil {
+			if err := connections.StartLink(t.Context(), "relinked-again", "relinked@example.com", principal, linkLifetime); err != nil {
 				t.Errorf("the relink's start: %v", err)
 				return
 			}
-			claim, err := connections.ClaimLink(t.Context(), "relinked-again", "relinked@example.com", principal, githubLinkLifetime)
+			claim, err := connections.ClaimLink(t.Context(), "relinked-again", "relinked@example.com", principal, linkLifetime)
 			if err != nil {
 				t.Errorf("the relink's claim: %v", err)
 				return
@@ -304,7 +306,7 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 		}
 		defer func() { fault.AfterCommit = nil }()
 		_, tokens, err := complete(t, "relinked", commitfaulttest.LostAnswer, t.Context())
-		if err == nil || errors.Is(err, ErrGitHubLinkOutcomeUnknown) {
+		if err == nil || errors.Is(err, ErrLinkOutcomeUnknown) {
 			t.Fatalf("a completion a relink overtook after its commit: %v, want its commit error", err)
 		}
 		if held := holding(t, principal); held != again.AccessToken {
@@ -324,8 +326,8 @@ func TestAGitHubLinkCompletionWhoseCommitAnswerFailsSettlesBeforeAnyRevoke(t *te
 		fault.Arm(commitfaulttest.Held, "")
 		go func() { answered <- connections.CompleteLink(ctx, claim, user, tokens, nil) }()
 		held := testwait.Receive(t, "the completion's held COMMIT", fault.Held)
-		if err := testwait.Receive(t, "the completion's answer past its deadline", answered); !errors.Is(err, ErrGitHubLinkOutcomeUnknown) {
-			t.Fatalf("a completion whose outcome no read settled before its deadline: %v, want ErrGitHubLinkOutcomeUnknown", err)
+		if err := testwait.Receive(t, "the completion's answer past its deadline", answered); !errors.Is(err, ErrLinkOutcomeUnknown) {
+			t.Fatalf("a completion whose outcome no read settled before its deadline: %v, want ErrLinkOutcomeUnknown", err)
 		}
 		if err := held.Release(); err != nil {
 			t.Fatal(err)
@@ -363,7 +365,7 @@ func (heldCallWatch) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data p
 
 func (heldCallWatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (call *heldCall) awaitQueuedBehindItsCommit(t *testing.T, database *Store, answered chan error) {
+func (call *heldCall) awaitQueuedBehindItsCommit(t *testing.T, database *store.Store, answered chan error) {
 	t.Helper()
 	testwait.Eventually(t, "the call's statement after its held COMMIT to queue behind it, or the call to answer", func() bool {
 		if len(answered) != 0 {
