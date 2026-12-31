@@ -1,0 +1,274 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+)
+
+const tableBatchTable = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n"
+
+func deleteFirstRow(tree *pmdoc.Node) model.EditOp {
+	for _, block := range tree.Children {
+		if block.Type == "table" {
+			return model.EditOp{Op: "delete_row", Block: block.ID(), Index: []byte("1")}
+		}
+	}
+	panic("the document holds no table")
+}
+
+func guardOfTheDocument(t *testing.T, service *Service, artifactID string) model.EditPrecondition {
+	t.Helper()
+	token, err := nodeToken(liveTree(t, service, artifactID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return model.EditPrecondition{Document: token}
+}
+
+func guardOfItsBlocks(t *testing.T, service *Service, artifactID string) model.EditPrecondition {
+	t.Helper()
+	blocks, err := service.Blocks(t.Context(), artifactID)
+	if err != nil {
+		t.Fatalf("read the blocks' tokens: %v", err)
+	}
+	guard := model.EditPrecondition{}
+	for _, block := range blocks {
+		guard.Blocks = append(guard.Blocks, model.EditBlockPrecondition{ID: block.ID, Token: block.Token})
+	}
+	return guard
+}
+
+const tableBatchParagraphs = 30
+
+func tableBatchDocument() string {
+	var text strings.Builder
+	for index := range tableBatchParagraphs {
+		fmt.Fprintf(&text, "Paragraph %d holds first.\n\n", index)
+	}
+	return text.String() + tableBatchTable
+}
+
+func changeEachParagraph(from, to string) []model.EditOp {
+	ops := make([]model.EditOp, 0, tableBatchParagraphs+1)
+	for index := range tableBatchParagraphs {
+		ops = append(ops, model.EditOp{Op: "replace", Find: fmt.Sprintf("Paragraph %d holds %s.", index, from), With: fmt.Sprintf("Paragraph %d holds %s.", index, to)})
+	}
+	return ops
+}
+
+func TestABatchThatDeletesATableRowRunsOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		guard func(*testing.T, *Service, string) model.EditPrecondition
+	}{
+		{"under the document's token", guardOfTheDocument},
+		{"under the token of each block", guardOfItsBlocks},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newResidentReadService(t, tableBatchDocument())
+			var steps atomic.Int64
+			service.whileComputing = func() { steps.Add(1) }
+			run := func(ops []model.EditOp) int64 {
+				t.Helper()
+				guard := row.guard(t, service, artifactID)
+				steps.Store(0)
+				if _, err := joinedApplyOps(service, artifactID, ops, editingSession, &guard); err != nil {
+					t.Fatalf("apply a batch of %d operations: %v", len(ops), err)
+				}
+				return steps.Load()
+			}
+			without := run(changeEachParagraph("first", "second"))
+			with := run(append(changeEachParagraph("second", "third"), deleteFirstRow(liveTree(t, service, artifactID))))
+			if without < tableBatchParagraphs || with-without >= tableBatchParagraphs {
+				t.Fatalf("a batch of %d replacements took %d steps, and with one row deletion %d: want less than another run of the batch between them", tableBatchParagraphs, without, with)
+			}
+			if stored := roomMarkdown(t, service, artifactID); strings.Contains(stored, "delete") || strings.Count(stored, "holds third.") != tableBatchParagraphs {
+				t.Fatalf("the document after both batches holds %q", stored)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestARowDeletionRunsAgainUnderASchemaThatIsInstalledDuringItsCheck(t *testing.T) {
+	installed := pmdoctest.CalloutKindCreatableSince(t, 1)
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	service, artifactID := newResidentReadService(t, tableBatchDocument())
+	guard := guardOfTheDocument(t, service, artifactID)
+	ops := append(changeEachParagraph("first", "second"), deleteFirstRow(liveTree(t, service, artifactID)))
+	var steps atomic.Int64
+	service.whileComputing = func() {
+		if steps.Add(1) == 1 {
+			if err := pmdoc.Install(installed); err != nil {
+				t.Errorf("install a schema during the batch's check: %v", err)
+			}
+		}
+	}
+	if _, err := joinedApplyOps(service, artifactID, ops, editingSession, &guard); err != nil {
+		t.Fatalf("the edit over an install: %v", err)
+	}
+	if steps.Load() < 2*tableBatchParagraphs {
+		t.Fatalf("the batch took %d steps, want a second run of its %d operations under the installed schema", steps.Load(), len(ops))
+	}
+	if stored := roomMarkdown(t, service, artifactID); strings.Contains(stored, "delete") || strings.Count(stored, "holds second.") != tableBatchParagraphs {
+		t.Fatalf("the document after the batch holds %q", stored)
+	}
+}
+
+func markTableCell(tree *pmdoc.Node, id string) *pmdoc.Node {
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "text" && node.Text == "delete" {
+			node.Marks = append(node.Marks, pmdoc.Mark{
+				Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(id), By: pmdoc.Some("user:alice")}},
+			})
+		}
+		return true
+	})
+	return tree
+}
+
+func TestARowDeletionWritesTheDocumentThatABrowserChangedAfterItsCheck(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		guard   func(*testing.T, *Service, string) model.EditPrecondition
+		arrives func(*pmdoc.Node) *pmdoc.Node
+		refused string
+		want    string
+	}{
+		{
+			name: "newer text of another paragraph is kept", guard: guardOfItsBlocks,
+			arrives: func(tree *pmdoc.Node) *pmdoc.Node {
+				tree.Children[2].Children[0].Text = "Bravo grew longer."
+				return tree
+			},
+			want: "Delta.\n\n| Key | Value |\n| --- | --- |\n| retain | row |\n\nBravo grew longer.\n",
+		},
+		{
+			name: "an anchor on the row refuses the batch", guard: guardOfItsBlocks,
+			arrives: func(tree *pmdoc.Node) *pmdoc.Node { return markTableCell(tree, uuid.NewString()) },
+			refused: "operation 1: table anchors changed during validation; retry",
+		},
+		{
+			name: "an anchor on the row refuses the batch, though the document's token stands", guard: guardOfTheDocument,
+			arrives: func(tree *pmdoc.Node) *pmdoc.Node { return markTableCell(tree, uuid.NewString()) },
+			refused: "operation 1: table anchors changed during validation; retry",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const text = "Alpha.\n\n" + tableBatchTable + "\nBravo.\n"
+			service, artifactID := newResidentReadService(t, text)
+			tree := liveTree(t, service, artifactID)
+			guard := row.guard(t, service, artifactID)
+			guard.Blocks = guardOnly(guard.Blocks, tree.Children[0].ID(), tree.Children[1].ID())
+			peer := newRoomPeer(t, service, artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
+			var arrived atomic.Bool
+			service.whileComputing = func() {
+				if arrived.CompareAndSwap(false, true) {
+					peer.editTree(row.arrives)
+				}
+			}
+			_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha.", With: "Delta."}, deleteFirstRow(tree)}, editingSession, &guard)
+			if !arrived.Load() {
+				t.Fatal("the edit was checked before the browser changed the document")
+			}
+			if row.refused != "" {
+				var invalid *ErrInvalidOp
+				if !errors.As(err, &invalid) || !strings.HasSuffix(err.Error(), row.refused) || strings.Contains(err.Error(), "prevalidate") {
+					t.Fatalf("the edit = %v, want the write itself to refuse %q", err, row.refused)
+				}
+				if stored := roomMarkdown(t, service, artifactID); stored != text {
+					t.Fatalf("the refused edit left %q, want %q", stored, text)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the edit beside a browser's text: %v", err)
+			}
+			if stored := roomMarkdown(t, service, artifactID); stored != row.want {
+				t.Fatalf("the document holds %q, want %q", stored, row.want)
+			}
+		})
+	}
+}
+
+func guardOnly(blocks []model.EditBlockPrecondition, ids ...string) []model.EditBlockPrecondition {
+	var kept []model.EditBlockPrecondition
+	for _, block := range blocks {
+		for _, id := range ids {
+			if block.ID == id {
+				kept = append(kept, block)
+			}
+		}
+	}
+	return kept
+}
+
+func TestARowDeletionRefusesItsOperationsBeforeItsPrecondition(t *testing.T) {
+	t.Parallel()
+	missing := model.EditOp{Op: "replace", Find: "Nowhere.", With: "Anywhere."}
+	replace := model.EditOp{Op: "replace", Find: "Alpha.", With: "Delta."}
+	stale := func(*testing.T, *Service, string) model.EditPrecondition {
+		return model.EditPrecondition{Document: "sha256:stale"}
+	}
+	tableAlone := func(t *testing.T, service *Service, artifactID string) model.EditPrecondition {
+		guard := guardOfItsBlocks(t, service, artifactID)
+		guard.Blocks = guardOnly(guard.Blocks, liveTree(t, service, artifactID).Children[1].ID())
+		return guard
+	}
+	operation := func(err error) bool { return errors.Is(err, pmdoc.ErrTargetNotFound) }
+	precondition := func(err error) bool {
+		var failed *ErrPreconditionFailed
+		return errors.As(err, &failed)
+	}
+	uncovered := func(err error) bool {
+		var invalid *ErrInvalidPrecondition
+		return errors.As(err, &invalid)
+	}
+	anchored := func(err error) bool {
+		var invalid *ErrInvalidOp
+		return errors.As(err, &invalid) && strings.Contains(invalid.Reason, "anchor")
+	}
+	for _, row := range []struct {
+		name     string
+		guard    func(*testing.T, *Service, string) model.EditPrecondition
+		op       model.EditOp
+		anchor   bool
+		refused  func(error) bool
+		firstRun bool
+	}{
+		{name: "a stale token and an operation that finds nothing", guard: stale, op: missing, refused: operation, firstRun: true},
+		{name: "a stale token and an anchored row", guard: stale, op: replace, anchor: true, refused: anchored, firstRun: true},
+		{name: "a stale token alone", guard: stale, op: replace, refused: precondition},
+		{name: "a block without a token and an operation that finds nothing", guard: tableAlone, op: missing, refused: operation, firstRun: true},
+		{name: "a block without a token and an anchored row", guard: tableAlone, op: replace, anchor: true, refused: anchored, firstRun: true},
+		{name: "a block without a token alone", guard: tableAlone, op: replace, refused: uncovered},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newResidentReadService(t, "Alpha.\n\n"+tableBatchTable)
+			if row.anchor {
+				editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node { return markTableCell(tree, uuid.NewString()) })
+			}
+			guard := row.guard(t, service, artifactID)
+			_, err := joinedApplyOps(service, artifactID, []model.EditOp{row.op, deleteFirstRow(liveTree(t, service, artifactID))}, editingSession, &guard)
+			if err == nil || !row.refused(err) || strings.HasPrefix(err.Error(), "prevalidate live document operations: ") != row.firstRun {
+				t.Fatalf("the edit = %T %v, refused by the first run: want %t", err, err, row.firstRun)
+			}
+		})
+	}
+}

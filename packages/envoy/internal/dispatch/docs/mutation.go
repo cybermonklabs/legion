@@ -1827,18 +1827,18 @@ func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number i
 	return stored, stamp, declared, nil
 }
 
-func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition, actor model.Actor, working stillWorking) ([]tableAnchorSnapshot, error) {
+func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition, actor model.Actor, working stillWorking) (*prevalidatedBatch, error) {
 	tree, err := s.prevalidationTree(ctx, artifactID)
 	if err != nil {
 		return nil, err
 	}
-	snapshots, err := s.prevalidateOperations(ctx, artifactID, tree, ops, working)
+	prevalidated, err := s.prevalidateOperations(ctx, artifactID, tree, ops, *precondition, working)
 	if err != nil {
 		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition, working: working}, actor, func() (string, error) {
 			return documentMarkdown(tree)
 		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
 	}
-	return snapshots, nil
+	return prevalidated, nil
 }
 
 func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
@@ -1998,21 +1998,18 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		}
 		return EditOutcome{Token: token}, nil
 	}
-	var (
-		err       error
-		snapshots []tableAnchorSnapshot
-	)
+	write := batchWrite{ops: ops, precondition: precondition, working: working}
 	if HasTableAnchorMutation(ops) {
-		snapshots, err = s.prevalidateLiveOperations(ctx, tx, artifactID, ops, precondition, actor, s.stillWorkingIn(ctx))
+		prevalidated, err := s.prevalidateLiveOperations(ctx, tx, artifactID, ops, precondition, actor, s.stillWorkingIn(ctx))
 		if err != nil {
 			return EditOutcome{}, fmt.Errorf("prevalidate live document operations: %w", err)
 		}
+		if err := checkTableAnchorRows(ctx, tx, artifactID, prevalidated.snapshots); err != nil {
+			return EditOutcome{}, err
+		}
+		write.prevalidated, write.snapshots = prevalidated, prevalidated.snapshots
 	}
-	if err := checkTableAnchorRows(ctx, tx, artifactID, snapshots); err != nil {
-		return EditOutcome{}, err
-	}
-	write := batchWrite{ops: ops, precondition: precondition, working: working}
-	err = s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		var mutationErr error
@@ -2032,15 +2029,9 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				mutationErr = reviewedDocumentChanged(expected, before)
 				return
 			}
-			if len(snapshots) > 0 {
-				if err := verifyTableAnchorSnapshots(tree, ops, snapshots, before, working); err != nil {
-					mutationErr = err
-					return
-				}
-			}
 			stamped := stampAskBlockIDs(tree)
 			var unguarded []model.EditBlockPrecondition
-			if write.batch, unguarded, err = applyGuardedBatch(start, ops, *precondition, before, working); err != nil {
+			if write.batch, unguarded, err = write.run(start, before); err != nil {
 				mutationErr = err
 				return
 			}
@@ -2084,8 +2075,20 @@ type batchWrite struct {
 	written      renderedTree
 	outcome      EditOutcome
 	precondition *model.EditPrecondition
+	prevalidated *prevalidatedBatch
+	snapshots    []tableAnchorSnapshot
 	previous     func() (*pmdoc.RenderedDocument, error)
 	working      stillWorking
+}
+
+func (w *batchWrite) run(start *batchTree, before string) (editBatch, []model.EditBlockPrecondition, error) {
+	prevalidated := w.prevalidated
+	w.prevalidated = nil
+	if prevalidated.serves(start.node, before) {
+		unguarded, err := prevalidated.coverage.unguarded(start, before)
+		return prevalidated.batch, unguarded, err
+	}
+	return applyGuardedBatch(start, w.ops, *w.precondition, checkTableSnapshots(w.snapshots), before, w.working)
 }
 
 func (w *batchWrite) options() liveWriteOptions {
@@ -2159,6 +2162,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 		rendered = renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout, runs: rendered.runs}
 	}
 	rendered.stagedLinks = batch.stagedLinks
+	accesslog.EditOf(ctx).WroteDocument(len(rendered.markdown))
 	outcome.Written = batch.readBack(rendered.tree, rendered.markdown, rendered.offsets)
 	return outcome, written, rendered, nil
 }
@@ -3013,7 +3017,7 @@ func (s *Service) previewEdit(ctx context.Context, artifactID string, ops []mode
 	if err != nil {
 		return "", "", "", err
 	}
-	batch, _, err := applyGuardedBatch(newBatchTree(tree), ops, base, token, s.stillWorkingIn(ctx))
+	batch, _, err := applyGuardedBatch(newBatchTree(tree), ops, base, nil, token, s.stillWorkingIn(ctx))
 	if err != nil {
 		return "", "", "", err
 	}
