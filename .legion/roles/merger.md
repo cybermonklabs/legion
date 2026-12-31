@@ -44,7 +44,7 @@
   After submission, leave the head in place until the train or an issue comment identifies a conflict or failed check.
   For a named conflict, merge the conflicting base (`main` or the stack's lower layer) into the head and resolve it yourself.
   For a named failed check, follow “Diagnosis” in the merger prompt.
-  If you move the head, submit the new head. Your base merge needs no new acceptance.
+  If you move the head, submit the new head. Your merge of main needs no new acceptance.
   Rerun none of the train's jobs.
   If the change did not cause the failure, tell the architect once with the train's evidence, then declare the wait above.
 
@@ -56,7 +56,7 @@
   Where `main` requires the window’s check, read it as “Route” in the merger prompt says: `Legion merge order` first, and `merge-window` only where the head has no `Legion merge order` run.
   A read of it that has not passed, such as a failed, pending or `action_required` run, or a head with no run of either name, is a hold of the merge window: wait on it, and return nothing for it.
   If a GitHub request fails, declare the timed wait below and retry the read on the next wake.
-  Send a missing required review to the reviewer, or to the architect where only a person can give it.
+  Send a missing required review to the reviewer, or to the architect where only a person can give it or a merge of main removed it.
   A staging departure comment starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.
   Follow “Diagnosis” and “Return” for a departure of this head with `Reason: the failed test reads a file that this pull request changes`, a `Reason:` that starts `its staging held only it`, or the line `This unit is held until a new head.`
   Read the staging run named in that comment. Leave its jobs as they ran.

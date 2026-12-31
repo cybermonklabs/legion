@@ -3,7 +3,7 @@ body: |-
   The architect has one reader of another model family review its plan once, before the work starts.
   The controller's prompt no longer tells it to place merge holds, recover agents, open a shell in an
   issue's pod or restart an issue's CI. The merger's prompt no longer has it wait for a daemon message.
-  A base merge does not make an approval lapse. The architect no longer needs a fresh review because a
+  A merge of main does not make an approval lapse, and the architect reports GitHub's refusal instead of asking for it again. The architect no longer needs a fresh review because a
   base merge moved the head, and the merger and reviewer drop their fresh-review steps after one.
   At a head that is a base merge, the merger decides a manual check if it made the merge; otherwise
   each role that recorded a result for the check decides it.
