@@ -133,16 +133,16 @@ func TestWindowRunsOnScopedBrokerReadsWithoutAnAppKey(t *testing.T) {
 			t.Errorf("a pass without an App key asked GitHub for %s, which no kept event needs", read)
 		}
 	}
-	const settingsReadLog = "dispatch delivery: deploy_repo setting"
+	settingsReadLine := logLine("dispatch delivery: deploy_repo setting")
 	process.awaitLinesQueuedSoFar(t)
-	if process.logged(settingsReadLog) {
+	if process.loggedLine(settingsReadLine) {
 		t.Fatal("Dispatch logged a delivery settings refusal before the fixture wrote the invalid repository")
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
 		update delivery_settings set deploy_repo = 'invalid-repository'`); err != nil {
 		t.Fatalf("write the invalid delivery settings after the broker-backed intake started: %v", err)
 	}
-	process.awaitLog(t, settingsReadLog)
+	process.awaitLoggedLine(t, settingsReadLine)
 	process.Terminate(t)
 	process.WaitExit(t, "Dispatch to finish all GitHub activity with the scoped broker grants")
 	if got := github.refusedRequests(); len(got) != 0 {

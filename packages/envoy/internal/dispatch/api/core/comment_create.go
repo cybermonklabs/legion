@@ -489,7 +489,6 @@ func (s *Server) beginCommentWrite(ctx context.Context, owner Owner, resolved Co
 	return commentWrite{tx: tx, lock: lock, status: status, CommentResolution: resolved}, nil
 }
 
-// on a closed issue, which is what write says (refuseClosed).
 func (s *Server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner Owner, route commentRoute, write closedWrite) (store.OwnerLock, *string, error) {
 	lock, status, err := HoldOwnerForWrite(ctx, tx, owner, write)
 	if err != nil {
@@ -689,7 +688,12 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 			advice.SessionWritesSinceHuman = nil
 		}
 	}
-	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
+	anchor, artifactName, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, markKind, rowID, actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	snapshot, err := s.snapshotAnchor(documentCtx, anchor, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -745,8 +749,11 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 		return
 	}
 	waitingOn := threadTarget.WaitingOnAfter(turn)
+	registered := comment
 	if comment.Anchor != nil {
-		s.RegisterCommentAnchor(ledger, comment, actor, false)
+		ledger.RegisterPendingAnchor(docs.PendingAnchor{
+			ID: comment.ID, Kind: markKind, Anchor: *comment.Anchor, Open: true, Writes: docs.RefreshWritesRow,
+		})
 		if err := s.Deps.Docs.ProjectMark(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, CommentMarkRecord(comment, nil, projectionKind), actor); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -781,7 +788,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 			root.ResolvedBy = nil
 			root.ResolvedAt = nil
 			reopenedRoot = &root
-			s.RegisterCommentAnchor(ledger, root, actor, true)
+			s.RegisterCommentAnchor(ledger, root, actor)
 			reopenedArtifactName, err = s.CommentArtifactName(r.Context(), tx, root)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
@@ -839,7 +846,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 		events = append(events, snapshotEvent)
 	}
 	if reopenedRoot != nil {
-		payload, err := s.CommentEventPayload(r.Context(), tx, reopenedRoot, reopenedArtifactName, CommentEventThread{}, model.ReferenceChanges{})
+		payload, err := s.CommentEventPayload(r.Context(), tx, ledger, reopenedRoot, reopenedArtifactName, CommentEventThread{}, model.ReferenceChanges{})
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -859,6 +866,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 		return
 	}
 	events = append(events, event)
+	comment.Anchor = AnchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
 	if comment.AskID != nil {
 		following, err := asks.FollowAuthor(r.Context(), ledger.Asks, start.lock, *comment.AskID, actor, comment.CreatedAt)
 		if err == nil {
@@ -877,6 +885,16 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 		if err := QueueMentionIntents(ledger, comment, resolvedMentions, &intentIDs); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
+		}
+	}
+	if registered.Anchor != nil {
+		if refresh, refreshed := model.AnchorRefreshOf(*registered.Anchor, *comment.Anchor); refreshed {
+			refreshEvent, err := s.queueCreatedCommentRefresh(r.Context(), tx, ledger, registered, refresh, actor)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			events = append(events, refreshEvent)
 		}
 	}
 	if s.BeforeDeliveryCommit != nil {
@@ -921,6 +939,20 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 		ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r)), AskWaitingOn: waitingOn, People: people,
 		JoinedThread: joinedThread, Under: threadTarget.Under.address(),
 	}, advice))
+}
+
+func (s *Server) queueCreatedCommentRefresh(
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment model.Comment, refresh model.AnchorRefresh, actor model.Actor,
+) (*model.Event, error) {
+	build, err := s.CommentAnchorRefreshEvent(ctx, tx, comment, actor, false)
+	if err != nil {
+		return nil, err
+	}
+	event, err := build(refresh)
+	if err != nil {
+		return nil, err
+	}
+	return s.QueueEvent(ledger, event)
 }
 
 func joinedThreadBy(ctx context.Context, q Queryer, actor model.Actor, target CommentThreadTarget, rowID string) (string, error) {
@@ -1102,7 +1134,8 @@ func (s *Server) QueueCommentCreated(
 	thread CommentThreadTarget, waitingOn string, references model.ReferenceChanges, resolved CommentResolution,
 	stored CommentStoreWrite, reads commentReads,
 ) (*model.Event, error) {
-	payload, err := s.CommentEventPayload(ctx, tx, comment, artifactName, thread.EventThread(waitingOn), references)
+	ledger, _ := queue.(*docs.Ledger)
+	payload, err := s.CommentEventPayload(ctx, tx, ledger, comment, artifactName, thread.EventThread(waitingOn), references)
 	if err != nil {
 		return nil, err
 	}
