@@ -37,25 +37,23 @@ const logEvery = time.Minute
 const maxRemembered = 4096
 
 type Config struct {
-	Access          *projectaccess.Client
-	Log             *slog.Logger
-	Metrics         *metrics.Registry
-	Now             func() time.Time
-	Clock           clock.Clock
-	RequireDeadline bool
+	Access  *projectaccess.Client
+	Log     *slog.Logger
+	Metrics *metrics.Registry
+	Now     func() time.Time
+	Clock   clock.Clock
 	// AskTimeout replaces askTimeout when positive, for a test of a bound behind the ask that must
 	// not wait the ask out; no deployment sets it.
 	AskTimeout time.Duration
 }
 
 type Gate struct {
-	access          *projectaccess.Client
-	log             *slog.Logger
-	unchecked       *metrics.Counter
-	now             func() time.Time
-	clock           clock.Clock
-	requireDeadline bool
-	askTimeout      time.Duration
+	access     *projectaccess.Client
+	log        *slog.Logger
+	unchecked  *metrics.Counter
+	now        func() time.Time
+	clock      clock.Clock
+	askTimeout time.Duration
 
 	mu            sync.Mutex
 	warned        map[string]time.Time
@@ -65,7 +63,7 @@ type Gate struct {
 
 func New(cfg Config) *Gate {
 	g := &Gate{
-		access: cfg.Access, log: cfg.Log, now: cfg.Now, clock: cfg.Clock, requireDeadline: cfg.RequireDeadline, askTimeout: cfg.AskTimeout,
+		access: cfg.Access, log: cfg.Log, now: cfg.Now, clock: cfg.Clock, askTimeout: cfg.AskTimeout,
 		warned: map[string]time.Time{},
 	}
 	if g.log == nil {
@@ -128,10 +126,10 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 }
 
 func (g *Gate) notHeld(person string, until, asOf time.Time) (time.Time, error) {
-	switch {
-	case until.IsZero() && g.requireDeadline:
+	switch g.access.NotHeldDeadline(until, asOf) {
+	case projectaccess.DeadlineMissing:
 		return time.Time{}, fmt.Errorf("%w: %s: %w", errUncheckable, person, errNoDeadline)
-	case !until.IsZero() && (until.Equal(asOf) || !until.After(g.now())):
+	case projectaccess.DeadlinePassed:
 		return time.Time{}, fmt.Errorf("%w: %s: %w, %s", errUncheckable, person, errDeadlinePassed, until.UTC().Format(time.RFC3339Nano))
 	}
 	return until, nil
@@ -156,7 +154,7 @@ func (g *Gate) unasked(ctx context.Context, person string, cause error) (time.Ti
 		return time.Time{}, fmt.Errorf("%w: %s: Dispatch could not be asked (%w), and its last answer could not be read: %w", errUncheckable, person, cause, readErr)
 	case found && kept.Held:
 		return time.Time{}, fmt.Errorf("%w: %s, by Dispatch's last answer, as of %s", errHeld, person, kept.AsOf.UTC().Format(time.RFC3339Nano))
-	case !found && g.requireDeadline:
+	case !found && g.access.RequireDeadline:
 		return time.Time{}, fmt.Errorf("%w: %s: Dispatch could not be asked (%w): %w", errUncheckable, person, cause, errNoAnswer)
 	}
 	var until time.Time
