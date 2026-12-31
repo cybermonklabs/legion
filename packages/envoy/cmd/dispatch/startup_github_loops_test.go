@@ -89,7 +89,7 @@ func TestASecondDispatchDoesNotReadRepositoryBranchesWhileTheFirstHoldsTheLease(
 	second.waitHealthy(t)
 	testwait.Until(t, "the second replica's pass to meet the held lease", func() (withOutput[int32], bool) {
 		reads := secondReads.Load()
-		skipped := second.logLines("dispatch duty: leased pass skipped", "merge-window-reconcile")
+		skipped := second.linesMatching(logLine("dispatch duty: leased pass skipped", "lease", "merge-window-reconcile"))
 		return readWith(reads, second.Output), len(skipped) > 0 || reads > 0
 	})
 	if got := secondReads.Load(); got != 0 {
