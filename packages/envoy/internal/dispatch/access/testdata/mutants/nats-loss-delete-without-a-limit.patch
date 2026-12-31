@@ -3,7 +3,7 @@
 # must fail: TestADeleteThatHangsIsGivenUp
 --- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
 +++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
-@@ -113,7 +113,7 @@
+@@ -110,7 +110,7 @@
  	for i, loss := range losses {
  		sent[i] = loss.ID
  	}

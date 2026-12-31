@@ -474,7 +474,9 @@ login's own tables. The end of a path is deleted a day after its connections wer
 broker's database must not take the login's tables back, or an ended pod is let in again. Where
 `BROKER_NATS_LOGIN_DATABASE_URL` names a database of its own, a restore of the broker's leaves them
 alone. While they stand in the broker's database, restore the backup beside it and copy the broker's
-tables alone from there. Do not roll the shared database back. After a restore of the login's own
+tables alone from there. Do not roll the shared database back. Either way, follow
+[After a restore of the broker's database](#after-a-restore-of-the-brokers-database) before a broker
+process starts on it. After a restore of the login's own
 database, send each request again that ended a pod or an account since the backup: the log has them,
 `login: an operator's act was stored` with `act`, `pod_uid` or `account`, and `at`. The end of an account
 then counts from the new request, so each of its machines needs a token from after it.
@@ -5666,14 +5668,20 @@ A restored Dispatch answers by the lists of its own backup, so it lets in again 
 The broker keeps each loss that Dispatch told it for 40 days, so read there who had lost what since the backup:
 
 ```sql
-select recorded_at, person, project, limited from access_losses
-where recorded_at > '<time of the backup>' order by recorded_at;
+select received_at, person, project, limited from access_losses
+where received_at > '<time of the backup>' order by received_at;
 ```
+
+`received_at` is when the broker took the loss.
+Do not filter by `recorded_at`: it is the start of Dispatch's transaction, so a removal that began before the backup can have been committed after it.
 
 Somebody can have got the access back since the loss.
 So let each project's owner confirm the rows of their project before you take anything away again.
 
 - For a confirmed row with a person and a project, take the person off that project again in Dispatch.
+- If the person of such a row owns the project in the restored Dispatch, the project had got a new owner since the backup, whom the row does not name.
+  Do not leave the answer to the old owner alone: find out who the new owner is, and set them again with `envoy-dispatch project-owner <KEY> <email>`.
+  A change of owner has no row where the old owner still saw the project.
 - For a row with `limited`, make the person a restricted member again, unless they became a full member later.
 - A row with a project alone is a project that had turned private.
   Dispatch makes it private again by itself, from its list of private projects.
