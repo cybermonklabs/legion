@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -600,6 +601,50 @@ func TestTheRoleHoldersCopyWaitsForAMentionThatNamesNoSessionYet(t *testing.T) {
 	created := eventOfPost(t, rig.database, "comment.created", comment)
 	if skip, key, err := decidePostIntentCopy(t.Context(), rig.deps(t), comment, created, holder, []string{target}, nil); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
 		t.Fatalf("the holder's copy is decided skip=%v key=%q err=%v, want it to wait for the mention", skip, key, err)
+	}
+}
+
+// A role changes hands while a batch sends the copies of a comment that mentions it. At listener the relay reads
+// the holder by itself right before its send, so the copy of the session that holds the role by then waits.
+func TestAtListenerEachCopyReadsTheMentionedRolesHolderAnew(t *testing.T) {
+	t.Parallel()
+	const role, first, next, other = "d4-reviewer", "s-d4-first", "s-d4-next", "s-d4-other"
+	const target = "role:" + role
+	for _, row := range []struct {
+		name   string
+		sender rolesend.Sender
+		ofNext sendState
+	}{
+		{"at listener", nil, waiting},
+		{"at service, where one read serves the batch", &toldRoles{}, reached},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayRig(t, newStandInListener(t, map[string]string{first: answersStored, next: answersStored, other: answersStored}, map[string]string{role: first}))
+			comment := rig.mention(t, "the reviewer, please read the order.", nil, target)
+			created := eventOfPost(t, rig.database, "comment.created", comment)
+			rig.published.setRefuse(func(contracts.Envelope) error {
+				rig.listener.moveRole(role, next)
+				return nil
+			})
+			copyFor := func(session string) destination {
+				return destination{subject: contracts.LegacyAgentSubject(session), postIntentComment: comment, postIntentTargets: []string{target}}
+			}
+			copies := laneStateChainOf("T-1", copyFor(other), copyFor(next))
+			for _, send := range copies.sends {
+				send.event.event.ID = created
+			}
+			deps := rig.deps(t)
+			deps.RoleSender = row.sender
+			sendChains(t.Context(), deps, unfenced{}, uuid.Nil, rig.published, []*chain{copies}, func(string) {})
+
+			if send := copies.sends[0]; send.state != reached {
+				t.Fatalf("the copy for a session without the role ends %d (%v), want it out", send.state, send.err)
+			}
+			if send := copies.sends[1]; send.state != row.ofNext {
+				t.Errorf("the copy for the session that took the role meanwhile ends %d (%v), want %d", send.state, send.err, row.ofNext)
+			}
+		})
 	}
 }
 
