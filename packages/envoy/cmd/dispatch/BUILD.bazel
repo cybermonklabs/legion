@@ -20,6 +20,7 @@ workspace_sources(
 # gazelle:build_tags basebuild
 # gazelle:build_tags bazel
 # gazelle:build_tags e2e
+# gazelle:build_tags eventwakes
 # gazelle:build_tags failover
 # gazelle:build_tags issuerls_previous
 # gazelle:build_tags memory
@@ -1021,6 +1022,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/platform",
         "//packages/envoy/internal/dispatch/api/search",
         "//packages/envoy/internal/dispatch/api/usecases",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
@@ -1036,6 +1038,7 @@ go_test(
         "//packages/envoy/internal/dispatch/dashboard",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/delivery/deliverytest",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
@@ -1101,10 +1104,12 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/telemetry",
@@ -1133,6 +1138,7 @@ go_test(
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
@@ -1428,6 +1434,39 @@ go_tagged_test(
     local_tag = True,
     shard_count = 16,
     tag = "multiprocess",
+)
+
+# keep
+_EVENT_WAKES_LOAD = ["TestAHundredEventsReachEachActingReaderWithinASecond"]
+
+# keep
+go_tagged_test(
+    name = "dispatch_event_wakes_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.skip",
+        anchored(_EVENT_WAKES_LOAD),
+    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_EVENT_WAKES_SETUP": "testdata/event-wakes/setup.sql",
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+    },
+    tag = "eventwakes",
+)
+
+# keep
+go_test_part(
+    name = "dispatch_event_wakes_load_test",
+    of = "dispatch_event_wakes_test",
+    args = [
+        "-test.run",
+        anchored(_EVENT_WAKES_LOAD),
+    ],
+    deadline = 60,
 )
 
 # keep

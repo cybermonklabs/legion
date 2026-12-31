@@ -2082,6 +2082,7 @@ interface RefusedRequest {
   readonly send: (socket: string) => Promise<Answer>;
   readonly names?: string;
   readonly bodiless?: boolean;
+  readonly says?: string;
 }
 
 function refusedRequests(): readonly RefusedRequest[] {
@@ -2163,6 +2164,17 @@ function refusedRequests(): readonly RefusedRequest[] {
       names: "delete-message",
     },
     {
+      what: "PUT /api/v1/projects/CORE/default-assignee",
+      send: sent("PUT", "/api/v1/projects/CORE/default-assignee", json, body),
+      names: "config",
+    },
+    {
+      what: "PATCH /api/v2/projects/CORE",
+      send: sent("PATCH", "/api/v2/projects/CORE", json, body),
+      names: "config",
+      says: "does not write gated_steps",
+    },
+    {
       what: "OPTIONS /api/v1/issues",
       send: sent("OPTIONS", "/api/v1/issues"),
       names: "api",
@@ -2237,7 +2249,7 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
   const dispatch = standInDispatch();
   const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
 
-  for (const { what, send, names, bodiless } of refusedRequests()) {
+  for (const { what, send, names, bodiless, says } of refusedRequests()) {
     const answer = await send(run.socket);
     expect({ what, status: answer.status }).toEqual({ what, status: 405 });
     if (bodiless === true) continue;
@@ -2246,6 +2258,7 @@ test("refuses each other method and path with 405 PROXY_METHOD_REFUSED, names th
     expect({ what, code }).toEqual({ what, code: "PROXY_METHOD_REFUSED" });
     expect(error, what).toContain("/api/");
     expect(error, what).toContain("/metrics");
+    if (says !== undefined) expect(error, what).toContain(says);
     expect({ what, error, commands: namedCommands(error) }).toEqual({
       what,
       error,
