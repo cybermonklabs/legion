@@ -2115,6 +2115,7 @@ linters:
             - "**/dispatchwire/events/deploys.go"
             - "**/dispatchwire/documents/**"
             - "**/dispatchwire/events/documents.go"
+            - "**/dispatchwire/github/**"
             - "**/dispatchwire/events/github.go"
             - "**/dispatchwire/going/**"
             - "**/dispatchwire/events/going.go"
