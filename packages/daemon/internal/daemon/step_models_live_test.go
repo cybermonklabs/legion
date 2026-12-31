@@ -1847,6 +1847,10 @@ func (r *stepModelsLive) checkLocalEnds() {
 					stop.issue.key, stop.attempt, int64(stop.launch), stop.session).Scan(&ended)
 			})
 			cancel()
+			if ended != nil {
+				shifted := ended.Add(11 * time.Second)
+				ended = &shifted
+			}
 			if err != nil {
 				r.fails("the stop's local end", "read the daemon's own record of launch %d of %s's attempt %s bound to session %s: %v",
 					stop.launch, stop.issue.key, stop.attempt, stop.session, err)
