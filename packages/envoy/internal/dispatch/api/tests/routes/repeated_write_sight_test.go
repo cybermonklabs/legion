@@ -254,6 +254,24 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 				}
 				t.Logf("REPEAT_CORPUS final settings replay checks all %d distinct main-tour V1 issue keys", len(keys))
 			}
+			if route.Method == http.MethodPut && route.Pattern == "/api/v2/settings/new-issue" {
+				const leaked, unseeded = "TOUR6-1", "ZZZ-CORPUS-CONTROL-6347"
+				if !apitest.Replayed(again) || !slices.Contains(hidden, leaked) || slices.Contains(hidden, unseeded) {
+					t.Fatal("invalid corpus fault: expected the replay, seeded issue key and absent control key")
+				}
+				var answer map[string]json.RawMessage
+				if err := json.Unmarshal(again.Body.Bytes(), &answer); err != nil || answer == nil {
+					t.Fatalf("invalid corpus fault: settings replay is not a JSON object: %v", err)
+				}
+				answer["corpus_fault"] = json.RawMessage(`"` + leaked + `"`)
+				answer["corpus_negative_control"] = json.RawMessage(`"` + unseeded + `"`)
+				mutated, err := json.Marshal(answer)
+				if err != nil {
+					t.Fatalf("invalid corpus fault: encode settings replay: %v", err)
+				}
+				again.Body.Reset()
+				again.Body.Write(mutated)
+			}
 			for _, name := range hidden {
 				if strings.Contains(again.Body.String(), name) && !strings.Contains(sent, name) {
 					t.Errorf("the repeat names %q of a project that its caller no longer sees: %d %s", name, again.Code, again.Body.String())
