@@ -2480,6 +2480,9 @@ func TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate(t *testing.T
 		return
 	}
 	dir := gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL})
+	t.Setenv("TEST_TOTAL_SHARDS", "1000")
+	t.Setenv("TEST_SHARD_INDEX", "999")
+	t.Setenv("TEST_SHARD_STATUS_FILE", filepath.Join(t.TempDir(), "shard-status"))
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -2487,7 +2490,17 @@ func TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate(t *testing.T
 	cmd := exec.Command(self, "-test.run=^TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate$")
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), child+"=--records --release HEAD~1 HEAD", "TEST_TOTAL_SHARDS=", "TEST_SHARD_INDEX=", "TEST_SHARD_STATUS_FILE=")
+	back, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
 	out, err := cmd.CombinedOutput()
+	if err := os.Chdir(back); err != nil {
+		t.Fatal(err)
+	}
 	if err != nil {
 		t.Fatalf("migration-rollback-check --records --release HEAD~1 HEAD: %v\n%s", err, out)
 	}
