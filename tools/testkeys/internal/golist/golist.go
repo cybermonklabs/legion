@@ -141,7 +141,8 @@ type listed struct {
 		GoVersion string
 		Replace   *module
 	}
-	Error *struct{ Err string }
+	// Pos is where the reason stands, for one that stands in a file.
+	Error *struct{ Pos, Err string }
 }
 
 type module struct{ Path, Version, Sum string }
@@ -253,7 +254,7 @@ func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error
 			continue
 		}
 		if p.Error != nil {
-			return nil, fmt.Errorf("list %s: %s", p.ImportPath, p.Error.Err)
+			return nil, fmt.Errorf("list %s: %s", p.ImportPath, strings.TrimPrefix(p.Error.Pos+": "+p.Error.Err, ": "))
 		}
 		pkg := convert(p, modcache, b.Env)
 		b.Packages = append(b.Packages, pkg)

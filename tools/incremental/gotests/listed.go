@@ -84,7 +84,7 @@ func listAll(ctx context.Context, root string, f flags, patterns []string) ([]li
 		var one struct {
 			ImportPath, Dir           string
 			TestGoFiles, XTestGoFiles []string
-			Error                     *struct{ Err string }
+			Error                     *struct{ Pos, Err string }
 		}
 		if err := in.Decode(&one); errors.Is(err, io.EOF) {
 			break
@@ -94,7 +94,7 @@ func listAll(ctx context.Context, root string, f flags, patterns []string) ([]li
 		names := slices.Concat(one.TestGoFiles, one.XTestGoFiles)
 		broken := ""
 		if one.Error != nil {
-			broken = cmp.Or(one.Error.Err, "the go command does not say why")
+			broken = strings.TrimPrefix(one.Error.Pos+": "+cmp.Or(one.Error.Err, "the go command does not say why"), ": ")
 		} else if len(names) == 0 {
 			continue
 		}

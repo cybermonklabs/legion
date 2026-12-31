@@ -286,7 +286,8 @@ func (s *plains) reads(out io.Reader, these []*plain, comes func(*plain, string,
 			said[name].WriteString(event.Output)
 		case event.Action == "fail" && of[event.Package] != nil:
 			text := ""
-			for _, name := range []string{event.FailedBuild, event.Package} {
+			// They are the same where go could not even begin to build it.
+			for _, name := range slices.Compact([]string{event.FailedBuild, event.Package}) {
 				if said[name] != nil {
 					text += said[name].String()
 				}
