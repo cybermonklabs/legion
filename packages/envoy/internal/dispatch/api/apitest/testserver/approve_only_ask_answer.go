@@ -23,7 +23,7 @@ func OpenApproveOnlyAsks(t *testing.T, rig *ApproveOnlyRig, version ApproveOnlyV
 	question := apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, opened)
-	requested := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
+	requested := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
 		"summary": "Approve this document?", "actor": apitest.SessionActor(),
 	})
 	if requested.Code != http.StatusCreated {

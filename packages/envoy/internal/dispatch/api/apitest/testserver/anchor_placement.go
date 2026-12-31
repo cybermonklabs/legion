@@ -135,7 +135,9 @@ func (r *AnchorRig) Post(t *testing.T, what, target string, body any) *httptest.
 
 func (r *AnchorRig) Edit(t *testing.T, what string, ops ...map[string]any) {
 	t.Helper()
-	response := apitest.EditDocument(t, r.Handler, r.Spec, map[string]any{"ops": ops})
+	response := apitest.EditDocument(t, r.Handler, r.Spec, map[string]any{
+		"ops": ops, "precondition": apitest.UploadBase(t, r.Handler, r.Spec),
+	})
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
@@ -143,7 +145,7 @@ func (r *AnchorRig) Edit(t *testing.T, what string, ops ...map[string]any) {
 
 func (r *AnchorRig) Upload(t *testing.T, markdown string) {
 	t.Helper()
-	apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+r.Key, "spec.md", markdown)
+	apitest.UploadDocument(t, r.Handler, "/api/v2/issues/"+r.Key, "spec.md", markdown)
 }
 
 func (r *AnchorRig) ReadComment(t *testing.T, id string) model.Comment {
@@ -176,7 +178,7 @@ func (r *AnchorRig) RequireAsk(t *testing.T, when, id string, want apitest.Place
 
 func (r *AnchorRig) Blocks(t *testing.T) apitest.VersionBlocksAnswer {
 	t.Helper()
-	return apitest.ReadVersionBlocks(t, r.Handler, "/api/v1/artifacts/"+r.Spec+"/text?blocks=true")
+	return apitest.ReadVersionBlocks(t, r.Handler, "/api/v2/artifacts/"+r.Spec+"?include=text,blocks")
 }
 
 func (r *AnchorRig) BlockID(t *testing.T, text string) string {

@@ -84,7 +84,7 @@ func TestTheConversionCarriesTheApprovalAcrossTheShapedPointersItGivesAnAsk(t *t
 	got := apitest.ReadApproval(t, handler, converted.specID)
 	if got.Approval == nil || got.Approval.State != "approved" || got.Approval.Version == nil ||
 		*got.Approval.Version != got.Approval.LatestVersion || got.Approval.LatestVersion != done[0].SpecVersion {
-		t.Fatalf("GET /api/v1/artifacts/%s answers %+v, want the conversion's version %d approved, carried from the person's approval of version %d",
+		t.Fatalf("GET /api/v2/artifacts/%s answers %+v, want the conversion's version %d approved, carried from the person's approval of version %d",
 			converted.specID, got.Approval, done[0].SpecVersion, converted.approval.Version)
 	}
 	carried := apitest.DocumentReviews(t, handler, converted.specID)[0]

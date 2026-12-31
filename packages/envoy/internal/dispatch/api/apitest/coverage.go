@@ -50,7 +50,7 @@ type approvalAnswer struct {
 
 func RequestSpecApproval(t *testing.T, handler http.Handler, artifactID string) approvalAnswer {
 	t.Helper()
-	response := SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests",
+	response := SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/approval-requests",
 		map[string]any{"actor": SessionActor()})
 	if response.Code != http.StatusCreated && response.Code != http.StatusOK {
 		t.Fatalf("request approval: status=%d body=%s", response.Code, response.Body.String())

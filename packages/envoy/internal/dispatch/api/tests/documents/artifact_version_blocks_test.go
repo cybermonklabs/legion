@@ -37,7 +37,7 @@ func TestAVersionReadCarriesThatVersionsBlocks(t *testing.T) {
 	v2 := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+plan.ID+"/versions/2?include=blocks")
 	assertPlanTask(t, v1, "a", "implementer reviewer", "Do the change.")
 	assertPlanTask(t, v2, "a", "planner implementer", "Do it again.")
-	bySlug := apitest.ReadVersionBlocks(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts/plan-md/versions/1?blocks=true")
+	bySlug := apitest.ReadVersionBlocks(t, handler, "/api/v2/artifacts/"+apitest.IssueDocumentID(t, handler, issue.Key, "plan-md")+"/versions/1?include=blocks")
 	assertPlanTask(t, bySlug, "a", "implementer reviewer", "Do the change.")
 	for _, answer := range []apitest.VersionBlocksAnswer{v1, v2} {
 		if len(*answer.Blocks) != 1 {

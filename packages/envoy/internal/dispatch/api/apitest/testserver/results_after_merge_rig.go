@@ -94,7 +94,7 @@ func (r *AfterMergeRig) Issue(t *testing.T, title, verification string) string {
 	r.issues++
 	if r.issues == 1 {
 		key := IssueInRepository(t, r.Handler, apitest.AfterMergeProject, "acme/widgets", title).Key
-		apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+key, "verification.md", verification)
+		apitest.UploadDocument(t, r.Handler, "/api/v2/issues/"+key, "verification.md", verification)
 		return key
 	}
 	return apitest.IssueOfProject(t, r.Handler, apitest.AfterMergeProject, title, verification)

@@ -604,7 +604,7 @@ func TestTheV2ChangeSetIsTheV1ChangeSetUnderItsOwnKeys(t *testing.T) {
 		"# Plan\n\n## Goal\n\nShip the service behind a flag and a canary.\n\n## Scope\n\nTwo regions.\n\n## Rollout\n\nOne region a day.\n")
 	v2Path := func(query string) string { return "/api/v2/artifacts/" + artifactID + "/changes?" + query }
 
-	v1 := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.ChangesPath(artifactID, 1, 2), nil, "alice")
+	v1 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/changes?from=1&to=2", nil, "alice")
 	v2 := apitest.DispatchRequest(t, handler, http.MethodGet, v2Path("version_from=1&version_to=2"), nil, "alice")
 	if v1.Code != http.StatusOK || v2.Code != http.StatusOK {
 		t.Fatalf("versions 1 to 2: /api/v1 answered %d %s, /api/v2 %d %s, want 200 from both",

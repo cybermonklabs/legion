@@ -46,6 +46,12 @@ func ProjectDocumentID(t testing.TB, handler http.Handler, key, slug string) str
 	return documentIDIn(t, handler, "/api/v2/projects/"+key+"/artifacts?issue=none&include_deleted=true", slug)
 }
 
+// ConversationFileID is the id of the file at slug in the conversation of the session.
+func ConversationFileID(t testing.TB, handler http.Handler, sessionID, slug string) string {
+	t.Helper()
+	return documentIDIn(t, handler, "/api/v2/agents/"+sessionID+"/artifacts", slug)
+}
+
 func documentIDIn(t testing.TB, handler http.Handler, list, slug string) string {
 	t.Helper()
 	target := WithQuery(list, url.Values{"slug": {slug}}.Encode())

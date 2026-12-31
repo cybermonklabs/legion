@@ -12,7 +12,7 @@ import (
 func OpenApprovalAsk(t *testing.T, handler http.Handler, artifactID string) string {
 	t.Helper()
 	requested := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+artifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+		"/api/v2/artifacts/"+artifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
 	}

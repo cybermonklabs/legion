@@ -17,7 +17,7 @@ func TestAVersionNumberInABodyAboveTheColumnsRangeIsRefusedNotAFault(t *testing.
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "PLAN", "Version bounds", "A spec\n")
-	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
+	plan := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
 	const pastTheColumn = int64(math.MaxInt32) + 1
 
 	t.Run("the read mark", func(t *testing.T) {

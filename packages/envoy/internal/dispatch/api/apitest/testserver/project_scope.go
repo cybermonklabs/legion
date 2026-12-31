@@ -31,7 +31,7 @@ func SeedProject(t *testing.T, rig *BrokerTokenRig, key, name string) apitest.Pr
 		Key string `json:"key"`
 	}](t, issue).Key}
 
-	document := rig.AsPerson(t, http.MethodPost, "/api/v1/projects/"+key+"/artifacts", map[string]any{
+	document := rig.AsPerson(t, http.MethodPost, "/api/v2/projects/"+key+"/artifacts", map[string]any{
 		"name": "notes.md", "content": "# Notes\n\nA project document.",
 	})
 	if document.Code != http.StatusCreated {
@@ -76,7 +76,7 @@ func SeededID(t *testing.T, rig *BrokerTokenRig, kind, path string, body any) st
 // retraction admits (refuseRetractionBy), so a retraction by a token proving that session is the
 func SeedCheckResult(t *testing.T, rig *BrokerTokenRig, fixture apitest.ProjectFixture) apitest.ProjectFixture {
 	t.Helper()
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+fixture.Issue, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+fixture.Issue, "verification.md", apitest.TwoChecks)
 	fixture.Result = apitest.RecordResultAsSession(t, rig.Handler, fixture.Issue, apitest.BrokerTestSession,
 		apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)).ID
 	return fixture

@@ -37,7 +37,7 @@ func ReadBlockLinks(t *testing.T, handler http.Handler, from, to string) BlockLi
 
 func IssueDocumentUpload(t testing.TB, handler http.Handler, key, name, markdown string) *httptest.ResponseRecorder {
 	t.Helper()
-	owner := "/api/v1/issues/" + key + "/artifacts"
+	owner := "/api/v2/issues/" + key + "/artifacts"
 	fields := map[string]string{"name": name}
 	if base := UploadBaseNamed(t, handler, owner, name); base != nil {
 		fields["precondition"] = EncodeUploadBase(t, base)

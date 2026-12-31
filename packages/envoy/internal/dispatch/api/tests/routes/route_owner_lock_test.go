@@ -94,7 +94,7 @@ func readyArtifactVersionReview(t *testing.T, base testserver.RouteFixture) apit
 	return fixture.RouteWrite(t, "the review it inserts",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPost,
-				apitest.VersionReviewPath(fixture.ArtifactID, "1"), map[string]any{"state": "approved"}, "alice")
+				"/api/v2/artifacts/"+fixture.ArtifactID+"/reviews", map[string]any{"state": "approved", "version": 1}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusCreated {

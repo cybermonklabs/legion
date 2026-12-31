@@ -194,7 +194,7 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 
 	const notesText = ":::plan_task{#n1}\nNote it.\n:::\n"
 	notes := testserver.CreateIssueDocument(t, current, issue.Key, "notes.md", notesText)
-	artifacts := "/api/v1/issues/" + issue.Key + "/artifacts"
+	artifacts := "/api/v2/issues/" + issue.Key + "/artifacts"
 	refused := apitest.DispatchRequest(t, current, http.MethodPost, artifacts, map[string]any{
 		"name":         "notes.md",
 		"content":      notesText + "\n:::plan_task{#n2 parent=\"dispatch://ACME-1/artifact/notes-md#b-n1\"}\nUnder it.\n:::\n",
@@ -294,7 +294,7 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 
 	const notesText = ":::plan_task{#n1}\nNote it.\n:::\n"
 	notes := testserver.CreateIssueDocument(t, current, issue, "notes.md", notesText)
-	artifacts := "/api/v1/issues/" + issue + "/artifacts"
+	artifacts := "/api/v2/issues/" + issue + "/artifacts"
 	refused := apitest.DispatchRequest(t, current, http.MethodPost, artifacts, map[string]any{
 		"name":         "notes.md",
 		"content":      ":::plan_task{#n1 owner=\"architect\"}\nNote it.\n:::\n",
@@ -628,7 +628,7 @@ func TestHistoricalPlanReadsPreserveANowPrivateQualifiedNeed(t *testing.T) {
 	const oldBody = "Combine the original inputs."
 	const newBody = "Use the remaining input."
 	const task = ":::plan_task{#assemble role=\"implementer\" needs=\"%s\" issue=\"dispatch://%s\"}\n%s\n:::\n"
-	owner := "/api/v1/issues/" + consumer
+	owner := "/api/v2/issues/" + consumer
 	plan := testserver.CreateIssueDocument(t, rig.Handler, consumer, "plan.md",
 		introduction+"\n\n"+fmt.Sprintf(task, privateRef+" "+publicRef, producer, oldBody))
 	apitest.RequireIndexedAt(t, rig.Database, plan.ID, 1)
@@ -649,7 +649,7 @@ func TestHistoricalPlanReadsPreserveANowPrivateQualifiedNeed(t *testing.T) {
 	reads := []struct{ name, path string }{
 		{"text-at-cut", testserver.WithAsOf(t, textPath, cut)},
 		{"text-with-blocks-at-cut", testserver.WithAsOf(t, textPath+"?blocks=true", cut)},
-		{"blocks-at-cut", testserver.WithAsOf(t, owner+"/artifacts/plan-md/blocks", cut)},
+		{"blocks-at-cut", testserver.WithAsOf(t, "/api/v1/issues/"+consumer+"/artifacts/plan-md/blocks", cut)},
 		{"pinned-block", "/api/v1/references?view=node&to=" + url.QueryEscape(pinnedRef)},
 		{"pinned-reference-target", apitest.ReferenceTargetsOf(pinnedRef, privateRef, "dispatch://"+producer)},
 	}
@@ -810,7 +810,7 @@ func TestCurrentBlockAndSearchPreserveANowPrivatePlanBinding(t *testing.T) {
 	const oldWords = "ledger before assembly."
 	const currentBody = "Use the newer checklist before delivery."
 	const task = ":::plan_task{#make role=\"implementer\" needs=\"%s %s\" issue=\"dispatch://%s\"}\n%s\n:::\n"
-	owner := "/api/v1/issues/" + consumer
+	owner := "/api/v2/issues/" + consumer
 	plan := testserver.CreateIssueDocument(t, rig.Handler, consumer, "plan.md", fmt.Sprintf(task, privateRef, publicRef, producer, oldBody))
 	testserver.SettleServed(t, rig.Served)
 	cut := apitest.DatabaseCut(t, rig.Database)
@@ -1182,7 +1182,7 @@ func TestSearchFindsAPlanByItsTypedNeedForEveryReader(t *testing.T) {
 	testserver.SettleServed(t, rig.Served)
 	cut := apitest.DatabaseCut(t, rig.Database)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+consumer, "plan.md", needing(later))
+	apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+consumer, "plan.md", needing(later))
 	testserver.SettleServed(t, rig.Served)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	readsPlan := func(t *testing.T, token string) {

@@ -626,8 +626,8 @@ func TestResultWriteRetriesAfterTheEffectiveApprovalChanges(t *testing.T) {
 			case "approve the draft":
 				apitest.ApproveVersion(t, handler, document, "alice", 2)
 			case "withdraw the only approval":
-				response := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.VersionReviewPath(document, "1"),
-					map[string]any{"state": "changes_requested", "reason": "Check the printed receipt."}, "alice")
+				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/reviews",
+					map[string]any{"state": "changes_requested", "version": 1, "reason": "Check the printed receipt."}, "alice")
 				if response.Code != http.StatusCreated {
 					t.Fatalf("withdraw approval of v1: status=%d body=%s", response.Code, response.Body.String())
 				}

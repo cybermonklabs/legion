@@ -68,8 +68,8 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 		Key               string `json:"key"`
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created)
-	review := apitest.VersionReviewPath(issue.PrimaryArtifactID, "1")
-	reviewBody := map[string]any{"state": "approved"}
+	review := "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/reviews"
+	reviewBody := map[string]any{"state": "approved", "version": 1}
 
 	wantComments := 0
 	for _, row := range []struct {
@@ -126,8 +126,8 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 		}
 
 		reviewed := rig.Serve(caller.Presenting(t, http.MethodPost, review, token, reviewBody))
-		if code, _ := testserver.RefusalOf(t, reviewed); reviewed.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.V1Name() {
-			t.Fatalf("%s: review = %d %s, want 403 %s", row.name, reviewed.Code, reviewed.Body.String(), apicode.OAuthScopeRequired.V1Name())
+		if code, _ := testserver.RefusalOf(t, reviewed); reviewed.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.Name() {
+			t.Fatalf("%s: review = %d %s, want 403 %s", row.name, reviewed.Code, reviewed.Body.String(), apicode.OAuthScopeRequired.Name())
 		}
 	}
 

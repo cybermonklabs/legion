@@ -85,7 +85,7 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 		t.Fatalf("ask anchor_block = %#v, want the route's %#v", askRead.Ask.AnchorBlock, path)
 	}
 
-	if blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice")); len(blocks) != 2 {
+	if blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice"); len(blocks) != 2 {
 		t.Fatalf("GET /blocks lists %d blocks, want the paragraph and the table alone: %#v", len(blocks), blocks)
 	}
 	if list := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/comments", nil, "alice"); strings.Contains(list.Body.String(), "anchor_block") {

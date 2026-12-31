@@ -24,7 +24,7 @@ func CiCheckBlock(id, attributes string) string {
 
 func UploadVerification(t *testing.T, handler http.Handler, issueKey, content string) *httptest.ResponseRecorder {
 	t.Helper()
-	artifacts := "/api/v1/issues/" + issueKey + "/artifacts"
+	artifacts := "/api/v2/issues/" + issueKey + "/artifacts"
 	return DispatchRequest(t, handler, http.MethodPost, artifacts, map[string]any{
 		"name": "verification.md", "content": content,
 		"precondition": UploadBaseNamed(t, handler, artifacts, "verification.md"),
@@ -33,5 +33,7 @@ func UploadVerification(t *testing.T, handler http.Handler, issueKey, content st
 
 func ApplyOp(t *testing.T, handler http.Handler, artifactID string, op map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	return EditDocument(t, handler, artifactID, map[string]any{"ops": []map[string]any{op}})
+	return EditDocument(t, handler, artifactID, map[string]any{
+		"ops": []map[string]any{op}, "precondition": UploadBase(t, handler, artifactID),
+	})
 }

@@ -40,7 +40,7 @@ func SeedInboxReadOn(t *testing.T, options TestServerOptions) apitest.InboxReadS
 	other := apitest.CreateInteractionIssue(t, handler, "OTHER", "Elsewhere", "A spec")
 	seed.Other = apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+other.Key+"/comments", "Is the runbook current?")
 	document := CreateProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n\nStep one.\n")
-	seed.Document = apitest.SeedUnreadThread(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", "Does step one still hold?")
+	seed.Document = apitest.SeedUnreadThread(t, handler, "/api/v2/artifacts/"+document.ID+"/comments", "Does step one still hold?")
 
 	agentRoot, agentReply := apitest.AgentThread(t, handler, "btw", "Deploy is tonight.", "Noted.")
 	seed.Agent, seed.AgentReply = agentRoot.ID, agentReply.ID

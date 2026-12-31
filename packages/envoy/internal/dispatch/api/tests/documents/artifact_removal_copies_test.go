@@ -33,11 +33,11 @@ func TestRemovingADocumentTakesEveryLensOnItGone(t *testing.T) {
 	apitest.RemovedDocument(t, settle.Handler, document.ID)
 	for _, node := range []string{ld.Address, fd.Address, lh.Address} {
 		if state := testserver.StoredNodeOf(t, settle.Database, node).State; state != graphstore.StateGone {
-			t.Errorf("after DELETE /api/v1/artifacts/%s, %s reads %s, want gone with the document it stood on", document.ID, node, state)
+			t.Errorf("after DELETE /api/v2/artifacts/%s, %s reads %s, want gone with the document it stood on", document.ID, node, state)
 		}
 	}
 	testserver.RequireReadsAsALensNobodyWrote(t, func(read, status, login string) string {
-		return fmt.Sprintf("after DELETE /api/v1/artifacts/%s, %s answers %s to %s, want 404 NOT_FOUND as for a lens nobody wrote",
+		return fmt.Sprintf("after DELETE /api/v2/artifacts/%s, %s answers %s to %s, want 404 NOT_FOUND as for a lens nobody wrote",
 			document.ID, read, status, login)
 	}, testserver.LensReader{Login: "alice", As: settle.AsAlice, Lens: ld}, testserver.LensReader{Login: "the second agent", As: settle.AsSecond, Lens: lh})
 }
