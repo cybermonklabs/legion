@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
@@ -40,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -742,6 +744,58 @@ func TestAnOpenSocketClosesWhenItsTokenIsRevoked(t *testing.T) {
 		t.Fatalf("an upgrade with the revoked token = %v (%s), want 401", err, describeUpgrade(response))
 	}
 	rig.requireNoViolation(t)
+}
+
+func TestARelaySocketOnTheShippedWaitsClosesWhenItsTokenIsRevoked(t *testing.T) {
+	t.Parallel()
+	const session, token = "ses_live_shipped_revoked", "access-token-on-the-shipped-waits"
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := ciphertokentest.NewCaller(t)
+	account := filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(account, []byte(edgeAccountToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uri := testnats.URL(t)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	listener := listenertest.Start(t, listenertest.Options{
+		Binary:  listenertest.Binary(t, listenertest.Build{X: []string{"main.relaySocketCheckBuild=1s"}}),
+		NATSURL: uri, MachineID: "edge-shipped-waits", PublicURL: true,
+		Env: []string{
+			config.EdgeProjectsEnvVar + "=" + relayLiveProject,
+			EnvBrokerURL + "=" + broker.Server.URL,
+			EnvBrokerAccountTokenFile + "=" + account,
+		},
+	})
+	edge := &listenerProcess{Process: listener.Process, port: listener.Port}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's output:\n%s", edge.Output.String())
+		}
+	})
+	edge.waitHealthy(t)
+
+	answer := relaySocketAnswer(session, caller.JKT(), time.Hour, relayLiveProject)
+	answer.ValidFor = new(int64(1))
+	broker.Says(token, answer)
+	origin := "127.0.0.1:" + strconv.Itoa(edge.port)
+	signed := caller.Signed(t, http.MethodGet, "http://"+origin+relaySocketPath(session), token)
+	header := http.Header{"Authorization": {signed.Header.Get("Authorization")}, "DPoP": {signed.Header.Get("DPoP")}}
+	dialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: testwait.UntilGiveUp(t)}
+	conn, response, err := dialer.DialContext(testwait.Context(t), "ws://"+origin+relaySocketPath(session), header)
+	if err != nil {
+		t.Fatalf("open the relay socket of %s: %v (%s)", session, err, describeUpgrade(response))
+	}
+	client := startRelaySocketClient(t, conn)
+	client.subscribeOwn(session)
+
+	broker.Says(token, ciphertoken.Introspection{})
+	revoked := time.Now()
+	code, reason := client.closeCode(testwait.UntilGiveUp(t))
+	took := time.Since(revoked)
+	if code != relaySocketCloseRefused || reason != relaySocketReasonRefused {
+		t.Fatalf("the socket closed %d %q after its token's revoke, want %d %q", code, reason, relaySocketCloseRefused, relaySocketReasonRefused)
+	}
+	t.Logf("the socket closed %d %q %s after the revoke", code, reason, took.Round(time.Millisecond))
 }
 
 func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {

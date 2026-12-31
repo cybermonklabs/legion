@@ -295,19 +295,18 @@ func (r *subArchitectLive) failureStep() {
 	if !(claimHeldIn(booted, supervise.StateReady, nil) || claimHeldIn(booted, supervise.StateIdle, nil)) || booted.Locator == nil {
 		t.Fatalf("%s is %s (inTurn %t) with locator %v before the failure, want ready on a process", architect, booted.State, booted.InTurn, booted.Locator)
 	}
-	refusal := errors.New("the pod did not start")
+	refusal := &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 22, Frame: 1 << 23}
 	r.rt.refuseResumes(architect, refusal)
 	r.childArchitect.end()
 	r.rt.Emit(runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, Detail: "the driver ended the process"})
 	r.note("drove the end of %s's process: its shim's connection closed and the runtime's report of it gone, with every relaunch of it refused", architect)
 	r.waitClaim(architect, "failed", func(held api.OperatorClaim) bool { return claimHeldIn(held, supervise.StateFailed, nil) })
 	failed := r.d.claim(architect)
-	if failed.Session != booted.Session || failed.SessionFile != booted.SessionFile || failed.Budgets.LaunchFailures != r.cfg.LaunchFailureLimit {
-		t.Fatalf("%s failed as %+v, want its session %s kept with %d launch failures", architect, failed, booted.Session, r.cfg.LaunchFailureLimit)
+	if failed.Session != booted.Session || failed.SessionFile != booted.SessionFile || r.rt.refused(architect) != 1 {
+		t.Fatalf("%s failed as %+v after %d refused relaunches, want its session %s kept after one terminal refusal", architect, failed, r.rt.refused(architect), booted.Session)
 	}
 	r.rt.allowResumes(architect)
-	r.note("read back: %s is failed after %d refused relaunches, %d launch failures of %d, session %s kept",
-		architect, r.rt.refused(architect), failed.Budgets.LaunchFailures, r.cfg.LaunchFailureLimit, failed.Session)
+	r.note("read back: %s is failed after one terminal launch refusal, session %s kept", architect, failed.Session)
 	died := r.waitTold(r.tree, "the worker-died of "+c+"'s architect", func(n record.Notice) bool {
 		return n.Kind == "worker-died" && n.Role == claim.RoleArchitect && strings.Contains(n.Reason, c)
 	})
@@ -370,7 +369,7 @@ func (r *subArchitectLive) failureStep() {
 	mark = len(r.rt.Calls())
 	r.clock.pass(subArchitectClockLag)
 	release()
-	r.note("advanced the daemon's clock by one hour to wall time, taking the failed launches outside the hourly window")
+	r.note("advanced the daemon's clock by one hour to wall time so the terminal retry is due")
 	relaunch := r.launchSince(architect, mark)
 	launches := launchesSince(r.rt.Runtime, architect, mark)
 	if len(launches) != 1 || launches[0].Method != "Resume" || relaunch.ResumeSessionFile != booted.SessionFile {

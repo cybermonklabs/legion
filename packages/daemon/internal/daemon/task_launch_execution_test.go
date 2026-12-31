@@ -433,7 +433,7 @@ func retireUnstartedChildArchitectLaunch(t *testing.T, ownTree bool) {
 	task := newLocalOwnerAloneTask(t, &client.localOwnerAloneLaunchClient)
 	task.work.dispatch, task.work.taskIssues = client, &taskIssueQueue{client: client}
 	task.rig.sup.deps.Limits.LaunchFailures = 1
-	task.rig.rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("the pod did not start")})
+	task.rig.rt.ScriptSpawn(fake.SpawnResult{Err: &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 22, Frame: 1 << 23}})
 	if err := task.work.launchSelectedTask(ctx, client.snapshot, task.slot); err == nil {
 		t.Fatal("the refused launch of the child architect's task answered nil, want the refusal")
 	}
