@@ -135,15 +135,14 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	if _, err := fixtureConn.Exec(fixtureCtx, "set statement_timeout = 0"); err != nil {
 		t.Fatalf("set the project fixture writer's statement timeout: %v", err)
 	}
-	writeProjects := func(t *testing.T, database *store.Store, what, query string, args ...any) {
+	writeProjects := func(t *testing.T, database *store.Store, what, query string, args ...any) error {
 		t.Helper()
-		if database != tour.Database {
+		if database != tour.Database || fixtureConn.IsClosed() {
 			apitest.SeedExec(t, database, what, query, args...)
-			return
+			return nil
 		}
-		if _, err := fixtureConn.Exec(fixtureCtx, query, args...); err != nil {
-			t.Fatalf("seed %s: %v", what, err)
-		}
+		_, err := fixtureConn.Exec(fixtureCtx, query, args...)
+		return err
 	}
 	refused := map[string]int{}
 	var sentByAToken, stillTaken []string
@@ -164,14 +163,21 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			settleWrites(t, tour.Served)
 			before, hidden, written := repeatProjectState(t, tour.Database)
 			restore := func() {
-				writeProjects(t, tour.Database, "every project's owner and visibility", `update projects p
+				const query = `update projects p
 					set owner = held.value->>0, visibility = held.value->>1
 					from jsonb_each($1::jsonb) held
 					where held.key = p.key
-					and (p.owner, p.visibility) is distinct from (held.value->>0, held.value->>1)`, string(before))
+					and (p.owner, p.visibility) is distinct from (held.value->>0, held.value->>1)`
+				const what = "every project's owner and visibility"
+				if err := writeProjects(t, tour.Database, what, query, string(before)); err != nil {
+					t.Errorf("restore %s using the fixture connection: %v", what, err)
+					apitest.SeedExec(t, tour.Database, what, query, string(before))
+				}
 			}
-			writeProjects(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`)
 			defer restore()
+			if err := writeProjects(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`); err != nil {
+				t.Fatalf("hide every project using the fixture connection: %v", err)
+			}
 			again := tour.Send(t, route, request, key)
 			if after := countWritten(t, tour.Database); after != written {
 				t.Errorf("the repeat wrote: %s, before it %s", after, written)
