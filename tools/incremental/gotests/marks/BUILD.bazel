@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "marks",
+    srcs = ["marks.go"],
+    importpath = "github.com/sjawhar/legion/tools/incremental/gotests/marks",
+    visibility = ["//visibility:public"],
+)

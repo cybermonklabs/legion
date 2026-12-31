@@ -1,0 +1,8 @@
+// Package hooks holds a variable that its caller sets.
+package hooks
+
+var hook = "none"
+
+func Set(to string) { hook = to }
+
+func Hook() string { return hook }
