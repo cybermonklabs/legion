@@ -39,7 +39,7 @@ func newInclusionCloseRig(t *testing.T) *inclusionCloseRig {
 	return newInclusionCloseRigWithCompare(t, nil)
 }
 
-func newInclusionCloseRigWithCompare(t *testing.T, compare func(base, head string) (int, string)) *inclusionCloseRig {
+func newInclusionCloseRigWithCompare(t *testing.T, compare func(base, head string) (int, string), routes ...apitest.GitHubRoute) *inclusionCloseRig {
 	t.Helper()
 	rig := &inclusionCloseRig{}
 	rig.answer.Store("behind")
@@ -59,7 +59,7 @@ func newInclusionCloseRigWithCompare(t *testing.T, compare func(base, head strin
 			return http.StatusOK, answer
 		}
 		return http.StatusServiceUnavailable, ""
-	})
+	}, routes...)
 	options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	project := "VCINC"
@@ -180,6 +180,29 @@ func TestAVerifiedCloseWaitsForTheReportedCommitsInclusion(t *testing.T) {
 	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
 	rig.requireDelivered(t, attempt, true)
 	rig.requireCompares(t, 2)
+}
+
+//nolint:paralleltest // it swaps the default logger (CaptureLog).
+func TestAVerifiedClosesFailedComparisonLogsItsFieldsAndNotItsText(t *testing.T) {
+	const message = "dispatch: could not read a reported commit's inclusion in its merge"
+	canary := apitest.PlantedCanary()
+	logged := apitest.CaptureLog(t)
+	rig := newInclusionCloseRigWithCompare(t, nil, apitest.GitHubRoute{
+		Pattern: "GET /repos/" + apitest.CloseRepo + "/compare/{basehead}",
+		Handler: func(w http.ResponseWriter, _ *http.Request) {
+			core.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"message": canary})
+		},
+	})
+	attempt := rig.Setup(t, apitest.CloseRepo, apitest.NearHeadCommit, apitest.MergeCommit, inclusionPull)
+	response := rig.requestClose(t)
+	testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, inclusionTask, "not yet known")
+	rig.requireDelivered(t, attempt, false)
+	if strings.Contains(response.Body.String(), canary) || strings.Contains(logged.String(), canary) {
+		t.Errorf("the answer or a log line of the close holds GitHub's text: %s\n%s", response.Body, logged.Lines(canary))
+	}
+	if line := logged.Lines(message); !strings.Contains(line, "error_types=") || !strings.Contains(line, "site=") {
+		t.Errorf("the failed comparison was not logged with its error's fields: %q", line)
+	}
 }
 
 func TestAVerifiedCloseRefusesAReportedCommitOutsideTheMerge(t *testing.T) {

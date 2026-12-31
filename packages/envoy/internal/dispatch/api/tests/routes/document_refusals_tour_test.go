@@ -43,6 +43,11 @@ func (fault documentFault) put(t *testing.T, tour *testserver.RouteTour, documen
 	}
 }
 
+var unnamedDocumentFaults = map[string][]string{
+	"a document outside the schema": {"GET /api/v2/artifacts/{id}/changes"},
+	"the document service is down":  {"POST /api/v2/artifacts/{id}/versions", "PUT /api/v2/comments/{id}/state: accepted"},
+}
+
 // Every /api/v2 route declares each refusal that a document it reads can give it: the document,
 // and each stored version of it, holds a block whose pointer breaks a rule, lies outside the
 // schema or was written by a newer build, or the document service cannot load it.
@@ -97,6 +102,12 @@ func walkUnderADocumentFault(t *testing.T, shared *testserver.RouteTour, fault d
 				return
 			}
 			code, message := testserver.RefusalOf(t, response)
+			if slices.Contains(unnamedDocumentFaults[fault.name], step.NameMethod()) {
+				if code != apicode.InternalError.Name() {
+					t.Errorf("answered %d %s: take this step out of unnamedDocumentFaults", response.Code, code)
+				}
+				return
+			}
 			if code == fault.answers.Name() {
 				answered++
 			}

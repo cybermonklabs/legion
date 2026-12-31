@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestRunReportReplaysFinalProviderRefusalAfterLostReply(t *testing.T) {
@@ -64,4 +66,26 @@ func TestRunReportRetriesProviderOutageUnderSameKey(t *testing.T) {
 	f.RequireAcceptance(t, f.Serve(f.Request(t, key)), key)
 	f.CheckProviderReads(t, "same-key retry after recovery", http.StatusServiceUnavailable, http.StatusOK)
 	f.CheckEffects(t, "same-key retry after recovery", 1)
+}
+
+//nolint:paralleltest // it swaps the default logger (CaptureLog).
+func TestARunReportsFailedPullReadLogsItsFieldsAndNotItsText(t *testing.T) {
+	const (
+		number  = apitest.SettlementPull + 3
+		message = "dispatch: read the identity of a reported pull request"
+	)
+	canary := apitest.PlantedCanary()
+	logged := apitest.CaptureLog(t)
+	f := testserver.NewReportProviderReplayFixture(t, number, http.StatusServiceUnavailable)
+	f.Github.Answer(http.MethodGet, fmt.Sprintf("/repos/%s/pulls/%d", apitest.SettlementRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+		core.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"message": canary})
+	})
+	response := f.Serve(f.Request(t, uuid.NewString()))
+	apitest.RequireRefused(t, response, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+	if strings.Contains(response.Body.String(), canary) || strings.Contains(logged.String(), canary) {
+		t.Errorf("the answer or a log line of the report holds GitHub's text: %s\n%s", response.Body, logged.Lines(canary))
+	}
+	if line := logged.Lines(message); !strings.Contains(line, "error_types=") || !strings.Contains(line, "site=") {
+		t.Errorf("the failed read was not logged with its error's fields: %q", line)
+	}
 }

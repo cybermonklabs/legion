@@ -119,7 +119,7 @@ func TestAMalformedKeptProblemAnswersInternal(t *testing.T) {
 		{"an error that is no string", marker, `{"code":"ISSUE_CHANGED","error":null}`},
 		{"another code", marker, `{"code":"FOREIGN_CHILD_OPEN","error":"m"}`},
 		{"two errors", marker, `{"code":"ISSUE_CHANGED","error":"m","error":"n"}`},
-		{"a member of the problem's header", marker, `{"code":"ISSUE_CHANGED","error":"m","detail":"n"}`},
+		{"a member of the problem", marker, `{"code":"ISSUE_CHANGED","error":"m","detail":"n"}`},
 		{"no JSON", marker, `{"code":"ISSUE_CHANGED","error":`},
 	} {
 		key := strings.ReplaceAll(row.name, " ", "-")
