@@ -31,6 +31,14 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 	if len(args) > 0 && args[0] == "wait-ci" {
 		return runGhWaitCI(ctx, args[1:], stdout, stderr)
 	}
+	return runGhWithPolicy(ctx, args, stdout, stderr, nil)
+}
+
+type ghCallPolicy struct {
+	checkOwner func(string) error
+}
+
+func runGhWithPolicy(ctx context.Context, args []string, stdout, stderr io.Writer, policy *ghCallPolicy) (status int) {
 	started := time.Now()
 	environ := ghRoutedEnviron(os.Environ())
 	env := clicmd.EnvironmentOf(environ)
@@ -149,6 +157,12 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		call.repository = target.Owner + "/" + target.Repo
 	}
 	call.owner = ghCallOwner(env, ghCallDir(env, target), target.Owner)
+	if policy != nil {
+		if err := policy.checkOwner(call.owner); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
 	relays := call.relays
 	var buffered []byte
 	read := leakguard.GhReadWhole
@@ -256,7 +270,11 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		return status
 	}
 	steps.write(ghStepGh)
-	status = runGhChild(ctx, gh, args, childEnv, buffered, checkedFiles, stderr, call)
+	var childStderr io.Writer = os.Stderr
+	if policy != nil {
+		childStderr = stderr
+	}
+	status = runGhChild(ctx, gh, args, childEnv, buffered, checkedFiles, stdout, stderr, childStderr, call)
 	relays.close()
 	if status != 0 {
 		relays.reportFailures()
