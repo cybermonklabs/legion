@@ -24,6 +24,13 @@ func (p *settledPlaces) blockNamedBy(mark anchoredMark) *string {
 	return mark.anchor.BlockID
 }
 
+func (p *settledPlaces) blockToFindBy(mark anchoredMark) *string {
+	if p.leftInDoubt(mark) {
+		return mark.anchor.BlockID
+	}
+	return p.blockNamedBy(mark)
+}
+
 func (p *settledPlaces) leftInDoubt(mark anchoredMark) bool {
 	return p != nil && p.doubtful[mark.rowKey()]
 }
