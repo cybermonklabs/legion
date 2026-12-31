@@ -1070,17 +1070,12 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 	}
 }
 
-func TestGuardRouting(t *testing.T) {
-	tarPath := locateBuiltTar(t)
-
+func TestGuardRoutingWrongRecipient(t *testing.T) {
 	out := t.TempDir()
-	currentPlugin := unpackBuiltPlugin(t, tarPath, filepath.Join(out, "current"))
-	preFixPlugin := createPreFixMutant(t, currentPlugin, out)
+	currentPlugin := unpackBuiltPlugin(t, locateBuiltTar(t), filepath.Join(out, "current"))
+	testGuardRouting(t, createPreFixMutant(t, currentPlugin, out), true)
+}
 
-	t.Run("WrongRecipient", func(t *testing.T) {
-		testGuardRouting(t, preFixPlugin, true)
-	})
-	t.Run("CurrentHook", func(t *testing.T) {
-		testGuardRouting(t, currentPlugin, false)
-	})
+func TestGuardRoutingCurrentHook(t *testing.T) {
+	testGuardRouting(t, unpackBuiltPlugin(t, locateBuiltTar(t), filepath.Join(t.TempDir(), "current")), false)
 }

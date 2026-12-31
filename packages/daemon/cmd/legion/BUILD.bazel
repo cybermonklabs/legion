@@ -439,6 +439,7 @@ go_tagged_test(
     deadline = 55,
     env = {"LEGION_TEST_CLAUDE_ENVOY_BUILT": "$(rlocationpath //packages/claude-envoy:built)"},
     services = [],
+    shards = 3,
     tag = "codex_guard_routing",
     tags = [
         "requires-userns",
