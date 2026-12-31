@@ -278,34 +278,35 @@ test("Discard of a refused Resolve after the reader left the thread and came bac
 });
 
 test.each([
-  { act: "a refused act", place: "that act, which stays", refusal: { error: "The comment changed." } },
+  {
+    act: "a refused act",
+    place: "that act, which stays",
+    refusal: { error: "The comment changed." },
+  },
   {
     act: "an act that came after the decision",
     place: "the pane's scroller",
     refusal: { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" },
   },
-])(
-  "Discard of $act whose thread could not be read again focuses $place",
-  async ({ refusal }) => {
-    spyOn(api, "acceptComment").mockRejectedValueOnce(new ApiError(409, refusal));
-    const client = seeded(ANCHORED);
-    await discardAfterRevisit(client, ANCHORED, "Accept suggestion", {
-      says: "code" in refusal ? DECIDED_WORDS : refusal.error,
-      settle: async () => {
-        await expect(
-          client.fetchQuery({
-            ...commentQuery(ANCHORED.id),
-            queryFn: () => Promise.reject(new ApiError(503, { error: "down" })),
-            staleTime: 0,
-          })
-        ).rejects.toThrow();
-      },
-    });
-    const accept = screen.queryByRole("button", { name: "Accept suggestion" });
-    if ("code" in refusal) expect(accept).toBeNull();
-    expect(accept ?? screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
-  }
-);
+])("Discard of $act whose thread could not be read again focuses $place", async ({ refusal }) => {
+  spyOn(api, "acceptComment").mockRejectedValueOnce(new ApiError(409, refusal));
+  const client = seeded(ANCHORED);
+  await discardAfterRevisit(client, ANCHORED, "Accept suggestion", {
+    says: "code" in refusal ? DECIDED_WORDS : refusal.error,
+    settle: async () => {
+      await expect(
+        client.fetchQuery({
+          ...commentQuery(ANCHORED.id),
+          queryFn: () => Promise.reject(new ApiError(503, { error: "down" })),
+          staleTime: 0,
+        })
+      ).rejects.toThrow();
+    },
+  });
+  const accept = screen.queryByRole("button", { name: "Accept suggestion" });
+  if ("code" in refusal) expect(accept).toBeNull();
+  expect(accept ?? screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+});
 
 function SwitchedActions({ root }: { readonly root: Comment }): ReactNode {
   const actions = useThreadActions(ISSUE, { kind: "comment", thread_id: root.id } as MyReplyRow);
@@ -1146,7 +1147,7 @@ test("an edit that arrives after a failed read leaves the warning, and the threa
 
 test.each([
   { by: "a read of its own", to: "the first turn" },
-  { by: "Enter", to: "its Pin" },
+  { by: "Enter", to: "the thread's order, which is no write" },
 ] as const)(
   "a focus on the Retry of a failed read goes to $to when $by brings the thread again",
   async ({ by, to }) => {
@@ -1167,8 +1168,8 @@ test.each([
       expect(read).toHaveBeenCalledTimes(2);
       const turn = document.querySelector<HTMLElement>("[data-inbox-thread-turn]");
       if (turn === null) throw new Error("the thread has no turn");
-      const pin = within(turn).getByRole("button", { name: "Pin" });
-      expect(to === "the first turn" ? turn : pin).toHaveFocus();
+      const order = screen.getByRole("button", { name: /^Thread order/ });
+      expect(to === "the first turn" ? turn : order).toHaveFocus();
     } finally {
       stopFocusFixup();
     }

@@ -10,9 +10,8 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
 import { useReadState } from "../../api/page-error";
+import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
 import { actNotReadBack, noteAct } from "../../api/query-client";
 import type { Comment, MyReplyRow } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";

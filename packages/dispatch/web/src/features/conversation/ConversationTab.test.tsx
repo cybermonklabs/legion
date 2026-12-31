@@ -15,8 +15,8 @@ import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-cons
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import {
   type MutationKey,
-  onlineManager,
   notifyManager,
+  onlineManager,
   QueryClientProvider,
   useQuery,
 } from "@tanstack/react-query";
@@ -2405,7 +2405,6 @@ const readCounts = (): Record<string, number> =>
       (api[list] as Mock<() => unknown>).mock.calls.length,
     ])
   );
-
 
 test.each(CONVERSATION_READS)(
   "a first read of the $what that failed keeps its line and the focus while its Retry reads them alone again",

@@ -301,19 +301,19 @@ test.each([
       .mockResolvedValueOnce(machineRecord())
       .mockReturnValue(read.promise);
     const logins = spyOn(api, "getMachineLogins").mockResolvedValueOnce([
-        {
-          approved_by: "ada@example.com",
-          credential_id: "cred-devbox",
-          dispatch_scopes: null,
-          expired: false,
-          expires_at: "2026-10-10T12:00:00Z",
-          host: "devbox.example.com",
-          issued_at: "2026-10-03T12:00:00Z",
-          person: null,
-          reason: "",
-          service: null,
-          subject: null,
-        },
+      {
+        approved_by: "ada@example.com",
+        credential_id: "cred-devbox",
+        dispatch_scopes: null,
+        expired: false,
+        expires_at: "2026-10-10T12:00:00Z",
+        host: "devbox.example.com",
+        issued_at: "2026-10-03T12:00:00Z",
+        person: null,
+        reason: "",
+        service: null,
+        subject: null,
+      },
     ]);
     const approve = spyOn(api, "approveCredentialRecord").mockReturnValue(decision.promise);
     const denial = Promise.withResolvers<never>();
