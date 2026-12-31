@@ -295,10 +295,12 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The durable reader acknowledges without a judgment what it hands no session: the delivery exceptions, every `notifications.legion.` subject but a project's controller notice lane, every `private.` subject, and the lanes that only the listener or another reader of its own reads (`bus.ListenerOwnLaneOf`, `bus.IsReaderOwnLane`).
   With the switch on, the send and publish routes answer `400` before storing, waking or handing over any request that the source rule would refuse.
   The answer names `source` or `source_session`, its value and what to send instead: source `agent` or none, and a session's id or no `source_session`.
+  The endpoint `sends_resolve` judges the subject that Dispatch names, and answers `bad_request` before it wakes or hands over.
   The send route judges the subject it would store on; the publish route judges its requested topic, including Dispatch's messages to a role.
   So it also refuses a Dispatch message that the role service hands to a listener (`rolePass.publish`), since `dispatch` may not publish on a role's topic.
   Turn the switch on for a stack only once that hand-over carries its send subject as the origin.
-  A topic that no reader hands to a session keeps the route's existing source restriction, and source `envoy` is refused on every topic.
+  A delivery exception and a `notifications.legion.` topic other than a project's controller notice lane keep the route's existing source restriction, and source `envoy` is refused there too.
+  On a topic under `notifications.team.program.` the publish route gives its own refusal, not the rule's: the rule's answer advises source `agent`, which may not publish there either (`native.PublisherSourceAllowed`).
   The first judgment reads the exact `source` field and calls `native.PublisherSourceAllowed`.
   Dispatch and the Legion daemon each have a row for `notifications.envoy.github_rate.`, which a session can follow even though it is absent from the listener's default filters.
   Repeated or case-variant `source` keys count as `forged_source`; repeated or case-variant `topic` keys count as `topic_mismatch` where the topic is checked.
@@ -319,11 +321,11 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Agent subjects agree by session, and by project when both name one; every other pair must be equal word for word.
   The stored subject alone chooses the role, never an envelope's `role` mark: `copyrules.ReadStoredFrame` refuses a marked copy on a role, agent or team subject as `forged_topic`, and on every other compared subject, such as a Legion project's controller lane, the relay takes no role from the mark or the envelope's `topic`; the session gets the stored message with both as they stand.
   Publisher subjects, the four per-session forms, listener-owned lanes and the three-token agent form are exempt from the comparison, so forwards and subagent mail retain their intended routing.
-  Neither `TopicForms` nor `LegacyTwin` decides this comparison.
+  `copyrules.TopicNamesSubject` makes this comparison, by the functions that `copyrules.ReadStoredFrame` uses.
   A refusal by a reader reaches no host, holder or daemon: it is acknowledged, logged at INFO with the claimed source and `source_session`, stored subject, publication, session or role and the path that refused it, and counted on `envoy_source_messages_refused_total{reason,source,path}` (`path` one of `relay`, `durable`, `lane`, `drain`, `takeover`, `handover`; core delivery counts as `lane`).
   The line names a copy without a `Nats-Msg-Id`, or one stored under a keyed id, by its stream position, and leaves the publication empty where the copy has no position, as on core delivery of a role lane, or the stream's id cannot be read.
   A copy failing both counts only as `forged_source`; an otherwise valid source with a different stored destination counts as `topic_mismatch`, and an unknown source counts as `other`.
-  Each reader judges the copy it reads and counts its own refusal, so one publication may count more than once: compare a count only within one path, and across paths ask only whether it is zero.
+  Each reader judges the copy it reads and counts its own refusal, and counts it again where the acknowledgement failed and the copy comes again, so one publication may count more than once: compare a count only within one path, and across paths ask only whether it is zero.
   A publisher copy that fits only without its origin header ends as a copy too large for its origin header, never as a headerless forward.
   A route's `400` is not a reader's refusal and increments none of that counter.
   Set the variable to `false` or remove it and restart the listener to turn both checks and the publisher-header size rule off.
@@ -1768,8 +1770,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A follow of the receipt counts there only where it was made before the reference was stored.
   The reference is also stored under a repository's former name, but the receipt only under its current one, so a follow of the former name's whole CI lane takes no receipt.
   The relay asks the same once the copy's body is gone (`sessionRelays.resolveCICopy`): where the receipt stands, it withholds the reference, and any other session gets the message without its body (`contracts.GitHubCICopyWithoutBody`).
-  With the source rule on, a stored copy that the rule refuses ends there, and no session gets it without its body.
   That message has the copy's own source, event id and dedupe key, so a host that has handled the whole copy knows it as the same message.
+  With the source rule on, a stored copy that the rule refuses ends there, and no session gets it without its body.
 
 The session relay also uses this bus proof for a CI-copy reference whose exact GET on `ENVOY_CI_COPIES` answers not-found.
 The proof names that copy stream and the epoch recorded in the reference.
