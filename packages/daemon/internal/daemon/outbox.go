@@ -3377,7 +3377,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return err
 			}
 		}
-		if found && machine.Claim().Tree != issue.Tree && (payload.RetryFailedLaunch == nil || machine.Claim().Tree == issue.Key) {
+		if found && machine.Claim().Tree != issue.Tree && payload.RetryFailedLaunch == nil {
 			if err := machine.Retree(ctx, issue.Tree); err != nil {
 				return err
 			}
