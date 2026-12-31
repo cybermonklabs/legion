@@ -13,8 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func outboxInboxServer(t *testing.T, machine string, withRow bool) (*testnats.Granted, string, func(withRow bool)) {
@@ -51,14 +51,14 @@ func outboxInboxServer(t *testing.T, machine string, withRow bool) (*testnats.Gr
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.AddStream(&natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: natsgo.MemoryStorage}); err != nil {
+	if _, err := js.AddStream(&natsgo.StreamConfig{Name: testnatsstream.NotificationsStream, Subjects: []string{"notifications.>"}, Storage: natsgo.MemoryStorage}); err != nil {
 		t.Fatal(err)
 	}
-	bustest.SetStreamAllowsBatches(t, admin, true)
+	envoybustest.SetStreamAllowsBatches(t, admin, true)
 	return server, seed, func(withRow bool) { server.Regrant(t, grant(withRow)) }
 }
 
-func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...bus.ConnectOption) *bus.ReplyPath {
+func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...envoybustest.ConnectOption) *envoybustest.ReplyPath {
 	t.Helper()
 	path, err := dialOutbox([]string{url}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), natsgrant.DispatchOutboxInbox(machine), nil, extra...)
 	if err != nil {
@@ -68,13 +68,13 @@ func dialOutboxAs(t *testing.T, url, seed, machine string, extra ...bus.ConnectO
 	return path
 }
 
-func sharedClientAs(t *testing.T, url, seed string) *bus.Client {
+func sharedClientAs(t *testing.T, url, seed string) *envoybustest.Client {
 	t.Helper()
 	options, err := serverClient(t.Name()+"/dispatch", testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := bus.Connect([]string{url}, options...)
+	client, err := envoybustest.Connect([]string{url}, options...)
 	if err != nil {
 		t.Fatalf("connect Dispatch's shared client: %v", err)
 	}
@@ -94,18 +94,18 @@ func (p probeStarts) await(t *testing.T, n int, what string) {
 	}
 }
 
-func awaitReplyPath(t *testing.T, path *bus.ReplyPath, what string, holds func(status bus.ReplyPathStatus, fence bool) bool) bus.ReplyPathStatus {
+func awaitReplyPath(t *testing.T, path *envoybustest.ReplyPath, what string, holds func(status envoybustest.ReplyPathStatus, fence bool) bool) envoybustest.ReplyPathStatus {
 	t.Helper()
-	return testwait.UntilChanged(t, what, func() (bus.ReplyPathStatus, bool, <-chan struct{}) {
+	return testwait.UntilChanged(t, what, func() (envoybustest.ReplyPathStatus, bool, <-chan struct{}) {
 		changed := path.ConnectionChanged()
 		status := path.Status()
 		return status, holds(status, path.Connected()), changed
 	})
 }
 
-func confirmedAndOpen(status bus.ReplyPathStatus, fence bool) bool {
-	_, confirmed := status.Settled.(bus.ConfirmedOutcome)
-	return confirmed && status.State == bus.ReplyConfirmed && fence
+func confirmedAndOpen(status envoybustest.ReplyPathStatus, fence bool) bool {
+	_, confirmed := status.Settled.(envoybustest.ConfirmedOutcome)
+	return confirmed && status.State == envoybustest.ReplyConfirmed && fence
 }
 
 func seedIssues(t *testing.T, database *store.Store, statements ...string) {
@@ -213,7 +213,7 @@ func healthOf(t *testing.T, database *store.Store, outbox outboxStatus) (int, ma
 	return code, health
 }
 
-func outboxRefusalProbes(t *testing.T, database *store.Store, path *bus.ReplyPath, inbox string) []func() error {
+func outboxRefusalProbes(t *testing.T, database *store.Store, path *envoybustest.ReplyPath, inbox string) []func() error {
 	t.Helper()
 	deadline := clock.DeadlineAt(testwait.GiveUpAt(t))
 	return []func() error{
@@ -237,19 +237,19 @@ func outboxRefusalProbes(t *testing.T, database *store.Store, path *bus.ReplyPat
 	}
 }
 
-func requireOutboxRefused(t *testing.T, database *store.Store, path *bus.ReplyPath, inbox string) {
+func requireOutboxRefused(t *testing.T, database *store.Store, path *envoybustest.ReplyPath, inbox string) {
 	t.Helper()
 	for _, probe := range outboxRefusalProbes(t, database, path, inbox) {
 		if err := probe(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, refused := path.Status().Settled.(bus.RefusedOutcome); !refused || path.Connected() {
+	if _, refused := path.Status().Settled.(envoybustest.RefusedOutcome); !refused || path.Connected() {
 		t.Fatalf("the outbox's reply path reads %+v with its fence open %t while its inbox is refused, want RefusedOutcome and the fence shut", path.Status(), path.Connected())
 	}
 }
 
-func requireOutboxReady(t *testing.T, database *store.Store, path *bus.ReplyPath, when string) map[string]any {
+func requireOutboxReady(t *testing.T, database *store.Store, path *envoybustest.ReplyPath, when string) map[string]any {
 	t.Helper()
 	code, health := healthOf(t, database, path)
 	if code != http.StatusOK || health["ok"] != true || health["outbox_inbox_refused"] != nil {
@@ -327,13 +327,13 @@ func streamBySubject(t *testing.T, adminURL string) map[string][]string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	bySubject := map[string][]string{}
 	for seq := info.State.FirstSeq; info.State.Msgs > 0 && seq <= info.State.LastSeq; seq++ {
-		msg, err := js.GetMsg(bus.Stream, seq)
+		msg, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
 		if err != nil {
 			t.Fatalf("read stored message %d: %v", seq, err)
 		}

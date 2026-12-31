@@ -13,7 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func countedProbes(hooks bus.ReplyPathHooks) (probeStarts, bus.ConnectOption) {
+func countedProbes(hooks envoybustest.ReplyPathHooks) (probeStarts, envoybustest.ConnectOption) {
 	started := make(probeStarts, 16)
 	hooks.ConfirmationStarts = func() {
 		select {
@@ -32,7 +32,7 @@ func countedProbes(hooks bus.ReplyPathHooks) (probeStarts, bus.ConnectOption) {
 		default:
 		}
 	}
-	return started, bus.WithReplyPathHooks(hooks)
+	return started, envoybustest.WithReplyPathHooks(hooks)
 }
 
 // Dispatch fails closed when the server refuses its outbox's inbox. On a server that enforces a
@@ -52,7 +52,7 @@ func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
 	t.Run("another machine id", func(t *testing.T) {
 		t.Parallel()
 		server, seed, _ := outboxInboxServer(t, machine, true)
-		probes, counted := countedProbes(bus.ReplyPathHooks{})
+		probes, counted := countedProbes(envoybustest.ReplyPathHooks{})
 		path := dialOutboxAs(t, server.URL(), seed, "another-machine", counted)
 		inbox, database := natsgrant.DispatchOutboxInbox("another-machine"), storetest.Open(t)
 		requireOutboxRefused(t, database, path, inbox)
@@ -68,7 +68,7 @@ func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
 			t.Fatal(err)
 		}
 		connections := make(chan *natsgo.Conn, 1)
-		path := dialOutboxAs(t, hold.URL(), seed, machine, bus.WithCredential(handingOver(credential, connections), nil))
+		path := dialOutboxAs(t, hold.URL(), seed, machine, envoybustest.WithCredential(handingOver(credential, connections), nil))
 		handshake := testwait.Receive(t, "the outbox's connection", connections).Opts.Timeout
 		t.Cleanup(hold.Release)
 		inbox, database := natsgrant.DispatchOutboxInbox(machine), storetest.Open(t)
@@ -89,13 +89,13 @@ func TestTheOutboxSendsNothingWhileItsInboxIsRefused(t *testing.T) {
 
 	server, seed, regrant := outboxInboxServer(t, machine, false)
 	proxy := testnats.StartProxy(t, server.URL())
-	probes, counted := countedProbes(bus.ReplyPathHooks{})
+	probes, counted := countedProbes(envoybustest.ReplyPathHooks{})
 	path := dialOutboxAs(t, proxy.URL(), seed, machine, counted)
 	inbox := natsgrant.DispatchOutboxInbox(machine)
 	database, broker := storetest.Open(t), events.NewBroker()
 	requireOutboxRefused(t, database, path, inbox)
 	proxy.Cut()
-	awaitReplyPath(t, path, "the refused connection lost", func(status bus.ReplyPathStatus, _ bool) bool { return !status.Up })
+	awaitReplyPath(t, path, "the refused connection lost", func(status envoybustest.ReplyPathStatus, _ bool) bool { return !status.Up })
 	requireOutboxRefused(t, database, path, inbox)
 	proxy.Restore()
 
@@ -136,7 +136,7 @@ func TestALostOutboxConnectionLeavesDispatchReady(t *testing.T) {
 	server, seed, _ := outboxInboxServer(t, machine, true)
 	proxy := testnats.StartProxy(t, server.URL())
 	armed := make(chan func(), 1)
-	path := dialOutboxAs(t, proxy.URL(), seed, machine, bus.WithReplyPathHooks(bus.ReplyPathHooks{ConfirmationStarts: func() {
+	path := dialOutboxAs(t, proxy.URL(), seed, machine, envoybustest.WithReplyPathHooks(envoybustest.ReplyPathHooks{ConfirmationStarts: func() {
 		select {
 		case freeze := <-armed:
 			freeze()
@@ -153,7 +153,7 @@ func TestALostOutboxConnectionLeavesDispatchReady(t *testing.T) {
 	runOutboxOn(t, path, sharedClientAs(t, server.URL(), seed), database, broker, 200)
 
 	proxy.Cut()
-	awaitReplyPath(t, path, "the reply path's connection lost", func(status bus.ReplyPathStatus, _ bool) bool { return !status.Up })
+	awaitReplyPath(t, path, "the reply path's connection lost", func(status envoybustest.ReplyPathStatus, _ bool) bool { return !status.Up })
 	if health := requireOutboxReady(t, database, path, "after a cut of the reply path's connection"); health["outbox_nats"] != false {
 		t.Fatalf("/healthz after a cut of the reply path's connection = %v, want outbox_nats false", health)
 	}
@@ -167,8 +167,8 @@ func TestALostOutboxConnectionLeavesDispatchReady(t *testing.T) {
 	}
 	proxy.Restore()
 	testwait.Receive(t, "the new life's first probe, the server's replies frozen as it starts", frozen)
-	awaitReplyPath(t, path, "the new life's probe sent and unanswered", func(status bus.ReplyPathStatus, _ bool) bool {
-		return status.Up && status.State == bus.ReplyPending
+	awaitReplyPath(t, path, "the new life's probe sent and unanswered", func(status envoybustest.ReplyPathStatus, _ bool) bool {
+		return status.Up && status.State == envoybustest.ReplyPending
 	})
 	health := requireOutboxReady(t, database, path, "while the new life's probe is unanswered")
 	if health["outbox_nats"] != true || health["outbox_inbox"] != "pending" {
@@ -194,15 +194,15 @@ func TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, machine string
-		withdraw      func(t *testing.T, proxy *testnats.Proxy, path *bus.ReplyPath, regrant func(withRow bool))
+		withdraw      func(t *testing.T, proxy *testnats.Proxy, path *envoybustest.ReplyPath, regrant func(withRow bool))
 	}{
-		{"the connection kept", "outbox-withdrawn-kept", func(_ *testing.T, _ *testnats.Proxy, _ *bus.ReplyPath, regrant func(withRow bool)) {
+		{"the connection kept", "outbox-withdrawn-kept", func(_ *testing.T, _ *testnats.Proxy, _ *envoybustest.ReplyPath, regrant func(withRow bool)) {
 			regrant(false)
 		}},
-		{"a reconnect", "outbox-withdrawn-reconnect", func(t *testing.T, proxy *testnats.Proxy, path *bus.ReplyPath, regrant func(withRow bool)) {
+		{"a reconnect", "outbox-withdrawn-reconnect", func(t *testing.T, proxy *testnats.Proxy, path *envoybustest.ReplyPath, regrant func(withRow bool)) {
 			t.Helper()
 			proxy.Cut()
-			awaitReplyPath(t, path, "the reply path's connection lost", func(status bus.ReplyPathStatus, _ bool) bool { return !status.Up })
+			awaitReplyPath(t, path, "the reply path's connection lost", func(status envoybustest.ReplyPathStatus, _ bool) bool { return !status.Up })
 			regrant(false)
 			proxy.Restore()
 		}},
@@ -212,8 +212,8 @@ func TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone(t *testing.T) {
 			server, seed, regrant := outboxInboxServer(t, row.machine, true)
 			proxy := testnats.StartProxy(t, server.URL())
 			var lines logtest.Buffer
-			probes, counted := countedProbes(bus.ReplyPathHooks{})
-			path := dialOutboxAs(t, proxy.URL(), seed, row.machine, counted, bus.WithLogger(slog.New(slog.NewTextHandler(&lines, nil))))
+			probes, counted := countedProbes(envoybustest.ReplyPathHooks{})
+			path := dialOutboxAs(t, proxy.URL(), seed, row.machine, counted, envoybustest.WithLogger(slog.New(slog.NewTextHandler(&lines, nil))))
 			database, broker := storetest.Open(t), events.NewBroker()
 			seedIssues(t, database,
 				`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
@@ -226,8 +226,8 @@ func TestAGrantWithdrawnFromARunningDispatchStopsItsOutboxAlone(t *testing.T) {
 			testwait.Until(t, "every event sent before the withdrawal", func() (int, bool) { left := unsentEvents(t, database); return left, left == 0 })
 
 			row.withdraw(t, proxy, path, regrant)
-			awaitReplyPath(t, path, "the reply path refused", func(status bus.ReplyPathStatus, fence bool) bool {
-				return status.State == bus.ReplyRefused && !fence
+			awaitReplyPath(t, path, "the reply path refused", func(status envoybustest.ReplyPathStatus, fence bool) bool {
+				return status.State == envoybustest.ReplyRefused && !fence
 			})
 			meanwhile := laneEvents("T-1", "meanwhile", 5)
 			appendEvents(t, database, broker, meanwhile)
@@ -290,7 +290,7 @@ func TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady(t *testing.T) {
 		}
 		process := startDispatchProcessWith(t, storetest.Open(t).Pool.Config().ConnString(), dispatchOptions{
 			NATSURL: server.URL(), SkipProvision: true,
-			Env: map[string]string{machineIDSetting: quoted, bus.NkeySeedEnvVar: seed},
+			Env: map[string]string{machineIDSetting: quoted, natscred.NkeySeedEnvVar: seed},
 		})
 		process.WaitExit(t, "its boot under a machine id holding a quote")
 		if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.loggedLine(logLine("dispatch: resolve boot config").holding("error", machineIDSetting)) ||
@@ -305,14 +305,14 @@ func TestAStartingDispatchWhoseInboxIsRefusedNeverAnswersReady(t *testing.T) {
 	held := make(chan struct{})
 	release := sync.OnceFunc(func() { close(held) })
 	t.Cleanup(release)
-	probes, counted := countedProbes(bus.ReplyPathHooks{RefusalsHeld: held})
+	probes, counted := countedProbes(envoybustest.ReplyPathHooks{RefusalsHeld: held})
 	path := dialOutboxAs(t, server.URL(), seed, machine, counted)
 	inbox := natsgrant.DispatchOutboxInbox(machine)
 	requireOutboxRefused(t, database, path, inbox)
 	item := contracts.Envelope{EventID: "refused-start", DedupeKey: "refused-start", Source: "dispatch", SourceEventID: "refused-start",
 		Topic: contracts.LegacyDispatchIssueSubject("T-1", "message.created"), Payload: `{}`}
-	if err := testwait.Receive(t, "a window send while the inbox is refused", path.WindowUntil(nil).PublishAsync(item)); !errors.Is(err, bus.ErrReplyPathShut) {
-		t.Fatalf("a window send while the inbox is refused = %v, want %v", err, bus.ErrReplyPathShut)
+	if err := testwait.Receive(t, "a window send while the inbox is refused", path.WindowUntil(nil).PublishAsync(item)); !errors.Is(err, envoybustest.ErrReplyPathShut) {
+		t.Fatalf("a window send while the inbox is refused = %v, want %v", err, envoybustest.ErrReplyPathShut)
 	}
 	if stored := streamBySubject(t, server.AdminURL); len(stored) != 0 {
 		t.Fatalf("the stream holds %v after the fence refused the send, want nothing", stored)
