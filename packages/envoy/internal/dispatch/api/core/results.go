@@ -228,8 +228,6 @@ func (s *Server) prepareIssueChecks(
 			return preparedIssueChecks{}, err
 		}
 		reader.headCI = headCI
-	}
-	if !atCut {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
 				return preparedIssueChecks{}, err
@@ -251,9 +249,9 @@ func (s *Server) prepareIssueChecks(
 		check := &checks[index]
 		if atCut {
 			body.ciAtCut[index] = ValidCICheck(*check, HasOrdinaryResult(check.Results))
-		}
-		if view.Standing && atCut {
-			keepResultsThatMayStand(check)
+			if view.Standing {
+				keepResultsThatMayStand(check)
+			}
 		} else if view.Standing {
 			keepStandingResults(check)
 		}
