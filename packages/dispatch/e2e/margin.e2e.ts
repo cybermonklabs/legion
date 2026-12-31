@@ -1314,50 +1314,54 @@ test("a browser reconnecting after an accept keeps the accepted text", async ({ 
   }
 });
 
-// SLOW(>=2s): a spec with a suggestion seeded, its document opened, and another reader's rejection
-// written through the API before the press.
-test("an Accept refused in the margin is said on its card while Resolved is folded", async ({
-  browser,
-}) => {
-  await createProject({ key: "SUGG", name: "Suggestion cards" });
-  const issue = await createIssue({
-    project: "SUGG",
-    spec: initialMarkdown,
-    title: "Decided by someone else",
-  });
-  const suggestion = await createComment(issue.key, {
-    anchor: { artifact: "spec", quote: "brown" },
-    body: "Suggested replacement.",
-    suggestion: { replace_with: "red" },
-  });
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.routeWebSocket(isLiveSocketUrl, (route) =>
-      route.close({ code: 1011, reason: "this row reads no live event" })
-    );
-    await page.goto(`/issues/${issue.key}/spec`);
-    const card = marginCard(page, suggestion.id);
-    const accept = card.getByRole("button", { name: "Accept suggestion" });
-    await expect(accept).toBeVisible();
-    await rejectSuggestion(suggestion.id, { login: "bob" });
+for (const { name, press } of [
+  { name: "the mouse", press: (accept: Locator) => accept.click() },
+  { name: "Enter", press: (accept: Locator) => accept.press("Enter") },
+]) {
+  // SLOW(>=2s): a spec with a suggestion seeded, its document opened, and another reader's rejection
+  // written through the API before the press.
+  test(`an Accept pressed with ${name} and refused in the margin is said on its card while Resolved is folded`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "SUGG", name: "Suggestion cards" });
+    const issue = await createIssue({
+      project: "SUGG",
+      spec: initialMarkdown,
+      title: "Decided by someone else",
+    });
+    const suggestion = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote: "brown" },
+      body: "Suggested replacement.",
+      suggestion: { replace_with: "red" },
+    });
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.routeWebSocket(isLiveSocketUrl, (route) =>
+        route.close({ code: 1011, reason: "this row reads no live event" })
+      );
+      await page.goto(`/issues/${issue.key}/spec`);
+      const card = marginCard(page, suggestion.id);
+      const accept = card.getByRole("button", { name: "Accept suggestion" });
+      await expect(accept).toBeVisible();
+      await rejectSuggestion(suggestion.id, { login: "bob" });
 
-    await accept.focus();
-    await page.keyboard.press("Enter");
-    await expect(
-      page.getByTestId("margin-sheet").getByRole("button", { name: "Resolved (1)" })
-    ).toHaveAttribute("aria-expanded", "false");
-    await expect(
-      card.getByRole("alert"),
-      "the refusal is in sight with Resolved folded"
-    ).toBeVisible();
-    await expect(card).toContainText("This suggestion was already decided.");
-    await expect(accept).toHaveCount(0);
-    await expect(card, "the focus follows the card under Resolved").toBeFocused();
-  } finally {
-    await alice.close();
-  }
-});
+      await press(accept);
+      await expect(
+        page.getByTestId("margin-sheet").getByRole("button", { name: "Resolved (1)" })
+      ).toHaveAttribute("aria-expanded", "false");
+      await expect(
+        card.getByRole("alert"),
+        "the refusal is in sight with Resolved folded"
+      ).toBeVisible();
+      await expect(card).toContainText("This suggestion was already decided.");
+      await expect(accept).toHaveCount(0);
+      await expect(card, "the focus follows the card under Resolved").toBeFocused();
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 for (const { decided, name } of [
   { decided: true, name: "someone else decided goes under Resolved" },
@@ -1368,6 +1372,7 @@ for (const { decided, name } of [
     browser,
   }) => {
     await createProject({ key: "SUGG", name: "Suggestion cards" });
+    const refusal = Promise.withResolvers<void>();
     const parts = [..."ABCDEFGHIJ"].map((letter) => `Part ${letter}`);
     const issue = await createIssue({
       project: "SUGG",
@@ -1379,18 +1384,19 @@ for (const { decided, name } of [
       body: "Settled long ago.",
     });
     await resolveComment(done.id);
-    for (const part of parts) {
-      if (part === "Part E") continue;
-      await createComment(issue.key, {
+    const comment = (part: string) =>
+      createComment(issue.key, {
         anchor: { artifact: "spec", quote: part },
         body: `About ${part}.`,
       });
-    }
+    await comment("Part A");
     const suggestion = await createComment(issue.key, {
-      anchor: { artifact: "spec", quote: "Part E" },
+      anchor: { artifact: "spec", quote: "Part B" },
       body: "Suggested replacement.",
-      suggestion: { replace_with: "Step E" },
+      suggestion: { replace_with: "Step B" },
     });
+    const next = await comment("Part C");
+    for (const part of parts.slice(3)) await comment(part);
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
@@ -1398,6 +1404,12 @@ for (const { decided, name } of [
       await page.routeWebSocket(isLiveSocketUrl, (route) =>
         route.close({ code: 1011, reason: "this row reads no live event" })
       );
+      if (!decided) {
+        await page.route(`**/api/v*/comments/${suggestion.id}/accept`, async (route) => {
+          await refusal.promise;
+          await route.fulfill({ json: { code: "FORBIDDEN", error: "not allowed" }, status: 403 });
+        });
+      }
       await page.goto(`/issues/${issue.key}/spec`);
       const card = marginCard(page, suggestion.id);
       const accept = card.getByRole("button", { name: "Accept suggestion" });
@@ -1409,19 +1421,24 @@ for (const { decided, name } of [
       const resolved = page.getByRole("region", { name: "Resolved" });
       await expect(marginCard(page, done.id)).toBeVisible();
       if (decided) await rejectSuggestion(suggestion.id, { login: "bob" });
-      else {
-        await page.route(`**/api/v*/comments/${suggestion.id}/accept`, (route) =>
-          route.fulfill({ json: { code: "FORBIDDEN", error: "not allowed" }, status: 403 })
-        );
-      }
 
       await accept.focus();
       await page.keyboard.press("Enter");
+      if (!decided) {
+        await expect(resolved.locator(card)).toBeFocused();
+        await expect(card, "the whole card is in the window").toBeInViewport({ ratio: 1 });
+        await expect(
+          marginCard(page, next.id),
+          "the place at its text is out of the window"
+        ).not.toBeInViewport();
+        refusal.resolve();
+      }
       await expect(card.getByRole("alert")).toBeVisible();
       await expect(resolved.locator(card)).toHaveCount(decided ? 1 : 0);
       await expect(card).toBeFocused();
       await expect(card, "the whole card is in the window").toBeInViewport({ ratio: 1 });
     } finally {
+      refusal.resolve();
       await alice.close();
     }
   });
