@@ -59,24 +59,25 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 }
 
 type givenVersion struct {
-	issue      *record.Issue
-	recorded   bool
-	released   bool
-	stored     *record.StoredPlan
-	changed    []string
-	textOnly   []string
-	taskDiff   plan.TaskChanges
-	source     string
-	taken      bool
-	passedOver *record.PlanVersion
-	unread     bool
-	version    record.PlanVersion
-	tasks      []record.PlanTask
-	steps      []record.PlanStep
+	issue       *record.Issue
+	recorded    bool
+	released    bool
+	stored      *record.StoredPlan
+	changed     []string
+	textOnly    []string
+	nextAttempt []string
+	taskDiff    plan.TaskChanges
+	source      string
+	taken       bool
+	passedOver  *record.PlanVersion
+	unread      bool
+	version     record.PlanVersion
+	tasks       []record.PlanTask
+	steps       []record.PlanStep
 }
 
 func (g givenVersion) retextsAlone() bool {
-	return g.stored != nil && len(g.changed) == 0 && len(g.textOnly) > 0
+	return g.stored != nil && len(g.changed) == 0 && len(g.nextAttempt) == 0 && len(g.textOnly) > 0
 }
 
 func (g givenVersion) retakesDefault() bool {

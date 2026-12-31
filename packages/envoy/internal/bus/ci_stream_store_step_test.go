@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -91,7 +92,8 @@ func TestAnUnansweredReadOfTheCICopyStreamInAStoreAsksAgainOnceAndEndsAtAPublish
 }
 
 // A copy of the CI copy stream that is behind answers while its group has no leader; a store's read
-// of the stream's state refuses that answer and takes the leader's, with one STREAM.INFO per read.
+// of the stream's state refuses that answer and asks again, taking the leader's, and a read that only
+// the copy answers fails with ErrNotFromLeader once its second of questions (LeaderAsks) is spent.
 // Mutant: CIStreamInfoWithin skips the leader check (the behind answer's last sequence 1 is taken).
 func TestTheCICopyStreamStateOfAStoreTakesOnlyTheLeadersAnswer(t *testing.T) {
 	t.Parallel()
@@ -136,13 +138,17 @@ func TestTheCICopyStreamStateOfAStoreTakesOnlyTheLeadersAnswer(t *testing.T) {
 	}
 	t.Cleanup(func() { closeClient(t, client) })
 	relay.Misdirect(0, 1, behindSubject)
-	if state, err := client.CIStreamInfoWithin(t.Context(), ciCopyStream); !errors.Is(err, ErrNotFromLeader) {
-		t.Fatalf("the read answered by a copy with no leader = %+v, %v; want ErrNotFromLeader", state, err)
-	}
 	if state, err := client.CIStreamInfoWithin(t.Context(), ciCopyStream); err != nil || state.LastSeq != 2 {
-		t.Fatalf("the read answered by the leader = %+v, %v; want last sequence 2", state, err)
+		t.Fatalf("the read first answered by a copy with no leader = %+v, %v; want the leader's last sequence 2", state, err)
 	}
 	if sent := relay.Sent(); sent != 2 {
-		t.Fatalf("the two reads sent %d STREAM.INFO requests, want 2", sent)
+		t.Fatalf("the read sent %d STREAM.INFO requests, want 2: one the copy answered and one the leader answered", sent)
+	}
+	relay.Misdirect(0, math.MaxInt, behindSubject)
+	if state, err := client.CIStreamInfoWithin(t.Context(), ciCopyStream); !errors.Is(err, ErrNotFromLeader) {
+		t.Fatalf("the read that only a copy with no leader answers = %+v, %v; want ErrNotFromLeader", state, err)
+	}
+	if sent := relay.Sent(); sent < 2 {
+		t.Fatalf("the read that only a copy with no leader answers sent %d STREAM.INFO requests, want it to ask again", sent)
 	}
 }

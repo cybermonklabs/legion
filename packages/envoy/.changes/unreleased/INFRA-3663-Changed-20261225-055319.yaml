@@ -70,7 +70,8 @@ body: |-
   before the latest activation on, keeps every range under that activation from covering, and
   Dispatch logs it. A record read takes its facts and receipt debts from one snapshot, and the
   lane gap rule reads a status's `known_at`: the latest of GitHub's `created_at` of a status the
-  record took and the start of a successful read whose answer held the context at the held status
+  record took, counted 5 seconds early (`mergewindow.GitHubClockSkew`, since the gap's end is on
+  Dispatch's clock and GitHub's clock can run ahead of it), and the start of a successful read whose answer held the context at the held status
   or a newer one, which belongs to the status the record holds, so a status that replaces the held
   one takes its own creation time and a later lane gap marks it again; the record keeps the version
   `known_at` was proved for (`known_status_created_at`, `known_status_id`) and reads it only while that status
