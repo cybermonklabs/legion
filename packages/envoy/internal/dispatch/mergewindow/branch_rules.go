@@ -191,7 +191,7 @@ func (e *Evaluator) recordBranchRules(ctx context.Context, repo, branch string, 
 		)
 		update merge_window_repositories set required_checks = $3, required_check_apps = $4::jsonb, merge_queue = $5,
 			required_approving_review_count = $6, require_code_owner_review = $7, require_last_push_approval = $8,
-			required_review_thread_resolution = $9, required_reviewers = $10, reviews_read = settled.rules_read
+			required_review_thread_resolution = $9, required_reviewers = $10, reviews_read = settled.rules_read or true
 		from settled
 		where repo = lower($1) and default_branch = $2
 			and (required_checks, required_check_apps, merge_queue, required_approving_review_count, require_code_owner_review,
