@@ -28,7 +28,10 @@ func (e *Engine) startCurrentStep(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return err
 	}
-	_, err = e.StartStep(ctx, tx, issue, s.Task(), role, record.PhaseRow{}, "", false, "", record.ObligationRef{}, 0, time.Time{}, false)
+	started, err := e.StartStep(ctx, tx, issue, s.Task(), role, record.PhaseRow{}, "", false, "", record.ObligationRef{}, 0, time.Time{}, false)
+	if err == nil && !started {
+		return fmt.Errorf("the %s step of %s cannot start", role, issue.Key)
+	}
 	return err
 }
 
