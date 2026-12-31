@@ -141,18 +141,22 @@ func TestAHandoverThatWentBackHoldsTheMailboxUntilFanoutPassesIt(t *testing.T) {
 func TestHandledElsewhereNamesWhatOthersCouldHaveDone(t *testing.T) {
 	for _, tc := range []struct {
 		seq, place, unseen, before uint64
-		own, woke, daemon, told    bool
+		own, daemon, told          bool
 		want                       string
 	}{
-		{5, 7, 5, 0, true, true, false, false, "maybe"}, {6, 7, 5, 0, true, true, false, false, "yes"}, {8, 7, 5, 0, true, true, false, false, "no"},
-		{6, 7, 5, 10, true, true, false, false, "maybe"},
-		{5, 7, 5, 10, true, true, false, false, "maybe"}, {5, 7, 5, 10, false, false, false, false, "maybe"}, {5, 7, 5, 10, true, false, false, false, "no"},
-		{5, 7, 5, 10, true, true, true, false, ""},
-		{6, 7, 5, 0, false, false, false, false, "no"}, {5, 7, 5, 0, true, false, false, false, "no"},
-		{6, 7, 5, 0, true, true, false, true, "maybe"}, {8, 7, 5, 0, true, true, false, true, "no"},
-		{6, 7, 5, 0, false, false, false, true, "no"}, {6, 7, 5, 0, true, true, true, true, ""},
+		{5, 7, 5, 0, true, false, false, "maybe"}, {6, 7, 5, 0, true, false, false, "yes"}, {8, 7, 5, 0, true, false, false, "no"},
+		{6, 7, 5, 10, true, false, false, "maybe"},
+		{5, 7, 5, 10, true, false, false, "maybe"}, {5, 7, 5, 10, false, false, false, "maybe"}, {5, 0, 5, 10, true, false, false, "no"},
+		{5, 7, 5, 10, true, true, false, ""},
+		{6, 7, 5, 0, false, false, false, "no"}, {5, 0, 5, 0, true, false, false, "no"},
+		{6, 7, 5, 0, true, false, true, "maybe"}, {8, 7, 5, 0, true, false, true, "no"},
+		{6, 7, 5, 0, false, false, true, "no"}, {6, 7, 5, 0, true, true, true, ""},
 	} {
-		if got := HandledElsewhere(tc.seq, tc.place, tc.unseen, tc.before, tc.own, tc.woke, tc.daemon, tc.told); got != tc.want {
+		record := MailboxNumbers{MailboxID: "m", OthersPlace: Position{Seq: tc.place}, OthersPassedUnseen: &UnseenCopy{Seq: tc.unseen}, MaybeUpTo: MailboxSeq{"m", tc.before}}
+		if tc.told {
+			record.NotedLost = []NumberRange{{tc.seq, tc.seq}}
+		}
+		if got := HandledElsewhere(record, tc.seq, tc.own, tc.daemon); got != tc.want {
 			t.Fatalf("%+v: %q", tc, got)
 		}
 	}

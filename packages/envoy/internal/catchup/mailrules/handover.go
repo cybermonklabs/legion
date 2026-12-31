@@ -161,19 +161,22 @@ func MailboxFinished(f MailboxFinishFacts) bool {
 	return true
 }
 
-// HandledElsewhere never attributes a daemon instruction to another host. toldMissing says that NotedLost has seq: whoever
-// has passed it may never have got its copy.
-func HandledElsewhere(seq, othersPlace, othersUnseen, uncertainThrough uint64, own, wokeOverHandover, daemon, toldMissing bool) string {
+// HandledElsewhere says whether another session can have handled the copy at seq of record's mailbox. It never attributes
+// a daemon instruction to another host. Whoever has passed a number of NotedLost may never have got its copy.
+func HandledElsewhere(record MailboxNumbers, seq uint64, own, daemon bool) string {
+	others := record.OthersPlace.Seq
 	if daemon {
 		return ""
 	}
-	if !own || wokeOverHandover {
-		if seq <= uncertainThrough || (own && (seq <= othersUnseen || toldMissing && seq <= othersPlace)) {
-			return "maybe"
-		}
-		if own && seq <= othersPlace {
-			return "yes"
-		}
+	if own && others == 0 {
+		return "no"
+	}
+	maybe, unseen := record.MaybeUpTo, record.OthersPassedUnseen
+	if maybe.MailboxID == record.MailboxID && seq <= maybe.Seq || own && (unseen != nil && seq <= unseen.Seq || seq <= others && record.Noted(seq)) {
+		return "maybe"
+	}
+	if own && seq <= others {
+		return "yes"
 	}
 	return "no"
 }

@@ -3,12 +3,12 @@
 # must fail: TestHandledElsewhereNamesWhatOthersCouldHaveDone
 --- a/packages/envoy/internal/catchup/mailrules/handover.go
 +++ b/packages/envoy/internal/catchup/mailrules/handover.go
-@@ -168,7 +168,7 @@
- 		return ""
+@@ -172,7 +172,7 @@
+ 		return "no"
  	}
- 	if !own || wokeOverHandover {
--		if seq <= uncertainThrough || (own && (seq <= othersUnseen || toldMissing && seq <= othersPlace)) {
-+		if seq <= uncertainThrough || (own && seq <= othersUnseen) {
- 			return "maybe"
- 		}
- 		if own && seq <= othersPlace {
+ 	maybe, unseen := record.MaybeUpTo, record.OthersPassedUnseen
+-	if maybe.MailboxID == record.MailboxID && seq <= maybe.Seq || own && (unseen != nil && seq <= unseen.Seq || seq <= others && record.Noted(seq)) {
++	if maybe.MailboxID == record.MailboxID && seq <= maybe.Seq || own && unseen != nil && seq <= unseen.Seq {
+ 		return "maybe"
+ 	}
+ 	if own && seq <= others {

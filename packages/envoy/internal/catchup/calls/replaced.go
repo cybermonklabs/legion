@@ -68,11 +68,11 @@ func (c *Calls) settleReplaced(ctx context.Context, store *stores.Store, own lis
 	return c.follows(ctx, store, own, names, c.putRight)
 }
 
-type howToRead func(ctx context.Context, store *stores.Store, own lists.State, session string, read func() (lists.Reading, error)) (lists.Reading, error)
+type howToRead func(ctx context.Context, store *stores.Store, session string, read func() (lists.Reading, error)) (lists.Reading, error)
 
 func (c *Calls) follows(ctx context.Context, store *stores.Store, own lists.State, names []string, by howToRead) ([]replaced, error) {
 	out, err := gather(ctx, names, func(ctx context.Context, name string) (replaced, error) {
-		at, err := by(ctx, store, own, name, func() (lists.Reading, error) {
+		at, err := by(ctx, store, name, func() (lists.Reading, error) {
 			return c.settings.Keeper.Finished(ctx, store, name, &own)
 		})
 		return replaced{Session: name, At: at}, err
@@ -86,7 +86,7 @@ func (c *Calls) follows(ctx context.Context, store *stores.Store, own lists.Stat
 	}
 	for next := beyond(links); len(next) != 0; next = beyond(links) {
 		found, err := gather(ctx, next, func(ctx context.Context, name string) (link, error) {
-			at, err := by(ctx, store, own, name, func() (lists.Reading, error) {
+			at, err := by(ctx, store, name, func() (lists.Reading, error) {
 				at, err := c.settings.Keeper.Copied(ctx, store, name, own)
 				return lists.Reading{State: at}, err
 			})
@@ -110,11 +110,11 @@ func (c *Calls) follows(ctx context.Context, store *stores.Store, own lists.Stat
 	return out, nil
 }
 
-func (c *Calls) asItStands(_ context.Context, _ *stores.Store, _ lists.State, _ string, read func() (lists.Reading, error)) (lists.Reading, error) {
+func (c *Calls) asItStands(_ context.Context, _ *stores.Store, _ string, read func() (lists.Reading, error)) (lists.Reading, error) {
 	return read()
 }
 
-func (c *Calls) putRight(ctx context.Context, store *stores.Store, own lists.State, session string, read func() (lists.Reading, error)) (lists.Reading, error) {
+func (c *Calls) putRight(ctx context.Context, store *stores.Store, session string, read func() (lists.Reading, error)) (lists.Reading, error) {
 	at, err := read()
 	right := err == nil && !ofAnotherLog(at.State) && !turns(at.State)
 	if right || err != nil && !errors.Is(err, lists.ErrBackup) {
