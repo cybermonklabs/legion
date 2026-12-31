@@ -84,6 +84,8 @@ func TestARecordThatLacksAMeasurementIsRefused(t *testing.T) {
 		{"no blocks", strings.Replace(text, "917643", "0", 1), "replay"},
 		{"no time", strings.Replace(text, "5937797400", "0", 1), "newest"},
 		{"another field", strings.Replace(text, `"job"`, `"bound": 5, "job"`, 1), "bound"},
+		{"text after the record", text + ">>>>>>> main\n", "after the record"},
+		{"a second record", text + text, "after the record"},
 	} {
 		if _, err := Read([]byte(row.text)); err == nil || !strings.Contains(err.Error(), row.names) {
 			t.Errorf("%s: Read answers the error %v, want one that names %q", row.name, err, row.names)

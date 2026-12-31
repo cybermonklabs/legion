@@ -4,12 +4,11 @@
 # A scratch branch so named copies it to .github/workflows/cold-migration-calibration.yaml and
 # pushes; the push runs three jobs, each on a runner of its own. Each builds the command as
 # store_test is built, with the race detector, and runs it against the PostgreSQL 18 server of
-# //bazel/postgres:server, which the store's tests get. Each writes its record, calibration.json,
-# beside its log. Of the three records, baseline cut puts in force the one whose 20 s figure is the
-# lowest. It refuses a record of another runner class than matrix.runner names below, which is the
-# class that ci.yaml runs the store's tests on. The text stays here, outside .github/, so the next
-# cut repeats the calibration from it; the scratch branch and its copy never merge. No route of
-# ci.yaml runs on such a branch: its push trigger is the merge bot's branches alone.
+# //bazel/postgres:server, which the store's tests get. Of the three runs, the one whose 20 s figure
+# is the lowest sets the bound (calibration.json, which baseline cut writes). The text stays here,
+# outside .github/, so the next cut repeats the calibration from it; the scratch branch and its copy
+# never merge. No route of ci.yaml runs on such a branch: its push trigger is the merge bot's
+# branches alone.
 name: Cold migration calibration
 
 on:
@@ -45,7 +44,6 @@ jobs:
           export-go-env: 'true'
           host-go: 'true'
       - name: Build the command with the race detector, and the store's tests' server
-        # The next steps start the server from its runfiles directory, which --config=ci alone does not make.
         run: bazel build --config=ci --build_runfile_links --@rules_go//go/config:race //packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration //bazel/postgres:server
       # .bazelrc's --symlink_prefix=/ leaves no bazel-bin in the checkout, so the paths come from
       # Bazel, under the race build's own configuration.

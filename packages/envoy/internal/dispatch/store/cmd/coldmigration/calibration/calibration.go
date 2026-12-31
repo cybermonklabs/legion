@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"regexp"
 	"time"
@@ -104,13 +105,16 @@ func InForce() (Record, error) {
 
 var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// Read reads a record from text and refuses one that lacks a value.
+// Read reads a record from text. It refuses a record that lacks a value, and text after the record.
 func Read(text []byte) (Record, error) {
 	decoder := json.NewDecoder(bytes.NewReader(text))
 	decoder.DisallowUnknownFields()
 	var r Record
 	if err := decoder.Decode(&r); err != nil {
 		return Record{}, fmt.Errorf("it is no calibration record: %w", err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return Record{}, errors.New("it is no calibration record: more text comes after the record")
 	}
 	var problems []error
 	if r.Baseline == "" {

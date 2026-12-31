@@ -98,7 +98,7 @@ func TestACutThatStopsBeforeItWritesChangesNoFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proxy, closeProxy := proxyOf(t, c.server)
+	proxy, closeProxy := proxyOf(t, c.server, 0)
 	for _, row := range []struct {
 		name string
 		args []string
@@ -107,13 +107,17 @@ func TestACutThatStopsBeforeItWritesChangesNoFile(t *testing.T) {
 		says []string
 		not  string
 	}{
-		{"git fails while the run chooses the source", append(slices.Clone(inputs), "--recorded", "staging="+writeRecorded(t, string(text))), "hold the same rows", c.losesGit, []string{"git log"}, proving},
+		{"git fails while the run looks for the release", append(slices.Clone(inputs), "--recorded", "staging="+writeRecorded(t, string(text))), "hold the same rows", c.losesGit, []string{"holds no release tag", "git describe"}, proving},
 		{"the server refuses a right in a replay", as(role), "cut: read the set of ", func() func() {
 			execOn(t, c.server, "alter role "+login.User.Username()+" nosuperuser nocreatedb")
 			return func() {}
 		}, []string{"permission denied", nothing}, proofStopped},
 		{"the server goes away in a replay", as(proxy), "cut: read the set of ", func() func() { closeProxy(); return func() {} }, []string{"connection refused", nothing}, proofStopped},
 		{"the checkout gets a migration that does not load", inputs, replayed, holds("notes.up.sql"), []string{"with the new baseline", "notes.up.sql", nothing}, proving},
+		{"the checkout gets a newer baseline before the proof", inputs, replayed, func() func() {
+			c.hold(migrationsPath+"/"+nextNewer, baselineOver(t, c.set, nextA, nextB, nextC, nextLate))
+			return func() { _ = os.Remove(filepath.Join(c.dir, filepath.FromSlash(migrationsPath), nextNewer)) }
+		}, []string{"got the baseline " + nextNewer, nothing}, proving},
 		{"the checkout gets a file of the baseline's name before the proof", inputs, replayed, holds(nextName), []string{"write the baseline", nothing}, proving},
 		{"the checkout gets a file of the baseline's name in the proof", inputs, proving, holds(nextName), []string{"write the baseline", nothing}, proofStopped},
 		{"git fails after the proof", inputs, lastRead, c.losesGit, []string{"git archive", nothing}, proofStopped},
@@ -124,7 +128,7 @@ func TestACutThatStopsBeforeItWritesChangesNoFile(t *testing.T) {
 	}
 }
 
-func proxyOf(t *testing.T, server string) (proxied string, stop func()) {
+func proxyOf(t *testing.T, server string, refused int) (proxied string, stop func()) {
 	t.Helper()
 	parsed, err := url.Parse(server)
 	if err != nil {
@@ -154,10 +158,14 @@ func proxyOf(t *testing.T, server string) (proxied string, stop func()) {
 	}
 	t.Cleanup(stop)
 	go func() {
-		for {
+		for number := 1; ; number++ {
 			client, err := listener.Accept()
 			if err != nil {
 				return
+			}
+			if number == refused {
+				_ = client.Close()
+				continue
 			}
 			upstream, err := net.Dial(network, address)
 			if err != nil {
@@ -184,6 +192,32 @@ func proxyOf(t *testing.T, server string) (proxied string, stop func()) {
 }
 
 // Not parallel: it sets PATH and TMPDIR, which each run of the command reads.
+func TestACommitOfMainThatDoesNotLoadStopsTheChoiceOfTheSource(t *testing.T) {
+	t.Parallel()
+	c := newCutCheckout(t, nil)
+	broken := c.commit(c.set.with(crafted{"notes.up.sql": "select 5;\n"}))
+	c.setMain(c.commit(c.set.with(crafted{"20261203000000_more.up.sql": "select 5;\n"})))
+	code, _, stderr := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
+	if code != exitNoAnswer {
+		t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
+	}
+	requireWords(t, stderr, "notes.up.sql at "+broken)
+	c.requireUnchanged()
+}
+
+func TestEachConnectionThatFailsBeforeTheReplaysAsksForTheServer(t *testing.T) {
+	t.Parallel()
+	c := newCutCheckout(t, nil)
+	for number, connection := range []string{"the read of what the server is", "the database for the extensions", "the extensions"} {
+		proxy, _ := proxyOf(t, c.server, number+1)
+		code, _, stderr := c.run("--database-url", proxy)
+		if first := firstStepLeft(stderr); code != exitNoAnswer || !strings.HasPrefix(first, "--database-url") {
+			t.Errorf("with no connection for %s, the run exited %d and its first step is %q; want %d and the server", connection, code, first, exitNoAnswer)
+		}
+		c.requireUnchanged()
+	}
+}
+
 func TestACutWhoseMachineFailsChangesNoFile(t *testing.T) {
 	c := newCutCheckout(t, nil)
 	inputs := []string{"--database-url", c.server, "--recorded", "production=" + c.recorded}
@@ -574,7 +608,7 @@ func TestAFileThatIsNotWholeDoesNotStay(t *testing.T) {
 	}
 }
 
-func TestTheLinesAfterAFailedTestAskMainOnlyForTheTestsOfTheStore(t *testing.T) {
+func TestTheLinesAfterAFailedTestRunItOnMainToo(t *testing.T) {
 	t.Parallel()
 	c := newBaselinedCheckout(t)
 	c.calibratedCut()
@@ -592,8 +626,8 @@ func TestTheLinesAfterAFailedTestAskMainOnlyForTheTestsOfTheStore(t *testing.T) 
 		inPod bool
 		want  []string
 	}{
-		{"with bazel", false, []string{head + " " + prove + " " + storeTest + "_shard_3 " + cold, main + " " + storeTest + "_shard_3"}},
-		{"on the build service of a pod", true, []string{head + " --bazel " + prove + " --bazel " + storeTest + "_shard_3 --bazel " + cold, main + " --bazel " + storeTest + "_shard_3"}},
+		{"with bazel", false, []string{head + " " + prove + " " + storeTest + "_shard_3 " + cold, main + " " + prove + " " + storeTest + "_shard_3 " + cold}},
+		{"on the build service of a pod", true, []string{head + " --bazel " + prove + " --bazel " + storeTest + "_shard_3 --bazel " + cold, main + " --bazel " + prove + " --bazel " + storeTest + "_shard_3 --bazel " + cold}},
 	} {
 		tools := t.TempDir()
 		log := filepath.Join(tools, "log")
@@ -606,8 +640,9 @@ func TestTheLinesAfterAFailedTestAskMainOnlyForTheTestsOfTheStore(t *testing.T) 
 				t.Fatal(err)
 			}
 		}
-		lines := "set -- " + prove + " " + storeTest + "_shard_3 " + cold + "\n"
-		for line := range strings.Lines(failed) {
+		targets := prove + " " + storeTest + "_shard_3 " + cold
+		lines := "set -- " + targets + "\n"
+		for line := range strings.Lines(strings.ReplaceAll(failed, "<targets>", targets)) {
 			command, isCommand := strings.CutPrefix(line, "     ")
 			remote := strings.Contains(line, "$LEGION_REMOTE_TEST")
 			local := strings.Contains(line, "bazel test") || strings.Contains(line, "atmain")
@@ -641,8 +676,11 @@ func TestTheLinesAfterAFailedTestAskMainOnlyForTheTestsOfTheStore(t *testing.T) 
 		_, prefix, _ := strings.Cut(stdout, `startswith("`)
 		prefix, _, _ = strings.Cut(prefix, `"`)
 		written := strings.Split(strings.TrimSpace(string(comments)), "\n")
-		if len(written) != 2 || strings.HasPrefix(written[0], prefix) || !strings.Contains(written[0], head) || !strings.Contains(written[0], cold) || !strings.HasPrefix(written[1], prefix) {
-			t.Errorf("%s: the comments are %q; want one of the failed targets, and then one that the read of the last pass, %q, finds", row.name, written, prefix)
+		for i, says := range []string{" failed at ", " failed again at ", " passed at "} {
+			if len(written) != 3 || !strings.HasPrefix(written[i], prefix+says+head) || i < 2 && !strings.Contains(written[i], cold) {
+				t.Errorf("%s: the comments are %q; want one for each failed run with its targets, and one of the pass, and the read finds each by %q", row.name, written, prefix)
+				break
+			}
 		}
 	}
 	c.requireUnchanged()

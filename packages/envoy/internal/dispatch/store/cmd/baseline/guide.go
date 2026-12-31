@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"text/template"
 
@@ -62,14 +63,17 @@ func needsOrigin(byHand string) string {
      GIT_TERMINAL_PROMPT=0 ` + byHand
 }
 
+const correctConflicts = "   If git names a conflict, correct each file that it names, and give it to git add before the next run."
+
 func needsNewestBaseline(main *trunk) string {
 	return fmt.Sprintf(`The checkout does not hold the newest baseline of main, %s. A calibration is of the newest baseline, so it needs new records after the merge.
    Merge main:
-     git merge %s`, main.newest.Name, main.commit)
+     git merge %s
+%s`, main.newest.Name, main.commit, correctConflicts)
 }
 
 func needsWholeSet(cause error) string {
-	return fmt.Sprintf(`The migrations of the checkout do not load, and a calibration measures them: %v
+	return fmt.Sprintf(`A calibration measures the migrations of the checkout, and it cannot measure these: %v
    Correct the files that these lines name, in this checkout.`, cause)
 }
 
@@ -97,28 +101,29 @@ var newCheckoutText = steps(`
    If you cannot correct them, start again as the next lines say.
 {{- end}}
 {{- if .cuts}}
-   Before you start again, close the pull request that holds the cut, if one is open. The newest baseline of main is {{.newest}}. It can make a new cut unnecessary. A cut is necessary if coldmigration_test fails at the tip of main.
+   Before you start again, close the pull request that holds the cut, if one is open.
+{{- if .newer}} The newer baseline of main is {{.newest}}. It can make a new cut unnecessary. A cut is necessary if coldmigration_test fails at the tip of main.
 {{- end}}
-   Start again in a new checkout at the tip of main. Run these lines from the root of this checkout, in one shell. They do not change a file of this checkout{{if .carries}}, and they take the edits of this branch to these files with them{{end}}:
+{{- end}}
+   Start again in a new checkout at the tip of main. Run these lines from the root of this checkout, in one shell. They do not change a file of this checkout{{if .carries}}, and they take the edits of this branch to these files with them:
 {{- range .changed}}
      {{.}}
 {{- end}}
 {{- range .untracked}}
      {{.}}
 {{- end}}
-{{- if .carries}}
-   If git names a conflict in one of them, correct that file in the new checkout. The lines:
-{{- end}}
+   If git names a conflict in one of them, correct that file in the new checkout. The lines{{end}}:
      branch="next-baseline-$(date -u +%Y%m%d%H%M%S)" &&
-       new="$(git rev-parse --show-toplevel)-$branch" &&
+       old=$(git rev-parse --show-toplevel) &&
+       new="$old-$branch" &&
        git worktree add --no-track -b "$branch" "$new" {{.main}} &&
-{{- if .changed}}
-       git diff --binary {{.held}} --{{range .changed}} {{.}}{{end}} | git -C "$new" apply --3way &&
+{{- range .copied}}
+       cp {{.}} "$new"/{{.}} && git -C "$new" add {{.}} &&
 {{- end}}
-{{- range .untracked}}
-       cp {{.}} "$new/{{.}}" && git -C "$new" add {{.}} &&
-{{- end}}
-       cd "$new"`)
+       cd "$new"
+{{- if .changed}} &&
+       git -C "$old" diff --binary {{.base}} --{{range .applied}} {{.}}{{end}} | git apply --3way
+{{- end}}`)
 
 func needsNewCheckout(over startOver, main *trunk) string {
 	const most = 10
@@ -131,19 +136,55 @@ func needsNewCheckout(over startOver, main *trunk) string {
 		"correctable": over.correctable,
 		"migrations":  migrationsPath,
 		"newest":      main.newest.Name,
+		"newer":       main.newest.Name > slices.Max(append(over.cuts, "")),
 		"main":        main.commit,
-		"held":        main.held,
+		"base":        main.base,
 		"carries":     len(over.edits.changed)+len(over.edits.untracked) > 0,
 		"changed":     over.edits.changed,
 		"untracked":   over.edits.untracked,
+		"applied":     quoted(over.edits.changed...),
+		"copied":      quoted(over.edits.untracked...),
 	})
+}
+
+func quoted(paths ...string) []string {
+	var words []string
+	for _, path := range paths {
+		words = append(words, "'"+strings.ReplaceAll(path, "'", `'\''`)+"'")
+	}
+	return words
 }
 
 func needsLowerBaseline(own string, main *trunk) string {
 	return fmt.Sprintf(`Main got the baseline %s, and its number is lower than that of this cut, %s. The cut can go on only from a checkout that holds both.
    Merge main:
      git merge %s
-   If git names a conflict, leave the merge as it is. The next run says what to do.`, main.newest.Name, own, main.commit)
+   If git names a conflict in %s or in %s, leave that file as it is. The next run says what to do with it.
+   If git names a conflict in another file, correct that file and give it to git add before the next run.`, main.newest.Name, own, main.commit, pinsPath, calibration.Path)
+}
+
+func needsWhole(main *trunk) string {
+	return fmt.Sprintf(`A %[1]s is not complete in this checkout. Until it is, git starts no branch and no merge.
+   If git status names a conflict in a file, correct that file and give it to git add. Then complete the %[1]s:
+     git -c core.editor=true %[1]s --continue`, main.unfinished)
+}
+
+func needsCommit(cut pgmigrate.Migration, done progress) string {
+	values := commitOf(cut, done)
+	values["also"] = " " + calibration.Path
+	return printed(steps(commitTheCut), values)
+}
+
+func commitOf(cut pgmigrate.Migration, done progress) map[string]any {
+	return map[string]any{
+		"baselineCommitted": done.baseline,
+		"name":              cut.Name,
+		"files":             len(cut.Baseline.Covers),
+		"migrations":        migrationsPath,
+		"directory":         commandDir,
+		"reads":             readsFile,
+		"also":              "",
+	}
 }
 
 func because(problem string) string {
@@ -156,7 +197,8 @@ func because(problem string) string {
 func needsMergeOfMain(behind []string, main *trunk) string {
 	return fmt.Sprintf(`The checkout does not hold the migrations of main. The number of absent or different files is %d. The first is %s.
    A new branch at the tip of main holds them. In a branch for this cut, merge main:
-     git merge %s`, len(behind), behind[0], main.commit)
+     git merge %s
+%s`, len(behind), behind[0], main.commit, correctConflicts)
 }
 
 func needsPrograms(problems []string) string {
@@ -207,10 +249,12 @@ If you came to finish the cut that made this baseline, that cut is on main, and 
 If an earlier session started another cut, go to the branch that holds it. Then run this command again.
 `, main.newest.Name, len(main.newest.Baseline.Covers))
 	}
-	about += fmt.Sprintf(`
+	if main == nil || main.unfinished == "" {
+		about += fmt.Sprintf(`
 A cut has a branch and a pull request of its own. If the checkout is not on a branch for this cut, start one at the tip of main%s:
      %s %s
 `, when, newBranch, tip)
+	}
 	c.printNeeds(about, needs)
 	_, _ = fmt.Fprintf(c.stderr, `
 Then run this command from the root of the checkout, with one --recorded for each database:
@@ -223,8 +267,8 @@ To calibrate the newest baseline again, without a new cut:
 	return exitNoAnswer
 }
 
-func (c *nextCut) needsOnly(need, again string) int {
-	c.printNeeds("", []string{need})
+func (c *nextCut) needsOnly(again string, needs ...string) int {
+	c.printNeeds("", needs)
 	_, _ = fmt.Fprintf(c.stderr, "\nThen run this command again:\n     %s\n", again)
 	return exitNoAnswer
 }
@@ -254,7 +298,7 @@ func (c *nextCut) sameCut() string {
 
 func (c *nextCut) sameCalibration() string {
 	if c.calibration != "" {
-		return fmt.Sprintf("%s --calibration %q", calibration.CutCommand, c.calibration)
+		return calibration.CutCommand + " --calibration " + quoted(c.calibration)[0]
 	}
 	return calibration.CutCommand + " --calibrate"
 }
@@ -315,8 +359,17 @@ func mergeSteps(conflict bool, again string) string {
 	return printed(mergeText, map[string]any{"conflict": conflict, "record": calibration.Path, "pins": pinsPath, "again": again})
 }
 
+const commitTheCut = `{{if .baselineCommitted}}Commit the pins of the baselines, and each other file that you changed for this cut:
+     git add {{.directory}}{{.also}}
+     git commit -m "chore(dispatch): the pins and the command of {{.name}}" -- {{.directory}}{{.also}}
+{{- else}}Commit the new files, and each other file that you changed for this cut. The message takes the text that you wrote about the reads. If its file is absent, write it first: how you found each deployed database, and when you read it. The commit is public, ` + notPrivate + `:
+     git add {{.migrations}}/{{.name}} {{.directory}}{{.also}}
+     reads=$(cat {{.reads}}) &&
+       git commit -m "feat(dispatch): an empty database starts from a baseline of {{.files}} migrations" -m "$reads" -- {{.migrations}}/{{.name}} {{.directory}}{{.also}}
+{{- end}}`
+
 var calibrationText = steps(`
-{{if .goesOn}}The new baseline{{else}}The baseline {{.name}}{{end}} needs a calibration. A cold migration applies all migrations to an empty database. Three CI jobs measure its time. The result gives the new bound.
+The baseline {{.name}} needs a calibration. A cold migration applies all migrations to an empty database. Three CI jobs measure its time. The result gives the new bound.
 {{- if .goesOn}}
 Until the checkout holds the calibration, coldmigration_test fails.
 {{end}}
@@ -327,13 +380,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 
 {{if not .goesOn}}1. Commit the change that needs the calibration, if it is not in a commit.
 {{- else if and .baselineCommitted .commandCommitted}}1. This step is done. A commit holds the new files.
-{{- else if .baselineCommitted}}1. Commit the pins of the baselines, and each change that you made to the command for this cut:
-     git add {{.directory}}
-     git commit -m "chore(dispatch): the pins and the command of {{.name}}"
-{{- else}}1. Commit the new files, and each change that you made to the command for this cut. The message takes the text that you wrote about the reads. If its file is absent, write it first: how you found each deployed database, and when you read it. The commit is public, ` + notPrivate + `:
-     git add {{.migrations}}/{{.name}} {{.directory}}
-     reads=$(cat {{.reads}}) &&
-       git commit -m "feat(dispatch): an empty database starts from a baseline of {{.files}} migrations" -m "$reads"
+{{- else}}1. ` + commitTheCut + `
 {{- end}}
 {{- if .goesOn}}
 
@@ -391,25 +438,21 @@ func (c *nextCut) calibrationSteps(baseline pgmigrate.Migration, done progress) 
 	if c.calibrate || !done.goesOn {
 		again += " --calibrate"
 	}
-	return printed(calibrationText, map[string]any{
-		"goesOn":            done.goesOn,
-		"baselineCommitted": done.baseline,
-		"commandCommitted":  done.command,
-		"onBranch":          done.branch,
-		"name":              baseline.Name,
-		"files":             len(baseline.Baseline.Covers),
-		"migrations":        migrationsPath,
-		"directory":         commandDir,
-		"reads":             readsFile,
-		"workflow":          workflowPath,
-		"scratch":           `"` + scratchOf(baseline, "$(git rev-parse --short=12 HEAD)") + `"`,
-		"scratches":         scratchOf(baseline, "*"),
-		"command":           calibration.CutCommand,
-		"again":             again,
-		"server":            serverDir,
-		"rows":              rowsDir,
-		"undo":              undoOf(baseline.Name, done.base),
+	values := commitOf(baseline, done)
+	maps.Copy(values, map[string]any{
+		"goesOn":           done.goesOn,
+		"commandCommitted": done.command,
+		"onBranch":         done.branch,
+		"workflow":         workflowPath,
+		"scratch":          `"` + scratchOf(baseline, "$(git rev-parse --short=12 HEAD)") + `"`,
+		"scratches":        scratchOf(baseline, "*"),
+		"command":          calibration.CutCommand,
+		"again":            again,
+		"server":           serverDir,
+		"rows":             rowsDir,
+		"undo":             undoOf(baseline.Name, done.base),
 	})
+	return printed(calibrationText, values)
 }
 
 var calibratedText = steps(`
@@ -461,7 +504,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 {{if .committed}}1. This step is done. A commit holds the calibration and the pins of the baselines.
 {{- else}}1. Commit the calibration and the pins of the baselines, with each change that you made to the command for this cut:
      git add {{.migrations}}/{{.name}} {{.directory}} {{.record}}
-     git commit -m "test(dispatch): the calibration and the pins of {{.name}}"
+     git commit -m "test(dispatch): the calibration and the pins of {{.name}}" -- {{.migrations}}/{{.name}} {{.directory}} {{.record}}
 {{- end}}
 
 2. {{if .merged}}This step is done. The branch holds main at {{.main}} of {{.date}}.
@@ -469,8 +512,9 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      git merge {{.main}}
    If git names a conflict in {{.record}}, keep the file of this branch:
      git checkout --ours -- {{.record}} &&
-       git add {{.record}} &&
-       git commit --no-edit
+       git add {{.record}}
+   If git names a conflict in another file, correct that file and give it to git add. After a conflict, complete the merge:
+     git commit --no-edit
 {{- end}}
    The next lines are of this commit of main. Read them also if the merge is done.
 {{- if .calibratedOn}}
@@ -499,17 +543,18 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
    After the source commit, main has no change to a statement that the new baseline covers.
 {{- end}}
 {{- if .comments}}
-   Main changed only comments in {{.comments}} {{if .statements}}other {{end}}files that the new baseline covers. They need no work.
+   Main changed only comments in {{.comments}} files that the new baseline covers. They need no work.
 {{- end}}
 
 {{if .entry}}3. This step is done. The changelog entry is {{.entry}}.
 {{- else}}3. Add a changelog entry, with the key of your issue in place of <issue>:
      issue=<issue>
      now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+     mkdir -p {{.entries}}
      entry="{{.entries}}/$issue-Changed-$(echo "$now" | tr -d ':Z-' | tr T -).yaml"
      printf '%s\n' "kind: Changed" "body: 'A new, empty Dispatch database starts from a newer baseline, so its first migration takes less time. A database that already holds Dispatch only records the baseline.'" "time: $now" "custom:" "  Issue: $issue" > "$entry"
      git add "$entry"
-     git commit -m "docs(dispatch): the changelog entry of {{.name}}"
+     git commit -m "docs(dispatch): the changelog entry of {{.name}}" -- "$entry"
 {{- end}}
 
 4. Open the pull request as a draft. First see if it is open:
@@ -536,10 +581,11 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
 
 5. Run the tests of the new baseline. CI does not run all of them before a merge. First see if they ran:
      gh pr view --json comments --jq '[.comments[].body | select(startswith("The tests of the new baseline"))] | last // empty'
-   If the answer names a commit at which they passed, put it in place of <commit>:
+   The answer is the last result that a session wrote. If it names a commit at which they passed, put that in place of <commit>:
      git log --first-parent --no-merges --oneline <commit>..HEAD
      git diff --stat <commit> HEAD -- {{.migrations}}/{{.name}} {{.pins}}
    If these two lines print nothing, only merges of main came after that commit, and they left the baseline and the pins as they were. Then this step is done. Go to step 6.
+   If the answer says that they failed, and it names the commit that git rev-parse HEAD prints, do not run all tests again. Go on with its targets at the lines below: after "failed at", run the failed targets again. After "failed again", run them at the commit of main.
    In each other case, push the branch and run the tests:
      git push origin HEAD
      set --{{range .tests}} \
@@ -548,14 +594,16 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      bazel test "$@"
    In a Legion pod, use this line in place of the last one. The build service then runs the tests, in about {{.minutes}} minutes:
      "$LEGION_REMOTE_TEST" --ref "$(git rev-parse HEAD)" $(printf -- '--bazel %s ' "$@")
-   If a target fails, write that on the pull request, so that a later session can see it. Then run the failed targets again. Put them in place of <targets>:
+   If a target fails, write that on the pull request, so that a later session can see it. The pull request is public, ` + notPrivate + `. Put the failed targets in place of <targets>, and the name of the run in place of <run>:
      set -- <targets>
-     gh pr comment --body "A run of the tests of the new baseline failed at $(git rev-parse HEAD): $*"
+     gh pr comment --body "The tests of the new baseline failed at $(git rev-parse HEAD) in <run>: $*"
+   Run the failed targets again:
      bazel test "$@"
    In a Legion pod, use this line in place of the last one:
      "$LEGION_REMOTE_TEST" --ref "$(git rev-parse HEAD)" $(printf -- '--bazel %s ' "$@")
-   If a target of store_test fails here again, run it also at the commit of main that the branch holds. The first line keeps only the targets of store_test:
-     for target; do shift; case "$target" in {{.store}}*) set -- "$@" "$target" ;; esac; done
+   If a target fails again, write that too. Then run it at the commit of main that the branch holds:
+     set -- <targets>
+     gh pr comment --body "The tests of the new baseline failed again at $(git rev-parse HEAD) in <run>: $*"
      held=$(git merge-base HEAD refs/remotes/origin/main)
      atmain=$(mktemp -d) &&
        git worktree add --detach "$atmain" "$held" &&
@@ -570,8 +618,9 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
      - A test of store_test that fails here again and not on main, and that does not read these files: the baseline is wrong. Undo the cut, correct the cause, and make a new cut.
      - A target of store_test that fails and names no failed test must pass when it runs again.
      - Each other target must pass at this commit, in the first run or in the second. If it fails on main too, correct the cause on main first. This does not hold for coldmigration_test: it fails on main above the bound, and the cut must repair that.
+     - If another target fails here again and not on main, the cut is the cause. If the failed test is about the pins, the calibration or the command, correct that file. In each other case, the baseline is wrong: undo the cut, correct the cause, and make a new cut.
    After a correction, commit it and push the branch. Then run all tests of this step again.
-   When all tests pass, or when no failed test needs a correction, write that on the pull request. The pull request is public, ` + notPrivate + `. Put the name of each run and the count of its tests in place of <result>:
+   When all tests pass, or when no failed test needs a correction, write that on the pull request. Put the name of each run and the count of its tests in place of <result>:
      gh pr comment --body "The tests of the new baseline passed at $(git rev-parse HEAD): <result>"
 
 6. Push the branch, and mark the pull request ready for review:
@@ -610,7 +659,6 @@ func lastSteps(baseline pgmigrate.Migration, record calibration.Record, done pro
 		"committed":    done.record && done.baseline && done.command,
 		"directory":    commandDir,
 		"pins":         pinsPath,
-		"store":        storeTest,
 		"entry":        done.entry,
 		"entries":      entriesPath,
 		"choices":      done.choices,

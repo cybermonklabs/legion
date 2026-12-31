@@ -101,7 +101,7 @@ func TestACheckoutThatIsNeitherMainNorOneWholeCutGoesToANewOne(t *testing.T) {
 		{
 			name:  "two cuts",
 			state: twoCuts,
-			first: noCut + nextName + " or " + nextNewer, says: []string{"more than one baseline", notNeeded},
+			first: noCut + nextName + " or " + nextNewer, says: []string{"more than one baseline"}, not: []string{notNeeded},
 		},
 		{
 			name:  "two cuts, and the run is of a calibration alone",
@@ -140,12 +140,12 @@ func TestACheckoutThatIsNeitherMainNorOneWholeCutGoesToANewOne(t *testing.T) {
 				c.mainGets(crafted{nextOther: c.baselineFrom(c.others.git("rev-parse", "HEAD"), covered.with(crafted{newer: "select 3;\n"}))})
 				c.merges()
 			},
-			first: noCut + nextName, says: []string{"do not load", newer, nextOther, notNeeded}, not: []string{goesOn},
+			first: noCut + nextName, says: []string{"do not load", newer, nextOther}, not: []string{goesOn, notNeeded},
 		},
 		{
 			name:  "a cut whose header is broken",
 			state: begun(func(c *baselinedCheckout) { c.hold(migrationsPath+"/"+nextName, broken(c)) }),
-			first: noCut + nextName, says: []string{"do not load", "line 2", notNeeded}, not: []string{goesOn},
+			first: noCut + nextName, says: []string{"do not load", "line 2"}, not: []string{goesOn, notNeeded},
 		},
 		{
 			name: "a cut whose header is broken beside a migration of main with another text",
@@ -199,7 +199,7 @@ func TestACheckoutThatIsNeitherMainNorOneWholeCutGoesToANewOne(t *testing.T) {
 			state: begun(func(c *baselinedCheckout) {
 				c.hold(migrationsPath+"/"+nextName, c.baselineFrom(strings.Repeat("a", 40), covered))
 			}),
-			first: noCut + nextName, says: []string{"the pins of its history cannot be made", strings.Repeat("a", 40), notNeeded}, not: []string{goesOn},
+			first: noCut + nextName, says: []string{"the pins of its history cannot be made", strings.Repeat("a", 40)}, not: []string{goesOn, notNeeded},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -215,17 +215,20 @@ func TestACheckoutThatIsNeitherMainNorOneWholeCutGoesToANewOne(t *testing.T) {
 				t.Errorf("the first step is %q; want %q", first, row.first)
 			}
 			requireWords(t, stderr, row.says...)
-			requireNoWords(t, stderr, append(row.not, "git diff --binary", "       cp ", "git rm", "rm -f", "git restore", "git clean")...)
+			requireNoWords(t, stderr, append(row.not, "and 0 more", "they take the edits", "names a conflict", "git diff --binary", "       cp ", "git rm", "rm -f", "git restore", "git clean")...)
 			if row.correct == nil {
-				requireNoWords(t, stderr, goesOn)
+				requireNoWords(t, stderr, goesOn, "keep the cut from")
 			} else {
 				requireWords(t, stderr, "keep the cut from going on:\n     "+migrationsPath+"/")
 				requireNoWords(t, stderr, "     "+migrationsPath+"/"+nextName+"\n")
 			}
+			const closeFirst = "close the pull request that holds the cut"
 			inputs := []string{"2. --database-url", "3. --recorded", calibration.CutCommand + " --database-url <URL> --recorded <name>=<file>"}
 			if row.first == otherMigrations {
 				requireWords(t, stderr, inputs...)
+				requireNoWords(t, stderr, closeFirst)
 			} else {
+				requireWords(t, stderr, closeFirst)
 				requireNoWords(t, stderr, inputs...)
 			}
 			requireNoWords(t, stderr, "git switch --create")
@@ -241,7 +244,7 @@ func TestACheckoutThatIsNeitherMainNorOneWholeCutGoesToANewOne(t *testing.T) {
 			if first := firstStepLeft(stderr); !strings.HasPrefix(first, "--database-url") {
 				t.Errorf("in the new checkout, the first step is %q; want the server of a cut", first)
 			}
-			requireNoWords(t, stdout+stderr, "start one at the tip of main:\n     git merge")
+			requireNoWords(t, stdout+stderr, "     git merge")
 			if row.correct == nil {
 				return
 			}
@@ -259,9 +262,9 @@ func TestTheNewCheckoutTakesTheEditsOfTheBranchAlone(t *testing.T) {
 	const (
 		rightsTest = commandDir + "/rights_test.go"
 		pruneFile  = commandDir + "/prune.go"
-		storeTestB = storeDir + "/walk_test.go"
+		storeTestB = storeDir + "/walk it_test.go"
 		newTest    = storeDir + "/new_test.go"
-		newInDir   = commandDir + "/extra.go"
+		newInDir   = commandDir + "/an author's own file.go"
 		storeFile  = storeDir + "/store.go"
 	)
 	lines := func(edits map[int]string) string {
@@ -327,7 +330,7 @@ func TestTheNewCheckoutTakesTheEditsOfTheBranchAlone(t *testing.T) {
 			if code != exitNoAnswer {
 				t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
 			}
-			requireWords(t, stderr, choicesPath, rightsTest, newInDir)
+			requireWords(t, stderr, "they take the edits", "names a conflict", choicesPath, rightsTest, newInDir)
 			requireNoWords(t, stderr, pruneFile, pinsPath, storeFile)
 			if row.tests {
 				requireWords(t, stderr, storeTestB, newTest)
@@ -356,13 +359,39 @@ func TestTheNewCheckoutTakesTheEditsOfTheBranchAlone(t *testing.T) {
 					t.Errorf("the new checkout holds %s with the text\n%s\nwant\n%s", name, text, want)
 				}
 			}
-			changes := strings.Split(next.gitText("status", "--porcelain", "--untracked-files=all"), "\n")
+			changes := strings.Split(strings.ReplaceAll(next.gitText("status", "--porcelain", "--untracked-files=all"), `"`, ""), "\n")
 			slices.Sort(changes)
 			slices.Sort(want)
 			if !slices.Equal(changes, want) {
 				t.Errorf("the new checkout has the changes %q; want %q, all given to git add", changes, want)
 			}
 		})
+	}
+}
+
+func TestAConflictOfTheCarriedEditsIsLeftInTheNewCheckout(t *testing.T) {
+	t.Parallel()
+	c := newBaselinedCheckout(t)
+	const newFile = commandDir + "/extra.go"
+	c.others.hold(choicesPath, "// a line\n")
+	c.mainGets(nil)
+	c.git("pull", "-q", "origin", "main")
+	c.onBranch()
+	c.begin(nextName)
+	c.begin(nextNewer)
+	c.hold(choicesPath, "// a decision\n")
+	c.committed()
+	c.hold(newFile, "// a new file\n")
+	c.others.hold(choicesPath, "// an edit of main\n")
+	c.mainGets(nil)
+	_, _, stderr := c.run()
+	c.runLines(stderr, "!branch=")
+	next := &baselinedCheckout{cutCheckout: c.inNewCheckout()}
+	if text := next.read(newFile); text != "// a new file\n" {
+		t.Errorf("the new checkout holds %s with the text %q", newFile, text)
+	}
+	if text := next.read(choicesPath); !strings.Contains(text, "<<<<<<<") || !strings.Contains(text, "// a decision") || !strings.Contains(text, "// an edit of main") {
+		t.Errorf("the new checkout holds %s with the text\n%s\nwant the conflict", choicesPath, text)
 	}
 }
 
@@ -382,11 +411,12 @@ func TestACalibrationAloneGoesWithAMigrationOfTheBranch(t *testing.T) {
 	three := recordsIn(t, recordOf(nextOlder, 1, 500_000), recordOf(nextOlder, 2, 500_000), recordOf(nextOlder, 3, 500_000))
 	for _, row := range []struct {
 		name, file, text string
-		loads            bool
+		says             string
 	}{
-		{"a new migration", own, "select 5;\n", true},
-		{"a changed migration", nextA, edited(nextA, "select 5;\n")[nextA], true},
-		{"a changed migration that does not load", nextA, "select 5;\n", false},
+		{"a new migration", own, "select 5;\n", ""},
+		{"a changed migration", nextA, edited(nextA, "select 5;\n")[nextA], ""},
+		{"a changed migration that does not load", nextA, "select 5;\n", "do not load"},
+		{"an ordinary migration in place of the newest baseline", nextOlder, "select 5;\n", "changed or deleted"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -396,7 +426,7 @@ func TestACalibrationAloneGoesWithAMigrationOfTheBranch(t *testing.T) {
 			c.committed()
 			for _, args := range [][]string{{"--calibrate"}, {"--calibration", three}} {
 				code, stdout, stderr := c.run(args...)
-				if row.loads {
+				if row.says == "" {
 					if code != exitDone {
 						t.Errorf("%q exited %d; want %d", args, code, exitDone)
 					}
@@ -406,11 +436,11 @@ func TestACalibrationAloneGoesWithAMigrationOfTheBranch(t *testing.T) {
 				if code != exitNoAnswer {
 					t.Errorf("%q exited %d; want %d", args, code, exitNoAnswer)
 				}
-				requireWords(t, stderr, "do not load", row.file, "in this checkout", calibration.CutCommand+" "+args[0])
-				requireNoWords(t, stderr, "git worktree")
+				requireWords(t, stderr, row.says, row.file, "in this checkout", calibration.CutCommand+" "+args[0])
+				requireNoWords(t, stderr, "git worktree", "git merge")
 			}
 			var want []string
-			if row.loads {
+			if row.says == "" {
 				want = []string{"M " + calibration.Path}
 			}
 			if changes := c.changes(); !slices.Equal(changes, want) {
@@ -499,9 +529,9 @@ func TestACommittedCalibrationThatCannotBeReadIsTakenBack(t *testing.T) {
 	c.begin(nextName)
 	c.hold(calibration.Path, string(recordOf(nextOlder, 5, 900_000).Text()))
 	c.committed()
-	c.lose(calibration.Path)
+	c.hold(calibration.Path, "<<<<<<< HEAD\n")
 	_, stdout, _ := c.run()
-	requireWords(t, stdout, "no such file", "Push a scratch branch")
+	requireWords(t, stdout, "cannot be read", "Push a scratch branch")
 	requireNoWords(t, stdout, "Take it back")
 
 	c.calibrated(nextName)
@@ -509,6 +539,7 @@ func TestACommittedCalibrationThatCannotBeReadIsTakenBack(t *testing.T) {
 	record := c.read(calibration.Path)
 	c.hold(calibration.Path, "<<<<<<< HEAD\n"+record+"=======\n"+record+">>>>>>> main\n")
 	c.committed()
+	c.stops(t, "cannot be read", c.losesGit, nil, []string{"git log"}, nil)
 	code, stdout, _ := c.run()
 	if code != exitDone {
 		t.Errorf("the run exited %d; want %d", code, exitDone)
@@ -519,6 +550,7 @@ func TestACommittedCalibrationThatCannotBeReadIsTakenBack(t *testing.T) {
 		t.Errorf("the printed line left the calibration\n%s\nwant\n%s", text, record)
 	}
 	_, stdout, _ = c.run()
+	requireNoWords(t, stdout, "cannot be read")
 	if first := firstStepLeft(stdout); !strings.HasPrefix(first, "Commit the calibration") {
 		t.Errorf("with the calibration back, the first step is %q; want its commit", first)
 	}
@@ -527,11 +559,14 @@ func TestACommittedCalibrationThatCannotBeReadIsTakenBack(t *testing.T) {
 func TestACutInTheMiddleOfAMergeGoesOnAfterTheMerge(t *testing.T) {
 	t.Parallel()
 	const addEntry, commitCut = "Add a changelog entry", "Commit the new files"
+	records := recordsIn(t, recordOf(nextName, 1, 400_000), recordOf(nextName, 2, 400_000), recordOf(nextName, 3, 400_000))
 	for _, row := range []struct {
 		name       string
 		calibrated bool
 		merge      func(c *baselinedCheckout)
 		args       []string
+		again      string
+		code       int
 		not        string
 		changed    string
 		then       string
@@ -542,7 +577,7 @@ func TestACutInTheMiddleOfAMergeGoesOnAfterTheMerge(t *testing.T) {
 				c.mainGets(crafted{newer: "select 3;\n"})
 				c.merges("--no-commit")
 			},
-			args: []string{"--calibrate"}, not: "git checkout --ours", then: addEntry,
+			args: []string{"--calibrate"}, again: " --calibrate", not: "git checkout --ours", then: addEntry,
 		},
 		{
 			name: "main changed again what the merge brings, and no commit holds the cut",
@@ -561,6 +596,14 @@ func TestACutInTheMiddleOfAMergeGoesOnAfterTheMerge(t *testing.T) {
 			},
 			changed: pinsPath, then: addEntry,
 		},
+		{
+			name: "the run has the records of a calibration", calibrated: true,
+			merge: func(c *baselinedCheckout) {
+				c.mainGets(crafted{newer: "select 3;\n"})
+				c.merges("--no-commit")
+			},
+			args: []string{"--calibration", records}, again: " --calibration '" + records + "'", code: exitNoAnswer, not: "git checkout --ours", then: addEntry,
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -574,10 +617,10 @@ func TestACutInTheMiddleOfAMergeGoesOnAfterTheMerge(t *testing.T) {
 			passed, record := c.git("rev-parse", "HEAD"), c.read(calibration.Path)
 			row.merge(c)
 			code, stdout, stderr := c.run(row.args...)
-			if code != exitDone {
-				t.Errorf("the run exited %d; want %d", code, exitDone)
+			if code != row.code {
+				t.Errorf("the run exited %d; want %d", code, row.code)
 			}
-			requireWords(t, stdout, "A merge is not complete", strings.Join(append([]string{calibration.CutCommand}, row.args...), " ")+"\n")
+			requireWords(t, stdout, "A merge is not complete", calibration.CutCommand+row.again+"\n")
 			requireNoWords(t, stdout+stderr, "git worktree")
 			commands := []string{"git add " + pinsPath}
 			if row.not != "" {
@@ -591,9 +634,7 @@ func TestACutInTheMiddleOfAMergeGoesOnAfterTheMerge(t *testing.T) {
 			}
 			_, stdout, _ = c.run()
 			if first := firstStepLeft(stdout); !strings.HasPrefix(first, row.then) {
-				if step := "Merge main"; !strings.HasPrefix(first, step) || row.then != addEntry {
-					t.Errorf("after the merge, the first step is %q; want %q", first, row.then)
-				}
+				t.Errorf("after the merge, the first step is %q; want %q", first, row.then)
 			}
 			if !row.calibrated {
 				return

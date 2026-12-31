@@ -76,11 +76,15 @@ func TestTheSourceIsTheNewestCommitOfMainThatEveryDatabaseRanInFull(t *testing.T
 	refusedBaseline := ranFiles(t, "production", second, a, b, baseline)
 	refusedBaseline.rows[2].Identity.Checksum = foreign
 	const wait, repair = "Wait for a deploy", "For each row that a file does not accept"
-	if _, err := chooseSource(context.Background(), repo.dir, atBaseline, second.load(t), []deployed{ranFiles(t, "production", second, a, b)}); err == nil || !strings.Contains(err.Error(), "no file to add") || strings.Contains(err.Error(), wait) {
-		t.Errorf("where every database ran every file and the newest baseline covers them, the answer is %v; want that there is no file to add", err)
+	if _, err := chooseSource(context.Background(), repo.dir, atBaseline, second.load(t), []deployed{ranFiles(t, "production", second, a, b)}); err == nil || !strings.HasSuffix(err.Error(), "no file to add before main gets a new migration.") {
+		t.Errorf("where every database ran every file and the newest baseline covers them, the answer is %v; want that there is no file to add, and no more", err)
 	}
-	if _, err := chooseSource(context.Background(), repo.dir, atBaseline, second.load(t), []deployed{refusedBaseline}); err == nil || !inOrder(err.Error(), "no file to add", "production records "+baseline, foreign, repair) {
+	if chosen, err := chooseSource(context.Background(), repo.dir, atBaseline, second.load(t), []deployed{refusedBaseline}); err == nil || !inOrder(strings.Join(chosen.refused, "\n")+err.Error(), "production records "+baseline, foreign, "no file to add", repair, "run this command again") {
 		t.Errorf("where the row of the newest baseline is refused, the answer is %v; want that row", err)
+	}
+	var none noCut
+	if _, err := chooseSource(context.Background(), t.TempDir(), atBaseline, second.load(t), []deployed{ranFiles(t, "production", second, a, b)}); err == nil || errors.As(err, &none) {
+		t.Errorf("where git does not answer, the answer is %v; want its failure", err)
 	}
 	alone := newScratchRepo(t)
 	if _, err := chooseSource(context.Background(), alone.dir, alone.commit(third), third.load(t), []deployed{ranFiles(t, "production", third, a, b)}); err == nil || !strings.Contains(err.Error(), "production did not run "+c) {
@@ -105,10 +109,10 @@ func TestTheSourceIsTheNewestCommitOfMainThatEveryDatabaseRanInFull(t *testing.T
 		{"every database ran the tip", []deployed{ranFiles(t, "production", fifth, a, b, c, late, later)}, tip, 7, 5, nil, ""},
 		{"nothing newer than the newest baseline ran", []deployed{ranFiles(t, "production", fifth, a, b)}, "", 0, 0, []string{"production", late, wait}, repair},
 		{"a database lacks a file that the newest baseline covers", []deployed{ranFiles(t, "production", fifth, a, b, c), ranFiles(t, "staging", fifth, a, c)}, "", 0, 0, []string{baseline, "staging did not run " + b, wait + " on staging"}, repair},
-		{"a database records another identity", []deployed{refused}, "", 0, 0, []string{"staging", c, foreign, repair}, wait},
-		{"a database records another identity of a file that the newest baseline covers", []deployed{refusedCovered}, "", 0, 0, []string{baseline, "staging records " + b, foreign, repair}, wait},
+		{"a database records another identity", []deployed{refused}, "", 0, 0, []string{"staging records " + c, "before any deploy", foreign, "no more files", repair}, wait},
+		{"a database records another identity of a file that the newest baseline covers", []deployed{refusedCovered}, "", 0, 0, []string{"staging records " + b, foreign, baseline, repair}, wait},
 		{"a database records another identity and did not run a file", []deployed{refusedLater}, "", 0, 0, []string{"staging records " + later, foreign, "staging did not run " + late, "before the row is repaired", repair}, wait},
-		{"a database records another identity and did not run a covered file", []deployed{refusedAndLacks}, "", 0, 0, []string{baseline, "staging records " + c, foreign, "staging did not run " + b, "before the row is repaired", repair}, wait},
+		{"a database records another identity and did not run a covered file", []deployed{refusedAndLacks}, "", 0, 0, []string{"staging records " + c, foreign, baseline, "staging did not run " + b, "before the row is repaired", repair}, wait},
 		{"one database only lacks a file, and another records another identity too", []deployed{ranFiles(t, "production", fifth, a, b), refusedLater}, "", 0, 0, []string{"staging records " + later, "production did not run " + late, "staging did not run " + late, repair, wait + " on production that"}, ""},
 		{"one database lacks a covered file and another records another identity of it", []deployed{ranFiles(t, "production", fifth, a, c), refusedCovered}, "", 0, 0, []string{foreign, "production did not run " + b, repair, wait}, ""},
 	} {
@@ -120,8 +124,8 @@ func TestTheSourceIsTheNewestCommitOfMainThatEveryDatabaseRanInFull(t *testing.T
 				if !errors.As(err, &none) {
 					t.Fatalf("chooseSource answers %+v, %v; want that no cut is possible now", chosen, err)
 				}
-				if !inOrder(err.Error(), row.says...) {
-					t.Errorf("the answer %q does not hold %q, in this order", err, row.says)
+				if answer := strings.Join(chosen.refused, "\n") + err.Error(); !inOrder(answer, row.says...) {
+					t.Errorf("the answer %q does not hold %q, in this order", answer, row.says)
 				}
 				if row.not != "" && strings.Contains(err.Error(), row.not) {
 					t.Errorf("the answer %q holds %q, which is no remedy here", err, row.not)

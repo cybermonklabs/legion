@@ -18,10 +18,12 @@ import (
 
 const fetchOfMain = "git fetch origin +main:refs/remotes/origin/main '+refs/tags/" + releaseTags + ":refs/tags/" + releaseTags + "'"
 
+const merge, rebase = "merge", "rebase"
+
 type trunk struct {
 	commit, date string
-	base, held   string
-	merging      bool
+	base         string
+	unfinished   string
 	dir          string
 	files        fs.FS
 	set          []pgmigrate.Migration
@@ -55,7 +57,7 @@ func readTrunk(ctx context.Context, repo string) (*trunk, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the checkout and main have no common commit: %w", err)
 	}
-	main := &trunk{commit: at[0], date: at[1], base: base[0], held: base[0]}
+	main := &trunk{commit: at[0], date: at[1], base: base[0]}
 	if err := main.readMerge(ctx, repo); err != nil {
 		return nil, err
 	}
@@ -70,22 +72,27 @@ func readTrunk(ctx context.Context, repo string) (*trunk, error) {
 }
 
 func (m *trunk) readMerge(ctx context.Context, repo string) error {
-	file, err := gitLines(ctx, repo, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD")
+	files, err := gitLines(ctx, repo, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD", "--git-path", "rebase-merge", "--git-path", "rebase-apply")
 	if err != nil {
 		return err
 	}
-	text, err := os.ReadFile(file[0])
+	for _, name := range files[1:] {
+		if _, err := os.Stat(name); err == nil {
+			m.unfinished = rebase
+		}
+	}
+	text, err := os.ReadFile(files[0])
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	m.merging = true
+	m.unfinished = merge
 	merged, _, _ := strings.Cut(string(text), "\n")
 	ofMain, err := isAncestor(ctx, repo, merged, m.commit)
 	if ofMain {
-		m.held = merged
+		m.base = merged
 	}
 	return err
 }
@@ -129,17 +136,17 @@ type checkoutWork struct {
 }
 
 func (m *trunk) workIn(ctx context.Context, repo, migrations string) (work checkoutWork, err error) {
-	set, err := archivedSet(ctx, repo, m.held, filepath.Join(m.dir, "held"))
+	set, err := archivedSet(ctx, repo, m.base, filepath.Join(m.dir, "base"))
 	if err != nil {
 		return work, err
 	}
-	held, err := fs.Sub(set, "migrations")
+	base, err := fs.Sub(set, "migrations")
 	if err != nil {
 		return work, err
 	}
 	checkout := os.DirFS(migrations)
 	names := map[string]bool{}
-	for _, files := range []fs.FS{checkout, m.files, held} {
+	for _, files := range []fs.FS{checkout, m.files, base} {
 		entries, err := fs.ReadDir(files, ".")
 		if err != nil {
 			return work, err
@@ -153,7 +160,7 @@ func (m *trunk) workIn(ctx context.Context, repo, migrations string) (work check
 		switch {
 		case here == onMain:
 			continue
-		case here == textOf(held, name):
+		case here == textOf(base, name):
 			work.behind = append(work.behind, name)
 			continue
 		case onMain.held:
@@ -178,20 +185,12 @@ func (m *trunk) cutIn(migrations, cut string) (headSet, pgmigrate.Migration, err
 	return head, newest, nil
 }
 
-func (m *trunk) corrected(migrations string, work checkoutWork, cut string) (string, error) {
-	dir := filepath.Join(m.dir, "corrected")
-	err := os.CopyFS(dir, os.DirFS(migrations))
-	for _, name := range work.own {
-		if name == cut {
-			continue
-		}
-		file := filepath.Join(dir, name)
-		err = errors.Join(err, os.RemoveAll(file))
-		if text := textOf(m.files, name); text.held {
-			err = errors.Join(err, os.WriteFile(file, []byte(text.text), 0o644))
-		}
-	}
-	return dir, err
+func (m *trunk) takes(migrations, cut string) bool {
+	dir := filepath.Join(m.dir, "with-the-cut")
+	text := textOf(os.DirFS(migrations), cut).text
+	err := errors.Join(os.CopyFS(dir, m.files), os.WriteFile(filepath.Join(dir, cut), []byte(text), 0o644))
+	_, _, unfit := m.cutIn(dir, cut)
+	return errors.Join(err, unfit) == nil
 }
 
 const (
@@ -206,7 +205,7 @@ func (m *trunk) editsIn(ctx context.Context, repo string, ofACut bool) (edits ed
 	if ofACut {
 		paths = append(paths, storeTests)
 	}
-	if edits.changed, err = gitLines(ctx, repo, append([]string{"diff", "--name-only", "--no-renames", m.held}, paths...)...); err != nil {
+	if edits.changed, err = gitLines(ctx, repo, append([]string{"diff", "--name-only", "--no-renames", m.base}, paths...)...); err != nil {
 		return edits, err
 	}
 	edits.untracked, err = gitLines(ctx, repo, append([]string{"ls-files", "--others", "--exclude-standard"}, paths...)...)

@@ -219,6 +219,9 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 		t.Error("a cut whose proof holds prints more of the proof than its verdicts, or not all of them")
 	}
 	requireNoWords(t, stdout, "hold the same rows", calibration.CutCommand+" --calibrate\n")
+	if !inOrder(before, "cut: main is at ", "cut: staging records "+nextLate, "before any deploy", "the databases that you named") {
+		t.Error("the row that a file does not accept does not come first")
+	}
 	requireWords(t, before, "staging records "+nextLate, foreign, "adds 1 files to the 2 ", "1 files of main stay outside", first+", legion-envoy-v1.0.0")
 	want := []string{"M " + pinsPath, "?? " + migrationsPath + "/" + nextName}
 	if changes := c.changes(); !slices.Equal(changes, want) {
@@ -297,6 +300,7 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 	}{
 		{"records of the older baseline", []calibration.Record{recordOf(nextOlder, 1, 500_000), recordOf(nextOlder, 2, 500_000), recordOf(nextOlder, 3, 500_000)}, []string{nextOlder, nextName}},
 		{"two records", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 500_000)}, []string{"2 records"}},
+		{"four records of three jobs", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000), recordOf(nextName, 3, 500_000)}, []string{"4 records of 3 jobs"}},
 		{"one job three times", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000), recordOf(nextName, 1, 500_000)}, []string{"1 jobs"}},
 		{"a binary without the race detector", []calibration.Record{raceless, recordOf(nextName, 2, 500_000), recordOf(nextName, 3, 500_000)}, []string{"race detector"}},
 		{"records of two commits", []calibration.Record{recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 500_000), otherCommit}, []string{"two commits", otherCommit.Commit}},
@@ -326,7 +330,7 @@ func TestOneCommandLeavesAProvenBaselineAndGoesOnFromTheCheckout(t *testing.T) {
 		says []string
 	}{
 		{"a record that cannot be read", []string{"--calibration", unreadable}, []string{"cold-migration-calibration-2", "names no baseline", readScratch}},
-		{"a file beside the records", []string{"--calibration", notARecord}, []string{"the record in notes.txt", readScratch}},
+		{"a file beside the records", []string{"--calibration", notARecord}, []string{"the record in notes.txt", "not a directory", readScratch}},
 		{"no such directory", []string{"--calibration", filepath.Join(unreadable, "absent")}, []string{"no such file", readScratch}},
 		{"an empty directory", []string{"--calibration", t.TempDir()}, []string{"0 records of 0 jobs", readScratch}},
 		{"both flags of a calibration", []string{"--calibrate", "--calibration", recordsIn(t, three(500_000)...)}, []string{"--calibrate", "--calibration", "one of them"}},
@@ -557,7 +561,7 @@ func TestACalibrationAloneTakesTheRecordsOfTheNewestBaseline(t *testing.T) {
 		t.Errorf("without records, the run exited %d; want %d", code, exitDone)
 	}
 	requireWords(t, stdout, "The baseline "+nextOlder, "gh run download", "--calibration")
-	requireNoWords(t, stdout, "undo", "pg_ctl")
+	requireNoWords(t, stdout, "undo", "pg_ctl", "Until the checkout holds")
 	c.requireUnchanged()
 
 	code, stdout, stderr := c.run("--calibration", recordsIn(t, recordOf(nextOlder, 1, 500_000)))
@@ -581,6 +585,15 @@ func TestACalibrationAloneTakesTheRecordsOfTheNewestBaseline(t *testing.T) {
 	if want := []string{"M " + calibration.Path}; !slices.Equal(c.changes(), want) {
 		t.Errorf("the run changed %q; want %q", c.changes(), want)
 	}
+
+	var slow []calibration.Record
+	for job := range 3 {
+		record := recordOf(nextOlder, job, 500_000)
+		record.Set.Time = 13 * time.Second
+		slow = append(slow, record)
+	}
+	_, stdout, _ = c.run("--calibration", recordsIn(t, slow...))
+	requireWords(t, stdout, "a new cut is due")
 }
 
 func serverAs(t *testing.T, server, rights string) string {

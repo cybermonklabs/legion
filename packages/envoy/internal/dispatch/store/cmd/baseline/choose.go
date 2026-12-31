@@ -49,7 +49,7 @@ func ranOf(set []pgmigrate.Migration, database deployed) ranBy {
 		if errors.As(err, &refusal) {
 			delete(r.ran, refusal.Recorded.Version)
 			r.refuses[refusal.Recorded.Version] = true
-			r.refused = append(r.refused, fmt.Sprintf("%s records %s with an identity that the file does not accept. A deploy does not repair that: %s", r.name, refusal.File.Name, err))
+			r.refused = append(r.refused, fmt.Sprintf("%s records %s with an identity that the file does not accept. The row needs a repair before any deploy, because a server that finds it applies no file. This command counts the file as one that did not run: %s", r.name, refusal.File.Name, err))
 		}
 	}
 	return r
@@ -65,9 +65,10 @@ func (r ranBy) firstLacking(set []pgmigrate.Migration, of func(version int) bool
 }
 
 func remedyOf(set []pgmigrate.Migration, ran []ranBy, of func(version int) bool) string {
-	var refused, lacking, waiting []string
+	refused := false
+	var lacking, waiting []string
 	for _, r := range ran {
-		refused = append(refused, r.refused...)
+		refused = refused || len(r.refused) > 0
 		file := r.firstLacking(set, of)
 		switch {
 		case file == "":
@@ -79,17 +80,19 @@ func remedyOf(set []pgmigrate.Migration, ran []ranBy, of func(version int) bool)
 		}
 	}
 	var text strings.Builder
-	for _, line := range slices.Concat(refused, lacking) {
+	for _, line := range lacking {
 		text.WriteString("\n  " + line)
 	}
-	if len(refused) > 0 {
-		text.WriteString("\nFor each row that a file does not accept, read the table again. If the row is the same, do what its line above says.")
+	if refused {
+		text.WriteString("\nFor each row that a file does not accept, read the table again. If the row is the same, repair it first.")
 	}
 	if len(waiting) > 0 {
 		_, _ = fmt.Fprintf(&text, "\nWait for a deploy on %s that runs the missing files. Then read the table of each database again.", strings.Join(waiting, " and on "))
 	}
-	text.WriteString("\nThen run this command again.")
-	return text.String()
+	if text.Len() == 0 {
+		return ""
+	}
+	return text.String() + "\nThen run this command again."
 }
 
 func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migration, databases []deployed) (sourceChoice, error) {
@@ -118,7 +121,7 @@ func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migrat
 		}
 	}
 	if lacksCovered {
-		return sourceChoice{}, noCut{"a new baseline must cover each file that the newest baseline " + newest.Name + " covers:" + remedyOf(set, ran, func(version int) bool { return covered[version] })}
+		return sourceChoice{refused: refused}, noCut{"a new baseline must cover each file that the newest baseline " + newest.Name + " covers." + remedyOf(set, ran, func(version int) bool { return covered[version] })}
 	}
 	gainsNothing := nothingGained(set, newest, ran)
 	changes, err := gitLines(ctx, repo, "log", "--first-parent", "--format=%H %P", main, "--", migrationsPath)
@@ -143,7 +146,7 @@ func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migrat
 		}
 		commit = commits[1]
 	}
-	return sourceChoice{}, gainsNothing
+	return sourceChoice{refused: refused}, gainsNothing
 }
 
 func releaseAt(ctx context.Context, repo, commit string) (tag, release string, err error) {
@@ -161,9 +164,9 @@ func releaseAt(ctx context.Context, repo, commit string) (tag, release string, e
 func nothingGained(set []pgmigrate.Migration, newest pgmigrate.Migration, ran []ranBy) noCut {
 	remedy := remedyOf(set, ran, func(int) bool { return true })
 	if !slices.ContainsFunc(set, func(m pgmigrate.Migration) bool { return m.Baseline == nil && !ranAll(ran, []int{m.Version}) }) {
-		return noCut{"each database ran each file of main, and the newest baseline " + newest.Name + " covers them all, so there is no file to add." + remedy}
+		return noCut{"each database ran each file of main, and the newest baseline " + newest.Name + " covers them all, so there is no file to add before main gets a new migration." + remedy}
 	}
-	return noCut{fmt.Sprintf("a cut would cover no more files than the newest baseline %s, which covers %d:%s", newest.Name, len(newest.Baseline.Covers), remedy)}
+	return noCut{fmt.Sprintf("a cut would cover no more files than the newest baseline %s, which covers %d.%s", newest.Name, len(newest.Baseline.Covers), remedy)}
 }
 
 func ranAll(databases []ranBy, versions []int) bool {
