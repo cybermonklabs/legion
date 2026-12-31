@@ -202,9 +202,6 @@ const (
 	retirementPhaseNativeFinal = "native-final"
 )
 
-// retirementFirstPass keeps a native first pass across a time cap, so that the
-// in-sandbox reader and the native final pass resume against the same records,
-// paths and publication. Its evidence is checked again on every resume.
 type retirementFirstPass struct {
 	IndexPath   string                 `json:"indexPath"`
 	Mode        string                 `json:"mode"`
@@ -771,8 +768,6 @@ func validRetirementManifestPath(name string) bool {
 		name != ".." && !strings.HasPrefix(name, "../")
 }
 
-// retirementScopeDigest is the lowercase hex SHA-256 of the scope's manifest
-// paths in bytewise order, each followed by one zero byte.
 func retirementScopeDigest(paths []string) string {
 	sorted := slices.Clone(paths)
 	slices.Sort(sorted)
@@ -846,7 +841,6 @@ func (c Consumer) retireIndexAt(ctx context.Context, checkout, pending string, q
 	return c.retireCheckedOutIndex(ctx, checkout, pending, queueDir, tokenGuard, nil)
 }
 
-// The caller holds the checkout's pending receipt lock.
 func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending string, queueDir int, tokenGuard string, observation *retirementObservation) error {
 	var requested bool
 	switch c.retirementMode {
@@ -1104,8 +1098,6 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			}
 			return true
 		}
-		// A recorded index at the checkout's former canonical hash was
-		// already tied to this checkout before it moved.
 		origin := record.ReceiptOrigin
 		if origin == "" {
 			origin = originalCheckout
@@ -2027,8 +2019,6 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 		}
 		return finishRemoval()
 	}
-	// Complete is the intent to discard the last pinned links. Before it,
-	// a marked transaction must restore the original set before discovery.
 	if kind.decide(retirementIdentitySame) == retirementRestore {
 		return cancelRemoval()
 	}
@@ -2451,8 +2441,6 @@ func checkRetirementMarker(dir int, owner string) (bool, error) {
 }
 
 func publishRetirementEntry(dir int, source, target string) error {
-	// Link the staged inode at the destination before removing its staging
-	// name. An occupied destination makes the kernel refuse publication.
 	if err := unix.Linkat(dir, source, dir, target, 0); err != nil {
 		return err
 	}
@@ -2899,8 +2887,6 @@ func (c Consumer) collectPendingRetirements(ctx context.Context, workers int) er
 	for range min(workers, len(pending)) {
 		running.Go(func() {
 			for ctx.Err() == nil {
-				// Two one-shot collectors can share a snapshot. Do not let
-				// their preflight calls queue for verifier slots out of order.
 				dispatch, err := waitRetirementLock(ctx, func() (int, error) {
 					return lockRetirementEntry(lock, "collection-dispatch.lock", true)
 				})
@@ -3073,8 +3059,6 @@ func (c Consumer) retirementCloseTime(queueDir int, closed time.Time) time.Time 
 	return record.ActivatedAt.Add(closed.Sub(record.FilesystemTime))
 }
 
-// All collectors for this queue share the same worker slots. The lock is
-// held for one checkout, allowing collectors in other mount views to work.
 func lockRetirementWorker(ctx context.Context, dir, slots int) (int, error) {
 	return waitRetirementLock(ctx, func() (int, error) { return tryRetirementWorker(dir, slots) })
 }
@@ -3199,7 +3183,6 @@ func (c Consumer) retryRetirement(ctx context.Context, queueDir int, checkout, p
 				return nil, nil, fmt.Errorf("acquire retirement verifier slot: %w", err)
 			}
 			if !verificationStarted {
-				// Slot contention does not spend the verification budget.
 				cancel()
 				bounded, cancel = attemptClock.WithTimeout(ctx, verificationBudget)
 				verificationStarted = true

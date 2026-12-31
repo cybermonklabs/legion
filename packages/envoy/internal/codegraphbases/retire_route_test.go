@@ -22,12 +22,9 @@ import (
 const (
 	retirementRouteProvenPath  = "indexed.go"
 	retirementRouteSandboxPath = "linked/outside.go"
-	// SHA-256 of "indexed.go\x00linked/outside.go\x00", computed outside Go
-	// (python3 hashlib and sha256sum).
-	retirementRouteScope = "3ea1704f850d38db2a13c3c87cec2a402f4e0454375d83465e57a5846a67e9f9"
-	// The same over indexed.go, linked/outside.go and other.go.
-	retirementRouteWiderScope = "678d7c20b0dd7d549fc22f52e68c9528c9c7b648a1865da895940626248c03fe"
-	retirementRouteRecord     = `{"path":"indexed.go","mountId":42,"device":2049,"inode":131074,"size":9,"mtimeNs":"1","ctimeNs":"2"}`
+	retirementRouteScope       = "3ea1704f850d38db2a13c3c87cec2a402f4e0454375d83465e57a5846a67e9f9"
+	retirementRouteWiderScope  = "678d7c20b0dd7d549fc22f52e68c9528c9c7b648a1865da895940626248c03fe"
+	retirementRouteRecord      = `{"path":"indexed.go","mountId":42,"device":2049,"inode":131074,"size":9,"mtimeNs":"1","ctimeNs":"2"}`
 )
 
 func retirementRoutePublication(revision int64, scope string) *retirementPublication {
@@ -48,8 +45,6 @@ func retirementRoutePublicationJSON(t *testing.T, publication *retirementPublica
 	return `,"publication":` + string(body)
 }
 
-// retirementRouteFixture answers every retirement-verifier request with one
-// reply and records each request line in the evidence directory.
 func retirementRouteFixture(t *testing.T, check, extra string) (Consumer, string, string, string) {
 	t.Helper()
 	c, checkout, index, _ := retireFixture(t)
@@ -76,7 +71,6 @@ done
 	}
 	t.Cleanup(func() { log.Close() })
 	c.Log = log
-	// The gVisor sandbox's 9p view unless a test reads the real file system.
 	c.retirementFilesystem = func(*os.File) (int64, error) { return unix.V9FS_MAGIC, nil }
 	return c, checkout, index, evidence
 }
@@ -141,9 +135,6 @@ func (n *retirementRouteNative) read(_ context.Context, request retirementReques
 	return n.first, nil
 }
 
-// retirementRouteWithNative wires a fake native reader whose first pass proves
-// indexed.go and leaves linked/outside.go to the in-sandbox reader, and whose
-// final pass matches; edit changes those replies.
 func retirementRouteWithNative(t *testing.T, sandboxCheck, sandboxExtra string, edit func(first, final *retirementStatus)) (Consumer, string, string, string, *retirementRouteNative) {
 	t.Helper()
 	c, checkout, index, evidence := retirementRouteFixture(t, sandboxCheck, sandboxExtra)
@@ -420,8 +411,6 @@ func TestRetirementRouteDoesNotExposeSavedReaderData(t *testing.T) {
 	}
 }
 
-// retirementRouteKept asserts an UNKNOWN outcome: the index stays, the
-// deletion stays pending, and no native final pass ran.
 func retirementRouteKept(t *testing.T, c Consumer, checkout, index, evidence string, native *retirementRouteNative, want string) {
 	t.Helper()
 	assertLegacyIndex(t, index, true)
@@ -607,8 +596,6 @@ func TestRetirementRouteCombinesNativeAndSandboxVerdicts(t *testing.T) {
 	}
 }
 
-// retirementRouteMismatchLogged asserts that the owner logged a verified
-// MISMATCH, not an UNKNOWN or a contract fault.
 func retirementRouteMismatchLogged(t *testing.T, evidence string) {
 	t.Helper()
 	log := retirementRouteLog(t, evidence)
@@ -953,8 +940,6 @@ func TestRetirementRouteRefusesAnUncoveredScope(t *testing.T) {
 		{"no-publication", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Both later readers echo the native publication, so only the
-			// coverage check can refuse it.
 			echo := ""
 			if tc.publication != nil {
 				echo = retirementRoutePublicationJSON(t, tc.publication)
@@ -1011,8 +996,6 @@ func TestRetirementRouteRefusesAPublicationChange(t *testing.T) {
 // run again with one terminal MISMATCH in place of a MATCH; each keeps the
 // index and keeps the pending record, not cancelled.
 func TestRetirementRouteInvalidEvidenceOutranksAMismatch(t *testing.T) {
-	// SHA-256 of "indexed.go\x00indexed.go\x00" (python3 hashlib), so only the
-	// overlap check can refuse the overlapping cases.
 	const overlapScope = "57a2831bc43ab70471ca0292d1d082e889a5edfab88c76d4e640d13c0d168041"
 	for _, tc := range []struct {
 		name, sandbox, sandboxEcho, final, want string
@@ -1151,7 +1134,6 @@ func TestRetirementRouteSandboxRequiredOutsideTheNativeRouteIsAContractFault(t *
 // S1's contract: a sandbox-required reply may name no sandbox-only path; the
 // in-sandbox request then carries an explicit empty filter, never the whole scope.
 func TestRetirementRouteSendsAnExplicitEmptyPathFilter(t *testing.T) {
-	// SHA-256 of "indexed.go\x00" (python3 hashlib).
 	const scope = "c06cd4699db8e9281df62fda01a36e41988c5efafcad21a451b516973b691540"
 	c, checkout, index, evidence, native := retirementRouteWithNative(t, "match",
 		retirementRoutePublicationJSON(t, retirementRoutePublication(7, scope)),

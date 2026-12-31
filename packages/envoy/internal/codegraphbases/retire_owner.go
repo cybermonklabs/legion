@@ -456,19 +456,12 @@ func (w *retirementQueueWatch) close() {
 	}
 }
 
-// Retirement reader routes (rulings 189 and 189b). A route names whose view the
-// reader reads: the gVisor sandbox's own 9p view, the caller's own native view,
-// or a reader pod's view of another pod's claim. Only the native runc reader
-// may reply sandbox-required.
 const (
 	retirementRouteSandbox    = "sandbox"
 	retirementRouteMicroVM    = "microvm"
 	retirementRouteNativeRunc = "native-runc"
 )
 
-// retirementViewRoute picks the route from the caller's own view of the
-// checkout's mount (ruling 189b item 2): gVisor's 9p view is the sandbox, and
-// any native view, the microVM role owner's included, is microvm.
 func (c Consumer) retirementViewRoute(binding *retirementCheckoutBinding) (string, error) {
 	if c.retirementMode == retirementMicroVMOwner {
 		return retirementRouteMicroVM, nil
@@ -493,9 +486,6 @@ func retirementFilesystemType(root *os.File) (int64, error) {
 	return int64(filesystem.Type), err
 }
 
-// retirementRoleMounts lists the checkout-relative mount points that this
-// process's own mount view has inside the checkout (amendment 185b item 5).
-// The list is never nil, so a native-runc request always carries it.
 func retirementRoleMounts(checkout string) ([]string, error) {
 	body, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
@@ -519,8 +509,6 @@ func retirementRoleMounts(checkout string) ([]string, error) {
 	return mounts, nil
 }
 
-// unescapeMountPath undoes the kernel's octal escapes (\040 for a space) in
-// a /proc/self/mountinfo path.
 func unescapeMountPath(field string) (string, error) {
 	var path strings.Builder
 	for i := 0; i < len(field); i++ {
@@ -539,25 +527,18 @@ func unescapeMountPath(field string) (string, error) {
 }
 
 type retirementRequest struct {
-	Checkout  string `json:"checkout"`
-	Directory string `json:"directory,omitempty"`
-	Cursor    string `json:"cursor,omitempty"`
-	BudgetMS  int64  `json:"budgetMS"`
-	Route     string `json:"route"`
-	// Paths is the path filter. Absent (nil) means the whole scope; an empty
-	// list is sent as [] and means no named path (S1's contract).
-	Paths []string `json:"paths,omitzero"`
-	// RoleMounts is required on every native-runc request ([] for none).
-	RoleMounts []string `json:"roleMounts,omitzero"`
-	// FinalPass asks the native reader for its terminal verdict over Records,
-	// its own first-read records (ruling 189a item 1).
+	Checkout    string                 `json:"checkout"`
+	Directory   string                 `json:"directory,omitempty"`
+	Cursor      string                 `json:"cursor,omitempty"`
+	BudgetMS    int64                  `json:"budgetMS"`
+	Route       string                 `json:"route"`
+	Paths       []string               `json:"paths,omitzero"`
+	RoleMounts  []string               `json:"roleMounts,omitzero"`
 	FinalPass   bool                   `json:"finalPass,omitempty"`
 	Records     []json.RawMessage      `json:"records,omitzero"`
 	Publication *retirementPublication `json:"publication,omitempty"`
 }
 
-// retirementPublication names the one authenticated snapshot that a reader
-// checks against (ruling 189a item 2, spec line 669).
 type retirementPublication struct {
 	BaseGeneration  string `json:"baseGeneration"`
 	OverlayRevision int64  `json:"overlayRevision"`
@@ -569,8 +550,6 @@ func (p *retirementPublication) complete() bool {
 	return p != nil && ValidGeneration(p.BaseGeneration) && p.OverlayRevision >= 0 && ValidEngineHash(p.OverlayDigest) && ValidEngineHash(p.ScopeDigest)
 }
 
-// target is the index directory that a scoped request names, or "" for the
-// checkout's own index.
 func (r retirementRequest) target() string {
 	if r.Directory == "" {
 		return ""
@@ -578,10 +557,6 @@ func (r retirementRequest) target() string {
 	return filepath.Join(r.Checkout, r.Directory)
 }
 
-// retirementNativeReader is the native runc reader of a Legion issue pod (spec
-// lines 681-683). A first-pass reply of sandbox-required leaves the paths it
-// cannot prove to the in-sandbox reader; after that reader's final pass, the
-// owner sends a final-pass request with the first reply's records (ruling 189a).
 type retirementNativeReader func(context.Context, retirementRequest, *retirementCheckoutBinding) (retirementStatus, error)
 
 type verifierProcess struct {
@@ -691,8 +666,6 @@ func (p *verifierPool) verify(ctx context.Context, request retirementRequest, bi
 	if err := ctx.Err(); err != nil {
 		return retirementStatus{}, err
 	}
-	// The local verifier reads this process's own view: never another pod's
-	// claim, and never the sandbox route from a native owner.
 	if request.Route != retirementRouteMicroVM && (request.Route != retirementRouteSandbox || p.native != nil) {
 		return retirementStatus{}, fmt.Errorf("%w: this process's verifier cannot answer the requested route (%s)", errRetirementUnknown, retirementPrivateBytes([]byte(request.Route)))
 	}

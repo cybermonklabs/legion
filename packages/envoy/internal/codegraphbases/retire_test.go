@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"golang.org/x/sys/unix"
-	"sync"
 )
 
 func retireFixture(t *testing.T) (Consumer, string, string, string) {
@@ -1778,8 +1778,6 @@ func TestRetirementPublicationPreservesAnOccupiedMarker(t *testing.T) {
 	}
 	assertLegacyIndex(t, index, true)
 
-	// Exercise the publication operation itself with a name that is occupied
-	// even though the staged entry is ready.
 	stage := filepath.Join(index, ".marker-stage")
 	lifecycleWrite(t, stage, "staged marker\n")
 	dir, err := os.Open(index)

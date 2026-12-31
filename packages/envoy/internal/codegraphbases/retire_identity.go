@@ -340,7 +340,6 @@ func retirementDirectoryTokenStage(token string) string {
 	return retirementDirectoryToken + "." + token + ".tmp"
 }
 
-// The caller holds the directory flock. Existing tokens belong to the fork.
 func ensureRetirementDirectoryToken(dir int) (string, error) {
 	token, stage, err := inspectRetirementDirectoryToken(dir)
 	if err == nil && stage != "" {
@@ -462,7 +461,6 @@ func retirementDirectorySymlinkLoop(path string, err error) bool {
 	if errors.Is(err, os.ErrPermission) {
 		return false
 	}
-	// EvalSymlinks can report a loop without wrapping the kernel error.
 	var stat unix.Stat_t
 	return errors.Is(unix.Stat(path, &stat), unix.ELOOP)
 }
@@ -473,8 +471,6 @@ func retirementCandidateHoldsNoToken(path string) bool {
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || err == nil && stat.Nlink == 0
 }
 
-// A match is unique only among the live directories in this view. Aliases
-// resolving to the same live device and inode are one directory.
 func matchRetirementDirectory(token string, paths []string) (observedRetirementDirectory, error) {
 	if !validRetirementDirectoryToken(token) {
 		return observedRetirementDirectory{}, fmt.Errorf("%w: missing or invalid directory token", errRetirementUnknown)
@@ -649,7 +645,6 @@ func (r pendingIndexDeletion) resolveCheckout(ctx context.Context, proposed stri
 		if registry == "" {
 			continue
 		}
-		// Moving a standalone checkout can remove its old embedded registry.
 		if registry != common && registry == filepath.Join(r.Checkout, ".git") {
 			if _, err := os.Lstat(r.Checkout); errors.Is(err, os.ErrNotExist) {
 				continue
