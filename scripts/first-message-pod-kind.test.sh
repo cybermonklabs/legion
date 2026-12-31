@@ -618,9 +618,6 @@ part_outer_timeout_status() {
   check "under timeout 60 bash <script>, a failed driver: the cluster is gone" "$(empty_dir "$fx/clusters")"
 }
 
-# Each case above is a part. With n/K the script runs every Kth part from part n, so K Bazel
-# targets share the parts and none runs them all one after another; with a part's name it runs
-# that part alone, and with no argument every part.
 parts=(full early driver-fails credentials-kept-work rm ps-fail pg-hang probe-hang cleanup-hang kubectl-hang clusters-hang delete driver-hang setup-hang interrupt term-pid-driver int-probe probe-hang-child probe-stubborn-child term-pid-probe-stubborn-child registrations-unread registrations-read outer-timeout outer-timeout-status)
 selected=()
 case ${1:-} in

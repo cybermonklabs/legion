@@ -676,8 +676,6 @@ bun_test(
     script = None,
 )
 
-# Each part runs every fourth case of the test (its argument n/K), so no part runs them all one
-# after another and each stays within the small test's 60 s.
 _HOST_RECORDS_POD_KIND_PARTS = 4
 
 [
@@ -699,7 +697,6 @@ _HOST_RECORDS_POD_KIND_PARTS = 4
     )
 ]
 
-# Each part runs every sixth case of the test (its argument n/K), for the same reason.
 _FIRST_MESSAGE_POD_KIND_PARTS = 6
 
 [

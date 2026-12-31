@@ -639,9 +639,6 @@ part_term_read() {
   done
 }
 
-# Each case above is a part. With n/K the script runs every Kth part from part n, so K Bazel
-# targets share the parts and none runs them all one after another; with a part's name it runs
-# that part alone, and with no argument every part.
 parts=(preflight omitted-read wrong-image lockfile-version lockfile-invalid omp-build read-hang pull-hang full rm ps-fail rm-hang logs-hang probe-hang pg-hang teardown-hang teardown-hang-after-removal load-hang term-pg term term-twice term-pid term-read)
 selected=()
 case ${1:-} in
