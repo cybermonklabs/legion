@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // serveHomeLayersClear removes, in the background, what other pods left in the pods' home layers
@@ -16,7 +18,7 @@ import (
 // because ctx ended.
 //
 // The controller's volume outlives its pods too, and its /tmp and /var/tmp are under its own pod's
-// directory there (Config.tempDir), so those of its earlier pods go in the same way.
+// directory there (RoleCover.roleTemp), so those of its earlier pods go in the same way.
 func serveHomeLayersClear(ctx context.Context, cfg Config, guard *pidGuard, logf func(string, ...any)) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
@@ -24,7 +26,7 @@ func serveHomeLayersClear(ctx context.Context, cfg Config, guard *pidGuard, logf
 		cover := cfg.cover()
 		clearOtherPods(ctx, cover, cover.HomeLayers, "home layers", cfg.MicroVM, guard, cfg.trimDeleteLaunch, logf)
 		if cfg.controllerPod() {
-			clearOtherPods(ctx, cover, cover.TempDir, "temporary files", cfg.MicroVM, guard, cfg.trimDeleteLaunch, logf)
+			clearOtherPods(ctx, cover, filepath.Dir(cover.roleTemp(string(claim.RoleController))), "temporary files", cfg.MicroVM, guard, cfg.trimDeleteLaunch, logf)
 		}
 	}()
 	return done
@@ -34,8 +36,8 @@ func serveHomeLayersClear(ctx context.Context, cfg Config, guard *pidGuard, logf
 // directory for each pod. The removal is the volume trimmer's: a child of the launcher in namespaces
 // of its own removes each entry through descriptors and follows no link a role left in it
 // (startContainedRemover). It
-// makes nothing on the volume, so a volume with no room left still loses what other pods left: a
-// directory that is not there holds nothing to remove. When ctx ends the deleter is killed, and an
+// goes on where the volume has no room for a directory that it would cover (containCovered), so a full
+// volume still loses what other pods left. When ctx ends the deleter is killed, and an
 // entry it had not finished stays for the next pod's launcher. A removal that fails is logged.
 func clearOtherPods(ctx context.Context, cover RoleCover, mine, what string, microVM bool, guard *pidGuard, launch trimDeleteLauncher, logf func(string, ...any)) {
 	root, own := filepath.Split(filepath.Clean(mine))

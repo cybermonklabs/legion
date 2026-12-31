@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -86,27 +87,41 @@ func TestAControllersStartRemovesTheTemporaryFilesOfItsEarlierPods(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			cover := coverUnder(t, namespaceScratch(t, ""))
+			deleter, launched := useContainedDeleter(t), false
 			cfg := Config{
-				RolesDir: cover.RolesDir, Roles: c.roles, PodUID: filepath.Base(cover.HomeLayers), trimDeleteLaunch: useContainedDeleter(t),
+				RolesDir: cover.RolesDir, Roles: c.roles, PodUID: filepath.Base(cover.HomeLayers),
+				trimDeleteLaunch: func(cover RoleCover, microVM bool) ([]string, []string, error) {
+					launched = true
+					return deleter(cover, microVM)
+				},
 				roleHome: cover.Home, roleHomeMounts: cover.HomeMounts, roleFixedRoot: cover.FixedRoot, roleTempDir: cover.TempDir, roleHomeLayers: cover.homeLayersRoot(),
 			}
 			own, earlier := filepath.Join(cover.TempDir, c.own), filepath.Join(cover.TempDir, "earlier-pod", "controller", "var-tmp", "big")
-			for _, path := range []string{own, earlier} {
+			beside := filepath.Join(filepath.Dir(cover.TempDir), "workspaces", "notes.md")
+			for _, path := range []string{own, earlier, beside} {
 				mkdirFixture(t, filepath.Dir(path))
 				if err := os.WriteFile(path, []byte("written"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if in := cfg.cover().TempDir + "/"; !strings.HasPrefix(own, in) {
+			if in := cfg.cover().roleTemp(c.roles[0]); in != filepath.Dir(filepath.Dir(own)) {
 				t.Fatalf("the role's temporary files are under %s, want %s there", in, own)
+			}
+			if hides := pathsReplaced(cfg.cover().replaced()); !slices.Contains(hides, cover.TempDir) {
+				t.Errorf("a role's namespace hides %q, want all of %s, where an earlier pod's files are", hides, cover.TempDir)
 			}
 			log := &lockedBuffer{}
 			testwait.Receive(t, "the end of the removal", serveHomeLayersClear(context.Background(), cfg, &pidGuard{}, (&roleLog{stdout: log, stderr: log}).linef))
 			if _, err := os.Lstat(filepath.Join(cover.TempDir, "earlier-pod")); errors.Is(err, os.ErrNotExist) != c.removed {
 				t.Errorf("the directory of the earlier pod reads %v, want it removed = %t; the log:\n%s", err, c.removed, log.String())
 			}
-			if body, err := os.ReadFile(own); err != nil || string(body) != "written" {
-				t.Errorf("the file of this pod reads %q, %v, want it kept; the log:\n%s", body, err, log.String())
+			if launched != c.removed {
+				t.Errorf("a deleter ran = %t, want %t; the log:\n%s", launched, c.removed, log.String())
+			}
+			for _, kept := range []string{own, beside} {
+				if body, err := os.ReadFile(kept); err != nil || string(body) != "written" {
+					t.Errorf("the file %s reads %q, %v, want it kept; the log:\n%s", kept, body, err, log.String())
+				}
 			}
 		})
 	}

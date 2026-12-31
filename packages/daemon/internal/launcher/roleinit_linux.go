@@ -261,8 +261,12 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 		if !replaced.temporary {
 			continue
 		}
-		own := filepath.Base(replaced.from(role, homes))
-		if err := makeUnlinked(filepath.Dir(cfg.TempDir), filepath.Base(cfg.TempDir), cfg.Role, own); err != nil {
+		volume := filepath.Dir(cfg.TempDir)
+		own, err := filepath.Rel(volume, replaced.from(role, homes))
+		if err == nil {
+			err = makeUnlinked(volume, strings.Split(own, string(filepath.Separator))...)
+		}
+		if err != nil {
 			return fmt.Errorf("make the role's own %s directory: %w", own, err)
 		}
 	}
