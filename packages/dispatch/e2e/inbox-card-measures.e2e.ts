@@ -288,45 +288,40 @@ test("the card's head is lower than main's column header, over a thread lower th
   }
 });
 
-// SLOW(>=2s): four items seeded, each opened in the Threads tab at two widths with a mouse and with a finger.
-test("on a phone the head of an item in an issue's Threads tab is one 36 px line, and an ask's body starts within 92 px of the top, as in the Inbox", async ({
-  browser,
-}, testInfo) => {
-  const items = await seedItems();
-  const numbers: Record<string, number> = {};
-  try {
-    for (const hasTouch of [false, true]) {
-      const pointer = hasTouch ? "finger" : "mouse";
-      const context = await asUser(browser, "alice", { hasTouch });
+for (const hasTouch of [false, true]) {
+  const pointer = hasTouch ? "finger" : "mouse";
+  // SLOW(>=2s): four items seeded, each opened in the Threads tab at two widths with one pointer.
+  test(`on a phone the head of an item in an issue's Threads tab is one 36 px line, and an ask's body starts within 92 px of the top, as in the Inbox, with a ${pointer}`, async ({
+    browser,
+  }, testInfo) => {
+    const items = await seedItems();
+    const numbers: Record<string, number> = {};
+    const context = await asUser(browser, "alice", { hasTouch });
+    try {
       const page = await context.newPage();
-      try {
-        for (const width of [390, 360]) {
-          await page.setViewportSize({ height: 844, width });
-          for (const kind of KINDS) {
-            const opened = await openInThreadsTab(page, items[kind]);
-            const head = await readHead(readingView(page), opened);
-            const at = `${width} px with a ${pointer}`;
-            const above = Math.round(head.body - head.view);
-            const height = Math.round(head.bottom - head.top);
-            numbers[`above the body ${kind} ${width} ${pointer}`] = above;
-            numbers[`head ${kind} ${width} ${pointer}`] = height;
-            expect
-              .soft(height, `${at}: the ${kind}'s head in the Threads tab`)
-              .toBe(PHONE_HEAD_LINE);
-            if (kind === "thread") continue;
-            expect
-              .soft(above, `${at}: the space above the ${kind}'s body in the Threads tab`)
-              .toBeLessThanOrEqual(PHONE_ABOVE_BODY[kind]);
-          }
+      for (const width of [390, 360]) {
+        await page.setViewportSize({ height: 844, width });
+        for (const kind of KINDS) {
+          const opened = await openInThreadsTab(page, items[kind]);
+          const head = await readHead(readingView(page), opened);
+          const at = `${width} px with a ${pointer}`;
+          const above = Math.round(head.body - head.view);
+          const height = Math.round(head.bottom - head.top);
+          numbers[`above the body ${kind} ${width} ${pointer}`] = above;
+          numbers[`head ${kind} ${width} ${pointer}`] = height;
+          expect.soft(height, `${at}: the ${kind}'s head in the Threads tab`).toBe(PHONE_HEAD_LINE);
+          if (kind === "thread") continue;
+          expect
+            .soft(above, `${at}: the space above the ${kind}'s body in the Threads tab`)
+            .toBeLessThanOrEqual(PHONE_ABOVE_BODY[kind]);
         }
-      } finally {
-        await context.close();
       }
+    } finally {
+      await context.close();
+      await recordNumbers(testInfo, numbers, "threads");
     }
-  } finally {
-    await recordNumbers(testInfo, numbers, "threads");
-  }
-});
+  });
+}
 
 const MIDDLE_WINDOWS = [
   { height: 768, width: 1024 },
@@ -396,59 +391,54 @@ const DRAWN_CONTROLS: Record<Kind, readonly string[]> = {
   thread: ["Priority", "Dismiss", "More"],
 };
 
-// SLOW(>=2s): four items seeded, each opened at three widths with a mouse and with a finger.
-test("every control of a card's head is as high as the others, 28 px with a mouse and 36 px with a finger, at 1440, 1024 and 390 px", async ({
-  browser,
-}, testInfo) => {
-  const items = await seedItems();
-  const numbers: Record<string, number> = {};
-  try {
-    for (const pointer of ["mouse", "finger"] as const) {
+for (const pointer of ["mouse", "finger"] as const) {
+  for (const size of STILL_WIDTHS) {
+    // SLOW(>=2s): four items seeded, each opened at one width with one pointer.
+    test(`every control of a card's head is as high as the others, ${HEAD_CONTROL[pointer]} px with a ${pointer}, at ${size.width} px`, async ({
+      browser,
+    }, testInfo) => {
+      const items = await seedItems();
+      const numbers: Record<string, number> = {};
       const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
-      const page = await context.newPage();
       try {
-        for (const size of STILL_WIDTHS) {
-          await page.setViewportSize(size);
-          for (const kind of KINDS) {
-            const at = `${size.width} px with a ${pointer}, a ${kind}`;
-            const card = await openItem(page, items[kind]);
-            const controls = await card
-              .locator("[data-ask-head-controls] :is(a, button):not([data-ask-head-issue] *)")
-              .filter({ visible: true })
-              .evaluateAll((parts) =>
-                parts.map((part) => ({
-                  height: part.getBoundingClientRect().height,
-                  name:
-                    part.closest("[data-ask-head-priority]") === null
-                      ? (part.getAttribute("aria-label") ?? part.textContent ?? "").split(
-                          /[: ]/u
-                        )[0]
-                      : "Priority",
-                }))
-              );
-            for (const { height, name } of controls) {
-              numbers[`${name} ${kind} ${size.width} ${pointer}`] = height;
-            }
-            const drawn =
-              kind === "thread" &&
-              MUTE_ON &&
-              size.width >= 768 &&
-              (await headSpace(card)) >= MUTE_ROOM
-                ? ["Priority", "Mute", "Dismiss", "More"]
-                : DRAWN_CONTROLS[kind];
-            expect
-              .soft(controls, `${at}: the head's controls`)
-              .toEqual(drawn.map((name) => ({ height: HEAD_CONTROL[pointer], name })));
+        const page = await context.newPage();
+        await page.setViewportSize(size);
+        for (const kind of KINDS) {
+          const at = `${size.width} px with a ${pointer}, a ${kind}`;
+          const card = await openItem(page, items[kind]);
+          const controls = await card
+            .locator("[data-ask-head-controls] :is(a, button):not([data-ask-head-issue] *)")
+            .filter({ visible: true })
+            .evaluateAll((parts) =>
+              parts.map((part) => ({
+                height: part.getBoundingClientRect().height,
+                name:
+                  part.closest("[data-ask-head-priority]") === null
+                    ? (part.getAttribute("aria-label") ?? part.textContent ?? "").split(/[: ]/u)[0]
+                    : "Priority",
+              }))
+            );
+          for (const { height, name } of controls) {
+            numbers[`${name} ${kind} ${size.width} ${pointer}`] = height;
           }
+          const drawn =
+            kind === "thread" &&
+            MUTE_ON &&
+            size.width >= 768 &&
+            (await headSpace(card)) >= MUTE_ROOM
+              ? ["Priority", "Mute", "Dismiss", "More"]
+              : DRAWN_CONTROLS[kind];
+          expect
+            .soft(controls, `${at}: the head's controls`)
+            .toEqual(drawn.map((name) => ({ height: HEAD_CONTROL[pointer], name })));
         }
       } finally {
         await context.close();
+        await recordNumbers(testInfo, numbers, "control");
       }
-    }
-  } finally {
-    await recordNumbers(testInfo, numbers, "control");
+    });
   }
-});
+}
 
 const CORNER_INSET = 4;
 const HEAD_CONTROLS = "[data-ask-head-controls] :is(a, button)";
@@ -522,74 +512,79 @@ for (const { where, windows } of [
   },
   { where: "on a phone", windows: [390, 360].map((width) => ({ height: 844, width })) },
 ]) {
-  // SLOW(>=2s): four items seeded, each opened at two widths with a finger, two of them in the Threads tab too.
-  test(`${where} a finger presses every control of a card's head over 44 by 44 px, and below 1280 px the asker's link under them over 44 px of height`, async ({
-    browser,
-  }, testInfo) => {
-    const items = await seedItems();
-    const numbers: Record<string, number> = {};
-    const context = await asUser(browser, "alice", { hasTouch: true });
-    try {
-      const page = await context.newPage();
-      await watchParts(page, { controls: HEAD_CONTROLS });
-      for (const size of windows) {
-        await page.setViewportSize(size);
-        for (const [host, kind] of [
-          ...KINDS.map((each) => ["Inbox", each] as const),
-          ["Threads tab", "question"],
-          ["Threads tab", "thread"],
-        ] as const) {
-          const at = `${size.width} px, a ${kind} in the ${host}`;
-          const card =
-            host === "Inbox"
-              ? await openItem(page, items[kind])
-              : await openInThreadsTab(page, items[kind]);
-          await settledParts(page, at);
-          await page.locator("[data-inbox-pane-scroller]").evaluateAll((scrollers) => {
-            for (const scroller of scrollers) scroller.scrollTo(0, 0);
-          });
-          await settledParts(page, `${at}, scrolled to its head`);
-          const controls = await pressAreas(card, HEAD_CONTROLS);
-          expect(controls.length, `${at}: the head's controls`).toBeGreaterThanOrEqual(2);
-          for (const { bottom, left, name, right, top } of controls) {
-            numbers[`${name} width ${kind} ${host} ${size.width}`] = right - left;
-            numbers[`${name} height ${kind} ${host} ${size.width}`] = bottom - top;
-            expect.soft(bottom - top, `${at}: the height ${name} takes`).toBeGreaterThanOrEqual(44);
-            expect.soft(right - left, `${at}: the width ${name} takes`).toBeGreaterThanOrEqual(44);
-          }
-          const pressed = [...controls];
-          if (size.width < 1280 && kind !== "thread") {
-            const [asker] = await pressAreas(card, "[data-byline-name] a");
-            if (asker === undefined) {
-              throw new Error(`${at}: the byline draws no link to its asker`);
+  for (const size of windows) {
+    for (const { host, kinds } of [
+      { host: "Inbox", kinds: KINDS },
+      { host: "Threads tab", kinds: ["question", "thread"] },
+    ] as const) {
+      // SLOW(>=2s): four items seeded, then in one place each card opened at one width with a finger and tapped in each corner of each control.
+      test(`${where} a finger presses every control of a card's head over 44 by 44 px, and below 1280 px the asker's link under them over 44 px of height, at ${size.width} px in the ${host}`, async ({
+        browser,
+      }, testInfo) => {
+        const items = await seedItems();
+        const numbers: Record<string, number> = {};
+        const context = await asUser(browser, "alice", { hasTouch: true });
+        try {
+          const page = await context.newPage();
+          await watchParts(page, { controls: HEAD_CONTROLS });
+          await page.setViewportSize(size);
+          for (const kind of kinds) {
+            const at = `${size.width} px, a ${kind} in the ${host}`;
+            const card =
+              host === "Inbox"
+                ? await openItem(page, items[kind])
+                : await openInThreadsTab(page, items[kind]);
+            await settledParts(page, at);
+            await page.locator("[data-inbox-pane-scroller]").evaluateAll((scrollers) => {
+              for (const scroller of scrollers) scroller.scrollTo(0, 0);
+            });
+            await settledParts(page, `${at}, scrolled to its head`);
+            const controls = await pressAreas(card, HEAD_CONTROLS);
+            expect(controls.length, `${at}: the head's controls`).toBeGreaterThanOrEqual(2);
+            for (const { bottom, left, name, right, top } of controls) {
+              numbers[`${name} width ${kind} ${host} ${size.width}`] = right - left;
+              numbers[`${name} height ${kind} ${host} ${size.width}`] = bottom - top;
+              expect
+                .soft(bottom - top, `${at}: the height ${name} takes`)
+                .toBeGreaterThanOrEqual(44);
+              expect
+                .soft(right - left, `${at}: the width ${name} takes`)
+                .toBeGreaterThanOrEqual(44);
             }
-            const height = asker.bottom - asker.top;
-            numbers[`asker height ${kind} ${host} ${size.width}`] = height;
-            expect
-              .soft(height, `${at}: the height the asker's link takes`)
-              .toBeGreaterThanOrEqual(44);
-            pressed.push(asker);
-          }
-          await countTaps(page);
-          for (const { bottom, left, right, top } of pressed) {
-            for (const x of [left + CORNER_INSET, right - 1 - CORNER_INSET]) {
-              for (const y of [top + CORNER_INSET, bottom - 1 - CORNER_INSET])
-                await page.touchscreen.tap(x, y);
+            const pressed = [...controls];
+            if (size.width < 1280 && kind !== "thread") {
+              const [asker] = await pressAreas(card, "[data-byline-name] a");
+              if (asker === undefined) {
+                throw new Error(`${at}: the byline draws no link to its asker`);
+              }
+              const height = asker.bottom - asker.top;
+              numbers[`asker height ${kind} ${host} ${size.width}`] = height;
+              expect
+                .soft(height, `${at}: the height the asker's link takes`)
+                .toBeGreaterThanOrEqual(44);
+              pressed.push(asker);
             }
+            await countTaps(page);
+            for (const { bottom, left, right, top } of pressed) {
+              for (const x of [left + CORNER_INSET, right - 1 - CORNER_INSET]) {
+                for (const y of [top + CORNER_INSET, bottom - 1 - CORNER_INSET])
+                  await page.touchscreen.tap(x, y);
+              }
+            }
+            await expect
+              .soft(
+                card.locator('[data-taps="4"]'),
+                `${at}: the controls and links that took a tap ${CORNER_INSET} px inside each corner of their area`
+              )
+              .toHaveCount(pressed.length);
           }
-          await expect
-            .soft(
-              card.locator('[data-taps="4"]'),
-              `${at}: the controls and links that took a tap ${CORNER_INSET} px inside each corner of their area`
-            )
-            .toHaveCount(pressed.length);
+        } finally {
+          await context.close();
+          await recordNumbers(testInfo, numbers, "press");
         }
-      }
-    } finally {
-      await context.close();
-      await recordNumbers(testInfo, numbers, "press");
+      });
     }
-  });
+  }
 }
 
 // SLOW(>=2s): one question seeded and rewritten, then its card read at 390 px with a finger.
@@ -944,14 +939,15 @@ function expectTitledHead(
 
 const TITLE_WIDTHS = [1024, 1146, 1440, 1920, 2560] as const;
 
-// SLOW(>=2s): ten items seeded, each opened once with a mouse and once with a finger and read at five widths.
-test("a long title keeps at least 30% of the head on its one line, with every control beside it, in the reading pane from 1024 to 2560 px, with a mouse and with a finger", async ({
-  browser,
-}, testInfo) => {
-  const items = await seedLongTitles();
-  const numbers: Record<string, number> = {};
-  try {
-    for (const pointer of ["mouse", "finger"] as const) {
+for (const of of ["an issue with no owner", "an issue with no priority"]) {
+  for (const pointer of ["mouse", "finger"] as const) {
+    // SLOW(>=2s): ten items seeded, the five of one issue each opened once with one pointer and read at five widths.
+    test(`a long title keeps at least 30% of the head on its one line, with every control beside it, in the reading pane from 1024 to 2560 px, on ${of}, with a ${pointer}`, async ({
+      browser,
+    }, testInfo) => {
+      const items = (await seedLongTitles()).filter(({ at }) => at.endsWith(` of ${of}`));
+      expect(items.length, `the items seeded on ${of}`).toBe(5);
+      const numbers: Record<string, number> = {};
       const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
       try {
         const page = await context.newPage();
@@ -975,12 +971,11 @@ test("a long title keeps at least 30% of the head on its one line, with every co
         }
       } finally {
         await context.close();
+        await recordNumbers(testInfo, numbers, "title");
       }
-    }
-  } finally {
-    await recordNumbers(testInfo, numbers, "title");
+    });
   }
-});
+}
 
 // SLOW(>=2s): seventeen items seeded, two of them snoozed, and fourteen read in the drawer at three widths.
 test("in the drawer a long title keeps at least 25% of the head on its one line in every state, snoozed too, the kind is a named glyph beside a short title too, and Assign to me stands in More", async ({
@@ -1206,10 +1201,15 @@ function takenFaces(card: Locator): Promise<string[]> {
   }, HEAD_CONTROLS);
 }
 
-// SLOW(>=2s): sixteen items seeded, two of them snoozed, each card read in the drawer with a finger at 1440, 1024 and 800 px and tapped in each corner of each control, then a thread dismissed.
-test("in the drawer a finger presses every control of a card's head over 44 by 44 px and no press area lies over another control; the mark takes a tap from the card's edge and opens nothing, Dismiss a tap on its last letter; and the title keeps 25% of the head", async ({
-  browser,
-}, testInfo) => {
+interface DrawerTouchItems {
+  readonly asked: TitledItem;
+  readonly items: readonly TitledItem[];
+  readonly owned: TitledItem;
+  readonly snoozed: readonly TitledItem[];
+  readonly thread: TitledItem;
+}
+
+async function seedDrawerTouch(): Promise<DrawerTouchItems> {
   const items = (await seedLongTitles()).filter(
     ({ assigns, dismisses, snoozes }) => assigns || !dismisses || !snoozes
   );
@@ -1230,30 +1230,43 @@ test("in the drawer a finger presses every control of a card's head over 44 by 4
   }
   const snoozed = [approval, replied].map((item) => ({ ...item, at: `${item.at}, snoozed` }));
   for (const { thread: id } of snoozed) await snoozeAsk(id, "9999-12-31T00:00:00.000Z");
-  const numbers: Record<string, number> = {};
-  const context = await asUser(browser, "alice", { hasTouch: true });
-  try {
-    const page = await context.newPage();
-    await page.addInitScript(() =>
-      window.localStorage.setItem("dispatch.inbox.view:alice", "?assignee=everyone")
-    );
-    const cardOf = async (item: TitledItem) => {
-      const card = drawer(page).locator(`[data-inbox-row="${item.row}"]`);
-      await expect(card.locator("[data-ask-head-controls]"), item.at).toBeVisible();
-      await card.evaluate((node) => node.scrollIntoView({ block: "center" }));
-      await frames(page, 4);
-      return card;
-    };
-    for (const width of [1440, 1024, 800]) {
-      await page.setViewportSize({ height: 900, width });
-      await page.goto("/agents");
-      await openInboxDrawer(page);
-      const fold = drawer(page).getByRole("button", { name: /^Snoozed \(\d+\)/u });
-      if ((await fold.getAttribute("aria-expanded")) === "false") await fold.click();
-      const address = page.url();
+  return { asked, items, owned, snoozed, thread };
+}
+
+async function openDrawerAt(page: Page, width: number): Promise<string> {
+  await page.addInitScript(() =>
+    window.localStorage.setItem("dispatch.inbox.view:alice", "?assignee=everyone")
+  );
+  await page.setViewportSize({ height: 900, width });
+  await page.goto("/agents");
+  await openInboxDrawer(page);
+  const fold = drawer(page).getByRole("button", { name: /^Snoozed \(\d+\)/u });
+  if ((await fold.getAttribute("aria-expanded")) === "false") await fold.click();
+  return page.url();
+}
+
+async function drawerCard(page: Page, item: TitledItem): Promise<Locator> {
+  const card = drawer(page).locator(`[data-inbox-row="${item.row}"]`);
+  await expect(card.locator("[data-ask-head-controls]"), item.at).toBeVisible();
+  await card.evaluate((node) => node.scrollIntoView({ block: "center" }));
+  await frames(page, 4);
+  return card;
+}
+
+for (const width of [1440, 1024, 800]) {
+  // SLOW(>=2s): sixteen items seeded, two of them snoozed, each card read in the drawer with a finger at one width and two of them marked and cleared by a tap, then at 1440 px a thread dismissed.
+  test(`in the drawer at ${width} px with a finger the title keeps 25% of the head on its one line, and the mark takes a tap from the card's edge and opens nothing${width === 1440 ? ", and Dismiss a tap on its last letter" : ""}`, async ({
+    browser,
+  }, testInfo) => {
+    const { asked, items, owned, snoozed, thread } = await seedDrawerTouch();
+    const numbers: Record<string, number> = {};
+    const context = await asUser(browser, "alice", { hasTouch: true });
+    try {
+      const page = await context.newPage();
+      const address = await openDrawerAt(page, width);
       for (const item of [...items, ...snoozed]) {
         const at = `${width} px, ${item.at}`;
-        const card = await cardOf(item);
+        const card = await drawerCard(page, item);
         const read = await readTitledHead(card);
         numbers[`percent ${at}`] = Math.round((100 * read.issue) / read.head);
         expect
@@ -1267,7 +1280,7 @@ test("in the drawer a finger presses every control of a card's head over 44 by 4
       }
       for (const item of [asked, owned]) {
         const at = `${width} px, ${item.at}`;
-        const card = await cardOf(item);
+        const card = await drawerCard(page, item);
         const mark = card.locator("[data-ask-head-controls] [data-inbox-mark]");
         const drawnBox = await mark.boundingBox();
         const head = await card.locator("[data-ask-card-head]").boundingBox();
@@ -1285,10 +1298,50 @@ test("in the drawer a finger presses every control of a card's head over 44 by 4
         expect.soft(page.url(), `${at}: the taps opened nothing`).toBe(address);
         await expect.soft(drawer(page), `${at}: the drawer stays open`).toBeVisible();
       }
+      if (width !== 1440) return;
+      await page.goto("/agents");
+      await openInboxDrawer(page);
+      const card = await drawerCard(page, thread);
+      const dismiss = card.locator("[data-ask-head-controls] [data-inbox-dismiss]");
+      const letter = await dismiss.evaluate((control) => {
+        const walker = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
+        let last: Text | null = null;
+        for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+          if ((node.textContent ?? "").trim() !== "" && node instanceof Text) last = node;
+        }
+        if (last === null) throw new Error("Dismiss draws no word");
+        const range = document.createRange();
+        const end = (last.textContent ?? "").trimEnd().length;
+        range.setStart(last, end - 1);
+        range.setEnd(last, end);
+        return range.getBoundingClientRect().toJSON() as DOMRect;
+      });
+      await page.touchscreen.tap(letter.x + letter.width / 2, letter.y + letter.height / 2);
+      await expect(card, "a tap on Dismiss's last letter dismisses the thread").toHaveCount(0);
+      await expect(
+        drawer(page).locator('[data-ask-more][aria-expanded="true"]'),
+        "the tap on Dismiss opens no More"
+      ).toHaveCount(0);
+    } finally {
+      await context.close();
+      await recordNumbers(testInfo, numbers, "drawer touch");
+    }
+  });
+
+  // SLOW(>=2s): sixteen items seeded, two of them snoozed, each card read in the drawer with a finger at one width and tapped in each corner of each control.
+  test(`in the drawer at ${width} px a finger presses every control of a card's head over 44 by 44 px and no press area lies over another control`, async ({
+    browser,
+  }, testInfo) => {
+    const { items, snoozed } = await seedDrawerTouch();
+    const numbers: Record<string, number> = {};
+    const context = await asUser(browser, "alice", { hasTouch: true });
+    try {
+      const page = await context.newPage();
+      await openDrawerAt(page, width);
       await countTaps(page);
       for (const item of [...items, ...snoozed]) {
         const where = `${width} px, ${item.at}`;
-        const tapped = await cardOf(item);
+        const tapped = await drawerCard(page, item);
         expect
           .soft(await takenFaces(tapped), `${where}: the faces another press area takes`)
           .toEqual([]);
@@ -1314,36 +1367,12 @@ test("in the drawer a finger presses every control of a card's head over 44 by 4
           )
           .toHaveCount(controls.length);
       }
+    } finally {
+      await context.close();
+      await recordNumbers(testInfo, numbers, "drawer touch");
     }
-    await page.setViewportSize({ height: 900, width: 1440 });
-    await page.goto("/agents");
-    await openInboxDrawer(page);
-    const card = await cardOf(thread);
-    const dismiss = card.locator("[data-ask-head-controls] [data-inbox-dismiss]");
-    const letter = await dismiss.evaluate((control) => {
-      const walker = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
-      let last: Text | null = null;
-      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-        if ((node.textContent ?? "").trim() !== "" && node instanceof Text) last = node;
-      }
-      if (last === null) throw new Error("Dismiss draws no word");
-      const range = document.createRange();
-      const end = (last.textContent ?? "").trimEnd().length;
-      range.setStart(last, end - 1);
-      range.setEnd(last, end);
-      return range.getBoundingClientRect().toJSON() as DOMRect;
-    });
-    await page.touchscreen.tap(letter.x + letter.width / 2, letter.y + letter.height / 2);
-    await expect(card, "a tap on Dismiss's last letter dismisses the thread").toHaveCount(0);
-    await expect(
-      drawer(page).locator('[data-ask-more][aria-expanded="true"]'),
-      "the tap on Dismiss opens no More"
-    ).toHaveCount(0);
-  } finally {
-    await context.close();
-    await recordNumbers(testInfo, numbers, "drawer touch");
-  }
-});
+  });
+}
 
 async function seedStates(): Promise<TitledItem[]> {
   await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
@@ -1443,55 +1472,62 @@ async function expectShare(
   });
 }
 
-// SLOW(>=2s): eight states seeded on unowned P1 issues, each read with a mouse and with a finger in the drawer at 1440, 1024 and 800 px and in the reading pane at 1024 px.
-test("in every state of an item on an unowned P1 issue the key and title keep at least 25% of the head in the drawer at 1440, 1024 and 800 px and 30% in the reading pane at 1024 px, with a mouse and with a finger, and a finger presses every control of the head over 44 by 44 px", async ({
-  browser,
-}, testInfo) => {
-  const states = await seedStates();
-  const numbers: Record<string, number> = {};
-  try {
-    for (const pointer of ["mouse", "finger"] as const) {
+for (const pointer of ["mouse", "finger"] as const) {
+  const presses =
+    pointer === "finger" ? ", and a finger presses every control of the head over 44 by 44 px" : "";
+  for (const width of [1440, 1024, 800]) {
+    // SLOW(>=2s): eight states seeded on unowned P1 issues, each read in the drawer at one width with one pointer.
+    test(`in every state of an item on an unowned P1 issue the key and title keep at least 25% of the head in the drawer at ${width} px with a ${pointer}${presses}`, async ({
+      browser,
+    }, testInfo) => {
+      const states = await seedStates();
+      const numbers: Record<string, number> = {};
       const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
       try {
         const page = await context.newPage();
-        await page.addInitScript(() =>
-          window.localStorage.setItem("dispatch.inbox.view:alice", "?assignee=everyone")
-        );
-        for (const width of [1440, 1024, 800]) {
-          await page.setViewportSize({ height: 900, width });
-          await page.goto("/agents");
-          await openInboxDrawer(page);
-          const fold = drawer(page).getByRole("button", { name: /^Snoozed \(\d+\)/u });
-          if ((await fold.getAttribute("aria-expanded")) === "false") await fold.click();
-          for (const item of states) {
-            const card = drawer(page).locator(`[data-inbox-row="${item.row}"]`);
-            await expect(card.locator("[data-ask-head-controls]"), item.at).toBeVisible();
-            await card.evaluate((node) => node.scrollIntoView({ block: "center" }));
-            await frames(page, 4);
-            const at = `the drawer at ${width} px with a ${pointer}, ${item.at}`;
-            await expectShare(card, at, 0.25, numbers, pointer === "finger");
-          }
-        }
-        await page.setViewportSize({ height: 900, width: 1024 });
+        await openDrawerAt(page, width);
         for (const item of states) {
-          const card = await openItem(page, item, "/?assignee=everyone");
-          await frames(page, 4);
-          await expectShare(
-            card,
-            `the reading pane at 1024 px with a ${pointer}, ${item.at}`,
-            0.3,
-            numbers,
-            pointer === "finger"
-          );
+          const card = await drawerCard(page, item);
+          const at = `the drawer at ${width} px with a ${pointer}, ${item.at}`;
+          await expectShare(card, at, 0.25, numbers, pointer === "finger");
         }
       } finally {
         await context.close();
+        await recordNumbers(testInfo, numbers, "states");
       }
-    }
-  } finally {
-    await recordNumbers(testInfo, numbers, "states");
+    });
   }
-});
+
+  // SLOW(>=2s): eight states seeded on unowned P1 issues, each opened in the reading pane at 1024 px with one pointer.
+  test(`in every state of an item on an unowned P1 issue the key and title keep at least 30% of the head in the reading pane at 1024 px with a ${pointer}${presses}`, async ({
+    browser,
+  }, testInfo) => {
+    const states = await seedStates();
+    const numbers: Record<string, number> = {};
+    const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+    try {
+      const page = await context.newPage();
+      await page.addInitScript(() =>
+        window.localStorage.setItem("dispatch.inbox.view:alice", "?assignee=everyone")
+      );
+      await page.setViewportSize({ height: 900, width: 1024 });
+      for (const item of states) {
+        const card = await openItem(page, item, "/?assignee=everyone");
+        await frames(page, 4);
+        await expectShare(
+          card,
+          `the reading pane at 1024 px with a ${pointer}, ${item.at}`,
+          0.3,
+          numbers,
+          pointer === "finger"
+        );
+      }
+    } finally {
+      await context.close();
+      await recordNumbers(testInfo, numbers, "states");
+    }
+  });
+}
 
 // SLOW(>=2s): one question seeded, then opened in its issue's Threads tab at three widths, with a mouse and with a finger.
 test("in an issue's Threads tab the head of an unowned question is one line whose controls stand clear of each other, with Pin, Assign to me and the kind's word by the head's width alone", async ({
@@ -1548,17 +1584,15 @@ async function readSnoozedHead(
   });
 }
 
-// SLOW(>=2s): one approval seeded, read at three widths with a mouse and with a finger, then snoozed twice and read again.
-test("a snoozed approval with no priority keeps the one line and the height its head had, and draws the snooze's words only where the head has room for them", async ({
-  browser,
-}) => {
-  await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
-  const [, , approval] = await seedTitled(LONG_TITLE, { owned: false, urgency: "blocking" });
-  if (approval === undefined) throw new Error("no approval was seeded");
-  const read = async (
-    check: (at: string, card: Locator, pointer: "finger" | "mouse") => Promise<void>
-  ) => {
-    for (const pointer of ["mouse", "finger"] as const) {
+for (const pointer of ["mouse", "finger"] as const) {
+  // SLOW(>=2s): one approval seeded, read at three widths with one pointer, then snoozed twice and read again.
+  test(`a snoozed approval with no priority keeps the one line and the height its head had, and draws the snooze's words only where the head has room for them, with a ${pointer}`, async ({
+    browser,
+  }) => {
+    await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
+    const [, , approval] = await seedTitled(LONG_TITLE, { owned: false, urgency: "blocking" });
+    if (approval === undefined) throw new Error("no approval was seeded");
+    const read = async (check: (at: string, card: Locator) => Promise<void>) => {
       const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
       try {
         const page = await context.newPage();
@@ -1566,56 +1600,56 @@ test("a snoozed approval with no priority keeps the one line and the height its 
           await page.setViewportSize({ height: 900, width });
           const card = await openItem(page, approval, "/?assignee=everyone");
           await frames(page, 4);
-          await check(`${width} px with a ${pointer}`, card, pointer);
+          await check(`${width} px with a ${pointer}`, card);
         }
       } finally {
         await context.close();
       }
-    }
-  };
-  const before = new Map<string, number[]>();
-  await read(async (at, card) => {
-    before.set(at, (await readSnoozedHead(card)).lines);
-  });
-  const soon = new Date(Date.now() + 13 * 3_600_000 - 60_000).toISOString();
-  for (const [until, whole] of [
-    ["9999-12-31T00:00:00.000Z", /^Snoozed until you clear it$/u],
-    [soon, /^Back in 1[23] hours$/u],
-  ] as const) {
-    await snoozeAsk(approval.row, until);
-    await read(async (at, card, pointer) => {
-      const place = `${at}, ${until === soon ? "until a time" : "until cleared"}`;
-      const words = card.locator("[data-ask-card-head] [data-inbox-snoozed-until]");
-      await expect(words, `${place}: the whole words`).toContainText(whole.source.slice(1, 8));
-      const { lines, shown } = await readSnoozedHead(card);
-      expect.soft(lines, `${place}: the one line's height`).toEqual(before.get(at));
-      expect.soft(lines[1], `${place}: no second line`).toBe(0);
-      const space = await headSpace(card);
-      if (space >= SNOOZED_WORDS_ROOM) {
-        expect.soft(shown.join(), `${place}: the words drawn`).toMatch(whole);
-      } else {
-        expect.soft(shown, `${place}: the words drawn in a head of ${space} px`).toEqual([]);
-        await expect
-          .soft(words.locator("span").first(), `${place}: the words read out`)
-          .toHaveText(whole);
-        if (pointer === "mouse") {
-          await expect
-            .soft(
-              card
-                .locator("[data-ask-card-head]")
-                .getByRole("button", { name: /^Un-snooze INFRA-\d+/u }),
-              `${place}: Un-snooze's tooltip`
-            )
-            .toHaveAttribute("title", /\. Snoozed until /u);
-        }
-      }
-      const line = await readControlsLine(card);
-      expect
-        .soft({ clear: line.clear, lines: line.lines }, `${place}: the controls`)
-        .toEqual({ clear: [], lines: 1 });
+    };
+    const before = new Map<string, number[]>();
+    await read(async (at, card) => {
+      before.set(at, (await readSnoozedHead(card)).lines);
     });
-  }
-});
+    const soon = new Date(Date.now() + 13 * 3_600_000 - 60_000).toISOString();
+    for (const [until, whole] of [
+      ["9999-12-31T00:00:00.000Z", /^Snoozed until you clear it$/u],
+      [soon, /^Back in 1[23] hours$/u],
+    ] as const) {
+      await snoozeAsk(approval.row, until);
+      await read(async (at, card) => {
+        const place = `${at}, ${until === soon ? "until a time" : "until cleared"}`;
+        const words = card.locator("[data-ask-card-head] [data-inbox-snoozed-until]");
+        await expect(words, `${place}: the whole words`).toContainText(whole.source.slice(1, 8));
+        const { lines, shown } = await readSnoozedHead(card);
+        expect.soft(lines, `${place}: the one line's height`).toEqual(before.get(at));
+        expect.soft(lines[1], `${place}: no second line`).toBe(0);
+        const space = await headSpace(card);
+        if (space >= SNOOZED_WORDS_ROOM) {
+          expect.soft(shown.join(), `${place}: the words drawn`).toMatch(whole);
+        } else {
+          expect.soft(shown, `${place}: the words drawn in a head of ${space} px`).toEqual([]);
+          await expect
+            .soft(words.locator("span").first(), `${place}: the words read out`)
+            .toHaveText(whole);
+          if (pointer === "mouse") {
+            await expect
+              .soft(
+                card
+                  .locator("[data-ask-card-head]")
+                  .getByRole("button", { name: /^Un-snooze INFRA-\d+/u }),
+                `${place}: Un-snooze's tooltip`
+              )
+              .toHaveAttribute("title", /\. Snoozed until /u);
+          }
+        }
+        const line = await readControlsLine(card);
+        expect
+          .soft({ clear: line.clear, lines: line.lines }, `${place}: the controls`)
+          .toEqual({ clear: [], lines: 1 });
+      });
+    }
+  });
+}
 
 // SLOW(>=2s): a question and a question the reader replied to seeded and snoozed, then each head read at two widths with a mouse and with a finger.
 test("beside Dismiss in the narrowest pane, and beside Pin in an issue's Threads tab reached from the Inbox for everyone where the head has room for Pin, the snoozed head of a Blocking question with no priority is one line, with Un-snooze as its icon", async ({
