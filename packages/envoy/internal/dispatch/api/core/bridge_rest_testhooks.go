@@ -108,6 +108,8 @@ const MessageReplyChainsQueryForTest = messageReplyChainsQuery
 
 var MissingRowV1ForTest = MissingRowV1
 
+const NearCopyNotMadeClosedForTest = nearCopyNotMadeClosed
+
 const NearCopyNotMadeFailedForTest = NearCopyNotMadeFailed
 
 var NearCopyNotMadeReasonForTest = nearCopyNotMadeReason

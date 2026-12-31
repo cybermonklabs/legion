@@ -220,7 +220,7 @@ func TestRelatedRecordRetryableKeepsItsClasses(t *testing.T) {
 	}
 }
 
-func TestNearCopyNotMadeReasonReadsATimeoutAndALeftCallerAsTheBound(t *testing.T) {
+func TestNearCopyNotMadeReasonTellsALeftCallerFromTheBound(t *testing.T) {
 	t.Parallel()
 	live := context.Background()
 	ended, cancel := context.WithCancel(live)
@@ -233,9 +233,9 @@ func TestNearCopyNotMadeReasonReadsATimeoutAndALeftCallerAsTheBound(t *testing.T
 		want string
 	}{
 		{"query canceled on a live request", live, sqlstateSiteError(pgerrcode.QueryCanceled), core.NearCopyNotMadeBoundForTest},
-		{"the cancel's answer once the request ended", ended, cancelAnswered, core.NearCopyNotMadeBoundForTest},
+		{"the cancel's answer once the request ended", ended, cancelAnswered, core.NearCopyNotMadeClosedForTest},
 		{"context deadline", live, context.DeadlineExceeded, core.NearCopyNotMadeBoundForTest},
-		{"context canceled", ended, context.Canceled, core.NearCopyNotMadeBoundForTest},
+		{"context canceled", ended, context.Canceled, core.NearCopyNotMadeClosedForTest},
 		{"unique violation", live, sqlstateSiteError(pgerrcode.UniqueViolation), core.NearCopyNotMadeFailedForTest},
 		{"no error", live, nil, ""},
 	} {

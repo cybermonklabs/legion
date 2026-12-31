@@ -31,6 +31,8 @@ const (
 	NearCopyNotMadeUnrecorded = "unrecorded"
 )
 
+const nearCopyNotMadeClosed = "closed"
+
 const (
 	NearCopyStageConnect = "connect"
 	NearCopyStageTerms   = "terms"

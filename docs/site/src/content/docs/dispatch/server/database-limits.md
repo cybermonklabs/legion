@@ -81,7 +81,8 @@ A rollback of the image alone keeps the default.
 Dispatch charges the database time of a request to one caller as the request ends.
 It builds the request's access-log line at the same time.
 If the log's queue is full and drops that line, the charge stays.
-Requests for which Dispatch builds no line, such as checks on `/healthz`, scrapes of `/metrics` and the dashboard's pages and files, are charged to no one.
+Requests for which Dispatch builds no line, such as checks on `/healthz`, scrapes of `/metrics`, the dashboard's pages and the dashboard files of the process's own build, are charged to no one.
+A request for a file under `/assets/` that this build does not have can read the database, so it has a line and is charged.
 It only measures: it refuses no request for the time its caller spent.
 The caller is the first of these that applies:
 
