@@ -1179,14 +1179,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Every listener but an edge listener and the listener beside Dispatch holds requests and mail to the private projects their broker token names from a synced listing.
   Callers without their own broker token, including the listener's shared bearer, name no private project; Dispatch's verified principal keeps access for its lists, claims and sends.
   The listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token and relays no session, so it reads no listing and serves its lists, role and session reads, claims, publishes, sends, unsubscribes and stops to Dispatch alone.
-  A write to the registry of Legion's agents is judged by the writer's own token, by the entry stored for the session and, where none is stored, by the agent's records.
+
+- A write to the registry of Legion's agents is judged by the writer's own token, by the entry stored for the session and, where none is stored, by the agent's records.
   It is refused where the new entry or the stored one names a private project that the writer's token does not, and where a record names a private project and no project of the writer's token.
   So the daemon of each project that an agent's token names can write an entry for it, and an entry of one project can stand for an agent that also works for a private one.
   A message for a stopped agent goes to the daemon of its entry only where neither the message, the agent nor, for an agent without a record, the sender names another private project.
   Where none of them names a project, a listener with the listing hands the message over if no project but the entry's is private, and the listener beside Dispatch hands nothing over.
-  The name of every connection that the listener's program opens to NATS ends in ` privacy-required` (`bus.PrivacyRequiredSuffix`), in each of its modes and in its command `raise-holder-epochs`, and no setting changes that.
+
+- The name of every connection that the listener's program opens to NATS ends in ` privacy-required` (`bus.PrivacyRequiredSuffix`), in each of its modes and in its command `raise-holder-epochs`, and no setting changes that.
   It tells who reads the hub's connections that this listener judges every caller, and that one without a login of its own gets no private project's message.
-  Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
+
+- Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
   With `ENVOY_STREAMS_OPERATOR_MADE=1` it is unknown instead, from the first read: the hub's operator makes the bucket, so its absence says nothing of which projects are private.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
   An unchanged stream may reuse the list for less than 3 seconds after its last full read; the next 2-second refresh reads every key again, and after a failed full read each refresh does until one succeeds.
@@ -1194,7 +1197,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the stream moved and the full read fails, or no leader answers, as on a client of a server that knows none, the 30 seconds run out, and the listener then refuses acts for projects the token does not name.
   Both times count by the greater of monotonic and wall time, so a slow read or a suspended process gives no list a younger age.
   A list that goes on through failed reads shows no refusal, so the listener repeats its WARN on them every 30 seconds.
-  A private-project listing reads each key that the stream's leader lists from that leader (`bus.KeyValue.HeldEntries`).
+
+- A private-project listing reads each key that the stream's leader lists from that leader (`bus.KeyValue.HeldEntries`).
   It takes a key from another copy of the stream where the leader cannot read it, or where only a server that knows no leader answers the read.
   Another copy counts only once it delivered the leader's last sequence: a copy that is behind can hold a deletion from before the project's newest private switch.
   It counts only where nothing was written to the stream during its watch: a write removes the entry that it replaces, and a copy that catches up can lose a private switch before the watch comes to it.
