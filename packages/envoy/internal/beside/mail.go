@@ -58,7 +58,10 @@ type MailConfig struct {
 	Pictures func(text string) []acp.ContentBlock
 	// Unfollowed ends subscriptions that a person took from the agent.
 	Unfollowed func(topics []string)
-	Log        *slog.Logger
+	// Left tells Dispatch that they ended, by the ID of the event that asked for it. It answers false when
+	// the program ends before that.
+	Left func(request string) bool
+	Log  *slog.Logger
 }
 
 // Mail takes the messages that Envoy's listener sends to the agent's session, and confirms each one
@@ -233,7 +236,7 @@ func (m *Mail) take(d *delivery, data []byte) {
 			m.close(d)
 			return
 		}
-		if d.event.Type == "subscription.removed" {
+		if d.event.Type == subscriptionRemoved {
 			m.cfg.Unfollowed(d.event.Payload.Topics)
 		}
 		if d.event.personsMessage() {
@@ -246,7 +249,7 @@ func (m *Mail) take(d *delivery, data []byte) {
 			return
 		}
 	}
-	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic)), Quiet: d.event.Type == "subscription.removed"}
+	message := Message{ID: m.names.id(e, firstOf(e.EventID, d.key)), Blocks: textBlocks(cardText(e, d.topic)), Quiet: d.event.Type == subscriptionRemoved}
 	switch {
 	case strings.HasPrefix(e.SourceSession, contracts.LegionDaemonSessionPrefix):
 		message.Writer = legionacp.ActorLegion
@@ -269,6 +272,8 @@ func (m *Mail) put(d *delivery, message Message) {
 			m.tell(d, func() bool { return m.cfg.Reported(d.event.Payload.ID, d.attempt, refused) })
 		case refused != "" && refused != "taken_back" && fromAgent(e):
 			m.tell(d, func() bool { return m.cfg.Refused(e, refused) })
+		case d.event.Type == subscriptionRemoved:
+			m.tell(d, func() bool { return m.cfg.Left(e.EventID) })
 		default:
 			m.close(d)
 		}

@@ -12,7 +12,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const sourceDispatch = "dispatch"
+const (
+	sourceDispatch      = "dispatch"
+	subscriptionRemoved = "subscription.removed"
+)
 
 // dispatchEvent is what this program reads of an event in Dispatch's envelopes.
 type dispatchEvent struct {
@@ -165,7 +168,7 @@ func (e dispatchEvent) notFor(session, topic string) bool {
 		return true
 	}
 	switch e.Type {
-	case "subscription.removed", "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
+	case subscriptionRemoved, "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
 		return e.Payload.SessionID != session
 	}
 	return false

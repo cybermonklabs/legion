@@ -101,7 +101,7 @@ func Run(ctx context.Context, s Settings) error {
 		}
 	}
 	l.mail = NewMail(MailConfig{
-		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, Log: s.Log,
+		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, Left: l.left, Log: s.Log,
 		Pictures: func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
 		Reported: l.reported, Refused: l.refused, Run: func(errand Errand) bool { return l.run(ctx, errand) },
 		Reply: func(subject, word string) {
@@ -306,13 +306,25 @@ func (l *link) reported(message string, attempt int, refused string) bool {
 		return true
 	}
 	at := l.DispatchURL + "/api/v2/messages/" + url.PathEscape(message)
-	self := map[string]string{"kind": "session", "id": l.session}
 	var told bool
 	if refused != "" && refused != "taken_back" {
-		told, _ = l.sent(http.MethodPost, at+"/replies", map[string]any{"actor": self, "attempt": attempt, "error": refusedText(refused)})
+		told, _ = l.sent(http.MethodPost, at+"/replies", map[string]any{"actor": l.self(), "attempt": attempt, "error": refusedText(refused)})
 	} else {
-		told, _ = l.sent(http.MethodPut, fmt.Sprintf("%s/deliveries/%d/state", at, attempt), map[string]any{"actor": self, "state": "saved"})
+		told, _ = l.sent(http.MethodPut, fmt.Sprintf("%s/deliveries/%d/state", at, attempt), map[string]any{"actor": l.self(), "state": "saved"})
 	}
+	return told
+}
+
+// self is the agent as the one who writes to Dispatch.
+func (l *link) self() map[string]string { return map[string]string{"kind": "session", "id": l.session} }
+
+// left tells Dispatch that the subscriptions ended which that event asked to end. Until then Dispatch
+// shows that the request is open.
+func (l *link) left(request string) bool {
+	if l.DispatchURL == "" {
+		return true
+	}
+	told, _ := l.sent(http.MethodPut, l.DispatchURL+"/api/v2/agents/"+url.PathEscape(l.session)+"/unsubscribe-requests/"+url.PathEscape(request)+"/report", map[string]any{"actor": l.self()})
 	return told
 }
 

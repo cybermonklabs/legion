@@ -108,7 +108,7 @@ func (l *link) run(ctx context.Context, errand Errand) bool {
 		case <-time.After(wait):
 		}
 	}
-	reply := map[string]any{"actor": map[string]string{"kind": "session", "id": l.session}, "attempt": errand.Attempt}
+	reply := map[string]any{"actor": l.self(), "attempt": errand.Attempt}
 	if errand.Target != "" {
 		reply["target"] = errand.Target
 	}
