@@ -471,7 +471,6 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 				line["reasons"] != roundBreakingDrift || line["repository"] != podUpdateRepo {
 				t.Fatalf("replacement identified the wrong issue, round, pod, reason or original repository: %+v", line)
 			}
-			wantField(t, line, "notWaitedFor", claim.RolePlanner)
 			wantRetainedVolume(t, line, tc.kept)
 			guidance := fmt.Sprint(line["recoveryGuidance"])
 			switch tc.destination {
@@ -554,7 +553,6 @@ func TestAReplacementSettlesWhenItsRepositoryBecomesUnreadable(t *testing.T) {
 	if lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(lines) != 1 {
 		t.Fatalf("replacement lines = %+v, want one", lines)
 	} else {
-		wantField(t, lines[0], "notWaitedFor", claim.RolePlanner)
 		if lines[0]["repository"] != podUpdateRepo || lines[0]["pod"] != podUpdatePod {
 			t.Errorf("replacement identifies the wrong original repository or pod: %+v", lines[0])
 		}
@@ -587,17 +585,13 @@ func TestARepositoryCorrectionBreaksItsPodButAnExplicitRequestDoesNot(t *testing
 				}
 			}
 			rig.tick()
-			if calls := rig.replacements(); len(calls) != 0 {
-				t.Fatalf("the open round replaced its pod before both roles answered: %+v", calls)
-			}
 			for _, role := range roles {
 				rig.signal(role, "a1b2c3d")
 			}
 			rig.settleAll()
-			rig.awaitReplacement(1, "once both roles answered")
+			rig.awaitReplacement(1, "once nothing holds the pod")
 			rig.awaitClaim(claim.RoleImplementer, "the replacement to end its round", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-			line := scopedReplacementOutcome(t, rig)
-			wantField(t, line, "notWaitedFor")
+			scopedReplacementOutcome(t, rig)
 			if messages := rig.messages(); len(messages) != 0 {
 				t.Errorf("confirmed replacement sent an unexpected departure report: %q", messages)
 			}

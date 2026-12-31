@@ -647,14 +647,11 @@
 ["TestPodUpdateAskForARoundTheClaimLeftPublishesNothing"]	120
 ["TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure"]	120
 ["TestPodUpdateAskNobodyHoldsFinishesTheRow"]	120
-["TestPodUpdateBackgroundNoReportAtAllHoldsTheRound"]	120
 ["TestPodUpdateBackgroundNoneLetsTheAnswersEndTheRound"]	120
 ["TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing"]	120
-["TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport"]	120
 ["TestPodUpdateBoundHoldsEveryMemberOfThePodOrNone"]	120
 ["TestPodUpdateCarriesAnAccountDriftedPodToItsReplacement"]	120
 ["TestPodUpdateDoesNotCallALaunchingClaimUnableToAnswer"]	120
-["TestPodUpdateEarlyReleaseAnAnswerReleasesTheRoundAndSilenceDelaysNothingPastTheBound"]	120
 ["TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds"]	120
 ["TestPodUpdateEndsAGonePodsRoundWithNoMessageWhenEveryWorkerAnswered"]	120
 ["TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord"]	120

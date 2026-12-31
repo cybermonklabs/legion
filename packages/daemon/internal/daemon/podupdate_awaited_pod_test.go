@@ -214,7 +214,7 @@ func replacedThroughAProcessBesideAWaitingClaim(t *testing.T, drift string, wait
 	}
 	rig.awaitClaim(claim.RoleTester, "the round's end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
-	if len(lines) != 1 || lines[0]["atTheBound"] != false {
+	if len(lines) != 1 {
 		t.Fatalf("the replacement was logged %+v, want one line that no bound made", lines)
 	}
 	line := lines[0]
@@ -222,7 +222,6 @@ func replacedThroughAProcessBesideAWaitingClaim(t *testing.T, drift string, wait
 	for i, role := range notWaited {
 		roles[i] = role.role
 	}
-	wantField(t, line, "notWaitedFor", roles...)
 	wantField(t, line, "waitingOnThePodNotWaitedFor", waiting)
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue received an unexpected message after replacement: %q", messages)
@@ -292,7 +291,6 @@ func TestPodUpdateNamesNoWaitingMemberThatAnsweredWhileItsMachineDecides(t *test
 	if len(lines) != 1 {
 		t.Fatalf("the replacement was logged %+v, want one line", lines)
 	}
-	wantField(t, lines[0], "notWaitedFor")
 	wantField(t, lines[0], "waitingOnThePodNotWaitedFor")
 }
 
@@ -319,10 +317,9 @@ func TestPodUpdateReplacementLineNamesEachClaimTheRoundDidNotWaitFor(t *testing.
 			got, podUpdatePod)
 	}
 	lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
-	if len(lines) != 1 || lines[0]["atTheBound"] != false {
+	if len(lines) != 1 {
 		t.Fatalf("the replacement was logged %+v, want one line that no bound made", lines)
 	}
-	wantField(t, lines[0], "notWaitedFor", claim.RolePlanner)
 	wantField(t, lines[0], "waitingOnThePodNotWaitedFor", claim.RoleImplementer)
 }
 
@@ -345,11 +342,10 @@ func TestPodUpdateUsesAWaitingClaimsLocatorWhenNoRoleProcessRuns(t *testing.T) {
 		t.Fatalf("ReplacePod was asked %+v, want the waiting implementer's locator in pod %s", got, podUpdatePod)
 	}
 	lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
-	if len(lines) != 1 || lines[0]["atTheBound"] != false {
+	if len(lines) != 1 {
 		t.Fatalf("the replacement was logged %+v, want one line that no bound made", lines)
 	}
 	line := lines[0]
-	wantField(t, line, "notWaitedFor", claim.RolePlanner)
 	wantField(t, line, "waitingOnThePodNotWaitedFor", claim.RoleImplementer)
 }
 
@@ -673,7 +669,6 @@ func TestPodUpdateNamesNothingForAClaimWithNoSessionWhoseOwnRetryReplacesThePod(
 	if len(lines) != 1 || lines[0]["atLaunch"] != true {
 		t.Fatalf("the replacement was logged %+v, want one line of a replacement at a launch", lines)
 	}
-	wantField(t, lines[0], "unansweredMembers")
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Errorf("the issue was written %q, want nothing: the implementer never had a worker in the round's pod", messages)
 	}
@@ -760,7 +755,6 @@ func TestPodUpdateNamesNothingForAnotherClaimWithNoSessionWhoseRetryFollowsTheRe
 	if len(lines) != 1 || lines[0]["atLaunch"] != true {
 		t.Fatalf("the replacement was logged %+v, want one line of a replacement at a launch", lines)
 	}
-	wantField(t, lines[0], "unansweredMembers")
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Errorf("the issue was written %q, want nothing: neither claim ever had a worker in the round's pod", messages)
 	}

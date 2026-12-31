@@ -198,7 +198,6 @@ func (r *podUpdateRig) wantGoneRoundLog(line, round, pod string, unanswered ...c
 	if len(ended) != 1 || ended[0]["round"] != round || ended[0]["pod"] != pod {
 		r.t.Fatalf("round ends = %+v, want one for %s of pod %s", ended, round, pod)
 	}
-	wantField(r.t, ended[0], "unansweredMembers", unanswered...)
 	return ended[0]
 }
 

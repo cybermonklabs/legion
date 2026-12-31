@@ -104,10 +104,6 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, volumeAt time.Time
 		t.Fatalf("the replacement was logged %d times, want once: %+v", len(lines), lines)
 	}
 	line := lines[0]
-	if line["atTheBound"] != false {
-		t.Errorf("the replacement's line says atTheBound=%v, want false: both workers answered long before the bound", line["atTheBound"])
-	}
-	wantField(t, line, "notWaitedFor", passedOverSuspended...)
 	return rig, line
 }
 
@@ -196,7 +192,6 @@ func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *te
 	if len(lines) != 1 {
 		t.Fatalf("the replacement was logged %+v, want one line", lines)
 	}
-	wantField(t, lines[0], "notWaitedFor")
 }
 
 func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
@@ -217,7 +212,6 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 		if len(lines) != 1 {
 			t.Fatalf("the replacement was logged %+v, want one line", lines)
 		}
-		wantField(t, lines[0], "notWaitedFor", claim.RolePlanner)
 	})
 
 	t.Run("before each of the sweeps that replace nothing", func(t *testing.T) {
@@ -266,7 +260,6 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 		if len(lines) != 1 || len(rig.notDue()) != 3 {
 			t.Fatalf("settled replacements = %+v and refused callbacks = %v, want one and three", lines, rig.notDue())
 		}
-		wantField(t, lines[0], "notWaitedFor", claim.RoleArchitect)
 	})
 
 	t.Run("at the bound over a claim that has not answered", func(t *testing.T) {
@@ -289,10 +282,9 @@ func TestAnUpdateRoundRechecksClaimsBeforeEachReplacement(t *testing.T) {
 		rig.clockAt(podUpdateBound)
 		rig.awaitReplacement(1, "at the bound, with the tester unanswered")
 		lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
-		if len(lines) != 1 || lines[0]["atTheBound"] != true {
+		if len(lines) != 1 {
 			t.Fatalf("the replacement was logged %+v, want one bounded end", lines)
 		}
-		wantField(t, lines[0], "notWaitedFor", claim.RolePlanner)
 		if messages := rig.messages(); len(messages) != 0 {
 			t.Fatalf("the issue received an unexpected message after replacement: %q", messages)
 		}

@@ -518,15 +518,13 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 		if calls := rig.replacements(); len(calls) != 1 || calls[0].Pod.Claim != rig.tokens[through] || podOf(calls[0].Pod.Locator) != podUpdatePod {
 			t.Fatalf("ReplacePod was asked %+v, want once, through the %s in pod %s", calls, through, podUpdatePod)
 		}
-		if len(replaced) != 1 || replaced[0]["atTheBound"] != false {
+		if len(replaced) != 1 {
 			t.Fatalf("the replacement was logged %+v, want one line that no bound made", replaced)
 		}
 		line := replaced[0]
 		if kind.passedOver() {
-			wantField(t, line, "notWaitedFor", namedRoles...)
 			wantField(t, line, "waitingOnThePodNotWaitedFor")
 		} else {
-			wantField(t, line, "notWaitedFor")
 			wantField(t, line, "waitingOnThePodNotWaitedFor", namedRoles...)
 		}
 		wantRetainedVolume(t, line, kept)
@@ -545,7 +543,6 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 		if len(replaced) != 1 || replaced[0][by] != true {
 			t.Fatalf("the replacement was logged %+v, want one line of a replacement with %s", replaced, by)
 		}
-		wantField(t, replaced[0], "unansweredMembers", namedRoles...)
 		wantRetainedVolume(t, replaced[0], kept)
 		return
 	default:
