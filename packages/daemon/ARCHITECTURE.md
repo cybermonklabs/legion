@@ -503,10 +503,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
   A bound file's name is part of ownership and cannot change; an older three-file opening can add the source-list path without weakening the other bindings.
 
-- The keeper saves whole lines only.
+- The keeper saves only whole lines of a transcript and of the handled-message record; it saves the phase reminder as it stands, with or without a newline at its end.
   The first unstorable line and every line after it stay in the local file; later saves do not skip that line to save its suffix.
   A record's last line without its newline stays there too.
-  A transcript's last line without its newline goes from the file as well, since nobody was told that it was saved: cut inside a character, it would be a line that the table cannot take.
+  Where a resume rewrites the transcript file, a transcript's last line without its newline goes from the file as well, since nobody was told that it was saved: cut inside a character, it would be a line that the table cannot take.
   A resume restores the saved transcript and the whole lines of the matching local suffix, including those that the table cannot take.
 
 - The host-record file ends in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.
