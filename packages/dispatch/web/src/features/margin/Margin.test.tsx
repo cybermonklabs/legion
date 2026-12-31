@@ -22,6 +22,7 @@ import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
 import { expectNothingActsAtOnce, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { documentSurfaceHandlers } from "../../__tests__/proof-document";
 import { savePriority } from "../../__tests__/save-priority";
 import {
@@ -84,6 +85,8 @@ import {
 } from "./margin-fixture";
 import { issueMarginCommentsKey } from "./useMarginItems";
 import { errorControlOf, focusAt, openWholePage, pressFromKeys } from "./whole-page-fixture";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
