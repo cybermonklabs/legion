@@ -28,7 +28,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"If the pin matches but the block index still holds different words after one retry, the request " +
 			"returns 409 BLOCK_INDEX_OWED and records nothing. " +
 			"A check named without a version gets the same answer while the index does not hold its words in the newest " +
-			"version. Send the same request again. " +
+			"version. Send it again as a new request. While this server cannot read the newest version of a document in scope, " +
+			"a check named by its block id alone gets that answer too: name it with its document. " +
 			"A role the request names is at most 32 characters of a-z, 0-9 and -, " +
 			"verdict pass or fail, commit " + commitid.Words + " (400 RESULT_INPUT otherwise), and the counts default " +
 			"to 0; a pass counting any failed, skipped or " +

@@ -27,7 +27,8 @@ var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 		"If the pin matches but the block index still holds different words after one retry, the request " +
 		"returns 409 BLOCK_INDEX_OWED and records nothing. " +
 		"A check named without a version gets the same answer while the index does not hold its words in the newest " +
-		"version. Send the same request again.\n\n" +
+		"version. Send it again as a new request. While this server cannot read the newest version of a document in scope, " +
+		"a check named by its block id alone gets that answer too: name it with its document.\n\n" +
 		"A closed issue answers 409 ISSUE_CLOSED for a before_merge check before Dispatch asks a pass " +
 		"for its negative_control. A row stored with an empty negative_control reads back as it was stored.\n\n" +
 		"For a fresh result, Dispatch reads the CI evidence before it opens the transaction. Inside the transaction, " +
