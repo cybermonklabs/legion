@@ -253,19 +253,15 @@ func (q *latticeSaveQueue) observe(step latticeStep, path string) {
 
 // enqueue adds a change or a tool's ask to dir's pending save. source says which, and path is the
 // changed path or the asking tool's directory. The launcher logs each new pending save and each
-// ask, so a trace of the queue names what started every save. A superseded working copy gets no
-// save: the change is added to its answer, and the returned batch is already done.
+// ask, so a trace of the queue names what started every save. A change in a superseded working
+// copy is added to its answer. Its batch still goes through a save round, which runs no save for
+// it but still saves the issue workspace the pod owns and checks the roles' config.
 func (q *latticeSaveQueue) enqueue(dir string, immediate bool, source, path string) *latticeSaveBatch {
 	q.mu.Lock()
 	if s := q.superseded[dir]; s != nil {
 		if rel, err := filepath.Rel(dir, path); !immediate && err == nil && rel != "." && filepath.IsLocal(rel) {
 			s.note(strconv.Quote(filepath.Base(dir) + "/" + filepath.ToSlash(rel)))
 		}
-		answered := &latticeSaveBatch{done: make(chan struct{}), report: s.answer()}
-		close(answered.done)
-		q.mu.Unlock()
-		q.observe(latticeQueued, path)
-		return answered
 	}
 	now := time.Now()
 	batch := q.pending[dir]
