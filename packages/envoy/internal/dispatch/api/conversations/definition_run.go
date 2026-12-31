@@ -15,15 +15,12 @@ func (s *Server) resumeStoppedDefinitions(ctx context.Context) {
 	if s.Deps.RewriteDefine == nil {
 		return
 	}
-	if err := core.SweepFailure(ctx, "stopped Defines", s.resumeEachStoppedDefinition(ctx)); err != nil {
+	if err := core.RunSweep(ctx, "stopped Defines", func() error { return s.resumeEachStoppedDefinition(ctx) }); err != nil {
 		slog.Warn("dispatch: read the stopped Defines to resume", "error", err)
 	}
 }
 
 func (s *Server) resumeEachStoppedDefinition(ctx context.Context) error {
-	if core.SweepStopped(ctx) {
-		return core.ErrSweepCutoff
-	}
 	type stopped struct{ ID, Person string }
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select id::text, person from definitions d where `+core.PendingDefinition+` and `+core.StoppedRun("d", s.DefineBound())+`
@@ -39,8 +36,11 @@ func (s *Server) resumeEachStoppedDefinition(ctx context.Context) error {
 		if core.SweepStopped(ctx) {
 			return core.ErrSweepCutoff
 		}
-		if err := core.SweepPassError(ctx, s.ResumeDefinition(ctx, row.ID, row.Person)); err != nil {
+		resumed := s.ResumeDefinition(ctx, row.ID, row.Person)
+		if err := core.SweepPassError(ctx, resumed); err != nil {
 			slog.Warn("dispatch: resume a stopped Define", append([]any{"definition", row.ID}, apirefusal.LogFields(err)...)...)
+		} else if resumed != nil {
+			return core.ErrSweepCutoff
 		}
 	}
 	return nil

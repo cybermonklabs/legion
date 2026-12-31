@@ -44,34 +44,34 @@ var (
 )
 
 func (s *Server) SettleOwedDeliveries(ctx context.Context) error {
-	if apiMoveCore.SweepStopped(ctx) {
-		return nil
-	}
 	if s.Deps.Envoy == nil {
 		s.resumeStoppedDefinitions(ctx)
 		return nil
 	}
 	s.Detached.Begin(1)
 	defer s.Detached.Done()
-	if err := (&graph.Server{Server: s.Server}).SettleLapsedSideQuestions(ctx); err != nil {
-		return apiMoveCore.SweepFailure(ctx, "lapsed side questions", err)
+	questions := &graph.Server{Server: s.Server}
+	if err := apiMoveCore.RunSweep(ctx, "lapsed side questions", func() error { return questions.SettleLapsedSideQuestions(ctx) }); err != nil {
+		return err
 	}
-	owed, err := (&graph.Server{Server: s.Server}).OwedSideQuestions(ctx)
-	if err != nil {
-		return apiMoveCore.SweepFailure(ctx, "owed side questions", err)
+	var owed []string
+	if err := apiMoveCore.RunSweep(ctx, "owed side questions", func() (err error) {
+		owed, err = questions.OwedSideQuestions(ctx)
+		return err
+	}); err != nil {
+		return err
 	}
-	sent := (&graph.Server{Server: s.Server}).SendOwedSideQuestions(ctx, owed)
+	sent := questions.SendOwedSideQuestions(ctx, owed)
 	s.resumeStoppedDefinitions(ctx)
-	err = s.settleUnsendableMentions(ctx)
-	sent()
-	return err
+	err := s.settleUnsendableMentions(ctx)
+	return errors.Join(err, apiMoveCore.SweepFailure(ctx, "owed side questions", sent()))
 }
 
 func (s *Server) settleUnsendableMentions(ctx context.Context) error {
-	if err := s.SettleUndeliverable(ctx); err != nil {
-		return apiMoveCore.SweepFailure(ctx, "undeliverable mentions", err)
+	if err := apiMoveCore.RunSweep(ctx, "undeliverable mentions", func() error { return s.SettleUndeliverable(ctx) }); err != nil {
+		return err
 	}
-	return apiMoveCore.SweepFailure(ctx, "superseded mentions", s.SettleSupersededMentions(ctx))
+	return apiMoveCore.RunSweep(ctx, "superseded mentions", func() error { return s.SettleSupersededMentions(ctx) })
 }
 
 type UndeliverableAttempt struct {

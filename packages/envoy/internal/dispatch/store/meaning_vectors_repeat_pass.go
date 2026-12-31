@@ -41,7 +41,9 @@ type queuedRepeatOwner struct {
 // in a short transaction of its own (meaning_vectors_set_repeats, migration 20261223070001), until
 // the queue holds none it takes or less than meaningVectorRepeatStatementBound is left before ctx's
 // deadline, and answers how many owners it marked. So it can take all the time ctx has, and the
-// maintenance pass runs it last. It takes only owners of
+// maintenance pass runs it last. It answers no error where that time ends it, so the maintenance
+// pass logs no cut-off sweep for a queue that is still full, and the gauge
+// envoy_dispatch_meaning_vector_repeat_queue_rows shows the rows. It takes only owners of
 // a partition that has had its first graph build, owners of a hidden project (HiddenProjectSQL),
 // which has no graph, and owners the queue names with no project: before a partition's first build,
 // BuildMeaningVectorIndexes sets the partition's marks and leaves queued only the owners a writer
