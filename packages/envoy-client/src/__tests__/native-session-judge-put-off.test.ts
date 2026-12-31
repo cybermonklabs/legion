@@ -228,3 +228,16 @@ test("while a read from the start is owed, the page of a read from before a seco
     expect(faults()).toContain(unasked);
   }
 });
+
+test("a put-off copy that another program of the host has handled comes again, unless the host takes its mode no more", () => {
+  for (const modes of [["steer"], ["btw"]]) {
+    const b = begins(1);
+    gives(b, item(1));
+    says(b, item(1), "not-now");
+    b.host = { ...b.host, handled: new Set([ID(1)]), modes };
+    b.now += 5_000;
+    const own = b.judge.copy();
+    own.rests({ ...b.seen, copies: b.seen.copies.map((one) => ({ ...one, mode: "steer" })) });
+    expect(own.faults).toEqual(modes.includes("steer") ? [late] : []);
+  }
+});

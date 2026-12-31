@@ -321,6 +321,12 @@ const orders = [
     order:
       "mail ends below the number that it asked for → an older mail is answered → heartbeat is answered by another copy of the service → the newest list in both are restored",
   },
+  {
+    name: "a message that the host put off is refused once the host takes its mode no more, also where another program has handled it",
+    start: "idle",
+    order:
+      "a message for a mode comes live → the rights grow → another program has handled a copy → the host puts off the oldest → the host takes other modes",
+  },
 ];
 
 for (const { name, start, order } of orders) {
