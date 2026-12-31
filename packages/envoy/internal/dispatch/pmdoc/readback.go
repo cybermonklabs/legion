@@ -27,8 +27,6 @@ type WrittenReadBack struct {
 	refused  error
 	schema   Schema
 	reading  TextReading
-
-	DroppedImageLinks int
 }
 
 func ReadBack(doc *Node) (*Node, error) {

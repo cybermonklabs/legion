@@ -135,7 +135,7 @@ func TestMeaningVectorRepairRetriesAHeldOwnerFirstOnEveryPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	readerSQL(t, holder, `set local application_name = '`+MaintenanceIndexBuildApplication+`'`)
+	readerSQL(t, holder, `set local application_name = '`+IndexBuildApplication+`'`)
 	readerSQL(t, holder, `select pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:document_block/`+repairedDocument+`', 0))`)
 	repairRun(t, db, 1, 0)
 	for pass := range 3 {

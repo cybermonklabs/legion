@@ -47,9 +47,10 @@ var (
 	// and not the document-delete capability, to a document whose count of deletes is above 0: the
 	// page cannot see the delete, so its text can predate it.
 	EarlierPageWrite = Condition{"earlier page's text to a deleted document"}
-	// DeletedSinceRead is a write of a document's content made at a count of deletes other than
-	// the document's, from a caller that is no earlier page: the document was deleted after the
-	// caller read it, so the write can carry text the delete took away.
+	// DeletedSinceRead is a write of a document's content made at a count of deletes below the
+	// document's, from a caller that is no earlier page: the document was deleted after the caller
+	// read it, so the write can carry text the delete took away. A count above the document's is
+	// DeleteCountAboveDocument.
 	DeletedSinceRead = Condition{"document deleted since its read"}
 	// NoSettledVersion is a review, an approval request or a spec-form read of a document that has
 	// no settled version yet.
