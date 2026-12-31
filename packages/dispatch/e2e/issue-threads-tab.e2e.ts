@@ -2764,12 +2764,10 @@ test("a refused Resolve in the Threads tab says why under its line at 1440 and 3
       await expectOnScreenOnce(press, `Resolve under its refusal at ${width} px`);
 
       const discard = note.getByRole("button", { exact: true, name: "Discard" });
+      const retry = note.getByRole("button", { exact: true, name: "Retry resolving the thread" });
       await press.focus();
       await page.keyboard.press("Tab");
-      await expect(
-        note.getByRole("button", { exact: true, name: "Retry" }),
-        `Tab from Resolve reaches Retry at ${width} px`
-      ).toBeFocused();
+      await expect(retry, `Tab from Resolve reaches Retry at ${width} px`).toBeFocused();
       await page.keyboard.press("Tab");
       await expect(discard, `the next Tab reaches Discard at ${width} px`).toBeFocused();
       await page.keyboard.press("Enter");
@@ -2778,7 +2776,7 @@ test("a refused Resolve in the Threads tab says why under its line at 1440 and 3
       await press.click();
       await expect(note.getByRole("alert")).toHaveText(reason);
       await page.unroute(resolve);
-      await note.getByRole("button", { exact: true, name: "Retry" }).click();
+      await retry.click();
       await expect(pane(page).getByRole("button", { exact: true, name: "Reopen" })).toBeVisible();
       await expect(note).toHaveCount(0);
       expect((await getComment(comment.id)).comment.resolved).toBe(true);
