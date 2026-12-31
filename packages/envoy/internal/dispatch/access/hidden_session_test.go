@@ -1,6 +1,12 @@
 package access
 
-import "testing"
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
 
 func TestEachPlacementOfASessionInBothRules(t *testing.T) {
 	ctx := t.Context()
@@ -85,5 +91,30 @@ func TestEachPlacementOfASessionInBothRules(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestNoticesDoNotWaitForAQuestionThatHangs(t *testing.T) {
+	database := seedAccess(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*outboxQuestionWait)
+	defer cancel()
+	stall, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the table: %v", err)
+	}
+	defer func() { _ = stall.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := stall.Exec(ctx, `lock table session_projects in access exclusive mode`); err != nil {
+		t.Fatalf("hold session_projects: %v", err)
+	}
+	agents, err := contracts.FindDispatchAgents([]byte(`{"actor":{"kind":"session","id":"stalled","origin":{"session_title":"a title"}}}`))
+	if err != nil {
+		t.Fatalf("find the agents of the notice: %v", err)
+	}
+	texts, err := NoticesWithoutHiddenOrigins(ctx, database.Pool, []Notice{{Agents: agents}})
+	if err == nil || ctx.Err() != nil {
+		t.Fatalf("the question ended with %v and the caller's own time with %v, want a failure while the caller has time left", err, ctx.Err())
+	}
+	if text := string(texts[0]); strings.Contains(text, "a title") || !strings.Contains(text, `"id":"stalled"`) {
+		t.Errorf("the notice went out as %s, want the agent by its id alone", text)
 	}
 }

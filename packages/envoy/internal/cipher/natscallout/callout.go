@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslevel"
 )
@@ -421,7 +422,7 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		decision, refused = settle(req)
 	}
 	user, refused := admit(a.account, a.protected, a.level, req, decision, refused, a.deps.now(), a.deps.loginDraw())
-	if refused == nil && decision.Drawn && decision.Expires.Sub(req.Received) < 2*time.Minute {
+	if refused == nil && decision.Drawn && decision.Expires.Sub(req.Received) < natscred.ShortestDrawnToken {
 		a.shortTokens.add("short_service_tokens", func() string { return decision.Name })
 	}
 	if refused != nil && a.refusalWork != nil {
@@ -505,7 +506,7 @@ func loginEnd(issued, received time.Time, decision Decision, draw func() float64
 	if decision.EndUnread {
 		left = min(left, unreadEndLife)
 	}
-	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
+	if shortest := natscred.ShortestCalloutLife(left); draw != nil && shortest < left {
 		left = shortest + time.Duration(draw()*float64(left-shortest))
 	}
 	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0

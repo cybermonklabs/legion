@@ -37,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"For an ordinary positional record, write the plan one run of the issue ran from; " +
 			"a bearer without a proven session names its session in actor. source is owner, with the document artifact_id and the version " +
 			"of it Legion took, or default, the default steps of an issue whose owner gave no plan or whose " +
-			"experiment's group takes none from its owner, with neither; each task's id is unique in the plan and " +
+			"experiment's group is default, with neither; each task's id is unique in the plan and " +
 			"its steps are each a role or role:key, or such steps joined by + that run together (tester+reviewer), " +
 			"each step at a place of its own, the role one a step record's role takes, since each run of the " +
 			"step is a record of that role; its needs are the ids of the tasks of the plan it needs, [] for none, and " +
