@@ -10,7 +10,7 @@ use crate::facts::{Map, Mix, Set};
 use crate::foreseen::{Answered, Entry, Foreseen, Reach, START, StartPut, kind_in_list, listed_with};
 use crate::hidden::{self, Hidden, Key};
 use crate::message::{Answer, Own, Question};
-use crate::place::{Below, Places, lexical};
+use crate::place::{Below, Places, lexical, said};
 use crate::profile::{self, Class, Span};
 use crate::start::{
     ACCEPTED, arguments, environment, host, is_open_for_writing, may, nobody_stands_after, read_link, variables,
@@ -1915,11 +1915,9 @@ impl World {
             Question::Place(name) => return Some(self.places.location(name).map_or(Answer::Absent, Answer::Found)),
             Question::Load(name) => return Some(self.loads.borrow().get(name).cloned().unwrap_or(Answer::Unknown)),
             Question::Program(name) => {
-                self.on_path(name).and_then(|at| Ok(format!("{} {}", at.display(), self.file(&at)?)))
+                self.on_path(name).and_then(|at| Ok(format!("{} {}", said(&at), self.file(&at)?)))
             }
-            Question::OnPath(name) => {
-                self.on_path(name).map(|at| at.strip_prefix(self.root()).unwrap_or(&at).display().to_string())
-            }
+            Question::OnPath(name) => self.on_path(name).map(|at| said(at.strip_prefix(self.root()).unwrap_or(&at))),
             Question::Output(..)
             | Question::Made(())
             | Question::Units(_)
@@ -3006,16 +3004,17 @@ impl World {
     pub fn in_values<'q>(&self, questions: impl IntoIterator<Item = &'q Question>) -> BTreeSet<String> {
         let mut search = self.places.search();
         for question in questions {
-            let value = match question {
-                Question::Variable(name) => self.variable(name),
-                Question::Arguments(()) => {
-                    let words: Vec<&str> = self.command.iter().filter_map(|word| word.to_str()).collect();
-                    Answer::Found(words.join(" "))
+            match question {
+                Question::Variable(name) => {
+                    if let Answer::Found(text) = self.variable(name) {
+                        search.whole(text.as_bytes());
+                    }
                 }
-                _ => continue,
-            };
-            if let Answer::Found(text) = value {
-                search.whole(text.as_bytes());
+                Question::Arguments(()) => {
+                    let words: Vec<&[u8]> = self.command.iter().map(|word| word.as_encoded_bytes()).collect();
+                    search.whole(&words.join(&b' '));
+                }
+                _ => {}
             }
         }
         search.found()
@@ -4543,6 +4542,20 @@ mod tests {
         assert_eq!(since(), Since::Same);
         world.hosts.borrow_mut().insert("identity".to_owned(), Answer::Found("somebody else".to_owned()));
         assert_eq!(since(), Since::Changed);
+    }
+
+    /// Else a result that rests on where the first one is would hold in the second.
+    #[test]
+    fn two_checkouts_whose_paths_are_no_text_stay_two() {
+        let at = |bytes: &[u8]| OsString::from_vec(bytes.to_vec());
+        let world = |root: &[u8], word: &[u8]| World::new(at(root)).starting(None, vec![at(b"plug-in"), at(word)]);
+        let (one, other) = (world(b"/p-\xfe", b"--in=/p-\xfe/a"), world(b"/p-\xff", b"--in=/p-\xfe/a"));
+        let place = Question::Place(crate::place::ROOT.to_owned());
+        assert_ne!(one.answer(&place), other.answer(&place));
+        let names = |world: &World| world.in_values([&Question::Arguments(())]).into_iter().collect::<Vec<_>>();
+        assert_eq!((names(&one), names(&other)), (vec![crate::place::ROOT.to_owned()], vec![]));
+        assert_eq!(names(&world(b"/p", b"/p/\xff")), [crate::place::ROOT], "a word that is no text names it too");
+        assert_eq!(world(b"/p", b"").answer(&place), Some(Answer::Found("/p".to_owned())));
     }
 
     #[test]
