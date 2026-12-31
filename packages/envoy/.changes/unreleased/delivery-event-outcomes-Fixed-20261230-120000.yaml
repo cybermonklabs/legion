@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch no longer loses a GitHub event to a failure that passes.
+  An event that cannot be applied goes back to NATS, and is then kept in the database until it can be applied; Dispatch acknowledges it only once it is applied or kept.
+  Dispatch reads the jobs of a deploy run again until GitHub lists all of them as ended, and it keeps an event whose pull request or run GitHub does not show.
+  An event that nothing can apply is given up with one ERROR line, `dispatch delivery: gave up a part of a GitHub event`, and `envoy_dispatch_delivery_unapplied_total` counts both.
+  The merge window's journal now also holds a queue entry or exit whose time GitHub did not answer, at the time Dispatch recorded it.
+time: 2026-12-30T12:00:00Z
+custom:
+  Issue: delivery-event-outcomes

@@ -28,10 +28,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -659,11 +661,61 @@ func TestReadApprovalGate(t *testing.T) {
 	}
 }
 
+func citeAsk(t *testing.T, s seeded, ask string) {
+	t.Helper()
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+s.issue+"/comments", map[string]any{
+		"body": "Waiting on dispatch://" + s.issue + "/ask/" + ask + ".",
+	}, alice))
+}
+
+func TestReadTakesAnExactStoredCountWithoutReadingTheAsksLinks(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	for _, ask := range s.mine {
+		citeAsk(t, s, ask)
+	}
+	worker := &refs.KeptCounts{Pool: s.db.Pool}
+	for worked := true; worked; {
+		var err error
+		if worked, err = worker.Pass(t.Context()); err != nil {
+			t.Fatalf("a worker's unit: %v", err)
+		}
+	}
+	recorded := &statements{}
+	read(t, storetest.Traced(t, s.db.Pool, recorded, nil), request(t, alice, inbox.WaitingOnMe, inbox.StateInbox))
+	at := slices.IndexFunc(recorded.since(0), func(statement string) bool { return strings.Contains(statement, "page_asks") })
+	if at < 0 {
+		t.Fatal("the read sent no statement over its page's asks")
+	}
+	asks := explaintest.Statement{SQL: recorded.since(0)[at], Args: recorded.argsOf(at)}
+	linksRead := func(mode string) (rows float64, scans []explaintest.ScanRead) {
+		for _, scan := range explaintest.ScanReads(t, explaintest.ExplainBuffered(t, t.Context(), s.db.Pool, asks, mode, "json")) {
+			switch scan.Relation {
+			case "refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs":
+				rows, scans = rows+scan.RowsRead, append(scans, scan)
+			}
+		}
+		return rows, scans
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		if rows, scans := linksRead(mode); rows > 0 {
+			t.Fatalf("under %s, with every count of the page stored, the read reads %.0f rows of links: %v", mode, rows, scans)
+		}
+	}
+	exec(t, s.db, `begin; set local dispatch.backlink_counts_worker = 'on'; delete from backlink_counts; commit`)
+	for _, mode := range explaintest.PlanCacheModes {
+		if rows, _ := linksRead(mode); rows == 0 {
+			t.Fatalf("under %s, with no count stored, the read reads no row of links: the check above shows nothing", mode)
+		}
+	}
+}
+
 // TestReadAtACut: a read at a cut answers the asks open at the cut and their count, no thread and
 // no agent conversation, and names what it leaves out.
 func TestReadAtACut(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
+	citeAsk(t, s, s.mine[1])
 	var at time.Time
 	if err := s.db.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
 		t.Fatal(err)
@@ -693,6 +745,9 @@ func TestReadAtACut(t *testing.T) {
 	ids := map[string]bool{}
 	for _, row := range page.Asks {
 		ids[row.ID] = true
+		if row.Backlinks.Held() {
+			t.Fatalf("at the cut: the read answers a reference count of ask %s; want none", row.ID)
+		}
 	}
 	if len(page.Asks) != 2 || !ids[s.mine[0]] || !ids[s.mine[1]] || ids[later] || page.Counts.AsksWaiting != 2 {
 		t.Fatalf("at the cut: asks %v, %d waiting; want %s and %s", ids, page.Counts.AsksWaiting, s.mine[0], s.mine[1])
@@ -706,6 +761,9 @@ func TestReadAtACut(t *testing.T) {
 	present := read(t, s.db.Pool, r)
 	if len(present.Asks) != 2 || present.Absent != nil {
 		t.Fatalf("at the present: %d asks, absent %v; want 2 and none", len(present.Asks), present.Absent)
+	}
+	if !slices.ContainsFunc(present.Asks, func(row inbox.AskRow) bool { return row.ID == s.mine[1] && row.Backlinks.Held() }) {
+		t.Fatalf("at the present: the read answers no reference count of ask %s, which a comment cites", s.mine[1])
 	}
 	countRequest := r
 	countRequest.CountsOnly = true

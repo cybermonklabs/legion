@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import * as fsPromises from "node:fs/promises"
 import { readdir, rm } from "node:fs/promises"
@@ -12,7 +12,6 @@ import {
 } from "@legion/contracts"
 import {
   type DeliveryReplyArgs,
-  type DispatchDelivery,
   type RenderInboundResult,
   renderInbound,
 } from "@legion/envoy-client/delivery"
@@ -21,20 +20,35 @@ import {
   DispatchServiceError,
   DispatchWriteLandedError,
 } from "@legion/envoy-client/dispatch-http"
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { errors } from "@nats-io/nats-core"
 import type { Subprocess } from "bun"
+import { SESSION_START_HOOK_TIMEOUT_MS } from "../hooks/codex-hook-bounds"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
+import { createClaudeRecordRuntime } from "../src/claude-record-delivery"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
-import { askSideQuestion, codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
+import {
+  askSideQuestion,
+  codexProcessEnv,
+  fitArgument,
+  queueMessage,
+  readSpilledEnding,
+  readSpilledText,
+  saysRepeat,
+} from "../src/codex/codex-cli"
 import { CodexRollout } from "../src/codex/codex-history"
-import { type CodexInboxItem, NO_DELIVERIES } from "../src/codex/codex-inbox"
+import { createCodexHostRecords } from "../src/codex/codex-host-records"
+import { type CodexInboxItem, NO_DELIVERIES, shownContent } from "../src/codex/codex-inbox"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
 import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
+import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { callingThread } from "../src/codex/codex-server"
 import {
   codexHome,
@@ -62,13 +76,15 @@ import {
   writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
-import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
-import { recordTakenMessage } from "../src/taken-messages"
-import { takeWithdrawn } from "../src/user-turn-router"
-import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
+import {
+  CODEX_BETWEEN_SESSIONS_REFUSAL,
+  CODEX_COMMAND_REFUSAL,
+  createCodexUserTurnRouter,
+} from "../src/codex/codex-user-turns"
+import { hostFileSteps } from "../src/host-file-records"
+import { takeWithdrawn } from "../src/recorded-user-turns"
 import { FakeNats, waitFor } from "./channel-session-harness"
-import { personPostFrame } from "./dispatch-frames"
-import { recordedTakes } from "./recorded-takes"
+import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { collected } from "./row-deadline"
 
 const directory = temporaryDirectory("codex-session")
@@ -152,7 +168,7 @@ describe("the Codex session record", () => {
       codex_started: started ?? null,
       session_id: "s",
       source: null,
-      transcript_path: null,
+      transcript_path: "/rollout.jsonl",
     }
     expect(record.codex_started).not.toBeNull()
     expect(recordOfProcess(record, started)).toBe(true)
@@ -222,7 +238,7 @@ describe("the Codex session record", () => {
       cwd: "/w",
       session_id: "s",
       source: null,
-      transcript_path: null,
+      transcript_path: "/rollout.jsonl",
     }
     await writeCodexSessionRecord(codexSessionRecordFile(state, exited), record)
     await writeCodexSessionRecord(codexSessionRecordFile(state, process.pid), record)
@@ -240,6 +256,32 @@ describe("the Codex session record", () => {
     expect(file).toBeDefined()
     expect(readFileSync(file ?? "", "utf8")).toBe(long)
   })
+
+  test("the queued part of a message too long for one argument says that it may be a repeat", () => {
+    const long = shownContent({ content: "x".repeat(200_000), mayBeRepeat: true })
+    const fitted = fitArgument(long, join(directory, "spill"))
+    expect(fitted).toContain(`x\n${MAY_BE_A_REPEAT}\n\n`)
+    const ending = readSpilledEnding(fitted)
+    if (ending === undefined) throw new Error("the queued part names no file")
+    expect(readSpilledText(ending, fitted.slice(0, ending.start))).toBe(long)
+  })
+
+  test.each([
+    ["short", "Ship it."],
+    ["too long for one argument", "x".repeat(200_000)],
+  ])(
+    "a message that is %s is a possible repeat by its last line, and not by a quote of that line",
+    (_, words) => {
+      const isRepeat = (item: CodexInboxItem): boolean =>
+        saysRepeat(fitArgument(shownContent(item), join(directory, "spill")))
+      const quoting = `What does this mean?\n${MAY_BE_A_REPEAT}\n${words}`
+      expect({
+        quoting: isRepeat({ content: quoting }),
+        repeat: isRepeat({ content: words, mayBeRepeat: true }),
+        repeatThatQuotes: isRepeat({ content: quoting, mayBeRepeat: true }),
+      }).toEqual({ quoting: false, repeat: true, repeatThatQuotes: true })
+    },
+  )
 
   // If this test fails because it is brittle, delete it.
   test("the plugin's state directory follows from where Codex installed it", () => {
@@ -706,55 +748,59 @@ describe("the Codex live view", () => {
 
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
 
-const REPLY_LANDED = new DispatchWriteLandedError(
-  IDEMPOTENCY_KEY_COMMITTED,
-  409,
-  "POST",
-  `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`,
-)
+const THREAD = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
 
-function frame(mode: "steer" | "btw", body: string): RenderInboundResult {
-  const delivery = {
-    attempt: 1,
-    body,
-    broadcastId: undefined,
-    id: MESSAGE,
-    issueKey: null,
-    mode,
-    replyFields: {},
-    resource: "message",
-  } as unknown as DispatchDelivery
-  return {
-    content: body,
-    delivery,
-    dispatchActor: { id: "alice", kind: "user" },
-    envelope: { event_id: "evt-1", source: "dispatch" },
-  } as unknown as RenderInboundResult
+function send(mode: "steer" | "btw", body: string): RenderInboundResult {
+  const raw = personSendFrame({ session: THREAD, eventId: "evt-1", messageId: MESSAGE, body, mode })
+  return renderInbound(raw, THREAD)
 }
 
 describe("the Codex router of a person's messages", () => {
+  const closes: (() => Promise<void>)[] = []
+  afterEach(async () => {
+    for (const close of closes.splice(0).reverse()) await close()
+  })
+
   async function harness(
     body: string,
     options: {
-      readonly repliesLand?: boolean
-      readonly sessionId?: () => string
       readonly acceptThrows?: Error
-      readonly recordTakes?: boolean
-      readonly beforeReply?: () => Promise<void>
-      readonly repliesFail?: Error
       readonly askThrows?: Error
+      readonly posting?: (attempt: number) => Promise<void>
+      readonly running?: string
     } = {},
   ) {
-    const stateFile = userTurnStateFile(directory, `router-${Math.random()}`)
-    const takeDirectory = `${stateFile}.takes`
+    const home = join(directory, `router-${crypto.randomUUID()}`)
+    const binding = { sessionId: THREAD, journalId: THREAD }
+    const records = createCodexHostRecords({
+      binding,
+      codexHome: home,
+      stateDirectory: home,
+      steps: hostFileSteps(),
+    })
+    closes.push(records.close)
+    const opened = await takeOverCodexRecords({
+      binding,
+      records,
+      stateDirectory: home,
+      listenerTopics: async () => undefined,
+    })
+    if (opened.kind !== "found") throw new Error(`no records: ${JSON.stringify(opened)}`)
+    const runtime = createClaudeRecordRuntime({ binding, records })
+    closes.push(runtime.close)
     const delivered: CodexInboxItem[] = []
     const replies: DeliveryReplyArgs[] = []
     const replySessions: (string | undefined)[] = []
     const asked: string[] = []
     const warnings: string[] = []
     const dispatchBounds: number[] = []
-    const warned = Promise.withResolvers<void>()
+    const accept = (named: Readonly<Record<string, string>>) => {
+      if (options.acceptThrows !== undefined) throw options.acceptThrows
+      return { body, delivery: "steer", ...named }
+    }
+    let live = THREAD
     const router = createCodexUserTurnRouter({
+      records: runtime,
       ask: async (question) => {
         asked.push(question)
         if (options.askThrows !== undefined) throw options.askThrows
@@ -766,108 +812,124 @@ describe("the Codex router of a person's messages", () => {
       dispatch: async (ms) => {
         dispatchBounds.push(ms)
         return {
-          acceptMessageDelivery: async (id: string) => {
-            if (options.acceptThrows !== undefined) throw options.acceptThrows
-            return { body, delivery: "steer", message_id: id }
-          },
-          acceptCommentDelivery: async (id: string) => {
-            if (options.acceptThrows !== undefined) throw options.acceptThrows
-            return { body, delivery: "steer", comment_id: id }
-          },
+          acceptMessageDelivery: async (id: string) => accept({ message_id: id }),
+          acceptCommentDelivery: async (id: string) => accept({ comment_id: id }),
         } as unknown as DispatchClient
       },
-      taken: async (take) => {
-        if (!options.recordTakes) return
-        await recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
-      },
       reply: async (_delivery, result, acceptingSessionId) => {
-        await options.beforeReply?.()
         replies.push(result)
         replySessions.push(acceptingSessionId)
-        if (options.repliesLand) throw REPLY_LANDED
-        if (options.repliesFail !== undefined) throw options.repliesFail
+        await options.posting?.(replies.length)
       },
-      sessionId: options.sessionId ?? (() => "s1"),
-      state: userTurnState(stateFile, await readUserTurnState(stateFile)),
+      runningSession: () => options.running ?? THREAD,
+      sessionId: () => live,
       warn: (text) => {
         warnings.push(text)
-        warned.resolve()
       },
     })
     return {
       dispatchBounds,
-      takeDirectory,
       asked,
       delivered,
       replies,
       replySessions,
-      router: {
-        prepare: router.prepare,
-        async route(rendered: RenderInboundResult) {
-          const write = await router.prepare(
-            rendered,
-            () => undefined,
-            () => undefined,
-          )
-          if (write === undefined) return false
-          await write.handoff()
-          return true
-        },
-      },
-      warned: warned.promise,
       warnings,
+      move(id: string) {
+        live = id
+      },
+      async prepare(rendered: RenderInboundResult) {
+        return await router.prepareRecorded({
+          rendered,
+          identity: frameIdentity(THREAD, rendered),
+          view: await runtime.read(),
+          check: () => undefined,
+          start: () => undefined,
+          guard: (write) => write(),
+          stopped: new Promise(() => undefined),
+        })
+      },
     }
   }
 
-  test("a Send puts the body Dispatch stored into the session as the person's message", async () => {
-    const { delivered, dispatchBounds, router } = await harness("the stored words")
-    expect(await router.route(frame("steer", "the frame's words"))).toBe(true)
-    expect(delivered).toEqual([
-      {
-        content: "the stored words",
-        dispatchMessageId: "33333333-3333-4333-8333-333333333333",
-        dispatchAttempt: 1,
-        eventId: "evt-1",
-        take: { sessionId: "s1", messageId: MESSAGE },
-      },
-    ])
-    expect(dispatchBounds).toEqual([10_000])
-  })
-
-  // If this test fails because it is brittle, delete it.
-  test("a direct post puts the body Dispatch stored into the session, taken through a client bounded to hold the no-route waits", async () => {
-    const { delivered, dispatchBounds, router } = await harness("the stored words")
-    const rendered = renderInbound(
-      personPostFrame({
-        session: "s1",
-        eventId: "evt-post",
-        postId: MESSAGE,
-        body: "the frame's words",
-        attempt: 2,
-      }),
-      "s1",
-    )
-
-    expect(await router.route(rendered)).toBe(true)
-    expect(delivered).toEqual([
-      {
-        content: "the stored words",
-        dispatchMessageId: MESSAGE,
-        dispatchAttempt: 2,
-        eventId: "evt-post",
-        take: { sessionId: "s1", messageId: MESSAGE },
-      },
-    ])
-    expect(dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS.comment])
-  })
+  for (const [what, rendered, eventId, attempt, bound] of [
+    ["a Send", send("steer", "the frame's words"), "evt-1", 1, 10_000],
+    [
+      "a direct post",
+      renderInbound(
+        personPostFrame({
+          session: THREAD,
+          eventId: "evt-post",
+          postId: MESSAGE,
+          body: "the frame's words",
+          attempt: 2,
+        }),
+        THREAD,
+      ),
+      "evt-post",
+      2,
+      USER_TURN_ACCEPT_TIMEOUT_MS.comment,
+    ],
+  ] as const) {
+    test(`${what} puts the body Dispatch stored into the session, taken through a client bounded for its route`, async () => {
+      const session = await harness("the stored words")
+      const turn = await session.prepare(rendered)
+      expect(turn?.kind).toBe("plain")
+      const work = turn?.work()
+      work?.effect.catch(() => undefined)
+      await work?.admitted
+      expect(session.delivered).toEqual([
+        {
+          content: "the stored words",
+          dispatchMessageId: MESSAGE,
+          dispatchAttempt: attempt,
+          eventId,
+          identity: frameIdentity(THREAD, rendered),
+          take: { sessionId: THREAD, messageId: MESSAGE },
+        },
+      ])
+      expect(session.dispatchBounds).toEqual([bound])
+    })
+  }
 
   test("a BTW is answered in a side question and posted back, writing nothing into the session", async () => {
-    const { asked, delivered, replies, router } = await harness("unused")
-    expect(await router.route(frame("btw", "which file?"))).toBe(true)
-    await Bun.sleep(10)
-    expect(asked).toEqual(["which file?"])
-    expect(replies).toEqual([{ body: "answer to which file?" }])
-    expect(delivered).toEqual([])
+    const session = await harness("unused")
+    const turn = await session.prepare(send("btw", "which file?"))
+    expect(await turn?.work().effect).toMatchObject({ kind: "answered-side-question" })
+    expect(session.asked).toEqual(["which file?"])
+    expect(session.replies).toEqual([{ key: expect.any(String), body: "answer to which file?" }])
+    expect(session.delivered).toEqual([])
+  })
+
+  test("a BTW whose side question fails is answered with the error, and is no answered question", async () => {
+    const session = await harness("unused", { askThrows: new Error("side turn failed") })
+    const turn = await session.prepare(send("btw", "which file?"))
+    expect(await turn?.work().effect).toEqual({
+      kind: "failed",
+      shown: false,
+      reason: "side turn failed",
+    })
+    expect(session.replies).toEqual([{ key: expect.any(String), error: "side turn failed" }])
+  })
+
+  test("a BTW whose Codex stays between two sessions is asked in neither, and its asker is told once no hook can still end the move", async () => {
+    const session = await harness("unused", { running: "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5c" })
+    const turn = await session.prepare(send("btw", "which file?"))
+    jest.useFakeTimers()
+    try {
+      const began = Date.now()
+      const effect = turn?.work().effect
+      await turnsUntil("the answer", () => session.replies.length > 0, {
+        each: () => jest.advanceTimersByTime(100),
+      })
+      expect(Date.now() - began).toBeGreaterThanOrEqual(SESSION_START_HOOK_TIMEOUT_MS)
+      expect(await effect).toMatchObject({ kind: "failed", shown: false })
+    } finally {
+      jest.useRealTimers()
+    }
+    expect(session.asked).toEqual([])
+    expect(session.replies).toEqual([
+      { key: expect.any(String), error: CODEX_BETWEEN_SESSIONS_REFUSAL },
+    ])
   })
 
   for (const [body, command, bodySuffix] of [
@@ -878,53 +940,21 @@ describe("the Codex router of a person's messages", () => {
     ["/ \t\r\n\u00a0", "This message", " for a whitespace-only slash suffix"],
   ] as const) {
     test(`a / message is answered that it was not run${bodySuffix}`, async () => {
-      let live = "s1"
-      const { delivered, replies, replySessions, router } = await harness(body, {
-        sessionId: () => live,
-      })
-      const write = await router.prepare(
-        frame("steer", "/model gpt-y"),
-        () => undefined,
-        () => undefined,
-      )
-      expect(write?.acceptedKind).toBe("command")
-      expect(replies).toEqual([])
-      live = "s2"
-      await write?.handoff()
-      await waitFor(async () => replies.length === 1, "the Codex command refusal")
-      expect(replies).toEqual([
-        { body: `${command} was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
+      const session = await harness(body)
+      const turn = await session.prepare(send("steer", "/model gpt-y"))
+      expect(turn?.kind).toBe("command")
+      expect(session.replies).toEqual([])
+      expect(await turn?.work().effect).toMatchObject({ kind: "answered-command", shown: false })
+      expect(session.replies).toEqual([
+        {
+          key: expect.any(String),
+          body: `${command} was not run: ${CODEX_COMMAND_REFUSAL}`,
+          command_outcome: "refused",
+        },
       ])
-      expect(replySessions).toEqual(["s1"])
-      expect(delivered).toEqual([])
+      expect(session.delivered).toEqual([])
     })
   }
-
-  // If this test fails because it is brittle, delete it.
-  test("a BTW answer that landed with no answer back is followed by no error reply", async () => {
-    const { replies, router, warned, warnings } = await harness("unused", { repliesLand: true })
-    expect(await router.route(frame("btw", "which file?"))).toBe(true)
-    await settled("the router's warning about the BTW answer that landed", warned)
-    expect(replies).toEqual([{ body: "answer to which file?" }])
-    expect(warnings).toEqual([
-      `a BTW answer to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
-    ])
-  })
-
-  // If this test fails because it is brittle, delete it.
-  test("a reply to a / message that landed with no answer back is not said to have missed Dispatch", async () => {
-    const { replies, router, warned, warnings } = await harness("/model gpt-y", {
-      repliesLand: true,
-    })
-    expect(await router.route(frame("steer", "/model gpt-y"))).toBe(true)
-    await settled("the router's warning about the / reply that landed", warned)
-    expect(replies).toEqual([
-      { body: `/model was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
-    ])
-    expect(warnings).toEqual([
-      `a reply to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
-    ])
-  })
 
   // If this test fails because it is brittle, delete it.
   test("an accept that landed with no answer back keeps the card, saying the accept was recorded", async () => {
@@ -934,186 +964,72 @@ describe("the Codex router of a person's messages", () => {
       "POST",
       `https://dispatch.test/api/v1/messages/${MESSAGE}/deliveries/1/accept`,
     )
-    const { delivered, replies, router, warnings } = await harness("unused", {
-      acceptThrows: landed,
-    })
-    expect(await router.route(frame("steer", "ship it"))).toBe(false)
-    expect(delivered).toEqual([])
-    expect(replies).toEqual([])
-    expect(warnings).toEqual([
+    const session = await harness("unused", { acceptThrows: landed })
+    expect(await session.prepare(send("steer", "ship it"))).toBeUndefined()
+    expect(session.delivered).toEqual([])
+    expect(session.replies).toEqual([])
+    expect(session.warnings).toEqual([
       `Dispatch recorded this session's accept of message ${MESSAGE} and gave no copy of its answer (${landed.message}), so no turn follows; it arrives as a card`,
     ])
   })
 
   // If this test fails because it is brittle, delete it.
   test("a Send whose take Dispatch refuses because a Stop of this session withdrew it is neither a turn nor a card", async () => {
-    const { delivered, replies, router, warnings } = await harness("unused", {
+    const session = await harness("unused", {
       acceptThrows: new DispatchServiceError(
         "ACCEPT_WITHDRAWN",
         409,
         "a Stop of this session withdrew attempt 1",
       ),
     })
-    const write = await router.prepare(
-      frame("steer", "ship it"),
-      () => undefined,
-      () => undefined,
-    )
-    expect(write).toBeDefined()
-    expect(await write?.handoff()).toBe("withdrawn")
-    expect(delivered).toEqual([])
-    expect(replies).toEqual([])
-    expect(warnings).toEqual([takeWithdrawn(MESSAGE)])
+    const turn = await session.prepare(send("steer", "ship it"))
+    expect(turn?.kind).toBe("stopped")
+    expect(await turn?.work().effect).toMatchObject({ kind: "withdrawn", shown: false })
+    expect(session.delivered).toEqual([])
+    expect(session.replies).toEqual([])
+    expect(session.warnings).toEqual([takeWithdrawn(MESSAGE)])
   })
 
-  for (const mode of ["command", "btw"] as const) {
-    for (const posted of ["success", "landed", "failed"] as const) {
-      test(`the Codex ${mode} records a take only after its final reply (${posted})`, async () => {
+  const replyRoute = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
+  for (const [mode, stored, outcome] of [
+    ["steer", "/model gpt-y", "answered-command"],
+    ["btw", "unused", "answered-side-question"],
+  ] as const) {
+    for (const [posted, error, posts] of [
+      ["is stored", undefined, 1],
+      [
+        "landed with no answer back",
+        new DispatchWriteLandedError(IDEMPOTENCY_KEY_COMMITTED, 409, "POST", replyRoute),
+        1,
+      ],
+      ["failed once and is posted again", new Error("reply was not posted"), 2],
+    ] as const) {
+      test(`the Codex ${outcome} is handled only once its answer ${posted}, for the session that took it`, async () => {
         const reached = Promise.withResolvers<void>()
         const release = Promise.withResolvers<void>()
-        let live = "s1"
-        const session = await harness(mode === "command" ? "/model gpt-y" : "unused", {
-          recordTakes: true,
-          repliesLand: posted === "landed",
-          sessionId: () => live,
-          ...(posted === "failed" ? { repliesFail: new Error("reply was not posted") } : {}),
-          beforeReply: async () => {
+        const session = await harness(stored, {
+          posting: async (attempt) => {
             reached.resolve()
             await release.promise
+            if (attempt === 1 && error !== undefined) throw error
           },
         })
-        try {
-          await session.router.route(frame(mode === "command" ? "steer" : "btw", "question"))
-          await reached.promise
-          expect(await recordedTakes(session.takeDirectory, "s1")).toEqual(new Set())
-          live = "s2"
-          release.resolve()
-          if (posted === "failed") {
-            await until("the failed Codex reply", () => session.warnings.length === 1)
-            expect(await recordedTakes(session.takeDirectory, "s1")).toEqual(new Set())
-          } else {
-            await until("the posted Codex reply take", async () =>
-              (await recordedTakes(session.takeDirectory, "s1")).has(MESSAGE),
-            )
-          }
-          expect(await recordedTakes(session.takeDirectory, "s2")).toEqual(new Set())
-          expect(session.replySessions.every((id) => id === "s1")).toBe(true)
-        } finally {
-          release.resolve()
-        }
+        const turn = await session.prepare(send(mode, "question"))
+        let isHandled = false
+        const effect = turn?.work().effect.then((handled) => {
+          isHandled = true
+          return handled
+        })
+        await reached.promise
+        expect(isHandled).toBe(false)
+        session.move("019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5c")
+        release.resolve()
+        expect(await effect).toMatchObject({ kind: outcome })
+        expect(session.replies).toHaveLength(posts)
+        expect(new Set(session.replySessions)).toEqual(new Set([THREAD]))
       })
     }
   }
-
-  test("a failed Codex side question's error reply proves no take", async () => {
-    const session = await harness("unused", {
-      recordTakes: true,
-      askThrows: new Error("side turn failed"),
-    })
-    await session.router.route(frame("btw", "question"))
-    await until("the Codex side-turn error reply", () => session.replies.length === 1)
-    expect(await recordedTakes(session.takeDirectory, "s1")).toEqual(new Set())
-  })
-
-  test("answerBtw: a late Codex answer after shutdown still leaves its reply and note", async () => {
-    const askHold = Promise.withResolvers<string>()
-    const stateFile = userTurnStateFile(directory, `router-${Math.random()}`)
-    const takeDirectory = `${stateFile}.takes`
-    const replies: DeliveryReplyArgs[] = []
-    const warnings: string[] = []
-    const router = createCodexUserTurnRouter({
-      ask: () => askHold.promise,
-      deliver: async () => {},
-      dispatch: async () =>
-        ({
-          acceptMessageDelivery: async (id: string) => ({
-            body: "question",
-            delivery: "steer",
-            message_id: id,
-          }),
-          acceptCommentDelivery: async (id: string) => ({
-            body: "question",
-            delivery: "steer",
-            comment_id: id,
-          }),
-        }) as unknown as DispatchClient,
-      taken: async (take) => {
-        await recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
-      },
-      reply: async (_delivery, result) => {
-        replies.push(result)
-      },
-      sessionId: () => "s1",
-      state: userTurnState(stateFile, await readUserTurnState(stateFile)),
-      warn: (text) => {
-        warnings.push(text)
-      },
-    })
-    const write = await router.prepare(
-      frame("btw", "held question"),
-      () => undefined,
-      () => undefined,
-    )
-    write?.handoff()
-    await router.answersPosted()
-    await router.idle()
-    askHold.resolve("late answer")
-    await until("the late reply", () => replies.length > 0)
-    expect(replies).toHaveLength(1)
-    expect(replies[0]?.body).toBe("late answer")
-    await until("the note of the late answer", async () =>
-      (await recordedTakes(takeDirectory, "s1")).has("33333333-3333-4333-8333-333333333333"),
-    )
-  })
-
-  test("answerBtw: a late Codex rejection after shutdown still leaves its error reply", async () => {
-    const askHold = Promise.withResolvers<string>()
-    const stateFile = userTurnStateFile(directory, `router-${Math.random()}`)
-    const takeDirectory = `${stateFile}.takes`
-    const replies: DeliveryReplyArgs[] = []
-    const warnings: string[] = []
-    const router = createCodexUserTurnRouter({
-      ask: () => askHold.promise,
-      deliver: async () => {},
-      dispatch: async () =>
-        ({
-          acceptMessageDelivery: async (id: string) => ({
-            body: "question",
-            delivery: "steer",
-            message_id: id,
-          }),
-          acceptCommentDelivery: async (id: string) => ({
-            body: "question",
-            delivery: "steer",
-            comment_id: id,
-          }),
-        }) as unknown as DispatchClient,
-      taken: async (take) => {
-        await recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
-      },
-      reply: async (_delivery, result) => {
-        replies.push(result)
-      },
-      sessionId: () => "s1",
-      state: userTurnState(stateFile, await readUserTurnState(stateFile)),
-      warn: (text) => {
-        warnings.push(text)
-      },
-    })
-    const write = await router.prepare(
-      frame("btw", "held question"),
-      () => undefined,
-      () => undefined,
-    )
-    write?.handoff()
-    await router.answersPosted()
-    await router.idle()
-    askHold.reject(new Error("ask failed after shutdown"))
-    await until("the error reply", () => replies.length > 0)
-    expect(replies).toHaveLength(1)
-    expect(replies[0]?.error).toContain("ask failed after shutdown")
-    expect(await recordedTakes(takeDirectory, "s1")).toEqual(new Set())
-  })
 })
 
 describe("the environment a side question and codex queue run in", () => {
@@ -1304,7 +1220,7 @@ describe("collection of shared Codex records", () => {
       generation: "load-a",
       session_id: "collect-thread",
       source: "startup",
-      transcript_path: null,
+      transcript_path: "/rollout.jsonl",
     }
     await writeSharedCodexRecord(file, record)
     const scan = () => readSharedCodexState(state, pid, started)
@@ -1810,7 +1726,7 @@ describe("shared Codex marker scan I/O", () => {
         generation: "marker-load",
         session_id: thread,
         source: "startup",
-        transcript_path: null,
+        transcript_path: "/rollout.jsonl",
       })
     }
     const entered = Promise.withResolvers<void>()

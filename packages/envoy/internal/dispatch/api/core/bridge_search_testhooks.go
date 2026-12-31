@@ -127,11 +127,15 @@ var ProjectKeyProblemForTest = ProjectKeyProblem
 
 var ReadSearchQueryForTest = ReadSearchQuery
 
-var ReadyEmbeddingForTest = readyEmbedding
+func ReadyEmbeddingForTest(vector []float32) *queryEmbedding {
+	return &queryEmbedding{vector: vector, recorded: true}
+}
 
 const RelatedAccessTimedOutForTest = relatedAccessTimedOut
 
 const RelatedCommonFloorForTest = relatedCommonFloor
+
+const SearchWordsParamForTest = searchWordsParam
 
 type RelatedExclusionFieldsForTest struct {
 	ArtifactID string
@@ -328,8 +332,6 @@ var SearchClientConnectionCheckForTest = searchClientConnectionCheck
 
 const SearchCommentKindForTest = searchCommentKind
 
-const SearchComparedDistanceForTest = searchComparedDistance
-
 var SearchConditionWordsBudgetLiteralForTest = searchConditionWordsBudgetLiteral
 
 const SearchConditionWordsFunctionForTest = searchConditionWordsFunction
@@ -403,6 +405,8 @@ const SearchOutcomeCanceledForTest = SearchOutcomeCanceled
 const SearchOutcomeFailedForTest = SearchOutcomeFailed
 
 const SearchOutcomeOKForTest = SearchOutcomeOK
+
+var SearchOutcomeOfForTest = searchOutcome
 
 const SearchOutcomeTimedOutForTest = SearchOutcomeTimedOut
 
@@ -657,8 +661,6 @@ const SuggestionOtherProjectCountForTest = suggestionOtherProjectCount
 
 var WindowItemUUIDForTest = windowItemUUID
 
-var WindowItemUUIDOfForTest = windowItemUUIDOf
-
 var WithSearchTraceForTest = WithSearchTrace
 
 const (
@@ -689,7 +691,6 @@ var (
 	FillRelatedItemsForTest                  = fillRelatedItems
 	NearCopyDecimalForTest                   = nearCopyDecimal
 	PresentSearchTxForTest                   = presentSearchTx
-	ProjectedSearchSnippetSQLForTest         = projectedSearchSnippetSQL
 	ReadRelatedTermCountsForTest             = readRelatedTermCounts
 	RelatedAskStatesForTest                  = relatedAskStates
 	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery
@@ -705,6 +706,8 @@ var (
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
 	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
 	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
+	SearchAsOfWordsArgumentsForTest          = searchAsOfWordsArguments
+	SearchAsOfWordsQueryForTest              = searchAsOfWordsQuery
 	SearchProjectScopeOfOwnedReadableForTest = searchProjectScope.ofOwnedReadable
 	SearchReadsAfterPageForTest              = searchReads.afterPage
 	SearchTraceEmbedCallsForTest             = (*SearchTrace).embedCalls
@@ -777,3 +780,8 @@ var SearchKeyProjectReadableSQLForTest = searchKeyProjectReadableSQL
 var SearchParametersIssueKeyStatementForTest = SearchParameters.issueKeyStatement
 
 func SearchStatementsExactNumberForTest(v *searchStatements) *searchStatements { return v.exactNumber }
+
+// What the tests of search alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const SearchItemsWorkerRetryForTest = SearchItemsWorkerRetry

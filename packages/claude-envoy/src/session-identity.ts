@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs"
 import { readFile, rm, stat } from "node:fs/promises"
 import { uptime } from "node:os"
-import { basename, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import { pruneStateDirectory, writeAtomicStateFile, writtenLongAgo } from "./session-state"
@@ -39,10 +39,16 @@ export function sessionHandoffFile(stateDirectory: string, claudePid: number): s
   return join(sessionHandoffDirectory(stateDirectory, claudePid), "session-id")
 }
 
+const forkedFromFile = (handoffFile: string): string => join(dirname(handoffFile), "forked-from")
+
 const ROLES_DIRECTORY = "roles"
 
 export function roleStateFile(stateDirectory: string, sessionId: string): string {
   return join(stateDirectory, ROLES_DIRECTORY, `${encodeURIComponent(sessionId)}.json`)
+}
+
+export function askedRoleFile(stateDirectory: string, sessionId: string): string {
+  return join(stateDirectory, ROLES_DIRECTORY, `${encodeURIComponent(sessionId)}.asked.json`)
 }
 
 export class UnparseableRoleRecordError extends Error {
@@ -77,8 +83,30 @@ export async function writePersistedRole(
   await writeAtomicStateFile(roleFile, `${JSON.stringify(state)}\n`)
 }
 
-export async function writeSessionHandoff(file: string, sessionId: string): Promise<void> {
-  await writeAtomicStateFile(file, `${sessionId.trim()}\n`)
+export async function writeSessionHandoff(
+  file: string,
+  sessionId: string,
+  isFork = false,
+): Promise<void> {
+  const next = sessionId.trim()
+  const source = await readSessionHandoff(file)
+  if (source !== next) {
+    if (isFork && source !== undefined) {
+      const lines = [next, source, ...(await readForkedFrom(file, source))]
+      await writeAtomicStateFile(forkedFromFile(file), `${lines.join("\n")}\n`)
+    } else await rm(forkedFromFile(file), { force: true })
+  }
+  await writeAtomicStateFile(file, `${next}\n`)
+}
+
+export async function readForkedFrom(file: string, sessionId: string): Promise<readonly string[]> {
+  try {
+    const [fork, ...sources] = (await readFile(forkedFromFile(file), "utf8")).trim().split("\n")
+    return fork === sessionId ? sources : []
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) return []
+    throw error
+  }
 }
 
 export async function readSessionHandoff(file: string): Promise<string | undefined> {
@@ -118,10 +146,11 @@ export async function takeSessionHandoff(
   file: string,
   claudePid: number,
   sessionId: string,
+  isFork = false,
 ): Promise<ServedBefore> {
   const before = await servedBefore(file, claudePid)
   try {
-    await writeSessionHandoff(file, sessionId)
+    await writeSessionHandoff(file, sessionId, isFork)
   } catch (error) {
     await rm(file, { force: true })
     throw error
@@ -143,13 +172,17 @@ export const processReads = {
   proc: "/proc",
 }
 
-export function procStarted(pid: number): string | undefined {
+export function procStat(pid: number): readonly string[] | undefined {
   try {
     const stat = readFileSync(`${processReads.proc}/${pid}/stat`, "utf8")
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")
   } catch {
     return undefined
   }
+}
+
+export function procStarted(pid: number): string | undefined {
+  return procStat(pid)?.[19]
 }
 
 export async function pruneStaleSessionHandoffs(stateDirectory: string): Promise<void> {

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -61,10 +62,6 @@ func WithVerdictApp(id string) Option {
 	return cistore.WithVerdictApp(id)
 }
 
-func WithSummaryObserver(observer cistore.SummaryObserver) Option {
-	return cistore.WithSummaryObserver(observer)
-}
-
 func SettlementReady(st cistore.State) bool {
 	return cistore.SettlementReady(st)
 }
@@ -91,6 +88,6 @@ func WithWatchNow(now func() time.Time) WatchOption {
 	return kvwatch.WithNow(now)
 }
 
-func WithWatchStreamProbeInterval(interval time.Duration) WatchOption {
-	return kvwatch.WithStreamProbeInterval(interval)
+func WithoutWatchStreamProbe() WatchOption {
+	return kvwatchtest.WithoutStreamProbe()
 }

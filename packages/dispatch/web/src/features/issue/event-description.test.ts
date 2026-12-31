@@ -6,7 +6,7 @@ import {
 } from "@legion/contracts";
 import { issue } from "../../__tests__/issue-picks";
 import type { DispatchEvent } from "../../api/types";
-import { activityDescription } from "../activity/activity-model";
+import { activityDescription, buildActivityItems } from "../activity/activity-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { eventDescription } from "./event-description";
@@ -1085,4 +1085,50 @@ test("a node.changed reads as one sentence: its act, its kind and its first word
   expect(eventDescription(nodeChangedEvent([{ act: "moved", address: checkAddress }]))).toEqual([
     "Moved a check",
   ]);
+  expect(activityDescription(nodeChangedEvent([]))).toEqual(["changed no requirement or check"]);
+});
+
+test("a node.changed that moved a question or a post says who moved which, as the tree names them, with its first words", () => {
+  const moved = (kind: "ask" | "comment", text: string): ChangedNode =>
+    ({
+      act: "moved",
+      address: `dispatch://CORE-1/${kind}/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c`,
+      author: { id: "s1", kind: "session" },
+      kind,
+      state_after: "live",
+      state_before: "live",
+      text,
+      text_cut: false,
+      under: "dispatch://CORE-1",
+    }) as ChangedNode;
+  const question = nodeChangedEvent([moved("ask", "Should writes keep their order?")]);
+  expect(activityDescription(question)).toEqual([
+    'moved a question: "Should writes keep their order?"',
+  ]);
+  expect(
+    buildActivityItems({ events: [question], lastReadSeq: 0, today: "2026-09-11" }).find(
+      (item) => item.kind === "event"
+    )
+  ).toMatchObject({ author: { id: "alice", kind: "user" } });
+  expect(
+    activityDescription(
+      nodeChangedEvent([moved("comment", "Writes keep the order they were sent in.")])
+    )
+  ).toEqual(['moved a post: "Writes keep the order they were sent in."']);
+  expect(eventDescription(question)).toEqual([
+    'Moved a question: "Should writes keep their order?"',
+  ]);
+  expect(
+    activityDescription(
+      nodeChangedEvent([moved("comment", "A post."), changedNode("accepted", "requirement")])
+    )
+  ).toEqual(["moved a post and accepted a requirement"]);
+  expect(
+    eventDescription(
+      nodeChangedEvent([
+        { act: "moved", address: "dispatch://CORE-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c" },
+        { act: "moved", address: "dispatch://CORE-1/comment/7a2e3d4c-5b6f-4a71-9c8d-2e3f4a5b6c7d" },
+      ])
+    )
+  ).toEqual(["Moved a question and a post"]);
 });
