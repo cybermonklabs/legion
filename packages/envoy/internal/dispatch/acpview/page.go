@@ -1,0 +1,266 @@
+package acpview
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+const linesPerMillisecond = 1000
+
+type head struct {
+	V    int    `json:"v"`
+	Kind string `json:"kind"`
+	Seq  int64  `json:"seq"`
+}
+
+type messageFrame struct {
+	head
+	Message shownMessage `json:"message"`
+}
+
+type shownMessage struct {
+	ID              string         `json:"id"`
+	Role            string         `json:"role"`
+	At              int64          `json:"at"`
+	HistoryTie      string         `json:"historyTie"`
+	Parts           []any          `json:"parts"`
+	Streaming       bool           `json:"streaming"`
+	DeliveryID      string         `json:"dispatchMessageId,omitempty"`
+	Sender          string         `json:"sender,omitempty"`
+	Model           string         `json:"model,omitempty"`
+	Pictures        []shownPicture `json:"images,omitempty"`
+	PicturesOmitted int            `json:"imagesOmitted,omitempty"`
+}
+
+type shownText struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type shownCall struct {
+	Type  string `json:"type"`
+	ID    string `json:"toolCallId"`
+	Tool  string `json:"toolName"`
+	Args  string `json:"argsText"`
+	Title string `json:"title,omitempty"`
+}
+
+type shownPicture struct {
+	MimeType string `json:"mimeType"`
+	Bytes    int    `json:"bytes"`
+	Cursor   string `json:"cursor"`
+}
+
+type resultFrame struct {
+	head
+	Result shownResult `json:"result"`
+}
+
+type shownResult struct {
+	ID              string         `json:"toolCallId"`
+	Tool            string         `json:"toolName"`
+	At              int64          `json:"at"`
+	Output          string         `json:"output"`
+	IsError         bool           `json:"isError"`
+	Pictures        []shownPicture `json:"images,omitempty"`
+	PicturesOmitted int            `json:"imagesOmitted,omitempty"`
+}
+
+type turnFrame struct {
+	head
+	Running   bool   `json:"running"`
+	TurnID    string `json:"turnId,omitempty"`
+	Stoppable bool   `json:"stoppable"`
+	Reason    string `json:"reason"`
+}
+
+type planFrame struct {
+	head
+	Entries []planEntry `json:"entries"`
+	Omitted int         `json:"omitted,omitempty"`
+}
+
+type subagentsFrame struct {
+	head
+	Subagents []subagentRow `json:"subagents"`
+	Omitted   int           `json:"omitted,omitempty"`
+}
+
+type subagentRow struct {
+	ID               string `json:"id"`
+	Title            string `json:"title"`
+	State            string `json:"state"`
+	Agent            string `json:"agent,omitempty"`
+	Activity         string `json:"activity,omitempty"`
+	StartedAt        int64  `json:"startedAt,omitempty"`
+	EndedAt          int64  `json:"endedAt,omitempty"`
+	TranscriptCursor string `json:"transcriptCursor,omitempty"`
+}
+
+type contextFrame struct {
+	head
+	Tokens int64 `json:"tokens"`
+	Window int64 `json:"contextWindow"`
+}
+
+type settingsFrame struct {
+	head
+	Reported bool      `json:"reported"`
+	Model    string    `json:"model,omitempty"`
+	Models   []string  `json:"models"`
+	Thinking *thinking `json:"thinking"`
+}
+
+type thinking struct {
+	Level  string   `json:"level"`
+	Levels []string `json:"levels"`
+}
+
+type commandsFrame struct {
+	head
+	Commands []command `json:"commands"`
+}
+
+func (f *fold) head(kind string, number int64) head {
+	return head{V: contracts.AgentStreamProtocol, Kind: kind, Seq: f.log.start*linesPerMillisecond + number}
+}
+
+func encode(frame any) json.RawMessage {
+	var text bytes.Buffer
+	encoder := json.NewEncoder(&text)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(frame); err != nil {
+		panic(fmt.Sprintf("acpview: a frame that does not encode: %v", err))
+	}
+	return bytes.TrimSuffix(text.Bytes(), []byte("\n"))
+}
+
+type record struct {
+	place int64
+	shown int64
+	row   *row
+	call  *call
+}
+
+func (f *fold) records() []record {
+	records := make([]record, 0, len(f.rows)+len(f.calls)+len(f.done))
+	for _, r := range f.rows {
+		records = append(records, record{place: r.first, shown: r.shown, row: r})
+	}
+	for _, c := range slices.AppendSeq(slices.Clone(f.done), maps.Values(f.calls)) {
+		if c.ended != 0 && c.shown != 0 && (f.before == 0 || c.ended < f.before) {
+			records = append(records, record{place: c.ended, shown: c.shown, call: c})
+		}
+	}
+	slices.SortStableFunc(records, func(a, b record) int { return cmp.Or(cmp.Compare(a.place, b.place), cmp.Compare(a.id(), b.id())) })
+	return records
+}
+
+func (r record) id() string {
+	if r.row != nil {
+		return ""
+	}
+	return r.call.id
+}
+
+func (r record) size() int {
+	if r.row == nil {
+		return len(r.call.result())
+	}
+	size := 0
+	for _, p := range r.row.parts {
+		size += p.text.text.Len()
+		if p.call != nil {
+			size += len(p.call.args)
+		}
+	}
+	return size
+}
+
+func (r record) at() int64 {
+	if r.row != nil {
+		return r.row.at
+	}
+	return r.call.at
+}
+
+func (f *fold) frame(r record) json.RawMessage {
+	if r.row != nil {
+		return f.rowFrame(r.row)
+	}
+	c := r.call
+	pictures, omitted := f.pictures(c.pictures)
+	return encode(resultFrame{f.head("tool-result", c.shown), shownResult{
+		ID: c.id, Tool: cmp.Or(c.name, "tool"), At: c.at, Output: c.result(), IsError: c.failed,
+		Pictures: pictures, PicturesOmitted: omitted,
+	}})
+}
+
+func (f *fold) rowFrame(r *row) json.RawMessage {
+	for limit := contracts.AgentStreamPartChars; ; limit /= 2 {
+		if frame := encode(f.shownRow(r, limit)); len(frame) <= rowFrameBytes || limit == 0 {
+			return frame
+		}
+	}
+}
+
+func (f *fold) shownRow(r *row, limit int) messageFrame {
+	message := shownMessage{
+		ID: r.id, Role: "assistant", At: r.at, HistoryTie: fmt.Sprintf("%042dA", r.first), Parts: make([]any, 0, len(r.parts)),
+		Streaming: r.streaming, DeliveryID: r.deliveryID, Sender: r.sender, Model: r.model,
+	}
+	if r.user {
+		message.Role = "user"
+	}
+	for _, p := range r.parts {
+		if p.call == nil {
+			message.Parts = append(message.Parts, shownText{p.kind, capText(p.text.String(), limit)})
+			continue
+		}
+		call := shownCall{Type: p.kind, ID: p.call.id, Tool: cmp.Or(p.call.name, "tool"), Args: capText(p.call.args, limit), Title: p.call.title}
+		if call.Title == call.Tool {
+			call.Title = ""
+		}
+		message.Parts = append(message.Parts, call)
+	}
+	message.Pictures, message.PicturesOmitted = f.pictures(r.pictures)
+	return messageFrame{f.head("message", r.shown), message}
+}
+
+func (f *fold) pictures(pictures []picture) (shown []shownPicture, omitted int) {
+	for _, p := range pictures {
+		cursor := place{log: f.log.name, line: p.line, picture: p.index, session: f.session}.cursor()
+		if len(shown) == contracts.AgentStreamImages || cursor == "" || p.mimeType == "" || len(p.mimeType) > contracts.AgentStreamImageTypeChars {
+			omitted++
+			continue
+		}
+		shown = append(shown, shownPicture{p.mimeType, p.bytes, cursor})
+	}
+	return shown, omitted
+}
+
+func (f *fold) since(number int64) []json.RawMessage {
+	var frames []json.RawMessage
+	for _, r := range f.records() {
+		if r.shown > number {
+			frames = append(frames, f.frame(r))
+		}
+	}
+	return append(frames, f.stateSince(number)...)
+}
+
+func (f *fold) stateSince(number int64) []json.RawMessage {
+	var frames []json.RawMessage
+	for _, kind := range slices.Sorted(maps.Keys(f.state)) {
+		if state := f.state[kind]; state.shown > number {
+			frames = append(frames, encode(state.frame))
+		}
+	}
+	return frames
+}

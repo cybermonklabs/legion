@@ -1,4 +1,4 @@
-# Compare against main's d4feba47, this change's merge base with main.
+# Compare against main's 18898e5a, this change's merge base with main.
 # Guards: the keyed-write ISSUE_CHECKS_CHANGED and ordinary 503 retry rows pass on the base.
 # The header's 409 rows and board's 409 row guard server-message rendering. Removing
 # refusedLine's server message or moveFailure's server message, respectively, makes them fail.
