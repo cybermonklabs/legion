@@ -366,31 +366,41 @@ func eventPath(t *testing.T, name, key string, path func(t *testing.T, rig *issu
 	return view
 }
 
+// The intake gives up a Dispatch issue event after its retries and wakes the issue reconcile of that
+// issue alone (intake/giveup.go). Production runs that read through the issue worker
+// (configureTaskWorkflow), so the rig is the one wired as it is: the read takes the stop the lost
+// backlog would have taken, keeps the mover its stored event names, reads no listing and no row but
+// the issue's own, and writes nothing to Dispatch. The issue worker reads that row more than once: it
+// checks the row again after it reads the issue's events (recoverVerifiedCloseBeforeTaskStop).
 func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T) {
 	t.Parallel()
-	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
+	backlog := backlogStopTo("backlog")
 
-	want := eventPath(t, "the delivered backlog", reconcileRunning, func(t *testing.T, delivered *issueReconcileRig) {
-		delivered.deliver(t, "backlog", delivered.client.move(t, reconcileRunning, "status", backlog))
+	want, wantActor := backlogStopPath(t, "the delivered backlog", backlogStopRoot, true, func(t *testing.T, delivered *backlogStopRig) {
+		delivered.receive(t, delivered.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlog))
+		delivered.pass(t)
 	})
-	if want.Slot || want.DispatchStatus != "backlog" || want.Phase == phase.Implementing {
-		t.Fatalf("the delivered backlog leaves %s at %+v, want it out of implementing with Dispatch's backlog and no slot", reconcileRunning, want)
+	if want.Slot || want.DispatchStatus != "backlog" || want.Phase == phase.Implementing || want.StoppedBy != backlogStopRoot {
+		t.Fatalf("the delivered backlog leaves %s at %+v, want it stopped by its own backlog, out of implementing, with no slot", backlogStopRoot, want)
 	}
 
-	rig := newIssueReconcileRig(t)
-	rig.client.move(t, reconcileRunning, "status", backlog)
-	stop := rig.refresh(t)
-	rig.w.wakeIssueReconcile(reconcileRunning)
-	testwait.Eventually(t, "the reconcile's repair of "+reconcileRunning, func() bool { return rig.repaired(t, reconcileRunning, "status") })
-	stop()
-	if got := viewOf(t, rig.w.pool, reconcileRunning); got != want {
-		t.Fatalf("%s after the reconcile = %+v, want it as the delivered event leaves it, %+v", reconcileRunning, got, want)
+	var listings int
+	var rows map[string]int
+	got, actor := backlogStopPath(t, "the give-up's read", backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
+		rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlog)
+		rig.giveUp(t, backlogStopRoot)
+		listings, rows = rig.client.reads()
+		rig.client.noWrites(t)
+	})
+	if got != want {
+		t.Fatalf("%s after the give-up's read = %+v, want it as the delivered backlog leaves it, %+v", backlogStopRoot, got, want)
 	}
-	if listings, rows, _ := rig.client.reads(); listings != 0 || !maps.Equal(rows, map[string]int{reconcileRunning: 1}) {
-		t.Fatalf("the give-up's pass read %d listings and the rows %v, want no listing and %s's row once", listings, rows, reconcileRunning)
+	if listings != 0 || len(rows) != 1 || rows[backlogStopRoot] == 0 {
+		t.Fatalf("the give-up's read read %d listings and the rows %v, want no listing and %s's row alone", listings, rows, backlogStopRoot)
 	}
-	rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
-	rig.client.assertNoWrite(t)
+	if actor != "user:a-person" || wantActor != actor {
+		t.Fatalf("the stops keep the actors %q (read) and %q (delivered), want %q for both", actor, wantActor, "user:a-person")
+	}
 }
 
 func TestALostLabelRemovalStopsTheWaitingRootOnTheConsumerGapsRead(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -41,6 +42,7 @@ var (
 type backlogStopDispatch struct {
 	eventLogDispatch
 	mu                sync.Mutex
+	listings          int
 	rowReads          map[string]int
 	staleStatusSource map[string]*dispatch.WorkflowPeopleSource
 }
@@ -48,7 +50,15 @@ type backlogStopDispatch struct {
 func (d *backlogStopDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.listings++
 	return slices.Clone(d.listed), nil
+}
+
+// reads counts the listings the daemon read and the rows it read of each issue.
+func (d *backlogStopDispatch) reads() (int, map[string]int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.listings, maps.Clone(d.rowReads)
 }
 
 func (d *backlogStopDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
