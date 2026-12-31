@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -222,6 +223,19 @@ func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 		return fmt.Errorf("%w: %s", err, said.text())
 	}
 	return nil
+}
+
+// modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The file of
+// its settings lies in dir, the private directory of the generation, which the next start clears.
+func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
+	run := func(ctx context.Context, argv, env []string) error {
+		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: settings.Directory})
+	}
+	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, settings.Environment, dir, run)
+	if route.File != "" {
+		route.File = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(route.File))
+	}
+	return route, env, err
 }
 
 type lastLines struct {
@@ -520,6 +534,13 @@ func (m *manager) clientsSocket() string {
 	return filepath.Join(m.cfg.RolesDir, RoleHomesDir, m.role, agentClientsFile)
 }
 
+func (m *manager) roleDir(generation uint64, dir string) string {
+	if m.namespaced {
+		return generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), generation)
+	}
+	return dir
+}
+
 func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, dir string) (agentrun.Settings, agentrun.Program, error) {
 	order := command.Agent
 	env = agentEnvironment(env)
@@ -528,10 +549,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		return agentrun.Settings{}, nil, errors.New("the start carries no XDG_STATE_HOME, which holds the agent's journal and its conversation")
 	}
 	socket := filepath.Join(dir, agentSocketFile)
-	roleDir := dir
-	if m.namespaced {
-		roleDir = generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), command.Generation)
-	}
+	roleDir := m.roleDir(command.Generation, dir)
 	roleSocket := filepath.Join(roleDir, agentSocketFile)
 	roleText, err := launcherPath("the text of the role", order.RoleTextFile, roleDir, dir)
 	if err != nil {
@@ -681,11 +699,18 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		return fmt.Errorf("open the agent's login: %w", err)
 	}
 	active.agentSecrets = active.login.Identity()
+	host := &agentHost{m: m, generation: command.Generation, active: active}
 	settings, program, err := m.agentSettings(command, env, dir)
 	if err != nil {
 		return err
 	}
-	host := &agentHost{m: m, generation: command.Generation, active: active}
+	if claude, ok := program.(*claudecode.Claude); ok {
+		route, env, err := host.modelRoute(life, settings, dir)
+		if err != nil {
+			return err
+		}
+		claude.UseModelRoute(route, env)
+	}
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
 	running = true
