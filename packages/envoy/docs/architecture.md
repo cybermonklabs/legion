@@ -2303,7 +2303,6 @@ Each program builds the line with `eventline.NewDurableAck` from the delivery's 
   Where a park committed and its answer was lost, the next delivery finds the claim too, and writes `ack` although the repair is still owed; a malformed event writes `give_up` then as well.
   The event intake also acknowledges, without decoding it, each message its durable's filters deliver that it does not handle, GitHub's job messages among them.
   The legion intake (`legion.Intake.deliver`) answers through `HeldMessage`: a message released after `stateMaxHolds` hand-backs with its read still owed is acknowledged with `HeldMessage.GiveUp`, which writes `give_up`, and a message whose hold a write of the project's Legion setting ended, superseded by that write, with `HeldMessage.Ack`, which writes `ack`.
-  The merge bot's runner consumer (`mergebot.RunnerConsumer`), on `merge-bot-runner-events` (`bus.DispatchMergeBotRunnerDurable`), writes `ack` for the acknowledgement of an event that applied, `nak` for each send-back, whether its stream's identity was unread or not the bound one or its apply failed, and `give_up` and no `ack` for the acknowledgement that parks an event at its `poisonBound`th failed apply, each only where the client sent the answer.
   The CI intake (`CIIntake`), on each of its lanes' durables (`dispatch-ci` on `ENVOY_CI_COPIES`, `dispatch-ci-receipts` on `ENVOY_CI_RECEIPTS` and `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS`), writes each line only where the client sent the answer.
   Each of its hand-backs, with a delay or without, of a held message or not, writes `nak`.
   An acknowledgement of a message the intake will never apply, one parked `poison` or `undecodable`, refused for its subject or refused as a receipt it cannot place, writes `give_up` and no `ack`, since no replay takes it (`ciAckOutcome`).
@@ -2311,7 +2310,7 @@ Each program builds the line with `eventline.NewDurableAck` from the delivery's 
   The apply path skips a copy of a message the intake holds, so that copy gets no answer and no line; a copy in a fetched batch that the intake hands back whole, at the stop, a watch failure or an epoch change, is handed back before that check and so writes `nak` (`handBack`).
   A message whose metadata does not parse gets no answer and so no line.
 
-- The daemon, on its `legion-go-<project>-*` durables (`internal/intake`), naming each by `consumernames.LogicalOf`, and with no name where the metadata did not parse: `ackMessage` writes `ack`, `nakResolve` writes `nak`, and `termMessage`, whose every caller is a give-up, writes `give_up`, each only where the client sent the answer.
+- The daemon, on its `legion-go-<project>-*` durables (`internal/intake`), naming each by the consumer that the message's metadata gives: `ackMessage` writes `ack`, `nakResolve` writes `nak`, and `termMessage`, whose every caller is a give-up, writes `give_up`, each only where the client sent the answer.
 
 ClickHouse's reader writes every message it takes into ClickHouse and no line, so `clickhouse-notifications`' count is a query of ClickHouse ("The ClickHouse count", below).
 A durable that no program of this repository answers writes no line, and a program outside this repository that writes the same line with these keys into a store the measurement copies is a source of these counts there.
