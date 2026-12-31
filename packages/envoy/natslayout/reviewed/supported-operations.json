@@ -1811,12 +1811,6 @@
   {
     "kind": "daemon",
     "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
-    "crosses": true
-  },
-  {
-    "kind": "daemon",
-    "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
     "crosses": true
   },

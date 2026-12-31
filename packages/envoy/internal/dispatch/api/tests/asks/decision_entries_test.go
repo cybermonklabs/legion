@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-func decisionMemberLink(t *testing.T, read issues.IssueDecisionsForTest, ref, target string) model.DecisionLink {
+func decisionMemberLink(t *testing.T, read issues.IssueDecisionsForTest, ref, target string) displaymodel.DecisionLink {
 	t.Helper()
 	for _, decision := range read.Decisions {
 		if decision.Ref != ref {
@@ -47,7 +47,7 @@ func decisionMemberLink(t *testing.T, read issues.IssueDecisionsForTest, ref, ta
 		t.Fatalf("the decisions member's %s answers no link to %s; it answers %s", ref, target, apitest.AsJSON(t, decision.Links))
 	}
 	t.Fatalf("the decisions member answers no decision %s; it answers %s", ref, apitest.AsJSON(t, read.Decisions))
-	return model.DecisionLink{}
+	return displaymodel.DecisionLink{}
 }
 
 func requireV2ReadsTheSameDecisions(t *testing.T, handler http.Handler, key string) {
@@ -184,7 +184,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	apitest.SettleIssue(t, documents, issue.Key)
 	answered, declined, openInSpec := apitest.BlockAskID(t, handler, issue.Key, "a1"), apitest.BlockAskID(t, handler, issue.Key, "a3"), apitest.BlockAskID(t, handler, issue.Key, "a4")
 	apitest.AnswerDecisionBlock(t, handler, answered, "bob", []string{"REST"}, viewAnswer, nil)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+declined+"/decline", map[string]any{"note": viewDeclineNote}, "alice"); response.Code != http.StatusOK {
+	if response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+declined+"/state", map[string]any{"state": "declined", "reason": viewDeclineNote}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("alice declines a3: status=%d body=%s", response.Code, response.Body.String())
 	}
 	testserver.AgentEdit(t, handler, spec.Id, apitest.LatestVersion(t, database, spec.Id).Number+1,
@@ -216,6 +216,10 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	}
 	if !slices.Equal(noteAsks, []string{answered, openInNotes}) {
 		t.Errorf("notes asks %v, want the copied answered ask and the notes' own open ask", noteAsks)
+	}
+	page := apitest.OutsideRead[apitest.OutsideAskPage](t, handler, "/api/v2/issues/"+issue.Key+"/asks?artifact="+notes.Id)
+	if len(page.Items) != 2 || page.Total != 2 || page.Items[0].ID != answered || page.Items[1].ID != openInNotes {
+		t.Errorf("on /api/v2 the notes hold %s, want the copied answered ask %s and the notes' own open ask %s", apitest.AsJSON(t, page), answered, openInNotes)
 	}
 
 	requireV2ReadsTheSameDecisions(t, handler, issue.Key)

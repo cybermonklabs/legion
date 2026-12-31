@@ -412,8 +412,9 @@ var deletedRoutes = map[string]deletedRoute{
 	"PUT /api/v2/comments/{id}/state": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/comments/" + s.suggestion + "/state"
 	}, fixed(map[string]any{"state": "accepted"})),
-	"GET /api/v1/issues/{key}/decisions": sentAt(decisionsOnly, issueTarget("v1", "/decisions"), nil),
-	"GET /api/v2/issues/{key}/decisions": sentAt(decisionsOnly, issueTarget("v2", "/decisions"), nil),
+	"GET /api/v1/issues/{key}/decisions":                    sentAt(decisionsOnly, issueTarget("v1", "/decisions"), nil),
+	"GET /api/v2/issues/{key}/decisions":                    sentAt(decisionsOnly, issueTarget("v2", "/decisions"), nil),
+	"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state": byID("v2", "/decisions/{block_id}/state", fixed(map[string]any{"state": "kept", "text_sha256": walkDigest})),
 	"PUT /api/v2/issues/{key}/decisions/{block_id}/state": sentAt(decisionsOnly, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v2/issues/" + f.issue + "/decisions/" + s.decision + "/state"
 	}, fixed(map[string]any{"state": "kept", "text_sha256": walkDigest})),
@@ -479,7 +480,6 @@ var deletedRoutes = map[string]deletedRoute{
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded?"})),
 	"PATCH /api/v2/asks/{id}": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask },
 		fixed(map[string]any{"question": "Which store keeps the walk's records, reworded again?"})),
-	"POST /api/v1/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v1/asks/" + s.ask + "/rewrites" }, nil),
 	"POST /api/v2/asks/{id}/rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string { return "/api/v2/asks/" + s.ask + "/rewrites" }, nil),
 	"POST /api/v1/asks/{id}/instructed-rewrites": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v1/asks/" + s.ask + "/instructed-rewrites"
@@ -507,7 +507,6 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/lenses": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/lenses?on=" + url.QueryEscape(s.ref)
 	}, nil),
-	// invoked on it before its delete (refuseDeletedDocumentParents).
 	"POST /api/v1/issues/{key}/lenses": sentAt(issueDocument, issueTarget("v1", "/lenses"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"on": s.ref, "kind": "trade-off"}
 	}),
@@ -517,18 +516,29 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v1/issues/{key}/nodes/{id}/findings": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.lens, "findings")
 	}, fixed(map[string]any{"text": "A finding the walk adds."})),
+	"POST /api/v2/issues/{key}/nodes/{id}/findings": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v2/issues/" + f.issue + apitest.NodePath(s.lens, "findings")
+	}, fixed(map[string]any{"text": "A finding the walk adds."})),
 	"POST /api/v1/issues/{key}/risks": sentAt(issueDocument, issueTarget("v1", "/risks"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"lens": s.lens, "heading": "The walk stalls.", "early_warning": "Rows stop.", "prevention": "Batch it."}
 	}),
-	// pre-mortem alice invoked on it before its delete (refuseDeletedStandingDocument): the settle
+	"POST /api/v2/issues/{key}/risks": sentAt(issueDocument, issueTarget("v2", "/risks"), func(_ *deletedFixture, s deletedSubject) any {
+		return map[string]any{"lens": s.lens, "heading": "The walk stalls.", "early_warning": "Rows stop.", "prevention": "Batch it."}
+	}),
 	"POST /api/v1/issues/{key}/nodes/{id}/state": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.ref, "state")
 	}, fixed(map[string]any{"state": graphstore.StateOvertaken})),
 	"POST /api/v1/issues/{key}/nodes/{id}/settle": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.ref, "settle")
 	}, fixed(map[string]any{})),
+	"PUT /api/v2/issues/{key}/nodes/{id}/state": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v2/issues/" + f.issue + apitest.NodePath(s.ref, "state")
+	}, fixed(map[string]any{"state": graphstore.StateOvertaken})),
 	"POST /api/v1/issues/{key}/nodes/{id}/pointers": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v1/issues/" + f.issue + apitest.NodePath(s.lens, "pointers")
+	}, fixed(map[string]any{"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off"})),
+	"POST /api/v2/issues/{key}/nodes/{id}/pointers": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
+		return "/api/v2/issues/" + f.issue + apitest.NodePath(s.lens, "pointers")
 	}, fixed(map[string]any{"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off"})),
 }
 
@@ -1009,7 +1019,7 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 	cut := func() asof.Cut {
 		testserver.SettleServed(t, served)
 		at := apitest.DatabaseCut(t, database)
-		time.Sleep(5 * time.Millisecond)
+		apitest.AwaitDatabasePast(t, database, at.Time())
 		return at
 	}
 	var written time.Time
@@ -1091,7 +1101,7 @@ func decisionsRowsNaming(t *testing.T, handler http.Handler, issue string, docum
 	t.Helper()
 	ofDocument := func(node string) bool { return strings.HasPrefix(node, document.RefKey+"#") }
 	ofAddress := func(held string) bool { return held == ref || strings.HasPrefix(held, ref+"#") }
-	into := func(link model.DecisionLink) bool {
+	into := func(link displaymodel.DecisionLink) bool {
 		return ofDocument(link.To.ID) || ofAddress(link.To.Document) || ofAddress(link.To.Ref)
 	}
 	var rows []string

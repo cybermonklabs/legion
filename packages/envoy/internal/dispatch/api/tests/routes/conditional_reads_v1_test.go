@@ -139,14 +139,6 @@ func theV1ConditionalReadsAnswerAnETagAndA304(t *testing.T, routes []core.ApiRou
 		route: "GET /api/v1/inbox", target: "/api/v1/inbox?assignee=me",
 		seed: openAnAsk, otherReader: "bob",
 	}, {
-		name:  "waiting count, an ask opens",
-		route: "GET /api/v1/me/asks/waiting-count", target: "/api/v1/me/asks/waiting-count",
-		seed: openAnAsk, answers: `{"count":1}`, change: openAnotherAsk,
-	}, {
-		name:  "waiting count of the person an ask waits on, read by another",
-		route: "GET /api/v1/me/asks/waiting-count", target: "/api/v1/me/asks/waiting-count",
-		seed: openAnAsk, otherReader: "bob",
-	}, {
 		name:  "waiting count of one project, an ask opens",
 		route: "GET /api/v1/projects/{key}/asks/waiting-count", target: "/api/v1/projects/" + v1ConditionalProject + "/asks/waiting-count",
 		seed: openAnAsk, answers: `{"count":1}`, change: openAnotherAsk,

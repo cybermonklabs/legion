@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Read what blocks the issue's verified close now (POST /api/v2/issues/{key}/close) and how it closed. " +
 			"The answer is {issue, revision, state, blockers, disposition, close_request_id, request}: revision is the issue's last_seq; state is open " +
 			"or closed; blockers lists, for an open issue, each rule of the verified close that refuses it now, in the route's order, " +
-			"as {rule, keys, count}, where keys names only what the reader may read and count counts all it found. A delivery blocker " +
+			"as {rule, keys, count}, where keys names only what the reader may read and count is the number of those keys. A rule that something of another project holds has no key for it. A delivery blocker " +
 			"lists the IDs of undelivered tasks that merge separately, or else the merged pull requests (owner/repo#N) with no " +
 			"recorded merge commit into the default branch, or nothing when nothing merged and no check can deliver document-only " +
 			"work. A check blocker lists check block IDs, and the generated production check's task key where that check holds " +
@@ -28,11 +28,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch computes the standing check verdicts and checks their inputs in the snapshot used for the other close facts. " +
 			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. Disposition is " +
 			"verified, cancelled or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null for an open one. " +
-			"close_request_id is the request ID that close names: a verified close's or a parent's reasoned cancellation's close request, " +
+			"close_request_id is the request ID that close names: a verified close's or a reasoned cancellation's close request, " +
 			"and null for a fold, an ordinary close or an open issue. A cancelled close returns its close_sequence. " +
 			"A fold, a cancelled close whose close_request_id is null, also returns folded_into and reason for a readable receiving issue. " +
-			"Request is the record of the issue's newest close request or null if it has none. A cancelled request records the parent's reason. " +
-			"A refusal names open children and joining pull requests the reader may read and counts the rest. 404 ISSUE_NOT_FOUND.",
+			"Request is the record of the issue's newest close request or null if it has none. A cancelled request records the reason it was sent with. " +
+			"A refusal names the open children, defects and joining pull requests the reader may read, and says without a number that there are others. 404 ISSUE_NOT_FOUND.",
 		Handler: (&Server{Server: s}).readIssueClose, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: issueCloseState{}},
 		NoCommand: "program-only:verified-close",
@@ -66,7 +66,7 @@ func (s *Server) verifiedCloseState(ctx context.Context, key string) (issueClose
 			return issueCloseState{}, err
 		}
 		answer := issueCloseState{Issue: key, Blockers: []core.IssueCloseBlocker{}}
-		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			issue := model.Issue{Key: key}
 			if err := tx.QueryRow(ctx, `select project_key, status, last_seq from issues where key = $1`, key).
 				Scan(&issue.Project, &issue.Status, &issue.LastSeq); err != nil {
@@ -97,10 +97,11 @@ func (s *Server) verifiedCloseState(ctx context.Context, key string) (issueClose
 				}
 			}
 			request, err := readNewestCloseRecord(ctx, tx, key)
-			if request != nil {
-				visible := core.ReaderCloseRecord(*request, sees)
-				answer.Request = &visible
+			if err != nil || request == nil {
+				return err
 			}
+			visible, err := core.ReaderCloseRecord(ctx, tx, *request)
+			answer.Request = &visible
 			return err
 		})
 		if !errors.Is(err, core.ErrStaleCloseChecks) {

@@ -116,6 +116,10 @@ func writeStoredOrderReport(out io.Writer, report docs.StoredOrderReport) {
 		fmt.Fprintf(out, " awaiting=%q", fmt.Sprintf("%d updates park structs no later update carries: an edit stored ahead of one it builds on that has not arrived, or a dependency never stored",
 			report.UpdatesAwaitingPredecessor))
 	}
+	if report.UpdatesWithSameText > 0 {
+		fmt.Fprintf(out, " same_text=%q", fmt.Sprintf("%d updates are stored as a change of content and leave the text as it was",
+			report.UpdatesWithSameText))
+	}
 	if report.Refused != "" {
 		fmt.Fprintf(out, " refused=%q", report.Refused)
 	}

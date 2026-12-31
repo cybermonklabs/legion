@@ -1,5 +1,6 @@
 """Exercise the relevance judge against loopback and a local Dispatch stand-in."""
 
+import gc
 import gzip
 import hashlib
 import io
@@ -195,9 +196,12 @@ class JudgeTest(unittest.TestCase):
         A new interpreter and its imports for each of this target's calls would be much of its time. So
         the call gives score_set what a new program gets: the case's environment, its own argv,
         empty standard input for it and for the programs it starts, and a temporary directory read
-        from the case's TMPDIR, since tempfile keeps the first one it finds. It turns the outcome
-        into an exit status as the interpreter does, and puts back what it changed.
+        from the case's TMPDIR, since tempfile keeps the first one it finds. It collects garbage
+        before that, so that a warning about something an earlier case left open is not in this
+        call's standard error. It turns the outcome into an exit status as the interpreter does, and
+        puts back what it changed.
         """
+        gc.collect()
         out, err = io.StringIO(), io.StringIO()
         argv_before, cwd, tempdir = sys.argv, os.getcwd(), tempfile.tempdir
         stdin = os.dup(0)
@@ -519,7 +523,7 @@ class JudgeTest(unittest.TestCase):
                     self.assertEqual(out, "")
                     self.assertIn("--model-under-test", err)
                     self.assertIn("none", err)
-                    self.assertEqual(len(err.splitlines()), 1)
+                    self.assertEqual(len(err.splitlines()), 1, err)
         self.assertEqual(self.reads, [])
         self.assertEqual(self.calls, [])
         self.assertEqual(self.written(), [])

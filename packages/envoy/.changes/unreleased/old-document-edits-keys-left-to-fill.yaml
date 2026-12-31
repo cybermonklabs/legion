@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  An edit of a document from before the key columns of project and owner takes less time, and holds the lock of its issue
+  for less time. Such an edit gave each block that it moved its project, one by one, and so did a change of many old block
+  texts. Both now leave those rows to the key fill, as long as the fill has not begun with their table (`document_blocks`,
+  `document_block_texts`). From then on a change gives them their project again, so that the fill misses none. An operator
+  has nothing to do, and no answer changes.
+time: 2026-12-31T00:17:09Z

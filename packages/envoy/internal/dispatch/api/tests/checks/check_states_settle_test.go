@@ -48,7 +48,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 
 	pass := testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "pass", apitest.EachHeadH1)
 	hold := newHoldOnce(t)
-	(*core.CheckStatesHooksAfterComputeForTest(delivery.CheckStatesSettlerHooksForTest(a))) = hold.hook
+	(*core.CheckStatesHooksAfterComputeForTest(delivery.CheckStatesSettlerHooksForTest(a))) = hold.Hook
 	after := apitest.LastEventID(t, rig.Database)
 	settled := make(chan [3]bool, 1)
 	go func() {
@@ -119,7 +119,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 		t.Fatalf("step 5: writer 3's marks are %v and the marks of k2's pass %v, want marks of each, writer 3's of the lower ids", writer3Marks, k2Marks)
 	}
 	hold = newHoldOnce(t)
-	(*core.CheckStatesHooksAfterComputeForTest(delivery.CheckStatesSettlerHooksForTest(a))) = hold.hook
+	(*core.CheckStatesHooksAfterComputeForTest(delivery.CheckStatesSettlerHooksForTest(a))) = hold.Hook
 	after = apitest.LastEventID(t, rig.Database)
 	go func() {
 		ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(a, ctx, rig.Issue)
@@ -706,7 +706,7 @@ func TestASettleOfAHolderThatLostItsLeaseStoresNothing(t *testing.T) {
 				change = testserver.EachHeadResult(t, rig.Handler, rig.Issue, "k1", "implementer", "pass", apitest.EachHeadH1)
 			}
 			holdA := newHoldOnce(t)
-			(*core.CheckStatesHooksAfterComputeForTest(delivery.CheckStatesSettlerHooksForTest(a))) = holdA.hook
+			(*core.CheckStatesHooksAfterComputeForTest(delivery.CheckStatesSettlerHooksForTest(a))) = holdA.Hook
 			(*core.CheckStatesScheduleRoundsForTest(delivery.CheckStatesSettlerScheduleForTest(a))) = 1
 			settled := make(chan [3]bool, 1)
 			go func() {

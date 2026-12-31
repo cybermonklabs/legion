@@ -24,9 +24,11 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 		verified      bool
 		retract       bool
 		childRecords  bool
+		private       string
 	}{
 		{name: "verified close", project: "VCRF", verified: true},
 		{name: "verified close with inherited child result", project: "VCRC", verified: true, childRecords: true},
+		{name: "verified close with the result of a child that the closer does not see", project: "VCRH", verified: true, childRecords: true, private: "VCRI"},
 		{name: "ordinary close", project: "VCRO"},
 		{name: "retracted result", project: "VCRX", verified: true, retract: true},
 	} {
@@ -35,9 +37,15 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 			apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
 			recordingIssue := rig.Issue
 			if tc.childRecords {
+				childProject := rig.Project
+				if tc.private != "" {
+					childProject = tc.private
+					apitest.WantStatus(t, "create the child's project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+						map[string]string{"key": tc.private, "name": "Private"}, "alice"), http.StatusCreated)
+				}
 				child := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the child that records on the root's check",
 					apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
-						map[string]any{"project": rig.Project, "title": "Child records the inherited check", "parent": rig.Issue}, "alice"),
+						map[string]any{"project": childProject, "title": "Child records the inherited check", "parent": rig.Issue}, "alice"),
 					http.StatusCreated))
 				recordingIssue = child.Key
 				rig.PatchDone(t, recordingIssue)
@@ -76,15 +84,41 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 				map[string]any{"observed": "The approved check now passes."})), http.StatusCreated)
 			rig.PassStands(t, "d1", model.PassStandsYes)
 
+			keys, says := []string{late.ID}, late.ID
+			if tc.private != "" {
+				apitest.SeedExec(t, rig.Database, "make the child's project private", `update projects set visibility = 'private' where key = $1`, tc.private)
+				keys, says = []string{}, "at least one defect of another project still needs tasks"
+				if state := rig.CloseState(t, testserver.TourPerson("alice")); !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+					return blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Equal(blocker.Keys, []string{late.ID})
+				}) {
+					t.Fatalf("a person who sees the child reads the blockers %+v, want the late result %s", state.Blockers, late.ID)
+				}
+			}
 			state := rig.CloseState(t, rig.Daemon)
 			open := slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
-				return blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Equal(blocker.Keys, []string{late.ID})
+				return blocker.Rule == apicode.CloseDefectOpen.Name() && blocker.Count == len(keys) && slices.Equal(blocker.Keys, keys)
 			})
 			if open != (tc.verified && !tc.retract) {
 				t.Fatalf("close basis returned %+v for late result %s, want open=%t", state.Blockers, late.ID, tc.verified && !tc.retract)
 			}
 			if tc.verified && !tc.retract {
-				testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDefectOpen, late.ID)
+				request, revision := uuid.NewString(), rig.Revision(t)
+				refused := rig.Close(t, rig.Daemon, request, revision)
+				testserver.WantCloseRefused(t, refused, apicode.CloseDefectOpen, says)
+				if state := rig.CloseState(t, rig.Daemon); state.Request == nil || !strings.Contains(state.Request.Reason, says) ||
+					strings.Contains(refused.Body.String()+state.Request.Reason, late.ID) != (tc.private == "") {
+					t.Fatalf("the refused close answers %s and stays as %+v, want %q in both, and the late result %s only where the closer sees it", refused.Body, state.Request, says, late.ID)
+				}
+				listed := rig.Issue + " stays open: its defects " + late.ID + " still need tasks. Every task naming a defect must be delivered or cancelled with a recorded reason."
+				apitest.SeedExec(t, rig.Database, "keep the refusal as an older build stored it", `update issue_close_requests set children = '[]', reason = $2 where request_id::text = $1`, request, listed)
+				again, state := rig.Close(t, rig.Daemon, request, revision), rig.CloseState(t, rig.Daemon)
+				testserver.WantCloseRefused(t, again, apicode.CloseDefectOpen, says)
+				if again.Body.String() != refused.Body.String() || state.Request == nil || state.Request.Reason != apitest.DecodeBody[struct{ Reason string }](t, refused).Reason {
+					t.Errorf("the refusal of an older build repeats as %s and reads as %+v, want the refusal %s", again.Body, state.Request, refused.Body)
+				}
+				if state := rig.CloseState(t, testserver.TourPerson("alice")); state.Request == nil || state.Request.Reason != listed {
+					t.Errorf("a person who sees the late result reads the older refusal %+v, want %q", state.Request, listed)
+				}
 			}
 			plan := rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("fix", map[string]any{"fixes_defect": late.ID})}})
 			if tc.verified {

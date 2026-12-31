@@ -216,7 +216,7 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 	}
 	serve := func(what, key string, priorities ...string) {
 		t.Helper()
-		patch(what, key, map[string]any{"advances": priorities, "advances_revision": apitest.ReadTestIssue(t, handler, key).AdvancesRevision})
+		patch(what, key, map[string]any{"advances": priorities, "advances_revision": apitest.ReadIssue(t, handler, key, "alice").AdvancesRevision})
 	}
 	alice := model.Actor{Kind: "user", ID: "alice"}
 
@@ -308,7 +308,7 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 	}
 
 	since = newestEventID(t, database)
-	priority("a deletion", http.MethodDelete, "/api/v1/priorities/board", nil, http.StatusNoContent)
+	priority("a deletion", http.MethodDelete, "/api/v2/priorities/board", nil, http.StatusNoContent)
 	deleted := requireOneFeedEach(t, database, "a priority deletion", since, "priority.updated", priorityWrite(), "priority", servingProjects)
 	requirePriorityChange(t, "a priority deletion", deleted, "deleted", "false", "true")
 

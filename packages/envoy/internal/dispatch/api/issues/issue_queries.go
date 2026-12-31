@@ -55,11 +55,33 @@ type listingTexts struct {
 	atCut, pagedAtCut string
 }
 
-var listingTextsV1 = listingTextsOf(issueListProjectFilter, core.IssueListOrder, func(filters string) string { return filters })
+var listingTextsV1, listingTextsV1Limited = listingTextsV1Of(false), listingTextsV1Of(true)
 
-func listingTextsOf(projectFilter, order string, pageFilters func(filters string) string) listingTexts {
+func listingTextsV1Of(limited bool) listingTexts {
+	return listingTextsOf(issueListProjectFilter, core.IssueListOrder, func(filters string) string { return filters }, limited)
+}
+
+func textsForViewer[T any](ctx context.Context, everyRow, limited T) (texts T, viewerArgument []any) {
+	viewer, held := core.ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
+		return everyRow, nil
+	}
+	return limited, []any{string(access.VisibilityArgument(viewer))}
+}
+
+func listingTextsOf(projectFilter, order string, pageFilters func(filters string) string, limited bool) listingTexts {
+	parameters := issueListFiltersParameters
 	in := func(filters string) string { return strings.Replace(filters, issueListProjectFilter, projectFilter, 1) }
+	if limited {
+		parameters++
+		viewer, every := "$"+strconv.Itoa(parameters), in
+		in = func(filters string) string {
+			return replaceTerm(every(filters), issueListParentFilter, issueListParentFilterLimited(viewer)) +
+				"\n\t\t  and " + access.ProjectClause("i.project_key", viewer)
+		}
+	}
 	filters, filtersAtCut := in(issueListStoredFilters), in(issueListFiltersAtCut)
+	pinnedJoin := core.IssuePinnedJoin("$" + strconv.Itoa(parameters+1))
 	text := func(filters, pinnedJoin string, parameters int) ListingText {
 		return listingTextOf(filters, pageFilters(filters), pinnedJoin, order, parameters)
 	}
@@ -68,19 +90,24 @@ func listingTextsOf(projectFilter, order string, pageFilters func(filters string
 	}
 	return listingTexts{
 		now: listingTextPair{
-			every:  text(filters, "", issueListFiltersParameters),
-			pinned: text(filters, issuePinnedJoinV1, issueListFiltersParameters+1),
+			every:  text(filters, "", parameters),
+			pinned: text(filters, pinnedJoin, parameters+1),
 		},
 		routed: listingTextPair{
-			every:  routed("", issueListFiltersParameters+1),
-			pinned: routed(issuePinnedJoinV1, issueListFiltersParameters+2),
+			every:  routed("", parameters+1),
+			pinned: routed(pinnedJoin, parameters+2),
 		},
-		atCut:      listingQueryAtCut(filtersAtCut, projectFilter, order, false),
-		pagedAtCut: listingQueryAtCut(filtersAtCut, projectFilter, order, true),
+		atCut:      listingQueryAtCut(filtersAtCut, projectFilter, order, parameters, false),
+		pagedAtCut: listingQueryAtCut(filtersAtCut, projectFilter, order, parameters, true),
 	}
 }
 
-var issuePinnedJoinV1 = core.IssuePinnedJoin("$" + strconv.Itoa(issueListFiltersParameters+1))
+func replaceTerm(statement, term, limited string) string {
+	if strings.Count(statement, term) != 1 {
+		panic("api: a listing for a caller who may not see every issue does not hold once the term it narrows: " + term)
+	}
+	return strings.Replace(statement, term, limited, 1)
+}
 
 func listingTextOf(filters, pageFilters, pinnedJoin, order string, parameters int) ListingText {
 	read := func(columns, filters string) string {
@@ -102,10 +129,10 @@ func listingTextOf(filters, pageFilters, pinnedJoin, order string, parameters in
 	}
 }
 
-func listingQueryAtCut(filters, projectFilter, order string, paged bool) string {
-	param := core.NextParameters(issueListFiltersParameters)
+func listingQueryAtCut(filters, projectFilter, order string, parameters int, paged bool) string {
+	param := core.NextParameters(parameters)
 	cut := param() + `::timestamptz`
-	rows := asof.IssueRowsAtCut(cut, listingChangedAtCut)
+	rows := asof.IssueRowsAtCut(cut, core.ListingChangedAtCut)
 	listed, pageTerms, inPage, total := "matched", "", "", ""
 	if paged {
 		listed, inPage = "listed", `, listed.in_page`
@@ -121,12 +148,12 @@ func listingQueryAtCut(filters, projectFilter, order string, paged bool) string 
 	)`, order, param(), param())
 	}
 	reads := listingReadsAtCut
-	return `with recursive ` + reads.filterTerms + `, ` + listingChangedTermAtCut(cut, projectFilter) + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
+	return `with recursive ` + reads.filterTerms + `, ` + core.ListingChangedTermAtCut(cut, projectFilter, `$4::timestamptz is not null`) + `, ` + core.IssuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
 		select i.key, i.status, i.rank, i.created_at
 		from ` + rows + ` i
 		` + filters + `
 	)` + pageTerms + `, built as (
-		select ` + issueListRowColumns + inPage + `
+		select ` + core.IssueListRowColumns + inPage + `
 		from ` + listed + ` cross join lateral (select one.* from issues one where one.key = ` + listed + `.key offset 0) i
 	), subjects as (
 		select key from built
@@ -159,20 +186,16 @@ var listingReadsAtCut = listingReads{
 	filterTerms:   core.PrioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut,
 	advancesTerms: issueAdvancesTermsOn(listingChainAtCut, core.IssueAdvancesLiveAtCut),
 	walk:          refs.IssueChainTermByKey(listingChainAtCut, "built i", nil) + `, `,
-	valueTerms: issueComponentsTermsAtCutOn(listingChainAtCut) + `, ` + refs.IssueRepoTermsOn(listingChainAtCut) + `, ` +
+	valueTerms: core.IssueComponentsTermsAtCutOn(listingChainAtCut) + `, ` + refs.IssueRepoTermsOn(listingChainAtCut) + `, ` +
 		refs.IssuePriorityTermsOn(listingChainAtCut),
 	values: listingValuesWalked,
 }
-
-const issueListRowColumns = `i.key, i.project_key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
-		       i.repo, i.due_date, i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
-		       i.claimed_by, i.claimed_at, i.tasks_done, i.tasks_total, i.closed_at`
 
 const issueListFilters = `where ` + issueListProjectFilter + issueListFilterTerms
 
 var issueListStoredFilters = strings.Replace(issueListFilters, core.IssueListPriorityFilter, issueListPriorityFilterStored, 1)
 
-var issueListFiltersAtCut = strings.Replace(issueListFilters, core.IssueListOpenFilter, issueListOpenFilterAtCut, 1)
+var issueListFiltersAtCut = strings.Replace(issueListFilters, core.IssueListOpenFilter, core.IssueListOpenFilterAtCut, 1)
 
 const issueListFiltersParameters = 17
 
@@ -187,13 +210,15 @@ const (
 
 const (
 	issueListProjectFilter = `($1 = '' or i.project_key = $1)`
-
-	issueListOpenFilterAtCut = `(not $6::boolean or i.open)`
 )
 
 const (
 	issueListParentFilter = `($3 = '' or i.parent_key = $3)`
 )
+
+func issueListParentFilterLimited(viewer string) string {
+	return `($3 = '' or (i.parent_key = $3 and ` + access.ProjectClause(access.KeyProjectSQL("$3"), viewer) + `))`
+}
 
 func issueAdvancesTermsOn(chain, live string) string {
 	return prioritystore.AdvancesTermsJoining(prioritystore.AdvancesChainOf(chain), live)
@@ -224,36 +249,6 @@ var issueAdvancesFilterTermsStored = `advances_originating as (
 		` + core.PriorityMembersLive + `
 		where not $15::boolean and ($12::boolean or $13::boolean) and m.priority_id <> all($11::text[])
 	)`
-
-const listingChangedAtCut = "changed_issues"
-
-func listingChangedTermAtCut(cut, projectFilter string) string {
-	const byPriority = `(cardinality($7::smallint[]) > 0 or $8::boolean)`
-	return listingChangedAtCut + ` as materialized (
-		select i.key, i.project_key, i.status, i.rank, i.created_at,
-		       case when $5::text[] <> '{}' then i.labels else '{}' end as labels,
-		       case when ` + byPriority + ` then i.priority end as priority,
-		       case when ` + byPriority + ` or $3 <> '' then i.parent_key end as parent_key,
-		       case when $4::timestamptz is not null then i.updated_at end as updated_at,
-		       case when $6::boolean then i.closed_at is null end as open,
-		       case when $9::timestamptz is not null or $10::timestamptz is not null then i.closed_at end as closed_at
-		from issues i
-		where ` + asof.IssuesChangedAfter("i", cut) + ` and ` + projectFilter + `
-	)`
-}
-
-func issuePriorityFilterTermsAtCut(rows, cut, projectFilter string) string {
-	return `priority_candidates as (
-		select i.key, i.parent_key, i.priority from ` + rows + ` i
-		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
-		  and ` + projectFilter + ` and ` + issueListOpenFilterAtCut + `
-	), ` + refs.IssuePriorityTermsOverRows("priority_candidates", "priority_inherited",
-		`join public.issues present_parent on present_parent.key = c.parent_key`+
-			asof.IssueThen("present_parent", cut, "p", "key", "parent_key", "priority")) + `, priority_none as (
-		select s.key from priority_candidates s
-		where $8::boolean and not exists (select 1 from priority_inherited p where p.key = s.key)
-	)`
-}
 
 const issueSummaryPrimaryArtifactJoin = `left join lateral (
 		select a.id::text as id
@@ -370,9 +365,18 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 	open := query.Get("open") == "true" || routeStatus != ""
 	moved := query.Get("moved") == "true"
 	own := query.Get("own") == "true"
+	everyRow, limited := listingTextsV1, listingTextsV1Limited
+	switch {
+	case order == issuelist.SortRank && project == "":
+		everyRow, limited = rankListingsV1, rankListingsV1Limited
+	case order == issuelist.SortRank:
+		everyRow, limited = rankProjectListingsV1, rankProjectListingsV1Limited
+	}
+	texts, viewerArgument := textsForViewer(r.Context(), everyRow, limited)
 	arguments := []any{project, statuses, parent, store.MicrosecondCeiling(updatedSince), labels, open, priorities, unsetPriority,
 		store.MicrosecondCeiling(closedSince), store.MicrosecondCeiling(closedBefore), advances, noAdvances, anyAdvances, moved, own,
 		labelsFrom, labelsTo}
+	arguments = append(arguments, viewerArgument...)
 	if pinned {
 		arguments = append(arguments, login)
 	}
@@ -380,7 +384,8 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 	deadline := time.Now().Add(s.IssueStreamBound())
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); onePriority && s.servesPriorityPage(r.Context()) {
 		if page == nil {
-			s.streamIssues(w, r, deadline, priorityListings.keys, []any{priority, open}, false, nil)
+			listing, viewerArgument := textsForViewer(r.Context(), priorityListings, priorityListingsLimited)
+			s.streamIssues(w, r, deadline, listing.keys, append([]any{priority, open}, viewerArgument...), false, nil)
 			return
 		}
 		s.listPriorityPage(w, r, priority, open, page)
@@ -393,13 +398,6 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 		}
 		core.WriteError(w, r, apicode.InvalidQuery, refusal)
 		return
-	}
-	texts := listingTextsV1
-	switch {
-	case order == issuelist.SortRank && project == "":
-		texts = rankListingsV1
-	case order == issuelist.SortRank:
-		texts = rankProjectListingsV1
 	}
 	read := texts.now.pick(pinned)
 	streamed := page == nil && !atCut
@@ -452,7 +450,11 @@ func (s *Server) FinishIssueListing(w http.ResponseWriter, r *http.Request, issu
 		if paged {
 			prefix = "/issues"
 		}
-		if err := s.issueSummariesAtTheCut(r.Context(), issues, prefix); err != nil {
+		listed := make([]*displaymodel.IssueSummary, len(issues))
+		for index := range issues {
+			listed[index] = &issues[index]
+		}
+		if err := s.IssueSummariesAtTheCut(r.Context(), listed, asof.ElementsOf(prefix)); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return false
 		}
@@ -769,14 +771,6 @@ func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 	w.out = append(w.out, '}')
 }
 
-func (s *Server) QueryListingAtCut(ctx context.Context, listQuery string, arguments []any, scan func(pgx.Rows) error) error {
-	batch := &pgx.Batch{}
-	store.QueueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
-	store.QueueLocalSetting(batch, "enable_material", "off")
-	batch.Queue(listQuery, arguments...).Query(scan)
-	return s.Deps.Store.Pool.SendBatch(ctx, batch).Close()
-}
-
 func (s *Server) ScanIssueSummaries(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, error) {
 	issues := []displaymodel.IssueSummary{}
 	err := s.QueryListingAtCut(ctx, listQuery, arguments, func(rows pgx.Rows) error {
@@ -1091,7 +1085,11 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	read.Issue.ExternalLinks = links
 	read.ReferencedByCount = issueCounts[read.Issue.Key]
-	if err := core.HideUnseenIssueKeys(ctx, s.Deps.Store.Pool, []*[]string{&read.Issue.UnmetBlockers, &read.Blocks}); err != nil {
+	projection := core.IssueKeyProjection{
+		Lists:    []*[]string{&read.Issue.BlockedBy, &read.Issue.Needs, &read.Issue.UnmetBlockers, &read.Blocks},
+		Children: &read.Children,
+	}
+	if err := projection.Apply(ctx, s.Deps.Store.Pool, false); err != nil {
 		return IssueRead{}, err
 	}
 	if err := withoutUnseenPlanNeeds(ctx, s.Deps.Store.Pool, read.PlanNeeds, read.PlanNeededBy); err != nil {

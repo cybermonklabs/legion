@@ -10,13 +10,11 @@ import (
 	"net/http"
 
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -32,6 +30,12 @@ func workflowRecordVisibilitySQL(parameter string) string {
 
 var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
 	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, `(select arg from record_visibility)`) + `)`
+
+var eventLogSightSQL = `(e.type in ` + workflowRecordTypesSQL + ` or ` +
+	core.EventLogSightSQL(`(select arg from record_visibility)`, directConversationEventSQL) + `)`
+
+var ownAgentMarkSQL = `(e.type = '` + model.UserAgentStateUpdatedEventType + `' and user_threads_login(e.payload->>'login') = ` +
+	access.ViewerPerson(`(select arg from record_visibility)`) + `)`
 
 func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.ActingReader(w, r)
@@ -49,25 +53,17 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	through, err := s.SinceHorizon(asof.WithoutCut(r.Context()), core.ReferencesSinceWait)
+	through, err := s.eventLogEnd(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
-	}
-	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		newest, err := s.newestEventIDAtTheCut(r.Context())
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		through = min(through, newest)
 	}
 	events, err := s.ReadEventsAfterID(r.Context(), who, after, through, limit)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.EventPageAtTheCut(r.Context(), events); err != nil {
+	if err := core.EventPageAtTheCut(r.Context(), events, ""); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -77,12 +73,6 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, events)
 }
 
-// eventLogRecordVisibility is what a read of the event log (GET /api/v1/events/log, GET
-// /api/v2/events) adds to its statement for caller: prefix before the statement, with the query
-// record_visibility that core.EventLogSelect reads, and condition after its where. A workflow
-// record follows the project of its issue (workflowRecordVisibleSQL), and an event of a direct
-// conversation the person rule of the conversation's read (directConversationEventVisibleSQL). A
-// caller neither judges adds no condition.
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
 	prefix, args = core.NoRecordVisibility, arguments
 	if viewer, held := core.ViewerFrom(ctx); caller.Credential != nil || held && !viewer.All {
@@ -92,6 +82,13 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 		}
 		args = append(args, credential)
 		prefix, condition = workflowRecordVisibilitySQL("$"+strconv.Itoa(len(args))), ` and `+workflowRecordVisibleSQL
+		if core.ViewerHidesRows(ctx) {
+			sight := eventLogSightSQL
+			if access.AtOwnSignIn(caller) {
+				sight = `(` + sight + ` or ` + ownAgentMarkSQL + `)`
+			}
+			condition += ` and ` + sight
+		}
 	}
 	if person, judged := directConversationEventVisibleSQL(caller, &args); judged {
 		condition += ` and ` + person
@@ -99,21 +96,8 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 	return prefix, condition, args, nil
 }
 
-// directConversationEventSQL is true of an event of a direct conversation: a message event
-// (message.created, .answered, .edited, .deleted, .delivery, .accepted, .withdrawn) of no issue, or
-// a comment event of no issue and no document, which a later build that keeps a direct message as a
-// comment writes to the same log. Each names the conversation's session
-// (directConversationSessionSQL); .created, .answered and .edited carry its words (a body, and a
-// reply the first line of what it answers), and the others what became of a message: its deletion,
-// delivery, acceptance or withdrawal.
 const directConversationEventSQL = `(e.issue_key is null and (e.type like 'message.%' or e.artifact_id is null and e.type like 'comment.%'))`
 
-func directConversationEvent(event model.Event) bool {
-	return event.IssueKey == nil && (strings.HasPrefix(event.Type, "message.") || event.ArtifactID == nil && strings.HasPrefix(event.Type, "comment."))
-}
-
-// directConversationEventsText is what the event log's routes say of the person rule they hold a
-// reader to (directConversationEventVisibleSQL).
 const directConversationEventsText = "A credential that names a person and lacks the person scope - a personal token " +
 	"without it, or a secrets-broker token that names a person and holds no person scope - reads no event of a " +
 	"direct conversation (a message event on no issue) with a session a secrets-broker token proved last for another " +
@@ -121,21 +105,9 @@ const directConversationEventsText = "A credential that names a person and lacks
 	"in it: the conversation is with that session, that session wrote the event, or a delivery of the message reached " +
 	"it. A credential with the person scope, the shared token and a service-account token read every such event."
 
-// directConversationSessionSQL is the session a direct conversation's event names as the one the
-// conversation is with: a comment event's direct_session_id, and of a message event its root's
-// target, which a reply's event carries as thread_target and every other event as target,
-// `session:<id>`; null for an event that names none.
 const directConversationSessionSQL = `coalesce(nullif(e.payload->>'direct_session_id', ''),
 	substring(coalesce(nullif(e.payload->>'thread_target', ''), e.payload->>'target') from '^session:(.+)$'))`
 
-// directConversationReader is the person rule of a direct conversation's read
-// (RefuseNamedConversationSession) for a reader of the event log or the live socket's events: a
-// credential that names a person and lacks the person scope - a personal token without it, or a
-// broker-issued token that names a person and holds no person scope - is judged, as login, the
-// canonical login of its person. own is the session the credential proved, a broker-issued
-// token's, "" for any other. A credential with the person scope, a browser's and a person-scoped
-// broker token's among them, reads every direct conversation, and the shared token and a
-// service-account token name no person: none of them is judged.
 func directConversationReader(caller model.Actor) (login, own string, judged bool) {
 	if caller.Owner == nil || caller.Credential.Holds(model.ScopePerson) {
 		return "", "", false
@@ -150,13 +122,6 @@ func directConversationReader(caller model.Actor) (login, own string, judged boo
 	return login, own, true
 }
 
-// directConversationEventVisibleSQL is the condition, over events e, that holds a judged reader
-// (directConversationReader) to the person rule: an event of a direct conversation whose session
-// acts for another person (access.SessionOfAnotherPersonSQL) is left out, unless the reader's own
-// session took part in it - the conversation is with that session, the event's writer is that
-// session, or that session took a delivery of the event's message. Every other event, and every
-// conversation with a session no broker token proved, is kept. It appends the condition's
-// arguments to arguments and answers false, adding nothing, for a reader the rule does not judge.
 func directConversationEventVisibleSQL(caller model.Actor, arguments *[]any) (string, bool) {
 	login, own, judged := directConversationReader(caller)
 	if !judged {
@@ -177,10 +142,6 @@ func directConversationEventVisibleSQL(caller model.Actor, arguments *[]any) (st
 			` or exists (select 1 from comment_deliveries d where d.session_id = ` + session +
 			` and d.comment_id::text = coalesce(e.payload->>'comment_id', e.payload->>'id'))`
 	}
-	// The case keeps the rule's subqueries off every event but a direct conversation's. An event
-	// whose target names no session (a role's or a broadcast's) names no person's session, so the
-	// rule keeps it. coalesce makes an exception it cannot judge (an actor with no kind or act) a
-	// leave-out, false rather than null, which the live socket scans into a bool.
 	return `(case when ` + directConversationEventSQL + ` then coalesce((` + kept + `), false) else true end)`, true
 }
 

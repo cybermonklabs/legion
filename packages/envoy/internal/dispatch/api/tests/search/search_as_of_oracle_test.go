@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -1371,7 +1372,7 @@ func cutExpectedAbsent(t *testing.T, served *api.ServerForTest, cut asof.Cut, pa
 	t.Helper()
 	answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: httptest.NewRecorder(), Route: cutSearchRoute, Absent: testserver.DeclaredAbsent(cutSearchRoute), Cut: cut, Misnamed: api.MisnamedAbsentForTest})
 	ctx := asof.WithLeaver(asof.WithCut(t.Context(), cut), core.PastAnswerLeaveFuncForTest(answer))
-	if err := core.ServerSearchAsksAtTheCutForTest(served.Server, ctx, api.ServerDepsForTest(served).Store.Pool, page.Results, core.PageItemsAsksForTest(page.Results), false); err != nil {
+	if err := core.ServerSearchAsksAtTheCutForTest(served.Server, ctx, api.ServerDepsForTest(served).Store.Pool, page.Results, core.PageItemsAsksForTest(page.Results), "/results", false); err != nil {
 		t.Fatalf("searchAsksAtTheCut over main's page: %v", err)
 	}
 	answer.WriteHeader(http.StatusOK)
@@ -1725,10 +1726,8 @@ func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Ha
 	for _, block := range []struct{ ask, id, document string }{
 		{row.blockHere, "shoal-chart", here}, {row.blockElsewhere, "lagoon-chart", elsewhere}, {row.otherAsk, "reef-chart", here},
 	} {
-		if _, err := database.Pool.Exec(ctx, `update public.asks set block_id = $2, block_artifact_id = $3::uuid where id = $1::uuid`,
-			block.ask, block.id, block.document); err != nil {
-			t.Fatalf("put the block of the ask %s in the document %s: %v", block.ask, block.document, err)
-		}
+		facts.ExecItems(t, database.Pool, `update public.asks set block_id = $2, block_artifact_id = $3::uuid where id = $1::uuid`,
+			block.ask, block.id, block.document)
 	}
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.SafeHorizon(t, served)
@@ -1907,8 +1906,6 @@ func cutReadsVersionHolds(t *testing.T, head map[string]cutReadsArm, kind, label
 	}
 }
 
-// Each reader keeps its own transaction but shares the same statistics fence.
-// SHARE UPDATE EXCLUSIVE keeps maintenance out without blocking routed writes.
 func holdCutPlannerInputs(t *testing.T, database *store.Store) cutReadsSampler {
 	t.Helper()
 	ctx := t.Context()

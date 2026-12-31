@@ -25,6 +25,9 @@ import (
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	query := core.V2Query[apiissues.IssueReadV2Query](r)
+	if apiissues.RefuseIssueReadAtCut(w, r, query.Include) {
+		return
+	}
 	var shape core.ReadShape
 	shape.List("exclude", query.Exclude)
 	shape.List("include", query.Include)
@@ -120,6 +123,12 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if parts.Issue.Components.Mode == "none" {
 		reader.TextOf(&answer.ComponentsReasonTree, parts.Issue.Components.Reason)
+	}
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		if err := (&apiissues.Server{Server: s.Server}).IssueReadV2AtTheCut(r.Context(), &answer, texttrees.Wanted(r)); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, answer)

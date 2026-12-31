@@ -26,12 +26,12 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 	agent := testserver.NewBrokerCaller(t)
 	const brokerToken = "a-token-that-writes-statuses"
 	rig.Broker.Says(brokerToken, apitest.LiveNamedToken(agent.Jkt))
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": apitest.BrokerTestProject, "name": "Broker",
 	}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project as a person: status=%d body=%s", created.Code, created.Body.String())
 	}
-	minted := rig.AsPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "laptop"})
+	minted := rig.AsPerson(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": "laptop"})
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint a personal token: status=%d body=%s", minted.Code, minted.Body.String())
 	}
@@ -72,6 +72,12 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			child := seed(t, label+" child", "todo", parent)
 			return breakingWrite{http.MethodPatch, "/api/v1/issues/" + parent, map[string]any{"status": "done"}, child}
 		}},
+		{"v2-marked-status-write", func(t *testing.T, label string) breakingWrite {
+			parent, child := closePair(t, label)
+			return breakingWrite{http.MethodPost, apitest.MarkedStatusWritePath(parent), map[string]any{
+				"status": "done", "write_id": uuid.NewString(), "expected_sequence": apitest.IssueLastSeq(t, rig.Database, parent),
+			}, child}
+		}},
 	}
 	for _, version := range []string{"v1", "v2"} {
 		issues := "/api/" + version + "/issues"
@@ -89,12 +95,6 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 				parent := seed(t, label+" done parent", "done", "")
 				child := seed(t, label+" child", "todo", "")
 				return breakingWrite{http.MethodPatch, issues + "/" + child, map[string]any{"parent": parent, "status": "backlog"}, parent}
-			}},
-			writerCase{version + "-marked-status-write", func(t *testing.T, label string) breakingWrite {
-				parent, child := closePair(t, label)
-				return breakingWrite{http.MethodPost, issues + "/" + parent + "/status-writes", map[string]any{
-					"status": "done", "write_id": uuid.NewString(), "expected_sequence": apitest.IssueLastSeq(t, rig.Database, parent),
-				}, child}
 			}},
 		)
 		for _, importing := range []bool{false, true} {

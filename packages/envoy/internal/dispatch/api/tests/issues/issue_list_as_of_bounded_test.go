@@ -130,7 +130,7 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 	handler, database, settle := newIssueAtCutServer(t)
 	const project, other = "AOLT", "AOLU"
 	for _, key := range []string{project, other} {
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": "A list at a cut " + key}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": key, "name": "A list at a cut " + key}, "alice")
 	}
 	patch := func(key string, body map[string]any) {
 		t.Helper()
@@ -256,8 +256,9 @@ func listFieldsIn(alone bool, fields map[string]any) map[string]any {
 
 // TestAListAtACutBuildsNoIssueThatNobodyTouched: a filtered list at a cut reads no more rows of
 // events once its project has thousands more issues that it does not list, with their parents, and
-// that nobody touched since the cut. The first count is of a project that already holds as many. It
-// counts events alone, since the list filters the rows of its whole project's issues.
+// that nobody touched since the cut, and neither do the /api/v2 read of one issue and its event log.
+// The first count is of a project that already holds as many. It counts events alone, since the list
+// filters the rows of its whole project's issues.
 func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	t.Parallel()
 	recorder := &testserver.EventReads{}
@@ -269,7 +270,7 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 		testserver.SafeHorizon(t, served)
 	}
 	const project = "AOLW"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A long project"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "A long project"}, "alice")
 	parent := apitest.CreateAtCutIssue(t, handler, project, "A parent", map[string]any{"labels": []string{"legion"}, "priority": 1})
 	for index := range 3 {
 		key := apitest.CreateAtCutIssue(t, handler, project, fmt.Sprintf("A listed issue %d", index), map[string]any{"parent": parent, "labels": []string{"legion"}})
@@ -288,9 +289,13 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	template := readCutBulkTemplate(t, database)
 	next := 1001
 	lists := "/api/v1/issues?project=" + project
+	listsV2 := "/api/v2/projects/" + project + "/issues?limit=50"
 	apitest.RequireNoMoreWork(t, []string{
 		lists + "&open=true&label=legion", lists + "&priority=1", lists + "&open=true&priority=1&limit=50", lists + "&parent=" + parent, lists + "&status=in_progress", lists + "&status=in_progress&limit=50",
 		"/api/v1/issues?label=legion&limit=2&order=rank",
+		listsV2 + "&open=true&label=legion", listsV2 + "&priority=1", listsV2 + "&open=true&priority=1&sort=rank", listsV2 + "&parent=" + parent,
+		listsV2 + "&status=in_progress", "/api/v2/issues?label=legion&limit=2", "/api/v2/issues?key=" + parent,
+		"/api/v2/issues/" + parent + "?include=blocks,comment_count,open_asks,children,progress,approval_gate", "/api/v2/issues/" + parent + "/events",
 	}, 0, func(target string) apitest.RowsRead {
 		return recorder.ReadAtTheCut(t, handler, database, target, cut, "events")
 	}, func() {
@@ -401,7 +406,7 @@ func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)
 	const project = "AOLB"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A listing at a cut, bounded"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "A listing at a cut, bounded"}, "alice")
 	parentA := apitest.CreateAtCutIssue(t, handler, project, "A parent", nil)
 	parentB := apitest.CreateAtCutIssue(t, handler, project, "Another parent", nil)
 	apitest.CreateAtCutIssue(t, handler, project, "A child of the first parent", map[string]any{"parent": parentA})
@@ -420,7 +425,7 @@ func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	template := readCutBulkTemplate(t, database)
 	before := func(hours int) string { return fmt.Sprintf(`%s - interval '%d hours'`, cut.Literal(), hours) }
 	for _, key := range []string{"AOLN", "AOLM"} {
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": "Unrelated " + key}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": key, "name": "Unrelated " + key}, "alice")
 	}
 	seed := func(proj string, first, count int) {
 		last := first + count - 1
