@@ -175,7 +175,6 @@ func movedTaskTrees(starts []fake.Call) []string {
 type movedTaskClient struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
-	dispatch.TaskLaunchTextClient
 	dispatch.RunReports
 	st            *store.Store
 	team          string
