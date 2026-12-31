@@ -3135,6 +3135,68 @@ func TestAStackUnreadPastTheReadBoundHoldsOnlyWhatAnOutcomeOfItHolds(t *testing.
 	}
 }
 
+// A stack unread past the read bound still leaves not judged a verdict that its outcomes decide in
+// more than a place under the queue cap, as before the bound (Sol's review of the end rule at
+// 09294008). Rows: "a layer based on main": #1 at rank 10, based on main, has its stack unread past
+// the bound, and #2 at rank 30, the bottom layer of stack 9 on main, conflicts with it under cap 2;
+// read in no stack, #1 holds #2, and read in stack 9, a layer of one stack with #2, it holds nothing,
+// so #2 is Not judged on the stack of #1, not Held. "the lower layer waited for": under cap 1, stack
+// 7 holds #1, #2 and #3 at ranks 40, 30 and 20, and stack 8 holds #4 at rank 50 below #5 at rank 10,
+// whose stack is unread past the bound; the conflict of #6 and #7 is unanswered, so the pass is
+// incomplete. Read in no stack, #5 lands nowhere, #1 takes the place by #3's rank and #3 waits for
+// #2; read in stack 8, #5 lends #4 rank 10, #4 takes the place and #3 waits for #1, so #3 is Not
+// judged on the stack of #5, not waiting for #2.
+func TestAStackUnreadPastTheReadBoundLeavesNotJudgedWhatItsOutcomesDecide(t *testing.T) {
+	t.Parallel()
+	ended := func(p *mergewindow.PullRequest) {
+		p.Stack, p.Unread, p.StackUnreadEnded = nil, []string{mergewindow.UnreadStack}, true
+	}
+	for _, row := range []struct {
+		name     string
+		subject  int
+		fact     string
+		s        mergewindow.Snapshot
+		edges    []edge
+		unasked  [2]string
+		wantKind mergewindow.VerdictKind
+	}{
+		{"a layer based on main", 2, "the stack of #1",
+			capped(2, nil, pull(1, issueAt("ACME", 10), ended), pull(2, issueAt("ACME", 30), layerOf(9, "main"))),
+			conflictEdges("h2", "h1"), [2]string{}, mergewindow.NotJudged},
+		{"the lower layer waited for", 3, "the stack of #5",
+			capped(1, nil,
+				pull(1, issueAt("ACME", 40), layerOf(7, "main")), pull(2, issueAt("ACME", 30), layerOf(7, "b1")),
+				pull(3, issueAt("ACME", 20), layerOf(7, "b2")),
+				pull(4, issueAt("ACME", 50), layerOf(8, "main")), pull(5, issueAt("ACME", 10), layerOf(8, "b4"), ended),
+				pull(6, issueAt("ACME", 60)), pull(7, issueAt("ACME", 70))),
+			nil, [2]string{"h6", "h7"}, mergewindow.NotJudged},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			answers := make(mergewindow.Answers)
+			e := capEvaluate(row.s, row.edges, answers)
+			if row.unasked[0] != "" {
+				dropped := 0
+				for k := range answers {
+					if k.Head == row.unasked[0] && k.Protected == row.unasked[1] || k.Head == row.unasked[1] && k.Protected == row.unasked[0] {
+						delete(answers, k)
+						dropped++
+					}
+				}
+				if dropped == 0 {
+					t.Fatalf("no question of %s and %s to leave unanswered", row.unasked[0], row.unasked[1])
+				}
+				e = mergewindow.Evaluate(row.s, answers)
+			}
+			h, v := verdictOf(t, e.Heads, row.subject)
+			if v.Kind != row.wantKind || !slices.Contains(v.Unread, row.fact) {
+				t.Errorf("#%d = kind %d on %q held by %+v (lower layer %d), title %q; want kind %d on %q",
+					row.subject, v.Kind, v.Unread, v.Holders, v.LowerLayer, h.Title, row.wantKind, row.fact)
+			}
+		})
+	}
+}
+
 // The replay tries no answer of the merge bot for a pull request that only the queue can land: its
 // queue place alone decides the outcome, whatever the route by which the window would ask the bot.
 // #2 at rank 5, based on main with no approval, has its stack and queue place unread, and the bot
