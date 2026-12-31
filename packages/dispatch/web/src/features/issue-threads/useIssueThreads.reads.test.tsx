@@ -3358,6 +3358,47 @@ test("Tab drops the letters held in the first second, and the reply box comes em
   }
 });
 
+test("an arrow key right after r, with nothing typed yet, leaves the held letters to the page: it walks to the next row, and the first thread's box gets no letter", async () => {
+  const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const page = await drawKeyedThreads(1_440, { unread: ["c-5"] });
+  try {
+    await page.user.keyboard("jr");
+    expect(heldField()).toHaveFocus();
+    await page.user.keyboard("{ArrowDown}");
+    expect(heldField()).toBeNull();
+    expect(page.focused()).toBe("reply:c-4");
+    expect(page.opened()).toEqual(openThread("c-4"));
+    await page.user.keyboard("{ArrowUp}");
+    expect(page.focused()).toBe("reply:c-5");
+    page.readThread("c-5");
+    const box = await replyBoxDrawn();
+    await afterFrameAndTasks();
+    expect(box.value).toBe("");
+    expect(document.activeElement).not.toBe(box);
+    expect(draftOf(page.client, "c-5")).toBeUndefined();
+  } finally {
+    held.mockRestore();
+    page.restore();
+  }
+});
+
+test("an arrow key among letters already held moves the caret in them and keeps them for the thread", async () => {
+  const held = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+  const page = await drawKeyedThreads(1_440, { unread: ["c-5"] });
+  try {
+    await page.user.keyboard("jrha{ArrowDown}{ArrowUp}lf");
+    expect(heldField()).toHaveValue("half");
+    expect(page.opened()).toEqual(openThread("c-5"));
+    page.readThread("c-5");
+    const box = await replyBoxDrawn();
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    expect(box.value).toBe("half");
+  } finally {
+    held.mockRestore();
+    page.restore();
+  }
+});
+
 test.each(SLOW_LAYOUTS)(
   "letters held for a thread whose read fails go into its draft, the keys work again, and Retry shows them in its reply box, $layout",
   async ({ width }) => {

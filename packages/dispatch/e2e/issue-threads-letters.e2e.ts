@@ -50,6 +50,7 @@ async function seed(): Promise<Seeded> {
 
 interface Surface {
   readonly address: (key: string) => string;
+  readonly back: string;
   readonly name: string;
   readonly pane: string;
   readonly root: string;
@@ -59,6 +60,7 @@ interface Surface {
 const SURFACES: readonly Surface[] = [
   {
     address: () => "/",
+    back: "Back to the Inbox list",
     name: "the Inbox",
     pane: "[data-testid='inbox-pane']",
     root: "#main-content",
@@ -66,6 +68,7 @@ const SURFACES: readonly Surface[] = [
   },
   {
     address: (key) => `${buildIssuePath({ key, kind: "threads" })}?threads=1`,
+    back: "Back to the issue's threads",
     name: "the Threads tab",
     pane: "#issue-threads-panel [data-testid='inbox-pane']",
     root: "#issue-threads-panel",
@@ -208,6 +211,78 @@ async function noteTyping(page: Page): Promise<void> {
   });
 }
 
+function typedInto(page: Page): Promise<readonly Typed[]> {
+  return page.evaluate(() => (window as unknown as { typedInto: Typed[] }).typedInto);
+}
+
+function draftsOf(page: Page, id: string): Promise<readonly string[]> {
+  return page.evaluate(
+    (thread) =>
+      Object.keys(window.sessionStorage)
+        .filter((name) => name.startsWith("dispatch.draft:") && name.includes(thread))
+        .map((name) => window.sessionStorage.getItem(name) ?? ""),
+    id
+  );
+}
+
+interface Listed {
+  readonly before: { readonly id: string; readonly words: string };
+  readonly from: string;
+  readonly next: { readonly id: string; readonly words: string };
+  readonly pane: Locator;
+  readonly to: string;
+}
+
+async function openList(
+  page: Page,
+  surface: Surface,
+  seeded: Seeded,
+  single: boolean
+): Promise<Listed> {
+  const width = page.viewportSize()?.width ?? 0;
+  if (!single) await page.setViewportSize({ height: 900, width: 1440 });
+  else if (width >= 768) await page.setViewportSize({ height: 900, width: 800 });
+  await holdReadMarks(page);
+  await noteTyping(page);
+  await page.goto(surface.address(seeded.key));
+  const shownRows = page.locator(surface.root).locator("[data-inbox-row]").filter({
+    visible: true,
+  });
+  await expect(shownRows.first()).toBeVisible();
+  const order = await shownRows.evaluateAll((rows) =>
+    rows.map((row) => row.getAttribute("data-inbox-row") ?? "")
+  );
+  const at = Math.min(order.indexOf(seeded.first), order.indexOf(seeded.second));
+  const from = order[at] ?? "";
+  const to = order[at + 1] ?? "";
+  expect([from, to].sort(), `the two threads stand next to each other in ${order}`).toEqual(
+    [seeded.first, seeded.second].sort()
+  );
+  const before = seeded.threads[from];
+  const next = seeded.threads[to];
+  if (before === undefined || next === undefined) throw new Error("the list has no threads");
+  const paneOf = single ? surface.singlePane : surface.pane;
+  await page.evaluate((selector) => {
+    (window as unknown as { paneOf?: string }).paneOf = selector;
+  }, paneOf);
+  return { before, from, next, pane: page.locator(paneOf), to };
+}
+
+function shows(listed: Listed, words: string): Locator {
+  return listed.pane.getByText(words).filter({ visible: true }).first();
+}
+
+async function expectNoLetterIn(page: Page, thread: string, where: string): Promise<void> {
+  expect(
+    (await typedInto(page)).filter((each) => each.drawn.includes(thread)),
+    `no letter went into the reply box of ${where}`
+  ).toEqual([]);
+  expect(
+    (await draftsOf(page, thread)).filter((draft) => draft.includes("ha")),
+    `no draft of ${where} holds a letter`
+  ).toEqual([]);
+}
+
 function walkName(walk: Walk): string {
   const layout = walk.single ? "in the single layout" : "beside the list";
   const pause = walk.pause > 0 ? `${walk.pause} ms apart` : "with no pause";
@@ -217,40 +292,14 @@ function walkName(walk: Walk): string {
 
 for (const surface of SURFACES) {
   for (const walk of WALKS) {
-    test(`on ${surface.name}, ${walkName(walk)} put the letters in the next thread's reply box and none in the thread before`, async ({
+    test(`on ${surface.name}, ${walkName(walk)} put the letters in the next thread's reply box and none in the thread before${walk.single ? " @phone" : ""}`, async ({
       page,
     }) => {
       const seeded = await seed();
-      await page.setViewportSize({ height: 900, width: walk.single ? 800 : 1440 });
-      await holdReadMarks(page);
-      await noteTyping(page);
-      await page.goto(surface.address(seeded.key));
-      const shownRows = page.locator(surface.root).locator("[data-inbox-row]").filter({
-        visible: true,
-      });
-      await expect(shownRows.first()).toBeVisible();
-      const order = await shownRows.evaluateAll((rows) =>
-        rows.map((row) => row.getAttribute("data-inbox-row") ?? "")
-      );
-      const at = Math.min(order.indexOf(seeded.first), order.indexOf(seeded.second));
-      const from = order[at] ?? "";
-      const to = order[at + 1] ?? "";
-      expect([from, to].sort(), `the two threads stand next to each other in ${order}`).toEqual(
-        [seeded.first, seeded.second].sort()
-      );
-      const before = seeded.threads[from];
-      const next = seeded.threads[to];
-      if (before === undefined || next === undefined) throw new Error("the walk has no threads");
-      const pane = page.locator(walk.single ? surface.singlePane : surface.pane);
-      await clickRow(page, surface, from);
-      await expect(pane.getByText(before.words).filter({ visible: true }).first()).toBeVisible();
-      await expect(pane.locator(REPLY_BOX)).toBeVisible();
-      await page.evaluate(
-        (selector) => {
-          (window as unknown as { paneOf?: string }).paneOf = selector;
-        },
-        walk.single ? surface.singlePane : surface.pane
-      );
+      const listed = await openList(page, surface, seeded, walk.single);
+      await clickRow(page, surface, listed.from);
+      await expect(shows(listed, listed.before.words)).toBeVisible();
+      await expect(listed.pane.locator(REPLY_BOX)).toBeVisible();
       const reads = walk.held ? await holdThreadReads(page) : undefined;
       await page.keyboard.press("j");
       if (walk.pause > 0) await page.waitForTimeout(walk.pause);
@@ -258,16 +307,10 @@ for (const surface of SURFACES) {
       if (walk.pause > 0) await page.waitForTimeout(walk.pause);
       await page.keyboard.type("half a reply", { delay: walk.pause });
       reads?.release();
-      await expect(pane.getByText(next.words).filter({ visible: true }).first()).toBeVisible();
-      await expect(pane.locator(REPLY_BOX)).toHaveValue("half a reply");
-      await expect(pane.locator(REPLY_BOX)).toBeFocused();
-      const typed = await page.evaluate(
-        () => (window as unknown as { typedInto: Typed[] }).typedInto
-      );
-      expect(
-        typed.filter((each) => !each.drawn.includes(next.id)),
-        "every letter went into the next thread's box, none into the thread before"
-      ).toEqual([]);
+      await expect(shows(listed, listed.next.words)).toBeVisible();
+      await expect(listed.pane.locator(REPLY_BOX)).toHaveValue("half a reply");
+      await expect(listed.pane.locator(REPLY_BOX)).toBeFocused();
+      await expectNoLetterIn(page, listed.before.id, "the thread before");
       const searched = await searchBox(page, surface).evaluateAll((fields) =>
         fields.map((field) => (field as HTMLInputElement).value)
       );
@@ -277,6 +320,79 @@ for (const surface of SURFACES) {
       ).toEqual([]);
       await expect(page.getByRole("dialog")).toHaveCount(0);
       expect((await getIssue(seeded.key)).priority).toBe(PRIORITY);
+    });
+  }
+}
+
+async function rOnTheFirst(page: Page, surface: Surface, listed: Listed, single: boolean) {
+  const row = page.locator(surface.root).locator(`[data-inbox-row="${listed.from}"]`);
+  if (single) {
+    await row.focus();
+    await expect(row).toBeFocused();
+  } else {
+    await clickRow(page, surface, listed.from);
+    await expect(shows(listed, listed.before.words)).toBeVisible();
+  }
+  await page.keyboard.press("r");
+  await expect(shows(listed, listed.before.words)).toBeVisible();
+  await expect(listed.pane.locator(REPLY_BOX), "the first thread's read is held").toHaveCount(0);
+}
+
+const MOVES = [
+  { by: "an arrow key", single: false },
+  { by: "a click on the next row", single: false },
+  { by: "a click on Back", single: true },
+] as const;
+
+for (const surface of SURFACES) {
+  for (const move of MOVES) {
+    test(`on ${surface.name}, ${move.single ? "in the single layout" : "beside the list"}, r and then ${move.by} before the reply box is drawn leave no letter typed after in the first thread's box or draft${move.single ? " @phone" : ""}`, async ({
+      page,
+    }) => {
+      const seeded = await seed();
+      const reads = await holdThreadReads(page);
+      const listed = await openList(page, surface, seeded, move.single);
+      await rOnTheFirst(page, surface, listed, move.single);
+      if (move.by === "an arrow key") await page.keyboard.press("ArrowDown");
+      else if (move.by === "a click on the next row") await clickRow(page, surface, listed.to);
+      else {
+        await page
+          .getByRole("button", { exact: true, name: surface.back })
+          .filter({ visible: true })
+          .click();
+      }
+      await expect(page.locator("[data-text-hold]")).toHaveCount(0);
+      if (!move.single) await expect(shows(listed, listed.next.words)).toBeVisible();
+      await page.keyboard.type("half a reply", { delay: 60 });
+      reads.release();
+      await page.waitForTimeout(500);
+      await expectNoLetterIn(page, listed.before.id, "the first thread");
+      await expect(page.locator("[data-text-hold]")).toHaveCount(0);
+    });
+  }
+
+  for (const single of [false, true]) {
+    test(`on ${surface.name}, ${single ? "in the single layout" : "beside the list"}, r, letters and Escape, then j and r on the next row and its letters put only the second letters in the second thread${single ? " @phone" : ""}`, async ({
+      page,
+    }) => {
+      const seeded = await seed();
+      const reads = await holdThreadReads(page);
+      const listed = await openList(page, surface, seeded, single);
+      await rOnTheFirst(page, surface, listed, single);
+      await page.keyboard.type("ha", { delay: 60 });
+      await page.keyboard.press("Escape");
+      await expect(page.locator("[data-text-hold]")).toHaveCount(0);
+      await page.keyboard.press("j");
+      await expect(shows(listed, listed.next.words)).toBeVisible();
+      await page.keyboard.press("r");
+      await page.keyboard.type("half a reply", { delay: 60 });
+      reads.release();
+      await expect(listed.pane.locator(REPLY_BOX)).toHaveValue("half a reply");
+      await expect(listed.pane.locator(REPLY_BOX)).toBeFocused();
+      await expect
+        .poll(() => draftsOf(page, listed.next.id), "the second thread keeps its draft")
+        .toEqual([expect.stringContaining("half a reply")]);
+      await expectNoLetterIn(page, listed.before.id, "the first thread");
     });
   }
 }
