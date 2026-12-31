@@ -341,23 +341,7 @@ func parseUserAgentStateInput(now time.Time, sessionID string, input userAgentSt
 	return userAgentStateWrite{clearedBefore: clearedBefore, readThrough: readThrough, readReplies: readReplies, pinned: input.Pinned}, nil
 }
 
-func requireMarkableSession(ctx context.Context, q core.Queryer, sessionID string) error {
-	viewer, _ := core.ViewerFrom(ctx)
-	if !core.ViewerHidesRows(ctx) || core.CallerAtOwnSignIn(ctx) {
-		return nil
-	}
-	_, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathSessionForAPI, core.StepPath{"session_id": sessionID}, viewer)
-	if err != nil || sees {
-		return err
-	}
-	return core.Errorf(apicode.SessionScope,
-		"this request's credential does not reach session %s; the person writes their mark on it at their own sign-in", sessionID)
-}
-
 func (s *server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, sessionID string, write userAgentStateWrite) (bool, error) {
-	if err := requireMarkableSession(ctx, tx, sessionID); err != nil {
-		return false, err
-	}
 	clearedBefore, readThrough, readReplies := write.clearedBefore, write.readThrough, write.readReplies
 	announce := clearedBefore != nil || readThrough != nil || write.pinned != nil
 	if clearedBefore != nil {

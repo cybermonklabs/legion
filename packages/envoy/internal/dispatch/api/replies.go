@@ -135,8 +135,7 @@ func myAgentDismissedForward(head string, before *myRepliesCursor) string {
 	return query + dismissedAbove("d.dismissed_at", "d.message_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect
 }
 
-func myDismissedReaches(conversationSeen string) string {
-	return `
+var myDismissedReachesQuery = `
 	select exists (
 		select 1 from user_threads u
 		where u.login = $1 and u.dismissed_at is not null
@@ -144,15 +143,8 @@ func myDismissedReaches(conversationSeen string) string {
 		  and ` + inboxsql.ThreadVisible("u.project_key", "$4") + `
 	) or exists (
 		select 1 from user_agent_thread_dismissed d
-		where d.login = $1 and (d.dismissed_at, d.message_id) >= ($2::text::timestamptz, $3::uuid)` + conversationSeen + `
+		where d.login = $1 and (d.dismissed_at, d.message_id) >= ($2::text::timestamptz, $3::uuid)
 	)`
-}
-
-var (
-	myDismissedReachesQuery     = myDismissedReaches("")
-	heldMyDismissedReachesQuery = myDismissedReaches(`
-		  and ` + myAgentRootSeen("d.message_id", "$4"))
-)
 
 func parseThreadOwner(rawIssue, rawArtifact string) (issue string, artifact *string, err error) {
 	issue = strings.TrimSpace(rawIssue)
