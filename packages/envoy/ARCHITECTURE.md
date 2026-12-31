@@ -499,13 +499,19 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The release path runs no marked build on a table larger than the store's bound, 64 MiB, except three builds that the step makes itself, the two whose indexes `20261124011837` and `20261124011838` drop and `pull_request_heads_one_row`, which the inserts of its own release name as their conflict target: the store's migration runner records every other such build as owed, unless the release retires its index, and a background job of the processes whose roles include `worker`, one at a time under an advisory key, builds it (`internal/dispatch/store/background-index-builds.md`).
   The build of `pull_request_heads_one_row` fails with SQLSTATE `23505` where two rows share its key, and the release then stops, so an operator counts such keys and removes the extra rows before that release (`docs/site/src/content/docs/dispatch/running-dispatch.md`).
-  The runner cancels that job's build or drop only where it blocks a relation lock that a migration waits for or is refused, or that the vacuum after a baseline needs, so a long build goes on across a release that does not need its table.
-  The runner cancels a session as the job's only where it carries the job's `application_name` and holds the job's advisory key, because a role or database default can give any session that name.
+  The runner cancels a background build or drop only where it blocks a relation lock that a migration waits for or is refused, or that the vacuum after a baseline needs, so a long build goes on across a release that does not need its table.
+  Boot and migrate leave an INVALID search index to the background task, since dropping it can wait behind the transaction whose snapshot held its cancelled build.
+  Cancellation requires the job's `application_name` and any key of its give-way list, the owed, search, meaning-vector, graph-build or retirement key, because a role or database default can give any session that name.
   Within the run's retry budget, it tries again every attempt that lost a deadlock, whatever the other session, since a retry cancels nothing; only a build within the step's budget is recorded as owed instead.
+  Each `bm25` build sets its own name before reading the migration run's shared session key, so no watch cancels it and no second build starts while a run tries.
+  The run holds that key outside its pool through retry pauses, renews the session every 20 seconds and sets a 60-second idle timeout.
+  A failed migration that still meets a `bm25` build names it and the other `bm25` builds still owed.
   The job, the search and meaning-vector index builds and the index retirement each take their own advisory key, and each defers where another session holds one of the keys that it reads.
   `internal/dispatch/store/background-index-builds.md` says which keys each of them reads, and why.
   The search index build takes the meaning-vector build's key and the retirement's key rather than reading them, and holds them while it builds, because a process of the release before reads no key before its own meaning-vector build or drop.
-  Every process's overdue check reads the store's declarations of each marked build (`index_build_declarations`) beside its own owed set, so an earlier build still reports an index that only a later build declared.
+  Every process's overdue check reads the store's declarations of each marked build and each search or meaning-vector first try (`index_build_declarations`) beside its own owed set.
+  A first-try row has version zero and goes once the catalog reads the index valid; a migration declaration stays until retirement.
+  A meaning graph's first try is its first turn, and while graphs wait and none has had a turn, the check keeps one such row for their queue, so a long queue that moves is silent and one that stands still is not.
   Readiness waits for every migration of the build to be recorded, and the runner records an owed build's migration before the job builds its index.
 
 - An empty database gets, inside its newest baseline, the index of each marked build that the baseline covers and that no migration it covers drops, so the runner neither declares nor owes that build there; on a database that records versions the runner records such a baseline without running it, and a covered build stays declared and owed as the database holds it.
@@ -933,6 +939,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A graph pass that meets such a key or build starts no more graphs, lets its running ones end and answers `store.ErrIndexBuildDeferred`, which its loop logs at INFO; where a graph also failed, it answers that failure alone, so no failure is taken for a wait.
   It ends the same way while the owed index build owes an index or a search index is missing: before the pass has built a graph only where that has been so for less than `platform.IndexBuildOverdueAfter`, and after it has built one at any age.
   So those indexes are built between two graphs, and an index that never builds does not stop the graphs.
+  It also ends the same way, with `store.ErrIndexBuildGaveWay`, where a migration run cancels one of its builds, or a statement of its own session, that holds a partition the migration waits for.
   A graph build can keep a transaction open for hours, so the reads that wait for the open transactions of all clients, or count them, pass over a session with its name and that key (`store.WritingClientBackend`).
   Those reads are the keyword table's reach, the recipients' catch-up, the keyword fill's load signal and the activation of search upkeep.
   So send nothing on a graph build's connection that writes a row.
@@ -1750,10 +1757,22 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The names of topics, roles, repositories, checks and statuses stay, and so do the ids of messages and sessions.
   A log line gives the error of a JSON decode through `contracts.DecodeFault`, which says what is wrong and, where the decoder names it, at which byte, because Go's own error quotes the number, the character or the time it stopped at.
   A number from GitHub that `internal/contracts` reads (`nestedNumberString`) is `not-a-number` where GitHub sent something else, because one that is absent or null reads empty, and a suite whose App id is empty counts as one that can hold a head (`contracts.GithubSuiteCanHold`).
-  The exception is a value that `githubIdentityValue` reads for the lines `github delivery identity`, `github published` and `github recorded`: where GitHub sent text, the line holds that text, cut by `githubLogBodyField`.
+  The exception is a value that `githubIdentityValue` reads for the lines `github delivery identity`, `github published` and `github recorded`: where GitHub sent text, the line holds that text, its credentials masked and then cut by `githubLogBodyField`.
   The tests hold this in the delivery harness (`newListenerDeliveryHarnessOver` in `cmd/listener/main_test.go`): the messages of `listenerTestEnvelope` carry a marked summary and payload, and the harness refuses a line of its log, read from debug up, that holds a mark.
   So a new line of a delivery is held once a test reaches it with such a message.
   A line that another logger writes, such as the webhooks' or the CI repairs', needs a test that gives that log to `requireNoLogText` (`cmd/listener/log_text_test.go`).
+
+- The listener writes its log in three ways: through `logging.New`, whose lines are JSON, through `eventline`, whose lines are JSON too, and through the standard library's `log`, which `slog.Default` and the command `raise-holder-epochs` write through too.
+  Each masks every credential whose form `internal/credentialform` lists: `logging.NewWithWriter` and `eventline` in the writer of their lines, and `main` with `logging.MaskText`, before any line can be written.
+  No mask finds a token that a cut left shorter than its form, and a mask reads the whole of a line under the lock of its log.
+  So `logging.NewWithWriter` writes at most the first 4 KiB of each text and 16 KiB of each list, whoever sent them, and `logging.MaskText` at most 16 KiB of a line, each masked before it is cut.
+  A value of a type keeps its shape, with each text and list inside it bounded so.
+  One that is still over 32 KiB of JSON then leaves its type and length alone, since a cut through its JSON would hide the base64 of a credential from the mask.
+  `eventline` bounds each text of a line and of a handed record in the same way before it queues them, because the queue holds 4 MiB, and a text whose length a caller chooses would push the lines of others out of it.
+  A text that is cut or masked and is the base64 of a credential keeps its length alone, since no mask finds a form in base64 that has lost a part of it.
+  The listener keeps less of a text of a request, and masks and cuts it with `credentialform.MaskCut`, which reads the first 16 KiB of it and no more: the path, host, method and `User-Agent` of a request, what a registration supplies (`callerText`), a value or a header from GitHub (`githubLogBodyField`), the broker's answer (`excerpt`) and a name (`store.DiagnosticName`).
+  `keptFailure`, which keeps both ends of an error's text, masks the whole of it first.
+  Three texts are cut and not masked before it: the workflow file and event that `internal/contracts` logs where a subject is too long, the consumer names' answer in `internal/bus`, and the key id of a token in `internal/oidc`.
 
 - The operator creates the buckets in `bus.CopiedBuckets`, since recreating them under running writers loses writes the old bucket acknowledged.
   A missing copied bucket is named on `/healthz`, and the listener answers 503 for writes that need it.
@@ -1805,6 +1824,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the stream moved and the full read fails, or no leader answers, as on a client of a server that knows none, the 30 seconds run out, and the listener then refuses acts for projects the token does not name.
   Both times count by the greater of monotonic and wall time, so a slow read or a suspended process gives no list a younger age.
   A list that goes on through failed reads shows no refusal, so the listener repeats its WARN on them every 30 seconds.
+
+- The topology step (`envoy-infra topology apply`) gives a store that carries an identity (`topology.Store.CarriesStreamID`, today `envoy_private_projects`) its `envoy_stream_id`: with the store when it makes one, and once and in place where the store has none.
+  It keeps an identity that stands, and each metadata key that starts with `envoy_recovery.`, which an operator's recovery writes beside a new identity.
+  Where two steps make the store at the same time, the identity of the first stands.
+  Where two give one to a store that has none, the later write stands.
+  The next step keeps it in both cases.
+  For such a store the step takes the configuration from the stream's leader alone, and updates it only where that leader has led for a minute; until then it reads again.
+  A member that is behind can answer with the configuration from before the identity was given or replaced, and one that has just come back can lead before it knows what the cluster decided meanwhile.
+  A recovery and this step never run on a stack at the same time: the update sends back the whole configuration that the step read, and JetStream takes no condition with it.
+  The identity is always random, never derived from the store's name or creation time.
+  A recovery gives a store a new identity in place, so a derived one could bring back the one from before the loss, and a reader would hear of no loss and pass over messages.
+  A random one costs a reader at worst one more full read.
+  Once this step has run on a stack, no older one may run there: an older step removes each metadata key that its row does not declare, with no exception for the identity and the recovery's keys.
+  Where that happened, the next run of this step gives a fresh identity, and until then a reader that needs one refuses the store.
+  No command writes an `envoy_recovery.` key yet, and no program reads the identity of `envoy_private_projects` yet.
 
 - A private-project listing reads each key that the stream's leader lists from that leader (`bus.KeyValue.HeldEntries`).
   It takes a key from another copy of the stream where the leader cannot read it, or where only a server that knows no leader answers the read.
@@ -2016,6 +2050,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The epoch closes with each change of access, when a session is tied to its person, when the notices connect again, and every five seconds while a project is private or a member is limited: the next question then costs one statement for each person or token that holds a view, also while nothing is private.
   While a project is private, or for a limited member, a second statement asks whether the reader misses one.
   A subscriber whose sight changed goes on in the view of what it sees now and gets it whole, because a delta from the old view would name what it no longer sees.
+  Where access has changed again since the hub asked, that subscriber waits for the next read of the view, as one that joins does: what the hub learned can be out of date.
   Whether a subscriber misses a project is asked with its sight and stays with the subscriber: a private project that it never saw marks no view.
   A subscriber who misses one is answered only from rows that are read after it joined, so each such join costs a read, and it gets the view whole also when it resumes: a new link of a hidden issue, or a project that is private from its start, marks no view, so a kept body can still show a pull request that a read would leave out.
   The pull requests that `PullRequestSights` hides go before anything is counted from them, so the lists, the facets and their counts agree.
@@ -2041,6 +2076,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It closes on a refusal and on no answer, so it sends nothing more ten seconds after its reader lost the project, and a database that does not answer for three seconds closes documents that nobody lost; their pages connect again.
 
 - Four of the merge bot's pages judge each pull request by `core.PullRequestSights` and by the rank that the merge bot recorded for it (`internal/dispatch/api/delivery/merge_bot_sight.go`); the fifth, `tree-checks`, holds numbers and heads alone.
+  A link to a comment, a review or the files of a pull request counts as a link to it, there as in the live views and the GitHub proxy.
   A hidden one keeps its number, head, reason and state, and loses its issue key, its checks and its tests.
   What the merge bot records once for a whole batch, such as the tests that ran again, tells of each of its pull requests, so it goes where the batch holds a hidden one, also beside a visible one.
   A departure keeps its words where they speak of the departed one alone: its own failure, its conflict, or the layer below it.
@@ -2081,6 +2117,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The sentence that refuses a claim gives the title of the session that holds the issue only to a caller whom the list of agents shows that session (`ClaimHolderFor`, `internal/dispatch/api/core/issue_claim.go`).
   It is judged after the claim's transaction has ended, or on that transaction's own connection, because a second connection taken while the first is held can use up the pool.
   A request key keeps the sentence as it was first sent, so a repeat judges the holder again (`withoutHiddenHolder`), and the row of a command bar's plan keeps a fixed sentence instead.
+
+- The recipients that a write's answer names follow what its caller may see, also when the write is sent again (`recipientsShown`, `internal/dispatch/api/core/write_recipients.go`): an agent or a role that the caller does not see is left out, and one that the caller's own comment or message is addressed to stays, without a `session_id`.
+  A notice that Dispatch writes within that write is not the caller's own, so a recipient of it that the caller does not see is left out too.
+  Which sessions get a copy does not depend on that answer.
 
 - A notice to agents is cut before Dispatch sends it: while a project is private, an agent that a record places in a private project (`access.HiddenSessionClause`) leaves without its `origin` for every reader, a member of that project too (`access.NoticesWithoutHiddenOrigins`).
   The event's own project and those that the agent's entry names do not count there: the listener judges an agent by them for each reader, and for every other project only Dispatch's records say where the agent works.
@@ -2689,7 +2729,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Every line of the log of Dispatch's server and its subcommands is one JSON object on standard error, in the form of `logging.NewCloudHandler`, so that Cloud Logging reads its severity and its message.
   That handler masks each credential whose form `internal/credentialform` lists, in every string of the line.
   It cannot mask a secret that no form names, such as a password or a signing key, or a token that a cut left shorter than its form.
-  The code that holds such a secret must keep it out of its errors.
+  So the fields that a caller writes are masked before they are cut (`accesslog.ClipShown`, and `clipCallerField` for the lines on a shared token).
+  An id that tells callers apart is cut and never masked (`accesslog.ClipID`): the share that a request is charged to, whose line shows it masked, and the caller and the session of a search's record, which decide whose search it is.
+  A mask would give two people whose logins hold a credential's form one text, and with it each other's searches.
+  The code that holds a secret of no form must keep it out of its errors.
   A reader of this tree's own build takes that form alone (`dispatchlog.ServerLines`).
   A reader that can meet an older build takes the older forms too (`dispatchlog.ServerLinesEitherForm`).
 

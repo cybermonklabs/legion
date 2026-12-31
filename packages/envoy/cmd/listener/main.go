@@ -717,6 +717,7 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 var processStart = time.Now()
 
 func main() {
+	log.SetOutput(logging.MaskText(os.Stderr))
 	instance, err := listenerInstance()
 	if err != nil {
 		log.Fatal(err)
@@ -724,7 +725,7 @@ func main() {
 	lines := eventline.Start(eventline.Listener, instance, listenerEventLineOptions()...)
 	observeEventLogStart(os.LookupEnv)
 	if len(os.Args) > 1 && os.Args[1] == raiseHolderEpochsCommand {
-		exitListener(runRaiseHolderEpochs(os.Args[2:], os.Stdout, os.Stderr))
+		exitListener(runRaiseHolderEpochs(os.Args[2:], os.Stdout, log.Writer()))
 	}
 
 	dialOptions := slices.Clip(listenerDialOptions())
