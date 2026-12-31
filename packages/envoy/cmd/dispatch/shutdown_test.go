@@ -1544,7 +1544,9 @@ func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	for _, opener := range storetest.OutsideTurn() {
 		listed[movedOpener(opener)] = true
 	}
-	listed[movedOpener(previousReleaseSettleOpener)] = true
+	if p.earlierBuild {
+		listed[movedOpener(previousReleaseSettleOpener)] = true
+	}
 	for _, line := range p.serverLines() {
 		opener, _ := line.Field("opener")
 		if line.Message == outsideTurnLine && !listed[movedOpener(opener)] {
