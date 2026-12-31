@@ -13,8 +13,13 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func admissionRecheck() time.Duration {
+	return processes.LiveWindow + 5*time.Second
+}
 
 const (
 	transitionSeed   = "before"
