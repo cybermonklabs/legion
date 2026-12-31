@@ -13,6 +13,8 @@ const ROUTED_MS = 20_000;
 const SHOWS_MS = 60_000;
 const QUIET_MS = 5_000;
 const ROW_MS = 15_000;
+/** The listener keeps a dead process's claim until it has not heard of it for a while. */
+const CONFIRMS_MS = 120_000;
 const CLAIM = "/v1/roles/set";
 const LEAVE = "/v1/interests/unsubscribe";
 const HELD_BEFORE = [undefined, "another role"] as const;
@@ -46,6 +48,8 @@ class RoleSession {
   readonly topic = teamTopic("role");
   readonly gate: PiHttpGate;
   readonly host: PiHost;
+  /** When the process of the last start before this one was dead. */
+  startedAt = 0;
   private readonly asks = piTag("asks-for-its-role");
   constructor(
     readonly scenarios: PiScenarios,
@@ -55,6 +59,13 @@ class RoleSession {
     this.host = scenarios.pi(dir, {
       listener: this.gate.url,
       environment: { ENVOY_ROLE_TOPICS: JSON.stringify({ [this.role]: [this.topic] }) },
+    });
+  }
+  /** Kills the process and starts the next one, with `between` in the time where none runs. */
+  async restart(between: () => Promise<void>): Promise<void> {
+    await this.scenarios.restart(this.host, async () => {
+      this.startedAt = Date.now();
+      await between();
     });
   }
   private calls(): number {
@@ -121,7 +132,12 @@ class RoleSession {
   }
   /** Whether the session holds its role again, and what became of a post on the topic from then on. */
   async afterTheStart(): Promise<{ readonly isHeld: boolean; readonly later: Fate | null }> {
-    const isHeld = await soon(async () => (await this.isHolder()) && (await this.hasTopic()), SHOWS_MS);
+    // The listener can still name the session as the holder from before the kill, so only an answer to its next process counts.
+    const isConfirmed = (): boolean => this.claims().some(({ at, status }) => Number(at) >= this.startedAt && status === 200);
+    const isHeld = await soon(
+      async () => isConfirmed() && (await this.isHolder()) && (await this.hasTopic()),
+      CONFIRMS_MS
+    );
     if (!isHeld) return { isHeld, later: null };
     const from = this.scenarios.relay.deliveries.length;
     return { isHeld, later: await this.fateOf("topic", await this.post("topic", "after-the-start"), from) };
@@ -195,7 +211,7 @@ async function killedAtTheCut(session: RoleSession, cut: AnsweredCut, line: Line
   const killedAt = Date.now();
   let deadAt = 0;
   let hasTheLine: boolean | null = null;
-  await scenarios.restart(host, async () => {
+  await session.restart(async () => {
     deadAt = Date.now();
     gate.release();
     const hold = line.get();
@@ -267,21 +283,25 @@ async function killedBeforeTheClaim(
   const heldClaims = (): Json[] => session.claims().filter(({ held }) => held === true);
   const isAsked = await soon(() => heldClaims().length > 0, CLAIMED_MS);
   let heldAtTheKill: string | undefined;
-  await scenarios.restart(host, async () => {
+  let keptTheOlder: boolean | null = null;
+  await session.restart(async () => {
     gate.drop();
     await Bun.sleep(1_000);
     heldAtTheKill = await scenarios.holder(session.role);
+    if (heldBefore !== undefined) keptTheOlder = (await scenarios.holder(older)) === host.id;
   });
   const seen: Json = {
     at: Date.now(),
     isAsked,
     heldAtTheKill: heldAtTheKill ?? null,
+    keptTheOlder,
     isAbandoned: heldClaims().every(({ abandoned }) => abandoned === true),
     ...(await session.afterTheStart()),
     holdsTheOlder: !(await soon(async () => (await scenarios.holder(older)) !== host.id, ROUTED_MS)),
   };
   record(join(session.dir, "role-claim-cut.jsonl"), seen);
   if (!isAsked) throw new Refusal(`The session sent no request: ${JSON.stringify(seen)}`);
+  assert(keptTheOlder !== false, `The session gave its role back before it had the new one: ${JSON.stringify(seen)}`);
   assert(seen.isHeld, `After a kill during its request, the session did not ask for the role again: ${JSON.stringify(seen)}`);
   judgeShownOnce(seen.later, seen);
   assert.equal(seen.holdsTheOlder, false, "The session holds the role that it left, too");
@@ -306,7 +326,7 @@ async function killedOnItsWayToASecond(
   await session.ask(() => gate.hold(CLAIM));
   const isAsked = await soon(() => session.claims().some(({ held }) => held === true), CLAIMED_MS);
   let told = 0;
-  await scenarios.restart(host, async () => {
+  await session.restart(async () => {
     gate.drop();
     await Bun.sleep(1_000);
     told = (await scenarios.rows(host, session.role)).length;
@@ -326,11 +346,19 @@ async function refusedAfterTheKill(scenarios: PiScenarios, dir: string): Promise
   let other: PiHost | undefined;
   const { session, older, isAsked, told } = await killedOnItsWayToASecond(scenarios, place, async ({ role }) => {
     other = scenarios.pi(join(place, "other"));
-    await other.start();
-    await scenarios.takeRole(other, role);
+    try {
+      await other.start();
+      await scenarios.takeRole(other, role);
+    } catch (error) {
+      throw new Refusal(`The other session did not get the role: ${error instanceof Error ? error.message : String(error)}`);
+    }
   });
   const { host } = session;
-  const isTold = await soon(async () => (await scenarios.rows(host, session.role)).length > told, SHOWS_MS);
+  /** The agent reads who has the role. */
+  const isTold = await soon(
+    async () => (await scenarios.rows(host, session.role)).slice(told).some((row) => JSON.stringify(row).includes(other!.id)),
+    SHOWS_MS
+  );
   const holdsTheOlder = await soon(async () => (await scenarios.holder(older)) === host.id, ROUTED_MS);
   const isWithTheOther = (await scenarios.holder(session.role)) === other?.id;
   const toTheOlder = await postToTheRole(session, older, "to-the-older");
@@ -366,7 +394,7 @@ async function killedBeforeItLeaves(scenarios: PiScenarios, dir: string): Promis
     gate.calls.filter(({ path, topics }) => path === LEAVE && topics?.includes(`notifications.role.${older}`) === true);
   const isLeaving = await soon(() => leaves().some(({ held }) => held === true), CLAIMED_MS);
   const heldTheOlderAtTheKill = (await scenarios.holder(older)) === host.id;
-  await scenarios.restart(host, async () => {
+  await session.restart(async () => {
     gate.drop();
     await Bun.sleep(1_000);
   });

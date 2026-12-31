@@ -9,7 +9,9 @@ import type { Scenarios } from "./host-records-scenarios";
 import { addSecondPlugin } from "./host-records-second-plugin";
 
 const REACHED_MS = 60_000;
-const COMES_MS = 10_000;
+const COMES_MS = 60_000;
+/** A turn that waits for the background agent never starts here, because the row holds that agent for as long as it looks. */
+const AT_ONCE_MS = 10_000;
 const QUIET_MS = 4_000;
 const PLACES = ["in-the-last-answer", "in-the-last-answer", "after-the-turn"] as const;
 
@@ -78,15 +80,19 @@ async function besideIt(scenarios: Scenarios, host: Host, dir: string, place: (t
     const cameAfterMs = isThere ? Number(reading()[0]!.at) - from : null;
     await Bun.sleep(QUIET_MS);
     const other = model.requests.slice(asked).find(isOfTheOther)!;
+    const isTheOtherStillAtWork = other.abortedAt === undefined && model.held.has(task);
+    model.release(task);
+    await Bun.sleep(QUIET_MS * 2);
     const last = reading().at(-1);
     return {
       place,
       wasReadBefore,
       cameAfterMs,
-      isTheOtherStillAtWork: other.abortedAt === undefined && model.held.has(task),
+      isTheOtherStillAtWork,
       timesInTheLastRequest:
         last === undefined ? 0 : JSON.stringify(last.input.messages).split(words).length - 1,
       requests: reading().length,
+      isDone: relay.answered(host.id, words) !== undefined,
     };
   } finally {
     model.release(busy);
@@ -124,12 +130,16 @@ export async function claudeBesideABackgroundAgent(
     wasReadBefore === false && isTheOtherStillAtWork === true;
   const tested = seen.filter(isTested);
   assert(
-    tested.every(({ cameAfterMs }) => cameAfterMs !== null),
+    tested.every(({ cameAfterMs }) => cameAfterMs !== null && cameAfterMs < AT_ONCE_MS),
     `A message waited for a background agent: ${told}`
   );
   assert(
     tested.every(({ timesInTheLastRequest }) => timesInTheLastRequest === 1),
     `The agent read a message beside a background agent more than once: ${told}`
+  );
+  assert(
+    tested.every(({ isDone }) => isDone === true),
+    `A message that the agent read does not count as done: ${told}`
   );
   if (refused.length > 0) throw new Refusal(refused.join("; "));
   if (tested.length < PLACES.length)

@@ -69,7 +69,9 @@ async function lateQuote(scenarios: Scenarios, host: Host, dir: string, round: n
     if (!isTypedFirst) return { round, order, isTypedFirst };
     const asked = model.requests.length;
     await Bun.sleep(TAKEN_MS);
-    if (told("line", words!).some(({ door }) => door !== "note")) return { round, order, isTypedFirst: false };
+    const typedAt = Number(model.requests[first]!.at);
+    if (told("line", words!).some(({ at, door }) => door !== "note" && Number(at) < typedAt))
+      return { round, order, isTypedFirst: false };
     const wasCarried = model.requests.some((each) => reads(each, typed!) && reads(each, words!));
     const wasQuoteKept = told("kept", words!).length > 0;
     model.keepsPrompts.delete(words!);
@@ -81,6 +83,7 @@ async function lateQuote(scenarios: Scenarios, host: Host, dir: string, round: n
     return {
       round,
       order,
+      words,
       isTypedFirst,
       inTheTranscript: matching(await host.stored("transcript"), host.id, words!).length,
       wasTypedKeptInTheTurn,
@@ -126,6 +129,11 @@ export async function claudeLateQuote(
       } catch (error) {
         refused.push(error instanceof Error ? error.message : String(error));
       }
+    await host.prompt(tag("late-quote-end"));
+    await Bun.sleep(TURN_MS);
+    const last = scenarios.model.requests.filter(isOfTheAgent).at(-1)!;
+    for (const each of rounds)
+      if (each.words !== undefined) each.timesAtTheEnd = timesIn(last, each.words);
   } finally {
     record(join(dir, "end.json"), { rounds, refused });
     await host.kill();
@@ -134,8 +142,8 @@ export async function claudeLateQuote(
   const carried = late.filter(({ wasCarried }) => wasCarried === true);
   assert(
     carried.every(
-      ({ turnsOfTheLatePrompt, latePromptLines, timesInTheLastRequest }) =>
-        turnsOfTheLatePrompt <= 1 && latePromptLines.length === 0 && timesInTheLastRequest === 1
+      ({ turnsOfTheLatePrompt, timesInTheLastRequest, timesAtTheEnd }) =>
+        turnsOfTheLatePrompt <= 1 && timesInTheLastRequest === 1 && timesAtTheEnd === 1
     ),
     `The agent read a message again in the plugin's late prompt: ${JSON.stringify(rounds)}`
   );

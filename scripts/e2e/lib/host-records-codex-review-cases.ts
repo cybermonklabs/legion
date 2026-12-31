@@ -32,6 +32,7 @@ import { rolloutThreads, shownRows } from "./host-records-codex-rollout";
 import type { CodexScenarios } from "./host-records-codex-scenarios";
 import { newRegistration, registeredProcess } from "./host-records-host";
 import { claimedRole } from "./host-records-role";
+import { ListenerGate } from "./host-records-listener-gate";
 import { legionRoleStays } from "./host-records-role-moves";
 import {
   DeadlineError,
@@ -637,6 +638,10 @@ export async function codexLegionRoleStays(scenarios: CodexScenarios, dir: strin
   premise(existsSync(rig.legion), "The stack built no legion binary for the Codex bridge");
   const worker = new Worker(relay, install, model, join(dir, "worker"), "shared");
   const daemon = new ClaimDaemon(join(worker.dir, "daemon-requests.jsonl"));
+  const gate = await ListenerGate.open(rig.listener, worker.dir, {
+    host: "127.0.0.31",
+    port: Number(new URL(rig.listener).port),
+  });
   let hasFailed = true;
   const comeBack = async (): Promise<void> => {
     const ended = worker.generation === 0 ? undefined : await registeredProcess(rig.listener, worker.thread);
@@ -647,10 +652,12 @@ export async function codexLegionRoleStays(scenarios: CodexScenarios, dir: strin
   };
   try {
     worker.prepare(daemon);
+    worker.reachListenerBy(gate.url);
     await comeBack();
     await legionRoleStays(
       {
         relay,
+        gate,
         session: worker.thread,
         dir: worker.dir,
         takes: async (role) => {
@@ -662,7 +669,7 @@ export async function codexLegionRoleStays(scenarios: CodexScenarios, dir: strin
           await worker.idle();
         },
         rows: async (words) => worker.shown(words).length,
-        requests: () => model.requests,
+        requests: () => model.requests.map(({ whole }) => JSON.parse(whole)),
         leave: () => worker.kill(),
         comeBack,
       },
@@ -674,7 +681,10 @@ export async function codexLegionRoleStays(scenarios: CodexScenarios, dir: strin
     try {
       await saveFinal([worker], hasFailed);
     } finally {
-      await worker.dispose().finally(() => daemon.stop());
+      await worker.dispose().finally(() => {
+        daemon.stop();
+        gate.close();
+      });
     }
   }
 }

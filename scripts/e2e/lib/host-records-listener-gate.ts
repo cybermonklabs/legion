@@ -17,6 +17,7 @@ export interface RoleCall {
   /** Whether the route kept it, or its answer, from the other side. */
   held?: "request" | "answer";
   status?: number;
+  answeredAt?: number;
 }
 
 interface Hold {
@@ -162,6 +163,7 @@ export class ListenerGate {
     const said: Buffer[] = [];
     for await (const part of response) said.push(Buffer.from(part));
     call.status = response.statusCode;
+    call.answeredAt = Date.now();
     if (hold?.keeps === "answer") {
       call.held = "answer";
       await hold.letGo.promise;

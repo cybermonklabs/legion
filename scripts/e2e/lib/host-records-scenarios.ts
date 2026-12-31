@@ -1280,8 +1280,10 @@ export class Scenarios {
           break;
         case "legion-role-stays": {
           const daemon = new ClaimDaemon(join(host.dir, "daemon-requests.jsonl"));
+          const gate = await ListenerGate.open(this.rig.listener, host.dir);
           try {
             await host.kill();
+            host.listener = gate.url;
             host.environment = {
               ...host.environment,
               LEGION_BOOT_TOKEN: daemon.bootToken,
@@ -1295,9 +1297,10 @@ export class Scenarios {
             await legionRoleStays(
               {
                 relay: this.relay,
+                gate,
                 session: host.id,
                 dir: host.dir,
-                takes: (role) => host.prompt(`HOST-RECORDS-ROLE:${role}`),
+                takes: async (role) => (await host.promptStarted(`HOST-RECORDS-ROLE:${role}`))(),
                 shown: (words) => this.shown(host, words),
                 rows: async (words) => matching(await host.stored("transcript"), host.id, words).length,
                 requests: () => this.model.requests,
@@ -1308,6 +1311,7 @@ export class Scenarios {
             );
           } finally {
             daemon.stop();
+            gate.close();
           }
           break;
         }
@@ -1322,7 +1326,7 @@ export class Scenarios {
               gate,
               session: host.id,
               dir: host.dir,
-              takes: (role) => host.prompt(`HOST-RECORDS-ROLE:${role}`),
+              takes: async (role) => (await host.promptStarted(`HOST-RECORDS-ROLE:${role}`))(),
               asksFor: (role) => host.promptStarted(`HOST-RECORDS-ROLE:${role}`),
               shown: (words) => this.shown(host, words),
               rows: async (words) => matching(await host.stored("transcript"), host.id, words).length,

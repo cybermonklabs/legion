@@ -3063,6 +3063,9 @@ async function requestFails(
 }
 
 const IN_THE_STOP_MS = 1_000;
+/** What the plugin puts in the place of a line that it can't take. */
+const REPLACED = "A message from Dispatch stood here";
+const saysNotRun = (each: string): boolean => /did not run|not run|withdr[ae]w|taken back|took back/i.test(each);
 
 /** The build's own word on what a held host does next, and what it did since `start`. */
 function heldBuild(host: Host, start: number) {
@@ -3132,10 +3135,14 @@ async function unsavedOnItsLine(
     if (running !== undefined) for (const each of [typed, words]) model.hold(each);
     const letGoAt = Date.now();
     model.release(call);
-    if (then === "a-stop-at-once")
-      await orRefuse("The plugin refused no line of the message", () =>
-        linesOf(scenarios, words, letGoAt).some(({ kind }) => kind === "denied-line")
+    const isReplaced = (): boolean =>
+      [...model.requests.slice(asked).map(({ input }) => input.messages), ...model.toldByThePlugin].some((each) =>
+        JSON.stringify(each).includes(REPLACED)
       );
+    const isRefused = (): boolean =>
+      linesOf(scenarios, words, letGoAt).some(({ kind, door }) => kind === "denied-line" && door !== "note");
+    if (then === "a-stop-at-once")
+      await orRefuse("The plugin refused and replaced no line of the message", () => isRefused() || isReplaced());
     else {
       await orRefuse("The turn asked the model nothing after its call", () =>
         model.requests.slice(asked).some((each) => reads(each, typed))
@@ -3154,8 +3161,10 @@ async function unsavedOnItsLine(
     await Bun.sleep(QUIET_MS * 2);
     await host.capture("after-it");
     const isReadByItself = isRead();
+    if (running === undefined) await soon(() => doneAt(scenarios, host, words) !== undefined, COMES_AGAIN_MS);
     const next = await typedOn(scenarios, host, "the-session-goes-on", words);
     await Bun.sleep(QUIET_MS);
+    const last = model.requests.filter(({ input }) => (input.tools ?? []).length > 0).at(-1)!;
     const seen = {
       then,
       copies,
@@ -3166,6 +3175,8 @@ async function unsavedOnItsLine(
       isRead: isRead(),
       requests: model.requests.slice(asked).filter((each) => holds(each, words)).map(({ at }) => at - letGoAt),
       mostInOneRequest: mostInOneRequest(model.requests, words),
+      timesInTheLastRequest: JSON.stringify(last.input.messages).split(words).length - 1,
+      isReplaced: isReplaced(),
       rows: await rows(),
       stopped: stopped ?? null,
       ...end,
@@ -3175,22 +3186,28 @@ async function unsavedOnItsLine(
     };
     record(join(host.dir, "unsaved-line.jsonl"), { at: Date.now(), words, ...seen });
     await host.capture("final");
+    if (next.didThePromptCarryIt || next.wasInComposer)
+      throw new Refusal(`The composer or the driver's prompt held the message: ${JSON.stringify(seen)}`);
     assert(
-      end?.isTakenBack !== true || !seen.isRead,
+      (end?.isTakenBack !== true && !seen.told.some(saysNotRun)) || !seen.isRead,
       `The person reads that the message did not run, and the agent had it: ${JSON.stringify(seen)}`
     );
     assert(
-      seen.mostInOneRequest <= 1,
+      seen.mostInOneRequest <= 1 && seen.timesInTheLastRequest <= 1,
       `The agent reads the person's message twice: ${JSON.stringify(seen)}`
     );
     assert(
       seen.isRead || end?.isTakenBack === true || end?.isNotKnown === true,
       `The person's message is lost: ${JSON.stringify(seen)}`
     );
+    assert(
+      running !== undefined || Number.isFinite(seen.doneAfterMs),
+      `The agent read the message, and it does not count as done: ${JSON.stringify(seen)}`
+    );
     if (stopped !== undefined && stopped.outcome !== "stopped")
       throw new Refusal(`The Stop ended no turn: ${JSON.stringify(seen)}`);
-    if (!seen.lines.some(({ kind }) => kind === "denied-line"))
-      throw new Refusal(`The plugin refused no line of the message: ${JSON.stringify(seen)}`);
+    if (!isRefused() && !seen.isReplaced)
+      throw new Refusal(`The plugin refused and replaced no line of the message: ${JSON.stringify(seen)}`);
   } finally {
     for (const each of [call, typed, words]) model.release(each);
     unwatch();

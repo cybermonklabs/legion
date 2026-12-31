@@ -1194,7 +1194,7 @@ export class CodexScenarios {
                 await host.idle();
               },
               rows: async (words) => host.shown(words).length,
-              requests: () => this.model.requests,
+              requests: () => this.model.requests.map(({ whole }) => JSON.parse(whole)),
               leave: () => host.kill(),
               comeBack: () => host.resume(),
             });
