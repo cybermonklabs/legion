@@ -476,7 +476,8 @@ export class RoleJudge {
       this.look = isDefinite ? { at: now, moves: this.readMoves.get(flight.id) ?? 0 } : undefined;
     } else {
       const isSecond = isRefusal && this.isRefused && flight.id < this.lastRead;
-      if (!isSecond && !isOfOldRelease) this.moves += 1;
+      const isCrossed = answer.result === "done" && flight.id < this.lastRead;
+      if (!isSecond && (!isOfOldRelease || isCrossed)) this.moves += 1;
     }
     if (isRefusal) {
       this.isHeard = false;

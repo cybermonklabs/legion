@@ -43,7 +43,7 @@ export class Bench {
   readonly notices: { readonly role: RoleName; readonly notice: unknown }[] = [];
   readonly record = new Map<string, HostWord>();
   readonly open = new Map<string, (word: HostWord) => void>();
-  host: (what: string) => HostWord | "open" | "throws" = () => "handled";
+  host: (what: string) => HostWord | "open" | "throws" | Promise<never> = () => "handled";
   whenTold: (word: string) => void = () => {};
   capabilities: readonly string[] = [];
   random = 0;
@@ -186,6 +186,7 @@ export class Bench {
           this.open.set(what, answer);
           return;
         }
+        if (word instanceof Promise) return word;
         if (word !== "not-now" && known === undefined) this.record.set(what, word);
         answer(word);
       },

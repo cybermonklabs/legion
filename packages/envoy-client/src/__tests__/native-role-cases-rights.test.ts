@@ -291,6 +291,29 @@ describe("rights", () => {
     expect(bench.hears()).toEqual(["reviewer silent", "reviewer not-allowed", "reviewer answers"]);
   });
 
+  test("rule 11: a look that names this session's own handed-back lease proves no rights, and an earlier process that has the role after it is not pending", async () => {
+    const bench = await held();
+    void bench.program.mail.release(REVIEWER, "hand_back");
+    await bench.run(1);
+    bench.program.signInAgain(FEWER);
+    bench.program.mail.want(REVIEWER);
+    await bench.run(1);
+    expect(bench.hears()).toEqual(["reviewer not-allowed"]);
+    bench.service.plan("claim", {
+      answer: { raw: '{"protocol":1,"result":"unavailable","retry_after_ms":240000}' },
+    });
+    bench.program.signInAgain(rightsTo("OPS", "QA"));
+    bench.forgetAsked();
+    await runTo(bench, 95);
+    expect(bench.asked("read").length).toBeGreaterThan(0);
+    bench.service.give("reviewer", SESSION, "process-0");
+    await runTo(bench, 190);
+    expect(bench.asked("read").length).toBeGreaterThan(1);
+    expect(bench.hears()).toEqual(["reviewer silent"]);
+    await runTo(bench, 5 * MINUTE);
+    expect(bench.hears()).toEqual(["reviewer not-allowed", "reviewer answers"]);
+  });
+
   test("rule 11: the rights are back, and an earlier process is pending once a claim has said so", async () => {
     const bench = await held();
     bench.program.signInAgain(FEWER);
