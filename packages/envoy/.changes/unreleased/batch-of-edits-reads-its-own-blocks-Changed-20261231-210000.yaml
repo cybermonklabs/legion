@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A batch of document edits works on the blocks that its operations change. Until now each operation
+  copied, checked and searched the whole document, so a batch of 201 operations on a long document
+  took many seconds and held the document for that time; it now takes about as long as a few edits
+  do. An operation that writes whole blocks (`insert`, and a `replace` whose text is blocks), `move`
+  and `retype` still read or copy the whole document. What a batch writes and what it refuses stay
+  the same.
+time: 2026-12-31T21:00:00Z
+custom:
+    Issue: batch-of-edits-reads-its-own-blocks
