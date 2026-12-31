@@ -622,14 +622,19 @@ test("tree-whole-post: a post that names a session and is broken off for more th
   await page.keyboard.press("Enter");
   const field = page.locator("[data-tree-line] textarea");
   await expect(field).toBeFocused();
-  await page.keyboard.type("@Architect Ship it only");
+  await page.keyboard.type("@Architect");
+  await expect(page.getByRole("option", { name: /^Architect\b/u }).first()).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(field, "Enter took the session from the list").toHaveValue(
+    /^\[@Architect\]\(dispatch:\/\/\S+\)$/u
+  );
+  await page.keyboard.type(" Ship it only");
+  const half = await field.inputValue();
   await page.waitForTimeout(11_000);
   expect(await postEvents(key), "the pause sent half of the post").toEqual([seeded]);
 
   await page.reload();
-  await expect(field, "the words are still there after the reload").toHaveValue(
-    "@Architect Ship it only"
-  );
+  await expect(field, "the words are still there after the reload").toHaveValue(half);
   await expect(field).toBeFocused();
   await page.keyboard.type(" if the gate holds.");
   await page.keyboard.press("Enter");
@@ -638,7 +643,7 @@ test("tree-whole-post: a post that names a session and is broken off for more th
     .toEqual([
       seeded,
       {
-        body: "@Architect Ship it only if the gate holds.",
+        body: `${half} if the gate holds.`,
         told: [`session:${sessionIds.planner}`],
         type: "comment.created",
       },
