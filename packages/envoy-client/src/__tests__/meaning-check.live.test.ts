@@ -176,7 +176,7 @@ describe.skipIf(!dispatchStackEnabled)(
       model.answerAtOnce();
       const { artifact } = await asPerson<{ artifact: { id: string; slug: string } }>(
         "POST",
-        "/api/v1/projects/DOCS/artifacts",
+        "/api/v2/projects/DOCS/artifacts",
         { name: "billing.md", content: "# Billing\n\nHow billing asks a bank again.\n" }
       );
       await untilTheQuestionFinds("DOCS", (owner) => owner.artifact_id === artifact.id);

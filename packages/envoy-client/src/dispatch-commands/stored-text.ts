@@ -24,15 +24,19 @@ const MARKDOWN_ROUND_TRIP = "POST /api/v2/markdown-round-trips";
 const FILE_ROUND_TRIP = "POST /api/v2/markdown-file-round-trips";
 
 export function storedTextCheckFailed(failed: Extract<StoredTextCheck, { kind: "failed" }>): Error {
+  const { error } = failed;
+  const refused = dispatchAnswered(error, 401) || dispatchAnswered(error, 403);
   const again =
-    failed.error instanceof DispatchAnswerNotKeptError
+    error instanceof DispatchAnswerNotKeptError
       ? "Send the upload again, which asks it under a new key."
-      : dispatchAnswered(failed.error, 401) || dispatchAnswered(failed.error, 403)
-        ? "Dispatch refused this session's credential, so each upload is refused until that credential changes."
-        : "Send the upload again once that call is answered.";
+      : refused && error.code === "BROKER_TOKEN_PROOF_INVALID"
+        ? "Send the upload again, which signs a new proof for the credential."
+        : refused
+          ? "Dispatch refused this session's credential, so each upload is refused until that credential changes."
+          : "Send the upload again once that call is answered.";
   return new Error(
     `Dispatch could not say how it would store this text, so nothing was uploaded: ${failed.failure}. ${again}`,
-    { cause: failed.error }
+    { cause: error }
   );
 }
 

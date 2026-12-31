@@ -216,6 +216,10 @@ export const MARKDOWN_DOCUMENT_MAX_BYTES = 1 << 20;
  */
 export const MARKDOWN_DOCUMENT_TOO_LARGE = `a markdown document is at most ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB; a larger file is stored as a binary artifact under another content type`;
 
+export const DOCUMENT_TOO_LARGE = "document too large to store";
+
+export const NO_ISSUE = "no issue ";
+
 /**
  * The response header that the markdown round trips (`POST /api/v1/markdown/round-trip`, `POST
  * /api/v1/markdown/file-round-trip`) put on their refusal of a text for the text alone, whatever

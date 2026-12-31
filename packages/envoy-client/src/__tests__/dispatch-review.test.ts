@@ -81,16 +81,6 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
       return Response.json(ISSUE);
     }
-    const projectRoute = /^\/api\/v1\/projects\/CORE\/artifacts\/([^/]+)$/.exec(pathname);
-    if (projectRoute !== null && request.method === "GET") {
-      const reference = decodeURIComponent(projectRoute[1] ?? "");
-      return reference === NOTES.slug || reference === NOTES.name
-        ? Response.json(NOTES)
-        : Response.json(
-            { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" },
-            { status: 404 }
-          );
-    }
     if (pathname === "/api/v2/projects/CORE/artifacts" && request.method === "GET") {
       const search = new URL(request.url).searchParams;
       const reference = search.get("reference");
@@ -288,18 +278,11 @@ describe("dispatch review", () => {
   });
 
   test.each([
-    ["slug", "notes-md", ["GET /api/v1/projects/CORE/artifacts/notes-md"]],
-    [
-      "id",
-      "01234567-0000-4000-8000-00000000000b",
-      [
-        "GET /api/v1/projects/CORE/artifacts/01234567-0000-4000-8000-00000000000b",
-        "GET /api/v2/projects/CORE/artifacts",
-      ],
-    ],
+    ["slug", "notes-md"],
+    ["id", "01234567-0000-4000-8000-00000000000b"],
   ])(
     "an approval of a project document named by its %s goes to that document's reviews",
-    async (_by, reference, reads) => {
+    async (_by, reference) => {
       const { code, stdout, stderr } = await run([
         "review",
         "--project",
@@ -318,7 +301,7 @@ describe("dispatch review", () => {
         requests
           .filter((recorded) => recorded.method === "GET")
           .map(({ method, path }) => `${method} ${path}`)
-      ).toEqual(reads);
+      ).toEqual(["GET /api/v2/projects/CORE/artifacts"]);
       expect(posted()).toEqual([
         {
           path: "/api/v2/artifacts/01234567-0000-4000-8000-00000000000b/reviews",
