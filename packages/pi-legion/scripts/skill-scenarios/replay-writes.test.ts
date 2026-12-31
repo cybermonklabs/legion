@@ -568,7 +568,7 @@ test("the stand-in answers a Markdown round trip, an upload and a document's blo
 
 test("a document's blocks under /api/v2 are the capture of the same encoded address under /api/v1", async () => {
   const path = "/api/v1/artifacts/notes%2Fart/blocks";
-  const blocks = [{ id: "p-1", type: "paragraph" }];
+  const blocks = [{ id: "p-1", type: "paragraph", from: 1, to: 12 }];
   const document = {
     ...z
       .record(z.string(), z.unknown())
