@@ -26,6 +26,7 @@ type endRecorder struct {
 	saved  []savedEnd
 	asked  map[string]string
 	asking func()
+	unkept error
 	taken  map[string]bool
 	rests  []restingClaim
 	err    error
@@ -64,7 +65,7 @@ func (r *endRecorder) AskedForReport(_ context.Context, launch claim.TaskLaunch,
 	if r.asking != nil {
 		r.asking()
 	}
-	if err := still(); err != nil {
+	if err := errors.Join(still(), r.unkept); err != nil {
 		return false, err
 	}
 	r.mu.Lock()
