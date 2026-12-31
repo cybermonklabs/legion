@@ -389,6 +389,15 @@ const DRAWN_CONTROLS: Record<Kind, readonly string[]> = {
   thread: ["Priority", "Dismiss", "More"],
 };
 
+function drawnControls(kind: Kind, pointer: "finger" | "mouse", width: number): string[] {
+  if (width < 1024) return [...DRAWN_CONTROLS[kind]];
+  const inLine =
+    pointer === "finger"
+      ? DRAWN_CONTROLS[kind].filter((name) => name !== "Dismiss")
+      : DRAWN_CONTROLS[kind];
+  return [...inLine, "Hide"];
+}
+
 for (const pointer of ["mouse", "finger"] as const) {
   for (const size of STILL_WIDTHS) {
     // SLOW(>=2s): four items seeded, each opened at one width with one pointer.
@@ -419,9 +428,12 @@ for (const pointer of ["mouse", "finger"] as const) {
           for (const { height, name } of controls) {
             numbers[`${name} ${kind} ${size.width} ${pointer}`] = height;
           }
-          expect
-            .soft(controls, `${at}: the head's controls`)
-            .toEqual(DRAWN_CONTROLS[kind].map((name) => ({ height: HEAD_CONTROL[pointer], name })));
+          expect.soft(controls, `${at}: the head's controls`).toEqual(
+            drawnControls(kind, pointer, size.width).map((name) => ({
+              height: HEAD_CONTROL[pointer],
+              name,
+            }))
+          );
         }
       } finally {
         await context.close();
@@ -576,6 +588,59 @@ for (const { where, windows } of [
       });
     }
   }
+}
+
+for (const width of [1440, 1024] as const) {
+  // SLOW(>=2s): four items seeded, each opened at one width with a finger and the list hidden, then each control of its head tapped in each corner.
+  test(`with the list hidden at ${width} px a finger presses Previous, Next, the list's control and every other control of a card's head over 44 by 44 px, and no press area lies over another control`, async ({
+    browser,
+  }, testInfo) => {
+    const items = await seedItems();
+    const numbers: Record<string, number> = {};
+    const context = await asUser(browser, "alice", { hasTouch: true });
+    try {
+      const page = await context.newPage();
+      await page.setViewportSize({ height: 900, width });
+      for (const kind of KINDS) {
+        const at = `${width} px with the list hidden, a ${kind}`;
+        const card = await openItem(page, items[kind]);
+        const hide = card.getByRole("button", { exact: true, name: "Hide the list" });
+        if (await hide.isVisible()) await hide.tap();
+        await expect(
+          card.getByRole("button", { exact: true, name: "Show the list" }),
+          `${at}: the list's control`
+        ).toBeVisible();
+        await expect(card.locator("[data-inbox-previous]"), `${at}: Previous`).toBeVisible();
+        await expect(card.locator("[data-inbox-next]"), `${at}: Next`).toBeVisible();
+        await frames(page, 4);
+        expect
+          .soft(await takenFaces(card), `${at}: the faces another press area takes`)
+          .toEqual([]);
+        const controls = await pressAreas(card, HEAD_CONTROLS);
+        for (const { bottom, left, name, right, top } of controls) {
+          numbers[`${name} width ${kind} ${width}`] = right - left;
+          expect.soft(bottom - top, `${at}: the height ${name} takes`).toBeGreaterThanOrEqual(44);
+          expect.soft(right - left, `${at}: the width ${name} takes`).toBeGreaterThanOrEqual(44);
+        }
+        await countTaps(page);
+        for (const { bottom, left, right, top } of controls) {
+          for (const x of [left + CORNER_INSET, right - 1 - CORNER_INSET]) {
+            for (const y of [top + CORNER_INSET, bottom - 1 - CORNER_INSET])
+              await page.touchscreen.tap(x, y);
+          }
+        }
+        await expect
+          .soft(
+            card.locator('[data-taps="4"]'),
+            `${at}: the controls that took a tap ${CORNER_INSET} px inside each corner of their area`
+          )
+          .toHaveCount(controls.length);
+      }
+    } finally {
+      await context.close();
+      await recordNumbers(testInfo, numbers, "press");
+    }
+  });
 }
 
 // SLOW(>=2s): one question seeded and rewritten, then its card read at 390 px with a finger.
@@ -793,6 +858,7 @@ interface TitledHead {
 
 const ASSIGN_ROOM = 1024;
 const KIND_WORD_ROOM = 816;
+const PANE_SNOOZED_WORDS_ROOM = 1152;
 const SNOOZED_WORDS_ROOM = 576;
 const TIGHT_ROOM = 592;
 const UNSNOOZE_WORD_ROOM = 640;
@@ -1561,7 +1627,7 @@ async function readSnoozedHead(
 }
 
 for (const pointer of ["mouse", "finger"] as const) {
-  // SLOW(>=2s): one approval seeded, read at three widths with one pointer, then snoozed twice and read again.
+  // SLOW(>=2s): one approval seeded, read at four widths with one pointer, then snoozed twice and read again.
   test(`a snoozed approval with no priority keeps the one line and the height its head had, and draws the snooze's words only where the head has room for them, with a ${pointer}`, async ({
     browser,
   }) => {
@@ -1572,7 +1638,7 @@ for (const pointer of ["mouse", "finger"] as const) {
       const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
       try {
         const page = await context.newPage();
-        for (const width of [1024, 1440, 1920]) {
+        for (const width of [1024, 1440, 1920, 2560]) {
           await page.setViewportSize({ height: 900, width });
           const card = await openItem(page, approval, "/?assignee=everyone");
           await frames(page, 4);
@@ -1592,6 +1658,7 @@ for (const pointer of ["mouse", "finger"] as const) {
       [soon, /^Back in 1[23] hours$/u],
     ] as const) {
       await snoozeAsk(approval.row, until);
+      const drawnAt: number[] = [];
       await read(async (at, card) => {
         const place = `${at}, ${until === soon ? "until a time" : "until cleared"}`;
         const words = card.locator("[data-ask-card-head] [data-inbox-snoozed-until]");
@@ -1600,7 +1667,8 @@ for (const pointer of ["mouse", "finger"] as const) {
         expect.soft(lines, `${place}: the one line's height`).toEqual(before.get(at));
         expect.soft(lines[1], `${place}: no second line`).toBe(0);
         const space = await headSpace(card);
-        if (space >= SNOOZED_WORDS_ROOM) {
+        if (space >= PANE_SNOOZED_WORDS_ROOM) {
+          drawnAt.push(space);
           expect.soft(shown.join(), `${place}: the words drawn`).toMatch(whole);
         } else {
           expect.soft(shown, `${place}: the words drawn in a head of ${space} px`).toEqual([]);
@@ -1623,12 +1691,13 @@ for (const pointer of ["mouse", "finger"] as const) {
           .soft({ clear: line.clear, lines: line.lines }, `${place}: the controls`)
           .toEqual({ clear: [], lines: 1 });
       });
+      expect(drawnAt.length, `${until}: the widths whose head drew the words`).toBeGreaterThan(0);
     }
   });
 }
 
-// SLOW(>=2s): a question and a question the reader replied to seeded and snoozed, then each head read at two widths with a mouse and with a finger.
-test("beside Dismiss in the narrowest pane, and beside Pin in an issue's Threads tab reached from the Inbox for everyone where the head has room for Pin, the snoozed head of a Blocking question with no priority is one line, with Un-snooze as its icon", async ({
+// SLOW(>=2s): a question and a question the reader replied to seeded and snoozed, then each head read at three widths with a mouse and with a finger, and More opened where Dismiss can stand in it.
+test("beside Dismiss in the narrowest pane with a mouse and beside the More that holds Dismiss with a finger, and beside Pin in an issue's Threads tab reached from the Inbox for everyone where the head has room for Pin, the snoozed head of a Blocking question with no priority is one line, with Un-snooze as its icon", async ({
   browser,
 }) => {
   await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
@@ -1655,7 +1724,12 @@ test("beside Dismiss in the narrowest pane, and beside Pin in an issue's Threads
             ? await openInThreadsTabFromInbox(page, question)
             : await openItem(page, asked, "/?assignee=everyone");
         const head = card.locator("[data-ask-card-head]");
-        await expect(head.locator(control), `${at}: ${beside} on the line`).toBeVisible();
+        const inMore = beside === "Dismiss" && pointer === "finger";
+        if (inMore) {
+          await expect(head.locator(control), `${at}: Dismiss off the line`).toBeHidden();
+        } else {
+          await expect(head.locator(control), `${at}: ${beside} on the line`).toBeVisible();
+        }
         const back = head.getByRole("button", { name: /^Un-snooze INFRA-\d+/u });
         await expect(back, `${at}: Un-snooze`).toBeVisible();
         await frames(page, 4);
@@ -1688,6 +1762,17 @@ test("beside Dismiss in the narrowest pane, and beside Pin in an issue's Threads
           await expect
             .soft(back, `${at}: Un-snooze's tooltip`)
             .toHaveAttribute("title", /^Un-snooze INFRA-\d+/u);
+        }
+        if (beside === "Dismiss") {
+          const more = head.locator("[data-ask-more]");
+          await more.click();
+          const item = head.locator("[data-ask-more-menu] [data-more-dismiss]");
+          if (inMore) {
+            await expect.soft(item, `${at}: Dismiss in More`).toBeVisible();
+          } else {
+            await expect.soft(item, `${at}: no Dismiss in More`).toBeHidden();
+          }
+          await more.click();
         }
       }
     } finally {
