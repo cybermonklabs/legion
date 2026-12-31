@@ -262,13 +262,15 @@ type issueCollaboratorsV2 struct {
 
 type IssueDecisionsV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"open_questions"`
+	Include        []string `query:"include,comma" enum:"open_questions,entries"`
+	View           string   `query:"view" enum:"spec-marks"`
 }
 
 type IssueDecisionsV2 struct {
 	core.Page[displaymodel.Decision] `dispatch:"private"`
 	Document                         *string               `json:"document"`
 	OpenQuestions                    *[]displaymodel.AskV2 `json:"open_questions,omitempty"`
+	Entries                          *[]decisionEntry      `json:"entries,omitempty"`
 }
 
 type keepDecisionStateInput struct {

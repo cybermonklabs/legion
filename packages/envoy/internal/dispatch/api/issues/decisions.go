@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -77,8 +75,17 @@ func (s *Server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, who model.Actor, key string) {
-	ctx := r.Context()
-	answer := issueDecisions{Entries: []decisionEntry{}, Decisions: []displaymodel.Decision{}, OpenQuestions: []displaymodel.IssueAskRow{}}
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	entries, _, err := s.SpecMarkDecisions(r.Context(), who, key, reader)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, issueDecisions{Entries: entries, Decisions: []displaymodel.Decision{}, OpenQuestions: []displaymodel.IssueAskRow{}})
+}
+
+func (s *Server) SpecMarkDecisions(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader) ([]decisionEntry, []displaymodel.Decision, error) {
 	var refKey string
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select a.ref_key from artifacts a
@@ -86,32 +93,12 @@ func (s *Server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 	`, key).Scan(&refKey)
 	if errors.Is(err, pgx.ErrNoRows) {
-		core.WriteJSON(w, http.StatusOK, answer)
-		return
+		return []decisionEntry{}, []displaymodel.Decision{}, nil
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, nil, fmt.Errorf("read the address of the spec of %s: %w", key, err)
 	}
-	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
-	entries, _, err := s.decisionEntriesForSpec(ctx, who, key, reader, refKey)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader.Resolve()
-	prefix := refKey + "#"
-	for _, entry := range entries {
-		if entry.Kind != "agent" && (entry.AnswerState == nil || *entry.AnswerState != "answered") {
-			continue
-		}
-		if slices.ContainsFunc(entry.Shaped, func(link model.DecisionLink) bool {
-			return strings.HasPrefix(link.To.ID, prefix)
-		}) {
-			answer.Entries = append(answer.Entries, entry)
-		}
-	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	return s.decisionEntriesForSpec(ctx, who, key, reader, refKey)
 }
 
 // kept for one release: compat-objects

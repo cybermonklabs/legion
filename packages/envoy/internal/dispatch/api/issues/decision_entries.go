@@ -345,6 +345,9 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		read = append(read, entry)
 	}
 	entries = read
+	if specRefKey != "" {
+		entries = slices.DeleteFunc(entries, func(entry decisionEntry) bool { return !entry.shapedSpec(specRefKey) })
+	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].before(entries[j]) })
 	// kept for one release: compat-objects
 	decisions := []displaymodel.Decision{}
@@ -371,6 +374,15 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
 	}
 	return entries, decisions, nil
+}
+
+func (entry decisionEntry) shapedSpec(refKey string) bool {
+	if entry.Kind != "agent" && (entry.AnswerState == nil || *entry.AnswerState != asks.StateAnswered) {
+		return false
+	}
+	return slices.ContainsFunc(entry.Shaped, func(link model.DecisionLink) bool {
+		return strings.HasPrefix(link.To.ID, refKey+"#")
+	})
 }
 
 func (s *Server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *texttrees.Reader) (map[decisionEntryNode]core.BlockTreeSource, error) {

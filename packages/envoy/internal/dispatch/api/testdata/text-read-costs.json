@@ -2783,7 +2783,7 @@
       "round_trips": 6
     }
   },
-  "GET /api/v2/issues/{key}/decisions [open questions]": {
+  "GET /api/v2/issues/{key}/decisions [open questions and entries]": {
     "cold": {
       "statements": 22,
       "round_trips": 26
@@ -2793,7 +2793,7 @@
       "round_trips": 14
     }
   },
-  "GET /api/v2/issues/{key}/decisions [open questions] trees": {
+  "GET /api/v2/issues/{key}/decisions [open questions and entries] trees": {
     "cold": {
       "statements": 22,
       "round_trips": 26

@@ -422,6 +422,7 @@ func requireReservedSpecDecisions(t *testing.T, rig *testserver.LiveSocketRig, f
 		},
 		"/api/v2/issues/{key}/decisions": {
 			"open_questions[]": scopedNames("kq1"),
+			"entries[]":        scopedNames("kq1", "kq2", "kn1"),
 			"items[]":          scopedNames("kq2", "kn1"),
 		},
 	})
