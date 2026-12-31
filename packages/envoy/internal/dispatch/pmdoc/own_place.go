@@ -50,6 +50,7 @@ type PlaceFinder struct {
 	named  map[string]struct{}
 	spans  map[string][]BlockSpan
 	unread []Range
+	cells  []Range
 }
 
 // NewPlaceFinder reads the marks of rows in the document of text.
@@ -85,7 +86,9 @@ func (f *PlaceFinder) MarkedOutside(mark MarkRef, ranges []Range) bool {
 func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.blocksNamed(row.BlockID)) > 1 }
 
 // Find returns the own place of row, which is one of the finder's rows, or false where it has none.
-// The place is the first of these: the only place; of several, the one in the named block that contains the quote, where
+// All the marked text of the named block, or of the document where no such block stands, is the place where it stands in
+// several table cells and joined it is the quote. Words of one cell are never completed with those of another.
+// Else the place is the first of these: the only place; of several, the one in the named block that contains the quote, where
 // no second one there does; where no place contains the quote, all the marked text of the named block together, or of the
 // document where the row names no block that stands, or of the one textblock that holds it all.
 // Where marked text stands in two blocks of the named id, only the first of the three counts.
@@ -136,6 +139,9 @@ func (f *PlaceFinder) find(row PlaceRow) (candidatePlace, bool, error) {
 		return candidatePlace{}, false, nil
 	}
 	parts := markedParts(runs)
+	if place, whole, err := f.quotedWhole(row, runs, parts); err != nil || whole {
+		return place, whole, err
+	}
 	places, err := f.places(row.Quote, runs, parts)
 	if err != nil {
 		return candidatePlace{}, false, err
@@ -170,6 +176,50 @@ func (f *PlaceFinder) find(row PlaceRow) (candidatePlace, bool, error) {
 	}
 	place, err := f.together(runs, parts)
 	return candidatePlace{OwnPlace: place}, err == nil, err
+}
+
+func (f *PlaceFinder) quotedWhole(row PlaceRow, runs []MarkFound, parts []markedPart) (candidatePlace, bool, error) {
+	blocks := f.blocksNamed(row.BlockID)
+	if len(blocks) > 1 {
+		return candidatePlace{}, false, nil
+	}
+	if len(blocks) == 1 {
+		parts = slices.DeleteFunc(slices.Clone(parts), func(part markedPart) bool { return !overlap(part.Range, blocks[0].Content) })
+	}
+	if len(parts) < 2 || parts[0].run == parts[len(parts)-1].run || joinedText(parts) != row.Quote || !f.inSeveralCells(parts) {
+		return candidatePlace{}, false, nil
+	}
+	place, err := f.together(runs, parts)
+	return candidatePlace{OwnPlace: place, quoted: true}, err == nil, err
+}
+
+func (f *PlaceFinder) inSeveralCells(parts []markedPart) bool {
+	held := 0
+	for _, cell := range f.tableCells() {
+		if slices.ContainsFunc(parts, func(part markedPart) bool { return overlap(part.Range, cell) }) {
+			held++
+		}
+	}
+	return held > 1
+}
+
+func (f *PlaceFinder) crossesCells(place Range) bool {
+	return slices.ContainsFunc(f.tableCells(), func(cell Range) bool {
+		return overlap(cell, place) && (place.From < cell.From || cell.To < place.To)
+	})
+}
+
+func (f *PlaceFinder) tableCells() []Range {
+	if f.cells == nil {
+		f.cells = []Range{}
+		walk(f.text.doc, func(node *Node, _ []int, pos, end int) bool {
+			if node.Type == "table_cell" || node.Type == "table_header" {
+				f.cells = append(f.cells, Range{From: pos, To: end})
+			}
+			return true
+		})
+	}
+	return f.cells
 }
 
 type markedPart struct {
@@ -230,6 +280,9 @@ func (f *PlaceFinder) places(quote string, runs []MarkFound, parts []markedPart)
 		return nil, err
 	}
 	for _, stretch := range stretches {
+		if f.crossesCells(stretch.Range) {
+			continue
+		}
 		run := runs[parts[at[stretch.first]].run]
 		if run.Range.From <= stretch.From && stretch.To <= run.Range.To {
 			continue

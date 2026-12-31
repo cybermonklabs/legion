@@ -126,12 +126,16 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 }
 
 func readAnchored(tree *pmdoc.Node, kind MarkKind, id string) (Anchored, error) {
-	r, quote, found := pmdoc.FindMark(tree, string(kind), id)
+	row := pmdoc.PlaceRow{Mark: pmdoc.MarkRef{Type: string(kind), ID: id}}
+	place, found, err := pmdoc.NewPlaceFinder(pmdoc.NewQuoteFinder(tree), []pmdoc.PlaceRow{row}).Find(row)
+	if err != nil {
+		return Anchored{}, documentSchemaError(err)
+	}
 	if !found {
 		return Anchored{}, ErrAnchorMissing
 	}
-	block, err := blockNamedFor(tree, r)
-	return Anchored{Quote: anchorQuote(quote), BlockID: block}, err
+	block, err := blockNamedFor(tree, place.Range)
+	return Anchored{Quote: anchorQuote(place.Quote), BlockID: block}, err
 }
 
 func blockNamedFor(tree *pmdoc.Node, place pmdoc.Range) (string, error) {
