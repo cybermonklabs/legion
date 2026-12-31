@@ -31,6 +31,7 @@ export interface LongSessionWindows {
 export const SHORT_WINDOWS: LongSessionWindows = {
   sendWindowMs: 2_000,
   sendIntervalMs: 25,
+  stopWatchMs: 500,
   fillToMinSends: true,
 };
 
