@@ -31,7 +31,7 @@ func (d *decider) taskEvidence() error {
 	var acceptances []Record
 	for _, deciding := range decided.Basis.Reports {
 		task := w.Plan.TaskByKey(deciding.Task)
-		if task == nil {
+		if task == nil || !task.Checking() {
 			continue
 		}
 		a := w.Attempt(deciding.Attempt)
@@ -47,9 +47,9 @@ func (d *decider) taskEvidence() error {
 			}
 			continue
 		}
-		if !attester(*task) {
-			continue
-		}
+		// Any other checking report the gate counted is refused where its attempt was made for
+		// another role or type, did not attest the work its task attests now, or names another pull
+		// request; only an attester's report counts, as an attestation.
 		role := cmp.Or(task.Role, task.Type)
 		unattested := d.unattestedWhenMade(a, *task)
 		switch {
@@ -61,7 +61,7 @@ func (d *decider) taskEvidence() error {
 		case elsewhere != nil:
 			d.miss(KindAttestation, "task %s (%s): report %s names %s#%d, not #%d", task.ID, role, deciding.Receipt,
 				elsewhere.Repository, elsewhere.Number, d.pr.Number)
-		default:
+		case attester(*task):
 			record.Kind, record.Detail = KindAttestation, "task "+task.ID+" ("+role+") attests "+strings.Join(task.Attests, ", ")+": pass"
 			d.count(record)
 		}

@@ -21,7 +21,7 @@ An entry does not change the merge window's approval settings.
 `GET /api/v2/verification?repo=<owner/name>&number=<n>` answers Dispatch verification's decision for a pull request at the head that Dispatch stores for it, and `dispatch verification --repo <owner/name> --pr <n>` prints it.
 Dispatch makes the decision for each read and stores it nowhere, so its `revision` is 0.
 Each read of a decision is its own statement, so one answer can join records read at two moments, such as a pass read before it was retracted and an acceptance read after it arrived.
-The route stores nothing, so its next read decides again; a writer that stores or posts a decision must decide again in one transaction.
+The route stores nothing, so its next read decides again; a writer that stores or posts a decision must decide again with its database reads in one transaction that holds one snapshot (`REPEATABLE READ` or `SERIALIZABLE`; at `READ COMMITTED` each statement takes its own). The listener's CI record, read from its bucket, stays outside that snapshot.
 The setting `DISPATCH_VERIFICATION` turns the route on: `on` serves it, and while the setting is unset, empty or `off` the route answers `404 FEATURE_OFF` and reads no pull request, check or workflow record.
 Any other value refuses startup.
 The Dispatch component renders `DISPATCH_VERIFICATION=on` from its `verification` input.
@@ -42,9 +42,9 @@ On a Legion pull request the issue's design gate must also be open.
 Under a plan of steps, each task that the pull request carries must hold a passing attestation record at the head from each of its attesters, and the daemon's acceptance step record must accept the head.
 Under a task plan, the decision reads the task evidence that the merge gate reads, with no carry, so a task's report counts only at the head.
 Only a testing or review task attests: its report counts as an attestation, and an acceptance task's report as the acceptance.
-A report counts only where the merge gate counts it and its attempt was made for the role and type that its task has now.
-A testing or review report counts only where its attempt had as attested inputs the work that its task attests now, and only where neither the report nor its launch names another pull request.
-An acceptance task's report counts only where neither it nor its launch names another pull request, and, where neither names one, only where its attempt took the attempt of the work that binds this pull request as an input, directly or through the attempts it took, when it was made: a later plan edit gives it no new work.
+A report counts only where the merge gate counts it.
+A checking task's report other than an acceptance is missing where its attempt was made for another role or type than its task has now, where the attempt did not have as attested inputs the work that its task attests now, or where the report or its launch names another pull request.
+An acceptance task's report counts only where its attempt was made for its task's role and type and neither it nor its launch names another pull request, and, where neither names one, only where its attempt took the attempt of the work that binds this pull request as an input, directly or through the attempts it took, when it was made: a later plan edit gives it no new work.
 A work task that no testing or review task of the plan attests is missing, even where the plan's group needs no independent pass, and the pull request needs an acceptance task's report at the head, even where the plan has no acceptance task.
 On any other pull request, the assignee's acceptance step record must accept the head.
 
