@@ -440,7 +440,7 @@ func (r *personHandoverRig) mintPersonalToken(name string, scopes ...string) str
 		Token  string   `json:"token"`
 		Scopes []string `json:"scopes"`
 	}
-	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v1/me/agent-tokens",
+	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": name, "scopes": scopes}, &minted)
 	if minted.Token == "" || !slices.Equal(minted.Scopes, scopes) {
 		r.t.Fatalf("Dispatch minted the person's token %q holding %v; want a token holding %v", name, minted.Scopes, scopes)

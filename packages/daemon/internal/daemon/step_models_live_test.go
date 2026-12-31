@@ -982,7 +982,7 @@ func (r *stepModelsLive) mintReader() {
 	var minted struct {
 		Token string `json:"token"`
 	}
-	r.dispatch.user(http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "step-models-reader"}, http.StatusCreated, &minted)
+	r.dispatch.user(http.MethodPost, "/api/v2/me/agent-tokens", map[string]string{"name": "step-models-reader"}, http.StatusCreated, &minted)
 	if minted.Token == "" {
 		r.t.Fatal("Dispatch minted the person a personal token with no plaintext")
 	}
