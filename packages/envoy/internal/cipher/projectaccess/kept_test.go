@@ -201,11 +201,12 @@ func TestAKeptFullServesTwoHoursIntoADispatchOutage(t *testing.T) {
 	first.kindOf(t, keptAda, projectaccess.MemberFull, "before the outage")
 	first.kindOf(t, keptBob, projectaccess.MemberRestricted, "before the outage")
 	asOf := keptKind(t, st, keptAda, projectaccess.MemberFull, "the last full answer")
+	keptKind(t, st, keptBob, projectaccess.MemberRestricted, "the last restricted answer")
 	dispatch.SetDown(true)
 
 	second := keepingClientOf(dispatch, openStore(t, url))
 	second.clock.advance(asOf.Sub(second.clock.read()) + 2*time.Hour)
-	second.kindOf(t, keptAda, projectaccess.MemberFull, "two hours into the outage at a fresh process")
+	second.kindOf(t, keptAda, projectaccess.MemberFull, "two hours into the outage at a fresh client")
 	second.refused(t, keptBob, "two hours into the outage with a saved restricted answer")
 	second.refused(t, keptDave, "two hours into the outage with no saved answer")
 
@@ -213,9 +214,12 @@ func TestAKeptFullServesTwoHoursIntoADispatchOutage(t *testing.T) {
 	dispatch.SetMemberKind(keptAda, projectaccess.MemberRestricted)
 	second.clock.advance(projectaccess.CacheTTL)
 	second.kindOf(t, keptAda, projectaccess.MemberRestricted, "after Dispatch answers again")
+	demotedAsOf := keptKind(t, st, keptAda, projectaccess.MemberRestricted, "the live demotion")
+	if !demotedAsOf.After(asOf) {
+		t.Fatalf("the saved demotion rests on %v, want later than the former full answer at %v", demotedAsOf, asOf)
+	}
 	dispatch.SetDown(true)
-	second.clock.advance(projectaccess.CacheTTL)
-	second.refused(t, keptAda, "during the next outage, after a live demotion")
+	keepingClientOf(dispatch, openStore(t, url)).refused(t, keptAda, "at a fresh client during the next outage, after the stored demotion")
 }
 
 func TestTheKeptKindSurvivesARestart(t *testing.T) {
