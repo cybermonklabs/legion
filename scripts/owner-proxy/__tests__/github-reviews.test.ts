@@ -28,7 +28,7 @@ const decisionId = "8416cb2d-428a-45a6-b588-d1ca72f5f1f3";
 const created = "2026-01-02T10:05:00Z";
 const requested = "2026-01-04T10:05:00Z";
 const updated = "2026-01-06T10:05:00Z";
-const config = (() => {
+function reviewConfig() {
   const directory = mkdtempSync(join(tmpdir(), "review-config-"));
   const configPath = join(directory, "owner-proxy.yaml");
   try {
@@ -51,7 +51,9 @@ const config = (() => {
   } finally {
     rmSync(directory, { recursive: true });
   }
-})();
+}
+
+const config = reviewConfig();
 const projects = new Map([
   [repository, "WORK"],
   ["example/disabled", "COLD"],
@@ -656,7 +658,7 @@ async function makePackets(
     [`${path}/reviews?per_page=100`]: [],
     [`${path}/comments?per_page=100`]: [],
   });
-  const directory = await prepareReviewPackets(work, config, {
+  const directory = await prepareReviewPackets(work, reviewConfig(), {
     read,
     dispatch: async (_config, request) => {
       expect(request).toBe(`/api/v1/asks/${decisionId}`);

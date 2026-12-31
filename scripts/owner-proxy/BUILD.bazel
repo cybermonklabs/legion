@@ -1,6 +1,8 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
+_WIRE_MATRIX = "__tests__/github-wire-wake-matrix.test.ts"
+
 _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
@@ -20,11 +22,30 @@ _CHECK_DATA = glob(["**"]) + [
 bun_test(
     name = "bun_test",
     size = "small",
-    srcs = glob(["**/*.test.ts"]),
+    srcs = glob(["**/*.test.ts"], exclude = [_WIRE_MATRIX]),
     bun_args = [
         "--preload",
         "./scripts/owner-proxy/test-environment.ts",
         "scripts/owner-proxy/",
+    ],
+    data = _DATA,
+    directory = "",
+    env = {"OWNER_PROXY_TEST_UNRECOGNIZED": "fixture-unknown"},
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_github_wire",
+    size = "enormous",
+    timeout = "eternal",
+    srcs = [_WIRE_MATRIX],
+    bun_args = [
+        "--preload",
+        "./scripts/owner-proxy/test-environment.ts",
+        "--concurrent",
+        "--max-concurrency",
+        "6",
+        "scripts/owner-proxy/" + _WIRE_MATRIX,
     ],
     data = _DATA,
     directory = "",

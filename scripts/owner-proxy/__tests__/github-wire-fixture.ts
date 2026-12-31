@@ -111,7 +111,7 @@ export function githubFailureRead(input: string) {
 export function namesGitHubFailureRead(message: string, input: string) {
   const read = githubFailureRead(input).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const prefix = new URL(input, api).origin === api ? "(?:https://api\\.github\\.com)?" : "";
-  return new RegExp(`(?:^|[\\s"'(])${prefix}${read}(?=$|[\\s"'),]|[:.] )`).test(message);
+  return new RegExp(`(?:^|[\\s"'(])${prefix}${read}(?=$|\\s|[:.] |["')](?:\\s|$))`).test(message);
 }
 
 export function githubSourceEpisodeKey(kind: string, input: string, item?: string) {
@@ -465,7 +465,9 @@ export function verifyGitHubMatrixEvidence(
   for (const { outcome, shape, path } of rows) {
     if (
       outcome === "observed" &&
-      (!shape || !expected.includes(shape) || !githubWirePaths(shape).some((allowed) => allowed === path))
+      (!shape ||
+        !expected.includes(shape) ||
+        !githubWirePaths(shape).some((allowed) => allowed === path))
     ) {
       problems.push(`Unexpected observed GitHub wire cell ${path} ${shape}`);
     }
@@ -511,8 +513,7 @@ export function verifyGitHubWireFiles(trace: string, evidence: string) {
 
 function verifyGitHubWireInventory(table: GitHubWireTable) {
   const added = Object.keys(table).filter((route) => !known.has(route));
-  if (added.length)
-    throw new Error(`Unexpected emitted GitHub wire queries:\n${added.join("\n")}`);
+  if (added.length) throw new Error(`Unexpected emitted GitHub wire queries:\n${added.join("\n")}`);
   verifyGitHubFaultCoverage(table, [...known].sort());
 }
 

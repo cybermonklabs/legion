@@ -496,9 +496,13 @@ test("named review history observes only pages actually decoded after resuming a
     expect(first.item).toBeNull();
     expect(first.continuation).toMatchObject({ page: 2 });
     expect(observed.splice(0)).toEqual([
-      { path: pullPath },
-      { path: historyPath },
-      { path: nextPage, error: expect.stringMatching(/example\/unmapped#23.*deadline/i) },
+      { item: firstItem, path: pullPath },
+      { item: firstItem, path: historyPath },
+      {
+        item: firstItem,
+        path: nextPage,
+        error: expect.stringMatching(/example\/unmapped#23.*deadline/i),
+      },
     ]);
     resume();
     const next = routedRead({ [pullPath]: pull, [nextPage]: [{ event: "labeled" }] });
@@ -508,7 +512,10 @@ test("named review history observes only pages actually decoded after resuming a
       records: async () => [],
     }).readGitHubEvent(active, delivery, first.continuation);
     expect(resumed.item).toMatchObject({ item: firstItem, arrived: requested });
-    expect(observed).toEqual([{ path: pullPath }, { path: nextPage }]);
+    expect(observed).toEqual([
+      { item: firstItem, path: pullPath },
+      { item: firstItem, path: nextPage },
+    ]);
   });
 });
 

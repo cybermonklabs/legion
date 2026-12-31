@@ -27,7 +27,7 @@ import { type GitHubRead, GitHubReadError } from "./transport.ts";
 
 class PacketDeadline extends Error {
   constructor(readonly path: string) {
-    super(`GitHub packet read deadline at ${path}. The next attempt will resume the packet.`);
+    super(`GitHub packet read deadline at ${path}. Work will resume.`);
   }
 }
 

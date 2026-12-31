@@ -1,4 +1,4 @@
-import { asObject, field } from "../../lib/json.ts";
+import { field } from "../../lib/json.ts";
 import {
   type ProjectAmbiguities,
   type ProjectIndex,
@@ -19,43 +19,46 @@ import {
   type RepositoryProgress,
   readWaitingRepository,
   repositoryProgress,
+  resumeRepository,
 } from "./waiting-repository.ts";
 
 type ScanProgress = {
-  version: 1;
+  version: 2;
   scope: string;
-  target: number;
-  repository: RepositoryProgress;
-  unread: string[];
+  repositories: (RepositoryProgress | null)[];
   population: number;
 };
 
 function scanProgress(scope: string, targets: number, value: unknown): ScanProgress {
+  const progress: ScanProgress = {
+    version: 2,
+    scope,
+    repositories: Array.from({ length: targets }, repositoryProgress),
+    population: 0,
+  };
+  const version = field(value, "version");
+  const population = field(value, "population");
+  if (field(value, "scope") !== scope || typeof population !== "number") return progress;
+  const repositories = field(value, "repositories");
+  if (version === 2 && Array.isArray(repositories) && repositories.length === targets) {
+    return structuredClone(value as ScanProgress);
+  }
   const target = field(value, "target");
-  const repository = field(value, "repository");
   if (
-    field(value, "version") === 1 &&
-    field(value, "scope") === scope &&
+    version === 1 &&
     typeof target === "number" &&
     Number.isSafeInteger(target) &&
     target >= 0 &&
-    target < targets &&
-    asObject(field(repository, "cursor")) &&
-    Array.isArray(field(repository, "seen")) &&
-    Array.isArray(field(repository, "runs")) &&
-    Array.isArray(field(value, "unread")) &&
-    typeof field(value, "population") === "number"
+    target < targets
   ) {
-    return structuredClone(value as ScanProgress);
+    const repository = resumeRepository(structuredClone(field(value, "repository")));
+    if (repository) {
+      progress.repositories.fill(null, 0, target);
+      progress.repositories[target] = repository;
+      progress.population = population;
+    }
   }
-  return {
-    version: 1,
-    scope,
-    target: 0,
-    repository: repositoryProgress(),
-    unread: [],
-    population: 0,
-  };
+  return progress;
 }
 
 export function createDeploymentSource(
@@ -82,11 +85,13 @@ export function createDeploymentSource(
       const scopedRead = boundedGitHubSourceRead(read, remainingMs);
       let deadlineFailure: string | undefined;
       try {
-        for (const { repository, project } of targets.slice(progress.target)) {
+        for (const [index, { repository, project }] of targets.entries()) {
+          const checkpoint = progress.repositories[index];
+          if (!checkpoint) continue;
           const api = new DeploymentReads(scope.config, repository, scopedRead);
-          await readWaitingRepository(api, scope, project, progress.repository, scan, clock);
-          progress.repository = repositoryProgress();
-          progress.target += 1;
+          if (await readWaitingRepository(api, scope, project, checkpoint, scan, clock)) {
+            progress.repositories[index] = null;
+          }
         }
         scan.paused = undefined;
       } catch (error) {
@@ -95,11 +100,10 @@ export function createDeploymentSource(
           deadlineFailure = `${scan.paused}: ${error.message}`;
       }
       const { paused } = scan;
-      progress.unread = [...new Set([...progress.unread, ...failures])];
-      const unread = paused
-        ? [...progress.unread, deadlineFailure ?? `Wake deadline reached before reading ${paused}`]
-        : progress.unread;
       if (deadlineFailure) failures.push(deadlineFailure);
+      const unread = [...new Set(failures)];
+      if (paused && !deadlineFailure) unread.push(`Wake deadline reached before reading ${paused}`);
+      const incomplete = progress.repositories.some((checkpoint) => checkpoint !== null);
       const population = progress.population + items.size;
       progress.population = population;
       return {
@@ -112,7 +116,7 @@ export function createDeploymentSource(
           partial: {
             unread,
             ...(failures.length > 0 && { failures }),
-            ...(paused && { continuation: progress }),
+            ...(incomplete && { continuation: progress }),
           },
         }),
         ...(Object.keys(gateErrors).length > 0 && { gate_errors: gateErrors }),

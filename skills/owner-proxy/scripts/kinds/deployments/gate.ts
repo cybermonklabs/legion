@@ -96,21 +96,24 @@ export async function gateProof(
         `/deployments?${query}`,
         progress.deploymentPage,
         (body) => {
+          const pageIds = new Set<number>();
           for (const deployment of rows(body, "deployments")) {
             const id = positiveId(deployment.id);
             if (
               !id ||
               deployment.sha !== run.head ||
               deployment.environment !== environment.name ||
-              progress.seenDeployments.includes(id)
+              progress.seenDeployments.includes(id) ||
+              pageIds.has(id)
             ) {
               throw new Error(
                 "GitHub returned an invalid or repeated deployment for the commit and environment"
               );
             }
-            progress.seenDeployments.push(id);
-            progress.deployments.push(id);
+            pageIds.add(id);
           }
+          progress.seenDeployments.push(...pageIds);
+          progress.deployments.push(...pageIds);
         }
       );
     }
@@ -157,9 +160,12 @@ export async function gateProof(
       ) {
         throw new Error("GitHub did not enumerate all jobs");
       }
-      progress.jobTotal = total;
       const jobs = rows(field(body, "jobs"), "jobs");
-      progress.jobsListed += jobs.length;
+      const listed = progress.jobsListed + jobs.length;
+      if (next === null && listed !== total)
+        throw new Error(`GitHub returned ${listed} of ${total} jobs`);
+      progress.jobTotal = total;
+      progress.jobsListed = listed;
       for (const job of jobs) {
         const id = positiveId(job.id);
         const name = stringField(job, "name");
@@ -176,8 +182,6 @@ export async function gateProof(
         const arrived = job.status === "waiting" ? (progress.links[id] ?? undefined) : undefined;
         if (progress.matches.length < 2) progress.matches.push({ id, name, arrived });
       }
-      if (next === null && progress.jobsListed !== total)
-        throw new Error(`GitHub returned ${progress.jobsListed} of ${total} jobs`);
     });
   }
   if (progress.jobsListed !== progress.jobTotal) {

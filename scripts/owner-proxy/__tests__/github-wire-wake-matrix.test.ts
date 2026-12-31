@@ -13,12 +13,7 @@ import {
   recordGitHubWireRequest,
 } from "./github-wire-fixture.ts";
 import inventory from "./github-wire-inventory.json";
-import {
-  type Case,
-  faultKinds,
-  route,
-  type WakePath,
-} from "./github-wire-matrix-cases.ts";
+import { type Case, faultKinds, route, type WakePath } from "./github-wire-matrix-cases.ts";
 import { definitiveDeploymentProfile, deploymentCases } from "./github-wire-matrix-deployments.ts";
 import { reviewCases } from "./github-wire-matrix-reviews.ts";
 import {
@@ -134,6 +129,7 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
     outcome: "failed",
   };
   const problems: string[] = [];
+  const errors: unknown[] = [];
   let fixture: GithubWireWakeDriver | undefined;
   let observedFault: GithubWireTrace | undefined;
   try {
@@ -297,7 +293,10 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
       );
     }
     if (unaffected?.terminal) {
-      if (sibling || latestItem(await driver.ledger(), profile.sibling)?.id !== unaffected.terminal.id)
+      if (
+        sibling ||
+        latestItem(await driver.ledger(), profile.sibling)?.id !== unaffected.terminal.id
+      )
         problems.push("The next wake reopened the unaffected sibling's definitive verdict");
       else evidence.siblingSealed = true;
     } else if (!sibling) {
@@ -361,93 +360,100 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
     expect(problems).toEqual([]);
   } catch (error) {
     evidence.error = String(error);
-    throw error;
+    errors.push(error);
+  }
+  evidence.problems = problems;
+  if (fixture) {
+    try {
+      const trace = fixture.trace();
+      for (const { url } of trace) recordGitHubWireRequest(url);
+      assertGitHubWireRequests();
+      if (observedFault) {
+        recordGitHubFault(observedFault.url, fault);
+        evidence.outcome = "observed";
+      } else evidence.trace = trace.map(traceEvidence);
+    } catch (error) {
+      evidence.wireError = String(error);
+      errors.push(error);
+    }
+  }
+  try {
+    emitGitHubWireEvidence(evidence);
   } finally {
-    evidence.problems = problems;
-    if (fixture) {
-      try {
-        const trace = fixture.trace();
-        for (const { url } of trace) recordGitHubWireRequest(url);
-        if (observedFault) {
-          recordGitHubFault(observedFault.url, fault);
-          evidence.outcome = "observed";
-        } else evidence.trace = trace.map(traceEvidence);
-      } catch (error) {
-        evidence.outcome = "failed";
-        evidence.wireError = String(error);
-        throw error;
-      } finally {
-        try {
-          assertGitHubWireRequests();
-        } finally {
-          emitGitHubWireEvidence(evidence);
-          await fixture.close();
-        }
-      }
-    } else emitGitHubWireEvidence(evidence);
+    await fixture?.close();
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) {
+    throw new AggregateError(errors, errors.map(String).join("\n"));
   }
 }
 
-test("a failed deployment comparison never replays an independently proven rejection", async () => {
-  const profile = await definitiveDeploymentProfile();
-  const driver = await createGithubWireWakeDriver({
-    ...profile.options,
-    routes: [...profile.responses].map(([url, reply]) => route(url, reply)),
-  });
-  try {
-    const wake = await driver.wake();
-    expect(wake.exitCode, wake.stdout + wake.stderr).toBe(0);
-    const work = wake.work.find(({ item }) => item === profile.item);
-    if (!work) throw new Error(`The periodic wake did not queue ${profile.item}`);
+test(
+  "a failed deployment comparison never replays an independently proven rejection",
+  async () => {
+    const profile = await definitiveDeploymentProfile();
+    const driver = await createGithubWireWakeDriver({
+      ...profile.options,
+      routes: [...profile.responses].map(([url, reply]) => route(url, reply)),
+    });
+    try {
+      const wake = await driver.wake();
+      expect(wake.exitCode, wake.stdout + wake.stderr).toBe(0);
+      const work = wake.work.find(({ item }) => item === profile.item);
+      if (!work) throw new Error(`The periodic wake did not queue ${profile.item}`);
 
-    const failed = route(profile.failedComparison, { status: 503, fault: "503" });
-    driver.setRoute(failed);
-    const judge = await driver.judge(work);
-    const target = judge.trace.find(
-      ({ url, method, status, fault }) =>
-        method === "GET" && url === failed.url && status === 503 && fault === "503"
-    );
-    if (!target) throw new Error(`The judge did not send GET ${failed.url}`);
-    const rows = await driver.ledger();
-    expect(confirmedGitHubWireFailure(driver.receipts(), target, rows, profile)).toBeDefined();
-    expect(judge.terminal).toMatchObject({
-      type: "verdict",
-      verdict: "act",
-      action: "reject",
-      supersession: expect.arrayContaining([
-        expect.objectContaining({
-          item: "https://github.com/example/service/actions/runs/41#environment-5",
-          confirmation: "approved",
-        }),
-      ]),
-    });
-    const clean = profile.responses.get(profile.failedComparison);
-    if (!clean) throw new Error("Missing clean deployment comparison fixture");
-    driver.setRoute(route(profile.failedComparison, clean));
-    driver.advanceWall(60_000);
-    const next = await driver.wake();
-    expect(next.exitCode, next.stdout + next.stderr).toBe(0);
-    expect(next.work.some(({ item }) => item === profile.item)).toBe(false);
-    const replay = await driver.judge(work);
-    expect(replay.exitCode).toBe(1);
-    expect(replay.trace).toEqual([]);
-    expect(replay.stdout + replay.stderr).toContain("Item already has a judge or verdict");
-    const verdicts = (await driver.ledger()).filter(
-      ({ type, item }) => type === "verdict" && item === profile.item
-    );
-    expect(verdicts.map(({ id }) => id)).toEqual([judge.terminal?.id]);
-    emitGitHubWireEvidence({
-      outcome: "definitive-no-replay",
-      item: profile.item,
-      faultRequest: traceEvidence(target),
-      verdict: judge.terminal,
-      nextWake: next.run,
-      replay: replay.run,
-    });
-  } finally {
-    await driver.close();
-  }
-}, cliTestTimeoutMs);
+      const failed = route(profile.failedComparison, { status: 503, fault: "503" });
+      driver.setRoute(failed);
+      const judge = await driver.judge(work);
+      const target = judge.trace.find(
+        ({ url, method, status, fault }) =>
+          method === "GET" && url === failed.url && status === 503 && fault === "503"
+      );
+      if (!target) throw new Error(`The judge did not send GET ${failed.url}`);
+      const rows = await driver.ledger();
+      expect(confirmedGitHubWireFailure(driver.receipts(), target, rows, profile)).toBeDefined();
+      const verdict = judge.terminal;
+      if (!verdict) throw new Error(`The judge did not finish ${profile.item}`);
+      expect(verdict).toMatchObject({
+        type: "verdict",
+        verdict: "act",
+        action: "reject",
+        supersession: expect.arrayContaining([
+          expect.objectContaining({
+            item: "https://github.com/example/service/actions/runs/41#environment-5",
+            confirmation: "approved",
+          }),
+        ]),
+      });
+      const clean = profile.responses.get(profile.failedComparison);
+      if (!clean) throw new Error("Missing clean deployment comparison fixture");
+      driver.setRoute(route(profile.failedComparison, clean));
+      driver.advanceWall(60_000);
+      const next = await driver.wake();
+      expect(next.exitCode, next.stdout + next.stderr).toBe(0);
+      expect(next.work.some(({ item }) => item === profile.item)).toBe(false);
+      const replay = await driver.judge(work);
+      expect(replay.exitCode).toBe(1);
+      expect(replay.trace).toEqual([]);
+      expect(replay.stdout + replay.stderr).toContain("Item already has a judge or verdict");
+      const verdicts = (await driver.ledger()).filter(
+        ({ type, item }) => type === "verdict" && item === profile.item
+      );
+      expect(verdicts.map(({ id }) => id)).toEqual([verdict.id]);
+      emitGitHubWireEvidence({
+        outcome: "definitive-no-replay",
+        item: profile.item,
+        faultRequest: traceEvidence(target),
+        verdict,
+        nextWake: next.run,
+        replay: replay.run,
+      });
+    } finally {
+      await driver.close();
+    }
+  },
+  cliTestTimeoutMs
+);
 
 for (const scenario of cases) {
   const shape = canonicalGitHubWireRoute(scenario.url);
