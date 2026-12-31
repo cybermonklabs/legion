@@ -122,7 +122,7 @@ func (startup *startupState) startStoreLoops() {
 		runRoomSync := documentService.RegisterRoomSync(listenerHub)
 		runner.startJob(jobRoomSync, func() { runRoomSync(ctx) })
 	}
-	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx) })
+	runner.startJob(jobSchemaAdmission, func() { documentService.RunSchemaAdmission(ctx, boot.SchemaAdmissionInterval) })
 	runner.startJob(jobTermStatisticsRefresh, func() {
 		search.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, core.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
 	})
