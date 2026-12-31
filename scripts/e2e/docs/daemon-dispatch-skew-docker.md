@@ -137,7 +137,7 @@ The script's own deadline for that `docker rm`, 90 s, is longer than the 5.5 s o
 Bazel runs it as `//scripts:daemon_dispatch_skew_docker_test`.
 It checks:
 
-- a valid start: the container ID it prints, the local image with `--pull=never` and no pinned digest, the env file's record, the private copy of the password with mode 0600, the container's name recorded before `docker run`, `PGPASSWORD` as psql's only source of the password, no password in any Docker or `psql` argument, the recorded limits, bridge address, mount chains and `mountinfo`, and the 120 s bound of `docker run`;
+- a valid start: the container ID it prints, the local image with `--pull=never` and no pinned digest, every argument of the script's `docker run` forwarded unchanged with the image as its pinned tag, the env file's record, the private copy of the password with mode 0600, the container's name recorded before `docker run`, `PGPASSWORD` as psql's only source of the password, no password in any Docker or `psql` argument, the recorded limits, bridge address, mount chains and `mountinfo`, and the 120 s bound of `docker run`;
   then a removal that reaches Docker under its 60 s bound after it records the final kernel readings and the final sample, and that leaves no `psql` error file;
 
 - a `docker run` that fails, and one that hangs and ignores SIGTERM, which a stand-in `timeout` cuts to 1 s: both fail by name, the failed one after it recorded the container's name, and the hung one is not left running;
@@ -175,5 +175,5 @@ It checks:
   the readiness probe exits 2 for a server that does not answer, and exits 3 with the refusal, running no `psql`, without the private copy of the password.
 
 It runs its cases in parallel, each in its own fixture directory, and a case that stops before its last check fails.
-The test fails as UNKNOWN when it ran fewer than 90 cases or fewer than 312 checks passed.
+The test fails as UNKNOWN when it ran fewer than 90 cases or fewer than 313 checks passed.
 The unit test does not wait out the 300 s readiness deadline.

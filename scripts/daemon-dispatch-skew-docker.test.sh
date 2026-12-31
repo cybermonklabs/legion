@@ -261,6 +261,8 @@ case_valid_start() {
   check "$case_name: prints the container ID" "$(is "$output" "$id")"
   check "$case_name: starts the declared local image with --pull=never" "$(is "$(sed -n '1p;/^fixture\/postgres:pinned$/p' "$fix/run.args" | paste -sd ' ')" '--pull=never fixture/postgres:pinned')"
   check "$case_name: passes Docker no pinned digest" "$(is "$(holds "$image" "$fix/run.args")" 0)"
+  check "$case_name: forwards every argument to docker run, the image as its pinned tag" "$(is "$(<"$fix/run.args")" "$(printf '%s\n' --pull=never --detach --name "$name" --network bridge --cpus 2 --memory 2g --shm-size=1g \
+    --mount type=tmpfs,destination=/var/lib/postgresql --env-file "$envfile" fixture/postgres:pinned postgres -c fsync=off -c max_connections=1039)")"
   check "$case_name: records the env file's mode and form" "$(is "$(file_of ev/env-file.txt)" $'env_file_mode=600\nenv_file_form=one line POSTGRES_PASSWORD=<32 hexadecimal digits>')"
   check "$case_name: keeps a private copy of the password" "$(is "$(file_of priv/password)" "$password")"
   check "$case_name: keeps that copy readable by its user alone" "$(is "$(stat -c %a "$fix/priv/password")" 600)"
@@ -843,8 +845,8 @@ for ((n = 1; n <= queued; n++)); do
     FAIL=$((FAIL + 1))
   fi
 done
-if ((queued < 90 || PASS < 312)); then
-  echo "UNKNOWN: $queued cases and $PASS passing checks; the fixture holds 90 cases and at least 312 checks" >&2
+if ((queued < 90 || PASS < 313)); then
+  echo "UNKNOWN: $queued cases and $PASS passing checks; the fixture holds 90 cases and at least 313 checks" >&2
   FAIL=$((FAIL + 1))
 fi
 summary 'daemon-dispatch-skew-docker.sh limits, evidence and removal'
