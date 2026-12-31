@@ -1,0 +1,16 @@
+# nats-session-list-look-second-question-alone: a connection that shows at the first question and is away at the second one ends no look.
+# package: ./cmd/cipherd/
+# must fail: TestAShownConnectionEndsTheLookForAnotherList
+# must fail: TestPresentOrRenewedFirstListBlocksAReplacement/on/the-first-is-connected-at-the-first-question-alone/tcp
+# must fail: TestPresentOrRenewedFirstListBlocksAReplacement/on/the-first-is-connected-at-the-first-question-alone/websocket
+--- a/packages/envoy/cmd/cipherd/connection_cut.go
++++ b/packages/envoy/cmd/cipherd/connection_cut.go
+@@ -130,7 +130,7 @@
+ 	}
+ 	present, absent := map[string]bool{}, map[question][]string{}
+ 	for _, reply := range report.Replies {
+-		if reply.Present {
++		if reply.Present && reply.Question == int(sessionlist.Second) {
+ 			present[reply.Look] = true
+ 			continue
+ 		}

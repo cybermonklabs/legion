@@ -276,7 +276,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			var planMarkdown, planID, planArtifact string
 			currentWorkflow := func() workflowstore.TaskWorkflow {
 				t.Helper()
-				return heldTaskWorkflow(t, contract, f.TaskWorkflowRig)
+				return f.HeldWorkflow(t, contract)
 			}
 			planWrite := f.RequireMounted(t, http.MethodPut, "/issues/{key}/plans/{id}")
 			launchConfirm := f.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/launches/{number}")
@@ -1320,13 +1320,14 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					if want != http.StatusOK {
 						return
 					}
+					contract.Hold(t, launchConfirm, response)
 					if confirmed := apitest.DecodeBody[report.Confirmation](t, response); confirmed.Placement == nil ||
 						confirmed.Placement.Revision != head || confirmed.Placement.PullRequest != pull {
 						t.Fatalf("the %s's launch %d has placement %+v, want #%d at %s", tc.relaunch, number, confirmed.Placement, pull, head)
 					}
 				}
 				if tc.relaunch != "" {
-					slots := f.Workflow(t).Tasks
+					slots := currentWorkflow().Tasks
 					at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == tc.relaunch && slot.Ready })
 					if at < 0 {
 						t.Fatalf("the joined sink at %s has no ready %s: %+v", joinHead, tc.relaunch, slots)
@@ -1385,13 +1386,13 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					}
 					if tc.relaunch != "" {
 						settle("publish the checks of the forward merge for the " + tc.relaunch)
-						if !apitest.TaskSlotIn(t, f.Workflow(t), relaunched.ID).LaunchReady {
+						if !apitest.TaskSlotIn(t, currentWorkflow(), relaunched.ID).LaunchReady {
 							t.Fatalf("the %s cannot launch at the forward merge %s on the joined approval", tc.relaunch, next)
 						}
 						apitest.WantStatus(t, "the daemon retires the "+tc.relaunch+"'s launch 1 at a handoff", f.Call(t, http.MethodDelete,
 							"/runs/"+relaunchedAttempt+"/launches/1", f.Daemon, nil), http.StatusOK)
 						settle("retire the " + tc.relaunch + "'s launch 1")
-						if !apitest.TaskSlotIn(t, f.Workflow(t), relaunched.ID).LaunchReady {
+						if !apitest.TaskSlotIn(t, currentWorkflow(), relaunched.ID).LaunchReady {
 							t.Fatalf("the %s cannot launch at the forward merge %s after its launch 1 retired", tc.relaunch, next)
 						}
 						launchAgain(2, joinPull, joinHead, http.StatusConflict)
