@@ -588,7 +588,7 @@ async function sendMarginAsk(user: UserEvent, question: string): Promise<HTMLEle
 
 test("the margin marks the words again and sends once more, under a key of its own, when the server refuses the anchor", async () => {
   const user = userEvent.setup();
-  const remarked: [string, string, string, RecordMarkPlacement | undefined][] = [];
+  const remarked: [string, string, string, RecordMarkPlacement | "apart" | undefined][] = [];
   const bridge = stubDocumentBridge(specArtifact.id, {
     remarkMark(markId, kind, quote, placement) {
       remarked.push([markId, kind, quote, placement]);

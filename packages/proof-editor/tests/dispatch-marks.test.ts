@@ -13,8 +13,8 @@ async function twoAsks() {
     schema.node("paragraph", null, [schema.text("The quick brown fox")]),
   ]);
   const { view, transactions } = viewDouble(EditorState.create({ doc, schema }));
-  const bob = createAskMark(view, { from: 5, to: 16 }, "user:bob");
-  const alice = createAskMark(view, { from: 11, to: 16 }, "user:alice");
+  const bob = createAskMark(view, [{ from: 5, to: 16 }], "user:bob");
+  const alice = createAskMark(view, [{ from: 11, to: 16 }], "user:alice");
   if (bob === null || alice === null)
     throw new Error("createAskMark refused a plain paragraph range");
   return { view, transactions, bob: bob.id, alice: alice.id };

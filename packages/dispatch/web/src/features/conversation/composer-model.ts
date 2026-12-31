@@ -22,7 +22,7 @@ export type ComposerAnchor =
       readonly artifact: string;
       readonly mark_id: string;
       readonly occurrence?: never;
-      readonly placement?: RecordMarkPlacement;
+      readonly placement?: RecordMarkPlacement | "apart";
       readonly quote: string;
     }
   | {

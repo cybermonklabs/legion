@@ -12,6 +12,7 @@ import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { generateMarkId } from "proof-sdk-upstream/src/formats/marks";
 import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import { spanMarkPeek, writeSpanMark } from "./proof-mark-writer";
+import type { TextRanges } from "./selected-text";
 
 export type SelectionBarActionKind = "comment" | "ask" | "suggest";
 
@@ -29,7 +30,7 @@ export type MarkAction =
       quote: string;
       from: number;
       to: number;
-      placement: RecordMarkPlacement | null;
+      placement: RecordMarkPlacement | "apart" | null;
     }
   | { kind: "quote-comment"; from: number; to: number };
 
@@ -462,20 +463,30 @@ export interface AskMarkResult {
   to: number;
 }
 
-export function createAskMark(
+export function markText(
   view: EditorView,
-  range: MarkRange,
+  type: "dispatchAsk" | "proofComment",
+  ranges: TextRanges,
   by: string
 ): AskMarkResult | null {
   const { state } = view;
-  const markType = state.schema.marks.dispatchAsk;
+  const markType = state.schema.marks[type];
   if (!markType) return null;
-  if (range.from >= range.to || range.to > state.doc.content.size) return null;
+  if (ranges.some(({ from, to }) => from >= to || to > state.doc.content.size)) return null;
 
   const id = generateMarkId();
-  const tr = state.tr.addMark(range.from, range.to, markType.create({ id, by }));
+  const { tr } = state;
+  for (const { from, to } of ranges) tr.addMark(from, to, markType.create({ id, by }));
   view.dispatch(tr);
-  return { id, from: range.from, to: range.to };
+  return { id, from: ranges[0].from, to: ranges[ranges.length - 1].to };
+}
+
+export function createAskMark(
+  view: EditorView,
+  ranges: TextRanges,
+  by: string
+): AskMarkResult | null {
+  return markText(view, "dispatchAsk", ranges, by);
 }
 
 interface AskMarkSpan extends MarkRange {

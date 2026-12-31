@@ -3,6 +3,7 @@ import { EditorState } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { comment, getMarks, marksPluginKey } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { createAskMark } from "../src/dispatch-marks";
+import type { MarkAction } from "../src/lib";
 import {
   findRecordMark,
   placementOf,
@@ -12,7 +13,8 @@ import {
   removeRecordMark,
   retypeMark,
 } from "../src/record-mark-retype";
-import { withMarksEditor } from "./marks-editor";
+import { type MarksEditor, withMarksEditor } from "./marks-editor";
+import { cellHolding, cellPositions, endOfText, selectCells } from "./paste";
 
 const BY = "alice";
 const SENTENCE = "The quick brown fox";
@@ -66,7 +68,7 @@ test("retypeMark replaces the mark with one of the new kind over the same text, 
       expect.objectContaining({ type: "dispatchAsk", id: ask.markId, from: 5, to: 16 }),
     ]);
     expect(findRecordMark(view.state.doc, ask.markId)).toEqual({
-      range: RANGE,
+      ranges: [RANGE],
       type: "dispatchAsk",
     });
 
@@ -127,7 +129,7 @@ test("a retype onto text another record's mark of the new kind covers goes throu
   await withMarksEditor(SENTENCE, ({ view }) => {
     const brown = { from: 11, to: 16 };
     const bob = comment(view, "quick brown", "bob", "", RANGE);
-    const alice = createAskMark(view, brown, BY);
+    const alice = createAskMark(view, [brown], BY);
     if (alice === null) throw new Error("the ask mark was not written");
     const bobsSpans = [
       expect.objectContaining({ type: "proofComment", id: bob.id, from: 5, to: 11 }),
@@ -142,7 +144,7 @@ test("a retype onto text another record's mark of the new kind covers goes throu
     }
     expect(asComment.quote).toBe("brown");
     expect(findRecordMark(view.state.doc, asComment.markId)).toEqual({
-      range: brown,
+      ranges: [brown],
       type: "proofComment",
     });
     expect(bobs()).toEqual(bobsSpans);
@@ -157,7 +159,10 @@ test("a retype onto text another record's mark of the new kind covers goes throu
       expect.objectContaining({ type: "proofComment", id: bob.id, from: 11, to: 16 }),
       expect.objectContaining({ type: "dispatchAsk", id: back.markId, from: 11, to: 16 }),
     ]);
-    expect(findRecordMark(view.state.doc, bob.id)).toEqual({ range: RANGE, type: "proofComment" });
+    expect(findRecordMark(view.state.doc, bob.id)).toEqual({
+      ranges: [RANGE],
+      type: "proofComment",
+    });
   });
 });
 
@@ -224,7 +229,7 @@ test("a retype keeps a mark that starts on an inline image whole", async () => {
     const brownEnd = wordEnd(view, "brown");
     const start = comment(view, "\n brown", BY, "", { from: image, to: brownEnd });
     expect(findRecordMark(view.state.doc, start.id)).toEqual({
-      range: { from: image, to: brownEnd },
+      ranges: [{ from: image, to: brownEnd }],
       type: "proofComment",
     });
     const ask = retypeMark(view, start.id, "ask", BY);
@@ -240,7 +245,7 @@ test("a retype over an inline image another record's mark of the new kind holds 
   await withMarksEditor("The quick ![pic](/p.png) brown fox", ({ view }) => {
     const image = imagePosition(view);
     const bob = comment(view, "\n", "bob", "", { from: image, to: image + 1 });
-    const alice = createAskMark(view, { from: 5, to: wordEnd(view, "brown") }, BY);
+    const alice = createAskMark(view, [{ from: 5, to: wordEnd(view, "brown") }], BY);
     if (alice === null) throw new Error("the ask mark was not written");
     const asComment = retypeMark(view, alice.id, "comment", BY);
     if ("refused" in asComment) {
@@ -290,7 +295,9 @@ function dropMark(view: EditorView, markId: string): void {
   if (held === null) throw new Error(`the document does not hold ${markId}`);
   const type = view.state.schema.marks[held.type];
   if (type === undefined) throw new Error(`no mark type ${held.type}`);
-  view.dispatch(view.state.tr.removeMark(held.range.from, held.range.to, type));
+  const transaction = view.state.tr;
+  for (const { from, to } of held.ranges) transaction.removeMark(from, to, type);
+  view.dispatch(transaction);
 }
 
 function rebuildEditorState(view: EditorView): void {
@@ -791,4 +798,115 @@ test("remarkRecordMark writes the mark each composer kind anchors to", async () 
       expect(markAttrs(view, again.markId)).toMatchObject({ by: BY, id: again.markId });
     });
   }
+});
+
+const CELLS = [
+  "| a1 | b1 | c1 |",
+  "| --- | --- | --- |",
+  "| a2 | b2 | c2 |",
+  "| a3 | b3 | c3 |",
+].join("\n");
+const COLUMN = ["b1", "b2", "b3"];
+const COLUMN_QUOTE = COLUMN.join("\n");
+
+function commentOnColumn({ handle, view }: MarksEditor): string {
+  const { doc } = view.state;
+  selectCells(view, cellHolding(doc, "b1"), cellHolding(doc, "b3"));
+  expect(handle.commentOnSelection()).toBe(true);
+  const [mark] = marksInDoc(view);
+  return String(mark.id);
+}
+
+function columnMarks(view: EditorView, id: string, type: string) {
+  return COLUMN.map((text) => {
+    const to = endOfText(view.state.doc, text);
+    return expect.objectContaining({ from: to - text.length, id, to, type });
+  });
+}
+
+test("a kind switch over a column of cells marks the same cells again and none between, and is refused for a suggestion", async () => {
+  await withMarksEditor(CELLS, (editor) => {
+    const { view } = editor;
+    const start = commentOnColumn(editor);
+    expect(marksInDoc(view)).toEqual(columnMarks(view, start, "proofComment"));
+
+    const ask = retypeMark(view, start, "ask", BY);
+    if ("refused" in ask) throw new Error(`the ask retype was refused: ${ask.refused}`);
+    expect(ask).toEqual({ markId: ask.markId, placement: "apart", quote: COLUMN_QUOTE });
+    expect(marksInDoc(view)).toEqual(columnMarks(view, ask.markId, "dispatchAsk"));
+
+    expect(retypeMark(view, ask.markId, "suggest", BY)).toEqual({ refused: "unmarkable" });
+    expect(marksInDoc(view)).toEqual(columnMarks(view, ask.markId, "dispatchAsk"));
+
+    const back = retypeMark(view, ask.markId, "comment", BY);
+    if ("refused" in back) throw new Error(`the comment retype was refused: ${back.refused}`);
+    expect(marksInDoc(view)).toEqual(columnMarks(view, back.markId, "proofComment"));
+  });
+});
+
+test("remarkRecordMark marks again each cell of a column that the document still holds the mark on", async () => {
+  await withMarksEditor(CELLS, (editor) => {
+    const { view } = editor;
+    const start = commentOnColumn(editor);
+    const again = remarkRecordMark(view, start, "comment", BY, COLUMN_QUOTE, "apart");
+    if ("refused" in again) throw new Error(`the re-mark was refused: ${again.refused}`);
+    expect(again).toEqual({ markId: again.markId, placement: "apart", quote: COLUMN_QUOTE });
+    expect(again.markId).not.toBe(start);
+    expect(marksInDoc(view)).toEqual(columnMarks(view, again.markId, "proofComment"));
+    expect(remarkRecordMark(view, again.markId, "suggest", BY, COLUMN_QUOTE, "apart")).toEqual({
+      refused: "unmarkable",
+    });
+    expect(marksInDoc(view)).toEqual(columnMarks(view, again.markId, "proofComment"));
+  });
+});
+
+test("a lost mark over a column is not put back where a row reads the same words", async () => {
+  const actions: MarkAction[] = [];
+  await withMarksEditor(
+    "| yes | no |\n| --- | --- |\n| no | no |",
+    ({ handle, view }) => {
+      const [yes, , below] = cellPositions(view);
+      selectCells(view, yes.pos, below.pos);
+      expect(handle.commentOnSelection()).toBe(true);
+      const [action] = actions;
+      if (action.kind !== "comment") throw new Error("the bar reported no comment");
+      expect(marksInDoc(view)).toHaveLength(2);
+      handle.removeMark(action.markId);
+
+      const { doc } = view.state;
+      expect(doc.textBetween(0, doc.content.size, "\n", "\n").split(action.quote)).toHaveLength(2);
+      expect(
+        remarkRecordMark(view, action.markId, "comment", BY, action.quote, action.placement)
+      ).toEqual({ refused: "unplaceable" });
+      expect(marksInDoc(view)).toEqual([]);
+    },
+    { onMarkAction: (action) => void actions.push(action) }
+  );
+});
+
+test("focusComment puts the caret at the first cell of a comment over a column", async () => {
+  await withMarksEditor(CELLS, (editor) => {
+    const { handle, view } = editor;
+    const start = commentOnColumn(editor);
+    handle.focusComment({ mark_id: start, quote: COLUMN_QUOTE });
+    const { empty, from } = view.state.selection;
+    expect({ empty, from }).toEqual({ empty: true, from: endOfText(view.state.doc, "b1") - 2 });
+  });
+});
+
+test("a kind switch over blocks with a rule between keeps the quote by which a lost mark is put back", async () => {
+  await withMarksEditor("First words\n\n---\n\nLast words", ({ view }) => {
+    const { doc } = view.state;
+    const range = { from: 1, to: endOfText(doc, "Last words") };
+    const quote = doc.textBetween(range.from, range.to, "\n", "\n");
+    const start = comment(view, quote, BY, "", range);
+    const ask = retypeMark(view, start.id, "ask", BY);
+    if ("refused" in ask) throw new Error(`the ask retype was refused: ${ask.refused}`);
+    expect(ask.quote).toBe(quote);
+    const marked = marksInDoc(view).map(({ from, to }) => ({ from, to }));
+    dropMark(view, ask.markId);
+    const again = remarkRecordMark(view, ask.markId, "ask", BY, ask.quote, null);
+    if ("refused" in again) throw new Error(`the re-mark was refused: ${again.refused}`);
+    expect(marksInDoc(view).map(({ from, to }) => ({ from, to }))).toEqual(marked);
+  });
 });

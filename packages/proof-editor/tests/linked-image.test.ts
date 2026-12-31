@@ -642,7 +642,7 @@ test("an image inside an Ask span keeps its link, and the span writes it as it w
     ({ handle, view }) => {
       const paragraph = view.state.doc.firstChild;
       if (paragraph === null) throw new Error("the document has no paragraph");
-      const marked = createAskMark(view, { from: 1, to: 1 + paragraph.content.size }, "user:a");
+      const marked = createAskMark(view, [{ from: 1, to: 1 + paragraph.content.size }], "user:a");
       if (marked === null) throw new Error("the ask mark was not written");
       expect(images(view.state.doc)).toEqual([
         {
@@ -701,7 +701,7 @@ test("a link title's line feeds and carriage returns are written as &#10; and &#
   await withMarksEditor(`see ${twoLineFeeds.trim()} here`, ({ handle, view }) => {
     const paragraph = view.state.doc.firstChild;
     if (paragraph === null) throw new Error("the document has no paragraph");
-    const marked = createAskMark(view, { from: 1, to: 1 + paragraph.content.size }, "user:a");
+    const marked = createAskMark(view, [{ from: 1, to: 1 + paragraph.content.size }], "user:a");
     if (marked === null) throw new Error("the ask mark was not written");
     expect(handle.getMarkdown()).toBe(
       `<span data-dispatch="ask" data-id="${marked.id}" data-by="user:a">see [![x](i.png)](https://u.com "a&#10;&#10;b") here</span>\n`

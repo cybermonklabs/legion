@@ -271,12 +271,15 @@ export const keptAnchor = shape.either(
     artifact: shape.string,
     mark_id: shape.string,
     placement: shape.optional(
-      shape.record({
-        blockId: shape.nullable(shape.string),
-        prefix: shape.string,
-        readings: shape.number,
-        suffix: shape.string,
-      })
+      shape.either(
+        shape.oneOf("apart"),
+        shape.record({
+          blockId: shape.nullable(shape.string),
+          prefix: shape.string,
+          readings: shape.number,
+          suffix: shape.string,
+        })
+      )
     ),
     quote: shape.string,
   }),

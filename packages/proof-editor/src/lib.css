@@ -340,6 +340,19 @@
   max-width: calc(100vw - 24px);
 }
 
+.dispatch-action-bar > [role="status"] {
+  max-width: 40ch;
+  padding-inline: 4px 8px;
+}
+
+.milkdown .ProseMirror .selectedCell {
+  background-color: color-mix(in oklab, Highlight 40%, transparent);
+}
+
+.milkdown .ProseMirror .selectedCell *::selection {
+  background-color: transparent;
+}
+
 span[data-dispatch="ask"] {
   background-color: color-mix(in oklab, var(--color-page-decision) 18%, transparent);
   border-bottom: 2px dashed var(--color-page-decision);

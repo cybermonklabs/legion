@@ -361,7 +361,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
     markId: string,
     kind: SelectionBarActionKind,
     quote: string,
-    placement: RecordMarkPlacement | null
+    placement: RecordMarkPlacement | "apart" | null
   ): RemarkOutcome;
   commentOnSelection(): boolean;
   defineSelection(): boolean;
@@ -370,7 +370,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   focusComment(anchor: {
     mark_id?: string;
     occurrence?: number;
-    placement?: RecordMarkPlacement;
+    placement?: RecordMarkPlacement | "apart";
     quote: string;
   }): void;
   focusMark(markId: string, options?: { reveal?: boolean }): boolean;
@@ -818,7 +818,7 @@ async function theConstruction(
       markId: string,
       kind: SelectionBarActionKind,
       quote: string,
-      placement: RecordMarkPlacement | null
+      placement: RecordMarkPlacement | "apart" | null
     ): RemarkOutcome {
       if (view.isDestroyed) return { refused: "gone" };
       return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
@@ -846,7 +846,7 @@ async function theConstruction(
           : resolveRecordMarkRange(state, markId, quote, placement ?? null);
       const position =
         marked !== undefined && !("refused" in marked)
-          ? marked.from
+          ? marked[0].from
           : occurrence === undefined
             ? undefined
             : quotePosition(state.doc, { occurrence, quote });

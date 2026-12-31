@@ -39,7 +39,7 @@ export interface DocumentBridge {
     markId: string,
     kind: ComposerKind,
     quote: string,
-    placement: RecordMarkPlacement | undefined
+    placement: RecordMarkPlacement | "apart" | undefined
   ): RemarkOutcome;
   retypeMark(markId: string, kind: ComposerKind): RetypeOutcome;
   setActiveBlocks(blockIds: readonly string[]): void;
