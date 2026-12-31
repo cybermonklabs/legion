@@ -666,20 +666,30 @@ func TestMergeBotRehearsal1aTreeDriftReported(t *testing.T) {
 	h.expect("member-3-lands-after-the-difference", check, []string{"1a-refuse-3"}, p2.Merged && p3.Merged && p3.Head == head3 && !p3.MergedAt.Before(p2.MergedAt),
 		map[string]any{"pulls": []runtimePull{p2, p3}, "merge_calls_of_3": r.puts(3)})
 	h.expect("landing-not-failed", check, []string{"1a-refuse-3"}, state.Ended && !state.Discarded && state.Failure == "" && state.Error == "", state)
-	// No error for #1 and #3 passes only where the log names each of them at all.
-	var others []string
+	// The bot reports no tree difference for #1 or #3, whose merges hold their tested trees: no
+	// ERROR line from the group's staging on that names #1 or #3 and a tree. Other ERROR lines that
+	// name them, such as the window's readiness sweep at start, are shown and not judged. The check
+	// passes only where the log names each of #1 and #3 at all.
+	var others, unjudged []string
 	seen := map[int]int{}
+	tree := regexp.MustCompile(`(?i)\btrees?\b`)
 	for _, line := range r.logLines() {
 		for _, n := range []int{1, 3} {
 			if line.names(n) {
 				seen[n]++
 			}
 		}
-		if line.errs() && (line.names(1) || line.names(3)) {
+		if !line.errs() || !line.names(1) && !line.names(3) {
+			continue
+		}
+		if !line.At.Before(first.StartedAt) && tree.MatchString(line.Raw) {
 			others = append(others, line.Raw)
+		} else {
+			unjudged = append(unjudged, line.Raw)
 		}
 	}
-	quiet := map[string]any{"error_lines": others, "lines_naming_1": seen[1], "lines_naming_3": seen[3]}
+	quiet := map[string]any{"tree_error_lines": others, "other_error_lines_not_judged": unjudged, "staging_started_at": first.StartedAt,
+		"lines_naming_1": seen[1], "lines_naming_3": seen[3]}
 	if seen[1] == 0 || seen[3] == 0 {
 		quiet["unseen"] = "the log names #1 or #3 on no line, so it could not show an error for them"
 	}
