@@ -163,7 +163,7 @@ func projectAgentMailThroughTheEdge(t *testing.T) {
 
 func projectAgentMailTooLargeForItsOrigin(t *testing.T) {
 	const text, calibration = "the private text", 300
-	rig := newSizedRig(t)
+	rig := newAdmittedSizedRig(t)
 	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, sizedHolder, copiesRole, nil)
 	store := func(previous string, length int) (contracts.Envelope, string) {
 		t.Helper()

@@ -28,17 +28,11 @@ func TestAHandOverEndsAMessageItCannotCopyAndMovesTheNext(t *testing.T) {
 			t.Parallel()
 			const role, previous, successor, sender = "form-large", "ses_form_large_old", "ses_form_large_new", "ses_form_large_sender"
 			url := testnats.URL(t)
-			var options []bus.ConnectOption
-			if row.form {
-				provisionOriginSizeNoticeStream(t, url)
-				options = originSizeAdmissionOptions()
-			}
-			harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, options...))
+			provisionOriginSizeNoticeStream(t, url)
+			harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, originSizeAdmissionOptions()...))
 			ctx := testwait.Context(t)
 			cfg := harness.config
-			if row.form {
-				enableOriginSizeNoticeAdmission(t, &cfg, harness.client)
-			}
+			enableOriginSizeNoticeAdmission(t, &cfg, harness.client)
 			cfg.known = openKnownSessionsOn(t, harness.client.Conn, time.Now)
 			registerScoped(t, cfg.known, "person:ada@example.com", nil, previous, successor)
 			if _, _, err := harness.registry.SetRole(successor, cfg.machineID, role, false); err != nil {
