@@ -95,10 +95,14 @@ func (f Facts) justLost() bool {
 	return f.Lease.None() && f.Now.Sub(f.LeasesLostAt) < sessiontiming.LiveWindow
 }
 
-func (f Facts) tell(h Held, by Caller) *native.RoleLeaseHolder {
-	if h.State == "" || !by.seesSession(*h.Holder) {
+func (f Facts) tell(h Held, by Caller, public Public) *native.RoleLeaseHolder {
+	if h.State == "" || by.seesSession(*h.Holder, public) != Yes {
 		return nil
 	}
+	return f.leaseHolder(h)
+}
+
+func (f Facts) leaseHolder(h Held) *native.RoleLeaseHolder {
 	return &native.RoleLeaseHolder{
 		Session: h.Holder.Session, ClientInstanceID: h.Holder.Process, HolderState: h.State,
 		LastSeen: millis(f.Presence.Seen), HandedBack: !h.Holder.HandedBackAt.IsZero(),

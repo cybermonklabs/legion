@@ -39,7 +39,7 @@ func UpdateHeaders(ctx context.Context, conn *nats.Conn, subject string, value [
 		}
 		header[name] = slices.Clone(values)
 	}
-	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value, Header: header})
+	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value, Header: header}, revision)
 }
 
 // UpdateExpiring is Update for a value that the stream removes once ttl, whole seconds, has passed.
@@ -101,8 +101,9 @@ func acknowledged(subject string, read uint64, data []byte) (uint64, error) {
 		return 0, fmt.Errorf("publish to %s: %w: %w", subject, jetstream.ErrInvalidJSAck, err)
 	}
 	older := ack.Error == nil && ack.Sequence > 0 && ack.Sequence <= read
+	stream, bucket := streamOf(subject)
 	switch {
-	case ack.Stream != "" && (ack.Stream != streamOf(subject) || older):
+	case ack.Stream != "" && (bucket && ack.Stream != stream || older):
 		return 0, &outage{err: fmt.Errorf("publish to %s after revision %d: the answer belongs to another write: %q", subject, read, data)}
 	case ack.Error != nil && wrongLastSequence(ack.Error.ErrorCode):
 		return 0, fmt.Errorf("publish to %s: %w: %w", subject, ack.Error, jetstream.ErrKeyRevisionMismatch)
@@ -116,9 +117,10 @@ func acknowledged(subject string, read uint64, data []byte) (uint64, error) {
 	return ack.Sequence, nil
 }
 
-func streamOf(subject string) string {
-	bucket, _, _ := strings.Cut(strings.TrimPrefix(subject, "$KV."), ".")
-	return "KV_" + bucket
+func streamOf(subject string) (stream string, bucket bool) {
+	key, bucket := strings.CutPrefix(subject, "$KV.")
+	name, _, _ := strings.Cut(key, ".")
+	return "KV_" + name, bucket
 }
 
 func wrongLastSequence(code jetstream.ErrorCode) bool {

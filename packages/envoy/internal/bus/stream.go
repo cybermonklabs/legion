@@ -126,9 +126,9 @@ const (
 	// synced listing, a missing or unsynced bucket is absent; thereafter either is a failed read.
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
 	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch,
-	// RoleSuccessionBucket its succession records, and RoleGroupsBucket and RoleGroupsCopyBucket each
-	// the two records under RoleGroupKeys. Only the role service opens them; the account layout places
-	// the first two each in an account of its own (natslayout).
+	// RoleSuccessionBucket its succession records, and RoleGroupsBucket the two records under
+	// RoleGroupKeys, of which RoleGroupsCopyBucket holds a second copy. Only the role service opens
+	// them; the account layout places the first two each in an account of its own (natslayout).
 	RoleLeasesBucket     = topology.RoleLeasesBucket
 	RoleSuccessionBucket = topology.RoleSuccessionBucket
 	RoleGroupsBucket     = topology.RoleGroupsBucket

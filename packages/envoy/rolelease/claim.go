@@ -1,6 +1,7 @@
 package rolelease
 
 import (
+	"crypto/sha256"
 	"slices"
 	"time"
 
@@ -31,6 +32,10 @@ const lossWait = 30 * time.Second
 // session, and names its last one, of the same principal, as the one that it replaces. A process without an id
 // counts as the same one there, as the listener counts it. The next process of the holder's own session goes by
 // the last one's presence alone, and does not wait for the first heartbeat of a claim.
+//
+// A claim that a listener of some projects passed on writes no link, since the service cannot know
+// whether the sessions that it names belong to one of those projects. Its principal in the lease is a digest
+// of the caller's and of those projects, so no later claim on another way counts the two as one person.
 func Claim(in ClaimInput) ClaimDecision {
 	switch in.By.Sees(in.Lease.Role.Project, in.Public) {
 	case No:
@@ -67,15 +72,22 @@ func Claim(in ClaimInput) ClaimDecision {
 
 func (in ClaimInput) replaces(h *Holder) bool {
 	return h != nil && h.Session == in.Ask.PreviousSessionID && h.Session != in.By.Session &&
-		h.Principal == in.By.Principal && in.By.Principal != ""
+		in.By.Principal != "" && h.Principal == in.principal()
 }
 
-// principal is the caller's. A claim that names nobody leaves the one that its session had for the role.
+// principal is the caller's, or behind a listener of some projects a digest of it and those projects. A claim
+// that names nobody leaves the one that its session had for the role.
 func (in ClaimInput) principal() string {
-	if h := in.Lease.Holder; in.By.Principal == "" && h != nil && h.Session == in.By.Session {
-		return h.Principal
+	if in.By.Principal == "" {
+		if h := in.Lease.Holder; h != nil && h.Session == in.By.Session {
+			return h.Principal
+		}
+		return ""
 	}
-	return in.By.Principal
+	if !in.By.Ceiling.Known {
+		return in.By.Principal
+	}
+	return digestOf(sha256.New(), append([]string{"envoy-role-claimant-v1", in.By.Principal}, in.By.Ceiling.Projects...)...)
 }
 
 func (in ClaimInput) goesOn(h Holder) bool {
@@ -89,7 +101,7 @@ func claimLater() ClaimDecision {
 
 func (in ClaimInput) refuse(held Held) ClaimDecision {
 	return ClaimDecision{Answer: native.RoleClaimAnswer{
-		Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: in.tell(held, in.By),
+		Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: in.tell(held, in.By, in.Public),
 	}}
 }
 
@@ -104,7 +116,7 @@ func (in ClaimInput) grant() ClaimDecision {
 	}}
 	d := in.won(next.Epoch)
 	d.Next = &next
-	if in.replaces(in.Lease.Holder) {
+	if !in.By.Ceiling.Known && in.replaces(in.Lease.Holder) {
 		d.Link = &Link{Session: in.By.Session, Replaced: in.Lease.Holder.Session, Principal: in.By.Principal, At: in.Now}
 	}
 	return d
@@ -137,6 +149,8 @@ func Release(f Facts, by Caller, epoch uint64, mode string) ReleaseDecision {
 		return ReleaseDecision{Answer: native.RoleEndAnswer{Result: native.RoleEndResultSuperseded}}
 	case StandingClaimAgain:
 		return ReleaseDecision{Answer: native.RoleEndAnswer{Result: native.RoleEndResultClaimAgain}}
+	case StandingUnknown:
+		return ReleaseDecision{Answer: native.RoleEndAnswer{Result: native.RoleEndResultUnavailable, RetryAfterMs: retryAfterMs}}
 	}
 	done := ReleaseDecision{Answer: native.RoleEndAnswer{Result: native.RoleEndResultDone}}
 	next := f.Lease

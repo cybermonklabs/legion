@@ -718,7 +718,7 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 		return keptRoleCopy{}, false, nil
 	}
 	item := frame.Envelope()
-	if bus.InvalidKeptIdentity(stored, item, role) {
+	if bus.InvalidKeptIdentity(stored, item, role) || refuseForgedCopy(cfg, stored) != nil {
 		return keptRoleCopy{}, false, nil
 	}
 	cursor, err := cfg.client.ReadKeptRoleCursorAt(ctx, role, lane.cursorSubject())

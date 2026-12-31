@@ -82,7 +82,13 @@ type SendDecision struct {
 // Send decides one send. It is delivered if a running agent holds the role and sees the message as far as its
 // lease says. A repeat gets the answer of its outcome, as long as the mailbox is the one that the outcome was
 // written for. A message that is in the mailbox already is never refused, also not when another try of it was.
+//
+// A send through a listener whose ceiling leaves the role's project out is refused before all of that and
+// leaves no outcome. Else such a listener could settle what a session hears of a message that it never sent.
 func Send(in SendInput) SendDecision {
+	if !in.By.Reaches(in.Lease.Role.Project) {
+		return SendDecision{Answer: refuseSend(SendNotInProject, nil)}
+	}
 	var answer SendAnswer
 	recorded := in.Recorded != nil && in.Recorded.Mailbox == in.Mailbox && (in.Recorded.Answer.Result != SendRefused || !in.Found)
 	switch in.By.Sees(in.Lease.Role.Project, in.Public) {
@@ -164,7 +170,7 @@ func (in SendInput) answerHolder(held Held) *AnswerHolder {
 	if !held.Holds {
 		return nil
 	}
-	h := in.tell(held, in.By)
+	h := in.tell(held, in.By, in.Public)
 	if h == nil {
 		return nil
 	}

@@ -29,11 +29,11 @@ func asks(mode string) func(*rolelease.SendInput) {
 func alreadyThere(in *rolelease.SendInput) { in.Found = true }
 
 func TestSendDecisions(t *testing.T) {
-	columns := []string{"a session", "a session, connected_only", "a daemon", "an operator without a session"}
-	delivered := []string{"delivered", "delivered", "delivered", "delivered"}
-	nobody := []string{"stored", "session_stopped", "unclaimed", "no_source_session"}
-	lapsed := []string{"stored", "session_stopped", "holder_lapsed", "no_source_session"}
-	unseen := []string{"stored", "wait", "wait", "wait"}
+	columns := []string{"a session", "a session, connected_only", "a daemon", "an operator without a session", "an unnamed sender"}
+	delivered := []string{"delivered", "delivered", "delivered", "delivered", "delivered"}
+	nobody := []string{"stored", "session_stopped", "unclaimed", "no_source_session", "no_source_session"}
+	lapsed := []string{"stored", "session_stopped", "holder_lapsed", "no_source_session", "no_source_session"}
+	unseen := []string{"stored", "wait", "wait", "wait", "wait"}
 	lines := map[string][]string{
 		"no lease":                                nobody,
 		"a lease that only notes a gap":           nobody,
@@ -65,6 +65,7 @@ func TestSendDecisions(t *testing.T) {
 			"a session, connected_only":     sending(t, f, fromSession, connectedOnly),
 			"a daemon":                      sending(t, f, fromDaemon),
 			"an operator without a session": sending(t, f, fromOperator),
+			"an unnamed sender":             sending(t, f, fromUnnamed),
 		}[column]
 		d := rolelease.Send(in)
 		check := func(d rolelease.SendDecision, result, reason string, store, record bool) {
@@ -194,6 +195,12 @@ func TestAHolderGetsOnlyADeliveryModeThatItTakes(t *testing.T) {
 func TestASendersAnswerNamesAHolderThatItSees(t *testing.T) {
 	named := &rolelease.AnswerHolder{Session: "s1", Process: "p1", State: native.HolderUnresponsive, Epoch: oldEpoch}
 	elsewhere := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("CORE") })
+	nobodySays := func(in *rolelease.SendInput) { in.Public = nobodyKnows }
+	live := &rolelease.AnswerHolder{Session: "s1", Process: "p1", State: native.HolderLive, Epoch: oldEpoch}
+	namesNoProject := func(in *rolelease.SendInput) { in.By.Projects, in.Public = nil, everyoneSees }
+	onlyAcme := func(in *rolelease.SendInput) {
+		in.By.Projects, in.Public = nil, answers(map[string]rolelease.Answer{"ACME": rolelease.Yes, "CORE": rolelease.No})
+	}
 	for _, row := range []struct {
 		what string
 		in   rolelease.SendInput
@@ -203,6 +210,9 @@ func TestASendersAnswerNamesAHolderThatItSees(t *testing.T) {
 		{"stopped", sending(t, facts(heldBy(), seen(time.Hour)), fromSession, connectedOnly), named},
 		{"lapsed, of another project", sending(t, facts(elsewhere, seen(time.Hour)), fromDaemon), named},
 		{"stopped, of another project", sending(t, facts(elsewhere, seen(time.Hour)), fromSession, connectedOnly), nil},
+		{"stopped, while nobody can say of its project", sending(t, facts(elsewhere, seen(time.Hour)), fromSession, connectedOnly, nobodySays), nil},
+		{"delivered, for an unnamed sender of every public project", sending(t, facts(heldBy(), seen(0)), fromUnnamed, namesNoProject), live},
+		{"delivered, for such a sender, by a session of a private project", sending(t, facts(elsewhere, seen(0)), fromUnnamed, onlyAcme), nil},
 		{"stored", sending(t, facts(heldBy(), seen(time.Hour)), fromSession), nil},
 		{"unclaimed", sending(t, facts(leaseless()), fromDaemon), nil},
 		{"lapsed, and stored before", sending(t, facts(heldBy(), seen(time.Hour)), fromDaemon, alreadyThere), nil},

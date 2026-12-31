@@ -1086,7 +1086,7 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 	fromDispatch := dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == ""
 	takenFromDispatch := vouched != nil ||
 		request.Source == "dispatch" && fromDispatch && (request.DispatchPost != nil || keepFor > 0)
-	if refusal, field := routeSourceRefusal(d.client, request.Source, request.SourceSession, request.Topic); refusal != "" {
+	if refusal, field := routeSourceRefusal(d.client, request.Source, request.SourceSession, vouched.firstPublishedOn(request.Topic)); refusal != "" {
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, field)
 		return
 	}
@@ -1160,7 +1160,7 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+roleForwardDedupePrefix, "dedupe_key")
 		return
 	}
-	if strings.HasPrefix(request.DedupeKey, contracts.TakeoverKeyPrefix) {
+	if vouched == nil && strings.HasPrefix(request.DedupeKey, contracts.TakeoverKeyPrefix) {
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+contracts.TakeoverKeyPrefix, "dedupe_key")
 		return
 	}

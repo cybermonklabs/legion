@@ -63,7 +63,7 @@ type loginSeeds struct{ calls, stores string }
 
 func granted(t *testing.T) (loginSeeds, string) {
 	t.Helper()
-	successors, err := native.RoleChainReplyPrefix(native.RoleChainCallerListener, "listener-a")
+	successors, err := native.RoleChainReplyPrefix(native.RoleChainCallerCatchup, "catchup-a")
 	require.NoError(t, err)
 	service := natsgrant.RoleService()
 	service.Publish = append(service.Publish, successors+".>")
@@ -86,11 +86,12 @@ func granted(t *testing.T) (loginSeeds, string) {
 }
 
 type service struct {
-	url   string
-	admin *nats.Conn
-	base  string
-	logs  *logtest.Buffer
-	dials chan *nats.Conn
+	url     string
+	admin   *nats.Conn
+	connect func(t testing.TB, options ...nats.Option) *nats.Conn
+	base    string
+	logs    *logtest.Buffer
+	dials   chan *nats.Conn
 }
 
 func startService(t *testing.T, trusted TrustedScopes, left func(context.Context, *nats.Conn) (time.Duration, error)) *service {
@@ -102,8 +103,28 @@ func startChangedService(t *testing.T, trusted TrustedScopes, left func(context.
 	t.Helper()
 	seeds, config := granted(t)
 	cluster := testnats.StartClusterConfig(t, 3, config)
-	s := &service{url: cluster.Servers[0].URL(), logs: &logtest.Buffer{}, dials: make(chan *nats.Conn, 64)}
-	s.admin = testnats.Connect(t, s.url)
+	return startServiceOn(t, cluster, func(t testing.TB, options ...nats.Option) *nats.Conn {
+		return testnats.Connect(t, cluster.Servers[0].URL(), options...)
+	}, trusted, left, func(s *service, shifts *Shifts) {
+		shifts.Calls = func() (*nats.Conn, error) {
+			return nats.Connect(s.url, testnats.SeedOption(t, seeds.calls), nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
+		}
+		shifts.Stores = func() (*nats.Conn, error) {
+			conn, err := nats.Connect(cluster.URL(), testnats.SeedOption(t, seeds.stores), nats.CustomInboxPrefix(natsgrant.RoleStorageInbox), nats.NoReconnect())
+			if err == nil {
+				s.dials <- conn
+			}
+			return conn, err
+		}
+		change(s, shifts)
+	})
+}
+
+func startServiceOn(t *testing.T, cluster *testnats.Cluster, connect func(t testing.TB, options ...nats.Option) *nats.Conn, trusted TrustedScopes,
+	left func(context.Context, *nats.Conn) (time.Duration, error), change func(*service, *Shifts)) *service {
+	t.Helper()
+	s := &service{url: cluster.Servers[0].URL(), connect: connect, logs: &logtest.Buffer{}, dials: make(chan *nats.Conn, 64)}
+	s.admin = s.connect(t)
 	rolestoretest.Provision(t, cluster, s.admin)
 	rolestoretest.Private(t, s.admin)
 	rolestoretest.Serve(t, s.admin, roles.Group{Side: roles.GroupService}, roles.Group{Side: roles.GroupService})
@@ -114,16 +135,6 @@ func startChangedService(t *testing.T, trusted TrustedScopes, left func(context.
 	ended := make(chan error, 1)
 	shifts := &Shifts{
 		Trusted: trusted, Hub: under(natsversion.HubRule{}), Left: left, Open: rolestore.Open,
-		Calls: func() (*nats.Conn, error) {
-			return nats.Connect(s.url, testnats.SeedOption(t, seeds.calls), nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
-		},
-		Stores: func() (*nats.Conn, error) {
-			conn, err := nats.Connect(cluster.URL(), testnats.SeedOption(t, seeds.stores), nats.CustomInboxPrefix(natsgrant.RoleStorageInbox), nats.NoReconnect())
-			if err == nil {
-				s.dials <- conn
-			}
-			return conn, err
-		},
 	}
 	change(s, shifts)
 	t.Cleanup(func() {
@@ -164,14 +175,13 @@ const askAgain = 5 * time.Second
 
 func (s *service) ask(t *testing.T, subject, replies string, scope *native.CanonicalScope, request []byte) []byte {
 	t.Helper()
-	message := &nats.Msg{Subject: subject, Data: request, Header: nats.Header{}}
+	var authority *native.RoleRequestAuthority
 	if scope != nil {
-		authority, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Scope: scope})
-		require.NoError(t, err)
-		message.Header.Set(rolecaller.AuthorityHeader, string(authority))
+		authority = &native.RoleRequestAuthority{Scope: scope}
 	}
-	conn := testnats.Connect(t, s.url, nats.CustomInboxPrefix(replies))
+	conn := s.connect(t, nats.CustomInboxPrefix(replies))
 	defer conn.Close()
+	message := messageOf(t, subject, authority, request)
 	whole := testwait.Context(t)
 	for {
 		try, done := context.WithTimeout(whole, askAgain)
@@ -183,6 +193,24 @@ func (s *service) ask(t *testing.T, subject, replies string, scope *native.Canon
 		require.ErrorIs(t, err, context.DeadlineExceeded, s.logs.String())
 		require.NoError(t, whole.Err(), s.logs.String())
 	}
+}
+
+func (s *service) askOn(t *testing.T, conn *nats.Conn, subject string, authority *native.RoleRequestAuthority, request []byte) []byte {
+	t.Helper()
+	answer, err := conn.RequestMsgWithContext(testwait.Context(t), messageOf(t, subject, authority, request))
+	require.NoError(t, err, s.logs.String())
+	return answer.Data
+}
+
+func messageOf(t *testing.T, subject string, authority *native.RoleRequestAuthority, request []byte) *nats.Msg {
+	t.Helper()
+	message := &nats.Msg{Subject: subject, Data: request, Header: nats.Header{}}
+	if authority != nil {
+		stated, err := native.EncodeRoleRequestAuthority(*authority)
+		require.NoError(t, err)
+		message.Header.Set(rolecaller.AuthorityHeader, string(stated))
+	}
+	return message
 }
 
 func (s *service) call(t *testing.T, verb, session string, inSubject native.CanonicalScope, stated *native.CanonicalScope, request []byte) []byte {
@@ -204,13 +232,18 @@ func (s *service) claim(t *testing.T, session string, inSubject native.Canonical
 	return answer
 }
 
+func (s *service) seen(t *testing.T, session, process string) {
+	t.Helper()
+	_, err := presence.Write(testwait.Context(t), s.admin, session, native.Presence{
+		SessionID: session, ClientInstanceID: process, Plugin: "test", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent",
+	})
+	require.NoError(t, err)
+}
+
 func (s *service) holds(t *testing.T, session string) uint64 {
 	t.Helper()
 	acme := named("ACME")
-	_, err := presence.Write(testwait.Context(t), s.admin, session, native.Presence{
-		SessionID: session, ClientInstanceID: "p1", Plugin: "test", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent",
-	})
-	require.NoError(t, err)
+	s.seen(t, session, "p1")
 	return testwait.Until(t, "the role", func() (native.RoleClaimAnswer, bool) {
 		answer := s.claim(t, session, acme, &acme)
 		return answer, answer.Result == native.RoleClaimResultHeld
@@ -304,9 +337,9 @@ func TestWhatACallerHears(t *testing.T) {
 	require.Contains(t, s.logs.String(), "role call refused for its scope")
 	require.Equal(t, native.LeaseResultNotAllowed, read(infra.Kind, infra.Identity, "ACME", own("INFRA")), "another project than its own")
 
-	subject, err := native.RoleChainSubject(native.RoleChainCallerListener, "listener-a")
+	subject, err := native.RoleChainSubject(native.RoleChainCallerCatchup, "catchup-a")
 	require.NoError(t, err)
-	inbox, err := native.RoleChainReplyPrefix(native.RoleChainCallerListener, "listener-a")
+	inbox, err := native.RoleChainReplyPrefix(native.RoleChainCallerCatchup, "catchup-a")
 	require.NoError(t, err)
 	replies := inbox + "." + native.RoleReplyToken
 	ask := native.RoleChainRequest{Kind: "chain", Session: "ses_holder"}
@@ -323,7 +356,10 @@ func TestWhatACallerHears(t *testing.T) {
 func TestTheRecordsOfASessionNameNoPerson(t *testing.T) {
 	t.Parallel()
 	principal := func(session string, scope native.CanonicalScope) string {
-		caller := callerOf(native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: session, Session: session, Scope: scope}, "context-1")
+		caller := callerOf(Caller{
+			Subject:  native.RoleServiceCaller{Kind: native.RoleCallerSession, Identity: session, ContextID: "context-1"},
+			Verified: native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: session, Session: session, Scope: scope},
+		})
 		require.Equal(t, rolelease.Caller{
 			Kind: rolelease.CallerSession, Principal: caller.Principal, Session: session, Context: "context-1", Projects: scope.Projects,
 		}, caller)
@@ -353,19 +389,19 @@ func TestAForeignInboxGetsNoAnswer(t *testing.T) {
 	subject, err := native.RoleCallSubject(native.RoleCallVerbClaim, "ses_other", contextID)
 	require.NoError(t, err)
 	var others []*nats.Subscription
-	for _, inbox := range []string{"_INBOX_envoy.session.ses_victim.>", "_INBOX_envoy.listener.listener-a.>"} {
+	for _, inbox := range []string{"_INBOX_envoy.session.ses_victim.>", "_INBOX_envoy.catchup.catchup-a.>"} {
 		sub, err := s.admin.SubscribeSync(inbox)
 		require.NoError(t, err)
 		others = append(others, sub)
 	}
 	require.NoError(t, s.admin.PublishRequest(subject, "_INBOX_envoy.session.ses_victim.x", []byte("{}")))
-	ofDispatch := native.RoleServicePrefix + holdersVerb + ".session.ses_victim." + contextID
+	ofDispatch := native.RoleServicePrefix + native.RoleHoldersVerb + ".session.ses_victim." + contextID
 	require.NoError(t, s.admin.PublishRequest(ofDispatch, "_INBOX_envoy.session.ses_victim."+contextID+".x", []byte("{}")))
-	successors, err := native.RoleChainSubject(native.RoleChainCallerListener, "listener-a")
+	successors, err := native.RoleChainSubject(native.RoleChainCallerCatchup, "catchup-a")
 	require.NoError(t, err)
 	question, err := native.EncodeRoleChainRequest(native.RoleChainRequest{Kind: "chain", Session: "ses_holder"})
 	require.NoError(t, err)
-	require.NoError(t, s.admin.PublishRequest(successors, "_INBOX_envoy.listener.listener-a.kept.x", question))
+	require.NoError(t, s.admin.PublishRequest(successors, "_INBOX_envoy.catchup.catchup-a.kept.x", question))
 	testwait.Until(t, "each refusal in the log", func() (string, bool) {
 		logs := s.logs.String()
 		return logs, strings.Count(logs, "role call not answered") == 3

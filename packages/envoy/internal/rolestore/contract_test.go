@@ -142,17 +142,14 @@ func (r *rig) serve(t *testing.T, groups roleservice.Groups) {
 	if groups.Small.Side == roleservice.SideMissing {
 		return
 	}
+	sides := map[roleservice.Side]roles.GroupSide{
+		roleservice.SideListener: roles.GroupListener, roleservice.SideService: roles.GroupService, roleservice.SideMoving: roles.GroupMoving,
+	}
 	record := func(group roleservice.Group) roles.Group {
-		said := roles.Group{StartedAt: group.StartedAt, LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt}
-		switch group.Side {
-		case roleservice.SideListener:
-			said.Side = roles.GroupListener
-		case roleservice.SideService:
-			said.Side = roles.GroupService
-		default:
-			said.Side, said.From = roles.GroupMoving, roles.GroupListener
+		return roles.Group{
+			Side: sides[group.Side], From: sides[group.From],
+			StartedAt: group.StartedAt, LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt,
 		}
-		return said
 	}
 	small := record(groups.Small)
 	small.Roles = slices.Sorted(maps.Keys(groups.InSmall))
