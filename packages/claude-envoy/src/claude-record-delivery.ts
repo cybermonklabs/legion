@@ -5,11 +5,9 @@ import { type ConsumerGapNotice, gapNoticeText } from "@legion/envoy-client/cons
 import {
   type DeliveryReplyArgs,
   type DispatchDelivery,
-  inboundTimestamp,
   type RenderInboundResult,
   renderInbound,
   renderWithWholeBody,
-  senderLabel,
 } from "@legion/envoy-client/delivery"
 import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger"
 import {
@@ -86,10 +84,10 @@ import {
 import { type ModEvent, WITHDRAWABLE_MESSAGE_LIMIT } from "../hooks/mod-protocol"
 import { rememberBoundedEntry } from "./bounded-set"
 import { cameByMove } from "./came-by-move"
+import { CHANNEL_INBOX_LIMIT, type ChannelInboxEntry, channelInboxEntry } from "./channel-inbox"
 import { awaitsRow } from "./claude-host-records"
 import type {
   ChannelDeliveryPath,
-  ChannelInboxEntry,
   ChannelNotification,
   ChannelNotifier,
 } from "./envoy-channel-server"
@@ -111,7 +109,6 @@ const RECORDS_CLOSE_MS = 50
 const LATE_ANSWER_MS = 6 * 60_000
 const ANSWER_SAVE_MS = 5_000
 const SAVE_AT_STOP_MS = 1_000
-const INBOX_LIMIT = 50
 const OPEN_CARDS_MAX = 8
 const CARRIED_MAX = 256
 const OWED_RETRY_FIRST_MS = 1_000
@@ -886,22 +883,14 @@ export function createClaudeRecordDelivery(
     const { envelope } = rendered
     if (envelope === undefined) return
     if (inbox.some(({ held }) => repeats(held, identity, now))) return
-    const eventId = envelope.event_id ?? "unknown"
+    const entry = channelInboxEntry(envelope)
     if (rendered.payloadShownAsText !== undefined) {
       input.stderr(
-        `envoy-channel: message ${eventId}'s payload is shown as its text; the card could not lay it out (${rendered.payloadShownAsText})\n`,
+        `envoy-channel: message ${entry.event_id}'s payload is shown as its text; the card could not lay it out (${rendered.payloadShownAsText})\n`,
       )
     }
-    inbox.unshift({
-      held: heldAs(identity, now),
-      entry: {
-        event_id: eventId,
-        at: inboundTimestamp(envelope.issued_at),
-        from: senderLabel(envelope),
-        summary: envelope.payload_summary ?? "unknown",
-      },
-    })
-    if (inbox.length > INBOX_LIMIT) inbox.pop()
+    inbox.unshift({ held: heldAs(identity, now), entry })
+    if (inbox.length > CHANNEL_INBOX_LIMIT) inbox.pop()
   }
 
   const show = async (notification: ChannelNotification): Promise<void> => {
