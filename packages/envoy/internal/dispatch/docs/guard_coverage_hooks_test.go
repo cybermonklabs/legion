@@ -166,12 +166,6 @@ func generateGuardedEdit(t *testing.T, seed uint64) guardedEdit {
 	return edit
 }
 
-func coverByASecondRun(start *batchTree, ops []model.EditOp, guard model.EditPrecondition, before string) (batch editBatch, unguarded []model.EditBlockPrecondition, ran, covered error) {
-	batch, ran = applyBatch(start, ops, nil, before, notInTransaction)
-	unguarded, covered = requirePreconditionCoverage(start, ops, guard, before, notInTransaction)
-	return batch, unguarded, ran, covered
-}
-
 type guardedAnswer struct {
 	refusal            string
 	removed, unguarded []model.EditBlockPrecondition
@@ -180,7 +174,7 @@ type guardedAnswer struct {
 
 func (a guardedAnswer) equal(b guardedAnswer) bool {
 	return a.refusal == b.refusal && slices.Equal(a.removed, b.removed) && slices.Equal(a.unguarded, b.unguarded) &&
-		(a.tree == nil) == (b.tree == nil) && (a.tree == nil || a.tree.Equal(b.tree))
+		(a.tree == nil) == (b.tree == nil) && (a.tree == nil || a.tree.EqualWithBlockIDs(b.tree))
 }
 
 func (a guardedAnswer) String() string {
@@ -226,7 +220,9 @@ func TestOneRunCoversAGuardAsTwoRunsDo(t *testing.T) {
 	stored, unguarded, refusedByTheGuard, refusedByBoth := 0, 0, 0, 0
 	for seed := range uint64(edits) {
 		edit := generateGuardedEdit(t, seed)
-		batch, left, ran, covered := coverByASecondRun(edit.start(t), edit.ops, edit.guard, before)
+		start := edit.start(t)
+		batch, ran := applyBatch(start, edit.ops, nil, before, notInTransaction)
+		left, covered := requirePreconditionCoverage(start, edit.ops, edit.guard, before, notInTransaction)
 		want := answerWithNumberedBlocks(batch, left, cmp.Or(ran, covered))
 		got := answerWithNumberedBlocks(applyGuardedBatch(edit.start(t), edit.ops, edit.guard, before, notInTransaction))
 		if !got.equal(want) {
