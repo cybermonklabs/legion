@@ -6,5 +6,3 @@ package documents
 // names has a package of its own.
 
 type DocumentSocketForTest = DocumentSocket
-
-const PremortemConvertRouteForTest = premortemConvertRoute
