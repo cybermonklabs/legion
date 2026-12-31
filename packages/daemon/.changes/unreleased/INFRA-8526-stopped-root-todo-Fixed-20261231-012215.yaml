@@ -6,6 +6,9 @@ body: |-
   todo to its own event, as it already did for a child. When the listing cannot read the root's
   event log, the issue reconcile reads the root again at the next paced retry, and an event that the
   issue worker could not apply is offered again.
+
+  A stop that a person made is no longer lost when the daemon first missed it, also when a session
+  had stopped the issue before them, and an older todo that arrives late does not clear it.
 time: 2026-12-31T01:22:15Z
 custom:
   Issue: INFRA-8526
