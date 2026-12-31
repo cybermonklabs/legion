@@ -172,6 +172,14 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_volume_in_memory": struct(
+        label = "//bazel/clickhouse:server_volume_in_memory",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_in_memory.native}",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_in_memory.http}",
+        },
+        data = [],
+    ),
     "clickhouse_claims": struct(
         label = "//bazel/clickhouse:server_claims",
         env = {
