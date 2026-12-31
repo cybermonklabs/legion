@@ -180,13 +180,7 @@ func probeEach(ctx context.Context, ids []string, probe func(ctx context.Context
 	return heard, errs
 }
 
-type listFilter struct{ dir, title string }
-
-func (f listFilter) matches(dir, title string) bool {
-	return strings.Contains(dir, f.dir) && strings.Contains(title, f.title)
-}
-
-func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold, held map[string][]string, ids []string, requested bool, entries []session.ListEntry, listed []listenerwire.SessionInfo, filter listFilter) ([]listenerwire.SessionInfo, error) {
+func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold, held map[string][]string, ids []string, query listenerwire.SessionsQuery, entries []session.ListEntry, listed []listenerwire.SessionInfo) ([]listenerwire.SessionInfo, error) {
 	type candidate struct {
 		entry  session.SessionEntry
 		record session.KnownSession
@@ -206,7 +200,7 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 			return nil, err
 		}
 		if !recorded {
-			if requested && hold.blind() {
+			if query.IDs != nil && hold.blind() {
 				return nil, errPrivateProjectsUnknown
 			}
 			continue
@@ -218,7 +212,9 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 	if err != nil {
 		return nil, err
 	}
-	probed = slices.DeleteFunc(probed, func(id string) bool { return !filter.matches("", candidates[id].record.Title) })
+	probed = slices.DeleteFunc(probed, func(id string) bool {
+		return query.Dir != "" || !strings.Contains(candidates[id].record.Title, query.Title)
+	})
 	probeCtx, cancel := d.clk().WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
 	defer cancel()
 	heard, errs := probeEach(probeCtx, probed, func(ctx context.Context, id string) (relayProbe, error) {
@@ -245,6 +241,9 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 		roles, err := hold.roles(claimed)
 		if err != nil {
 			return nil, err
+		}
+		if !sessionSelected(query, session.ListEntry{SessionID: id, SessionEntry: session.SessionEntry{Title: info.Title}}) {
+			continue
 		}
 		rows = append(rows, listenerwire.SessionInfo{
 			SessionID:    id,

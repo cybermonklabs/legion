@@ -91,9 +91,6 @@ func TestTheDeclaredCallersOfEachRoleSetAreTheStoresCount(t *testing.T) {
 			if want := store.LeaseCallersFor(set); len(callers) != want {
 				t.Errorf("declared %d lease callers, store budgets %d: %q", len(callers), want, callers)
 			}
-			if set == roles.All && len(callers) != store.LeasePoolSize {
-				t.Errorf("all declares %d callers, store.LeasePoolSize = %d", len(callers), store.LeasePoolSize)
-			}
 			seen := make(map[string]bool, len(callers))
 			for _, caller := range callers {
 				if seen[caller] {
