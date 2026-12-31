@@ -17,6 +17,8 @@ import (
 )
 
 var errStoredCopyUnread = errors.New("no stored copy read")
+var errStoredCopyRefused = fmt.Errorf("%w: the listener refuses the copy", errStoredCopyUnread)
+var errStoredCopyOtherKey = fmt.Errorf("%w: it holds another message", errStoredCopyRefused)
 
 type storedPublish func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
 
@@ -36,6 +38,7 @@ type requestSender struct {
 	readsKeyTaken            bool
 	repeats                  func(held contracts.Envelope) bool
 	authorization            *mailAuthorization
+	daemon                   bool
 }
 
 func senderOf(r *http.Request, item contracts.Envelope) requestSender {
@@ -43,9 +46,10 @@ func senderOf(r *http.Request, item contracts.Envelope) requestSender {
 	sender.authorization = mailAuthorizationOf(r.Context())
 	if caller, ok := brokerCaller(r); ok {
 		sender.proven, sender.tokenSession = true, caller.Session
-		if daemonCaller(r) && contracts.IsLegionDaemonKey(item.DedupeKey) {
+		if daemonCaller(r) {
+			sender.daemon = true
 			sender.repeats = func(held contracts.Envelope) bool {
-				return (held.SourceSession == "" || held.SourceSession == caller.Session) && sameSend(item, held)
+				return (held.SourceSession == caller.Session || contracts.IsLegionDaemonKey(item.DedupeKey) && namesNoOtherSender(held, caller.Session)) && sameSend(item, held)
 			}
 		}
 	}
@@ -82,7 +86,7 @@ func storedAs(item, held contracts.Envelope) contracts.Envelope {
 }
 
 func (s requestSender) sent(held contracts.Envelope) bool {
-	return held.SourceSession != "" && held.Source == s.source && held.SourceSession == s.session &&
+	return !s.daemon && held.SourceSession != "" && held.Source == s.source && held.SourceSession == s.session &&
 		(!s.proven || held.SourceSession == s.tokenSession)
 }
 
@@ -131,19 +135,22 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 func storedCopy(ctx context.Context, reader copyReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
 	stored, err := readCopyAt(ctx, reader, subject, seq)
 	if err != nil {
-		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: %w", errStoredCopyUnread, err)
+		if !errors.Is(err, errStoredCopyRefused) {
+			err = fmt.Errorf("%w: %w", errStoredCopyUnread, err)
+		}
+		return contracts.Envelope{}, bus.StoredMessage{}, err
 	}
 	frame, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
 	if refusal != "" {
-		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: sequence %d of %s: %s", errStoredCopyUnread, seq, subject, refusal)
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: sequence %d of %s: %s", errStoredCopyRefused, seq, subject, refusal)
 	}
 	held, err := roleframe.DecodeEnvelope(frame.Data())
 	if err != nil {
-		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyUnread, seq, subject, err)
+		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyRefused, seq, subject, err)
 	}
 	if held.DedupeKey != item.DedupeKey {
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: sequence %d of %s holds dedupe key %q, not %q",
-			errStoredCopyUnread, seq, subject, held.DedupeKey, item.DedupeKey)
+			errStoredCopyOtherKey, seq, subject, held.DedupeKey, item.DedupeKey)
 	}
 	return held, stored, nil
 }
@@ -166,7 +173,7 @@ func readCopyAt(ctx context.Context, reader copyReader, subject string, seq uint
 		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
 	}
 	if stored.Subject != agent && !contracts.DispatchFormFor(stored.Subject, session) {
-		return bus.StoredMessage{}, fmt.Errorf("the stream holds no copy for %s at sequence %d", subject, seq)
+		return bus.StoredMessage{}, fmt.Errorf("%w: the stream holds no copy for %s at sequence %d", errStoredCopyRefused, subject, seq)
 	}
 	return stored, nil
 }
