@@ -126,6 +126,11 @@ pub mod tests {
         MEANWHILE.lock().unwrap_or_else(|held| held.into_inner()).push((path.to_vec(), what));
     }
 
+    /// Takes back what did not come.
+    pub fn no_more(path: &[u8]) {
+        MEANWHILE.lock().unwrap_or_else(|held| held.into_inner()).retain(|(at, _)| at != path);
+    }
+
     pub fn planted(what: &str, path: &[u8]) -> Option<i32> {
         let comes = {
             let mut all = MEANWHILE.lock().unwrap_or_else(|held| held.into_inner());

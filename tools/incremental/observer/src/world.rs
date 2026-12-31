@@ -1564,10 +1564,14 @@ impl World {
         let (mut state, Place { name, .. }) = self.way_with(tid, path, true);
         let Some(who) = state.does(tid, &name) else { return };
         let mut names = vec![name.clone()];
-        for place in file_at(&name).map_or_else(Vec::new, |there| self.close_file(&mut state, &there)) {
+        let there = file_at(&name).map(|there| (there, (there.st_dev, there.st_ino)));
+        for place in there.map_or_else(Vec::new, |(there, _)| self.close_file(&mut state, &there)) {
             let is_asked = state.spans.targets[who.span].has(&Item::Path(place, FILE));
             let other = state.name_of(place, FILE);
-            if is_asked && other != name {
+            // Where somebody turned a link after the recorder had found this name by it and before it looked at the file, the name is one of
+            // another file, and the unit does nothing to that.
+            let is_its = || file_at(other).map(|at| (at.st_dev, at.st_ino)) == there.map(|(_, number)| number);
+            if is_asked && other != name && is_its() {
                 names.push(other.to_vec());
             }
         }
@@ -4701,6 +4705,7 @@ mod tests {
         if !crate::notify::works() {
             return;
         }
+        let _alone = looks::tests::alone();
         const OPENS: &[c_long] = &[SYS_open, SYS_openat];
         const ASKS: &[c_long] = &[SYS_open, SYS_openat, SYS_stat, SYS_newfstatat, SYS_statx, SYS_faccessat2];
         const MOVES: &[c_long] = &[SYS_rename, SYS_renameat, SYS_renameat2];
@@ -5070,6 +5075,64 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A unit opens a file through a link to write to it, and somebody else turns the link right before one of the looks that the recorder
+    /// makes at that path: at the first one, at the second one, and so on. The unit writes to one file, so one is its own and the other is not,
+    /// though the recorder found the way to the one and then looked at the other. Which one it is nobody knows where the link turns
+    /// after the last look, and then the link is a gap.
+    #[test]
+    fn a_write_through_a_link_that_turns_is_noted_at_no_other_file() {
+        let mut wrong = Vec::new();
+        for (is_young, number) in [true, false].into_iter().flat_map(|is_young| (0..12).map(move |n| (is_young, n))) {
+            let root = std::env::temp_dir().join(format!("observer-turned-{}-{is_young}-{number}", std::process::id()));
+            for (name, what) in [("one/f", "1"), ("two/f", "2")] {
+                std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+                std::fs::write(root.join(name), what).unwrap();
+            }
+            let root = root.canonicalize().unwrap();
+            std::os::unix::fs::symlink("one", root.join("l")).unwrap();
+            std::os::unix::fs::symlink("two", root.join("new")).unwrap();
+            if !is_young {
+                std::thread::sleep(std::time::Duration::from_millis(30)); // so that its stamp stands for it
+            }
+            let bytes = |name: &str| root.join(name).into_os_string().into_encoded_bytes();
+            let (asked, has_come) = (std::ffi::CString::new(bytes("l/f")).unwrap(), Arc::new(AtomicBool::new(false)));
+            fn at_look(path: Vec<u8>, number: usize, does: Box<dyn FnOnce() + Send>) {
+                let again = path.clone();
+                let meanwhile = move || if number == 0 { does() } else { at_look(again, number - 1, does) };
+                looks::tests::meanwhile(&path, Box::new(meanwhile));
+            }
+            let (from, to, came) = (root.join("new"), root.join("l"), has_come.clone());
+            let turns = move || {
+                std::fs::rename(from, to).unwrap();
+                came.store(true, SeqCst);
+            };
+            at_look(bytes("l/f"), number, Box::new(turns));
+            let world = World::new(Settings::default(), &[], String::new());
+            let tid = unsafe { gettid() };
+            let args = [asked.as_ptr() as u64, O_RDWR as u64, 0, 0, 0, 0];
+            world.take(&Call { tid, nr: SYS_open as i32, arch: ARCH_X86_64, args });
+            if has_come.load(SeqCst) {
+                let mut state = world.state();
+                let target = state.spans.target(tid);
+                let own = ["one/f", "two/f"].map(|name| {
+                    let to = Place { name: bytes(name), by: Vec::new() };
+                    matches!(state.owned.owner(&to, FILE, target, &|by| by == target), Owner::Own)
+                });
+                if own[0] == own[1] || number == 0 && own[0] {
+                    wrong.push(format!(
+                        "young {is_young}, at look {number}: own are one/f {}, two/f {}",
+                        own[0], own[1]
+                    ));
+                }
+            } else {
+                assert!(number > 0, "no look at the file, so this shows nothing");
+                looks::tests::no_more(&bytes("l/f"));
+            }
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// The look at what another unit was told comes while nobody has the state. What a unit changes then is asked anew.
