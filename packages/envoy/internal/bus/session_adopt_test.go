@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -177,6 +178,64 @@ func TestARestartAdoptingTheRequestsOnItsInboxKeepsTheConsumer(t *testing.T) {
 			for i, seq := range stored {
 				requireNext(t, pull, seq, fmt.Sprintf("message %d of those stored before the restart", i+1))
 			}
+		})
+	}
+}
+
+func TestAnAdoptingRestartKeepsItsConsumerWhileNATSNamesAnOldEnd(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		held   bool
+		oldEnd bool
+	}{
+		{name: "every message acknowledged", oldEnd: true},
+		{name: "two deliveries held", held: true, oldEnd: true},
+		{name: "control: two deliveries held, NATS names the true end", held: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newOldEndRig(t, consumernames.ModeFixed, 5)
+			ctx := testwait.Context(t)
+			a := &adoptRig{owner: r.owner, adopter: r.consumers, session: r.session, name: r.made.Name, filters: r.filters,
+				inbox: r.consumers.NewInbox() + "." + r.made.Name, copies: make(chan *nats.Msg, 64), held: map[uint64]*nats.Msg{}}
+			if _, err := a.adopter.SubscribeCopies(a.inbox+".*", func(msg *nats.Msg) { a.copies <- msg }); err != nil {
+				t.Fatalf("subscribe the copies: %v", err)
+			}
+			floor, held := r.made.AckFloor.Consumer, uint64(0)
+			var taken []uint64
+			if row.held {
+				lost := pullSessionNamed(t, r.another(t).consumers, r.session, r.made.Name, PullInbox(a.inbox))
+				for _, body := range []string{"six", "seven"} {
+					seq := publishStored(t, r.owner, r.filters[0], body)
+					requireNext(t, lost, seq, "a message the lost relay takes and never acknowledges")
+					taken = append(taken, seq)
+				}
+				waitForAckPending(t, r.consumers, r.session, len(taken))
+				held = floor + uint64(len(taken))
+			}
+			if row.oldEnd {
+				r.copies.NameEnd(r.stored[1], 0)
+			}
+			pull := pullSessionNamed(t, a.adopter, r.session, r.made.Name, PullInbox(a.inbox), PullDeferred())
+			start, err := a.adopter.RestartAtFloorDroppingRequests(ctx, r.session, r.filters, RestartAdopting(a.heldCopies))
+			if err != nil {
+				t.Fatalf("restart: %v", err)
+			}
+			r.requireKept(t, start, row.oldEnd)
+			if start.HeldThrough != held || start.Requeued != 0 || !start.AdoptedRequests {
+				t.Fatalf("restart = held through %d, requeued %d, adopted requests %v; want held through %d, none put back, the requests adopted",
+					start.HeldThrough, start.Requeued, start.AdoptedRequests, held)
+			}
+			if err := pull.Adopt(ctx, start, a.copiesOf(floor, start.HeldThrough)); err != nil {
+				t.Fatalf("adopt: %v", err)
+			}
+			for _, seq := range taken {
+				requireNext(t, pull, seq, "the copy of a delivery the restart held")
+			}
+			requireNext(t, pull, publishStored(t, r.owner, r.filters[0], "stored after the restart"),
+				"the adopted pull delivers what the stream stores meanwhile")
+			r.settle(t, start, false, row.oldEnd, "the restart judged the end before it adopted the requests")
 		})
 	}
 }
