@@ -198,6 +198,7 @@ export async function seedBulkReplyThreads({
            replace(roots.body, ' root ', ' reply '), roots.id,
            roots.created_at + interval '1 minute'
     from roots
+    where roots.body <> '${prefix} root ' || ${count}
   `;
   if (reuseDeferredPlans) {
     await sql("begin", insert, "set local plan_cache_mode = force_generic_plan", "commit");
