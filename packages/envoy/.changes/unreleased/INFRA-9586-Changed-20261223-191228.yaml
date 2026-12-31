@@ -68,9 +68,11 @@ body: |-
   outbox asks the reply path before
   every send, a fast batch, a single publish and a role forward alike, and sends only while the
   subscription is confirmed in the connection's current life, so a grant withdrawn during a scan
-  stops that scan's later sends. A refusal ends only with a new life of the connection: once the
-  grant admits the inbox again, the connection reconnects by itself, and the outbox sends again
-  once the new life's subscription is confirmed. During a NATS outage the deploy order is the only
+  stops that scan's later sends. A refusal ends only with a new life of the connection. The
+  connection reconnects by itself once the grant admits the inbox again, and about every 30 seconds
+  while the refusal lasts, since a login through the secrets broker keeps its rights until it ends.
+  The outbox sends again once a new life's subscription is confirmed, and a new life that is refused
+  writes the ERROR line again. During a NATS outage the deploy order is the only
   guard against a release whose grant lacks the inbox, since a Dispatch that cannot reach NATS has
   sent no subscription and serves. On `aws:Dispatch`, whatever `ownReplyInbox` says, the load
   balancer's target group is the one check on which ECS replaces a task that reads the outcome.

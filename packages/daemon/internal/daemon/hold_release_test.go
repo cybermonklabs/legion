@@ -174,6 +174,11 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
+	seedTickIssue(t, pool, record.Issue{
+		Key: pinned, Tree: pinned, Project: "LEGION", Title: "pinned", Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", Rank: "B", HandedOver: true,
+		Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
+	})
 
 	run, cancel := context.WithCancel(ctx)
 	consumed := make(chan error, 1)

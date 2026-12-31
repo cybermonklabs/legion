@@ -98,6 +98,7 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 		m.arm(TimerPause, m.deps.Timeouts.Probe, "")
 		return owed
 	}
+	m.askEnd(daemonAsked("pause", "the project is paused, and its gate held the claim's launch"))
 	if err := m.endNow(ctx, daemonEnd, false); err != nil {
 		if m.wake == waiting {
 			m.arm(TimerPause, m.deps.Timeouts.Probe, "")
