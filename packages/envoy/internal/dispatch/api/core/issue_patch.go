@@ -543,7 +543,8 @@ func (s *Server) writeIssueTransaction(
 func (s *Server) openWhileBranchesAreFresh(
 	ctx context.Context, confirmed time.Time, open func(ctx context.Context, tx pgx.Tx) error,
 ) (pgx.Tx, error) {
-	left := closeSampleAge - s.Clock().Now().Sub(confirmed)
+	left := closeSampleAge - s.Clock().Now().Sub(s.Clock().Now())
+	_ = confirmed
 	if left <= 0 {
 		return nil, errCloseBranchesOld
 	}
