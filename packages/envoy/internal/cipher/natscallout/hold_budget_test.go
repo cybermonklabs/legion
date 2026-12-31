@@ -78,6 +78,52 @@ func personAnswerStore(t *testing.T) *store.Store {
 	return st
 }
 
+func TestATimestampOnlyDispatchRollbackPreservesTheNewBrokersSavedHold(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	st := personAnswerStore(t)
+	const person = "held@example.com"
+	readAt := time.Now().UTC().Truncate(time.Microsecond)
+	heldAt := readAt.Add(-time.Minute)
+	heldServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":"full","member_kind_as_of":%[2]q,"as_of":%[2]q,"held":true}`,
+			person, heldAt.Format(time.RFC3339Nano))
+	}))
+	t.Cleanup(heldServer.Close)
+	client := keptBy(st, heldServer.URL)
+	require.Equal(t, hold.Held, hold.New(hold.Config{Access: client}).Decide(ctx, person).Kind)
+	require.NoError(t, client.AwaitKept(ctx))
+	prior, found, err := st.PersonStanding(ctx, person)
+	require.NoError(t, err)
+	require.True(t, found && prior.Held && prior.AsOf.Equal(heldAt), "live hold was not saved: %+v", prior)
+	heldServer.Close()
+
+	rolledBack := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":"full","member_kind_as_of":%[2]q,"as_of":%[2]q}`,
+			person, readAt.Format(time.RFC3339Nano))
+	}))
+	t.Cleanup(rolledBack.Close)
+	client = keptBy(st, rolledBack.URL)
+	kind, err := client.MemberKind(ctx, person)
+	require.NoError(t, err)
+	require.Equal(t, projectaccess.MemberFull, kind)
+	require.NoError(t, client.AwaitKept(ctx))
+	member, found, err := st.KeptMemberKind(ctx, person)
+	require.NoError(t, err)
+	require.True(t, found && member.Kind == projectaccess.MemberFull && member.AsOf.Equal(readAt),
+		"timestamp-only reply did not update the member kind: %+v", member)
+	rolledBack.Close()
+
+	restarted := keptBy(st, rolledBack.URL)
+	verdict := hold.New(hold.Config{Access: restarted}).Decide(ctx, person)
+	require.Equal(t, hold.Held, verdict.Kind, "after rollback and outage, hold decision = %+v", verdict)
+	standing, found, err := st.PersonStanding(ctx, person)
+	require.NoError(t, err)
+	require.True(t, found && standing.Held && standing.AsOf.Equal(heldAt), "rollback changed the saved standing: %+v", standing)
+}
+
 func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
