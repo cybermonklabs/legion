@@ -1000,10 +1000,8 @@ const ConsumerAgeInbox = ReplyRoot + "._consumer_age"
 // theorem-session's watch (SessionWatchDurable), and the stored messages of those durables' streams
 // one at a time (STREAM.MSG.GET). It subscribes only ConsumerAgeInbox. It creates, pulls, acknowledges
 // and deletes no consumer. projects is the hub's Legion projects (BROKER_NATS_LEGION_PROJECTS); an
-// invalid project key refuses the grant. It reads each reader by its fixed name: a daemon with
-// consumer_names: fresh opens its -wake reader under a new physical name (<name>~<random>), whose
-// info this grant does not read, so the job reads that reader as unreadable. Its -private-wake and
-// -wake-project readers keep their fixed names in both naming modes.
+// invalid project key refuses the grant. It reads each reader by its fixed name, the only naming mode
+// that the daemon accepts (consumer_names: fixed; the daemon refuses fresh).
 func ConsumerAge(projects []string) (Permissions, error) {
 	var publish []string
 	for _, d := range clickHouseDurables() {

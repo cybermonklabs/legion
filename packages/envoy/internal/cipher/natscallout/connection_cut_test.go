@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -66,6 +68,23 @@ func TestTheConnectionCutLoginIsRefusedOnlyWhileTheHoldReadsHeld(t *testing.T) {
 			}
 		})
 	}
+}
+
+// On a hub with Legion projects, as the service starts it (hubDeps gives the service the projects of
+// BROKER_NATS_LEGION_PROJECTS), the connection-cut login gets the grant written by hand above.
+func TestTheConnectionCutLoginOnAHubWithLegionProjectsGetsItsOwnGrant(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:example-ns:example-connection-cut"
+	services, err := config.ParseNATSServices("connection-cut/-/*="+account, boot.Settings{})
+	require.NoError(t, err)
+	now := time.Now()
+	deps := hubDeps(Settings{Protected: protectedInventory(t, []string{"INFRA", "AB2"}, []string{"example-machine"})},
+		Deps{ServiceToken: serviceTokens(map[string]platformToken{"cut": {account: account, issued: now, expiry: now.Add(time.Hour)}})})
+	require.NotEmpty(t, deps.legionProjects, "the hub has no Legion projects")
+	decision, err := Decide(t.Context(), deps, services, Request{User: services[0].User(), Password: "cut", Received: now})
+	require.NoError(t, err)
+	require.Equal(t, connectionCutGrant, decision.Grant)
+	require.Equal(t, services[0].Name(), decision.Name)
 }
 
 // The hold has no row here until the last step, so nothing but the operator and this login is let in.
