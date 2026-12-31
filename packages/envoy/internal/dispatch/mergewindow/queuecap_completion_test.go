@@ -176,6 +176,9 @@ func (o capOracle) report(t *testing.T, dependent bool) {
 func TestQueueCapCompletionInvariant(t *testing.T) {
 	t.Parallel()
 	t.Run("stacks and holders", func(t *testing.T) {
+
+		wallStart := time.Now()
+		var fixture, evaluation, comparison time.Duration
 		r := rand.New(rand.NewSource(2331))
 		var oracle capOracle
 		answers := make(mergewindow.Answers)
@@ -185,6 +188,7 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 		const trials = 20000
 		var eligible, evaluatedWorlds int
 		for iter := range trials {
+			phase := time.Now()
 			var c capSample
 			for k := 0; k < 1+r.Intn(3); k++ {
 				c.stack = append(c.stack, capReadiness(r.Intn(int(capReadinessCount))))
@@ -218,19 +222,25 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 					unread = append(unread, i)
 				}
 			}
+			fixture += time.Since(phase)
 			if len(unread) == 0 || len(unread) > 4 {
 				continue
 			}
 			eligible++
 			worlds := 1 << len(unread)
+			phase = time.Now()
 			capOutcomes(capEvaluate(s, c.edges, answers), got)
+			evaluation += time.Since(phase)
+			phase = time.Now()
 			completion := s
 			completion.PullRequests = slices.Clone(s.PullRequests)
 			for _, i := range unread {
 				completion.PullRequests[i].Unread = nil
 			}
 			var possible [23]capOutcome
+			fixture += time.Since(phase)
 			for mask := range worlds {
+				phase = time.Now()
 				for bit, i := range unread {
 					p := &completion.PullRequests[i]
 					p.ChangesRequested = nil
@@ -238,7 +248,12 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 						p.ChangesRequested = blocked.ChangesRequested
 					}
 				}
+
+				fixture += time.Since(phase)
+				phase = time.Now()
 				capOutcomes(capEvaluate(completion, c.edges, answers), out)
+				evaluation += time.Since(phase)
+				phase = time.Now()
 				for _, n := range numbers {
 					if kind, ok := out[n]; ok {
 						possible[n] |= kind
@@ -246,7 +261,9 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 						possible[n] |= capNeither
 					}
 				}
+				comparison += time.Since(phase)
 			}
+			phase = time.Now()
 			evaluatedWorlds += worlds
 			for n, kind := range got {
 				if kind == capPass && possible[n] != capPass && oracle.wrongPass < 3 {
@@ -254,9 +271,12 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 				}
 				oracle.check(t, iter, n, kind, possible[n], false)
 			}
+			comparison += time.Since(phase)
 		}
 		oracle.report(t, true)
 		t.Logf("evaluated %d eligible partial inputs from %d draws and evaluated %d completions", eligible, trials, evaluatedWorlds)
+
+		t.Logf("completion wall phases ns: total=%d fixture=%d evaluation=%d comparison=%d", time.Since(wallStart).Nanoseconds(), fixture.Nanoseconds(), evaluation.Nanoseconds(), comparison.Nanoseconds())
 	})
 	for _, scenario := range []string{"equal ranks", "recorded entries", "moving heads", "unread ranks", "two unread ranks", "impossible heads", "rank-only candidates", "unread queue place", "unread stack"} {
 		t.Run(scenario, func(t *testing.T) {

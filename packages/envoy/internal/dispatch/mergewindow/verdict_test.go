@@ -432,11 +432,20 @@ func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testin
 func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	t.Parallel()
 
+	wallStart := time.Now()
+	var coldFinished time.Time
+	t.Cleanup(func() {
+		if !coldFinished.IsZero() {
+			t.Logf("verdict parent wall phases ns: cold_700=%d siblings_and_parent_cleanup=%d", coldFinished.Sub(wallStart).Nanoseconds(), time.Since(coldFinished).Nanoseconds())
+		}
+	})
+
 	t.Run("cold_700_without_statistics", func(t *testing.T) {
 		const onlyLimitOnTheRealClock = 90 * time.Second
 		noLimit := eventWork{passes: math.Inf(1), blocks: math.Inf(1), rows: math.Inf(1)}
 		runVerdictTime(t, verdictTimeNumbers(), true, onlyLimitOnTheRealClock, 0, noLimit)
 	})
+	coldFinished = time.Now()
 
 	t.Run("an open pull request with no approval gets a verdict", func(t *testing.T) {
 		t.Parallel()

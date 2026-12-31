@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -341,17 +342,37 @@ type stOutcome struct {
 // evaluation does to its snapshot or answers reaches the other. The judged inputs are the snapshot
 // built again and a copy of the answers taken before either evaluation, not answers asked of
 // Needed a second time; the snapshot built again must be the one Needed was asked of.
-func stCheck(c stCase) stOutcome {
+func stCheck(c stCase, timings *[3]time.Duration) stOutcome {
+	var start time.Time
+	if timings != nil {
+		start = time.Now()
+	}
 	w, s, a, realized := stBuild(c)
 	js, _, _ := stSnapshot(c)
 	ja := stCopy(a)
+
+	if timings != nil {
+		timings[0] = time.Since(start)
+		start = time.Now()
+		defer func() { timings[2] += time.Since(start) }()
+	}
 	o := stOutcome{key: c.key(), realized: realized, v1: "absent", v4: "absent"}
 	if !reflect.DeepEqual(s, js) {
 		o.violations = append(o.violations, "the snapshot built again for the judged evaluation is not the one the window asked its questions of")
 		return o
 	}
+
+	if timings != nil {
+		timings[2] = time.Since(start)
+		start = time.Now()
+	}
 	published := w.Evaluate(a)
 	judged := mergewindow.EvaluateJudged(js, ja)
+
+	if timings != nil {
+		timings[1] = time.Since(start)
+		start = time.Now()
+	}
 	if !reflect.DeepEqual(published.Admissions, judged.Admissions) {
 		o.admissions = fmt.Sprintf("published %s, judged %s", stAdmissions(published.Admissions), stAdmissions(judged.Admissions))
 		for _, p := range published.Admissions {
@@ -409,6 +430,7 @@ func stCheck(c stCase) stOutcome {
 
 func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	t.Helper()
+	wallStart := time.Now()
 	members := make([]stMember, 0, 72)
 	for landing := landClean; landing <= landLower; landing++ {
 		for holder := holdNone; holder <= holdUnread; holder++ {
@@ -437,6 +459,12 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 		}
 	}
 	outcomes := make([]stOutcome, len(cases))
+
+	var timings [][3]time.Duration
+	if len(ties) == 1 && ties[0] && (queueCap == capNone || queueCap == capFull) {
+		timings = make([][3]time.Duration, len(cases))
+	}
+	dispatchStart := time.Now()
 	var wg sync.WaitGroup
 	next := make(chan int)
 	for range runtime.GOMAXPROCS(0) {
@@ -444,7 +472,12 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 		go func() {
 			defer wg.Done()
 			for k := range next {
-				outcomes[k] = stCheck(cases[k])
+
+				var timing *[3]time.Duration
+				if timings != nil {
+					timing = &timings[k]
+				}
+				outcomes[k] = stCheck(cases[k], timing)
 			}
 		}()
 	}
@@ -453,6 +486,20 @@ func stRequireRule(t *testing.T, queueCap stCap, ties []bool) {
 	}
 	close(next)
 	wg.Wait()
+
+	if timings != nil {
+		checked := time.Now()
+		defer func() {
+			elapsed := time.Since(checked)
+			var totals [3]time.Duration
+			for _, timing := range timings {
+				for i, duration := range timing {
+					totals[i] += duration
+				}
+			}
+			t.Logf("publication wall phases ns: count=%d build_cases=%d workers=%d final_checks=%d summed_worker_build=%d summed_worker_evaluate=%d summed_worker_compare=%d", len(cases), dispatchStart.Sub(wallStart).Nanoseconds(), checked.Sub(dispatchStart).Nanoseconds(), elapsed.Nanoseconds(), totals[0].Nanoseconds(), totals[1].Nanoseconds(), totals[2].Nanoseconds())
+		}()
+	}
 
 	var blind, admissions, newlyFree, violations, missed []string
 	published, unsettled, strictGreen := 0, 0, 0
