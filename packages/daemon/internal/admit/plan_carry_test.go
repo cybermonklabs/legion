@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func planRecordsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.PlanRecord {
@@ -40,20 +39,15 @@ func planRecordsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.Plan
 	return plans
 }
 
-// retainedPlanRecord is the plan of key's run at generation as its plan rows hold it, read in the form
-// of the plan record with the fields workflow's planNode writes: its source, its document, and each
-// task with its block, its steps, its needs and, where the plan attests per task, its attesters. The
-// daemon queues no positional plan record for a task-synchronized issue (workflow.Engine.WritePlan),
-// so a run's plan is the one its rows hold.
+// retainedPlanRecord projects the stored fields that replace the positional plan record.
 func retainedPlanRecord(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.PlanRecord {
 	t.Helper()
 	stored := storedPlanAt(t, pool, key, generation)
 	if stored == nil {
 		t.Fatalf("%s holds no plan at generation %d", key, generation)
 	}
-	held := record.PlanRecord{ID: workflow.PlanID(key, generation), Generation: generation, Source: record.PlanSourceDefault}
+	held := record.PlanRecord{Generation: stored.Version.Generation, Source: stored.Version.Source}
 	if stored.Version.Source == record.PlanSourceOwner {
-		held.Source = record.PlanSourceOwner
 		held.PlanDocument = &record.PlanDocument{ArtifactID: stored.Version.ArtifactID, Version: stored.Version.Version}
 	}
 	for _, task := range stored.Tasks {
@@ -88,11 +82,11 @@ func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 		owners bool
 		want   record.PlanRecord
 	}{
-		{name: "the default steps", want: record.PlanRecord{ID: workflow.PlanID(root, 2), Generation: 2, Source: "default",
+		{name: "the default steps", want: record.PlanRecord{Generation: 2, Source: "default",
 			Tasks: []record.PlanRecordTask{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}},
-		{name: "the owner's plan", owners: true, want: record.PlanRecord{ID: workflow.PlanID(root, 2), Generation: 2, Source: "owner",
+		{name: "the owner's plan", owners: true, want: record.PlanRecord{Generation: 2, Source: "owner",
 			PlanDocument: &record.PlanDocument{ArtifactID: "plan-artifact", Version: 2},
-			Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"implementer", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}},
+			Tasks:        []record.PlanRecordTask{{ID: "a", BlockID: "widget-task", Steps: []string{"implementer", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -135,7 +129,8 @@ func seedOwnersPlanAtAcceptance(t *testing.T, tx pgx.Tx, key string, givenBy cla
 	ctx := context.Background()
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: givenBy, GivenAt: fixedNow}
-	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
+	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockID: "widget-task",
+		BlockText: "Build the widget.", State: record.TaskWaiting}
 	roles := plan.BuiltinRoles()
 	var steps []record.PlanStep
 	for i, step := range []plan.Step{{Role: "implementer"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"}} {

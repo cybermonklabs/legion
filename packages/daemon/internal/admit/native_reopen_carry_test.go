@@ -7,23 +7,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An authorized reopen of an issue whose merged work verified starts one next change for the
-// requested work alone (R22: "Authorized reopen starts only the requested work."). The plan in
-// force at the close holds a and x, both done: Dispatch refuses a verified close while a planned
-// merge of the plan has no delivery (undeliveredPlannedMerges), and R22 starts no next change
-// while a current task is unfinished. Dispatch's verified close and the person's reopen reach the
-// daemon as Dispatch sends them, so generation 4 starts with the person's request carried, and any
-// local plan it holds has no unfinished task of the plan in force. Launches follow Dispatch's task
-// slots, which this test does not read.
-//
-// The faults it catches are a reopen that starts no next change, one that drops the request, one
-// that leaves the request uncarried by generation 4, and one that carries an unfinished task of the
-// plan in force into generation 4's local plan.
+// Dispatch accepts a verified close after the plan's work is delivered. R22 allows the person's
+// reopen to start the requested change without restarting the completed tasks.
 func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
@@ -58,9 +49,9 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	verified := fixedNow
 	apply(t, pool, admission, "verified-close", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 16, Type: "issue.closed",
 		Status: record.DoneStatus, StatusChanged: true, Title: "reopen carries the plan", Rank: "A", HandedOver: true, VerifiedCloseAt: &verified}, admission.engine)
-	if closed := issue(t, pool, root); closed.ClosedOnChecksAt == nil || closed.Generation != 3 {
-		t.Fatalf("Dispatch's verified close left %s at generation %d with verified close %v, want generation 3 closed on its checks",
-			root, closed.Generation, closed.ClosedOnChecksAt)
+	if closed := issue(t, pool, root); closed.ClosedOnChecksAt == nil || closed.Generation != 3 || closed.Phase != phase.Done {
+		t.Fatalf("Dispatch's verified close left %s in %s at generation %d with verified close %v, want generation 3 closed on its checks",
+			root, closed.Phase, closed.Generation, closed.ClosedOnChecksAt)
 	}
 	reopen := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 17, Type: "issue.updated", Status: "todo", Title: "reopen carries the plan",
 		Rank: "A", HandedOver: true, PersonActor: "alice", StatusChanged: true}
@@ -87,6 +78,12 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	if len(requests) != 1 || requests[0].Person != "alice" || requests[0].CarriedBy != started.Generation {
 		t.Fatalf("the next change of %s at generation %d carries the requests %+v, want alice's request alone, carried by it",
 			root, started.Generation, requests)
+	}
+	for _, start := range startsOf(t, pool, root) {
+		switch start.role {
+		case claim.RoleImplementer, claim.RoleReviewer:
+			t.Fatalf("reopening %s queued %+v for the completed plan, want only the requested change", root, start)
+		}
 	}
 	if carried := storedPlanAt(t, pool, root, 4); carried != nil {
 		for _, task := range carried.Tasks {
