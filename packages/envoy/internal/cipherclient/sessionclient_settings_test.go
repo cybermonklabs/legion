@@ -332,7 +332,7 @@ func TestSessionCachePrincipalFollowsTheResolvedRoute(t *testing.T) {
 
 func cachePrincipalFor(t *testing.T, env map[string]string) string {
 	t.Helper()
-	made, err := newSessionClient(testwait.Context(t), getenvOf(env), "", nil, SessionClientOptions{HTTP: ownHTTPClient(t)}, true)
+	made, err := newSessionClient(testwait.Context(t), getenvOf(env), "", nil, SessionClientOptions{HTTP: ownHTTPClient(t)}, sessionClientBuild{forCache: true})
 	if err != nil {
 		t.Fatalf("resolve the session principal: %v", err)
 	}

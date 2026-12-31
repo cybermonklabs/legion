@@ -1,0 +1,87 @@
+package cipherclient
+
+import (
+	"io"
+	"net/http"
+	"sync/atomic"
+	"testing"
+)
+
+// Not parallel: the credential uses the shared HTTP client transport.
+func TestHeldTokenRemembersEndedEnrollment(t *testing.T) {
+	rig := newSignInRig(t, nil)
+	record := rig.signIn(t, sessionTradePerson)
+	record.EnrollmentID = "first-fixture-enrollment"
+	if err := rig.store.Write(record); err != nil {
+		t.Fatal("write the enrolled sign-in fixture")
+	}
+	var checks atomic.Int32
+	var unavailable atomic.Bool
+	broker, trades := cacheAuditBroker(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/enrollments/self" {
+			http.NotFound(w, r)
+			return
+		}
+		checks.Add(1)
+		if unavailable.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"code":"ENROLLMENT_NOT_LIVE","error":"enrollment is not live"}`)
+	}))
+	env := sessionPodEnv(t, broker)
+	env[SignInDirVar], env["HOME"] = rig.store.Dir, t.TempDir()
+	env[SignInIssuerVar] = rig.flow.Issuer
+	env[KeyDirVar] = t.TempDir()
+	writeRoleKey(t, env[KeyDirVar], testKey(t))
+	const origin = "https://example.test"
+	credential, err := NewSessionCredential(SessionCredentialConfig{Origin: origin, Session: sessionTradeName, Getenv: getenvOf(env)})
+	if err != nil {
+		t.Fatal("construct session credential")
+	}
+	var sent []string
+	transport := credential.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		sent = append(sent, r.Header.Get("Authorization"))
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	}))
+	request := func() (int, error) { return credentialCall(t.Context(), transport, origin+"/service") }
+	for range 2 {
+		if status, err := request(); err != nil || status != http.StatusOK {
+			t.Fatalf("request with an ended enrollment returned status %d with error %t", status, err != nil)
+		}
+	}
+	if got := checks.Load(); got != 1 {
+		t.Errorf("broker received %d enrollment checks after two requests, want one", got)
+	}
+	unavailable.Store(true)
+	if status, err := request(); err != nil || status != http.StatusOK {
+		t.Errorf("request during broker outage returned status %d with error %t, want a signed 200", status, err != nil)
+	}
+	if len(sent) != 3 || sent[0] == "" || sent[1] != sent[0] || sent[2] != sent[0] || len(trades) != 1 {
+		t.Errorf("the origin received %d requests and the broker received %d trades, want three requests with the same token from one trade", len(sent), len(trades))
+	}
+
+	for _, change := range []struct {
+		name string
+		edit func(*SignInRecord)
+	}{
+		{"enrollment ID", func(r *SignInRecord) { r.EnrollmentID = "second-fixture-enrollment" }},
+		{"box key", func(r *SignInRecord) { r.BoxKey = signedIn(t, r.Person).BoxKey }},
+	} {
+		change.edit(&record)
+		if err := rig.store.Write(record); err != nil {
+			t.Fatalf("write the changed %s fixture", change.name)
+		}
+		beforeChecks, beforeSends := checks.Load(), len(sent)
+		if _, err := request(); err == nil || checks.Load() != beforeChecks+1 || len(sent) != beforeSends {
+			t.Errorf("changed %s during broker outage made %d checks and %d sends with error %t, want one check and a refusal", change.name, checks.Load()-beforeChecks, len(sent)-beforeSends, err != nil)
+		}
+		unavailable.Store(false)
+		if status, err := request(); err != nil || status != http.StatusOK || checks.Load() != beforeChecks+2 {
+			t.Errorf("changed %s after broker recovery made %d checks and returned status %d with error %t", change.name, checks.Load()-beforeChecks, status, err != nil)
+		}
+		unavailable.Store(true)
+	}
+}

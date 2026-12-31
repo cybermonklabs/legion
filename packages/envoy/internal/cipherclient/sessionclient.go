@@ -2,6 +2,7 @@ package cipherclient
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,11 +37,13 @@ type SessionClientOptions struct {
 // SessionClient is the client of one session's broker trade. Session is the name the trade
 // names, "" for none. TokenFile is that the token is read from CIPHER_TOKEN_FILE and never traded.
 type SessionClient struct {
-	Client         *Client
-	Session        string
-	TokenFile      bool
-	cachePrincipal string
-	deviceKey      string
+	Client          *Client
+	Session         string
+	TokenFile       bool
+	cachePrincipal  string
+	deviceKey       string
+	launcherKey     *ecdsa.PrivateKey
+	launcherPending bool
 }
 
 // BrokerRoute reads only the environment and reports which route it selects: nil where it
@@ -100,13 +103,20 @@ var sessionBrokerVariables = [...]string{
 	SignInClientSecretFileVar,
 }
 
+type sessionClientBuild struct {
+	forCache             bool
+	endedEnrollments     map[enrollmentIdentity]struct{}
+	allowPendingLauncher bool
+	lastLauncherKey      *ecdsa.PrivateKey
+}
+
 // NewSessionClient makes the client that trades for the session own ("" for the environment's
 // rules), narrowed to reading where read is not nil.
 func NewSessionClient(ctx context.Context, getenv func(string) string, own string, read *ReadTrade, opts SessionClientOptions) (*SessionClient, error) {
-	return newSessionClient(ctx, getenv, own, read, opts, false)
+	return newSessionClient(ctx, getenv, own, read, opts, sessionClientBuild{})
 }
 
-func newSessionClient(ctx context.Context, getenv func(string) string, own string, read *ReadTrade, opts SessionClientOptions, forCache bool) (*SessionClient, error) {
+func newSessionClient(ctx context.Context, getenv func(string) string, own string, read *ReadTrade, opts SessionClientOptions, build sessionClientBuild) (*SessionClient, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -137,7 +147,7 @@ func newSessionClient(ctx context.Context, getenv func(string) string, own strin
 	}
 	if login, ok := machine.(*DeviceLoginIdentity); ok {
 		client, err := sessionDeviceClient(getenv, cfg, login)
-		if err != nil || !forCache {
+		if err != nil || !build.forCache {
 			return client, err
 		}
 		client.deviceKey, err = login.Thumbprint()
@@ -146,16 +156,19 @@ func newSessionClient(ctx context.Context, getenv func(string) string, own strin
 		}
 		return bindSessionPrincipal(ctx, getenv, client, "device-login", "", client.deviceKey)
 	}
-	boxKey, err := enrolledBoxKey(ctx, getenv)
+	boxKey, pending, err := enrolledBoxKey(ctx, getenv, build.allowPendingLauncher)
 	if err != nil {
 		return nil, err
+	}
+	if pending && boxKey == nil {
+		boxKey = build.lastLauncherKey
 	}
 	record, err := signInForTrade(getenv)
 	if err != nil {
 		return nil, err
 	}
 	if record != nil {
-		flow, err := sessionSignInFlow(ctx, getenv, cfg, *record)
+		flow, err := sessionSignInFlow(ctx, getenv, cfg, *record, build.endedEnrollments)
 		if err != nil {
 			return nil, err
 		}
@@ -170,13 +183,14 @@ func newSessionClient(ctx context.Context, getenv func(string) string, own strin
 				cfg.Session = SessionFor(*record)
 			}
 			client, err := sessionExchange(getenv, cfg, true)
-			if err != nil || !forCache {
+			if err != nil || !build.forCache {
 				return client, err
 			}
 			thumbprint, err := proof.Thumbprint(&cfg.Key.PublicKey)
 			if err != nil {
 				return nil, err
 			}
+			client.launcherKey, client.launcherPending = boxKey, pending
 			return bindSessionPrincipal(ctx, getenv, client, "sign-in", record.Person, thumbprint)
 		}
 	}
@@ -188,7 +202,7 @@ func newSessionClient(ctx context.Context, getenv func(string) string, own strin
 		}
 	}
 	client, err := sessionExchange(getenv, cfg, false)
-	if err != nil || !forCache {
+	if err != nil || !build.forCache {
 		return client, err
 	}
 	var thumbprint string
@@ -199,6 +213,7 @@ func newSessionClient(ctx context.Context, getenv func(string) string, own strin
 			return nil, err
 		}
 	}
+	client.launcherKey, client.launcherPending = boxKey, pending
 	return bindSessionPrincipal(ctx, getenv, client, "machine", "", thumbprint)
 }
 

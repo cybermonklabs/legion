@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Go session credentials can send requests during launcher re-enrollment while the held token is fresh and the principal still matches.
+  After the broker confirms a sign-in enrollment has ended, those credentials can reuse a fresh machine token during a broker outage.
+time: 2026-12-31T13:07:31Z
+custom:
+  Issue: INFRA-3469

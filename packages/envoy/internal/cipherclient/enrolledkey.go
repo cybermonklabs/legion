@@ -25,32 +25,40 @@ const (
 	roleKeyNamed          = "this role's agent-secrets key in the directory " + KeyDirVar + " names"
 )
 
-func enrolledBoxKey(ctx context.Context, getenv func(string) string) (*ecdsa.PrivateKey, error) {
+func enrolledBoxKey(ctx context.Context, getenv func(string) string, allowPending bool) (*ecdsa.PrivateKey, bool, error) {
 	dir := strings.TrimSpace(getenv(KeyDirVar))
 	if dir == "" || strings.TrimSpace(getenv(IdentityVar)) != IdentityMetadata {
-		return nil, nil
+		return nil, false, nil
 	}
 	wait := defaultEnrollWait
 	if raw := strings.TrimSpace(getenv(EnrollWaitVar)); raw != "" {
 		var err error
 		wait, err = time.ParseDuration(raw)
 		if err != nil || wait < 0 {
-			return nil, fmt.Errorf("%s is not a Go duration of zero or more, such as 20s", EnrollWaitVar)
+			return nil, false, fmt.Errorf("%s is not a Go duration of zero or more, such as 20s", EnrollWaitVar)
 		}
 	}
-	key, sawPending, err := launcherKey(ctx, dir, wait)
+	sawPending, pending, err := waitForLauncherFiles(ctx, dir, wait, allowPending)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	key, err := readRoleKey(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, false, err
 	}
 	enrollment, err := os.ReadFile(filepath.Join(dir, boxEnrollmentFile))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("read the %s in the directory %s names: %w", boxEnrollmentFile, KeyDirVar, redact.File(err))
+		return nil, false, fmt.Errorf("read the %s in the directory %s names: %w", boxEnrollmentFile, KeyDirVar, redact.File(err))
 	}
-	if key != nil && strings.TrimSpace(string(enrollment)) != "" {
-		return key, nil
+	hasEnrollment := strings.TrimSpace(string(enrollment)) != ""
+	if key != nil && hasEnrollment {
+		return key, false, nil
+	}
+	if pending && (err != nil || hasEnrollment) {
+		return key, true, nil
 	}
 	if key == nil && err != nil && !sawPending && !holdsLauncherFile(dir) {
-		return nil, nil
+		return nil, false, nil
 	}
 	var missing []string
 	if key == nil {
@@ -58,19 +66,18 @@ func enrolledBoxKey(ctx context.Context, getenv func(string) string) (*ecdsa.Pri
 	}
 	if err != nil {
 		missing = append(missing, "no "+boxEnrollmentFile)
-	} else if strings.TrimSpace(string(enrollment)) == "" {
+	} else if !hasEnrollment {
 		missing = append(missing, "an empty "+boxEnrollmentFile)
 	}
-	return nil, fmt.Errorf("%s is not enrolled: the directory holds %s, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it",
+	return nil, false, fmt.Errorf("%s is not enrolled: the directory holds %s, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it",
 		roleKeyNamed, strings.Join(missing, " and "))
 }
 
-func launcherKey(ctx context.Context, dir string, wait time.Duration) (*ecdsa.PrivateKey, bool, error) {
+func waitForLauncherFiles(ctx context.Context, dir string, wait time.Duration, allowPending bool) (sawPending, pending bool, err error) {
 	deadline := time.Now().Add(wait)
-	sawPending := false
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, sawPending, err
+			return sawPending, false, err
 		}
 		var missing []string
 		if marker, err := os.Stat(filepath.Join(dir, pendingEnrollmentFile)); err == nil && time.Since(marker.ModTime()) < pendingEnrollmentLife {
@@ -81,23 +88,19 @@ func launcherKey(ctx context.Context, dir string, wait time.Duration) (*ecdsa.Pr
 				}
 			}
 		}
-		if len(missing) == 0 {
-			key, err := readRoleKey(dir)
-			if errors.Is(err, os.ErrNotExist) {
-				err = nil
-			}
-			return key, sawPending, err
+		if len(missing) == 0 || allowPending {
+			return sawPending, len(missing) != 0, nil
 		}
 		left := time.Until(deadline)
 		if left <= 0 {
-			return nil, sawPending, fmt.Errorf("wait for %s: its launcher's %s is still there and no %s within %s; try again once the launcher has enrolled this box",
+			return sawPending, false, fmt.Errorf("wait for %s: its launcher's %s is still there and no %s within %s; try again once the launcher has enrolled this box",
 				roleKeyNamed, pendingEnrollmentFile, strings.Join(missing, " and "), EnrollWaitVar)
 		}
 		timer := time.NewTimer(min(left, enrollmentPoll))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return nil, sawPending, ctx.Err()
+			return sawPending, false, ctx.Err()
 		case <-timer.C:
 		}
 	}
