@@ -5,6 +5,7 @@ import type {
   GoingReviewInput,
   GoingRunWithPlan,
   Undo,
+  UndoLine,
 } from "@legion/contracts/dispatch-api-v2";
 
 import { ApiError, api, isRefusal, type WriteMethod, writeRequest } from "../../../api/client";
@@ -28,9 +29,13 @@ export type PlanRow = Omit<GoingPlanRow, "class"> & {
   readonly undoable?: boolean;
 };
 export type ChangePlan = Omit<GoingPlan, "rows"> & { readonly rows: PlanRow[] | null };
-export type ChangeRun = Omit<GoingRunWithPlan, "plan"> & { readonly plan?: ChangePlan };
+export type ChangeRun = Omit<GoingRunWithPlan, "plan"> & {
+  readonly plan?: ChangePlan;
+  readonly reversals?: readonly UndoLine[] | null;
+};
 export type PlanReview = GoingReviewInput;
 export type UndoAnswer = Undo;
+export type { UndoLine };
 
 export interface RunContext {
   readonly block: string;
@@ -39,6 +44,16 @@ export interface RunContext {
   readonly path: string;
   readonly project: string;
   readonly session: string;
+}
+
+export interface PlaceName {
+  readonly lead: string;
+  readonly name: string;
+}
+
+export interface RunPlace {
+  readonly context: RunContext;
+  readonly scope: PlaceName | undefined;
 }
 
 export interface NewRun {
@@ -96,35 +111,40 @@ export function readChangeRun(id: string, signal?: AbortSignal): Promise<ChangeR
   );
 }
 
-export async function stopChangeRun(id: string, login: string | undefined): Promise<void> {
-  const stop = () =>
+export async function stopChangeRun(
+  id: string,
+  login: string | undefined
+): Promise<ChangeRun | undefined> {
+  const stop = (): Promise<ChangeRun> =>
     api.send(
       writeRequest("put", "/api/v2/going-runs/{id}/state", { id }, { state: "stopped" }),
       goingBounds(login)
     );
+  let ended: ChangeRun;
   try {
-    await stop();
+    ended = await stop();
   } catch (error) {
     if (runGone(error)) {
       markGone(id);
-      return;
+      return undefined;
     }
     if (isRefusal(error)) {
       owesStop(id, true);
       throw error;
     }
     try {
-      await stop();
+      ended = await stop();
     } catch (again) {
       if (runGone(again)) {
         markGone(id);
-        return;
+        return undefined;
       }
       owesStop(id, true);
       throw again;
     }
   }
   owesStop(id, false);
+  return ended;
 }
 
 function boundedPress<T>(

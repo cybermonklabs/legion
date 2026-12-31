@@ -9,11 +9,11 @@ import {
   scopeOfPage,
   scopeWords,
 } from "../../search/bar-scope";
-import type { RunContext } from "../plan-card/run-api";
+import type { RunPlace } from "../plan-card/run-api";
 
 export interface PanelScope {
   readonly chip: string;
-  readonly context: RunContext;
+  readonly place: RunPlace;
 }
 
 export function usePanelScope(): PanelScope {
@@ -26,13 +26,16 @@ export function usePanelScope(): PanelScope {
   const project = projectOfPage(address.pathname, unknownToShell);
   return {
     chip: scope === undefined ? "this page" : scopeWords(scope),
-    context: {
-      block: "",
-      issue: issue ?? "",
-      issues: readSelectedIssues(),
-      path: address.pathname,
-      project: project ?? "",
-      session: parseAgentLivePath(address.pathname, address.search)?.left ?? "",
+    place: {
+      context: {
+        block: "",
+        issue: issue ?? "",
+        issues: readSelectedIssues(),
+        path: address.pathname,
+        project: project ?? "",
+        session: parseAgentLivePath(address.pathname, address.search)?.left ?? "",
+      },
+      scope,
     },
   };
 }

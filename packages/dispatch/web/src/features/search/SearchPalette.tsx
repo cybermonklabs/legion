@@ -97,12 +97,12 @@ import {
   searchRequest,
 } from "./search-filters";
 import {
+  exactHits,
   groupResults,
   kindLabel,
   optionId,
   searchOperators,
   searchResultKind,
-  searchResultTitle,
   snippetCut,
   stepActive,
 } from "./search-model";
@@ -718,11 +718,9 @@ function PaletteDialog({
   const broadened = search.data?.query?.broadened === true;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
-  const titled = results.find((result) => searchResultTitle(result)?.toLowerCase() === needle);
-  const groups = groupResults(
-    titled === undefined ? results : [titled, ...results.filter((result) => result !== titled)]
-  );
-  const keyOrTitle = /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) || titled !== undefined;
+  const lifted = exactHits(results, searchText);
+  const groups = groupResults([...lifted, ...results.filter((result) => !lifted.includes(result))]);
+  const keyOrTitle = /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) || lifted.length > 0;
   const login = whoAmI.data?.login;
   const capabilityRead = useQuery(goingCapabilityQuery());
   const capability = capabilityRead.data;
@@ -778,12 +776,12 @@ function PaletteDialog({
   const changeBar = usePlanBar({
     asks,
     canChange,
-    context: scope.context,
     inputRef,
     keyOrTitle: named,
     line,
     login,
     onReturn: setQuery,
+    place: scope.place,
     typed: query,
     words: searchText,
   });
@@ -908,9 +906,9 @@ function PaletteDialog({
   const chosen = rows.findIndex((row) => row.id === active.id);
   const reranked = listedQuery !== "" && listedQuery === active.hits;
   const exact =
-    titled === undefined
+    lifted[0] === undefined
       ? -1
-      : rows.findIndex((row) => row.kind === "result" && row.result === titled);
+      : rows.findIndex((row) => row.kind === "result" && row.result === lifted[0]);
   const searchOut = waitingForQuery || (queryEnabled && search.isFetching);
   const firstPick =
     exact !== -1
@@ -937,6 +935,10 @@ function PaletteDialog({
       : chosen;
   const activeRow = rows[activeIndex];
   const shownId = activeRow?.id ?? null;
+  const stepWaits =
+    !active.picked &&
+    (waitingForQuery || (queryEnabled && search.isPending)) &&
+    (shownId === DO_OPTION_ID || shownId === ASK_OPTION_ID);
   const highlightedQuery = shownId !== null || reranked ? listedQuery : "";
   if (shownId !== active.id || highlightedQuery !== active.hits) {
     setActive({
@@ -966,7 +968,7 @@ function PaletteDialog({
   useCloseOnNavigation(true, onClose);
 
   const toPanel = (words: string) => {
-    askInPanel({ context: scope.context, line: "ask", words });
+    askInPanel({ line: "ask", place: scope.place, words });
     onClose();
   };
   const keepAtTheSide = () => {
@@ -1063,7 +1065,7 @@ function PaletteDialog({
       if (event.repeat) return;
       const offerWaits =
         capabilityWaits && !active.picked && (line !== "search" || activeRow === undefined);
-      if (press === "plain" && offerWaits && searchText.length >= 2) {
+      if (press === "plain" && (offerWaits || stepWaits) && searchText.length >= 2) {
         keptEnter.current = true;
       } else if (activeRow !== undefined) {
         selectRow(activeRow, press);
@@ -1071,7 +1073,7 @@ function PaletteDialog({
     }
   };
   useEffect(() => {
-    if (!keptEnter.current || capabilityWaits) return;
+    if (!keptEnter.current || capabilityWaits || stepWaits) return;
     keptEnter.current = false;
     if (activeRow !== undefined) selectRow(activeRow);
   });
@@ -1160,7 +1162,13 @@ function PaletteDialog({
         placeholder={
           changeBar.box?.placeholder ?? boxPlaceholder(asks, capability?.can_change === true)
         }
-        scope={scope.chip}
+        scope={
+          changeBar.place === undefined
+            ? scope.chip
+            : changeBar.place.scope === undefined
+              ? undefined
+              : { scope: changeBar.place.scope, widen: undefined }
+        }
         value={changeBar.box?.value ?? query}
       />
       {runOpen ? (

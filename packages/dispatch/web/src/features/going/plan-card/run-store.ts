@@ -1,13 +1,13 @@
 import type { Choices } from "./plan-review";
 import type { TurnFacts } from "./plan-turns";
-import type { RunContext } from "./run-api";
+import type { RunPlace } from "./run-api";
 
 export interface KeptRun {
-  readonly context?: RunContext;
   readonly draft?: string;
   readonly facts?: TurnFacts;
   readonly id: string;
   readonly login: string;
+  readonly place?: RunPlace;
   readonly typed: string;
 }
 
@@ -83,6 +83,10 @@ export function runIsGone(id: string): boolean {
 export function markGone(id: string): void {
   runsGone.add(id);
   stopsOwed.delete(id);
+  if (choices.has(id)) {
+    choices = new Map([...choices].filter(([run]) => run !== id));
+    for (const listener of listeners) listener();
+  }
   forgetRun(id);
 }
 

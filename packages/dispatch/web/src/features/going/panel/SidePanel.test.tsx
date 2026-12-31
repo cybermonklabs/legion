@@ -32,7 +32,7 @@ afterEach(() => {
 
 async function askAtTheSide(words = ASKED): Promise<void> {
   await flush();
-  act(() => askInPanel({ context: CONTEXT, line: "ask", words }));
+  act(() => askInPanel({ line: "ask", place: { context: CONTEXT, scope: undefined }, words }));
   await flush();
 }
 

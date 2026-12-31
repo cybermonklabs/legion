@@ -98,13 +98,13 @@ function PanelBody({
   const changeBar = usePlanBar({
     asks: true,
     canChange: true,
-    context: scope.context,
     followsPage: true,
     inputRef,
     keyOrTitle: false,
     line: "search",
     login,
     onReturn: () => closePanel(),
+    place: scope.place,
     typed: "",
     words: "",
   });
@@ -124,7 +124,7 @@ function PanelBody({
     const ask = (key: string) => {
       startChangeRun(
         {
-          context: taking.context,
+          context: taking.place.context,
           continues: undefined,
           key,
           line: taking.line,
@@ -134,10 +134,10 @@ function PanelBody({
       ).then(
         (made) => {
           const kept: KeptRun = {
-            context: taking.context,
             draft: "",
             id: made.id,
             login,
+            place: taking.place,
             typed: taking.words,
           };
           keepRun(kept);
