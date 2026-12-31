@@ -83,7 +83,7 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if body.Code == apicode.WriteConflict.Name() && len(changed) != 0 {
-		body.Error = "the dependency graph changed while this write was locking it; the changes that this answer lists stand, and nothing after them was applied"
+		body.Error = "another write of the dependency graph was in the way of this one; the changes that this answer lists stand, and nothing after them was applied"
 	}
 	maps.Copy(w.Header(), refused.HeaderForAPI)
 	core.WriteBody(w, r, refused.Code, refused.CallStatus, func(name string) any {
