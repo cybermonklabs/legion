@@ -213,6 +213,7 @@
 ["TestAnEnrollmentWithoutAnIncarnationIsRefusedByTheSchema"]	300
 ["TestAnExclusiveFactWaitsForSharedFactsAndHoldsBackNewOnes"]	300
 ["TestAnExecModeWithoutParameterTypesIsRefusedAndCacheDescribeStoresANUL"]	300
+["TestAnImportOwesItsUnreceiptedContinuationsInTheOrderItCapturedThem"]	300
 ["TestAnInFlightOperationWaitsForEveryHolder"]	300
 ["TestAnIssuePredating20261112012123WasNeverCorrected"]	300
 ["TestAnIssueRecordsItsReleaseForAWaitWith20261111214351"]	300
