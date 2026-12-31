@@ -936,6 +936,28 @@ jobs:
           provenance: mode=min
           outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
           build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
+      - name: Check the intake backlog image at runtime
+        id: intake_backlog_smoke
+        if: *build_intake_backlog
+        shell: bash
+        env:
+          IMAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          image="legion-intake-backlog:$RELEASE_SHA"
+          archive="$RUNNER_TEMP/$OCI_ARCHIVE-$IMAGE_ARCH.oci.tar"
+          skopeo --override-os linux --override-arch "$IMAGE_ARCH" copy "oci-archive:$archive" "docker-daemon:$image"
+          status=0
+          output=$(docker run --rm --network none --pull never --platform "linux/$IMAGE_ARCH" "$image" 2>&1) || status=$?
+          printf '%s\n' "$output"
+          if [[ $status != 1 ]]; then
+            printf 'Expected intake backlog configuration refusal with exit 1, got %s\n' "$status" >&2
+            exit 1
+          fi
+          jq -es --arg build "legion@$RELEASE_SHA" '
+            map(select(.msg == "intake backlog evaluator starting") | .build) == [$build]
+            and any(.[]; .msg == "intake backlog evaluator stopped" and
+              .error == "ENVOY_INTAKE_BACKLOG_PROJECT must name the Google Cloud project")
+          ' <<< "$output"
       - if: *build_intake_backlog
         uses: *upload_archive_action
         with: *upload_archive_inputs

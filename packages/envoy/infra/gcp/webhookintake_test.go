@@ -20,6 +20,7 @@ const (
 	webhookIntakeTestReceiverImage     = "us-central1-docker.pkg.dev/example-intake/images/receiver@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	webhookIntakeTestBacklogImage      = "us-central1-docker.pkg.dev/example-intake/images/backlog@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 	webhookIntakeTestReceiverEmail     = "receiver@example-intake.iam.gserviceaccount.com"
+	webhookIntakeTestEvaluatorEmail    = "evaluator@example-intake.iam.gserviceaccount.com"
 	webhookIntakeTestListener          = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-intake.svc.id.goog/kubernetes.serviceaccount.uid/f9d901a4-aa6c-450c-9a98-482c00947d54"
 	webhookIntakeTestResend            = "serviceAccount:resend@example-intake.iam.gserviceaccount.com"
 	webhookIntakeTestComponent         = "envoy-infra:gcp:WebhookIntake"
@@ -59,7 +60,7 @@ func constructWebhookIntake(t *testing.T, inputs map[string]property.Value) (*pu
 		case webhookIntakeTestAccount:
 			email := webhookIntakeTestReceiverEmail
 			if args.Name == "example-backlog" {
-				email = args.Inputs["accountId"].StringValue() + "@" + webhookIntakeTestProject + ".iam.gserviceaccount.com"
+				email = webhookIntakeTestEvaluatorEmail
 			}
 			return "", resource.PropertyMap{
 				"email":  resource.NewProperty(email),
@@ -72,7 +73,7 @@ func constructWebhookIntake(t *testing.T, inputs map[string]property.Value) (*pu
 		default:
 			return "", nil
 		}
-		name := args.Name + "-" + collection + "-physical"
+		name := webhookIntakePhysicalName(args.Name, collection)
 		return "projects/" + webhookIntakeTestProject + "/" + collection + "/" + name, resource.PropertyMap{"name": resource.NewProperty(name)}
 	}}
 	response, err := pulumitest.Construct(t, m, webhookIntakeTestComponent, "example", request, false, providers)
@@ -99,6 +100,44 @@ func webhookIntakeTestInputs() map[string]property.Value {
 	}
 }
 
+func webhookIntakePhysicalName(name, collection string) string {
+	return name + "-" + collection + "-physical"
+}
+
+func webhookIntakeDeclaredQueueGrants(t *testing.T, m *pulumitest.Mocks) map[string]map[string]pulumitest.Registration {
+	t.Helper()
+	grants := make(map[string]map[string]pulumitest.Registration)
+	for _, reg := range m.Registrations() {
+		var attribute resource.PropertyKey
+		var collection, role string
+		switch reg.Type {
+		case webhookIntakeTestTopicGrant:
+			attribute, collection, role = "topic", "topics", "roles/pubsub.publisher"
+		case webhookIntakeTestSubscriptionGrant:
+			attribute, collection, role = "subscription", "subscriptions", "roles/pubsub.subscriber"
+		case webhookIntakeTestCustomRole, webhookIntakeTestProjectIAM:
+			continue
+		default:
+			require.False(t, strings.HasPrefix(reg.Type, "gcp:pubsub/") && strings.Contains(reg.Type, "IAM"), "%s registers %s", reg.Name, reg.Type)
+			require.False(t, strings.HasPrefix(reg.Type, "gcp:projects/iAM"), "%s registers %s", reg.Name, reg.Type)
+			continue
+		}
+		require.Equal(t, webhookIntakeTestProject, reg.Inputs["project"].StringValue(), reg.Name)
+		require.Equal(t, role, reg.Inputs["role"].StringValue(), reg.Name)
+		require.True(t, reg.Inputs["condition"].IsNull(), reg.Name)
+		target := reg.Inputs[attribute].StringValue()
+		require.True(t, strings.HasPrefix(target, "projects/"+webhookIntakeTestProject+"/"+collection+"/"), reg.Name)
+		member := reg.Inputs["member"].StringValue()
+		require.NotEmpty(t, member, reg.Name)
+		if grants[target] == nil {
+			grants[target] = make(map[string]pulumitest.Registration)
+		}
+		require.NotContains(t, grants[target], member, reg.Name)
+		grants[target][member] = reg
+	}
+	return grants
+}
+
 func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *testing.T) {
 	t.Parallel()
 	identity := resource.URN("urn:pulumi:stack::project::kubernetes:core/v1:ServiceAccount::example-listener")
@@ -109,27 +148,36 @@ func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *test
 	})
 	require.NoError(t, err)
 	m.Named(t, webhookIntakeTestAccount, "example-receiver")
-	require.Equal(t, webhookIntakeTestReceiverEmail, response.State.Get("receiverServiceAccountEmail").AsString())
-	const receiver = "serviceAccount:" + webhookIntakeTestReceiverEmail
+	service := m.Named(t, webhookIntakeTestService, "example-receiver")
+	template := service.Inputs["template"].ObjectValue()
+	require.Equal(t, webhookIntakeTestReceiverEmail, template["serviceAccount"].StringValue())
+	require.Equal(t, template["serviceAccount"].StringValue(), response.State.Get("receiverServiceAccountEmail").AsString())
+	receiver := "serviceAccount:" + template["serviceAccount"].StringValue()
+	evaluatorMember := "serviceAccount:" + webhookIntakeTestEvaluatorEmail
+	grants := webhookIntakeDeclaredQueueGrants(t, m)
+	countSub := m.Named(t, webhookIntakeTestSubscription, "example-backlog-counts")
+	if mode := countSub.Inputs["enableExactlyOnceDelivery"]; !mode.IsNull() {
+		require.Equal(t, resource.NewProperty(false), mode, "the count subscription uses standard delivery")
+	}
+	knownTargets := make(map[string]bool)
+	knownTargets[countSub.Inputs["topic"].StringValue()] = true
+	knownTargets["projects/"+webhookIntakeTestProject+"/subscriptions/"+webhookIntakePhysicalName(countSub.Name, "subscriptions")] = true
 	lanes := []struct {
-		name, read, write, subscriber string
-		publishers                    []string
-		exactlyOnce                   bool
+		name, read, write string
+		failed            bool
 	}{
-		{"example-ci", "listenerCi", "resendCi", webhookIntakeTestListener, []string{receiver, webhookIntakeTestResend}, true},
-		{"example-other", "listenerOther", "resendOther", webhookIntakeTestListener, []string{receiver, webhookIntakeTestResend}, true},
-		{"example-failed", "failedRead", "failedWrite", webhookIntakeTestResend, []string{webhookIntakeTestListener}, false},
+		{"example-ci", "listenerCi", "resendCi", false},
+		{"example-other", "listenerOther", "resendOther", false},
+		{"example-failed", "failedRead", "failedWrite", true},
 	}
-	type grant struct {
-		project, target, role, member string
-	}
-	var wantGrants, gotGrants []grant
 	for _, lane := range lanes {
-		topicName, subscriptionName := lane.name+"-topics-physical", lane.name+"-subscriptions-physical"
-		topicID := "projects/example-intake/topics/" + topicName
-		subscriptionID := "projects/example-intake/subscriptions/" + subscriptionName
 		topic := m.Named(t, webhookIntakeTestTopic, lane.name)
 		subscription := m.Named(t, webhookIntakeTestSubscription, lane.name)
+		topicName := webhookIntakePhysicalName(topic.Name, "topics")
+		subscriptionName := webhookIntakePhysicalName(subscription.Name, "subscriptions")
+		topicID := "projects/" + webhookIntakeTestProject + "/topics/" + topicName
+		subscriptionID := "projects/" + webhookIntakeTestProject + "/subscriptions/" + subscriptionName
+		knownTargets[topicID], knownTargets[subscriptionID] = true, true
 		require.Equal(t, webhookIntakeTestProject, topic.Inputs["project"].StringValue(), lane.name)
 		require.Equal(t, webhookIntakeTestProject, subscription.Inputs["project"].StringValue(), lane.name)
 		require.Equal(t, topicID, subscription.Inputs["topic"].StringValue(), lane.name)
@@ -138,66 +186,57 @@ func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *test
 		require.Equal(t, "", subscription.Inputs["expirationPolicy"].ObjectValue()["ttl"].StringValue(), lane.name)
 		require.True(t, subscription.Inputs["retryPolicy"].IsNull(), lane.name)
 		require.True(t, subscription.Inputs["deadLetterPolicy"].IsNull(), lane.name)
-		require.Equal(t, lane.exactlyOnce, subscription.Inputs["enableExactlyOnceDelivery"].BoolValue(), lane.name)
+		require.Equal(t, !lane.failed, subscription.Inputs["enableExactlyOnceDelivery"].BoolValue(), lane.name)
 		require.True(t, subscription.RPC.GetProtect(), lane.name)
 
 		require.Equal(t, "pubsub://example-intake/"+subscriptionName, response.State.Get(lane.read).AsString(), lane.read)
 		require.Equal(t, "pubsub://example-intake/"+topicName, response.State.Get(lane.write).AsString(), lane.write)
-		wantGrants = append(wantGrants, grant{webhookIntakeTestProject, subscriptionID, "roles/pubsub.subscriber", lane.subscriber})
-		for _, publisher := range lane.publishers {
-			wantGrants = append(wantGrants, grant{webhookIntakeTestProject, topicID, "roles/pubsub.publisher", publisher})
+		actors := map[string]bool{
+			receiver: true, webhookIntakeTestListener: true, webhookIntakeTestResend: true,
+			evaluatorMember: true, "serviceAccount:session@example-intake.iam.gserviceaccount.com": true,
+		}
+		for member := range grants[topicID] {
+			actors[member] = true
+		}
+		for member := range grants[subscriptionID] {
+			actors[member] = true
+		}
+		for member := range actors {
+			publishGrant, canPublish := grants[topicID][member]
+			pullGrant, canPull := grants[subscriptionID][member]
+			if lane.failed {
+				require.Equal(t, member == webhookIntakeTestListener, canPublish, "%s publish %s", member, lane.name)
+				require.Equal(t, member == webhookIntakeTestResend, canPull, "%s pull %s", member, lane.name)
+			} else {
+				require.Equal(t, member == receiver || member == webhookIntakeTestResend, canPublish, "%s publish %s", member, lane.name)
+				require.Equal(t, member == webhookIntakeTestListener, canPull, "%s pull %s", member, lane.name)
+			}
+			if member == webhookIntakeTestListener {
+				listenerGrant := pullGrant
+				if lane.failed {
+					listenerGrant = publishGrant
+				}
+				require.Contains(t, listenerGrant.RPC.GetPropertyDependencies()["member"].GetUrns(), string(identity), listenerGrant.Name)
+			}
 		}
 	}
-	var topicCount, subscriptionCount int
-	countTopic := response.State.Get("backlogTopic")
-	require.True(t, countTopic.IsString())
-	countSubscription := m.Named(t, webhookIntakeTestSubscription, "example-backlog-counts")
-	countSubscriptionID := "projects/" + webhookIntakeTestProject + "/subscriptions/" + countSubscription.Name + "-subscriptions-physical"
+	for target := range grants {
+		require.Contains(t, knownTargets, target)
+	}
+	var topics, subscriptions int
 	for _, reg := range m.Registrations() {
-		var target string
-		switch reg.Type {
-		case webhookIntakeTestTopic:
-			if reg.Name == countSubscription.Name {
-				continue
-			}
-			topicCount++
-			continue
-		case webhookIntakeTestSubscription:
-			if reg.Name == countSubscription.Name {
-				continue
-			}
-			subscriptionCount++
-			continue
-		case webhookIntakeTestTopicGrant:
-			target = reg.Inputs["topic"].StringValue()
-			if target == countTopic.AsString() {
-				continue
-			}
-		case webhookIntakeTestSubscriptionGrant:
-			target = reg.Inputs["subscription"].StringValue()
-			if target == countSubscriptionID {
-				continue
-			}
-		case webhookIntakeTestCustomRole, webhookIntakeTestProjectIAM:
-			continue
-		default:
-			require.False(t, strings.HasPrefix(reg.Type, "gcp:pubsub/") && strings.Contains(reg.Type, "IAM"), "%s registers %s", reg.Name, reg.Type)
-			require.False(t, strings.HasPrefix(reg.Type, "gcp:projects/iAM"), "%s registers %s", reg.Name, reg.Type)
-			continue
+		if reg.Type == webhookIntakeTestTopic {
+			topics++
 		}
-		member := reg.Inputs["member"].StringValue()
-		gotGrants = append(gotGrants, grant{reg.Inputs["project"].StringValue(), target, reg.Inputs["role"].StringValue(), member})
-		if member == webhookIntakeTestListener {
-			require.Contains(t, reg.RPC.GetPropertyDependencies()["member"].GetUrns(), string(identity), reg.Name)
+		if reg.Type == webhookIntakeTestSubscription {
+			subscriptions++
 		}
 	}
-	require.Equal(t, len(lanes), topicCount)
-	require.Equal(t, len(lanes), subscriptionCount)
-	require.ElementsMatch(t, wantGrants, gotGrants)
+	require.Equal(t, len(lanes)+1, topics)
+	require.Equal(t, len(lanes)+1, subscriptions)
 
-	service := m.Named(t, webhookIntakeTestService, "example-receiver")
 	require.Contains(t, service.RPC.GetPropertyDependencies()["template"].GetUrns(), string(image))
-	containers := service.Inputs["template"].ObjectValue()["containers"].ArrayValue()
+	containers := template["containers"].ArrayValue()
 	require.Len(t, containers, 1)
 	container := containers[0].ObjectValue()
 	require.Equal(t, webhookIntakeTestReceiverImage, container["image"].StringValue())
@@ -208,10 +247,9 @@ func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *test
 			workQueues[env["name"].StringValue()] = value.StringValue()
 		}
 	}
-	require.Equal(t, map[string]string{
-		"ENVOY_INTAKE_QUEUE_CI":    "pubsub://example-intake/example-ci-topics-physical",
-		"ENVOY_INTAKE_QUEUE_OTHER": "pubsub://example-intake/example-other-topics-physical",
-	}, workQueues)
+	require.Len(t, workQueues, 2)
+	require.Equal(t, response.State.Get("resendCi").AsString(), workQueues["ENVOY_INTAKE_QUEUE_CI"])
+	require.Equal(t, response.State.Get("resendOther").AsString(), workQueues["ENVOY_INTAKE_QUEUE_OTHER"])
 }
 
 func TestWebhookIntakeConstructScopesListenerAlarms(t *testing.T) {

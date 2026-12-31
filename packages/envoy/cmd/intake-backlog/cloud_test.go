@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"log/slog"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -91,7 +92,7 @@ func TestPubSubDuplicateLogCountsOnceAndBothDeliveriesAckAfterCheckpoint(t *test
 			generation, body := store.generation, slices.Clone(store.body)
 			store.mu.Unlock()
 			state, err := decodeCheckpoint(body, epoch)
-			count, _ := state.Lanes[other].replay(epoch.Add(10*time.Second).UnixNano(), 20)
+			count := state.Lanes[other].estimate(epoch.Add(10*time.Second).UnixNano(), 20).count
 			if err != nil || generation != 8 || count != 1 {
 				t.Errorf("acknowledgment saw durable count %d, generation %d, error %v", count, generation, err)
 			}
@@ -266,6 +267,30 @@ func TestCheckpointMissingOpenStateIsCorrupt(t *testing.T) {
 	}
 }
 
+func TestCheckpointRejectsObsoleteAcknowledgmentTotals(t *testing.T) {
+	state := newCheckpoint(epoch)
+	for l := range laneCount {
+		state.Lanes[l] = laneState{BaseAt: state.Seed, NativeAt: state.Seed}
+	}
+	body, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeCheckpoint(body, epoch); err != nil {
+		t.Fatalf("control checkpoint failed to load: %v", err)
+	}
+
+	for _, totals := range []string{
+		`{"log_at_base":null,"native":null}`,
+		`{"log_at_base":9223372036854775807,"native":9223372036854775807}`,
+	} {
+		bad := strings.Replace(string(body), `,"open":false`, `,"open":false,"acknowledgments":`+totals, 1)
+		if _, err := decodeCheckpoint([]byte(bad), epoch); err == nil {
+			t.Errorf("obsolete acknowledgment totals loaded: %s", totals)
+		}
+	}
+}
+
 func TestHealthAndReadinessFollowDurableCountTransport(t *testing.T) {
 	var status serviceHealth
 	handler := status.handler()
@@ -302,5 +327,71 @@ func TestLoadMissingCheckpointDoesNotCreateOne(t *testing.T) {
 	store := checkpointObject{client.Bucket("test-bucket").Object("checkpoint.json")}
 	if _, _, err := store.load(t.Context()); err == nil {
 		t.Fatal("missing checkpoint accepted")
+	}
+}
+
+func TestEvaluatorOverlapsPullsAndCancelsThemOnShutdown(t *testing.T) {
+	const subscription = "projects/example-one/subscriptions/count-only"
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	entered := make(chan struct{}, countPullers)
+	released := make(chan struct{}, countPullers)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/" + subscription + ":pull":
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Errorf("read Pull request: %v", err)
+				return
+			}
+			entered <- struct{}{}
+			<-r.Context().Done()
+			released <- struct{}{}
+		case "/v3/projects/example-one/timeSeries":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	defer cancel()
+	counts, err := pubsub.NewService(ctx, option.WithEndpoint(server.URL+"/"), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics, err := monitoring.NewService(ctx, option.WithEndpoint(server.URL+"/"), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := evaluator{state: newCheckpoint(epoch), logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- worker.run(ctx, countSubscription{service: counts, project: "example-one", name: subscription},
+			monitorReader{service: metrics, project: "example-one"}, &serviceHealth{})
+	}()
+	for i := range countPullers {
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatalf("Pull %d did not start while earlier responses were held", i+1)
+		}
+	}
+	cancel()
+	timeout := time.NewTimer(time.Second)
+	defer timeout.Stop()
+	select {
+	case err := <-stopped:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("evaluator returned %v on cancellation", err)
+		}
+	case <-timeout.C:
+		t.Fatal("evaluator did not stop on cancellation")
+	}
+	for i := range countPullers {
+		select {
+		case <-released:
+		case <-timeout.C:
+			t.Fatalf("Pull %d was still in flight after cancellation", i+1)
+		}
 	}
 }

@@ -3,9 +3,9 @@ body: |-
   Pulumi components `gcp:WebhookIntake` and `aws:WebhookIntake` deploy a webhook
   receiver, separate queues for CI and other events, a queue for failed events,
   and their access grants and alerts.
-  On Google, a count-only Cloud Run program keeps the backlog alarms through
-  delayed Pub/Sub measurements and restarts. Amazon uses visible and in-flight
-  SQS counts from CloudWatch.
+  Google work subscriptions use regional exactly-once delivery. A count-only
+  Cloud Run program keeps backlog alarms through delayed Pub/Sub measurements
+  and restarts. Amazon uses visible and in-flight SQS counts from CloudWatch.
 time: 2026-12-31T00:47:24Z
 custom:
   Issue: INFRA-7056

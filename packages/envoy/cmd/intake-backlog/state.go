@@ -15,7 +15,7 @@ const (
 	checkpointInterval = 10 * time.Second
 	countSettle        = 45 * time.Second
 	historyWindow      = 15 * time.Minute
-	maxEvents          = 2_200_000
+	maxEvents          = 4_400_000
 	entryBytes         = 25
 	maxCheckpointBytes = (maxEvents*entryBytes+2)/3*4 + 4096
 )
@@ -110,6 +110,7 @@ func (j *journal) UnmarshalJSON(raw []byte) error {
 
 type countEvent struct {
 	Lane lane
+	late bool
 	journalEntry
 }
 
@@ -122,16 +123,23 @@ type checkpoint struct {
 }
 
 type laneState struct {
-	Journal        journal `json:"journal"`
-	BaseAt         int64   `json:"base_at"`
-	BaseCount      int64   `json:"base_count"`
-	BaseAboveSince int64   `json:"base_above_since"`
-	NativeAt       int64   `json:"native_at"`
-	NativeCount    int64   `json:"native_count"`
-	VerifiedAt     int64   `json:"verified_at"`
-	NativeOK       bool    `json:"native_ok"`
-	BlindThrough   int64   `json:"blind_through"`
-	Open           bool    `json:"open"`
+	Journal        journal       `json:"journal"`
+	BaseAt         int64         `json:"base_at"`
+	BaseCount      int64         `json:"base_count"`
+	BaseAboveSince int64         `json:"base_above_since"`
+	NativeAt       int64         `json:"native_at"`
+	NativeCount    int64         `json:"native_count"`
+	VerifiedAt     int64         `json:"verified_at"`
+	NativeOK       bool          `json:"native_ok"`
+	BlindThrough   int64         `json:"blind_through"`
+	Open           bool          `json:"open"`
+	Replay         *nativeReplay `json:"native_replay,omitempty"`
+}
+
+type nativeReplay struct {
+	At         int64 `json:"at"`
+	Count      int64 `json:"count"`
+	AboveSince int64 `json:"above_since"`
 }
 
 func newCheckpoint(seed time.Time) checkpoint {
@@ -185,6 +193,10 @@ func decodeCheckpoint(body []byte, created time.Time) (checkpoint, error) {
 			s.BlindThrough < 0 || s.BlindThrough > state.Last {
 			return checkpoint{}, errors.New("invalid checkpoint lane state")
 		}
+		if a := s.Replay; a != nil && (a.At < s.BaseAt || a.At > s.VerifiedAt ||
+			a.Count < 0 || a.AboveSince < 0 || a.AboveSince > a.At) {
+			return checkpoint{}, errors.New("invalid checkpoint native replay anchor")
+		}
 		entries += len(s.Journal)
 	}
 	if entries > maxEvents {
@@ -209,6 +221,23 @@ func decodeLane(body []byte) (laneState, error) {
 		return laneState{}, err
 	}
 	required := [...]string{"journal", "base_at", "base_count", "base_above_since", "native_at", "native_count", "verified_at", "native_ok", "blind_through", "open"}
+	if raw, exists := fields["native_replay"]; exists {
+		anchor, err := jsonObject(raw)
+		if err != nil {
+			return laneState{}, err
+		}
+		keys := [...]string{"at", "count", "above_since"}
+		if len(anchor) != len(keys) {
+			return laneState{}, errors.New("invalid checkpoint native replay fields")
+		}
+		for _, key := range keys {
+			value := anchor[key]
+			if len(value) == 0 || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+				return laneState{}, errors.New("missing checkpoint native replay field")
+			}
+		}
+		delete(fields, "native_replay")
+	}
 	if len(fields) != len(required) {
 		return laneState{}, errors.New("invalid checkpoint lane fields")
 	}
@@ -223,7 +252,7 @@ func decodeLane(body []byte) (laneState, error) {
 	return state, err
 }
 
-func (c *checkpoint) apply(now time.Time, events []countEvent) error {
+func (c *checkpoint) apply(now time.Time, events []countEvent) (bool, error) {
 	entries := len(c.Lanes[ci].Journal) + len(c.Lanes[other].Journal)
 	seen := make(map[logID]struct{}, entries+len(events))
 	for l := range laneCount {
@@ -231,7 +260,10 @@ func (c *checkpoint) apply(now time.Time, events []countEvent) error {
 			seen[entry.ID] = struct{}{}
 		}
 	}
+	c.compact(now)
+	entries = len(c.Lanes[ci].Journal) + len(c.Lanes[other].Journal)
 	floor := now.Add(-historyWindow).UnixNano()
+	late := false
 	for _, event := range events {
 		if _, duplicate := seen[event.ID]; duplicate {
 			continue
@@ -243,8 +275,9 @@ func (c *checkpoint) apply(now time.Time, events []countEvent) error {
 			}
 			continue
 		}
+		late = late || event.late
 		if entries == maxEvents {
-			return errors.New("checkpoint journal has reached its entry bound")
+			return false, errors.New("checkpoint journal has reached its entry bound")
 		}
 		entries++
 		seen[event.ID] = struct{}{}
@@ -253,7 +286,7 @@ func (c *checkpoint) apply(now time.Time, events []countEvent) error {
 	for l := range laneCount {
 		slices.SortFunc(c.Lanes[l].Journal, func(a, b journalEntry) int { return cmp.Compare(a.At, b.At) })
 	}
-	return nil
+	return late, nil
 }
 
 func (c *checkpoint) compact(now time.Time) {
@@ -261,7 +294,11 @@ func (c *checkpoint) compact(now time.Time) {
 	for l := range laneCount {
 		s := &c.Lanes[l]
 		if floor > s.BaseAt {
-			s.BaseCount, s.BaseAboveSince = s.replay(floor, l.threshold())
+			tally := s.estimate(floor, l.threshold())
+			s.BaseCount, s.BaseAboveSince = tally.count, tally.since
+			if s.Replay != nil && s.Replay.At <= floor {
+				s.Replay = nil
+			}
 			s.BaseAt = floor
 		}
 		first := 0
@@ -275,9 +312,23 @@ func (c *checkpoint) compact(now time.Time) {
 	}
 }
 
-func (s *laneState) replay(until, threshold int64) (count, aboveSince int64) {
-	count, aboveSince = s.BaseCount, s.BaseAboveSince
-	first, _ := slices.BinarySearchFunc(s.Journal, s.BaseAt+1, func(entry journalEntry, at int64) int {
+type backlogTally struct {
+	count int64
+	since int64
+}
+
+func (s *laneState) estimate(until, threshold int64) backlogTally {
+	from := s.BaseAt
+	tally := backlogTally{count: s.BaseCount, since: s.BaseAboveSince}
+	if anchor := s.Replay; anchor != nil && anchor.At <= until {
+		from = anchor.At
+		tally = backlogTally{count: anchor.Count, since: anchor.AboveSince}
+	}
+	return s.replayAfter(from, until, threshold, tally)
+}
+
+func (s *laneState) replayAfter(from, until, threshold int64, tally backlogTally) backlogTally {
+	first, _ := slices.BinarySearchFunc(s.Journal, from+1, func(entry journalEntry, at int64) int {
 		return cmp.Compare(entry.At, at)
 	})
 	for i := first; i < len(s.Journal); {
@@ -290,10 +341,10 @@ func (s *laneState) replay(until, threshold int64) (count, aboveSince int64) {
 			delta += s.Journal[i].Op.delta()
 			i++
 		}
-		count += delta
-		aboveSince = above(aboveSince, at, count, threshold)
+		tally.count += delta
+		tally.since = above(tally.since, at, tally.count, threshold)
 	}
-	return count, aboveSince
+	return tally
 }
 
 func above(since, at, count, threshold int64) int64 {
@@ -317,14 +368,14 @@ type reading struct {
 func (c *checkpoint) evaluate(l lane, now time.Time, pending bool) reading {
 	s := &c.Lanes[l]
 	settled := now.Add(-countSettle).UnixNano()
-	observed, since := s.replay(settled, l.threshold())
-	count, _ := s.replay(now.UnixNano(), l.threshold())
+	observed := s.estimate(settled, l.threshold())
+	count := s.estimate(now.UnixNano(), l.threshold()).count
 	known := !pending && s.BlindThrough == 0
-	current := known && observed >= 0 && count >= 0 && s.NativeOK && s.VerifiedAt >= now.Add(-maxNativeAge).UnixNano()
-	if s.Open && current && count <= l.threshold() && observed <= l.threshold() {
+	current := known && observed.count >= 0 && count >= 0 && s.NativeOK && s.VerifiedAt >= now.Add(-maxNativeAge).UnixNano()
+	if s.Open && current && count <= l.threshold() && observed.count <= l.threshold() {
 		s.Open = false
 	}
-	if !s.Open && known && since > 0 && settled-since >= int64(5*time.Minute) {
+	if !s.Open && known && observed.since > 0 && settled-observed.since >= int64(5*time.Minute) {
 		s.Open = true
 	}
 	result := reading{"intake backlog state", l.name(), "closed", max(count, 0), "unreconciled"}

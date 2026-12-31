@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,7 +20,8 @@ var errConflict = errors.New("checkpoint generation changed")
 
 const (
 	pollNativeEvery = 30 * time.Second
-	maxPending      = 32 * pullBatchSize
+	maxPending      = 64 * pullBatchSize
+	countPullers    = 6
 	staleReadiness  = 3 * checkpointInterval
 )
 
@@ -47,6 +49,9 @@ func (s checkpointObject) load(ctx context.Context) (checkpoint, int64, error) {
 	state, err := decodeCheckpoint(body, attrs.Created)
 	if err != nil {
 		return checkpoint{}, 0, fmt.Errorf("decode checkpoint: %w", err)
+	}
+	for l := range laneCount {
+		state.Lanes[l].NativeOK = false
 	}
 	return state, attrs.Generation, nil
 }
@@ -104,7 +109,6 @@ func (e *evaluator) commit(ctx context.Context, now time.Time, pending []deliver
 	if now.UnixNano() < e.state.Last {
 		return errors.New("clock is behind the durable checkpoint")
 	}
-	e.state.compact(now)
 	if !e.state.initial && now.UnixNano()-e.state.Last > int64(historyWindow) {
 		for l := range laneCount {
 			e.state.Lanes[l].BlindThrough = now.UnixNano()
@@ -119,18 +123,17 @@ func (e *evaluator) commit(ctx context.Context, now time.Time, pending []deliver
 			dropped++
 			continue
 		}
-		if !d.published.IsZero() && now.Sub(d.published) > countSettle {
-			s := &e.state.Lanes[d.event.Lane]
-			s.BlindThrough = now.UnixNano()
-		}
-		events = append(events, *d.event)
+		event := *d.event
+		event.late = !d.published.IsZero() && now.Sub(d.published) > countSettle
+		events = append(events, event)
 	}
 	if dropped > 0 {
 		for l := range laneCount {
 			e.state.Lanes[l].BlindThrough = now.UnixNano()
 		}
 	}
-	if err := e.state.apply(now, events); err != nil {
+	late, err := e.state.apply(now, events)
+	if err != nil {
 		return err
 	}
 	var results [laneCount]reading
@@ -138,7 +141,7 @@ func (e *evaluator) commit(ctx context.Context, now time.Time, pending []deliver
 		if native != nil && !e.countPending {
 			e.state.reconcile(l, now, native.samples[l])
 		}
-		results[l] = e.state.evaluate(l, now, e.countPending)
+		results[l] = e.state.evaluate(l, now, e.countPending || late)
 	}
 	e.state.Last = now.UnixNano()
 	e.state.initial = false
@@ -229,11 +232,19 @@ func pullCounts(ctx context.Context, source countSubscription, batches chan<- []
 
 func (e *evaluator) run(ctx context.Context, source countSubscription, monitor monitorReader, health *serviceHealth) error {
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var pullers sync.WaitGroup
+	defer func() {
+		cancel()
+		pullers.Wait()
+	}()
 	defer health.last.Store(0)
 	batches := make(chan []delivery, 4)
-	pullResult := make(chan error, 1)
-	go func() { pullResult <- pullCounts(ctx, source, batches) }()
+	pullResult := make(chan error, countPullers)
+	for range countPullers {
+		pullers.Go(func() {
+			pullResult <- pullCounts(ctx, source, batches)
+		})
+	}
 
 	polls := make(chan nativeRead, 1)
 	polling := false

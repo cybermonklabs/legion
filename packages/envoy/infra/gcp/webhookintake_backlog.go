@@ -141,10 +141,13 @@ func newWebhookIntakeBacklog(ctx *pulumi.Context, componentName, intakeID, recei
 		Template: &cloudrunv2.ServiceTemplateArgs{
 			ServiceAccount: email,
 			Containers: cloudrunv2.ServiceTemplateContainerArray{cloudrunv2.ServiceTemplateContainerArgs{
-				Image:     webhookIntakeImage("backlogImage", args.BacklogImage),
-				Envs:      envs,
-				Ports:     &cloudrunv2.ServiceTemplateContainerPortsArgs{ContainerPort: pulumi.Int(8080)},
-				Resources: &cloudrunv2.ServiceTemplateContainerResourcesArgs{CpuIdle: pulumi.Bool(false)},
+				Image: webhookIntakeImage("backlogImage", args.BacklogImage),
+				Envs:  envs,
+				Ports: &cloudrunv2.ServiceTemplateContainerPortsArgs{ContainerPort: pulumi.Int(8080)},
+				Resources: &cloudrunv2.ServiceTemplateContainerResourcesArgs{
+					CpuIdle: pulumi.Bool(false),
+					Limits:  pulumi.StringMap{"cpu": pulumi.String("2"), "memory": pulumi.String("2Gi")},
+				},
 				StartupProbe: &cloudrunv2.ServiceTemplateContainerStartupProbeArgs{
 					HttpGet:          &cloudrunv2.ServiceTemplateContainerStartupProbeHttpGetArgs{Path: pulumi.String("/readyz")},
 					PeriodSeconds:    pulumi.Int(4),

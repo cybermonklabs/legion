@@ -101,13 +101,13 @@ func webhookIntakeEvaluatorAlarms(ctx *pulumi.Context, name string, args *Webhoo
 		}
 		checks := make([]string, 0, len(lanes))
 		for _, lane := range lanes {
-			checks = append(checks, fmt.Sprintf(`absent(max(max_over_time({%s, lane=%q}[3m])) > 0)`, labels, lane))
+			checks = append(checks, fmt.Sprintf(`absent(max(max_over_time({%s, lane=%q}[2m])) > 0)`, labels, lane))
 		}
 		// Only the first deployment needs time for the new log metric to reach Monitoring.
 		return fmt.Sprintf("(%s) and on() (vector(time()) >= %d)", strings.Join(checks, " or "), created.Add(6*time.Minute).Unix()), nil
 	}).(pulumi.StringOutput)
 	if err := webhookIntakeAlarm(ctx, name+"-backlog-blind", args, "Webhook intake backlog evaluator stopped reporting a lane", "CRITICAL", channels.page,
-		webhookIntakePrometheusCondition(blind, "60s"), nil, child); err != nil {
+		webhookIntakePrometheusCondition(blind, "0s"), nil, child); err != nil {
 		return err
 	}
 	unreconciled := series.ApplyT(func(labels string) string {

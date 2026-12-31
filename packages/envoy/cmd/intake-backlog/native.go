@@ -31,64 +31,146 @@ type nativeRead struct {
 	failed  bool
 }
 
+func nativeQueryFrom(now, previous time.Time) time.Time {
+	if previous.Before(now.Add(-maxNativeWindow)) {
+		return now.Add(-maxNativeAge).UTC().Truncate(time.Minute)
+	}
+	return previous
+}
+
+func (s *laneState) resumeNative(l lane, from, to time.Time, samples nativeSample) bool {
+	for at := to.UTC(); at.After(from); at = at.Add(-time.Minute) {
+		begin := at.Add(-time.Minute)
+		prior, hasPrior := samples.gauge[begin]
+		count, hasCount := samples.gauge[at]
+		if !hasPrior || !hasCount || begin.UnixNano() < max(s.BaseAt, s.BlindThrough) ||
+			count-prior != samples.published[at]-samples.acknowledged[at] {
+			continue
+		}
+		starts, confirms := s.activity(begin.UnixNano(), at.UnixNano(), at.UnixNano())
+		if starts != samples.published[at] || confirms != samples.acknowledged[at] {
+			continue
+		}
+		threshold := l.threshold()
+		if s.estimate(begin.UnixNano(), threshold).count == prior && s.estimate(at.UnixNano(), threshold).count == count {
+			s.NativeAt, s.NativeCount, s.VerifiedAt, s.NativeOK = at.UnixNano(), count, at.UnixNano(), true
+			if s.BlindThrough != 0 {
+				start := begin.UnixNano()
+				tally := backlogTally{count: prior, since: above(0, start, prior, threshold)}
+				tally = s.replayAfter(start, at.UnixNano(), threshold, tally)
+				s.Replay = &nativeReplay{At: at.UnixNano(), Count: count, AboveSince: tally.since}
+				s.BlindThrough = 0
+			}
+			return true
+		}
+	}
+	return false
+}
+
 func (c *checkpoint) reconcile(l lane, now time.Time, samples nativeSample) {
 	s := &c.Lanes[l]
 	from := time.Unix(0, s.NativeAt).UTC()
-	limit := minTime(now.Add(-minNativeAge).Truncate(time.Minute), from.Add(maxNativeWindow))
+	limit := now.Add(-minNativeAge).UTC().Truncate(time.Minute)
+	recent := now.Add(-maxNativeAge).UTC().Truncate(time.Minute)
+	s.NativeOK = false
+	if nativeQueryFrom(now, from).After(from) {
+		if !s.resumeNative(l, recent, limit, samples) {
+			return
+		}
+		from = time.Unix(0, s.NativeAt).UTC()
+	}
 	count := s.NativeCount
-	s.NativeOK = s.VerifiedAt == s.NativeAt && samples.gauge != nil
-	if same, present := samples.gauge[from]; !present || same != count {
-		s.NativeOK = false
+	if same, present := samples.gauge[from]; present && same == count && !from.Before(now.Add(-maxNativeAge)) {
+		if s.VerifiedAt == s.NativeAt ||
+			(s.NativeAt >= s.BaseAt && s.estimate(s.NativeAt, l.threshold()).count == same) {
+			s.VerifiedAt, s.NativeOK = s.NativeAt, true
+		}
 	}
 	explicit := true
+	lastGauge := s.NativeAt
+	needsCorroboration := false
+	var blindPublishes int64
 	for at := from.Add(time.Minute); !at.After(limit); at = at.Add(time.Minute) {
-		t := at.UnixNano()
+		t, begin := at.UnixNano(), at.Add(-time.Minute).UnixNano()
 		published, hasPublish := samples.published[at]
 		acked, hasAck := samples.acknowledged[at]
-		if !hasPublish || !hasAck {
-			explicit = false
-			begin := at.Add(-time.Minute).UnixNano()
-			if begin < now.Add(-historyWindow).UnixNano() || s.BlindThrough > s.NativeAt {
-				break
-			}
-			starts, confirms := s.activity(begin, t, at.Add(-storeBoundary).UnixNano())
-			if (!hasPublish && starts > 0) || (!hasAck && confirms > 0) {
+		missing := !hasPublish || !hasAck
+		explicit = explicit && !missing
+		logWindow := begin >= s.BaseAt || s.BaseAt == c.Seed
+		if missing && (!logWindow || s.BlindThrough > s.NativeAt) {
+			if !s.resumeNative(l, recent, limit, samples) {
 				s.NativeOK = false
 				break
 			}
+			at = time.Unix(0, s.NativeAt).UTC()
+			count, lastGauge = s.NativeCount, s.NativeAt
+			explicit, needsCorroboration, blindPublishes = true, false, 0
+			continue
+		}
+		starts, confirms := s.activity(begin, t, t)
+		unexplained := (!hasPublish && starts > 0) || (!hasAck && confirms > 0)
+		unmatchedAck := logWindow && acked > confirms
+		if unexplained || unmatchedAck {
+			needsCorroboration, s.NativeOK = true, false
 		}
 		if published < 0 || acked < 0 || published > math.MaxInt64-count || acked > count+published {
 			s.NativeOK = false
 			break
 		}
 		count += published - acked
+		if s.BlindThrough != 0 && t > s.BlindThrough {
+			blindPublishes += min(published, math.MaxInt64-blindPublishes)
+		}
 		gauge, present := samples.gauge[at]
 		if !present {
 			continue
 		}
 		s.NativeOK = false
+		if count != gauge {
+			continue
+		}
+		adjacentGauge := lastGauge == begin
+		lastGauge = t
+		if unexplained || unmatchedAck || (needsCorroboration && !adjacentGauge) {
+			continue
+		}
 		crossing, _ := s.activity(at.Add(-storeBoundary).UnixNano(), t, t)
-		if count != gauge || (crossing > 0 && !explicit) {
+		if missing && crossing > 0 {
 			continue
 		}
-		local, since := s.replay(t, l.threshold())
-		fresh := !at.Before(now.Add(-maxNativeAge))
-		if !explicit && (!hasPublish && !hasAck && count != local) {
+		covered := explicit
+		blind := s.BlindThrough
+		if blind == 0 || t <= blind {
+			s.NativeAt, s.NativeCount = t, count
+			explicit, needsCorroboration = true, false
+		}
+		if at.Before(now.Add(-maxNativeAge)) || t < s.BaseAt || (blind != 0 && (t <= blind || !covered)) {
 			continue
 		}
-		s.NativeAt, s.NativeCount = t, count
-		if fresh && t >= s.BaseAt && crossing == 0 {
-			s.BaseAt, s.BaseCount = t, count
-			if s.BlindThrough > 0 {
-				since = 0
+		threshold := l.threshold()
+		estimate := s.estimate(t, threshold)
+		if count != estimate.count {
+			if !covered && missing && !adjacentGauge {
+				continue
 			}
-			s.BaseAboveSince = above(since, t, count, l.threshold())
-			s.VerifiedAt, s.NativeOK = t, true
-			if explicit && s.BlindThrough < t {
-				s.BlindThrough = 0
+			_, afterCut := s.activity(t, at.Add(countSettle).UnixNano(), t)
+			if afterCut > 0 || (count < estimate.count && (crossing > 0 || starts > published)) {
+				continue
 			}
 		}
-		explicit = true
+		if count != estimate.count || blind != 0 {
+			since := estimate.since
+			if blind != 0 {
+				from := max(blind, s.BaseAt)
+				lowerBound := max(-maxEvents, count-blindPublishes)
+				tally := backlogTally{count: lowerBound, since: above(0, from, lowerBound, threshold)}
+				since = s.replayAfter(from, t, threshold, tally).since
+			}
+			s.Replay = &nativeReplay{At: t, Count: count, AboveSince: above(since, t, count, threshold)}
+		}
+		s.NativeAt, s.NativeCount, s.VerifiedAt, s.NativeOK = t, count, t, true
+		s.BlindThrough, blindPublishes = 0, 0
+		explicit, needsCorroboration = true, false
 	}
 }
 
@@ -112,13 +194,6 @@ func (s *laneState) activity(begin, end, startLimit int64) (starts, confirms int
 		starts += max(netStarts, 0)
 	}
 	return starts, confirms
-}
-
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
 }
 
 type nativeIDs struct {
@@ -148,8 +223,9 @@ func (m monitorReader) read(ctx context.Context, now time.Time, from [laneCount]
 	results := make(chan metricResult, int(laneCount)*3)
 	for l := range laneCount {
 		ids := m.ids[l]
-		start := from[l].Add(-time.Minute)
-		end := minTime(now.Add(-minNativeAge).Truncate(time.Minute), from[l].Add(maxNativeWindow))
+		queryFrom := nativeQueryFrom(now, from[l])
+		start := queryFrom.Add(-time.Minute)
+		end := now.Add(-minNativeAge).UTC().Truncate(time.Minute)
 		if !end.After(start) {
 			continue
 		}

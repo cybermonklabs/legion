@@ -133,7 +133,7 @@ func readCount(data []byte, project string) (countEvent, error) {
 		return countEvent{}, errors.New("count producer is outside the permitted logs or operations")
 	}
 	key := identity(name + "\x00" + at.UTC().Format(time.RFC3339Nano) + "\x00" + insertID)
-	return countEvent{l, journalEntry{At: at.UnixNano(), ID: key, Op: op}}, nil
+	return countEvent{Lane: l, journalEntry: journalEntry{At: at.UnixNano(), ID: key, Op: op}}, nil
 }
 
 type delivery struct {

@@ -194,7 +194,8 @@ For the listener, set `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` and `ENV
 For `envoy-infra intake resend`, set `ENVOY_INTAKE_QUEUE_CI`, `ENVOY_INTAKE_QUEUE_OTHER` and `ENVOY_INTAKE_FAILED` from `resendCi`, `resendOther` and `failedRead`.
 The outputs use topic addresses for writes and subscription addresses for reads on Google.
 On Amazon both operations use the queue URL.
-The AWS deployer needs `iam:GetRole` for the listener and resend roles.
+The AWS deployer needs `iam:GetRole` on the listener and resend roles to look them up.
+On those roles, it also needs `iam:GetRolePolicy`, `iam:PutRolePolicy` and `iam:DeleteRolePolicy` to manage the component's inline queue access policies.
 `iamPath` and `namePrefix` set the two receiver IAM roles' paths and names at creation. Later changes to these settings keep those roles' existing identities.
 The SQS queue policies restrict receiving, deleting and changing message visibility to the listener on the work queues and to the resend role on the failed queue.
 They restrict publishing to the receiver and resend roles on the work queues and to the listener on the failed queue.
@@ -205,11 +206,21 @@ For a listener running on Google Kubernetes Engine (GKE), set `listenerMember` t
 Set `listenerCluster`, `listenerLocation`, `listenerNamespace` and `listenerContainer` to scope the listener alarms to its workload.
 Set `ENVOY_INTAKE_PUBSUB_REGION` to the Google region the listener uses for both work subscriptions. All listener replicas use that same location endpoint for pull, lease changes and acknowledgment. The work subscriptions enable exactly-once delivery so an expired acknowledgment cannot subtract a second count for one stored copy.
 
-On Google, supply `backlogImage` as the digest-pinned `envoy-intake-backlog` image from the release. Give the resend job the component's `backlogTopic` so it can forward its count records.
+On Google, supply `backlogImage` as the digest-pinned `envoy-intake-backlog` image from the release.
+Cloud Logging routes the receiver and listener count entries to `backlogTopic`. Give the same topic to the resend job.
+From `envoy-infra intake resend` standard output, select only JSON objects with exactly the five string fields `msg`, `operation`, `lane`, `producer` and `time`.
+Require `msg` to be `intake backlog count`, `operation` to be `store_started` or `not_stored`, `lane` to be `ci` or `other`, `producer` to be `resend` and `time` to be a UTC RFC 3339 timestamp ending in `Z`.
+Publish each selected record as a JSON Cloud Logging `LogEntry` in the Pub/Sub message data.
+Use the topic's project for `logName` (`projects/<project>/logs/intake-backlog-resend`) and the monitored resource (`{"type":"global","labels":{"project_id":"<project>"}}`).
+Assign a unique `insertId` once per stdout record, copy the original `time` string verbatim to `LogEntry.timestamp`, and put exactly `msg`, `operation`, `lane` and `producer` in `jsonPayload`.
+If Pub/Sub does not confirm the publish, retry the same `LogEntry` with its original `insertId` and `timestamp`.
+This puts the `not_stored` correction in the minute when its publish attempt began.
+
 The Google backlog program's identity can read the count-only subscription and native time series, and update its checkpoint. It cannot read stored webhook deliveries or the signing secrets.
 The program counts each publish attempt before it can store a copy. Only a definite failure cancels that attempt's count. This keeps a retry that stores another copy counted until the listener acknowledges it.
 The program reconciles against Pub/Sub because native backlog samples can arrive after the page deadline or omit work that is already queued.
 If one store is interrupted before it reaches Pub/Sub, the estimate can read 21 when 20 other deliveries are waiting and open an early page. The extra count clears when reconciliation uses a sample that covers the interruption.
+If a listener acknowledgment is missing from the count records, the program keeps the previous usable point and marks the reading `unreconciled` until a later sample covers the gap.
 The last measured backlog state survives a program restart. Cloud Monitoring pages separately when the program stops reporting.
 
 Keep the current webhook entry point until the receiver can store a signed event and the listener can take it from the intended queue.

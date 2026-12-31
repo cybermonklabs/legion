@@ -3,6 +3,8 @@ package aws_test
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -142,31 +144,15 @@ func checkWebhookIntakeConstruct(t *testing.T, githubKey, slackKey string) {
 	}
 	require.Equal(t, receiverARN, result.State.Get("receiverTaskRoleArn").AsString())
 
-	read := []any{"sqs:ReceiveMessage", "sqs:ChangeMessageVisibility", "sqs:DeleteMessage"}
-	send := []any{"sqs:SendMessage"}
-	for _, lane := range []struct {
-		logicalName, reader string
-		publishers          []any
-	}{
-		{"example-intake-ci", listenerARN, []any{receiverARN, resendARN}},
-		{"example-intake-other", listenerARN, []any{receiverARN, resendARN}},
-		{"example-intake-failed", resendARN, []any{listenerARN}},
-	} {
-		queue := m.Named(t, queueType, lane.logicalName)
-		require.Contains(t, queue.Inputs, resource.PropertyKey("policy"), "%s must get its data policy at creation", lane.logicalName)
+	queuePolicies := make(map[string][]intakePolicyStatement)
+	for logicalName, name := range queueNames {
+		queue := m.Named(t, queueType, logicalName)
+		require.Contains(t, queue.Inputs, resource.PropertyKey("policy"), "%s must get its data policy at creation", logicalName)
 		require.EqualValues(t, 1048576, queue.Inputs["maxMessageSize"].NumberValue())
 		require.EqualValues(t, 1209600, queue.Inputs["messageRetentionSeconds"].NumberValue())
 		require.NotContains(t, queue.Inputs, resource.PropertyKey("redrivePolicy"))
-		denyExcept := func(actions, principals []any) intakePolicyStatement {
-			return intakePolicyStatement{
-				Effect: "Deny", Principal: "*", Action: actions, Resource: "*",
-				Condition: map[string]map[string]any{"ArnNotEquals": {"aws:PrincipalArn": principals}},
-			}
-		}
-		require.ElementsMatch(t, []intakePolicyStatement{
-			denyExcept(read, []any{lane.reader}),
-			denyExcept(send, lane.publishers),
-		}, intakePolicyStatements(t, queue), lane.logicalName)
+		queuePolicies[name] = intakePolicyStatements(t, queue)
+		require.NotEmpty(t, queuePolicies[name], "%s has no resource-policy statements", logicalName)
 	}
 	require.NotContains(t, m.Types(), "aws:sqs/queuePolicy:QueuePolicy")
 
@@ -221,6 +207,21 @@ func checkWebhookIntakeConstruct(t *testing.T, githubKey, slackKey string) {
 	require.Equal(t, container.Name, balancer["containerName"].StringValue())
 	_, targetOutputs := m.Computed(pulumi.MockResourceArgs{TypeToken: target.Type, Name: target.Name, Inputs: target.Inputs})
 	require.Equal(t, targetOutputs["arn"].StringValue(), balancer["targetGroupArn"].StringValue())
+	route := m.Named(t, "aws:lb/listenerRule:ListenerRule", "example-intake-webhook-routes")
+	actions := route.Inputs["actions"].ArrayValue()
+	require.Len(t, actions, 1)
+	forward := actions[0].ObjectValue()
+	require.Equal(t, "forward", forward["type"].StringValue())
+	require.Equal(t, targetOutputs["arn"].StringValue(), forward["targetGroupArn"].StringValue())
+	var paths []string
+	for _, condition := range route.Inputs["conditions"].ArrayValue() {
+		if pattern := condition.ObjectValue()["pathPattern"]; pattern.IsObject() {
+			for _, path := range pattern.ObjectValue()["values"].ArrayValue() {
+				paths = append(paths, path.StringValue())
+			}
+		}
+	}
+	require.ElementsMatch(t, []string{"/webhook/github", "/webhook/slack"}, paths)
 	require.ElementsMatch(t, []struct{ Name, Value string }{
 		{"ENVOY_INTAKE_QUEUE_CI", queueURL + ci},
 		{"ENVOY_INTAKE_QUEUE_OTHER", queueURL + other},
@@ -240,9 +241,6 @@ func checkWebhookIntakeConstruct(t *testing.T, githubKey, slackKey string) {
 	logStreams := logOutputs["arn"].StringValue() + ":log-stream:" + prefix + "/*"
 
 	registrations := m.Registrations()
-	runtime, _ := intakeRoleGrants(t, registrations, receiverName)
-	require.Len(t, runtime, 1, "the receiver's runtime role can only send events")
-	require.ElementsMatch(t, []string{queueARN + ci, queueARN + other}, runtime["sqs:sendmessage"])
 	execution, keyGrants := intakeRoleGrants(t, registrations, executionName)
 	require.ElementsMatch(t, []string{githubARN, slackARN}, execution["secretsmanager:getsecretvalue"])
 	for action, resources := range execution {
@@ -278,28 +276,66 @@ func checkWebhookIntakeConstruct(t *testing.T, githubKey, slackKey string) {
 		require.Contains(t, policy.RPC.GetPropertyDependencies()["policy"].GetUrns(), string(upstream), "signing key outputs reach the execution policy")
 	}
 
-	for _, actor := range []struct {
-		policy, role string
-		grants       []intakePolicyStatement
-	}{
-		{"example-intake-receiver-queues", receiverName, []intakePolicyStatement{
-			{Effect: "Allow", Action: send, Resource: queueARN + ci},
-			{Effect: "Allow", Action: send, Resource: queueARN + other},
-		}},
-		{"example-intake-listener-queues", "listener", []intakePolicyStatement{
-			{Effect: "Allow", Action: read, Resource: queueARN + ci},
-			{Effect: "Allow", Action: read, Resource: queueARN + other},
-			{Effect: "Allow", Action: send, Resource: queueARN + failed},
-		}},
-		{"example-intake-resend-queues", "resend", []intakePolicyStatement{
-			{Effect: "Allow", Action: send, Resource: queueARN + ci},
-			{Effect: "Allow", Action: send, Resource: queueARN + other},
-			{Effect: "Allow", Action: read, Resource: queueARN + failed},
-		}},
-	} {
-		policy := m.Named(t, rolePolicyType, actor.policy)
-		require.Equal(t, actor.role, policy.Inputs["role"].StringValue(), actor.policy)
-		require.ElementsMatch(t, actor.grants, intakePolicyStatements(t, policy), actor.policy)
+	type queueActor struct {
+		name, role, principal            string
+		publishDelivery, processDelivery []string
+	}
+	actors := []queueActor{
+		{"receive signed webhooks", receiverName, receiverARN, []string{ci, other}, nil},
+		{"handle or set aside stored webhooks", "listener", listenerARN, []string{failed}, []string{ci, other}},
+		{"resend failed webhooks", "resend", resendARN, []string{ci, other}, []string{failed}},
+		{"unrelated workload with ambient rights", "", "arn:aws:iam::000000000000:role/elsewhere/listener", nil, nil},
+	}
+	queues := []string{ci, other, failed}
+	for _, name := range queues {
+		for _, statement := range queuePolicies[name] {
+			exceptions, ok := statement.Condition["ArnNotEquals"]["aws:PrincipalArn"]
+			if !ok {
+				continue
+			}
+			for _, principal := range intakePolicyStrings(t, exceptions) {
+				if slices.ContainsFunc(actors, func(actor queueActor) bool { return actor.principal == principal }) {
+					continue
+				}
+				actors = append(actors, queueActor{name: "unexpected queue policy exception " + principal, principal: principal})
+			}
+		}
+	}
+	for _, actor := range actors {
+		t.Run(actor.name, func(t *testing.T) {
+			grants, _ := intakeRoleGrants(t, registrations, actor.role)
+			for _, name := range queues {
+				publishes := slices.Contains(actor.publishDelivery, name)
+				processes := slices.Contains(actor.processDelivery, name)
+				for _, request := range []struct {
+					action               string
+					componentAllows      bool
+					survivesAmbientGrant bool
+				}{
+					{"sqs:SendMessage", publishes, publishes},
+					{"sqs:ReceiveMessage", processes, processes},
+					{"sqs:ChangeMessageVisibility", processes, processes},
+					{"sqs:DeleteMessage", processes, processes},
+					{"sqs:GetQueueAttributes", false, true},
+					{"sqs:SetQueueAttributes", false, true},
+					{"sqs:PurgeQueue", false, true},
+				} {
+					target := queueARN + name
+					action := strings.ToLower(request.action)
+					require.Equal(t, request.componentAllows, slices.Contains(grants[action], target),
+						"%s on %s with the component's role policy", request.action, name)
+					require.Equal(t, request.survivesAmbientGrant,
+						!intakeQueueDenies(t, queuePolicies[name], actor.principal, request.action, target),
+						"%s on %s with an ambient identity allow", request.action, name)
+					if request.componentAllows {
+						grants[action] = slices.DeleteFunc(grants[action], func(arn string) bool { return arn == target })
+					}
+				}
+			}
+			for action, targets := range grants {
+				require.Empty(t, targets, "component grants %s outside this workflow", action)
+			}
+		})
 	}
 }
 
@@ -320,6 +356,44 @@ func intakePolicyStatements(t *testing.T, registration pulumitest.Registration) 
 	return policy.Statement
 }
 
+func intakeQueueDenies(t *testing.T, statements []intakePolicyStatement, principal, action, target string) bool {
+	t.Helper()
+	for _, statement := range statements {
+		require.Equal(t, "Deny", statement.Effect, "queue policy cannot grant a data operation by itself")
+		require.Equal(t, "*", statement.Principal, "this check evaluates queue denials for every calling principal")
+		require.Nil(t, statement.NotAction)
+		require.Nil(t, statement.NotResource)
+		if !intakePolicyMatches(t, statement.Action, strings.ToLower(action), true) ||
+			!intakePolicyMatches(t, statement.Resource, target, false) {
+			continue
+		}
+		if len(statement.Condition) == 0 {
+			return true
+		}
+		require.Len(t, statement.Condition, 1)
+		exceptions := statement.Condition["ArnNotEquals"]
+		require.Len(t, exceptions, 1, "unsupported queue-policy condition")
+		if !intakePolicyMatches(t, exceptions["aws:PrincipalArn"], principal, false) {
+			return true
+		}
+	}
+	return false
+}
+
+func intakePolicyMatches(t *testing.T, member any, value string, foldCase bool) bool {
+	t.Helper()
+	wildcards := strings.NewReplacer(`\*`, `.*`, `\?`, `.`)
+	for _, pattern := range intakePolicyStrings(t, member) {
+		if foldCase {
+			pattern = strings.ToLower(pattern)
+		}
+		if regexp.MustCompile("^" + wildcards.Replace(regexp.QuoteMeta(pattern)) + "$").MatchString(value) {
+			return true
+		}
+	}
+	return false
+}
+
 func intakeRoleGrants(t *testing.T, registrations []pulumitest.Registration, role string) (map[string][]string, []intakePolicyStatement) {
 	t.Helper()
 	grants := make(map[string][]string)
@@ -332,12 +406,16 @@ func intakeRoleGrants(t *testing.T, registrations []pulumitest.Registration, rol
 			}
 			for _, statement := range intakePolicyStatements(t, registration) {
 				require.Equal(t, "Allow", statement.Effect, registration.Name)
+				require.Empty(t, statement.Principal, registration.Name)
 				require.Nil(t, statement.NotAction, registration.Name)
 				require.Nil(t, statement.NotResource, registration.Name)
 				for _, action := range intakePolicyStrings(t, statement.Action) {
 					require.NotContains(t, action, "*", registration.Name)
 					require.NotContains(t, action, "?", registration.Name)
 					action = strings.ToLower(action)
+					if action != "kms:decrypt" {
+						require.Empty(t, statement.Condition, "unsupported identity-policy condition on %s", action)
+					}
 					grants[action] = append(grants[action], intakePolicyStrings(t, statement.Resource)...)
 					if action == "kms:decrypt" {
 						keyGrants = append(keyGrants, statement)

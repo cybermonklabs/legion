@@ -533,6 +533,7 @@ For a commit that lacks that release, add `-f rollback_target=legion-v<version>`
 Such a check does not cover the latest release, so do not deploy the worker image of such a run as a daemon.
 The release workflow builds the worker, Listener, merge window, intake receiver and NATS hub images from that commit without registry write permission.
 It builds the loadtest image only if the selected commit contains `packages/envoy/docker/loadtest.Dockerfile`.
+It builds the intake backlog image only if the selected commit contains `packages/envoy/docker/intake-backlog.Dockerfile`.
 It builds the PostgreSQL fixture only if the selected commit contains `bazel/images/postgres/BUILD.bazel`.
 After the build succeeds, the "Publish the Envoy Listener release" workflow on `main` pushes only `test-<full commit SHA>` tags.
 Before writing to the registry, the publisher stages every required image locally and checks its digest against the archive index.
@@ -557,6 +558,8 @@ gh attestation verify "oci://ghcr.io/cybermonklabs/legion/envoy@<digest>" --repo
   --predicate-type https://github.com/cybermonklabs/legion/test-image/v1 \
   --format json --jq '.[].verificationResult.statement.predicate.source.commit'
 ```
+
+For Google webhook intake, set `backlogImage` to `ghcr.io/cybermonklabs/legion/envoy-intake-backlog@sha256:<digest>` using the image index digest from the release.
 
 Production releases run only on a push to `main`, one whole run after another.
 [How it is built](kubernetes/how-it-is-built--and-the-iteration-rule.md) says which push run waits, which changes it carries and which run to retry.

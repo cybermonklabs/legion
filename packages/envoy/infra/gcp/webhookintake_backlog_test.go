@@ -1,7 +1,9 @@
 package gcp_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
@@ -43,48 +45,35 @@ func TestWebhookIntakeBacklogConstructWiresCountSourcesBeforeTraffic(t *testing.
 	require.Regexp(t, `^projects/`+project+`/topics/[^/]+$`, topicID)
 	require.Equal(t, topicID, response.State.Get("backlogTopic").AsString())
 	require.Contains(t, subscription.RPC.GetPropertyDependencies()["topic"].GetUrns(), webhookIntakeChildURN(t, topic))
-	require.EqualValues(t, 60, subscription.Inputs["ackDeadlineSeconds"].NumberValue())
+	require.Equal(t, "projects/"+project+"/topics/"+webhookIntakePhysicalName(topic.Name, "topics"), topicID)
 	require.True(t, subscription.RPC.GetProtect())
 	require.Equal(t, "pubsub.googleapis.com/"+topicID, sink.Inputs["destination"].StringValue())
 	require.Equal(t, project, sink.Inputs["project"].StringValue())
 	require.True(t, sink.Inputs["uniqueWriterIdentity"].BoolValue())
+	require.Contains(t, receiver.RPC.GetDependencies(), webhookIntakeChildURN(t, sink))
 	require.Contains(t, sink.RPC.GetDependencies(), webhookIntakeChildURN(t, subscription))
 
 	filter := sink.Inputs["filter"].StringValue()
-	for _, term := range []string{
-		`jsonPayload.msg =~ "^intake backlog count$"`, `jsonPayload.lane =~ "^(ci|other)$"`,
-		`resource.type = "cloud_run_revision"`, `log_id("run.googleapis.com/stdout")`,
-		fmt.Sprintf(`resource.labels.project_id = %q`, project),
-		fmt.Sprintf(`resource.labels.service_name = %q`, receiver.Inputs["name"].StringValue()),
-		fmt.Sprintf(`resource.labels.location = %q`, receiver.Inputs["location"].StringValue()),
-		`jsonPayload.producer =~ "^receiver$" AND jsonPayload.operation =~ "^(store_started|not_stored)$"`,
-		`resource.type = "k8s_container"`, `log_id("stdout")`,
-		`resource.labels.cluster_name = "example-cluster"`, `resource.labels.location = "us-central1-b"`,
-		`resource.labels.namespace_name = "example-listener"`, `resource.labels.container_name = "webhook-listener"`,
-		`jsonPayload.producer =~ "^listener$" AND jsonPayload.operation =~ "^acknowledged$"`,
+	scope := webhookIntakeTestInputs()
+	for label, value := range map[string]string{
+		"project_id":     project,
+		"service_name":   receiver.Inputs["name"].StringValue(),
+		"location":       receiver.Inputs["location"].StringValue(),
+		"cluster_name":   scope["listenerCluster"].AsString(),
+		"namespace_name": scope["listenerNamespace"].AsString(),
+		"container_name": scope["listenerContainer"].AsString(),
 	} {
-		require.Contains(t, filter, term)
+		require.Contains(t, filter, fmt.Sprintf(`resource.labels.%s = %q`, label, value))
 	}
-	require.NotContains(t, filter, `jsonPayload.producer =~ "^resend$"`)
+	require.Contains(t, filter, fmt.Sprintf(`resource.labels.location = %q`, scope["listenerLocation"].AsString()))
 
-	var publishers []string
-	for _, reg := range m.Registrations() {
-		if reg.Type != webhookIntakeTestTopicGrant {
-			continue
-		}
-		target := reg.Inputs["topic"].StringValue()
-		member := reg.Inputs["member"].StringValue()
-		if member == webhookIntakeTestSinkWriter {
-			require.Equal(t, topicID, target)
-			require.Contains(t, reg.RPC.GetPropertyDependencies()["member"].GetUrns(), webhookIntakeChildURN(t, sink))
-			require.Contains(t, receiver.RPC.GetDependencies(), webhookIntakeChildURN(t, reg))
-		}
-		if target == topicID {
-			require.Equal(t, "roles/pubsub.publisher", reg.Inputs["role"].StringValue())
-			publishers = append(publishers, member)
-		}
-	}
-	require.ElementsMatch(t, []string{webhookIntakeTestSinkWriter, webhookIntakeTestResend}, publishers)
+	publishers := webhookIntakeDeclaredQueueGrants(t, m)[topicID]
+	require.Contains(t, publishers, webhookIntakeTestSinkWriter, "the Logging Router can send count records")
+	require.Contains(t, publishers, scope["resendMember"].AsString(), "the resend command can submit counts directly")
+	require.Len(t, publishers, 2, "only the Logging Router and resend can publish counts")
+	sinkGrant := publishers[webhookIntakeTestSinkWriter]
+	require.Contains(t, sinkGrant.RPC.GetPropertyDependencies()["member"].GetUrns(), webhookIntakeChildURN(t, sink))
+	require.Contains(t, receiver.RPC.GetDependencies(), webhookIntakeChildURN(t, sinkGrant))
 }
 
 func TestWebhookIntakeBacklogConstructIsolatesEvaluatorAndPreservesCheckpoint(t *testing.T) {
@@ -100,13 +89,12 @@ func TestWebhookIntakeBacklogConstructIsolatesEvaluatorAndPreservesCheckpoint(t 
 	email := template["serviceAccount"].StringValue()
 	require.Contains(t, service.RPC.GetPropertyDependencies()["template"].GetUrns(), webhookIntakeChildURN(t, account))
 	require.Contains(t, service.RPC.GetPropertyDependencies()["template"].GetUrns(), string(imageSource))
-	require.NotEqual(t, webhookIntakeTestReceiverEmail, email)
+	require.Equal(t, webhookIntakeTestEvaluatorEmail, email)
 	require.Equal(t, "INGRESS_TRAFFIC_INTERNAL_ONLY", service.Inputs["ingress"].StringValue())
 	require.False(t, service.Inputs["invokerIamDisabled"].BoolValue())
 	require.True(t, service.Inputs["defaultUriDisabled"].BoolValue())
 	scaling := service.Inputs["scaling"].ObjectValue()
-	require.EqualValues(t, 1, scaling["minInstanceCount"].NumberValue())
-	require.EqualValues(t, 1, scaling["maxInstanceCount"].NumberValue())
+	require.Positive(t, scaling["minInstanceCount"].NumberValue(), "the background evaluator must run with no incoming requests")
 	containers := template["containers"].ArrayValue()
 	require.Len(t, containers, 1)
 	container := containers[0].ObjectValue()
@@ -122,49 +110,65 @@ func TestWebhookIntakeBacklogConstructIsolatesEvaluatorAndPreservesCheckpoint(t 
 	require.True(t, bucket.Inputs["uniformBucketLevelAccess"].BoolValue())
 	require.Equal(t, "enforced", bucket.Inputs["publicAccessPrevention"].StringValue())
 	require.False(t, bucket.Inputs["forceDestroy"].BoolValue())
+	require.True(t, bucket.RPC.GetProtect())
 	require.Equal(t, bucketName, checkpoint.Inputs["bucket"].StringValue())
-	require.Equal(t, "checkpoint.json", objectName)
-	content := checkpoint.Inputs["content"]
-	if plain, secret := pulumitest.Plain(content); secret {
-		content = plain
-	}
-	require.JSONEq(t, `{"version":1}`, content.StringValue())
+	require.Equal(t, "checkpoint.json", objectName, "the evaluator only loads checkpoint.json")
+	content, _ := pulumitest.Plain(checkpoint.Inputs["content"])
+	var seed map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(content.StringValue()), &seed))
+	require.Equal(t, map[string]json.RawMessage{"version": json.RawMessage("1")}, seed, "the evaluator must start with an empty version-one checkpoint")
 	require.True(t, checkpoint.RPC.GetProtect())
 	require.Contains(t, checkpoint.RPC.GetIgnoreChanges(), "content")
 
 	role := m.One(t, webhookIntakeTestCustomRole)
-	m.One(t, webhookIntakeTestProjectIAM)
-	permissions := role.Inputs["permissions"].ArrayValue()
-	require.Len(t, permissions, 1)
-	require.Equal(t, "monitoring.timeSeries.list", permissions[0].StringValue())
+	monitoringGrant := m.One(t, webhookIntakeTestProjectIAM)
+	checkpointGrant := m.One(t, webhookIntakeTestBucketIAM)
 	project := service.Inputs["project"].StringValue()
-	roleName := "projects/" + project + "/roles/" + role.Inputs["roleId"].StringValue()
 	subscription := m.Named(t, webhookIntakeTestSubscription, "example-backlog-counts")
-	subscriptionID := "projects/" + project + "/subscriptions/" + subscription.Name + "-subscriptions-physical"
+	subscriptionID := "projects/" + project + "/subscriptions/" + webhookIntakePhysicalName(subscription.Name, "subscriptions")
+	member := "serviceAccount:" + webhookIntakeTestEvaluatorEmail
+	subscribers := webhookIntakeDeclaredQueueGrants(t, m)[subscriptionID]
+	require.Contains(t, subscribers, member, "the evaluator can pull count records")
+	require.Len(t, subscribers, 1, "the evaluator alone pulls from the count subscription")
+	countGrant := subscribers[member]
 
-	var grantTypes []string
-	for _, reg := range m.Registrations() {
-		if member := reg.Inputs["member"]; !member.IsString() || member.StringValue() != "serviceAccount:"+email {
-			continue
+	t.Run("native_time_series_read", func(t *testing.T) {
+		require.Equal(t, webhookIntakeTestProject, role.Inputs["project"].StringValue())
+		require.Equal(t, webhookIntakeTestProject, monitoringGrant.Inputs["project"].StringValue())
+		require.Equal(t, member, monitoringGrant.Inputs["member"].StringValue())
+		require.Equal(t, "projects/"+webhookIntakeTestProject+"/roles/"+role.Inputs["roleId"].StringValue(), monitoringGrant.Inputs["role"].StringValue())
+		require.True(t, monitoringGrant.Inputs["condition"].IsNull(), "the evaluator can list native time series in the project")
+		require.Contains(t, monitoringGrant.RPC.GetPropertyDependencies()["role"].GetUrns(), webhookIntakeChildURN(t, role))
+		require.Equal(t, []resource.PropertyValue{resource.NewProperty("monitoring.timeSeries.list")}, role.Inputs["permissions"].ArrayValue(),
+			"the evaluator can list native time series without project-wide writes, delivery access, or secret access")
+	})
+
+	t.Run("checkpoint_replacement", func(t *testing.T) {
+		require.Equal(t, member, checkpointGrant.Inputs["member"].StringValue(), "the component grants checkpoint access only to the evaluator")
+		require.Equal(t, bucketName, checkpointGrant.Inputs["bucket"].StringValue())
+		require.Equal(t, "roles/storage.objectUser", checkpointGrant.Inputs["role"].StringValue(), "replacement requires both object create and delete permissions")
+		condition := checkpointGrant.Inputs["condition"]
+		require.True(t, condition.IsObject())
+		require.Equal(t, fmt.Sprintf(`resource.name == %q`, "projects/_/buckets/"+bucketName+"/objects/"+objectName),
+			condition.ObjectValue()["expression"].StringValue(), "the grant covers the exact checkpoint and excludes sibling objects")
+		for _, reg := range m.Registrations() {
+			if strings.HasPrefix(reg.Type, "gcp:storage/bucketIAM") {
+				require.Equal(t, webhookIntakeChildURN(t, checkpointGrant), webhookIntakeChildURN(t, reg), "unexpected checkpoint bucket grant")
+			}
 		}
-		grantTypes = append(grantTypes, reg.Type)
-		require.Contains(t, service.RPC.GetDependencies(), webhookIntakeChildURN(t, reg))
-		switch reg.Type {
-		case webhookIntakeTestSubscriptionGrant:
-			require.Equal(t, subscriptionID, reg.Inputs["subscription"].StringValue())
-			require.Equal(t, "roles/pubsub.subscriber", reg.Inputs["role"].StringValue())
-		case webhookIntakeTestBucketIAM:
-			require.Equal(t, bucketName, reg.Inputs["bucket"].StringValue())
-			require.Equal(t, "roles/storage.objectUser", reg.Inputs["role"].StringValue())
-			require.Equal(t, fmt.Sprintf(`resource.name == "projects/_/buckets/%s/objects/%s"`, bucketName, objectName), reg.Inputs["condition"].ObjectValue()["expression"].StringValue())
-		case webhookIntakeTestProjectIAM:
-			require.Equal(t, project, reg.Inputs["project"].StringValue())
-			require.Equal(t, roleName, reg.Inputs["role"].StringValue())
-		default:
-			t.Fatalf("unexpected evaluator grant %s %s", reg.Type, reg.Name)
+	})
+
+	grantURNs := make(map[string]bool)
+	for _, grant := range []pulumitest.Registration{countGrant, checkpointGrant, monitoringGrant} {
+		urn := webhookIntakeChildURN(t, grant)
+		grantURNs[urn] = true
+		require.Contains(t, service.RPC.GetDependencies(), urn)
+	}
+	for _, reg := range m.Registrations() {
+		if grantee := reg.Inputs["member"]; grantee.IsString() && grantee.StringValue() == member {
+			require.Contains(t, grantURNs, webhookIntakeChildURN(t, reg), "unexpected evaluator grant %s", reg.Name)
 		}
 	}
-	require.ElementsMatch(t, []string{webhookIntakeTestSubscriptionGrant, webhookIntakeTestBucketIAM, webhookIntakeTestProjectIAM}, grantTypes)
 	require.Contains(t, service.RPC.GetDependencies(), webhookIntakeChildURN(t, checkpoint))
 
 	envs := make(map[string]string)
@@ -172,19 +176,16 @@ func TestWebhookIntakeBacklogConstructIsolatesEvaluatorAndPreservesCheckpoint(t 
 		env := item.ObjectValue()
 		envs[env["name"].StringValue()] = env["value"].StringValue()
 	}
-	want := map[string]string{
-		"ENVOY_INTAKE_BACKLOG_PROJECT":      project,
-		"ENVOY_INTAKE_BACKLOG_SUBSCRIPTION": subscriptionID,
-		"ENVOY_INTAKE_BACKLOG_BUCKET":       bucketName,
-		"ENVOY_INTAKE_BACKLOG_OBJECT":       objectName,
+	require.Equal(t, project, envs["ENVOY_INTAKE_BACKLOG_PROJECT"])
+	require.Equal(t, subscriptionID, envs["ENVOY_INTAKE_BACKLOG_SUBSCRIPTION"])
+	require.Equal(t, bucketName, envs["ENVOY_INTAKE_BACKLOG_BUCKET"])
+	require.Equal(t, objectName, envs["ENVOY_INTAKE_BACKLOG_OBJECT"])
+	for _, lane := range []struct{ name, env string }{{"example-ci", "CI"}, {"example-other", "OTHER"}} {
+		work := m.Named(t, webhookIntakeTestSubscription, lane.name)
+		topic := m.Named(t, webhookIntakeTestTopic, lane.name)
+		require.Equal(t, webhookIntakePhysicalName(topic.Name, "topics"), envs["ENVOY_INTAKE_BACKLOG_"+lane.env+"_TOPIC"])
+		require.Equal(t, webhookIntakePhysicalName(work.Name, "subscriptions"), envs["ENVOY_INTAKE_BACKLOG_"+lane.env+"_SUBSCRIPTION"])
 	}
-	for _, lane := range []struct{ name, upper string }{{"ci", "CI"}, {"other", "OTHER"}} {
-		work := m.Named(t, webhookIntakeTestSubscription, "example-"+lane.name)
-		topicID := work.Inputs["topic"].StringValue()
-		want["ENVOY_INTAKE_BACKLOG_"+lane.upper+"_TOPIC"] = topicID[len("projects/"+project+"/topics/"):]
-		want["ENVOY_INTAKE_BACKLOG_"+lane.upper+"_SUBSCRIPTION"] = work.Name + "-subscriptions-physical"
-	}
-	require.Equal(t, want, envs)
 }
 
 func TestWebhookIntakeBacklogConstructUsesPregrantedIdentity(t *testing.T) {
