@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -588,7 +589,7 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 	}{
 		"answers nothing": {func(http.ResponseWriter, *http.Request) {}, http.StatusInternalServerError, "INTERNAL", ""},
 		"lost to another write": {func(w http.ResponseWriter, _ *http.Request) {
-			core.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBody{Code: "WRITE_CONFLICT", Error: "the graph changed"})
+			routing.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBody{Code: "WRITE_CONFLICT", Error: "the graph changed"})
 		}, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
 	} {
 		t.Run(name, func(t *testing.T) {

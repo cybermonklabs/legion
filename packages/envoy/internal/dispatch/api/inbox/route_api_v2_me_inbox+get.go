@@ -7,13 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/inbox", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
-		Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: meInboxAtACut},
+		Method: http.MethodGet, Pattern: "/me/inbox", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightUntilPrivate,
+		Read:  routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: meInboxAtACut},
 		Description: "The caller's whole Inbox (the person scope) in one read: each open ask that waits on them, with " +
 			"its thread, as GET /api/v1/inbox answers it (kind ask); each thread they take part in and each " +
 			"conversation of theirs with an agent, as GET /api/v2/me/threads answers it (kind thread); and the counts " +
@@ -34,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the Inbox at a past time (400 INVALID_AS_OF for one it cannot read, a repeat, or a time later than now). " +
 			meInboxAtACut,
 		Handler:  (&Server{Server: s}).listMyInboxV2,
-		Resource: "inbox", Kind: core.KindReportForAPI,
+		Resource: "inbox", Kind: routing.KindReport,
 		Query: meInboxQuery{},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: MeInbox{},

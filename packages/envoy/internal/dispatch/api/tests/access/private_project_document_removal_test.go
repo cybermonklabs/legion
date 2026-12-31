@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type hiddenDocumentCase struct {
@@ -168,7 +169,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 			if differences := apitest.AnswerDifferences(hidden, missing, as); len(differences) > 0 {
 				t.Errorf("%s, %s: the private project's document %s", c.Name(), caller.Name, strings.Join(differences, "; "))
 			}
-			if code, refused := caller.Refuses[c.route]; refused && (!c.short || beforeShortIDs(code)) && (route.Sight != core.SightPathForTest || beforeTheGate(code)) {
+			if code, refused := caller.Refuses[c.route]; refused && (!c.short || beforeShortIDs(code)) && (route.Sight != routing.SightPath || beforeTheGate(code)) {
 				if fault := refusalFault(t, route, hidden, code); fault != "" {
 					t.Errorf("%s, %s: %s", c.Name(), caller.Name, fault)
 				}

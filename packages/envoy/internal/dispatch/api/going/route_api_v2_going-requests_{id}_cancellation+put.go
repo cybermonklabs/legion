@@ -5,19 +5,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/going-requests/{id}/cancellation", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:       core.SightOwnForAPI,
+		Method: http.MethodPut, Pattern: "/going-requests/{id}/cancellation", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight:       routing.SightOwn,
 		Description: "Stop an answer owned by the calling credential. Omit reason or use stopped for Stop. Use superseded when another question replaces it. A repeat returns the original cancellation time and keeps the first ending.",
 		Handler:     (&Server{Server: s}).cancelGoingRequest,
-		Resource:    "cancellation", Kind: core.KindSingletonForAPI,
-		Body:     core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: goingCancelInput{}, Optional: true},
+		Resource:    "cancellation", Kind: routing.KindSingleton,
+		Body:     routing.RequestBody{Kind: routing.BodyJSON, Type: goingCancelInput{}, Optional: true},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: goingCancellation{}},
-		Scope:    core.ScopeSessionForAPI,
-		IDs:      &core.IdRoute{Reason: "a going request's id, resolved only for its author"},
+		Scope:    routing.ScopeSession,
+		IDs:      &routing.IDRoute{Reason: "a going request's id, resolved only for its author"},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRequestMissingRefusal},
 	}
 })

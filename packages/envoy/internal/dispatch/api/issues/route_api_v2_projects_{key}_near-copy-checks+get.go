@@ -6,12 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/near-copy-checks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/projects/{key}/near-copy-checks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/near-copy-checks"),
 		Description: fmt.Sprintf("List a project's near-copy gate answers, one row for a create the gate "+
 			"answered (an external create runs no gate and has none, and a written create whose row could not be "+
@@ -31,11 +32,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"404 PROJECT_NOT_FOUND for a project that does not exist.",
 			core.DuplicateCandidateLimit, core.NearCopyChecksPageMax, core.NearCopyChecksPageMax),
 		Handler:  (&Server{Server: s}).listNearCopyChecksV2,
-		Resource: "near-copy-checks", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "near-copy-checks", Kind: routing.KindCollection, Key: "{id}",
 		TimeFields: []string{"created_at"},
 		Query:      nearCopyChecksV2Query{},
 		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[model.NearCopyCheck]{}},
-		List:       core.ListBoundsForAPI{Default: core.NearCopyChecksPageMax, Max: core.NearCopyChecksPageMax},
+		List:       routing.ListBounds{Default: core.NearCopyChecksPageMax, Max: core.NearCopyChecksPageMax},
 		Refusals:   core.ListRefusals(core.ProjectMissingRefusal),
 	}
 })

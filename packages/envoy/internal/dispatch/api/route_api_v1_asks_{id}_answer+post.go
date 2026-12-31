@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/roleholder"
 )
@@ -16,8 +17,8 @@ import (
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/asks/{id}/answer",
-	Caller:  core.CallerRule{Kind: core.CallerThePersonForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerThePerson},
+	Sight:   routing.SightPath,
 	Description: "Answer an ask with selected options and/or text. The answer's ask.answered event reaches whoever asked, each follower of the ask, and each agent and role the text names, recorded on the event as named_targets. A reference inside code names nobody, and an approve-only token's answer names nobody. An Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec. " +
 		core.ProjectNamesDescription + core.LimitedLinkMentionDescription +
 		" Answering an approval ask also requires the approve scope. Answer an open ask or replace your " +
@@ -53,14 +54,14 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler:             askRoute((*askroutes.Routes).Answer),
 	GoingExempt:         "an answer records a person's answer to an ask in their name",
 	Successor:           core.SuccessorIs(http.MethodPut, "/asks/{id}/state"),
-	WriteClass:          core.ScopeProjectForAPI,
-	ID:                  &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
+	WriteClass:          routing.ScopeProject,
+	ID:                  &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound},
 	HidesRow:            core.MissingRowV1,
 	ApproveOnly:         true,
 	ApproveState:        "answered",
 	ApproveApprovalAsks: true,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: displaymodel.AskMentionResponse{}, Request: askroutes.AnswerAskInput{},
-		Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
+		Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 	},
 })

@@ -1,6 +1,8 @@
 package core
 
+import "github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+
 var (
-	apiModuleDefaults      = Policy{RefusalForm: RefusalPlain}
-	v1LegacyModuleDefaults = Policy{RefusalForm: RefusalPlain}
+	apiModuleDefaults      = routing.Policy{RefusalForm: routing.RefusalPlain}
+	v1LegacyModuleDefaults = routing.Policy{RefusalForm: routing.RefusalPlain}
 )

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type plannedStep struct {
@@ -279,7 +280,7 @@ func (s *server) readStepTargets(ctx context.Context, q core.Queryer, caller cor
 	segments := strings.Split(step.Route.Pattern, "/")
 	for index := 1; index < len(segments); index++ {
 		of := pathObjectOf(segments[index-1], segments[index])
-		if of == core.ProjectPathNoneForAPI || of == core.ProjectPathSessionForAPI && step.Route.ProjectOf != core.ProjectPathSessionForAPI {
+		if of == routing.ProjectPathNone || of == routing.ProjectPathSession && step.Route.ProjectOf != routing.ProjectPathSession {
 			continue
 		}
 		id := step.Path.PathValue(strings.Trim(segments[index], "{}"))
@@ -302,23 +303,23 @@ func (s *server) readStepTargets(ctx context.Context, q core.Queryer, caller cor
 	return core.ReadBodyProject(ctx, q, caller, step)
 }
 
-func (s *server) stepTargetHeld(ctx context.Context, q core.Queryer, of core.ProjectPathForAPI, value string) (bool, error) {
+func (s *server) stepTargetHeld(ctx context.Context, q core.Queryer, of routing.ProjectPath, value string) (bool, error) {
 	switch of {
-	case core.ProjectPathIssueForAPI:
+	case routing.ProjectPathIssue:
 		return core.IssueHeld(ctx, q, value)
-	case core.ProjectPathProjectForAPI:
+	case routing.ProjectPathProject:
 		_, err := s.LoadProject(ctx, q, value)
 		return heldUnlessNotFound(err)
-	case core.ProjectPathArtifactForAPI:
+	case routing.ProjectPathArtifact:
 		_, err := core.LoadArtifactRowByID(ctx, q, value)
 		return heldUnlessNotFound(err)
-	case core.ProjectPathAskForAPI:
+	case routing.ProjectPathAsk:
 		return s.AskReads().In(q).Held(ctx, value)
-	case core.ProjectPathCommentForAPI:
+	case routing.ProjectPathComment:
 		return core.HeldV2(ctx, q, value, "comment", conversations.CommentHeldSQL)
-	case core.ProjectPathMessageForAPI:
+	case routing.ProjectPathMessage:
 		return core.HeldV2(ctx, q, value, "message", core.MessageHeldSQL)
-	case core.ProjectPathResultForAPI:
+	case routing.ProjectPathResult:
 		return core.HeldV2(ctx, q, value, "check result", resultHeldSQL)
 	}
 	return true, nil

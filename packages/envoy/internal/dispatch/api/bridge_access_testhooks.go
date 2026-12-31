@@ -73,6 +73,4 @@ var ServerWriteMemberOwnsForTest = func(apiMoveServer *server, arg0 http.Respons
 
 var SightClassRefusalsForTest = sightClassRefusals
 
-const SightUnsetForTest = sightUnset
-
 const StoredFilePickerUploadForTest = storedFilePickerUpload

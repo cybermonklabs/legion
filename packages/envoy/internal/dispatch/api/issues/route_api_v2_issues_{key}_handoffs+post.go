@@ -8,12 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.HandoffForbidden}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/handoffs", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.HandoffForbidden}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: fmt.Sprintf("Record a session's handoff for one phase of an issue, under a "+
 			"bearer credential (a cookie caller is 403 HANDOFF_FORBIDDEN): the session names itself in actor where its "+
 			"credential proves none (400 ACTOR_KIND otherwise), and a credential that proves a session may leave actor "+
@@ -35,10 +36,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"which never carries the body, only the body's waits_for where that is a non-empty list of texts. "+
 			"404 ISSUE_NOT_FOUND.", contracts.HandoffPhasePattern, contracts.DispatchHandoffBodyMax),
 		Handler:  (&Server{Server: s}).createIssueHandoffV2,
-		Resource: "handoffs", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: CreateHandoffV2Input{}},
+		Resource: "handoffs", Kind: routing.KindCollection, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: CreateHandoffV2Input{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: model.HandoffSummary{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		BodyLimit: handoffBodyLimit,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, handoffInputRefusal,

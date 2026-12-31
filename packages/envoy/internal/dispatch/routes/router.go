@@ -47,6 +47,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -611,7 +613,7 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
-	core.WriteJSON(w, http.StatusOK, okAnswer{OK: true})
+	routing.WriteJSON(w, http.StatusOK, okAnswer{OK: true})
 }
 
 type okAnswer struct {
@@ -663,7 +665,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	answer.EventHead = strconv.FormatInt(head, 10)
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
@@ -1061,7 +1063,7 @@ func contentType(path string) string {
 func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	form := routeRefusalForm(req)
 	code, hint := apicode.NotFound, "GET /api/v1 lists every route"
-	if form == apirefusal.V2 {
+	if form == refusalform.V2 {
 		code, hint = apicode.NoRoute, "GET /api/v2 lists every route"
 	}
 	w.Header().Set("Connection", "close")
@@ -1192,18 +1194,18 @@ func RefuseWhileStarting(w http.ResponseWriter, _ *http.Request) {
 }
 
 func writeCodeError(w http.ResponseWriter, status int, message, code string) {
-	core.WriteJSON(w, status, map[string]string{"error": message, "code": code})
+	routing.WriteJSON(w, status, map[string]string{"error": message, "code": code})
 }
 
 func writeAPIRefusal(w http.ResponseWriter, req *http.Request, code apicode.Code, message string) {
 	apirefusal.Write(w, req, routeRefusalForm(req), code, message)
 }
 
-func routeRefusalForm(req *http.Request) apirefusal.Form {
+func routeRefusalForm(req *http.Request) refusalform.Form {
 	if isReservedPath(filepath.Clean("/"+req.URL.Path), apiV2Roots) {
-		return apirefusal.V2
+		return refusalform.V2
 	}
-	return apirefusal.V1
+	return refusalform.V1
 }
 
 var apiV1DeprecatedAt = time.Date(2026, time.November, 28, 0, 0, 0, 0, time.UTC)
@@ -1271,7 +1273,7 @@ func (r *router) apiV1Ended() bool {
 }
 
 func (r *router) answerAPIV1Ended(w http.ResponseWriter, _ *http.Request) {
-	core.WriteJSON(w, apicode.APIV1Ended.V1Status(), r.apiV1Ending.ended)
+	routing.WriteJSON(w, apicode.APIV1Ended.V1Status(), r.apiV1Ending.ended)
 }
 
 func endedRoute(mux *http.ServeMux, req *http.Request) string {

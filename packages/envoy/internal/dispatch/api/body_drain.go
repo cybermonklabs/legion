@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 const bodyDrainLimit = time.Minute
@@ -130,7 +131,7 @@ type drainingWriter struct {
 	http.ResponseWriter
 	refuse        func(refusal error)
 	req           *http.Request
-	form          apirefusal.Form
+	form          refusalform.Form
 	body          *drainedBody
 	limit         int64
 	tooLarge      *apicode.Refused

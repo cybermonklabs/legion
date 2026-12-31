@@ -20,7 +20,7 @@ func Forwards(fns ...any) {
 	}
 }
 
-var packagePrefix = reflect.TypeFor[Form]().PkgPath() + "."
+var packagePrefix = reflect.TypeFor[Violation]().PkgPath() + "."
 
 // CallerFrame is the frame of the first caller outside this package and the forwarders: the
 // handler or helper that wrote a refusal or handed an error to the writers, which a log line names

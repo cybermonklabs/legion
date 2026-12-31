@@ -4,16 +4,13 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-)
-
-const (
-	PartPath core.RequestPart = "path"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func mountRow(row core.RouteRow) []core.ApiRoute {
 	row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
 	versions := []core.ApiVersion{core.ApiV1, core.ApiV2}
-	if row.Versions == core.OnlyV2 {
+	if row.Versions == routing.OnlyV2 {
 		versions = []core.ApiVersion{core.ApiV2}
 	}
 	routes := make([]core.ApiRoute, 0, len(versions))

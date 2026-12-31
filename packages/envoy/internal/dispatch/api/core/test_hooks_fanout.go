@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -355,7 +357,7 @@ func (s *Server) RunTestHookEverywhere(w http.ResponseWriter, r *http.Request, c
 		status, body = s.Hooks.Fanout.call(r.Context(), call)
 	}
 	if status == http.StatusOK {
-		WriteJSON(w, http.StatusOK, TestHookOK{OK: true})
+		routing.WriteJSON(w, http.StatusOK, TestHookOK{OK: true})
 		return
 	}
 	apirefusal.Relay(w, status, body)
@@ -405,7 +407,7 @@ func (s *Server) runTestHook(ctx context.Context, call TestHookCall) (int, []byt
 }
 
 func testHookFailure(code apicode.Code, message string) (int, []byte) {
-	return apirefusal.Render(apirefusal.V1, code, message)
+	return apirefusal.Render(refusalform.V1, code, message)
 }
 
 func splitTestHookCall(id, encoded string) []string {

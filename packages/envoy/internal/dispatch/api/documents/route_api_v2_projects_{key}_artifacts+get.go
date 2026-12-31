@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/artifacts", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:        core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/projects/{key}/artifacts", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight:        routing.SightPath,
 		Read:         core.ArtifactIncludeRead,
 		VariesOnAsks: true,
 		Description: "List a project's documents, files and images, oldest first: its own and its issues' " +
@@ -26,11 +27,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.IncludedPageLimitText(core.V2ArtifactList, projectArtifactsV2Query{}) + " 404 " +
 			"PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  (&Server{Server: s}).listProjectArtifactsV2,
-		Resource: "artifacts", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "artifacts", Kind: routing.KindCollection, Key: "{id}",
 		Query:         projectArtifactsV2Query{},
 		List:          core.V2ArtifactList,
 		Shape:         core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ArtifactV2]{}},
-		DocumentOwner: core.DocumentOwnerProjectForAPI,
+		DocumentOwner: routing.DocumentOwnerProject,
 		Refusals:      core.DocumentRefusals(core.ListRefusals(core.ProjectMissingRefusal)...),
 	}
 })

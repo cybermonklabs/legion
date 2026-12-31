@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -249,7 +250,7 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 	rows := routesBeforeThisChild(t, table)
 
 	for _, route := range rows {
-		if route.Caller.Kind == core.CallerNoneForTest {
+		if route.Caller.Kind == routing.CallerNone {
 			continue
 		}
 		response := apitest.PersonPageRequest(t, handler, apitest.RouteProbePath(route.Pattern), "")
@@ -389,9 +390,9 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 	queries[apitest.TaskLaunchReadRow] = url.Values{"task": {apitest.ReadProbeTask}}.Encode()
 	read := func(route core.ApiRouteForTest, target string) *httptest.ResponseRecorder {
 		switch route.Caller.Kind {
-		case core.CallerProjectRepositoryReaderForTest:
+		case routing.CallerProjectRepositoryReader:
 			return apitest.AgentRequest(t, handler, http.MethodGet, target, nil, reader)
-		case core.CallerServiceAloneForTest:
+		case routing.CallerServiceAlone:
 			request := apitest.NewDispatchRequest(t, route.Method, target, nil, "")
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, testserver.CoveredRepositoriesReader)))
@@ -471,7 +472,7 @@ func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
 		if core.ApiRouteDecodedForTest(route) || name == apitest.OutsideTaskGrantsReadRow {
 			code, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.QueryKeyUnknown)
 			sent, _ := url.ParseQuery(walk)
-			var refusal core.QueryKeyUnknownBody
+			var refusal routing.QueryKeyUnknownBody
 			_ = json.Unmarshal(walked.Body.Bytes(), &refusal)
 			if declared := testserver.DeclaredQueryOf(route); walked.Code != http.StatusBadRequest || refusal.Code != code ||
 				!sent.Has(refusal.Key) || !slices.Equal(refusal.Declared, declared) {

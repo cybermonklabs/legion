@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -106,7 +107,7 @@ func BrokerRefusals(own []apicode.Refusal, calls ...BrokerCall) []apicode.Refusa
 	return refusals
 }
 
-func BrokerRefusalAnswers(calls ...BrokerCall) []RouteAnswer {
+func BrokerRefusalAnswers(calls ...BrokerCall) []routing.StatusBody {
 	statuses := []int{apicode.AgentSecretsRefusalUndeclared.Status()}
 	for _, call := range calls {
 		for _, refusal := range call.Refusals {
@@ -122,9 +123,9 @@ func BrokerRefusalAnswers(calls ...BrokerCall) []RouteAnswer {
 		}
 	}
 	slices.Sort(statuses)
-	answers := make([]RouteAnswer, 0, len(statuses))
+	answers := make([]routing.StatusBody, 0, len(statuses))
 	for _, status := range slices.Compact(statuses) {
-		answers = append(answers, RouteAnswer{Status: status, Body: brokerRefusalV2{}})
+		answers = append(answers, routing.StatusBody{Status: status, Body: brokerRefusalV2{}})
 	}
 	return answers
 }
@@ -190,5 +191,5 @@ func WriteBrokerPage[Answer, Item any](s *Server, w http.ResponseWriter, r *http
 		s.WriteHandlerError(w, r, fmt.Errorf("read the secrets broker's list: %w", err))
 		return
 	}
-	WriteJSON(w, http.StatusOK, PageOf(items(answer), V2Query[BrokerListV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, PageOf(items(answer), V2Query[BrokerListV2Query](r).PageQuery))
 }

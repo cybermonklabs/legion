@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -23,7 +25,7 @@ func probeRoute(t *testing.T, row core.RouteRowForTest, name string, handler htt
 	mux := http.NewServeMux()
 	served := api.RegisterForTest(mux, t.Context(), core.Deps{AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
-	row.Versions, row.Pattern, row.Handler = core.OnlyV2ForTest, "/probe-"+name, handler
+	row.Versions, row.Pattern, row.Handler = routing.OnlyV2, "/probe-"+name, handler
 	routes := api.MountRowForTest(row)
 	if len(routes) != 1 {
 		t.Fatalf("a row served at /api/v2 alone is mounted %d times", len(routes))
@@ -49,7 +51,7 @@ func writesCode(code apicode.Code) http.HandlerFunc {
 func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 	t.Parallel()
 
-	declaring := func(form core.RefusalForm) core.RouteRowForTest {
+	declaring := func(form routing.RefusalForm) core.RouteRowForTest {
 		row := testserver.MadeUpRow()
 		row.Refusals = []apicode.Refusal{{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound}}
 		row.RefusalForm = form
@@ -63,21 +65,21 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {
 			name    string
-			form    core.RefusalForm
+			form    routing.RefusalForm
 			wrote   apicode.Code
 			status  int
 			violate bool
 		}{
-			{"a code the row lacks", core.RefusalProblem, apicode.NotFound, http.StatusNotFound, true},
-			{"a code only a layer writes", core.RefusalProblem, apicode.InvalidQuery, http.StatusBadRequest, true},
-			{"a code the document publishes and the columns do not derive", core.RefusalProblem, apicode.ResultsOnlyToken, http.StatusForbidden, true},
-			{"an actor code on a row that names no writer", core.RefusalProblem, apicode.ActorSessionMismatch, http.StatusForbidden, true},
-			{"the missing store", core.RefusalProblem, apicode.DatabaseUnavailable, http.StatusServiceUnavailable, false},
-			{"a declared code", core.RefusalProblem, apicode.IssueNotFound, http.StatusNotFound, false},
-			{"the server's own fault", core.RefusalProblem, apicode.InternalError, http.StatusInternalServerError, false},
-			{"a caller's refusal", core.RefusalProblem, apicode.Unauthorized, http.StatusUnauthorized, false},
-			{"a code a plain row lacks", core.RefusalPlain, apicode.NotFound, http.StatusNotFound, false},
-			{"a code only a layer writes on a plain row", core.RefusalPlain, apicode.InvalidQuery, http.StatusBadRequest, false},
+			{"a code the row lacks", routing.RefusalProblem, apicode.NotFound, http.StatusNotFound, true},
+			{"a code only a layer writes", routing.RefusalProblem, apicode.InvalidQuery, http.StatusBadRequest, true},
+			{"a code the document publishes and the columns do not derive", routing.RefusalProblem, apicode.ResultsOnlyToken, http.StatusForbidden, true},
+			{"an actor code on a row that names no writer", routing.RefusalProblem, apicode.ActorSessionMismatch, http.StatusForbidden, true},
+			{"the missing store", routing.RefusalProblem, apicode.DatabaseUnavailable, http.StatusServiceUnavailable, false},
+			{"a declared code", routing.RefusalProblem, apicode.IssueNotFound, http.StatusNotFound, false},
+			{"the server's own fault", routing.RefusalProblem, apicode.InternalError, http.StatusInternalServerError, false},
+			{"a caller's refusal", routing.RefusalProblem, apicode.Unauthorized, http.StatusUnauthorized, false},
+			{"a code a plain row lacks", routing.RefusalPlain, apicode.NotFound, http.StatusNotFound, false},
+			{"a code only a layer writes on a plain row", routing.RefusalPlain, apicode.InvalidQuery, http.StatusBadRequest, false},
 			{"a code a row stating no form lacks", 0, apicode.NotFound, http.StatusNotFound, false},
 		} {
 			t.Run(row.name, func(t *testing.T) {
@@ -105,22 +107,22 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 		t.Parallel()
 		for _, layer := range []struct {
 			name    string
-			form    core.RefusalForm
+			form    routing.RefusalForm
 			wrote   apicode.Code
 			violate bool
 		}{
-			{"a code outside what the document names", core.RefusalProblem, apicode.FileStoreUnavailable, true},
-			{"a code the document names", core.RefusalProblem, apicode.QueryKeyUnknown, false},
-			{"a code the row declares", core.RefusalProblem, apicode.IssueNotFound, false},
-			{"a code the document leaves out on purpose", core.RefusalProblem, apicode.OriginRefused, false},
-			{"the missing store", core.RefusalProblem, apicode.DatabaseUnavailable, false},
-			{"any code on a plain row", core.RefusalPlain, apicode.FileStoreUnavailable, false},
+			{"a code outside what the document names", routing.RefusalProblem, apicode.FileStoreUnavailable, true},
+			{"a code the document names", routing.RefusalProblem, apicode.QueryKeyUnknown, false},
+			{"a code the row declares", routing.RefusalProblem, apicode.IssueNotFound, false},
+			{"a code the document leaves out on purpose", routing.RefusalProblem, apicode.OriginRefused, false},
+			{"the missing store", routing.RefusalProblem, apicode.DatabaseUnavailable, false},
+			{"any code on a plain row", routing.RefusalPlain, apicode.FileStoreUnavailable, false},
 		} {
 			t.Run(layer.name, func(t *testing.T) {
 				t.Parallel()
 				name := "layer-" + strings.NewReplacer(" ", "-").Replace(layer.name)
 				row := declaring(layer.form)
-				row.Versions, row.Pattern = core.OnlyV2ForTest, "/probe-"+name
+				row.Versions, row.Pattern = routing.OnlyV2, "/probe-"+name
 				route := api.MountRowForTest(row)[0]
 				mux := http.NewServeMux()
 				mux.HandleFunc(route.Method+" "+route.Pattern, api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, writesCode(layer.wrote)))
@@ -141,7 +143,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 
 	t.Run("a row's other mounts", func(t *testing.T) {
 		t.Parallel()
-		row := declaring(core.RefusalProblem)
+		row := declaring(routing.RefusalProblem)
 		row.Pattern = "/probe-another-mount"
 		for _, route := range api.MountRowForTest(row) {
 			if route.Version == core.ApiV1ForTest && api.RouteRefusalPolicyForTest(route) != nil {
@@ -179,14 +181,14 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 }
 
 // The route table refuses a row in the problem form that the rules of /api/v2 do not bind (a row
-// OfINFRA979 marks), since that row has no problem document; it takes the form of the module's
+// Undecoded marks), since that row has no problem document; it takes the form of the module's
 // defaults, the plain one for the api module, for every route that states none, a declaration's
 // test hook as well as a row, and keeps the problem form of a bound row that states it.
 func TestTheRouteTableHoldsEachRowsRefusalForm(t *testing.T) {
 	t.Parallel()
 	bound, infra979 := testserver.MadeUpRow(), testserver.MadeUpRow()
 	bound.Pattern, infra979.Pattern = "/probe-bound", "/probe-infra979"
-	bound.RefusalForm, infra979.RefusalForm, infra979.OfINFRA979 = core.RefusalProblem, core.RefusalProblem, true
+	bound.RefusalForm, infra979.RefusalForm, infra979.Undecoded = routing.RefusalProblem, routing.RefusalProblem, true
 	plain := testserver.MadeUpRow()
 	plain.Pattern = "/probe-plain"
 	routes := slices.Concat(api.MountRowForTest(bound), api.MountRowForTest(infra979), api.MountRowForTest(plain))
@@ -198,19 +200,19 @@ func TestTheRouteTableHoldsEachRowsRefusalForm(t *testing.T) {
 	routes = append(routes, hook)
 	faults := api.ApplyRefusalFormsForTest(routes, core.PackageRegistriesForTest())
 	if len(faults) != 2 || !strings.Contains(faults[0], "/probe-infra979") || !strings.Contains(faults[1], "/probe-infra979") {
-		t.Errorf("the table's faults are %q, want the OfINFRA979 row's two mounts alone", faults)
+		t.Errorf("the table's faults are %q, want the undecoded row's two mounts alone", faults)
 	}
 	for _, route := range routes {
-		want := core.RefusalProblem
+		want := routing.RefusalProblem
 		if strings.HasSuffix(route.Pattern, "/probe-plain") {
-			want = core.RefusalPlain
+			want = routing.RefusalPlain
 		}
 		if route.RefusalForm != want {
 			t.Errorf("%s %s states the form %d, want %d", route.Method, route.Pattern, route.RefusalForm, want)
 		}
 	}
 	for _, route := range routes {
-		if (core.ApiRouteRefusalFormForTest(route) == apirefusal.V2Problem) != (route.Version == core.ApiV2ForTest && route.RefusalForm == core.RefusalProblem) {
+		if (core.ApiRouteRefusalFormForTest(route) == refusalform.V2Problem) != (route.Version == core.ApiV2ForTest && route.RefusalForm == routing.RefusalProblem) {
 			t.Errorf("%s %s answers in the form %s", route.Method, route.Pattern, core.ApiRouteRefusalFormForTest(route))
 		}
 	}

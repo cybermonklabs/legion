@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -49,8 +49,8 @@ func (contract *TourContract) HoldStatusOrDefault(t *testing.T, route core.ApiRo
 		return
 	}
 	mediaType := "application/json"
-	if core.ApiRouteRefusalFormForTest(route) == apirefusal.V2Problem {
-		mediaType = apirefusal.ProblemContentType
+	if core.ApiRouteRefusalFormForTest(route) == refusalform.V2Problem {
+		mediaType = refusalform.ProblemContentType
 	}
 	if apitest.OpenAPIAt(operation, "responses", "default", "content", mediaType) == nil {
 		t.Fatalf("%s %s answered %s %s, and declares neither a response at %s nor a default %s one",

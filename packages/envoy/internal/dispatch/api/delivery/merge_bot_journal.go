@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type mergeBotJournalQuery struct {
@@ -88,5 +89,5 @@ func (s *Server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 			answer.Entries[i].DrainID = a.DrainID
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
