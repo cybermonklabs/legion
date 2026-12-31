@@ -107,6 +107,7 @@ does nothing on it.
 These act on the ask card in hand: the card that holds the focus, or the card of the row the Inbox has selected.
 `?` lists them first, under **Ask card**.
 Inside the card's answer box only `Ctrl+Enter` and `Escape` work, so the other letters type text.
+`Ctrl+Enter` sends from the answer box, an option or another control of the question, and not from the reading column itself, the card's head or a document the card shows.
 
 | Keys | Action |
 | --- | --- |
