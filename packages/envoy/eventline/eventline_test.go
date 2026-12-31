@@ -21,6 +21,8 @@ import (
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -521,14 +523,14 @@ func TestALineTheFullQueueHasNoRoomForIsLostAsAGap(t *testing.T) {
 }
 
 // A line the queue has no room for by its bytes is lost too, and its number is a gap: while the
-// output takes nothing, the queue holds lines whose strings come to at most 4 MiB, four lines of
-// just under 1 MiB each though its 4096 entries have room for more, every later line is dropped
-// with its number issued, and the first line written once the output takes lines again takes the
-// number after the dropped ones.
+// output takes nothing, the queue holds lines whose strings come to at most 4 MiB, about a thousand
+// lines of 4,000 bytes though its 4096 entries have room for more, every later line is dropped with
+// its number issued, and the first line written once the output takes lines again takes the number
+// after the dropped ones.
 //
 //nolint:paralleltest // eventline.InstallForTest replaces the process's Log.
 func TestALineTheQueueHasNoBytesForIsLostAsAGap(t *testing.T) {
-	const queueBytes, lineBytes, written = 4 << 20, 1<<20 - 1<<10, 16
+	const queueBytes, sessionBytes, stampBytes, written = 4 << 20, 4000, 200, 1200
 	output := &heldOutput{}
 	log, restore := eventline.InstallForTest(eventline.Listener, "replica-a", output, eventline.MarkEvery(time.Hour))
 	t.Cleanup(restore)
@@ -541,7 +543,7 @@ func TestALineTheQueueHasNoBytesForIsLostAsAGap(t *testing.T) {
 		eventline.NewSessionStart("ses_written").Write()
 		<-waiting
 		for i := range written {
-			eventline.NewSessionStart(fmt.Sprintf("ses_%02d_%s", i, strings.Repeat("x", lineBytes))).Write()
+			eventline.NewSessionStart(fmt.Sprintf("ses_%04d", i) + strings.Repeat("x", sessionBytes-len("ses_0000"))).Write()
 		}
 	}()
 	within(t, "the writes returned while the output took nothing; want each to return at once", wrote)
@@ -549,23 +551,70 @@ func TestALineTheQueueHasNoBytesForIsLostAsAGap(t *testing.T) {
 	log.Flush()
 	eventline.NewSessionStart("ses_after").Write()
 	log.Flush()
-	var got []string
-	heldBytes := 0
-	for _, entry := range decodeLines(t, output.String()) {
-		name, _ := entry["session"].(string)
-		switch {
-		case name == "":
-			name = fmt.Sprint(entry["event"])
-		case len(name) > lineBytes:
-			heldBytes += len(name)
-			name = name[:len("ses_00")]
-		}
-		got = append(got, fmt.Sprintf("%s %v", name, entry["line"]))
+	entries := decodeLines(t, output.String())
+	held := len(entries) - len([]string{"envoy.mark", "ses_written", "ses_after"})
+	if held*sessionBytes > queueBytes || (held+1)*(sessionBytes+stampBytes) <= queueBytes {
+		t.Fatalf("the queue held %d lines of %d bytes, want as many as fit in %d bytes", held, sessionBytes, queueBytes)
 	}
-	want := []string{"envoy.mark 1", "ses_written 2", "ses_00 3", "ses_01 4", "ses_02 5", "ses_03 6", fmt.Sprintf("ses_after %d", 2+written+1)}
+	want := []string{"envoy.mark 1", "ses_written 2"}
+	for i := range held {
+		want = append(want, fmt.Sprintf("ses_%04d %d", i, i+3))
+	}
+	want = append(want, fmt.Sprintf("ses_after %d", 2+written+1))
+	got := sessionsAndLines(entries)
+	for i := range got {
+		got[i] = strings.ReplaceAll(got[i], "x", "")
+	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("the output took %q, the large lines' sessions %d bytes; want %q: the 4 large lines that fit in %d bytes, then a gap of the %d dropped",
-			got, heldBytes, want, queueBytes, written-4)
+		t.Fatalf("the output took the lines %q ... %q; want %d lines in a row, then a gap of the %d dropped", got[:4], got[len(got)-2:], held+2, written-held)
+	}
+}
+
+// A caller chooses how long some texts of a line are, such as the role and the session of a message
+// that a listener refuses. A line and a handed record take at most the first 4 KiB of each into the
+// queue, masked before the cut, so twenty of them leave every other line its place.
+//
+//nolint:paralleltest // eventline.InstallForTest replaces the process's Log.
+func TestALongTextOfACallerTakesNoOtherLinesPlace(t *testing.T) {
+	const kept, others, long = 4 << 10, 1000, 10
+	planted := credentialformtest.Planteds(t)[0].Text
+	head := strings.Repeat("a", kept-len(" "+credentialform.Mark)) + " "
+	text := head + planted + " " + strings.Repeat("b", 4<<20)
+	bounded := fmt.Sprintf("%s%s… (%d bytes)", head, credentialform.Mark, len(text))
+	output := &heldOutput{}
+	log, restore := eventline.InstallForTest(eventline.Listener, "replica-a", output, eventline.MarkEvery(time.Hour))
+	t.Cleanup(restore)
+	log.Flush()
+	waiting, release := output.hold()
+	t.Cleanup(release)
+	eventline.NewSessionStart("ses_written").Write()
+	within(t, "the Log's writer wrote to the output", waiting)
+	for range long {
+		eventline.NewRoleSend(eventline.ViaPublish, text, eventline.CallerOther, text).Write()
+		record := slog.NewRecord(time.Now(), slog.LevelInfo, "a handed record", 0)
+		record.AddAttrs(slog.Group("socket", slog.String("reason", text)))
+		eventline.Hand(slog.NewJSONHandler(output, nil), record)
+	}
+	for i := range others {
+		eventline.NewSessionStart(fmt.Sprintf("ses_%d", i)).Write()
+	}
+	release()
+	log.Flush()
+	sends, records, sessions := 0, 0, 0
+	for _, entry := range decodeLines(t, output.String()) {
+		socket, _ := entry["socket"].(map[string]any)
+		switch {
+		case entry["event"] == "envoy.role_send" && entry["role"] == bounded && entry["caller"] == bounded:
+			sends++
+		case socket["reason"] == bounded:
+			records++
+		case entry["event"] == "envoy.session_start":
+			sessions++
+		}
+	}
+	if sends != long || records != long || sessions != others+1 {
+		t.Errorf("the output took %d role sends and %d handed records with their texts bounded and %d session starts; want %d, %d and %d",
+			sends, records, sessions, long, long, others+1)
 	}
 }
 
