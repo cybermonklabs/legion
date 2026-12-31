@@ -25,6 +25,7 @@ go_test(
     deps = [
         ":subjectnames",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
     ],
