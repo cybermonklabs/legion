@@ -29,7 +29,7 @@ func RequestSessionID(r *http.Request) (string, error) {
 }
 
 func lockAgentArtifacts(ctx context.Context, tx pgx.Tx, session string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('agent-artifacts:' || $1))`, session); err != nil {
+	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtext('agent-artifacts:' || $1)`, Arg: session}); err != nil {
 		return fmt.Errorf("lock the agent's artifacts: %w", err)
 	}
 	return nil
@@ -43,6 +43,13 @@ func (s *Server) loadAgentArtifact(ctx context.Context, q Queryer, r *http.Reque
 	session, err := RequestSessionID(r)
 	if err != nil {
 		return model.Artifact{}, err
+	}
+	reads, err := s.ReadsRow(ctx, ProjectPathSessionForAPI, r)
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	if !reads {
+		return model.Artifact{}, artifactNotFound()
 	}
 	return bySlug(ctx, q, ArtifactTarget{Session: session}, r.PathValue("slug"))
 }

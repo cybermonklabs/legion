@@ -8,7 +8,6 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
-from dispatch_read import DispatchRefused
 from quality_score import boot_ci
 from quality_set_test import agent, data
 from score_set import main
@@ -30,21 +29,6 @@ def answer(qid, *keys, requests=None):
     return {"id": qid, "requests": [request()] if requests is None else requests,
             "results": [result(key, key.partition(":")[2] if key.startswith("issue:") else None, rank)
                         for rank, key in enumerate(keys, 1)]}
-
-
-class FixtureReads:
-    base = "https://example.invalid"
-
-    def __init__(self, routes):
-        self.routes = routes
-
-    def get(self, path):
-        if path not in self.routes:
-            raise DispatchRefused(404, "not found")
-        return self.routes[path]
-
-    def get_bytes(self, path):
-        return self.get(path)
 
 
 class ScoreCommandTest(unittest.TestCase):

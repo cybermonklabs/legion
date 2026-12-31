@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -21,9 +22,9 @@ func TestTheFirstBootRefillsTheCopyFromAListingOnce(t *testing.T) {
 		return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case servedBootCall(t, w, r, project):
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
 				w.Header().Set("Content-Type", "application/json")
-				if err := json.NewEncoder(w).Encode(*listing.Load()); err != nil {
+				if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), *listing.Load())); err != nil {
 					t.Errorf("write Dispatch issues: %v", err)
 				}
 			default:
