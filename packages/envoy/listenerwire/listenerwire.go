@@ -17,7 +17,7 @@
 // agent registry writer, which are another module and so need this package public. LegionHandoff
 // and DeliveryReady are not HTTP bodies: the listener publishes LegionHandoff on the bus for a
 // prospective daemon hand-off reader, and DeliveryReady is a wake report on the wake subject of the
-// session's project (ProjectWakeSubject); no daemon reads either yet. The bodies of the listener's
+// session's project (ProjectWakeSubject); no daemon acts on either yet. The bodies of the listener's
 // endpoints for Dispatch (dispatch_endpoints.go) are not HTTP bodies either: they are NATS requests
 // and their answers.
 //

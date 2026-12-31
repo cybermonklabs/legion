@@ -37,7 +37,7 @@ type dispatchHub struct {
 func startDispatchHub(t *testing.T, others ...testnats.GrantedUser) *dispatchHub {
 	t.Helper()
 	hub := &dispatchHub{token: unsignedServiceToken("dispatch")}
-	hub.Granted = testnats.StartGranted(t, append(others, hub.user(natsgrant.Dispatch(endpointsMachine)))...)
+	hub.Granted = testnats.StartGranted(t, append(others, hub.user(natsgrant.Dispatch(endpointsMachine, storeWords)))...)
 	hub.admin = setupPublishTestClientOn(t, hub.AdminURL)
 	listenertest.Provision(t, hub.AdminURL, nil)
 	hub.privateProjects = createSyncedBucket(t, hub.admin.JS())
@@ -257,7 +257,7 @@ func TestAListenerWithTheServiceOnStillAnswersItsRoutes(t *testing.T) {
 func TestARefusedServiceSubscriptionIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	hub := startDispatchHub(t)
-	whole := natsgrant.Dispatch(endpointsMachine)
+	whole := natsgrant.Dispatch(endpointsMachine, storeWords)
 	refusing := whole
 	refusing.Subscribe = slices.DeleteFunc(slices.Clone(whole.Subscribe), func(entry string) bool { return strings.HasSuffix(entry, " "+bus.DispatchEndpointsQueue) })
 	if len(refusing.Subscribe) != len(whole.Subscribe)-len(native.DispatchEndpoints()) {

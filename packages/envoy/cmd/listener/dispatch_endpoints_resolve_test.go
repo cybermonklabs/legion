@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/session"
@@ -345,19 +346,20 @@ func TestAPrivateItemNeedsATokenOfItsProject(t *testing.T) {
 	const project = "PRIV"
 	rig := newEndpointsRig(t)
 	rows := []struct {
-		name, sessionID string
-		projects        []string
-		shown           bool
+		name, sessionID   string
+		projects, refused []string
+		shown             bool
 	}{
-		{"a token of the project", "ses_scope_named", []string{"INFRA", project}, true},
-		{"a token of no project", "ses_scope_none", []string{}, false},
-		{"a token of other projects", "ses_scope_other", []string{"INFRA"}, false},
-		{"a scope that nothing recorded", "ses_scope_unrecorded", nil, false},
+		{"a token of the project", "ses_scope_named", []string{"INFRA", project}, nil, true},
+		{"a token of the project, which Dispatch refused it since", "ses_scope_refused", []string{"INFRA", project}, []string{project}, false},
+		{"a token of no project", "ses_scope_none", []string{}, nil, false},
+		{"a token of other projects", "ses_scope_other", []string{"INFRA"}, nil, false},
+		{"a scope that nothing recorded", "ses_scope_unrecorded", nil, nil, false},
 	}
 	for _, row := range rows {
 		rig.register(t, row.sessionID, deliveryModes(nil))
-		recordKnown(t, rig.known, session.KnownSession{SessionID: row.sessionID, Scope: session.NewKnownScope("", []string{project})})
-		rig.storeEntry(t, row.sessionID, func(entry *session.SessionEntry) { entry.Projects = row.projects })
+		recordKnown(t, rig.known, session.KnownSession{SessionID: row.sessionID, Scope: session.NewKnownScope("", session.TokenProjects{Named: []string{project}})})
+		rig.storeEntry(t, row.sessionID, func(entry *session.SessionEntry) { entry.Projects, entry.RefusedProjects = row.projects, row.refused })
 	}
 	withLegionAgent(t, rig.deps, legionAgentEntry("ses_scope_agent", "INFRA-204", "implementer"))
 	rig.serve(t)
@@ -615,6 +617,54 @@ func TestTheResolveEndpointHandsOffOrWakesOnceUnderTheDedupeKey(t *testing.T) {
 	})
 }
 
+func TestAResolvedHandOffPastTheFinishedBodyIsRefusedOnlyWhileThatLimitIsOn(t *testing.T) {
+	t.Parallel()
+	const agent, sender = "ses_resolve_bound_agent", "ses_resolve_bound_sender"
+	for _, limit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("limit_%t", limit), func(t *testing.T) {
+			t.Parallel()
+			rig := newEndpointsRig(t)
+			rig.deps.finishedBodyLimit = limit
+			rig.deps.finishedBodyRefused = newFinishedBodyRefusedCounter(rig.met)
+			requireCounted := func(want int64) {
+				t.Helper()
+				if count := counterValue(t, string(rig.met.Text(finishedBodyRefusedMetric)), finishedBodyRefusedMetric); count != want {
+					t.Errorf("%s reads %d, want %d", finishedBodyRefusedMetric, count, want)
+				}
+			}
+			withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"))
+			if err := rig.harness.sessions.Put(sender, session.SessionEntry{MachineID: "test-machine", Dir: "/work/sender"}); err != nil {
+				t.Fatal(err)
+			}
+			rig.serve(t)
+			stamp := senderStamp(fullStampContext(rig.deps), rig.deps.clk(), rig.deps.registry, rig.deps.sessions, sender)
+			if stamp == nil || stamp.Cwd == "" {
+				t.Fatalf("the sender's stamp is %+v, want one with its directory", stamp)
+			}
+			build := func(text string, stamp *contracts.EnvelopeSender) contracts.Envelope {
+				item := contracts.AgentSendEnvelope(agent, "", contracts.Message{Source: "dispatch", SourceSession: sender, Text: text})
+				item.Sender = stamp
+				return item
+			}
+			text := bandText(t, func(text string) int { return readersFormSize(t, marshalListenerEnvelope(t, build(text, stamp))) }, copyrules.MaxFinishedBody+1)
+			item := build(text, nil)
+			if bare := readersFormSize(t, marshalListenerEnvelope(t, item)); bare > copyrules.MaxFinishedBody {
+				t.Fatalf("UNKNOWN: the item takes %d bytes before its stamp, so the hand-off's check is not the one that refuses it", bare)
+			}
+			if !limit {
+				rig.requireOutcome(t, "a hand-off past the finished body, limit off", resolveRequest(item, agent), listenerwire.DispatchOutcomeHandedOff)
+				rig.requireHandoffs(t, agent, 1)
+				requireCounted(0)
+				return
+			}
+			requireRefusal(t, "a hand-off past the finished body, limit on", rig.resolve(t, resolveRequest(item, agent)), listenerwire.DispatchOutcomeBadRequest, "")
+			requireCounted(1)
+			rig.requireHandoffs(t, agent, 0)
+			requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, agent)
+		})
+	}
+}
+
 func TestAReadOnlyResolveActsOnNothing(t *testing.T) {
 	t.Parallel()
 	const (
@@ -847,7 +897,7 @@ func TestAPrivateItemToAStoppedSessionReportsOnlyTheWake(t *testing.T) {
 		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, waiting)
 		rig.requireOutcome(t, "an item to a session with an entry", send(live, item("INFRA")(live)), listenerwire.DispatchOutcomeConnected)
 		rig.requireOutcome(t, "an item that Dispatch keeps from the daemon", send(optsOut, item("INFRA")(optsOut), map[string]any{"handoff": false}), stopped)
-		unread.recordRead([]string{"PRIV"}, "")
+		unread.recordRead([]string{"PRIV"}, "", unread.now())
 		rig.requireOutcome(t, "the same request once the list is read", public, listenerwire.DispatchOutcomeHandedOff)
 		requireWhole(t, waiting, public)
 	})

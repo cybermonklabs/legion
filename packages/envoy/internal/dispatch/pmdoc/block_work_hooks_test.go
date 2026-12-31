@@ -82,9 +82,9 @@ func TestCountReadBacksReportsEachParse(t *testing.T) {
 		want []int
 	}{
 		{"a read-back", func() error { _, err := ReadBack(next); return err }, []int{len(after)}},
-		{"a write that reads as written", func() error { return RefuseMisreadWrite(previous, next) }, []int{len(after)}},
+		{"a write that reads as written", func() error { return RefuseMisreadWrite(previous, next, nil) }, []int{len(after)}},
 		{"stored text that reads as written", func() error {
-			verdict, err := RefuseMisreadStored(previous, before, next, after)
+			verdict, err := RefuseMisreadStored(previous, before, next, after, nil)
 			if err == nil {
 				err = verdict.Refusal
 			}

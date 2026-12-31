@@ -218,12 +218,11 @@ func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 
 	seconds := make(chan *httptest.ResponseRecorder, 1)
 	go func() { seconds <- comment("bravo", "second") }()
-	response, early, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the second comment", seconds)
-	if early {
+	if response, early := storetest.AwaitWriterInMemory(t, database, "the second comment", seconds); early {
 		t.Fatalf("the second comment answered %d %s without waiting for the owner lock its writer holds", response.Code, response.Body.String())
 	}
-	if holdingXid != 0 {
-		t.Fatalf("the second comment waits on the owner lock holding a transaction id")
+	if holders, running := transactionIDHolders(t, database); holders != 0 {
+		t.Fatalf("%d backends hold a transaction id while the second comment waits for the first, want none: %s", holders, running)
 	}
 	release()
 
@@ -485,7 +484,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Failed comment write phase", "foo")
 		takeNextSeq(t, database, issue.Key)
 		testserver.AwaitBackgroundWrites(t, served)
-		before := apitest.DatabaseFingerprint(t, database)
+		before, sessionsBefore := apitest.DatabaseFingerprint(t, database), apitest.AgentSessionRows(t, database)
 
 		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 			"body": "See dispatch://" + issue.Key + ".", "anchor": map[string]any{"artifact": "spec", "quote": "foo"},
@@ -494,7 +493,9 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"INTERNAL"`) {
 			t.Fatalf("comment whose event append collides: status=%d body=%s, want 500 INTERNAL", response.Code, response.Body.String())
 		}
-		apitest.AssertUnchanged(t, "a comment whose event append failed in its write phase", before, apitest.DatabaseFingerprint(t, database))
+		after := apitest.DatabaseFingerprint(t, database)
+		apitest.AllowTheUseOf(apitest.SessionActor()["id"].(string), before, after, sessionsBefore, apitest.AgentSessionRows(t, database))
+		apitest.AssertUnchanged(t, "a comment whose event append failed in its write phase", before, after)
 		assertDocumentUnchanged(t, service, issue.PrimaryArtifactID)
 	})
 
@@ -509,7 +510,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Failed message write phase", "foo")
 		takeNextSeq(t, database, issue.Key)
 		testserver.AwaitBackgroundWrites(t, served)
-		before := apitest.DatabaseFingerprint(t, database)
+		before, sessionsBefore := apitest.DatabaseFingerprint(t, database), apitest.AgentSessionRows(t, database)
 
 		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
 			"body": "Status: see dispatch://" + issue.Key + ".", "actor": apitest.SessionActor(),
@@ -517,6 +518,8 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"INTERNAL"`) {
 			t.Fatalf("message whose event append collides: status=%d body=%s, want 500 INTERNAL", response.Code, response.Body.String())
 		}
-		apitest.AssertUnchanged(t, "a message whose event append failed in its write phase", before, apitest.DatabaseFingerprint(t, database))
+		after := apitest.DatabaseFingerprint(t, database)
+		apitest.AllowTheUseOf(apitest.SessionActor()["id"].(string), before, after, sessionsBefore, apitest.AgentSessionRows(t, database))
+		apitest.AssertUnchanged(t, "a message whose event append failed in its write phase", before, after)
 	})
 }

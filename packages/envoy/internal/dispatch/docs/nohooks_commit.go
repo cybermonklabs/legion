@@ -21,3 +21,7 @@ func (*commitHooks) readPointDrain(string) {}
 func (*commitHooks) residentBuildPublish(string) {}
 
 func (*commitHooks) storedTextCounts(string) {}
+
+func (*commitHooks) writeSchemaCheck() {}
+
+func (*commitHooks) writeStep(*Ledger) {}

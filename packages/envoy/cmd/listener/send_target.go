@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -150,7 +151,8 @@ func legionHandOff(d *listenerDeps, sessionID, subject string, item contracts.En
 		if err != nil {
 			return false, fmt.Errorf("encode the message to %s: %w", sessionID, err)
 		}
-		switch d.privateProjects.handOffVerdict(copyScopeOf(sessionID, subject, subject, data)).action {
+		frame, _ := copyrules.ReadStoredFrame(subject, data)
+		switch d.privateProjects.handOffVerdict(checkedCopyScope(sessionID, subject, frame)).action {
 		case framePass:
 		case frameGiveBack:
 			return false, errPrivateProjectsUnknown
@@ -158,7 +160,7 @@ func legionHandOff(d *listenerDeps, sessionID, subject string, item contracts.En
 			return false, nil
 		}
 		handed, err := d.handoff.handOffToLegion(ctx, legionHandoffTarget{
-			envelope: item, session: sessionID, stampSender: true, mustRead: true, read: read,
+			envelope: item, session: sessionID, stampSender: true, checkFinishedBody: d.stampedTooLarge, mustRead: true, read: read,
 		})
 		return handed != nil, err
 	}

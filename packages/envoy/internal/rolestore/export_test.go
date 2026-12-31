@@ -18,3 +18,8 @@ func OpenBucket(ctx context.Context, conn *nats.Conn, bucket string) (*Bucket, e
 func ProjectsIn(list *Bucket) roleservice.Projects {
 	return &projects{list: list, logger: slog.Default(), kept: map[string]judged{}}
 }
+
+// AtLeader asks as every read of the stores does.
+func AtLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
+	return atLeader(ctx, ask)
+}

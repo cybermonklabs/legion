@@ -186,7 +186,7 @@ itself reads GitHub with the implement App too, for a launch's role file and ski
 rate reading below. It reads no merge state, no merge queue, no conflict of a pull request and no
 blocker's pull request.
 Each launch uses its repository role file, `.legion/roles/<role>.md`, at the default-branch commit the daemon knows.
-A push to that branch of that repository clears the head the daemon holds, so the next launch reads it again; without such a push, the daemon reads the head again once its last read is 30 minutes old.
+Where the webhook listener runs with `ENVOY_GITHUB_REPOSITORY_CACHE=on`, a push to that branch of that repository clears the head the daemon holds, so the next launch reads it again; without such a push, the daemon reads the head again once its last read is 30 minutes old.
 It rechecks a repository's default branch on demand after a rename, transfer or default branch edit notification, or after 24 hours without a check.
 The daemon logs a warning if its broker grant cannot subscribe to the cache notifications and continues to recheck on demand.
 A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later.
@@ -907,18 +907,23 @@ What each part is for:
   overlays are drift that drains.
   Until each issue pod is next made, a role started in a kept pod is told only the arm's files that pod holds, and a unit whose pod lacks some of them runs outside the arm, which the launch's one warning names in `notCarried`; the issue's next pod mounts the files ([Operator configuration](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/operator-configuration.md#operator-configuration)).
   Before you turn one on, write its [pre-registration](#pre-registering-an-experiment).
-- **An arm's `plan`** says how the issues drawn into it are done, `owner` or `default`.
+- **An arm's `plan`** says how the issues drawn into it are done: `owner`, `default` or
+  `owner-alone`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` normally runs the project's `default_steps`.
-  Its owner can edit only the text of a running task; other `register_plan` calls and `stop_task`
-  are answered `409 PLAN_NOT_TAKEN`.
+  An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance.
+  The owner of a `default` or `owner-alone` issue can change only the text of its work task:
+  `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
+  `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch
+  refuses it for the experiment group, the reason is "the recorded plan experiment allows only the
+  default work task's text to change".
+  `stop_task` of a task of a `default` issue is answered `409 PLAN_NOT_TAKEN`.
   The first step passes over an earlier plan without implementation work. If that would drop
   unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
   whatever the file says later.
   An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at
-  most one experiment of a project sets it; `owner-alone`, the owner doing the whole issue itself
-  in one step, is refused, since this release does not carry it out.
+  most one experiment of a project sets it.
 - **`projects.<KEY>.commit_issue_trailer_repos`** (optional) names the repositories whose commits
   carry their issue key:
 
@@ -1210,7 +1215,8 @@ What each part is for:
   `daemon/-/-` with `scoped_nats_intake: true`.
   A scoped daemon reads public Dispatch events, the shared wake and the notices Envoy stores for it.
   It reads private intake only for its account's exchange projects.
-  Of the two consumers of its own project's wakes, one for each subject, the scoped grant lets the daemon delete neither.
+  The scoped grant lets the daemon delete neither reader of its own project's wakes,
+  `legion-go-<project>-wake-project` for the public subject and `-private-wake` for the private one.
   The daemon reads the file again at each connect. The key outranks the variable
   `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed
   (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
@@ -2022,7 +2028,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   Otherwise it reads `No issue waits for a slot.` when no issue of the line waits for a slot alone.
   When an issue starts or stops waiting for a slot alone, the decision is no longer current, and the daemon reads it again.
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
-  The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.
+  Each controller tick logs the reading as `slots` on an `admission: slots reading` line, or logs `admission: slots reading failed` when the read fails.
+  The tick queues no `tick` notice for the controller.
+  The `legion` tool's `read_state` summary prints the line.
 
   An admission pass that gives out or takes back a slot writes one structured `admission: a pass moved slots` log line after its transaction commits.
   The line records `slots`, the slots in use after the pass, `cap`, the configured cap, and three lists:

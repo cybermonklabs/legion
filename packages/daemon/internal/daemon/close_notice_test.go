@@ -154,7 +154,7 @@ func (r *newsPathRig) personMoves(key, status, id string) (intake.DispatchIssue,
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
 	fact := intake.DispatchIssue{Key: key, ResolvedRepo: issue.Repo, Seq: issue.LastDispatchSeq + 1, Type: "issue.updated",
-		Status: status, Title: issue.Title, Rank: issue.Rank, HandedOver: true, PersonActor: "alice"}
+		Status: status, Title: issue.Title, Rank: issue.Rank, HandedOver: true, PersonActor: "alice", StatusChanged: status != record.DoneStatus}
 	if status == record.DoneStatus {
 		fact.Type = "issue.closed"
 	}
@@ -164,6 +164,17 @@ func (r *newsPathRig) personMoves(key, status, id string) (intake.DispatchIssue,
 	from := time.Now()
 	applyFact(r.t, r.pool, "dispatch", id, fact, r.engine, r.admission)
 	return fact, movedAt{from: from, to: time.Now()}
+}
+
+func (r *newsPathRig) personEdits(key, status, id string) {
+	r.t.Helper()
+	issue := readIssue(r.t, r.pool, key)
+	fact := intake.DispatchIssue{Key: key, ResolvedRepo: issue.Repo, Seq: issue.LastDispatchSeq + 1, Type: "issue.updated",
+		Status: status, Title: issue.Title + " (edited)", Rank: issue.Rank, HandedOver: true, PersonActor: "alice"}
+	if issue.Parent != nil {
+		fact.Parent = *issue.Parent
+	}
+	applyFact(r.t, r.pool, "dispatch", id, fact, r.engine, r.admission)
 }
 
 type closeMark struct {
@@ -335,6 +346,20 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 			r.toldTurnStops(mark, turn.token, pathChild, status, moved, true)
 		})
 	}
+
+	t.Run("2 an edit after the done that shows backlog but proves no move of the status tells nothing", func(t *testing.T) {
+		t.Parallel()
+		r, turn, _, _ := closedBehindItsTurn(t)
+		r.run(ofKind(record.OutboxKindRoleMessage))
+		r.retroQueuedBehind(turn)
+		mark := r.markFor(turn.token)
+		r.personEdits(pathChild, "backlog", "edit-"+pathChild)
+		if child := readIssue(t, r.pool, pathChild); child.Phase != phase.Done || child.Status != record.DoneStatus || child.DispatchStatus != "backlog" {
+			t.Fatalf("%s after the edit = %s/%s, Dispatch's %s; want it kept closed with Dispatch's backlog recorded: the case's own premise",
+				pathChild, child.Phase, child.Status, child.DispatchStatus)
+		}
+		r.toldNothing(mark, turn.token, "the edit carries a status whose move it does not prove")
+	})
 
 	t.Run("2 a first move to backlog with no open retro keeps no claim and tells nothing", func(t *testing.T) {
 		t.Parallel()

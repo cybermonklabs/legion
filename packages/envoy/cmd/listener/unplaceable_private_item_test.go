@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/frameprojects"
@@ -80,7 +82,7 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 		now := time.Now()
 		copied := newPrivateProjects(nil, logging.New("test"))
 		copied.now = func() time.Time { return now }
-		copied.recordRead(projects, "")
+		copied.recordRead(projects, "", copied.now())
 		return copied
 	}
 	unlisted := newPrivateProjects(nil, logging.New("test"))
@@ -116,7 +118,7 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 			harness := unplaceableHarness(t)
 			cfg := harness.config
 			cfg.unplaceableRetryWindow = aloneWindow
-			cfg.privateProjects = row.private
+			cfg.private = row.private
 			withLegionAgent(t, &listenerDeps{client: harness.client, registry: harness.registry, sessions: harness.sessions, delivery: &cfg},
 				legionAgentEntry(target, "INFRA-204", "implementer"))
 			item := listenerTestEnvelope(contracts.LegacyAgentSubject(target), "stored-private-item")
@@ -154,6 +156,56 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 	}
 }
 
+func TestARecordOnAPrivateSubjectGoesToNoDaemonWithOrWithoutAList(t *testing.T) {
+	t.Parallel()
+	const consumer, target, seq = "listener-private-record", "ses_private_record_agent", uint64(7)
+	private := privateRecordMessage(t, "PRIV")
+	publicSubject := contracts.PublicForm(private.Subject)
+	public := bus.SessionMessage{Subject: publicSubject, Data: routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "public"}), publicSubject, "")}
+	for _, row := range []struct {
+		name      string
+		private   *privateProjects
+		record    bus.SessionMessage
+		handedOff uint64
+	}{
+		{"a private record, no list", nil, private, 0},
+		{"a private record, a list without its project", listedCopy(), private, 0},
+		{"control: the same record on its public subject, no list", nil, public, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness := unplaceableHarness(t)
+			acks := watchHarnessAcks(t)
+			cfg := harness.config
+			cfg.private = row.private
+			withLegionAgent(t, &listenerDeps{client: harness.client, registry: harness.registry, sessions: harness.sessions, delivery: &cfg},
+				legionAgentEntry(target, "INFRA-204", "implementer"))
+			var item contracts.Envelope
+			if err := json.Unmarshal(row.record.Data, &item); err != nil {
+				t.Fatalf("decode the record: %v", err)
+			}
+			kept := forwardedFrom(row.record.Subject, target, row.record.Data)
+			msg := ackedDelivery(ackBoundSubscription(t, testnats.URL(t)), consumer, seq, 1)
+			msg.Header = kept.Header
+
+			decideNoRecordAgentMessage(cfg, deliveryMessage{
+				frame: checkedStoredFrame(t, kept.Subject, kept.Data), mode: durableDelivery, subject: kept.Subject, ctx: context.Background(), msg: msg,
+				metadata: &nats.MsgMetadata{NumDelivered: 1, Timestamp: time.Now(), Sequence: nats.SequencePair{Stream: seq}},
+			}, item, target)
+
+			if answer := acks.answer(t, consumer, seq, 1); !answer.acknowledged() {
+				t.Errorf("the record was answered %s, want an acknowledgement", answer)
+			}
+			if count, data := handoffs(t, harness.client, target); count != row.handedOff {
+				t.Errorf("the daemon was handed %d records, the last %s; want %d", count, data, row.handedOff)
+			}
+			if wakes := storedWakeCopies(t, harness.client, wakeKindAgent, target); (len(wakes) > 0) != (row.handedOff == 0) {
+				t.Errorf("the stream holds the wakes %v, want them only for a record that no daemon gets", wakes)
+			}
+		})
+	}
+}
+
 func TestAnItemWhoseListIsUnreadKeepsItsTriesInAYoungTerm(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -172,7 +224,7 @@ func TestAnItemWhoseListIsUnreadKeepsItsTriesInAYoungTerm(t *testing.T) {
 			now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 			cfg := harness.config
 			cfg.now = func() time.Time { return now }
-			cfg.privateProjects = newPrivateProjects(nil, logging.New("test"))
+			cfg.private = newPrivateProjects(nil, logging.New("test"))
 			if row.young {
 				cfg.undecided.begin(0, 0, now)
 			}
@@ -180,7 +232,7 @@ func TestAnItemWhoseListIsUnreadKeepsItsTriesInAYoungTerm(t *testing.T) {
 			item.Source, item.Payload = "dispatch", messageTo(t, "INFRA-7", target, "the words of this message")
 
 			decideNoRecordAgentMessage(cfg, deliveryMessage{
-				mode: durableDelivery, subject: item.Topic, data: marshalListenerEnvelope(t, item), ctx: context.Background(),
+				frame: checkedStoredFrame(t, item.Topic, marshalListenerEnvelope(t, item)), mode: durableDelivery, subject: item.Topic, ctx: context.Background(),
 				msg:      ackedDelivery(ackBoundSubscription(t, testnats.URL(t)), consumer, seq, row.delivered),
 				metadata: &nats.MsgMetadata{NumDelivered: row.delivered, Timestamp: now, Sequence: nats.SequencePair{Stream: seq}},
 			}, item, target)
@@ -208,7 +260,7 @@ func TestItemsThatWaitForTheUnreadListStopAtTheDeferralCap(t *testing.T) {
 			cfg.unplaceableRetryWindow = capWait
 			cfg.now = func() time.Time { return time.Now().Add(capWait) }
 			cfg.deferredUnplaceable = newUnplaceableDeferrals(capWait)
-			cfg.privateProjects = newPrivateProjects(nil, logging.New("test"))
+			cfg.private = newPrivateProjects(nil, logging.New("test"))
 			subject := contracts.LegacyAgentSubject(target)
 			var stored []uint64
 			for index := range unplaceableDeferralCap + past {

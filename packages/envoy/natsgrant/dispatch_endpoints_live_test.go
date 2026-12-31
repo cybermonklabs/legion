@@ -21,15 +21,15 @@ import (
 func TestTheServiceAnswersThroughTheRenderedDispatchGrant(t *testing.T) {
 	const machine = "example-dispatch"
 	replies := natsgrant.DispatchEndpointsReplyPrefix(machine)
-	unanswering := natsgrant.Dispatch(machine)
+	unanswering := natsgrant.Dispatch(machine, storeWords)
 	unanswering.Publish = slices.DeleteFunc(slices.Clone(unanswering.Publish), func(entry string) bool { return entry == replies+".>" })
-	require.Len(t, unanswering.Publish, len(natsgrant.Dispatch(machine).Publish)-1)
+	require.Len(t, unanswering.Publish, len(natsgrant.Dispatch(machine, storeWords).Publish)-1)
 	for _, row := range []struct {
 		name     string
 		service  natsgrant.Permissions
 		answered bool
 	}{
-		{"under the grant", natsgrant.Dispatch(machine), true},
+		{"under the grant", natsgrant.Dispatch(machine, storeWords), true},
 		{"without the row for the answers", unanswering, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -37,7 +37,7 @@ func TestTheServiceAnswersThroughTheRenderedDispatchGrant(t *testing.T) {
 			requesterSeed, requesterPublic := testnats.User(t)
 			server := testnats.StartGranted(t,
 				testnats.GrantedUser{Public: servicePublic, Grant: streamNamesServerGrant(row.service)},
-				testnats.GrantedUser{Public: requesterPublic, Grant: streamNamesServerGrant(natsgrant.Dispatch(machine))})
+				testnats.GrantedUser{Public: requesterPublic, Grant: streamNamesServerGrant(natsgrant.Dispatch(machine, storeWords))})
 			service, serviceErrs := grantedConnection(t, server.URL(), serviceSeed)
 			requester, _ := grantedConnection(t, server.URL(), requesterSeed, natsgo.CustomInboxPrefix(replies))
 			for _, endpoint := range native.DispatchEndpoints() {

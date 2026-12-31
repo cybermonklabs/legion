@@ -1,0 +1,14 @@
+# nats-introspection-accepts-only-six: a new reader refuses a live old broker's eight-second answer.
+# package: ./internal/ciphertoken/
+# must fail: TestOldAndNewIntrospectionAnswersRollOutInEitherOrder/old8-new-reader
+--- a/packages/envoy/internal/ciphertoken/introspect.go
++++ b/packages/envoy/internal/ciphertoken/introspect.go
+@@ -138,7 +138,7 @@
+ 		return 0, errNoValidity
+ 	}
+ 	seconds := *answer.ValidFor
+-	if seconds < 0 || seconds > int64(oauthwire.MaxAcceptedValidFor/time.Second) {
++	if seconds < 0 || seconds > int64(oauthwire.MaxValidFor/time.Second) {
+ 		return 0, fmt.Errorf("%w: its answer's valid_for %d is not a count of seconds from 0 to %s", ErrBrokerUnreachable, seconds, oauthwire.MaxAcceptedValidFor)
+ 	}
+ 	return min(time.Duration(seconds)*time.Second, oauthwire.MaxValidFor), nil

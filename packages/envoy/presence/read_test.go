@@ -5,6 +5,7 @@ package presence_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -330,6 +331,38 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		var outage *presence.Outage
 		require.ErrorAs(t, err, &outage)
 	})
+}
+
+// Such a member has no Raft node yet, names itself as the leader and holds nothing.
+func TestAMemberThatIsStillStartingHidesNoSession(t *testing.T) {
+	r := startRigOnOneServer(t)
+	r.write(t, "ses_a", "p1")
+	member := testnats.StartStartingMember(t, r.url, presenceStream)
+	js, _ := connectJetStream(t, member.URL(), "")
+	member.Answers(func(bool) bool { return true })
+	session, err := presence.ReadSession(testnats.Context(t), js, "ses_a")
+	var outage *presence.Outage
+	require.ErrorAs(t, err, &outage, "the read answered %+v", session)
+}
+
+func TestAnAnswerOfAnotherCopyHidesNoSession(t *testing.T) {
+	const copied = "test.another-copy"
+	r := startRigOnOneServer(t)
+	r.write(t, "ses_a", "p1")
+	relay := testnats.StartUnansweredRelayOn(t, r.url, "$JS.API.STREAM.INFO."+presenceStream)
+	conn := testnats.Connect(t, r.url)
+	t.Cleanup(conn.Close)
+	_, err := conn.Subscribe(copied, func(m *natsgo.Msg) {
+		_ = m.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + presenceStream + `","num_replicas":3},"state":{},"cluster":{"leader":"other","leader_since":"2026-01-01T00:00:00Z","replicas":[{"name":"other","current":true}]}}`))
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.Flush())
+	relay.Misdirect(0, math.MaxInt, copied)
+	js, _ := connectJetStream(t, relay.URL(), "")
+	session, err := presence.ReadSession(testnats.Context(t), js, "ses_a")
+	var outage *presence.Outage
+	require.ErrorAs(t, err, &outage, "the read answered %+v", session)
+	require.ErrorContains(t, err, "does not lead")
 }
 
 func TestReadSessionReadsALiveKeyPastAFirstPageOfDeleteMarkers(t *testing.T) {

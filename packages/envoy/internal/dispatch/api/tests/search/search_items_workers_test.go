@@ -273,7 +273,7 @@ func TestARefusedSearchWorkerPassesAgainWithNoWake(t *testing.T) {
 	searchItemsCommit(t, database, "queue a comment while the lease is held", []searchItemsStatement{insertSearchComment(key.id, "A comment a refused worker leaves.")})
 
 	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
-	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
+	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
 		return api.SearchItemsWorkerForTest(database, make(chan struct{}), fake)
 	})
 	run.Next(t, "the worker's wait before its boot pass")
@@ -313,7 +313,7 @@ func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
 		insertSearchComment(uuid.NewString(), "A comment no batch can write."),
 	})
 	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
-	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
+	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
 		return api.SearchItemsWorkerForTest(database, make(chan struct{}), fake)
 	})
 	run.Next(t, "the worker's wait before its boot pass")

@@ -120,8 +120,8 @@ func TestServicesDocker(t *testing.T) {
 	requirePostgres(t)
 }
 
-// The server's launcher keeps only a small test's server in memory, so a launcher that TEST_SIZE
-// does not reach leaves every server on the disk, and no other test notices.
+// The launcher needs TEST_SIZE to apply the small test's shared-memory reservation.
+// This check catches a wrapper that leaves TEST_SIZE unset.
 func requireServerOfSmallTest(t *testing.T) {
 	t.Helper()
 	logs, err := filepath.Glob(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "postgres-*.log"))

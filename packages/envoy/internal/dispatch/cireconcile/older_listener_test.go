@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -640,7 +640,7 @@ func (w marksPartlyUnread) ReadMarks(ctx context.Context, now, since time.Time, 
 	if w.once && !first {
 		return marks, nil
 	}
-	return marks, &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "$KV." + bus.CIStateBucket + ".>"}
+	return marks, fmt.Errorf("one record's mark: %w", envoybustest.ErrUnreadableSubject)
 }
 
 // TestAPassGoesOnWithTheMarksItReadsBesideARecordTheLeaderCannotRead: one record whose block the stream's

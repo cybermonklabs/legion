@@ -156,9 +156,10 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 			}
 		}
 	}
-	verdict := framePasses()
-	if cfg.privateProjects != nil {
-		verdict = cfg.privateProjects.handOffVerdict(message.scope(sessionID))
+	scope := message.scope(sessionID)
+	verdict, _ := privateRecordVerdict(scope, nil)
+	if cfg.private != nil {
+		verdict = cfg.private.handOffVerdict(scope)
 	}
 	if verdict.action == frameGiveBack && !cfg.lastTry(message) && sendBackHeld(cfg, message, item, sessionID, cfg.agentWait()) {
 		return
@@ -181,7 +182,7 @@ func (message deliveryMessage) scope(reader string) copyScope {
 	if message.msg != nil {
 		header = message.msg.Header
 	}
-	return copyScopeOf(reader, message.subject, bus.KeepOf(message.subject, header).Origin, message.data)
+	return checkedCopyScope(reader, bus.KeepOf(message.subject, header).Origin, message.frame)
 }
 
 func reportNoRecordWake(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, read legionEntryRead) {
