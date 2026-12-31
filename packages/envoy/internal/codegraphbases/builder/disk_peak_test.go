@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -130,7 +132,7 @@ sh -eu -c '
   dd if=/dev/zero bs=1048576 count=1 >&4 2>/dev/null
   rm "$1"
   exec 5>&3
-  stat -Lc "%b %h" /proc/self/fd/3
+  stat -Lc "%b %h $$" /proc/self/fd/3
   read -r release
   [ "$release" = release ]
 ' grandchild "$1" "$2" "$3"
@@ -153,9 +155,12 @@ sh -eu -c '
 					_ = cmd.Wait()
 				}
 			})
-			var blocks, links int64
-			if _, err := fmt.Fscan(witness, &blocks, &links); err != nil || blocks*512 != tc.bytes || links != 0 {
+			var blocks, links, grandchild int64
+			if _, err := fmt.Fscan(witness, &blocks, &links, &grandchild); err != nil || blocks*512 != tc.bytes || links != 0 {
 				t.Fatalf("grandchild witness: %d allocated bytes, %d links, error %v, want %d bytes and no links", blocks*512, links, err, tc.bytes)
+			}
+			if children := diskTestChildren(t, int(grandchild)); len(children) != 0 {
+				t.Fatalf("grandchild %d still has children %v when the test samples; a child that is exiting hides its descriptors and makes the walk incomplete", grandchild, children)
 			}
 			complete := func() {
 				t.Helper()
@@ -200,4 +205,38 @@ sh -eu -c '
 			}
 		})
 	}
+}
+
+// diskTestChildren lists the processes whose parent is pid, unreaped ones
+// included, from the parent field of /proc/<pid>/stat (proc(5)). A process
+// that vanishes during the scan is not listed. The scan must see pid itself,
+// so that an empty result cannot come from a scan that saw nothing.
+func diskTestChildren(t *testing.T, parent int) []int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var children []int
+	var sawParent bool
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		body, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		text := string(body)
+		fields := strings.Fields(text[strings.LastIndexByte(text, ')')+1:])
+		sawParent = sawParent || pid == parent
+		if len(fields) > 1 && fields[1] == strconv.Itoa(parent) {
+			children = append(children, pid)
+		}
+	}
+	if !sawParent {
+		t.Fatalf("the scan of /proc for the children of %d did not see %d itself", parent, parent)
+	}
+	return children
 }
