@@ -104,7 +104,7 @@ func (r *runner) serveRequest(ctx context.Context, request launcherwire.Request,
 	case launcherwire.ConversationRequest:
 		r.follow(ctx, request, conn)
 	case launcherwire.StopRequest:
-		r.send(conn, launcherwire.StopResult{ID: request.ID, State: r.stop(ctx, request)})
+		r.send(conn, launcherwire.StopResult{ID: request.ID, State: r.stop(ctx, request, launcherwire.StopTimeout)})
 	case launcherwire.AgentRequest:
 		if r.opened(ctx) {
 			r.send(conn, r.identity(request.ID))

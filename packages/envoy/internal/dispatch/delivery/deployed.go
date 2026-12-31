@@ -14,16 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const DeployedEventType = "issue.deployed"
-
 var DeployedEventActor = model.Actor{Kind: "system", ID: "delivery-timeline"}
-
-type IssueDeployedEventPayload struct {
-	Repo        string    `json:"repo"`
-	Number      int       `json:"number"`
-	RunID       int64     `json:"run_id"`
-	CompletedAt time.Time `json:"completed_at"`
-}
 
 type shippedPullRequest struct {
 	Repo        string
@@ -103,14 +94,8 @@ func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.B
 	if claimed, err := claimEffect(ctx, tx, fmt.Sprintf("%s %s#%d", effectDeployedEvent, strings.ToLower(pr.Repo), pr.Number)); err != nil || !claimed {
 		return false, err
 	}
-	event, err := broker.Append(ctx, tx, model.Event{
-		IssueKey: &pr.IssueKey,
-		Type:     DeployedEventType,
-		Actor:    DeployedEventActor,
-		Payload: IssueDeployedEventPayload{
-			Repo: pr.Repo, Number: pr.Number, RunID: pr.RunID, CompletedAt: pr.CompletedAt.UTC(),
-		},
-	})
+	event, err := broker.Append(ctx, tx, model.IssueDeployed.New(model.Event{IssueKey: &pr.IssueKey}, DeployedEventActor,
+		model.IssueDeployedEventPayload{Repo: pr.Repo, Number: pr.Number, RunID: pr.RunID, CompletedAt: pr.CompletedAt.UTC()}))
 	if err != nil {
 		return false, err
 	}

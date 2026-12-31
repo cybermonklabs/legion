@@ -10,4 +10,5 @@ type ServerIssueMapsState struct {
 	DuplicateBound      time.Duration                   `json:"-" dispatch:"private"`
 	BeforeDuplicateRead func(ctx context.Context) error `json:"-" dispatch:"private"`
 	NearCopyRowID       func() string                   `json:"-" dispatch:"private"`
+	NearCopyGateRun     func()                          `json:"-" dispatch:"private"`
 }

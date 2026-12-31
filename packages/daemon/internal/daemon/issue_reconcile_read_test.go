@@ -211,8 +211,9 @@ func TestAReplayOfAMoveALevelReadPassedStopsNothing(t *testing.T) {
 
 func (r *issueReconcileRig) release(t *testing.T) {
 	t.Helper()
-	if _, err := intake.ApplyFact(t.Context(), r.w.pool, "dispatch", "reconcile-release",
-		intake.DispatchConsumerPosition{AckFloorStream: 1 << 40, Idle: true}, r.w.handlers...); err != nil {
+	position := heldPosition(r.w.admission, 1<<40)
+	position.Source = dispatchSourceOf(t, r.w.consumers)
+	if _, err := intake.ApplyFact(t.Context(), r.w.pool, "dispatch", "reconcile-release", position, r.w.handlers...); err != nil {
 		t.Fatalf("release the hold: %v", err)
 	}
 	settleOwedPasses(t, r.w.pool, r.w.handlers...)
@@ -615,7 +616,7 @@ func TestAListingReadBeforeALivePriorityEventLeavesTheEventsPriority(t *testing.
 	hooked.after = func() {
 		seq := rig.client.showPriority(reconcileRunning, 0)
 		hint := intake.IssueHint{Issue: reconcileRunning, Revision: seq, Event: 1000 + seq, Kind: "issue.updated", Priority: true}
-		if err := rig.w.recordEventPriorities(t.Context(), dispatch.WorkflowSnapshot{Issue: reconcileRunning, Revision: seq}, hint); err != nil {
+		if err := rig.w.recordEventPriorities(t.Context(), dispatch.WorkflowSnapshot{Issue: reconcileRunning, Revision: seq}, hint, rig.w.dispatch.IssueEvent); err != nil {
 			t.Fatalf("record the priorities of the P0 event at %d: %v", seq, err)
 		}
 		recordedPriorities(t, rig, "the P0 event delivered while the listing was read", record.P0)

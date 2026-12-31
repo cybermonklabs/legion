@@ -10,6 +10,9 @@ no Go server, Postgres or fake in the run. Each such file declares its `test` wi
 `stubbed(seed)` (`e2e/stub/stub-test.ts`). Its projects launch Chromium, WebKit and Firefox, so
 both commands need all three engines installed: `bun run e2e:install`.
 
+The recording contract check derives stored-text display-tree requirements from every active API schema.
+Recorded event payloads use the same field inventory, including fields declared only in v2.
+
 A stubbed row asserts what the browser does with a fixed answer. Four kinds of claim stay on the
 real stack: what the server decides, a read of the row's own write, a frame the server sends, and
 a clock. A stubbed row skips only inside its own body: a `describe`-level skip whose condition

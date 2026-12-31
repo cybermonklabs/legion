@@ -469,18 +469,6 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "KeyValue.HeldEntries",
-    "Helper": "KeyValue.ReadStreamState",
-    "Calls": 1,
-    "RecoversIn": "HeldEntries' caller; returns the failed stream read",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/bus.TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/bus",
     "Function": "KeyValue.NewestFromLeader",
     "Helper": "bus.namedRequests",
     "Calls": 1,
@@ -490,6 +478,18 @@
     "Holds": "none",
     "Test": "internal/bus.TestALeaderReadLostWithItsConnectionFailsAtTheDropNotAtItsBound",
     "Source": "main"
+  },
+  {
+    "Package": "internal/bus",
+    "Function": "KeyValue.ReadLeadersState",
+    "Helper": "KeyValue.ReadStreamState",
+    "Calls": 1,
+    "RecoversIn": "HeldEntries, which goes on with another copy, privateProjects.refresh, PrivateProjects.Sync or Writer.ReadMarks; returns the failed stream read",
+    "Kind": "read",
+    "OnLoss": "answers-loss",
+    "Holds": "none",
+    "Test": "internal/bus.TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss",
+    "Source": "INFRA-7328"
   },
   {
     "Package": "internal/bus",
@@ -517,10 +517,10 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "KeyValue.subjectsPageAt",
+    "Function": "KeyValue.requestStream",
     "Helper": "RequestConfirmedOnConn",
     "Calls": 1,
-    "RecoversIn": "StoredKeys or HeldEntries; returns the failed page",
+    "RecoversIn": "subjectsPageAt and nextFromLeader; returns the failed request",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
@@ -529,10 +529,10 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "KeyValue.subjectsPageAt",
+    "Function": "KeyValue.requestStream",
     "Helper": "requestConfirmed",
     "Calls": 1,
-    "RecoversIn": "StoredKeys or HeldEntries; returns the failed page",
+    "RecoversIn": "subjectsPageAt and nextFromLeader; returns the failed request",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
@@ -865,18 +865,6 @@
   },
   {
     "Package": "internal/dispatch/delivery",
-    "Function": "heldDurable.readStreamEnds",
-    "Helper": "bus.namedRequests",
-    "Calls": 1,
-    "RecoversIn": "takeOver; returns and releases the lease for the next attempt",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/dispatch/delivery.TestATakeOverReadLostWithItsConnectionEndsTheAttemptAndTheNextAttemptBinds",
-    "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/dispatch/delivery",
     "Function": "onConnection",
     "Helper": "RequestOnConnection",
     "Calls": 1,
@@ -892,7 +880,7 @@
     "Function": "readHeld",
     "Helper": "RequestOnConnectionWithoutWait",
     "Calls": 1,
-    "RecoversIn": "readDurable and readStreamEnds under takeOver; the take-over ends at ERROR naming the loss and releases the lease, and the next attempt reads again",
+    "RecoversIn": "readDurable, readStreamEnds and messageStoredAt under takeOver; the take-over ends at ERROR naming the loss and releases the lease, and the next attempt reads again",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
