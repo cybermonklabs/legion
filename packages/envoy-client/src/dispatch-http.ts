@@ -253,6 +253,11 @@ export interface ArtifactFileVersion {
   readonly bytes: Uint8Array;
 }
 
+export type DispatchLimitSet = DispatchLimits & {
+  readonly file_bytes?: number;
+  readonly file_too_large?: string;
+};
+
 export type RouteAnswer =
   | { readonly status: number; readonly payload: unknown }
   | { readonly status: number; readonly body: Uint8Array; readonly type: string | undefined };
@@ -2053,7 +2058,7 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "whoami"]);
   }
 
-  async limits(): Promise<DispatchLimits> {
+  async limits(): Promise<DispatchLimitSet> {
     return this.#json("GET", ["api", "v2", "limit-set"]);
   }
 
