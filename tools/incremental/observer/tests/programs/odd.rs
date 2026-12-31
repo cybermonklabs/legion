@@ -742,6 +742,61 @@ fn holds_directory(call: &str, dir: &str) {
     read();
 }
 
+/// Two threads make one call each at about the same time, in each of so many directories, and the calls meet at one name there. Says
+/// what the first one saw, or what is there once both are over.
+fn meets(shape: &str, dir: &str, rounds: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_else(|_| "none".to_owned());
+    let (came, done, saw) = (AtomicU64::new(0), AtomicU64::new(0), std::cell::RefCell::new(String::new()));
+    // One of them waits for up to 0.15 ms once both are there.
+    let meet = |round: u64, is_first: bool| {
+        came.fetch_add(1, SeqCst);
+        while came.load(SeqCst) < 2 * round + 2 {
+            std::hint::spin_loop();
+        }
+        let chance = round.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40;
+        if chance % 2 == u64::from(is_first) {
+            let (from, wait) = (std::time::Instant::now(), std::time::Duration::from_nanos(chance % 150_000));
+            while from.elapsed() < wait {}
+        }
+    };
+    let first = |at: &dyn Fn(&str) -> String| match shape {
+        "link" => *saw.borrow_mut() = read(&at("l/f")),
+        "links" => *saw.borrow_mut() = read(&at("ll/f")),
+        "directory" => *saw.borrow_mut() = read(&at("one/f")),
+        "removes" => drop(std::fs::remove_file(at("l/f"))),
+        "makes" => drop(std::fs::File::create_new(at("l/g"))),
+        "moves" => drop(std::fs::rename(at("a"), at("b"))),
+        other => panic!("odd: no shape named {other}"),
+    };
+    let other = |at: &dyn Fn(&str) -> String| match shape {
+        "directory" => std::fs::rename(at("one"), at("old")).and_then(|()| std::fs::rename(at("two"), at("one"))),
+        "moves" => std::fs::remove_file(at("a")).or(Ok(())),
+        _ => std::fs::rename(at("new"), at("l")),
+    };
+    let place = |round: u64| move |name: &str| format!("{dir}/{round}/{name}");
+    std::thread::scope(|threads| {
+        let (meet, done) = (&meet, &done);
+        threads.spawn(move || {
+            for round in 0..rounds {
+                meet(round, false);
+                other(&place(round)).unwrap();
+                done.fetch_add(1, SeqCst);
+            }
+        });
+        for round in 0..rounds {
+            let at = place(round);
+            meet(round, true);
+            first(&at);
+            while done.load(SeqCst) <= round {
+                std::hint::spin_loop();
+            }
+            let left = || ["one/f", "two/f", "one/g", "two/g", "b"].map(|name| read(&at(name))).join(" ");
+            println!("{}", if matches!(shape, "removes" | "makes" | "moves") { left() } else { saw.take() });
+        }
+    });
+}
+
 /// Sends a datagram with the calls that take a list.
 fn send_list(call: &str, to: &str) {
     let to: std::net::SocketAddrV4 = to.parse().unwrap();
@@ -1740,6 +1795,7 @@ pub fn main() {
         "shm" => unsafe { println!("{}", shmget(0x6f6273, 4096, 0)) },
         "raw" => raw(s(1), s(2), s(3), false),
         "holds-directory" => holds_directory(s(1), s(2)),
+        "meets" => meets(s(1), s(2), s(3).parse().unwrap()),
         "tries" => raw(s(1), s(2), s(3), true),
         // Opens a path with these flags.
         "opens" => {
