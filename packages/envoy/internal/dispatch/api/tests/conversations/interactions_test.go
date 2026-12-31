@@ -1682,8 +1682,8 @@ func TestReferencesAndSessionMessageNotify(t *testing.T) {
 	if len(targets) != 2 || targets["artifact"] != issue.Key+"/spec" || targets["ask"] != askValue.ID {
 		t.Fatalf("comment reference targets = %#v", targets)
 	}
-	artifact := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/references", nil, "alice")
-	if artifact.Code != http.StatusOK || !strings.Contains(artifact.Body.String(), `"referenced_by"`) || !strings.Contains(artifact.Body.String(), `"kind":"comment"`) || !strings.Contains(artifact.Body.String(), commentValue.ID) {
+	artifact := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/references", nil, "alice")
+	if artifact.Code != http.StatusOK || !strings.Contains(artifact.Body.String(), `"kind":"comment"`) || !strings.Contains(artifact.Body.String(), commentValue.ID) {
 		t.Fatalf("artifact references: status=%d body=%s", artifact.Code, artifact.Body.String())
 	}
 	message := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
@@ -1898,24 +1898,6 @@ func TestDoneIssueRejectsEveryMutation(t *testing.T) {
 	secondSuggestionID := apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, secondSuggestion).ID
-	issueDetail := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
-	artifactList := apitest.DecodeBody[struct {
-		Artifacts []struct {
-			ID   string `json:"id"`
-			Slug string `json:"slug"`
-		} `json:"artifacts"`
-	}](t, issueDetail)
-	var primarySlug string
-	for _, artifact := range artifactList.Artifacts {
-		if artifact.ID == issue.PrimaryArtifactID {
-			primarySlug = artifact.Slug
-			break
-		}
-	}
-	if primarySlug == "" {
-		t.Fatal("resolve primary artifact slug")
-	}
-
 	closed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice")
 	var closedIssue struct {
 		Status   string     `json:"status"`
@@ -1975,10 +1957,10 @@ func TestDoneIssueRejectsEveryMutation(t *testing.T) {
 	assertClosed("named version", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{
 		"summary": "checkpoint", "actor": apitest.SessionActor(),
 	}))
-	assertClosed("document edit (slug)", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/"+primarySlug+"/edits", map[string]any{
+	assertClosed("document edit at /api/v2", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}}, "actor": apitest.SessionActor(),
 	}))
-	assertClosed("named version (slug)", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/"+primarySlug+"/versions", map[string]any{
+	assertClosed("named version at /api/v2", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{
 		"summary": "checkpoint", "actor": apitest.SessionActor(),
 	}))
 

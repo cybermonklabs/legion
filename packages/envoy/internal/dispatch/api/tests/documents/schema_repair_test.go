@@ -88,7 +88,7 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 			}{
 				{"text", http.MethodGet, base + "/text", nil},
 				{"blocks", http.MethodGet, base + "/blocks", nil},
-				{"block path", http.MethodGet, base + "/blocks/" + blockID, nil},
+				{"block path", http.MethodGet, "/api/v2/artifacts/" + artifact.ID + "/blocks/" + blockID, nil},
 				{"versions", http.MethodPost, base + "/versions", map[string]string{"summary": "checkpoint"}},
 				{"comment reply", http.MethodPost, "/api/v1/issues/" + issue.Key + "/comments", map[string]any{
 					"body": "a reply", "reply_to": open.ID,

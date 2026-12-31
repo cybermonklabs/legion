@@ -185,8 +185,8 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 					query.Set("to", link.origin+"/issues/"+issue.Key+"/spec")
 				}
 				response := apitest.BlockLinksRequest(t, rig.handler, query)
-				read[link.address] = answeredAsAReference(t, "GET /api/v1/block-links?"+query.Encode(), response, func() bool {
-					return len(apitest.DecodeBody[model.BlockLinks](t, response).Links) == 1
+				read[link.address] = answeredAsAReference(t, "GET /api/v2/block-links?"+query.Encode(), response, func() bool {
+					return len(apitest.DecodeBody[apitest.BlockLinks](t, response).Links) == 1
 				})
 			}
 			return read
@@ -261,8 +261,8 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 			}
 			return read
 		}},
-		{"GET /api/v1/block-links?from=", blockLinksRead("from")},
-		{"GET /api/v1/block-links?to=", blockLinksRead("to")},
+		{"GET /api/v2/block-links?from=", blockLinksRead("from")},
+		{"GET /api/v2/block-links?to=", blockLinksRead("to")},
 		{"a result line's word drop (lineWordsFor)", func(t *testing.T) map[string]bool {
 			words := core.LineWordsForForTest(nil, rig.deps.Origins)
 			read := map[string]bool{}
