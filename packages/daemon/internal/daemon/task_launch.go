@@ -305,10 +305,13 @@ func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispat
 }
 
 func (w *workflowRuntime) deferBehindPreviousTree(ctx context.Context, m *supervise.Machine, launch store.SavedTaskLaunch, revision int64, err error) error {
-	if !errors.Is(err, runtime.ErrPreviousTreeInUse) {
+	why := "another tree holds its issue's Sandbox"
+	if errors.Is(err, runtime.ErrLaunchOfLeftTree) {
+		why = "its issue left the tree the launch names"
+	} else if !errors.Is(err, runtime.ErrPreviousTreeInUse) {
 		return err
 	}
-	w.deferTaskLaunch(launch, revision, "another tree holds its issue's Sandbox", err)
+	w.deferTaskLaunch(launch, revision, why, err)
 	if err := w.bootStore.ClearUnstartedTaskProcess(ctx, launch, m.View().Claim.Generation); !errors.Is(err, store.ErrTaskCustodyChanged) {
 		return err
 	}

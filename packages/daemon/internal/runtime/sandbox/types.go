@@ -131,6 +131,7 @@ type Store interface {
 	TreeLive(ctx context.Context, project, tree string) (bool, error)
 	IssueRunsElsewhere(ctx context.Context, project, issue, tree string) (string, error)
 	IssueSandboxHome(ctx context.Context, project, issue string) (string, error)
+	ReadIssueHome(ctx context.Context, project, issue string) (runtime.IssueHome, error)
 	ClaimLive(ctx context.Context, token claim.Token) (bool, error)
 	IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error)
 	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)

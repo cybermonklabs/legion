@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -282,11 +283,13 @@ func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, e
 	})
 }
 
+const treeLive = `select exists (select 1 from tree_lifecycles
+	where project = $1 and tree = $2 and cleanup_confirmed_at is null)`
+
 func (s *Store) TreeLive(ctx context.Context, project, tree string) (bool, error) {
 	var live bool
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select exists (select 1 from tree_lifecycles
-			where project = $1 and tree = $2 and cleanup_confirmed_at is null)`, project, tree).Scan(&live)
+		return tx.QueryRow(ctx, treeLive, project, tree).Scan(&live)
 	})
 	if err != nil {
 		return false, fmt.Errorf("read the lifecycle of tree %s: %w", tree, err)
@@ -349,20 +352,49 @@ func (s *Store) TreeCleanupBegun(ctx context.Context, project, issue string) (bo
 	return begun, nil
 }
 
+const issueSandboxHome = `select coalesce((select case
+		when exists (select 1 from handovers h where h.issue = i.key and not h.cancelled and h.tree = i.tree) then i.key
+		when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree) then
+			case when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree and l.cleanup_confirmed_at is null)
+				then i.tree else '' end
+		when (i.status = 'todo' and i.handed_over and i.key = i.tree) or i.linger_until > now() then i.tree
+		else '' end
+	from issues i where i.key = $2 and lower(i.project) = $1), '')`
+
 func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (string, error) {
 	var home string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select coalesce((select case
-			when exists (select 1 from handovers h where h.issue = i.key and not h.cancelled and h.tree = i.tree) then i.key
-			when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree) then
-				case when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree and l.cleanup_confirmed_at is null)
-					then i.tree else '' end
-			when (i.status = 'todo' and i.handed_over and i.key = i.tree) or i.linger_until > now() then i.tree
-			else '' end
-		from issues i where i.key = $2 and lower(i.project) = $1), '')`, project, issue).Scan(&home)
+		return tx.QueryRow(ctx, issueSandboxHome, project, issue).Scan(&home)
 	})
 	if err != nil {
 		return "", fmt.Errorf("read the tree issue %s's Sandbox belongs to: %w", issue, err)
+	}
+	return home, nil
+}
+
+// ReadIssueHome answers what IssueSandboxHome, TreeLive of that home and of the issue's own key, and IssueRunsElsewhere
+// outside that home answer, read in one snapshot: a move of the issue and the end of a tree that commit between two of
+// those reads cannot both show in one answer.
+func (s *Store) ReadIssueHome(ctx context.Context, project, issue string) (runtime.IssueHome, error) {
+	var home runtime.IssueHome
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, issueSandboxHome, project, issue).Scan(&home.Tree); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, treeLive, project, home.Tree).Scan(&home.TreeLive); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, treeLive, project, issue).Scan(&home.OwnTreeLive); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, issueRunsElsewhere, project, issue, home.Tree).Scan(&home.RunsElsewhere)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return runtime.IssueHome{}, fmt.Errorf("read the tree issue %s's Sandbox belongs to, and who runs outside it: %w", issue, err)
 	}
 	return home, nil
 }

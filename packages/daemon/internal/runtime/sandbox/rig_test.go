@@ -291,6 +291,7 @@ type fakeStore struct {
 	closed          map[string]bool
 	running         map[string]runningClaim
 	homes           map[string]string
+	homeRead        func()
 	live            map[claim.Token]bool
 	claims          []supervise.Claim
 	over            map[claim.Token]bool
@@ -529,8 +530,40 @@ func (s *fakeStore) forget(token claim.Token) {
 
 func (s *fakeStore) IssueSandboxHome(_ context.Context, _, issue string) (string, error) {
 	s.mu.Lock()
+	home := s.homes[issue]
+	read := s.takeHomeRead()
+	s.mu.Unlock()
+	if read != nil {
+		read()
+	}
+	return home, nil
+}
+
+func (s *fakeStore) ReadIssueHome(_ context.Context, _, issue string) (runtime.IssueHome, error) {
+	s.mu.Lock()
+	tree := s.homes[issue]
+	home := runtime.IssueHome{Tree: tree, TreeLive: tree != "" && !s.closed[tree], OwnTreeLive: !s.closed[issue]}
+	if c, ok := s.running[issue]; ok && c.tree != tree {
+		home.RunsElsewhere = c.claim
+	}
+	read := s.takeHomeRead()
+	s.mu.Unlock()
+	if read != nil {
+		read()
+	}
+	return home, nil
+}
+
+func (s *fakeStore) takeHomeRead() func() {
+	read := s.homeRead
+	s.homeRead = nil
+	return read
+}
+
+func (s *fakeStore) afterHomeRead(read func()) {
+	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.homes[issue], nil
+	s.homeRead = read
 }
 
 func (s *fakeStore) TreeLive(_ context.Context, _, tree string) (bool, error) {
