@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -270,14 +271,15 @@ func TestASessionsOwnSubjectCannotOweAnotherHoldersReceipt(t *testing.T) {
 			if _, _, err := rig.harness.registry.SetRole(holder, rig.harness.config.machineID, role, false); err != nil {
 				t.Fatal(err)
 			}
-			subject := contracts.AgentSubject("EXAMPLE", holder)
+			own := item
+			own.Topic = contracts.AgentSubject("EXAMPLE", holder)
 			header.Set(natsgo.MsgIdHdr, "session-receipt-copy")
-			forged, err := rig.harness.client.JS().PublishMsg(&natsgo.Msg{Subject: subject, Header: header, Data: marshalListenerEnvelope(t, item)})
+			forged, err := rig.harness.client.JS().PublishMsg(&natsgo.Msg{Subject: own.Topic, Header: header, Data: marshalListenerEnvelope(t, own)})
 			if err != nil {
 				t.Fatal(err)
 			}
 			frame := session.receive(t, 1)[0]
-			requireFrames(t, []relayedFrame{frame}, item)
+			requireFrames(t, []relayedFrame{frame}, own)
 			session.reply(frame, bus.RelayReplyDone)
 			awaitAcked(t, rig.consumers, holder, forged.Sequence)
 			if receipts := reportsOn(t, rig.harness.client, receiptReports); len(receipts) != 0 {
@@ -299,49 +301,57 @@ func TestASessionsOwnSubjectCannotOweAnotherHoldersReceipt(t *testing.T) {
 	}
 }
 
-func TestASessionsReceiptRequestDoesNotSurviveARoleTakeover(t *testing.T) {
+func TestASendersReceiptRequestOnARolesSubjectOwesNoReceipt(t *testing.T) {
 	t.Parallel()
-	for _, keyed := range []bool{false, true} {
-		name := "clear"
-		if keyed {
-			name = "keyed"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name        string
+		keyed, kept bool
+	}{
+		{"clear, to the holder", false, false},
+		{"keyed, to the holder", true, false},
+		{"clear, to the next holder", false, true},
+		{"keyed, to the next holder", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newReceiptRelayRig(t, nil)
 			writer := rig.harness.client
-			if keyed {
+			if row.keyed {
 				writer = keyedReaderWriter(t, rig.url)
 			}
-			rig.relays.cfg.keepPublish = writer.PublishStoredAckKeptFor
 			rig.relays.cfg.publishDeadLetter = writer.PublishOwnNotice
-			const previous, holder, role = "ses_receipt_previous", "ses_receipt_successor", "receipt-takeover"
-			startSessionStandIn(t, rig.url, previous, answerDone)
-			successor := startSessionStandIn(t, rig.url, holder, nil)
-			rig.subscribe(t, consumerRegistration(previous, "epoch-1"))
+			cfg := rig.harness.config
+			cfg.keepPublish, cfg.forwardRole = writer.PublishStoredAckKeptFor, startRoleForward(writer, clock.Real())
+			cfg = wireTestRoleForwarder(t, cfg)
+			const holder, role = "ses_receipt_role_subject", "receipt-role-subject"
+			session := startSessionStandIn(t, rig.url, holder, nil)
 			rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
-			if _, _, err := rig.harness.registry.SetRole(holder, rig.harness.config.machineID, role, false); err != nil {
-				t.Fatal(err)
+			claim := func() {
+				t.Helper()
+				if _, _, err := rig.harness.registry.SetRole(holder, rig.harness.config.machineID, role, false); err != nil {
+					t.Fatal(err)
+				}
 			}
-			item, header, _ := owedFrame(role, receiptDaemon, previous, "legion-outbox:710", false)
-			header.Set(bus.KeptReceiptsHeader, "true")
-			subject := contracts.AgentSubject("EXAMPLE", previous)
-			stored, err := rig.harness.client.JS().PublishMsg(&natsgo.Msg{Subject: subject, Header: header, Data: marshalListenerEnvelope(t, item)})
-			if err != nil {
-				t.Fatal(err)
+			if !row.kept {
+				claim()
 			}
-			awaitAcked(t, rig.consumers, previous, stored.Sequence)
-			if err := drainKeptRole(testwait.Context(t), rig.relays.cfg, role, time.Now); err != nil {
-				t.Fatal(err)
+			item, header, _ := owedFrame(role, receiptDaemon, holder, "legion-outbox:710", true)
+			coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Header: header, Data: marshalListenerEnvelope(t, item)})
+			if row.kept {
+				testwait.Eventually(t, "the message to be kept for the role's next holder", func() bool {
+					return len(storedEnvelopes(t, rig.harness.client, bus.KeptRoleSubject(role))) == 1
+				})
+				claim()
+				if err := drainKeptRole(testwait.Context(t), cfg, role, time.Now); err != nil {
+					t.Fatal(err)
+				}
 			}
-			frame := successor.receive(t, 1)[0]
-			if frame.item.EventID != item.EventID || frame.item.Payload != item.Payload {
-				t.Fatalf("the next holder did not receive the taken-over message: %+v", frame.item)
-			}
-			successor.reply(frame, bus.RelayReplyDone)
+			frame := session.receive(t, 1)[0]
+			requireFrames(t, []relayedFrame{frame}, item)
+			session.reply(frame, bus.RelayReplyDone)
 			awaitAcked(t, rig.consumers, holder, frame.seq)
 			if receipts := reportsOn(t, rig.harness.client, receiptReports); len(receipts) != 0 {
-				t.Fatalf("a session's receipt request survived takeover: %+v", receipts)
+				t.Fatalf("a sender's receipt request on the role's subject was answered: %+v", receipts)
 			}
 		})
 	}
