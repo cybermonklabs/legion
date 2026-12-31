@@ -267,7 +267,6 @@
 ["TestMigrateRefusesTwoMigrationsSharingAVersionBeforeApplyingAny"]	1800
 ["TestMigrateReportsAUniqueConcurrentBuildOverADuplicateKey"]	1800
 ["TestMigrateResetsSessionSettingsAMigrationLeftOnThePooledConnection"]	1800
-["TestMigrateSkipsVersionRecordedOutsideTheRunner"]	1800
 ["TestMigrateTransactionalFailureStillRollsBackTheWholeMigration"]	1800
 ["TestMigrateTriesALockTimeoutAgainAndAppliesOnceTheWriterCommits"]	1800
 ["TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords"]	1800
