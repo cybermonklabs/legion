@@ -245,7 +245,7 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 					wait := owedPassBackoff(due.rest, failures)
 					if wait >= owedPassBackoffCap && !capped {
 						capped = true
-						w.log.Error(owedPassCappedLine, "error", lastErr, "failures", failures, "every", owedPassBackoffCap)
+						w.log.Error(owedPassCappedLine, "error", lastErr, "failures", failures, "every", wait)
 					}
 					if retry := failed.Add(wait); retry.After(at) {
 						at = retry
@@ -301,7 +301,7 @@ const owedPassBackoffCap = 5 * time.Minute
 
 const (
 	owedPassFailedLine    = "admission: the owed pass failed; the pass stays owed"
-	owedPassCappedLine    = "admission: the owed pass keeps failing; it tries again every five minutes until a try applies"
+	owedPassCappedLine    = "admission: the owed pass keeps failing; it tries again at its longest wait until a try applies"
 	owedPassRecoveredLine = "admission: the owed admission work applied after the owed pass failed"
 )
 
