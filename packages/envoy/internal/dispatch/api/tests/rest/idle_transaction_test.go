@@ -339,7 +339,7 @@ func TestAnApprovedRowWhoseSignInCheckLostItsSessionStaysApproved(t *testing.T) 
 			if !ended() {
 				t.Fatalf("the call answered %d %s, %v without reaching the check", answer.Status, answer.Body, err)
 			}
-			apitest.RequireAgentCode(t, err, agentwire.CodeCallFailed)
+			apitest.RequireAgentCode(t, err, apicode.AgentCallFailed.FrameName())
 			if state, title := w.ReadPlan(t, path).Rows[0].State, apitest.StoredText(t, plain, "the issue's title", titleOfIssue, issue); state != "approved" || title != original {
 				t.Fatalf("the call whose session was ended left the row %s and the title %q, want it approved and %q", state, title, original)
 			}

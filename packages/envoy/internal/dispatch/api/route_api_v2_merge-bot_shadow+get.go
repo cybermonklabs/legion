@@ -51,5 +51,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: append(slices.Clone(mergeBotDayRefusals), core.GitHubAppKeyMissingRefusal, core.GitHubReadFailedRefusal,
 			apicode.Refusal{Condition: apicode.MergeBotRepositoryUnserved, Code: apicode.NotFound},
 			apicode.Refusal{Condition: apicode.MergeBotWorkflowMissing, Code: apicode.MergeBotWorkflowUnconfigured}),
+		RefusalForm: core.RefusalProblem,
 	}
 })

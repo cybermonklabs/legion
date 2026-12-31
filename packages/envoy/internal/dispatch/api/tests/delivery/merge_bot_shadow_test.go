@@ -42,6 +42,8 @@ type shadowRecords struct {
 	outcomes []mergebot.Outcome
 	causes   []mergebot.RunCause
 	bases    map[string]string
+
+	githubFailure string
 }
 
 func (records shadowRecords) Seed(t *testing.T, database *store.Store) {
@@ -145,6 +147,11 @@ func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []s
 		if want := ".github/workflows/" + apitest.ShadowWorkflow; r.PathValue("workflow") != want {
 			t.Errorf("GitHub workflow selector = %q, want %q", r.PathValue("workflow"), want)
 			http.NotFound(w, r)
+			return
+		}
+		if records.githubFailure != "" {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = fmt.Fprintf(w, `{"message":%q}`, records.githubFailure)
 			return
 		}
 		query := r.URL.Query()
@@ -1069,5 +1076,36 @@ func TestTheShadowReportRecoversTheTestedBaseAfterAQueueFallback(t *testing.T) {
 				t.Errorf("redelivered authoritative event = changed %t, %v; want no change", changed, err)
 			}
 		})
+	}
+}
+
+// A shadow report whose read of GitHub's CI runs fails is answered 502 GITHUB_UNREADABLE in
+// Dispatch's own words, and the log line beside it names the error's fields: the words GitHub
+// answered with reach neither the refusal nor the log.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestTheShadowReportKeepsGitHubsWordsOutOfItsRefusalAndLog(t *testing.T) {
+	logged := apitest.CaptureLog(t)
+	const canary = "canary-shadow-github-words"
+	records := &shadowRecords{
+		groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), Size: 10, Mode: mergebot.ModePrint,
+			Members: []mergebot.Member{{Number: 11, Head: "h11"}}, LeftOut: []mergebot.LeftOut{}}},
+		reads:         []mergebot.QueueRead{shadowQueueRead(shadowAt(0, 59), "g1", 11)},
+		githubFailure: "Server Error " + canary,
+	}
+	handler, _ := shadowServer(t, records, nil, nil)
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, "alice")
+	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadGateway || code != "GITHUB_UNREADABLE" {
+		t.Fatalf("GET /api/v2/merge-bot/shadow = %d %s, want 502 GITHUB_UNREADABLE", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), canary) {
+		t.Errorf("the refusal holds GitHub's words: %s", response.Body.String())
+	}
+	if logs := logged.String(); strings.Contains(logs, canary) {
+		t.Errorf("the log holds GitHub's words:\n%s", logs)
+	}
+	if line := logged.Lines("could not read GitHub"); !strings.Contains(line, " code=GITHUB_UNREADABLE ") ||
+		!strings.Contains(line, `operation="GET /api/v2/merge-bot/shadow"`) {
+		t.Errorf("no shadow log line names code=GITHUB_UNREADABLE and the route: %s", line)
 	}
 }
