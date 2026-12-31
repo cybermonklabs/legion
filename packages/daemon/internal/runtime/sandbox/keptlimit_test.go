@@ -734,55 +734,82 @@ func TestARestartedDaemonTellsAnUntoldRefusalOnce(t *testing.T) {
 	}
 }
 
-func TestAToldMarkWrittenWhileAPinnedLaunchReadsItsPodKeepsTheJudgedSandbox(t *testing.T) {
+func TestAPinnedLaunchAcceptsTheToldMarkAloneAsAChangeToTheSandboxItJudged(t *testing.T) {
 	t.Parallel()
-	var waitFor atomic.Pointer[string]
-	var g *rig
-	g = newRig(t, nil, withOptions(keptLimit(0)), withPodReads(func(_ context.Context, name string) error {
-		if want := waitFor.Load(); want == nil || *want != name || !waitFor.CompareAndSwap(want, nil) {
-			return nil
-		}
-		awaitTold(t, g, name)
-		return nil
-	}))
-	root := g.spawn(rootSpec(t))
-	name := root.Sandbox.Name
-	awaitTold(t, g, name)
-	if refusalRecord(g.sandbox(name)) == "" {
-		t.Fatalf("Sandbox %s records no refusal, so this case proves nothing", name)
-	}
-	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: rootToken, Locator: &root}, stillDue); err != nil {
-		t.Fatalf("ReplacePod: %v", err)
-	}
-	if _, err := g.dyn.Resource(sandboxGVR).Namespace(testNamespace).Patch(g.ctx, name, types.MergePatchType,
-		[]byte(`{"metadata":{"annotations":{"legion.dev/kept-volume-refusal-told":null}}}`), metav1.PatchOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	g.eventually(fmt.Sprintf("the status of Sandbox %s to observe its generation", name), func() bool {
-		s := g.sandbox(name)
-		return s != nil && len(s.Status.Conditions) > 0 && !slices.ContainsFunc(s.Status.Conditions, func(c metav1.Condition) bool {
-			return c.ObservedGeneration != s.Generation
+	for title, relabel := range map[string]bool{
+		"the told mark alone keeps the judged Sandbox":    false,
+		"the told mark with a new label holds the launch": true,
+	} {
+		t.Run(title, func(t *testing.T) {
+			t.Parallel()
+			var waitFor atomic.Pointer[string]
+			var relabeled atomic.Bool
+			var g *rig
+			g = newRig(t, nil, withOptions(keptLimit(0)), withPodReads(func(_ context.Context, name string) error {
+				if want := waitFor.Load(); want == nil || *want != name || !waitFor.CompareAndSwap(want, nil) {
+					return nil
+				}
+				awaitTold(t, g, name)
+				if !relabel {
+					return nil
+				}
+				if _, err := g.dyn.Resource(sandboxGVR).Namespace(testNamespace).Patch(g.ctx, name, types.MergePatchType,
+					[]byte(`{"metadata":{"labels":{"legion.dev/fence-probe":"changed"}}}`), metav1.PatchOptions{}); err != nil {
+					t.Errorf("relabel Sandbox %s: %v", name, err)
+					return nil
+				}
+				relabeled.Store(true)
+				return nil
+			}))
+			root := g.spawn(rootSpec(t))
+			name := root.Sandbox.Name
+			awaitTold(t, g, name)
+			if refusalRecord(g.sandbox(name)) == "" {
+				t.Fatalf("Sandbox %s records no refusal, so this case proves nothing", name)
+			}
+			if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: rootToken, Locator: &root}, stillDue); err != nil {
+				t.Fatalf("ReplacePod: %v", err)
+			}
+			if _, err := g.dyn.Resource(sandboxGVR).Namespace(testNamespace).Patch(g.ctx, name, types.MergePatchType,
+				[]byte(`{"metadata":{"annotations":{"legion.dev/kept-volume-refusal-told":null}}}`), metav1.PatchOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			g.eventually(fmt.Sprintf("the status of Sandbox %s to observe its generation", name), func() bool {
+				s := g.sandbox(name)
+				return s != nil && len(s.Status.Conditions) > 0 && !slices.ContainsFunc(s.Status.Conditions, func(c metav1.Condition) bool {
+					return c.ObservedGeneration != s.Generation
+				})
+			})
+			awaitLimitEvents(t, g, 1)
+			secondRuntime(t, g, keptLimit(0))()
+			spec := workerSpec(t)
+			spec.ReviewHead = strings.Repeat("b", 40)
+			spec.WaitForPodRound = true
+			g.launcher(spec.Claim)
+			waitFor.Store(&name)
+			loc, err := g.r.Spawn(g.ctx, spec)
+			if waitFor.Load() != nil {
+				t.Fatalf("the pinned launch read no pod of Sandbox %s (locator %+v, error %v), so this case proves nothing", name, loc, err)
+			}
+			if relabel {
+				if !relabeled.Load() {
+					t.Fatalf("Sandbox %s got no new label while the pinned launch read its pod, so this case proves nothing", name)
+				}
+				if err == nil || !errors.Is(err, runtime.ErrTaskPodHeld) || !strings.Contains(err.Error(), "keep the judged issue pod and sandbox") {
+					t.Fatalf("the pinned launch whose Sandbox got the told mark and a new label while it read its pod answered %v (locator %+v), want it held at its fence: only the told mark may change the Sandbox it judged", err, loc)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the pinned launch whose own told mark landed while it read its pod answered %v, want it to keep the Sandbox it judged: the mark changes nothing the launch judged", err)
+			}
+			if loc.Sandbox == nil || loc.Sandbox.Name != name {
+				t.Fatalf("the pinned launch ran in %+v, want Sandbox %s", loc.Sandbox, name)
+			}
+			if events := limitEvents(t, g); len(events) != 1 {
+				t.Errorf("the restarted daemon left %d Events of the limit, want 1", len(events))
+			}
 		})
-	})
-	awaitLimitEvents(t, g, 1)
-	secondRuntime(t, g, keptLimit(0))()
-	spec := workerSpec(t)
-	spec.ReviewHead = strings.Repeat("b", 40)
-	spec.WaitForPodRound = true
-	g.launcher(spec.Claim)
-	waitFor.Store(&name)
-	loc, err := g.r.Spawn(g.ctx, spec)
-	if waitFor.Load() != nil {
-		t.Fatalf("the pinned launch read no pod of Sandbox %s (locator %+v, error %v), so this case proves nothing", name, loc, err)
-	}
-	if err != nil {
-		t.Fatalf("the pinned launch whose own told mark landed while it read its pod answered %v, want it to keep the Sandbox it judged: the mark changes nothing the launch judged", err)
-	}
-	if loc.Sandbox == nil || loc.Sandbox.Name != name {
-		t.Fatalf("the pinned launch ran in %+v, want Sandbox %s", loc.Sandbox, name)
-	}
-	if events := limitEvents(t, g); len(events) != 1 {
-		t.Errorf("the restarted daemon left %d Events of the limit, want 1", len(events))
 	}
 }
 
