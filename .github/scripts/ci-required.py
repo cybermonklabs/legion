@@ -95,6 +95,7 @@ RELATED_TESTS = {
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **{plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS},
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
+    CLIENT: {'api_document_test'},
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
 
@@ -333,7 +334,7 @@ def related_targets(changed, definitions, script_tests):
         targets[BROKER_REFERENCE_PACKAGE] = RELATED_TESTS[BROKER_REFERENCE_PACKAGE]
     if changed & CLIENT_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
-        targets[CLIENT] = {'api_document_test'}
+        targets[CLIENT] = RELATED_TESTS[CLIENT]
     return labels_in(targets, definitions)
 
 
