@@ -189,7 +189,7 @@ func TestOneRowProvesOneMessage(t *testing.T) {
 			v := r.viewAs(ana, "write")
 			r.turn("m-1", "Do it.").next()
 			v.steer("m-81", "Yes.", legionacp.OutcomeInjected)
-			v.sendOf(legionacp.MethodSteering, "m-82", "Do you still want this?", "Yes.")
+			v.sendOf(legionacp.MethodSteering, "m-82", "Do you still want this?\n", "Yes.")
 			pass(30 * time.Second)
 			v.wantStates("m-81")
 			v.wantStates("m-82", "saved")
