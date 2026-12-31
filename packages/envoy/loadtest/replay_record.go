@@ -420,15 +420,17 @@ func readEndStateBlocks(ctx context.Context, a *api, docs []replayEndDoc, local 
 		if !ok {
 			return fmt.Errorf("artifact %s blocks: no local id", d.ArtifactID)
 		}
-		res := a.callRetry(ctx, "GET", "/api/v1/artifacts/"+url.PathEscape(id)+"/blocks", who{}, nil)
+		res := a.callRetry(ctx, "GET", "/api/v2/artifacts/"+url.PathEscape(id)+"?include=blocks", who{}, nil)
 		if !res.ok() {
 			return fmt.Errorf("artifact %s blocks: status %d %s: %v", d.ArtifactID, res.status, res.errorCode(), res.err)
 		}
-		var served []servedBlock
-		if err := json.Unmarshal(res.body, &served); err != nil {
+		var doc struct {
+			Blocks []servedBlock `json:"blocks"`
+		}
+		if err := json.Unmarshal(res.body, &doc); err != nil {
 			return fmt.Errorf("artifact %s blocks: %w", d.ArtifactID, err)
 		}
-		ix := endStateBlockIndexes(served)
+		ix := endStateBlockIndexes(doc.Blocks)
 		for j := range d.Anchors {
 			bi, ok := ix[d.Anchors[j].BlockID]
 			if !ok {

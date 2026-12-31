@@ -1,5 +1,6 @@
 """Shared search-result fixtures, Dispatch credential refusal and the bootstrap interval."""
 
+import hashlib
 import io
 import os
 import tempfile
@@ -7,8 +8,10 @@ import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
 from dispatch_read import DispatchRefused
+from quality_dispatch import SetArtifacts
 from quality_score import boot_ci
 from quality_set_test import agent, data
 from score_set import main
@@ -32,6 +35,46 @@ def answer(qid, *keys, requests=None):
                         for rank, key in enumerate(keys, 1)]}
 
 
+FIRST_PAGE = "limit=200&offset=0"
+
+
+def file_row(issue, slug, name=None, versions=1):
+    """One file as an issue's artifact list answers it."""
+    return {"kind": "file", "id": f"{issue}-{slug}", "slug": slug, "name": name,
+            "latest_version": versions, "version_count": versions}
+
+
+def file_path(issue, slug, version=1):
+    return f"/api/v2/artifacts/{issue}-{slug}/versions/{version}"
+
+
+def uploaded_files(directory, issue, documents=()):
+    """The routes of an issue's documents and of the files a test's upload command left in directory,
+    each named <issue>.<version>.<name>."""
+    routes, files = {}, {}
+    for path in sorted(directory.glob(f"{issue}.*")):
+        _, number, name = path.name.split(".", 2)
+        slug, contents = name.replace(".", "-"), path.read_bytes()
+        routes[file_path(issue, slug, number)] = contents
+        versions = routes.setdefault(f"/api/v2/artifacts/{issue}-{slug}/versions", [])
+        versions.append({"number": int(number), "token": "sha256:" + hashlib.sha256(contents).hexdigest()})
+        files[slug] = file_row(issue, slug, name, versions=len(versions))
+    routes[f"/api/v2/issues/{issue}/artifacts"] = [*documents, *files.values()]
+    return routes
+
+
+def answered(routes, path):
+    """What routes answer at path: a list answers the page that the query names."""
+    if path in routes:
+        return routes[path]
+    base, _, query = path.partition("?")
+    rows, query = routes.get(base), parse_qs(query)
+    if not isinstance(rows, list) or set(query) != {"limit", "offset"}:
+        raise DispatchRefused(404, "not found")
+    limit, offset = int(query["limit"][0]), int(query["offset"][0])
+    return {"items": rows[offset:offset + limit], "total": len(rows), "limit": limit, "offset": offset}
+
+
 class FixtureReads:
     base = "https://example.invalid"
 
@@ -39,12 +82,22 @@ class FixtureReads:
         self.routes = routes
 
     def get(self, path):
-        if path not in self.routes:
-            raise DispatchRefused(404, "not found")
-        return self.routes[path]
+        return answered(self.routes, path)
 
     def get_bytes(self, path):
         return self.get(path)
+
+
+class SetArtifactsTest(unittest.TestCase):
+    def test_an_upload_after_the_listing_does_not_move_the_token_to_replace(self):
+        name = "judgments.jsonl"
+        listing, versions = "/api/v2/issues/ACME-1/artifacts", "/api/v2/artifacts/ACME-1-judgments/versions"
+        client = FixtureReads({listing: [file_row("ACME-1", "judgments", name)],
+                               versions: [{"number": 1, "token": "sha256:first"}]})
+        artifacts = SetArtifacts("ACME-1", client)
+        client.routes[versions].append({"number": 2, "token": "sha256:second"})
+        self.assertEqual(artifacts.file_token(name), "sha256:first")
+        self.assertEqual(SetArtifacts("ACME-1", FixtureReads({listing: []})).file_versions(name), ())
 
 
 class ScoreCommandTest(unittest.TestCase):

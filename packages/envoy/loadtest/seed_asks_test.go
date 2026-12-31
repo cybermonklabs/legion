@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -321,7 +322,7 @@ func TestTheSeedTakesADocumentsTopicFromItsCreate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/LGA/artifacts" {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v2/projects/LGA/artifacts" {
 					t.Errorf("unexpected request %s %s", r.Method, r.URL)
 				}
 				if _, err := fmt.Fprintf(w, `{"artifact":%s}`, tc.artifact); err != nil {
@@ -366,6 +367,33 @@ func TestTheReadBackFailsForAShortLargestObject(t *testing.T) {
 	}})
 	if err == nil || !strings.Contains(err.Error(), "got 3 answer text bytes, want at least 27") {
 		t.Fatalf("got %v, want short text refusal despite sufficient total response bytes", err)
+	}
+}
+
+func TestTheReadBackCountsEveryPageOfADocumentsAsks(t *testing.T) {
+	t.Parallel()
+	const asks = 201
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limit, limitErr := strconv.Atoi(r.URL.Query().Get("limit"))
+		offset, offsetErr := strconv.Atoi(r.URL.Query().Get("offset"))
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/artifacts/document-1/asks" || limitErr != nil || offsetErr != nil {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		rows := make([]map[string]string, min(limit, 200, asks-offset))
+		for i := range rows {
+			rows[i] = map[string]string{"question": "x", "waiting_on": "person"}
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{"items": rows, "total": asks, "limit": limit, "offset": offset}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer srv.Close()
+	check := askSeedCheck{Member: "document-1", Path: "/api/v2/artifacts/document-1/asks", TextBytes: asks,
+		Counts: []seedCount{{Population: "document_asks", Field: "$", Want: asks}, {Population: "waiting", Field: "waiting_on:person", Want: asks}}}
+	if err := verifySeedAsks(t.Context(), newAPI(srv.URL, "test", 1), []askSeedCheck{check}); err != nil {
+		t.Fatal(err)
 	}
 }
 

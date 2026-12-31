@@ -102,7 +102,7 @@ func TestRefSeedTakesALandedWriteAsMade(t *testing.T) {
 	var keys []string
 	refused := ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/artifacts/a/text" {
+		if r.Method == http.MethodGet && r.URL.String() == "/api/v2/artifacts/a?include=text" {
 			_, _ = io.WriteString(w, `{"token":"t"}`)
 			return
 		}
@@ -162,12 +162,12 @@ func TestRefSeedReadsBackTheDocumentALandedFirstVersionMade(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			mu.Lock()
-			reads = append(reads, r.URL.Path)
+			reads = append(reads, r.URL.String())
 			mu.Unlock()
-			switch r.URL.Path {
-			case "/api/v1/issues/LGB-1/artifacts":
-				_, _ = io.WriteString(w, `[{"id":"other","name":"ref-target-1.md"},{"id":"d","name":"ref-target-0.md"}]`)
-			case "/api/v1/artifacts/d/text":
+			switch r.URL.String() {
+			case "/api/v2/issues/LGB-1/artifacts?slug=ref-target-0.md":
+				_, _ = io.WriteString(w, `{"items":[{"id":"other","name":"ref-target-1.md"},{"id":"d","name":"ref-target-0.md"}],"total":2}`)
+			case "/api/v2/artifacts/d?include=text":
 				_, _ = io.WriteString(w, `{"token":"t"}`)
 			default:
 				w.WriteHeader(http.StatusNotFound)
@@ -196,7 +196,7 @@ func TestRefSeedReadsBackTheDocumentALandedFirstVersionMade(t *testing.T) {
 	if want := []string{"refs-t0-v1", "refs-t0-v2", "refs-t0-v3"}; !slices.Equal(writes, want) {
 		t.Errorf("the seed sent %v, want each version once: %v", writes, want)
 	}
-	if want := []string{"/api/v1/issues/LGB-1/artifacts", "/api/v1/artifacts/d/text", "/api/v1/artifacts/d/text"}; !slices.Equal(reads, want) {
+	if want := []string{"/api/v2/issues/LGB-1/artifacts?slug=ref-target-0.md", "/api/v2/artifacts/d?include=text", "/api/v2/artifacts/d?include=text"}; !slices.Equal(reads, want) {
 		t.Errorf("the seed read %v, want the issue's documents read back once, then the token of the one named %s before versions 2 and 3: %v",
 			reads, "ref-target-0.md", want)
 	}
@@ -213,7 +213,7 @@ func TestRefSeedGoesOnPastALandedVersionToTheDocumentItAlreadyKnows(t *testing.T
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			mu.Lock()
-			reads = append(reads, r.URL.Path)
+			reads = append(reads, r.URL.String())
 			mu.Unlock()
 			_, _ = io.WriteString(w, `{"token":"t"}`)
 			return
@@ -239,7 +239,7 @@ func TestRefSeedGoesOnPastALandedVersionToTheDocumentItAlreadyKnows(t *testing.T
 	if want := []string{"refs-t0-v1", "refs-t0-v2", "refs-t0-v3"}; !slices.Equal(writes, want) {
 		t.Errorf("the seed sent %v, want each version once: %v", writes, want)
 	}
-	if want := []string{"/api/v1/artifacts/a/text", "/api/v1/artifacts/a/text"}; !slices.Equal(reads, want) {
+	if want := []string{"/api/v2/artifacts/a?include=text", "/api/v2/artifacts/a?include=text"}; !slices.Equal(reads, want) {
 		t.Errorf("the seed read %v, want the document's token read before versions 2 and 3: %v", reads, want)
 	}
 }

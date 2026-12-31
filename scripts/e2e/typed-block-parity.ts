@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import type { ArtifactText, ArtifactUploadResponse, ErrorBody, Issue } from "@legion/contracts";
+import type { ArtifactUploadResponse, ErrorBody, Issue } from "@legion/contracts";
 import { maxDirectiveNesting } from "../../packages/proof-editor/src/directive-container.ts";
 import { createHeadlessProof } from "../../packages/proof-editor/src/lib-headless.ts";
 import {
@@ -166,7 +166,7 @@ function keep(entry: RecordRow): void {
 
 for (const [index, row] of rows.entries()) {
   const name = `row-${String(index).padStart(3, "0")}.md`;
-  const uploading = call<ArtifactUploadResponse>("POST", `/api/v1/issues/${key}/artifacts`, {
+  const uploading = call<ArtifactUploadResponse>("POST", `/api/v2/issues/${key}/artifacts`, {
     name,
     content: row.markdown,
   });
@@ -174,8 +174,8 @@ for (const [index, row] of rows.entries()) {
   const strictText = "digest" in read ? `reads ${read.digest}` : `refuses: ${read.refusal}`;
   const upload = await uploading;
   if (upload.kind === "answer") {
-    const { slug } = upload.body.artifact;
-    const text = await call<ArtifactText>("GET", `/api/v1/issues/${key}/artifacts/${slug}/text`);
+    const { id, slug } = upload.body.artifact;
+    const text = await call<{ markdown: string }>("GET", `/api/v2/artifacts/${id}?include=text`);
     if (text.kind !== "answer" || text.status !== 200) {
       stop(`the stored text of ${slug} (${row.case}): ${shown(text)}`);
     }
