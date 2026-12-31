@@ -263,9 +263,6 @@ func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *Deliv
 				handled = false
 			}
 		}
-		if !taken && in.keptBefore(ctx, kind) {
-			taken = true
-		}
 		if !taken {
 			apply := in.eventApply()
 			apply.handOff = withWebhookEvent(withReceivedAt(withDeliveryID(handling, envelope.SourceEventID), receivedAt), kind)
@@ -615,7 +612,7 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 		return false, fmt.Errorf("%w: the run_id of a workflow run of %s: %w", errMalformedPayload, repoFull, err)
 	}
 	eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
-	runEffect, handled, err := workflowDeliveryReceipt(ctx, pool, repoFull, runID, kind, payload)
+	handled, err := workflowDeliveryReceipt(ctx, pool, repoFull, runID, kind, eventAttempt)
 	if err != nil {
 		return false, fmt.Errorf("read whether the delivery of run %d was handled before: %w", runID, err)
 	}
@@ -637,7 +634,7 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 		}
 	}
 
-	if err := upsertRun(ctx, pool, StoredRun(repoFull, kind, fetched), runEffect, true); err != nil {
+	if err := UpsertRun(ctx, pool, StoredRun(repoFull, kind, fetched)); err != nil {
 		return false, fmt.Errorf("upsert run %d: %w", runID, err)
 	}
 
@@ -653,8 +650,7 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	}
 	listing := listedAfterEnd(fetched.RunAttempt, whole).withJobAttempts(fetchedJobs)
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	if err := upsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs,
-		listing, workflowEffect(effectRunJobs, kind), true); err != nil {
+	if err := UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listing); err != nil {
 		return true, err
 	}
 	if kind == DeliveryRunKindDeploy && (!whole || slices.ContainsFunc(jobs, jobUnfinished)) {
@@ -664,74 +660,20 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 }
 
 // workflowDeliveryReceipt reports whether a repeat of this workflow delivery can skip GitHub: the
-// delivery has a run receipt, the stored run has the delivery's route, and its jobs are verified
-// final for the attempt the delivery names. A receipt of the route-free run effect (effectRun)
-// does not prove a pull-request-checks write while the delivery is kept (deliveryKept).
-func workflowDeliveryReceipt(ctx context.Context, pool *store.Pool, repo string, runID int64, kind DeliveryRunKind, payload map[string]string) (effect string, handled bool, err error) {
-	effect = workflowEffect(effectRun, kind)
-	if deliveryIDOf(ctx) == "" {
-		return effect, false, nil
-	}
-	var scopedRun, legacyRun bool
-	if err := pool.QueryRow(ctx, `select
-			exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $2),
-			exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $3)`,
-		deliveryIDOf(ctx), effect, effectRun).Scan(&scopedRun, &legacyRun); err != nil {
-		return effect, false, err
-	}
-	if !scopedRun && !legacyRun {
-		return effect, false, nil
+// delivery holds its run receipt (effectRun), the stored run has the delivery's route, and its jobs
+// are verified final for the attempt the delivery names. Main's repeat of such a delivery reads the
+// run and its jobs and writes no run: the run receipt stands. The jobs it would write are the ones
+// the store holds, final for that attempt.
+func workflowDeliveryReceipt(ctx context.Context, pool *store.Pool, repo string, runID int64, kind DeliveryRunKind, eventAttempt int) (bool, error) {
+	ran, err := effectClaimed(ctx, pool, effectRun)
+	if err != nil || !ran {
+		return false, err
 	}
 	stored, err := storedRunJobs(ctx, pool, repo, runID)
 	if err != nil {
-		return effect, false, fmt.Errorf("read what the store holds of run %d: %w", runID, err)
+		return false, fmt.Errorf("read what the store holds of run %d: %w", runID, err)
 	}
-	if stored.kind != kind {
-		return effect, false, nil
-	}
-	if !scopedRun {
-		if kind == DeliveryRunKindPRChecks {
-			kept, err := deliveryKept(ctx, pool, deliveryIDOf(ctx))
-			if err != nil || kept {
-				return effect, false, err
-			}
-		}
-		effect = effectRun
-	}
-	eventAttempt, parseErr := strconv.Atoi(payload["run_attempt"])
-	return effect, stored.final && parseErr == nil && eventAttempt > 0 && stored.attempt == eventAttempt, nil
-}
-
-// deliveryKept reports whether the intake kept delivery guid for the reconcile (saveOwedEnvelope): the
-// reconcile applies it once its failure has passed, so a repeat of it need read nothing.
-func deliveryKept(ctx context.Context, db store.Queryer, guid string) (bool, error) {
-	if guid == "" {
-		return false, nil
-	}
-	var kept bool
-	err := db.QueryRow(ctx, `select exists (select 1 from delivery_owed_envelopes where delivery_guid = $1)`, guid).Scan(&kept)
-	return kept, err
-}
-
-// keptBefore reports whether a pull request or workflow delivery was kept for the reconcile before,
-// as in a take-over's replay of it: the reconcile applies it, so the repeat reads nothing from
-// GitHub. If the read fails, the intake handles the delivery as new.
-func (in *Intake) keptBefore(ctx context.Context, kind string) bool {
-	guid := deliveryIDOf(ctx)
-	if guid == "" || (kind != "pr" && kind != "workflow") {
-		return false
-	}
-	kept, err := deliveryKept(ctx, in.pool, guid)
-	if err != nil {
-		in.tuning.log.Warn("dispatch delivery: could not read whether the delivery was kept for the reconcile; it is handled as new",
-			"delivery_guid", guid, "kind", kind, "error", err)
-		return false
-	}
-	if kept {
-		in.tuning.log.Info("dispatch delivery: the delivery was kept for the reconcile before; it reads nothing from GitHub again",
-			"delivery_guid", guid, "kind", kind)
-	}
-	return kept
+	return stored.kind == kind && stored.final && eventAttempt > 0 && stored.attempt == eventAttempt, nil
 }
 
 const maxCommitPages = 5

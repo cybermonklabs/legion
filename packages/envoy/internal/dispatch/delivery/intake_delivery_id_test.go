@@ -153,7 +153,7 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 		effectPullRequestHead: 1, effectAttribution: 1, effectPullRequest: 1,
 		effectDeployedEvent + " acme/widgets#42": 1, effectDeployRecorded: 1,
 	}
-	wantRun := map[string]int{"run deploy": 1, "run_jobs deploy": 1, effectDeployRecorded: 1}
+	wantRun := map[string]int{effectRun: 1, effectRunJobs: 1, effectDeployRecorded: 1}
 	for _, check := range []struct {
 		delivery    string
 		first, want map[string]int

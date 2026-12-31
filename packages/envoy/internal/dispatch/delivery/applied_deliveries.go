@@ -27,10 +27,6 @@ const (
 	effectPushLostClose   = "push_lost_close"
 )
 
-func workflowEffect(effect string, kind DeliveryRunKind) string {
-	return effect + " " + string(kind)
-}
-
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
 
 // PullRequestEventsHeardWithin is how recent a pull request delivery must be for
@@ -117,22 +113,16 @@ func beginWindowWrite(ctx context.Context, db windowDB) (pgx.Tx, error) {
 }
 
 func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q dbWriter) error) error {
-	return writeWithReceipt(ctx, db, effect, false, func(q dbWriter, _ bool) error {
-		return write(q)
-	})
-}
-
-func writeWithReceipt(ctx context.Context, db windowDB, effect string, repeat bool, write func(q dbWriter, claimed bool) error) error {
 	tx, err := beginWindowWrite(ctx, db)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	claimed, err := claimEffect(ctx, tx, effect)
-	if err != nil || (!claimed && !repeat) {
+	if err != nil || !claimed {
 		return err
 	}
-	if err := write(tx, claimed); err != nil {
+	if err := write(tx); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

@@ -380,7 +380,7 @@ func TestADeliveryThatFoundAStaleUnfinishedAnswerStillReadsTheJobsOfACompletedRu
 	if asked := fake.deliver(t, ctx, pool, settings, "stale-in-progress", "in_progress", 1); asked.run != 1 || asked.jobs != 0 {
 		t.Fatalf("control: the delivery GitHub answered with a stale unfinished run made %v; want one read of the run and none of its jobs", asked)
 	}
-	if effects, completed := appliedEffects(t, ctx, pool, "stale-in-progress"), completedWithConclusion(t, ctx, pool, id); effects[effectRun]+effects["run pr_checks"] != 1 || !completed {
+	if effects, completed := appliedEffects(t, ctx, pool, "stale-in-progress"), completedWithConclusion(t, ctx, pool, id); effects[effectRun] != 1 || !completed {
 		t.Fatalf("control: after the stale answer the delivery holds %v and run %d is completed with a conclusion %t; want the run receipt and the completed row kept",
 			effects, id, completed)
 	}

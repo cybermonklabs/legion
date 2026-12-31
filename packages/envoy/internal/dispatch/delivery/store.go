@@ -551,20 +551,15 @@ const runNotOlder = `
 			>= (coalesce(delivery_runs.run_attempt, 0), coalesce(delivery_runs.completed_at, '-infinity'))`
 
 func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
-	return upsertRun(ctx, pool, run, effectRun, false)
-}
-
-func upsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun, effect string, repeat bool) error {
 	var conclusion *string
 	if run.Conclusion != nil {
 		c := string(*run.Conclusion)
 		conclusion = &c
 	}
-	write := func(q dbWriter, claimed bool) error {
+	return appliedOnce(ctx, pool, effectRun, func(q dbWriter) error {
 		_, err := q.Exec(ctx, `
 		insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event, run_attempt)
-		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
-		where $15 or exists (select 1 from delivery_runs where repo = $1 and run_id = $2 and kind <> $3)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		on conflict (repo, run_id) do update set
 			kind = excluded.kind,
 			pr_number = excluded.pr_number,
@@ -580,15 +575,10 @@ func upsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun, effect st
 			run_attempt = excluded.run_attempt,
 			jobs_complete = delivery_runs.jobs_complete and delivery_runs.run_attempt is not distinct from excluded.run_attempt,
 			jobs_complete_attempt = case when delivery_runs.run_attempt is not distinct from excluded.run_attempt
-				then delivery_runs.jobs_complete_attempt end`+runNotOlder+`
-				and ($15 or delivery_runs.kind <> excluded.kind)`,
-			run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt, claimed)
+				then delivery_runs.jobs_complete_attempt end`+runNotOlder,
+			run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt)
 		return err
-	}
-	if deliveryIDOf(ctx) == "" {
-		return write(pool, true)
-	}
-	return writeWithReceipt(ctx, pool, effect, repeat, write)
+	})
 }
 
 func runSuperseded(ctx context.Context, q store.Queryer, repo string, runID int64, attempt *int) (bool, error) {
@@ -654,10 +644,6 @@ const runJobsDigest = `(select sha256(convert_to(jsonb_agg(jsonb_build_array(
 	from delivery_run_jobs j where j.repo = r.repo and j.run_id = r.run_id)`
 
 func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, attempt *int, jobs []DeliveryRunJob, listing JobsListing) error {
-	return upsertRunJobs(ctx, pool, repo, runID, attempt, jobs, listing, effectRunJobs, false)
-}
-
-func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, attempt *int, jobs []DeliveryRunJob, listing JobsListing, effect string, refresh bool) error {
 	complete := jobsComplete(jobs)
 	final := listing.afterEnd && !listing.short && complete
 	type foldedJob struct {
@@ -765,7 +751,46 @@ func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 	if !final {
 		return duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error { return finish(tx) })
 	}
-	return writeWithReceipt(ctx, pool, effect, refresh, func(q dbWriter, _ bool) error { return finish(q) })
+	tx, err := beginWindowWrite(ctx, pool)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	claimed, err := claimEffect(ctx, tx, effectRunJobs)
+	switch {
+	case err != nil:
+		return err
+	case claimed:
+		err = finish(tx)
+	case !listing.attemptMismatch:
+		err = proveListedJobs(ctx, tx, repo, runID, listing.attempt, names, started, completed, conclusions, steps, stepConclusions)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// proveListedJobs records the final jobs proof of a run for a delivery whose jobs receipt stands,
+// so the delivery writes no job again (main's rule) and only the proof can change. It records it
+// only where the run is completed at the listing's attempt and the stored jobs are the listing's,
+// job for job, as the delivery's own write of the listing would have left them.
+func proveListedJobs(ctx context.Context, q dbWriter, repo string, runID int64, attempt *int, names []string, started, completed []*time.Time, conclusions, steps, stepConclusions []*string) error {
+	if attempt == nil || *attempt <= 0 {
+		return nil
+	}
+	if _, err := q.Exec(ctx, `update delivery_runs r
+		set jobs_final_attempt = $3::integer, jobs_final_digest = `+runJobsDigest+`, jobs_final_attempt_verified = true
+		where r.repo = $1 and r.run_id = $2 and r.completed_at is not null and r.run_attempt = $3::integer
+			and `+runJobsDigest+` = (select sha256(convert_to(jsonb_agg(jsonb_build_array(
+				job.name, extract(epoch from job.started_at), extract(epoch from job.completed_at),
+				job.conclusion, job.apply_step, job.apply_step_conclusion) order by job.name collate "C")::text, 'UTF8'))
+			from unnest($4::text[], $5::timestamptz[], $6::timestamptz[], $7::text[], $8::text[], $9::text[])
+				as job (name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion))`,
+		repo, runID, *attempt, names, started, completed, conclusions, steps, stepConclusions); err != nil {
+		return fmt.Errorf("prove the stored jobs of run %d final for attempt %d: %w", runID, *attempt, err)
+	}
+	return nil
 }
 
 func attemptText(attempt *int) string {

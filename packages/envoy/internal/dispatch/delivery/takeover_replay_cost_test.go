@@ -282,10 +282,11 @@ func replayPayload(t *testing.T, fields map[string]string) string {
 	return string(encoded)
 }
 
-// This fixture rewinds both GitHub durables and replays their stream through the production
-// intake. The jobs durable still lists jobs for the three tracked runs with job events.
-// Workflow deliveries have terminal stored runs and jobs by the takeover, and the CI-results
-// run has a recorded refusal. The merged pull request still needs live classification.
+// This fixture rewinds the delivery durable and replays its stream through the production
+// intake. Workflow deliveries have terminal stored runs and jobs by the takeover, and the
+// CI-results run has a recorded refusal. The merged pull requests still need live
+// classification, as at main: #42's delivery classifies it again, and #44's, which main kept for
+// the reconcile, is applied again as main applies it.
 func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -667,16 +668,18 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 		return counts
 	}
 	originalByApp, wantListed := byApp(original), map[string]int{}
-	const mergedPath = "/repos/acme/widgets/pulls/42"
 	wantClassification := map[replayRequest]int{}
-	for _, r := range original {
-		if r.method == http.MethodGet && (r.path == mergedPath && r.query == "" ||
-			r.path == mergedPath+"/commits" && r.query == "per_page=1") {
-			wantClassification[r] = 1
+	for _, number := range []int{replayMergedPR, replayOwedPR} {
+		mergedPath := fmt.Sprintf("/repos/acme/widgets/pulls/%d", number)
+		for _, r := range original {
+			if r.method == http.MethodGet && (r.path == mergedPath && r.query == "" ||
+				r.path == mergedPath+"/commits" && r.query == "per_page=1") {
+				wantClassification[r] = 1
+			}
 		}
 	}
-	if len(wantClassification) != 2 {
-		t.Fatalf("control: original PR classification requests = %v, want the PR and its first commit", wantClassification)
+	if len(wantClassification) != 4 {
+		t.Fatalf("control: original PR classification requests = %v, want each pull request and its first commit", wantClassification)
 	}
 	listed, replayedByApp := map[string]int{}, byApp(replayed)
 	classified := map[replayRequest]int{}
@@ -701,7 +704,7 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 		for _, r := range replayed {
 			lines = append(lines, r.String())
 		}
-		t.Errorf("takeover replay made %d GitHub requests, including %d workflow run reads, PR #42 reads %v and job listings %v. Want zero run reads, PR reads %v, and job listings %v. Unexpected requests: %v. Replay by caller and credential %v, original %v:\n%s",
+		t.Errorf("takeover replay made %d GitHub requests, including %d workflow run reads, PR #42 and #44 reads %v and job listings %v. Want zero run reads, PR reads %v, and job listings %v. Unexpected requests: %v. Replay by caller and credential %v, original %v:\n%s",
 			len(replayed), runReads, classified, listed, wantClassification, wantListed, unexpected,
 			byCallerAndCredential(replayed), byCallerAndCredential(original), strings.Join(lines, "\n"))
 	}
