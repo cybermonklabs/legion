@@ -562,9 +562,8 @@ func (t *TopicRemoval) End() { t.registry.removals.end(t) }
 // Restore stores topics on the session's interest row again and answers those the row then holds. A
 // topic that an unsubscribe through this registry has named since stays out: the row does not show
 // that, because it does not hold the topic. An unsubscribe through another process is not seen, and
-// the topic is stored again. A topic that another RemoveTopics has named since is stored too, so what
-// was stored is judged once more: a refused registration does that itself, and an edge listener's pass
-// leaves it to the next one. A session whose row is gone gets none. Where other writers
+// the topic is stored again. A topic that another RemoveTopics has named since is stored too, so the
+// caller judges once more what was stored. A session whose row is gone gets none. Where other writers
 // change the row under every attempt, it stores nothing and logs that at WARN: a topic then stays out
 // until a registration or a subscribe names it.
 func (t *TopicRemoval) Restore(ctx context.Context, topics []string, sent kvchunk.Sent) ([]string, error) {
