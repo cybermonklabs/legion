@@ -67,6 +67,7 @@ type childArchitectRig struct {
 	// move Dispatch commits with its actor reaches the workflow through the queue (see apply).
 	board *childArchitectBoard
 	queue *taskIssueQueue
+	work  *workflowRuntime
 }
 
 func newChildArchitectRig(t *testing.T) *childArchitectRig {
@@ -149,7 +150,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	life, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	queue.life, queue.ready, queue.lifecycleHandlers = life, make(chan struct{}), admit.Handlers(records, "LEGION", engine, admission)
-	work.taskIssues, rig.queue = queue, queue
+	work.taskIssues, rig.queue, rig.work = queue, queue, work
 	return rig
 }
 
@@ -520,6 +521,31 @@ type boardOutboxDispatch struct {
 
 func (d boardOutboxDispatch) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
 	return d.board.WorkflowSnapshot(ctx, key)
+}
+
+// ListIssues answers each issue the rig records, at the status and revision the board holds of it.
+func (b *childArchitectBoard) ListIssues(ctx context.Context, project string, _ []string) ([]dispatch.IssueSummary, error) {
+	rows, err := b.rig.pool.Query(ctx, `select key, title, parent, rank from issues where project = $1 order by key`, project)
+	if err != nil {
+		return nil, err
+	}
+	var listed []dispatch.IssueSummary
+	for rows.Next() {
+		summary := dispatch.IssueSummary{ResolvedRepo: "acme/widgets", HandedOver: true, Labels: []string{dispatch.LegionLabel}}
+		if err := rows.Scan(&summary.Key, &summary.Title, &summary.Parent, &summary.Rank); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		listed = append(listed, summary)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range listed {
+		listed[i].Status, listed[i].LastSeq = b.statusOf(listed[i].Key), b.revision(listed[i].Key)
+	}
+	return listed, nil
 }
 
 // ListChildren answers the children of parent the rig records, at their recorded status.
@@ -956,6 +982,66 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		}
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 	})
+}
+
+func TestAHeldChildStartsOnceAcrossARepeatedTodoAndARestart(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	blockerWorks := intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "in_progress",
+		Title: doorBlocker, Rank: "Z"}
+	heldTodo := intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
+		Title: doorChild, Parent: doorRoot, Rank: "V", Blockers: []string{doorBlocker}}
+	blockerDone := intake.DispatchIssue{Key: doorBlocker, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done",
+		Title: doorBlocker, Rank: "Z"}
+	rig.apply("blocker-works", blockerWorks)
+	rig.apply("held-child-todo", heldTodo)
+	rig.apply("held-child-todo-repeated", heldTodo)
+	if starts := rig.architectStarts(doorChild); starts != 0 {
+		t.Fatalf("the held child's entry queued %d architect starts, want none until its first phase starts", starts)
+	}
+	rig.drain()
+	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted {
+		t.Fatalf("the held child stands at %s while %s works, want admitted", got.Phase, doorBlocker)
+	}
+	if _, found := rig.sup.Machine(mustClaimToken(t, doorChild, claim.RoleArchitect)); found {
+		t.Fatal("the held child has an architect claim while it waits, want none until its first phase starts")
+	}
+	root := readIssue(t, rig.pool, doorRoot)
+	rig.apply("blocker-done", blockerDone)
+	if got := readIssue(t, rig.pool, doorChild); got.Status != "in_progress" {
+		t.Fatalf("the child stands in %s once %s is done, want in_progress", got.Status, doorBlocker)
+	}
+	rig.wantChildsArchitectToldItsIssues([]string{doorChild})
+	started := readIssue(t, rig.pool, doorChild)
+	queued := rig.architectStarts(doorChild)
+	if err := rig.work.reconcileTaskAdmissionAtBoot(rig.admissionCtx(rig.ctx)); err != nil {
+		t.Fatalf("the restarted daemon's admission read: %v", err)
+	}
+	rig.settle()
+	for _, redelivered := range []struct {
+		id   string
+		fact intake.DispatchIssue
+	}{{"blocker-works-after-restart", blockerWorks}, {"held-child-todo-after-restart", heldTodo}, {"blocker-done-after-restart", blockerDone}} {
+		rig.apply(redelivered.id, redelivered.fact)
+	}
+	if starts := rig.architectStarts(doorChild); starts != queued {
+		t.Fatalf("the child's events coming again queued %d architect starts, want none beside the %d already there", starts-queued, queued)
+	}
+	rig.drain()
+	spawns := slices.DeleteFunc(rig.rt.CallsOf("Spawn"), func(call fake.Call) bool {
+		return call.Spec.Issue != doorChild || call.Spec.Role != claim.RoleArchitect
+	})
+	if len(spawns) != 1 {
+		t.Fatalf("the child's architect was spawned %d times, want once", len(spawns))
+	}
+	if got := readIssue(t, rig.pool, doorChild); got.Tree != doorRoot || got.Generation != started.Generation || got.Status != "in_progress" {
+		t.Fatalf("the child after its events came again = tree %s, generation %d, %s, want tree %s, generation %d, in_progress",
+			got.Tree, got.Generation, got.Status, doorRoot, started.Generation)
+	}
+	if got := readIssue(t, rig.pool, doorRoot); got.Phase != root.Phase || got.Generation != root.Generation || got.Status != root.Status || got.StoppedBy != root.StoppedBy {
+		t.Fatalf("the root after its child's start = %s, generation %d, %s, stopped by %q, want it as it stood: %s, generation %d, %s, stopped by %q",
+			got.Phase, got.Generation, got.Status, got.StoppedBy, root.Phase, root.Generation, root.Status, root.StoppedBy)
+	}
 }
 
 // This test fails on main and is kept failing on purpose.
