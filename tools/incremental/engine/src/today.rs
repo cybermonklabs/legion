@@ -1041,11 +1041,13 @@ impl Sources<'_> {
 
 /// How an answer of the engine's own is since a moment, `then` being the answer of its look, where `is_known` says that this
 /// answer was looked up at that moment and is the same now ([`World::since`]). The kernel answers a right from the mode,
-/// owner and access list of what it is about, not from its times, so somebody who writes to a file leaves its rights as
-/// they were: where its times moved, the right is looked at once more, and only another answer counts
-/// ([`World::right_since`]). Rights are asked of each unit's record, and of what the plug-in answers about them, and this
-/// is so for both, but for a right that is `late` ([`Today::late`]): the engine's look at it came after the plug-in's, so
-/// its answer says nothing of what the plug-in saw, and only the times count.
+/// owner and access list of what it is about, not from its times, so somebody who makes a name in a directory leaves its
+/// rights as they were: where its times moved, the right is looked at once more, and only another answer counts
+/// ([`World::right_since`]). Of a file, a time that moved counts: the engine's looks before and after the plug-in's give the
+/// same answer also where the right was there only while the plug-in looked, and a write after that leaves no other time.
+/// Rights are asked of each unit's record, and of what the plug-in answers about them, and this is so for both, but for a
+/// right that is `late` ([`Today::late`]): the engine's look at it came after the plug-in's, so its answer says nothing of
+/// what the plug-in saw, and only the times count.
 fn since_of(
     from: &Sources,
     question: &Question,

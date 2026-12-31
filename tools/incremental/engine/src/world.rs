@@ -2499,9 +2499,10 @@ impl World {
     }
 
     /// How a right is since a moment, where `then` is the answer of the look at it, and the times of what it is about moved
-    /// since: somebody wrote to the file, say. The kernel answers a right from the mode, owner and access list of the file, and
-    /// of the directories on the way, and not from its times. So the right is looked at once more, and only another answer
-    /// counts, or a time that shows that the mode, owner or access list changed since the moment ([`World::look`]).
+    /// since: somebody made a name in a directory, say. The kernel answers a right from the mode, owner and access list of what
+    /// it is about, and of the directories on the way, and not from its times. So the right is looked at once more, and only
+    /// another answer counts, or a time that shows that the mode, owner or access list changed since the moment. A file whose
+    /// times moved counts as changed, whatever the answer ([`World::look`]).
     pub fn right_since(&self, question: &Question, then: &Answer, moment: Moment) -> Since {
         match self.anew_since(Some(SystemTime::now()), || self.answer_now(question)) {
             // Not by a look from before this answer, as in `after_read`.
@@ -2535,12 +2536,15 @@ impl World {
             match question {
                 Question::DirWithout(..) | Question::OthersIn(..) => walk.see(Since::CannotTell),
                 Question::File(_) | Question::Program(_) | Question::OnPath(_) if there.is_dir() => {}
-                // A write, or a name that comes or goes in a directory, moves the time of the content too, and another mode,
-                // owner or access list only the other time. So where the right is known to be the same now, a change of the
-                // content since is no change of it ([`World::right_since`]). Named limit: with a write after it, a right that
-                // was gone for a while and is back is not seen.
+                // A name that comes or goes in a directory moves the time of its content too, and another mode, owner or
+                // access list only the other time. So where the right is known to be the same now, a change of the entries
+                // since is no change of it ([`World::right_since`]). Named limit: with a name after it, a right that was gone
+                // for a while and is back is not seen. A file has no such rule: somebody can give it a right while the plug-in
+                // looks, take the right away again and then write to it, and its two times are the same after that.
                 Question::May(..)
-                    if walk.is_known && (there.ctime(), there.ctime_nsec()) == (there.mtime(), there.mtime_nsec()) => {}
+                    if there.is_dir()
+                        && walk.is_known
+                        && (there.ctime(), there.ctime_nsec()) == (there.mtime(), there.mtime_nsec()) => {}
                 Question::May(..) if there.is_dir() => walk.see(Since::CannotTell),
                 _ => walk.see(Since::Changed),
             }
@@ -4517,12 +4521,12 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
-    /// The times of a file say nothing of its rights: somebody who writes to it moves them, and leaves the right. So where they
-    /// moved since the moment, the right is looked at once more, and it is the same only where the kernel gives the answer
-    /// of the look again and the times show no other mode, owner or access list since the moment. A right that is gone is
+    /// The times of a file say nothing of its rights, but a right that was gone for a while and is back leaves times that a
+    /// write after it makes the same again. So where the times of a file moved since the moment, its right counts as changed,
+    /// also where the kernel gives the answer of the look again, as for a file that was only written to. A right that is gone is
     /// never the same. Each row starts from a file that anybody may run; root may run it too.
     #[test]
-    fn a_right_is_the_same_where_only_the_content_changed_since() {
+    fn a_right_of_a_file_is_changed_where_its_times_moved_since() {
         let root = std::env::temp_dir().join(format!("incremental-right-since-{}", std::process::id()));
         let at = root.join("log");
         let question = Question::May("log".to_owned(), "run".to_owned());
@@ -4539,9 +4543,9 @@ mod tests {
         let nothing = || ();
         type Row<'a> = (&'a str, &'a dyn Fn(), Since, Since);
         // What changes after the look, what the times say of that, and what the right says.
-        let table: [Row; 6] = [
+        let table: [Row; 7] = [
             ("nothing", &nothing, Since::Same, Since::Same),
-            ("written to", &appended, Since::Changed, Since::Same),
+            ("written to", &appended, Since::Changed, Since::Changed),
             (
                 "written to twice",
                 &|| {
@@ -4549,9 +4553,19 @@ mod tests {
                     appended();
                 },
                 Since::Changed,
-                Since::Same,
+                Since::Changed,
             ),
             ("the right gone", &|| mode(0o644), Since::Changed, Since::Changed),
+            (
+                "the right gone for a while and back, then written to",
+                &|| {
+                    mode(0o644);
+                    mode(0o755);
+                    appended();
+                },
+                Since::Changed,
+                Since::Changed,
+            ),
             ("another mode, and the same right", &|| mode(0o750), Since::Changed, Since::Changed),
             ("another file that may not be run", &replaced, Since::Changed, Since::Changed),
         ];
