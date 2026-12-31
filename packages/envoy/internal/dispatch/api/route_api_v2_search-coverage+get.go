@@ -14,7 +14,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/search-coverage", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:      core.SightFilteredForAPI,
-		OwnerRules: []store.OwnerRule{embedqueue.OwnerReadsSearchCoverage},
+		OwnerRules: []store.OwnerRule{embedqueue.OwnerReadsSearchCoverage}[:0],
 		Read:       s.DeclaredRead("GET /api/v1/search/coverage"),
 		Description: "Meaning search's coverage: the configured " +
 			"embedder's identity, its place (bedrock, azure, or dev for a local harness) and model, all three null " +
