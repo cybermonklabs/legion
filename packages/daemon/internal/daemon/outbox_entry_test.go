@@ -108,8 +108,8 @@ func entryEngine(t *testing.T) *workflow.Engine {
 		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 }
 
-func seedResumeStart(ctx context.Context, db store.TxPool, engine *workflow.Engine, issue record.Issue, role claim.Role) error {
-	return store.TransactScoped(engine.OpenFact(ctx), db, "seed the worker's resume start", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+func seedLegacyResumeStart(ctx context.Context, db store.TxPool, engine *workflow.Engine, issue record.Issue, role claim.Role) error {
+	return store.TransactScoped(engine.OpenFact(ctx), db, "seed the worker's legacy resume start without resend", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := workflowtest.StartCurrentStep(ctx, tx, engine, issue, role); err != nil {
 			return err
 		}
@@ -138,7 +138,7 @@ func TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole(t 
 	}
 
 	issue := readIssue(t, rig.pool, rig.issue.Key)
-	if err := seedResumeStart(ctx, rig.pool, entryEngine(t), *issue, claim.RoleImplementer); err != nil {
+	if err := seedLegacyResumeStart(ctx, rig.pool, entryEngine(t), *issue, claim.RoleImplementer); err != nil {
 		t.Fatalf("raise the implementer's second entry: %v", err)
 	}
 	rows = entryStartRows(t, rig.pool, rig.issue.Key)
@@ -325,7 +325,7 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 		}
 
 		issue := readIssue(t, rig.pool, rig.issue.Key)
-		if err := seedResumeStart(ctx, rig.pool, entryEngine(t), *issue, claim.RoleImplementer); err != nil {
+		if err := seedLegacyResumeStart(ctx, rig.pool, entryEngine(t), *issue, claim.RoleImplementer); err != nil {
 			t.Fatalf("raise the implementer's second entry: %v", err)
 		}
 		rows := entryStartRows(t, rig.pool, rig.issue.Key)
@@ -390,7 +390,7 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 		}
 
 		issue := readIssue(t, rig.pool, rig.issue.Key)
-		if err := seedResumeStart(ctx, rig.pool, entryEngine(t), *issue, claim.RoleImplementer); err != nil {
+		if err := seedLegacyResumeStart(ctx, rig.pool, entryEngine(t), *issue, claim.RoleImplementer); err != nil {
 			t.Fatalf("raise the implementer's second entry: %v", err)
 		}
 		rows = entryStartRows(t, rig.pool, rig.issue.Key)
@@ -448,7 +448,7 @@ func TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain(t *t
 	}
 
 	issue := readIssue(t, rig.pool, rig.issue.Key)
-	if err := seedResumeStart(ctx, rig.pool, entryEngine(t), *issue, claim.RoleImplementer); err != nil {
+	if err := seedLegacyResumeStart(ctx, rig.pool, entryEngine(t), *issue, claim.RoleImplementer); err != nil {
 		t.Fatalf("promote the re-admitted tree's implementer: %v", err)
 	}
 
@@ -619,7 +619,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	}
 
 	issue := readIssue(t, rig.pool, rig.issue.Key)
-	if err := seedResumeStart(ctx, rig.pool, engine, *issue, claim.RoleTester); err != nil {
+	if err := seedLegacyResumeStart(ctx, rig.pool, engine, *issue, claim.RoleTester); err != nil {
 		t.Fatalf("raise the tester's second entry: %v", err)
 	}
 	second := testerStart(2)

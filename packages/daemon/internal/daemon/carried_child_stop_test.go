@@ -171,8 +171,8 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	if starts, err := startsAtTwo(false); err != nil || asked == 0 || starts != 0 {
 		t.Fatalf("the carry asked for %d reads of the carried child's tasks and queued %d starts of the implementer at generation 2, %v; want a read and no start: the read of its tasks starts its worker", asked, starts, err)
 	}
-	if err := seedResumeStart(ctx, pool, engine, *carried, claim.RoleImplementer); err != nil {
-		t.Fatalf("start the carried child's implementer from the read of its tasks: %v", err)
+	if err := seedLegacyResumeStart(ctx, pool, engine, *carried, claim.RoleImplementer); err != nil {
+		t.Fatalf("seed the carried child's implementer resume row: %v", err)
 	}
 	if starts, err := startsAtTwo(true); err != nil || starts != 1 {
 		t.Fatalf("the read of the carried child's tasks queued %d starts of the implementer at generation 2, %v; want one", starts, err)
