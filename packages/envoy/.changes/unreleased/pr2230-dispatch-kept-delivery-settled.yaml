@@ -20,7 +20,8 @@ body: |-
   notice names (`keep_for`), in hours where it is a whole number of hours ("for two hours") and in
   minutes otherwise ("for 90 minutes"), with counts up to thirteen in words, or "for one hour",
   the listener's default window, where the notice holds no `keep_for`. Where Dispatch does not know
-  the keep time - the notice names one no read takes, also an empty or null `keep_for`, or the end
+  the keep time - the notice names one no read takes, also an empty or null `keep_for` or one that
+  is no string (such as a number), or the end
   was recorded before Dispatch recorded keep times - the error names none: "The listener deferred the message. No live session was the
   holder of role:<token> before the message expired." A cause Dispatch does not know reads as
   such an end. Every other cause keeps its own text, which names no keep time: the role's live

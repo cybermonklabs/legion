@@ -214,12 +214,14 @@ func TestEachKeptCopyNoticeEncodesToTheKeysItsReaderDecodes(t *testing.T) {
 		`{"event_id":"evt_forwarded","source_event_id":"`+post+`","role":"reviewer","session":"ses_holder","dedupe_key":"publish.k1","sequence":43,"kept_at":1700000000000,"forwarded_at":1700000060000}`)
 }
 
-// A listener of another release can write an expiry notice's keep_for empty or null, though this
-// release's encoding omits an empty one. KeepFor reads both as "", as it reads a notice that holds
-// no keep_for, so the notice tells them apart (NamesKeepFor): only a notice that holds no keep_for
-// was kept for the listener's default window. A keep_for that is no string is refused, as before,
-// and a notice this release encodes with no keep time holds none. With KeepFor alone deciding, the
-// empty and the null keep_for read as none.
+// A listener of another release can write an expiry notice's keep_for empty, null or as no string,
+// though this release's encoding omits an empty one and writes a string. KeepFor reads each as "",
+// as it reads a notice that holds no keep_for, so the notice tells them apart (NamesKeepFor): only
+// a notice that holds no keep_for was kept for the listener's default window. A keep_for that is no
+// string names no keep time, and its notice still decodes, so its copy's end is recorded with the
+// keep time unknown; an error of another key is still answered. A notice this release encodes with
+// no keep time holds none. With KeepFor alone deciding, the empty and the null keep_for read as
+// none, and with a keep_for that is no string refused, its notice decodes to an error.
 func TestAnExpiryNoticeTellsAnEmptyOrNullKeepForFromNone(t *testing.T) {
 	t.Parallel()
 	const head = `{"event_id":"evt_expired","source_event_id":"7","role":"reviewer","attempt":1,"dedupe_key":"dispatch-7","sequence":3,"kept_at":1,"dropped_at":2`
@@ -232,6 +234,8 @@ func TestAnExpiryNoticeTellsAnEmptyOrNullKeepForFromNone(t *testing.T) {
 		{"no keep_for", `}`, "", false},
 		{"an empty keep_for", `,"keep_for":""}`, "", true},
 		{"a null keep_for", `,"keep_for":null}`, "", true},
+		{"a keep_for of 7200, a number", `,"keep_for":7200}`, "", true},
+		{"a keep_for that is a list", `,"keep_for":["2h0m0s"]}`, "", true},
 		{"a keep_for of two hours", `,"keep_for":"2h0m0s"}`, "2h0m0s", true},
 	} {
 		var notice KeptCopyExpiry
@@ -243,9 +247,13 @@ func TestAnExpiryNoticeTellsAnEmptyOrNullKeepForFromNone(t *testing.T) {
 				tc.name, notice, notice.NamesKeepFor(), tc.keepFor, tc.named)
 		}
 	}
-	var refused KeptCopyExpiry
-	if err := json.Unmarshal([]byte(head+`,"keep_for":7200}`), &refused); err == nil {
-		t.Errorf("a keep_for that is no string decodes as %+v with no error, want an error", refused)
+	// A key repeated in a JSON object is decoded in its last place, so each tail's key of the wrong
+	// type is the one decoded.
+	for _, tail := range []string{`,"attempt":"two"}`, `,"attempt":"two","keep_for":7200}`, `,"keep_for":"2h0m0s","sequence":"three"}`} {
+		var refused KeptCopyExpiry
+		if err := json.Unmarshal([]byte(head+tail), &refused); err == nil {
+			t.Errorf("a notice whose other key has the wrong type, %s, decodes as %+v with no error, want an error", head+tail, refused)
+		}
 	}
 	encoded, err := json.Marshal(KeptCopyExpiry{NoticedCopy: NoticedCopy{Role: "reviewer", Sequence: 3}, Attempt: 1})
 	if err != nil {

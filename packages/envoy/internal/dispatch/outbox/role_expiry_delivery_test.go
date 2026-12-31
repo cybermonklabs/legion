@@ -1204,12 +1204,14 @@ func TestTheBoundsOnAKeptNoticesIdentitiesAreTheLongestEnvoyMints(t *testing.T) 
 	}
 }
 
-// A listener of another release can write an expiry notice's keep_for empty or null, though this
-// release's encoding omits an empty one. Only a notice that holds no keep_for was kept for the
-// listener's default window of one hour: an empty or a null keep_for names no keep time that a read
-// takes, so its copy's keep time is recorded as unknown (store.KeptDeliveryUnknown) and its
-// attempts' error names no keep time. With an empty keep_for read as none, the empty and the null
-// rows are worded "for one hour" and record 1h0m0s.
+// A listener of another release can write an expiry notice's keep_for empty, null or as no string,
+// though this release's encoding omits an empty one and writes a string. Only a notice that holds
+// no keep_for was kept for the listener's default window of one hour: an empty, a null, or a
+// keep_for that is no string (a number of seconds, a list) names no keep time that a read takes,
+// so its copy's keep time is recorded as unknown (store.KeptDeliveryUnknown) and its attempts'
+// error names no keep time. With an empty keep_for read as none, the empty and the null rows are
+// worded "for one hour" and record 1h0m0s; with a keep_for that is no string refused at its
+// decode, the notice is passed over and its attempts stay queued.
 func TestAnExpiryNoticeWhoseKeepForIsEmptyOrNullIsWordedWithNoKeepTime(t *testing.T) {
 	for _, kind := range keptDeliveryKinds {
 		role := "kept-delivery-empty-keep-" + kind.post
@@ -1223,6 +1225,8 @@ func TestAnExpiryNoticeWhoseKeepForIsEmptyOrNullIsWordedWithNoKeepTime(t *testin
 			{"no keep_for", "", hourEndedFailure(role), "1h0m0s"},
 			{"an empty keep_for", `""`, unknownKeepEndedFailure(role), store.KeptDeliveryUnknown},
 			{"a null keep_for", `null`, unknownKeepEndedFailure(role), store.KeptDeliveryUnknown},
+			{"a keep_for of 7200, a number", `7200`, unknownKeepEndedFailure(role), store.KeptDeliveryUnknown},
+			{"a keep_for that is a list", `["2h0m0s"]`, unknownKeepEndedFailure(role), store.KeptDeliveryUnknown},
 		} {
 			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
 				rig := newRoleRig(t)

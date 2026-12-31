@@ -284,22 +284,25 @@ type KeptCopyExpiry struct {
 	Cause              string `json:"cause,omitempty"`
 	Mode               string `json:"mode,omitempty"`
 	KeepFor            string `json:"keep_for,omitempty"`
-	// keepForEmpty is whether the decoded notice holds a keep_for that is empty or null, which
-	// KeepFor alone does not tell from a notice that holds no keep_for (NamesKeepFor).
-	keepForEmpty bool
+	// keepForUnread is whether the decoded notice holds a keep_for that names no keep time: one
+	// that is empty, null, or no string, which KeepFor alone does not tell from a notice that holds
+	// no keep_for (NamesKeepFor).
+	keepForUnread bool
 }
 
-// NamesKeepFor answers whether the notice holds a keep_for, also an empty one or null. Only a
-// notice that holds none was kept for the listener's default window. An empty or a null keep_for
-// names no keep time that ParseKeepFor reads.
+// NamesKeepFor answers whether the notice holds a keep_for, also an empty one, null, or one that is
+// no string. Only a notice that holds none was kept for the listener's default window. Such a
+// keep_for names no keep time that ParseKeepFor reads.
 func (n KeptCopyExpiry) NamesKeepFor() bool {
-	return n.KeepFor != "" || n.keepForEmpty
+	return n.KeepFor != "" || n.keepForUnread
 }
 
 // UnmarshalJSON decodes the notice's keys as encoding/json does, and records whether a keep_for
-// that it holds is empty or null (NamesKeepFor). A listener of another release can write such a
-// keep_for. This release's encoding omits an empty one, so a notice that it encodes decodes as it
-// was.
+// that it holds is empty, null, or no string (NamesKeepFor). A listener of another release can
+// write such a keep_for. A keep_for that is no string, such as a number of seconds, decodes as
+// one that names no keep time, not as an error: the notice's other keys still name its copy, and
+// the copy's keep time is then unknown. An error of another key is answered. This release's
+// encoding omits an empty keep_for, so a notice that it encodes decodes as it was.
 func (n *KeptCopyExpiry) UnmarshalJSON(data []byte) error {
 	type keys KeptCopyExpiry
 	var decoded struct {
@@ -311,10 +314,10 @@ func (n *KeptCopyExpiry) UnmarshalJSON(data []byte) error {
 	if decoded.KeepFor == nil {
 		return err
 	}
-	if keepErr := json.Unmarshal(decoded.KeepFor, &n.KeepFor); err == nil {
-		err = keepErr
+	if json.Unmarshal(decoded.KeepFor, &n.KeepFor) != nil {
+		n.KeepFor = ""
 	}
-	n.keepForEmpty = n.KeepFor == ""
+	n.keepForUnread = n.KeepFor == ""
 	return err
 }
 

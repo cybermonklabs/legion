@@ -609,7 +609,7 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 //   - The keep time is the duration the notice names, as time.Duration.String gives it; 1h0m0s,
 //     the listener's default window (roleholder.KeptRoleWindow), where the notice holds no keep_for
 //     (bus.KeptCopyExpiry.NamesKeepFor); and store.KeptDeliveryUnknown where bus.ParseKeepFor does
-//     not read the keep_for it holds, also an empty one or null.
+//     not read the keep_for it holds, also an empty one, null, or one that is no string.
 //   - The cause is the one the notice names where it is one the listener sends (listenerwire's
 //     KeptExpiryCause values); "" where it names none, which store.RecordKeptDeliveryExpiry records
 //     as expired; and store.KeptDeliveryUnknown otherwise, which model.KeptDeliveryFailure and
