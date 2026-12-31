@@ -495,7 +495,7 @@ func TestAnchorRefreshPublishesOnlyAfterCommitAndRollsBackTogether(t *testing.T)
 			defer func() { _ = tx.Rollback(ctx) }()
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
-			if err := service.refreshAnchors(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
+			if err := service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, "", false, true); err != nil {
 				t.Fatalf("queue refresh: %v", err)
 			}
 			prefixCallbacks := 0
@@ -614,7 +614,7 @@ func TestPendingAnchorEventsAreBuiltAtTheirQueuedWriteStep(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("queue predecessor: %v", err)
 	}
-	if err := service.refreshAnchors(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
+	if err := service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, "", false, true); err != nil {
 		t.Fatalf("queue refresh: %v", err)
 	}
 	if err := ledger.Queue(func(*store.WriteBatch) error {
@@ -674,7 +674,7 @@ func TestPendingAnchorBuilderFailureKeepsTheExecutedEventPrefix(t *testing.T) {
 			}, nil
 		},
 	})
-	if err := service.refreshAnchors(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
+	if err := service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, "", false, true); err != nil {
 		t.Fatalf("queue refresh: %v", err)
 	}
 	if err := ledger.writes.Send(ctx); err != error(refused) {
@@ -730,7 +730,7 @@ func TestARefreshRefusesAPendingAnchorOfAnUnknownWriteMode(t *testing.T) {
 		ID: id, Kind: MarkComment, Open: true, Writes: RefreshWrites(3),
 		Anchor: model.Anchor{ArtifactID: artifactID, MarkID: "missing-mark", Quote: "brown", Version: 1},
 	})
-	err = service.refreshAnchors(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, "")
+	err = service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, "", false, true)
 	if err == nil || !strings.Contains(err.Error(), "unknown refresh write mode 3") {
 		t.Fatalf("refresh error = %v, want the refusal of write mode 3", err)
 	}
@@ -1071,7 +1071,7 @@ func TestAnAskThatMovesTwoTimesInOneTransactionRecordsEachMove(t *testing.T) {
 			}
 			joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
 				for _, tree := range row.moves {
-					if err := service.refreshAnchors(ctx, tx, artifactID, tree, model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
+					if err := service.refreshAnchorsOf(ctx, tx, artifactID, tree, model.Actor{Kind: "user", ID: "alice"}, "", false, true); err != nil {
 						return err
 					}
 				}

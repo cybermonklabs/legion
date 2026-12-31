@@ -26,6 +26,7 @@ import {
   inputRows,
   type RelayedFrame,
   type Rollout,
+  type ToolAnswer,
   toolCallRow,
   toolResultRow,
   turnEnded,
@@ -42,6 +43,9 @@ const SEND = "019c0000-0000-7000-8000-000000000001"
 const ROLE = "team.keeper"
 
 type Conversation = ReturnType<typeof openConversation>
+
+const toolJson = ({ content }: NonNullable<ToolAnswer["result"]>): unknown =>
+  JSON.parse(content[0]?.text ?? "")
 
 const servesOnly = (run: Conversation, one: string, other: string) => (): boolean =>
   run.subscribed(one) && !run.subscribed(other)
@@ -310,6 +314,85 @@ test("the Envoy tools of a thread that Codex does not serve now send nothing, an
   await run.until("the next session alone to be registered", servesOnly(run, NEXT, FIRST))
   expect((await send()).error).toBeUndefined()
   expect(run.sends).toEqual([{ from: NEXT, to: "ses_peer", message: "from the next one" }])
+})
+
+test("a topic that a session asked for by its own name stays when it removes the wide form, also through restarts", async () => {
+  const topic = "notifications.team.deploys"
+  const wide = `${topic}.>`
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  const removal = async (named: string): Promise<unknown> =>
+    toolJson(await run.callTool("envoy_unsubscribe", { topics: [named] }))
+  const post = (name: string): Promise<Fate> =>
+    sentUntilTaken(run, { ...run.mail(`evt-${name}`, `words ${name}`, topic), subject: topic })
+  const restart = async (): Promise<void> => {
+    await run.kill()
+    await run.start(first)
+  }
+
+  await run.start(first)
+  await run.callTool("envoy_subscribe", { topics: [topic] })
+  await run.callTool("envoy_subscribe", { topics: [wide] })
+  await restart()
+  expect(await removal(wide)).toEqual({ removed: [wide], kept: [] })
+  await restart()
+  expect(await post("kept")).toBe("queued")
+  expect(await shows(run, first)).toContain("words kept")
+  expect(await removal(topic)).toEqual({ removed: [topic], kept: [] })
+  expect(await post("left")).toBe("done")
+
+  await run.callTool("envoy_subscribe", { topics: [wide] })
+  await restart()
+  expect(await removal(wide)).toEqual({ removed: [topic, wide], kept: [] })
+
+  await run.callTool("envoy_subscribe", { topics: [wide] })
+  await run.callTool("envoy_subscribe", { topics: [topic] })
+  await restart()
+  expect(await removal(wide)).toEqual({ removed: [wide], kept: [] })
+  await restart()
+  expect(await post("again")).toBe("queued")
+  expect(await shows(run, first)).toContain("words again")
+  expect(await removal(topic)).toEqual({ removed: [topic], kept: [] })
+  const own = legacyAgentSubject(FIRST)
+  expect(run.removals).toEqual([
+    { topics: [wide], left: [own, topic] },
+    { topics: [topic], left: [own] },
+    { topics: [topic, wide], left: [own] },
+    { topics: [wide], left: [own, topic] },
+    { topics: [topic], left: [own] },
+  ])
+})
+
+test("a person's removal of a wide form alone leaves a topic that the session asked for by its own name", async () => {
+  const topic = "notifications.dispatch.issue.CORE-2"
+  const wide = `${topic}.>`
+  const spellings = [wide, "notifications.dispatch.issue.CORE.CORE-2.>"]
+  const run = openConversation(FIRST)
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  await run.callTool("envoy_subscribe", { topics: [topic, wide] })
+
+  const by = { kind: "user", id: "alice" }
+  const own = legacyAgentSubject(FIRST)
+  const removal = JSON.stringify({
+    event_id: "evt-removal",
+    source: "dispatch",
+    topic: own,
+    issued_at: Date.now(),
+    payload_summary: "subscription removed",
+    payload: JSON.stringify({
+      issue_key: "CORE-2",
+      type: "subscription.removed",
+      actor: by,
+      payload: { session_id: FIRST, by, topics: [wide] },
+    }),
+  })
+  await sentUntilTaken(run, { subject: own, payload: removal })
+  await run.until("the removal at the listener", () => run.removals.length > 0)
+  expect(run.removals).toEqual([{ topics: spellings, left: [own, topic] }])
+  expect(toolJson(await run.callTool("envoy_unsubscribe", {}))).toMatchObject({
+    removed: [topic],
+  })
 })
 
 async function startWithRole(run: Conversation, journal: Rollout): Promise<void> {
