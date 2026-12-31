@@ -132,8 +132,9 @@ Before you delete or recreate `ENVOY_CI_COPIES`, and when you see that line, fol
 
 Follow `notifications.github.<owner>.<repo>.ci.>` explicitly to receive these events; an ordinary repository wildcard receives neither the copy nor the receipt.
 The webhook listener writes session references and receipts only when a registered `ci` subscription matches the delivery. The subscription still matches while its session is disconnected.
-A session follows a single notification stream: its listener resolves the stored reference to the available body or marker on the existing topic, then delivers the body-free receipt.
-If the body or marker has expired, a session that already followed the receipt when the message was stored, as `ci.>` does, receives the receipt alone.
+A session follows a single notification stream: its listener delivers the body-free receipt, then resolves the stored reference to the available body or marker on the existing topic.
+If the body or marker has expired, a session that already followed the receipt when it was stored, as `ci.>` does, receives the receipt alone.
+While the listener holds no record of such a session, as when its store of session records is not open, the session can get both.
 Any other session receives the message without its body: one that follows only `ci.<event>.>` or one exact topic, one whose `ci.>` is newer than the message, and one that follows `ci.>` under a repository's former name, since the receipt goes out under the current name alone.
 Its payload then has `body_omitted` and no `body_bytes`, and its `event_id`, `source_event_id` and deduplication key are those of the whole message.
 Each is kept for up to 72 hours, and a session that has not received it by then is told that messages may be missing.
@@ -1132,6 +1133,9 @@ An edge listener runs the retry by name in its ordinary single-pod holder work, 
 A shared listener without a lease still runs the sweep passes and installs the observers.
 A consumer that no delete of the listener's reaches goes at the server's inactive threshold, which
 records no resume point: only the listener's own delete records one.
+A session that comes back after that is given a new consumer that starts no later than the oldest
+old message that the listener has on record as unanswered and that the stream still holds. So it is
+handed that message, and is told that messages may be missing only for those that are gone.
 What outlives the consumer is the place in the stream the session had reached: before each delete
 the listener records that place on a lane of the stream
 only it reads, `notifications.envoy.resume.<session_id>`, which the stream keeps for its 72 hours,
@@ -1233,7 +1237,30 @@ selector, so without it an `unresponsive` session is a `404` that still names th
 `GET /v1/sessions?ids=<id>,<id>` lists only the named sessions, in the same rows and under the
 same selector, and leaves out an id that names no session it would list. It takes at most 200
 distinct ids (`listenerwire.MaxSessionQueryIDs`), and refuses more with `400` naming the bound and
-`ids`, and a request that sends `ids` more than once with `400` naming `ids`.
+`ids`, and a request that sends `ids` more than once with `400` naming `ids`. An `ids` whose escape
+does not decode is dropped as if it were not sent, so it does not count as a second `ids`.
+`dir` and `title` keep a session whose directory or title holds the value, and `machine` one whose
+`host` or `machine_id` is the value. `subagents=false` leaves out a session whose title ends
+`(@<name> subagent)`, `untitled=false` one with no title, and `exclude_ids=<id>,<id>` the sessions
+it names, such as the caller's own; `subagents` and `untitled` take only `true` or `false`, and
+`exclude_ids` takes the bounds of `ids`. A request that sends `machine`, `subagents`, `untitled`,
+`exclude_ids` or `limit` more than once, or one of them with an escape that does not decode or that
+a semicolon that is not escaped joins to another pair (`title=a;limit=5` is `400` naming `limit`),
+is `400` naming the key, and a query of more than 10,000 parameters is `400`. `machine`, `subagents`,
+`untitled` and `exclude_ids` apply after the caller's own view and the hold on private projects, so
+what they keep or leave out tells nothing of a session the caller may not see; `ids`, `dir` and
+`title` apply before that hold.
+`listenerwire.SessionsQuery` holds these keys for a Go client.
+
+Without `limit`, the answer is one array of every session the selectors keep, in the order of the
+session's id, cut from one read of the listener's session copy: each session comes once, however
+sessions register, leave or change meanwhile. `limit=<n>`, from 1 to 1000
+(`listenerwire.MaxSessionPageLimit`), answers the first n of those sessions, cut after every
+selector, the caller's own view and the hold on private projects have applied, in the same array,
+and the header `Envoy-Total`: how many sessions those kept. An answer holds every session the
+selectors keep when it has no `limit`, or when its `Envoy-Total` equals its row count. No answer
+continues another: there is no next link and no token. An empty, malformed or out-of-range `limit`
+is `400` naming `limit`.
 Besides each session's id, title, directory, topics and roles, each answer carries the
 session's `state` and its `last_seen`, and the plugin the
 session registered through, which every registration sends:

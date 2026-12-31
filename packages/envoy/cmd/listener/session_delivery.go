@@ -59,6 +59,7 @@ type sessionDeliveryOutcome struct {
 	answer        *listenerwire.DeliveryAnswer
 	epoch         string
 	consumerStart uint64
+	consumerMade  time.Time
 	ackFloor      uint64
 	heard         uint64
 	streamFirst   uint64
@@ -173,21 +174,44 @@ type sessionDelivery struct {
 	kept      map[string]keptCreate
 }
 
-// admitHeld records the admission of r, sessionID's registration or role-claim refresh, that an
-// edge listener's relay holds the session's frames to: the projects of its broker token
-// (edgeAdmissions.admit), so its relay holds its frames to those projects and relays nothing to a
-// session it admitted none of. A registration and a role-claim refresh each record the admission
-// of their own token so the relay they start here has it before the session's next registration.
-// It records nothing on every other listener, whose relay reads the session's replicated entry
-// (privateCheckedWithholds), and nothing for a nil delivery (a listener built without one). The caller
-// calls stored once r has written the session's entry or never will.
-func (d *sessionDelivery) admitHeld(r *http.Request, sessionID string) (stored func()) {
-	if d != nil {
-		if projects, held := heldProjects(r); held {
-			return d.admissions.admitUnstored(sessionID, projects)
+func (d *listenerDeps) admitHeld(r *http.Request, sessionID string) (ended func()) {
+	projects, held := heldProjects(r)
+	if !held || d.consumers == nil {
+		return func() {}
+	}
+	registered := d.consumers.admissions.admitUnstored(sessionID, projects)
+	return func() {
+		registered()
+		if d.consumers.admissions.admitClaimedMeanwhile(sessionID, func(projects []string) (uint64, bool) { return d.storedWith(sessionID, projects) }) {
+			d.consumers.resumeHeld(r, sessionID)
 		}
 	}
-	return func() {}
+}
+
+func (d *listenerDeps) admitStored(r *http.Request, sessionID string) {
+	if projects, revision, stored := d.storedAsHeld(r, sessionID); stored {
+		d.consumers.admissions.admitAt(sessionID, projects, revision)
+	}
+}
+
+func (d *listenerDeps) admitClaimant(r *http.Request, sessionID string, landed bool) {
+	if projects, revision, stored := d.storedAsHeld(r, sessionID); stored {
+		d.consumers.admissions.admitClaim(sessionID, projects, revision, landed)
+	}
+}
+
+func (d *listenerDeps) storedAsHeld(r *http.Request, sessionID string) (projects []string, revision uint64, stored bool) {
+	projects, held := heldProjects(r)
+	if !held || d.consumers == nil {
+		return nil, 0, false
+	}
+	revision, stored = d.storedWith(sessionID, projects)
+	return projects, revision, stored
+}
+
+func (d *listenerDeps) storedWith(sessionID string, projects []string) (revision uint64, stored bool) {
+	entry, revision, found := d.sessions.CachedWithRevision(sessionID)
+	return revision, found && sameProjects(entry.TokenProjects().Received(), projects)
 }
 
 func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
@@ -532,7 +556,8 @@ const (
 // first message the stream holds for the session (bus.SessionConsumers.Ensure). The start this
 // passes is a caller's start to that call, so a create lowers it to the floor the session's
 // resume record holds plus one when that is lower and that resume record names the stream's
-// identity, and clamps a start past the sequence after the stream's last to the stream's first
+// identity, or without such a record to the oldest stored message that the session is owed, and
+// clamps a start past the sequence after the stream's last to the stream's first
 // sequence, so a start an earlier build or a restored stream left on the session's entry past
 // the stream's end creates no consumer past it.
 //
@@ -690,7 +715,9 @@ func versionPart(version string, i int) (int, bool) {
 // this stream. Without that record, a session whose stored row was stopped starts at the stream's
 // first sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message
 // the stream holds on one of the session's own subjects, or at the stream's end if it holds none
-// (bus.SessionConsumers.Ensure).
+// (bus.SessionConsumers.Ensure). Without that record, each of these starts, a resume point's
+// included, is lowered to the oldest stored message that the session is owed
+// (bus.SessionConsumers.SetOwed).
 // A resume point of the stream's identity whose seq is above the stream's last sequence is
 // answered gap: true wherever its consumer starts - clamped to the stream's first sequence
 // (bus.SessionConsumerStart.Clamped), lowered to the resume record's floor, or where the consumer
@@ -824,7 +851,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			startSeq++
 		}
 		point := session.ToldResumePoint{StreamID: streamID, Seq: *resume.Seq}
-		if relays.frontGap(body.SessionID, streamID, *resume.Seq, firstSeq, confirmedGap(body)) && !relays.frontTold(body, point, told) {
+		if relays.frontGap(body.SessionID, streamID, *resume.Seq, firstSeq, confirmedGap(body)) && !relays.frontTold(body, point, firstSeq, told) {
 			toldResume = &point
 		}
 	}
@@ -938,6 +965,7 @@ func (m *sessionDelivery) consumerAnswer(sessionID, streamID, epoch string, star
 		},
 		epoch:         epoch,
 		consumerStart: start.StartSeq,
+		consumerMade:  start.CreatedAt,
 		ackFloor:      start.AckFloor,
 		heard:         m.mark(),
 		creating:      creating,
@@ -1626,9 +1654,6 @@ func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut
 	filter, leftOut := sessionFilterUnexpanded(sessionID, topics)
 	expanded := make([]string, 0, len(filter))
 	for _, topic := range filter {
-		if private, ok := contracts.PrivateRecordFilter(topic); ok {
-			expanded = append(expanded, private)
-		}
 		if !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			expanded = append(expanded, topic)
 			continue
