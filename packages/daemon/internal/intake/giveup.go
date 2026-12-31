@@ -63,6 +63,49 @@ func retryDelay(delivered uint64, spec ConsumerSpec, err error) (delay time.Dura
 	return delay, false
 }
 
+// issueReturnDelayCap bounds the wait of an event returned because its issue could not be
+// reconciled: some of those waits end only when the event comes back.
+const issueReturnDelayCap = 30 * time.Second
+
+// issueReturnWarnEvery paces the warning that a returned event repeats for its issue.
+const issueReturnWarnEvery = time.Minute
+
+func issueReturnDelay(delivered uint64, spec ConsumerSpec) time.Duration {
+	spec.NakDelayCap = min(spec.NakDelayCap, issueReturnDelayCap)
+	if spec.NakDelayCap <= 0 {
+		spec.NakDelayCap = issueReturnDelayCap
+	}
+	return nakDelay(max(delivered, 1), spec)
+}
+
+type issueWarnings struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+// level is Warn for an issue's first returned event and at most once each issueReturnWarnEvery
+// after it, and Debug between.
+func (w *issueWarnings) level(issue string, now time.Time) slog.Level {
+	if w == nil {
+		return slog.LevelWarn
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if at, seen := w.last[issue]; seen && now.Sub(at) < issueReturnWarnEvery {
+		return slog.LevelDebug
+	}
+	if w.last == nil {
+		w.last = make(map[string]time.Time)
+	}
+	for key, at := range w.last {
+		if now.Sub(at) >= issueReturnWarnEvery {
+			delete(w.last, key)
+		}
+	}
+	w.last[issue] = now
+	return slog.LevelWarn
+}
+
 func giveUpDue(delivered uint64, firstFailed, now time.Time, spec ConsumerSpec) bool {
 	return delivered >= uint64(spec.GiveUpDeliveries) && now.Sub(firstFailed) >= spec.GiveUpAfter
 }
@@ -136,6 +179,7 @@ type consumerRun struct {
 	remade  *remadeFailures
 	applied *appliedEvents
 	placed  *time.Time
+	warned  *issueWarnings
 }
 
 func logicalConsumer(metadata *jetstream.MsgMetadata) string {
