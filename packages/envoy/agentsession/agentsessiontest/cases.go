@@ -387,10 +387,14 @@ func Cases() []Case {
 			WantUnknownIdentity: true,
 			WantHarness:         agentsession.ClaudeCode,
 		},
-		jobCase("memory-experiment-job"),
-		jobCase("trial-measurement-job"),
-		jobCase("staging-run-evidence"),
 		jobCase("image-check"),
+		jobCase("made-up-name-7"),
+		{
+			Name:       "a person's terminal with a made-up DISPATCH_SESSION_ID: no session",
+			Env:        map[string]string{"DISPATCH_SESSION_ID": "made-up-name-7"},
+			Processes:  Terminal,
+			WantReason: []string{"DISPATCH_SESSION_ID"},
+		},
 		{
 			Name:                "a name in ENVOY_SESSION_ID that is not a session id names no session",
 			Env:                 map[string]string{"ENVOY_SESSION_ID": "claude-qa"},
