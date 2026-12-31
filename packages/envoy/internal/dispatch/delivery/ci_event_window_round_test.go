@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -144,6 +145,98 @@ func TestAViewThatIsTakenBackComesInALaterRound(t *testing.T) {
 	}
 	noted(0)
 	wantViews(t, ctx, pool, 3, 7, 8, 9)
+}
+
+// An event that comes between the read and the write of each round keeps a head's view away, so the
+// worker reads a head alone once it was refused and has waited for windowViewsAloneAfter.
+// Mutant: no head is read alone (the busy head has no view at the end).
+func TestAHeadThatEachRoundRefusesIsReadAlone(t *testing.T) {
+	t.Parallel()
+	pool, ctx := storetest.Open(t).Pool, t.Context()
+	window, heads := seedRound(t, ctx, pool)
+	busy, others := heads[0], heads[1:]
+	writer := cieventstest.New(t, pool)
+	var views *windowViews
+	var since time.Time
+	var rounds, lateRounds, viewedBetween atomic.Int64
+	waits := func() (busyWaits bool, together int) {
+		views.mu.Lock()
+		defer views.mu.Unlock()
+		for _, head := range views.noted {
+			if head.writing {
+				together++
+			}
+		}
+		return views.noted[busy] != nil, together
+	}
+	const viewed = `select coalesce(array_agg(number order by number), '{}') from pull_request_event_window_checks
+		where ci_window_evidence_current(repo, head_sha, settlement)`
+	window.ReadClock = func() time.Time {
+		if busyWaits, together := waits(); busyWaits && together > 1 {
+			round := rounds.Add(1)
+			if time.Since(since) > windowViewsAloneAfter {
+				lateRounds.Add(1)
+			}
+			var numbers []int
+			if err := pool.QueryRow(ctx, viewed).Scan(&numbers); err != nil {
+				t.Error(err)
+			}
+			if slices.Equal(numbers, []int{8, 9}) {
+				viewedBetween.Add(1)
+			}
+			writer.Head(cieventstest.Run{Repo: viewsRepo, SHA: busy.SHA, Name: "ci-ok", ID: 1007, SuiteID: 2007,
+				Conclusion: "success", CompletedAt: roundEnded.Add(time.Duration(round) * time.Second)})
+			views.note(others, time.Now())
+		}
+		return time.Now()
+	}
+	views = newWindowViews(window, pool, slog.New(slog.DiscardHandler), metrics.New())
+	since = time.Now()
+	views.note(heads, since)
+	running, stop := context.WithCancel(ctx)
+	ended := make(chan struct{})
+	go func() { defer close(ended); views.run(running) }()
+	defer func() { stop(); testwait.Receive(t, "the worker of the views to stop", ended) }()
+	testwait.Until(t, "the busy head to get its view, or ten rounds after it may be read alone", func() (int64, bool) {
+		busyWaits, _ := waits()
+		return lateRounds.Load(), !busyWaits || lateRounds.Load() >= 10
+	})
+	var numbers []int
+	if err := pool.QueryRow(ctx, viewed).Scan(&numbers); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(numbers, []int{7, 8, 9}) {
+		t.Errorf("after %d rounds that refused #7, the views of %v are stored, want those of #7, #8 and #9", rounds.Load(), numbers)
+	}
+	if late := lateRounds.Load(); late > 1 {
+		t.Errorf("%d rounds came after #7 had waited %v, want at most one before it is read alone", late, windowViewsAloneAfter)
+	}
+	if rounds.Load() < 3 || viewedBetween.Load() < rounds.Load()-1 {
+		t.Errorf("#8 and #9 alone had their views in %d of the %d rounds that refused #7, want it in each but the first", viewedBetween.Load(), rounds.Load())
+	}
+}
+
+// Only the oldest head that a round refused is read alone, and none that is young, not refused or put off.
+// Mutant: the age is not read (the young head is taken).
+func TestOneRefusedHeadIsReadAloneAfterARound(t *testing.T) {
+	t.Parallel()
+	views, now := newWindowViews(CIWindow{}, nil, slog.New(slog.DiscardHandler), metrics.New()), time.Now()
+	ref := func(sha string) cievents.HeadRef { return cievents.HeadRef{Repo: viewsRepo, SHA: sha} }
+	old := now.Add(-2 * windowViewsAloneAfter)
+	views.noted = map[cievents.HeadRef]*notedHead{
+		ref("put off"):     {since: old.Add(-2 * time.Second), refused: true, after: now.Add(time.Second)},
+		ref("not refused"): {since: old.Add(-time.Second)},
+		ref("oldest"):      {since: old, refused: true},
+		ref("second"):      {since: old.Add(time.Millisecond), refused: true},
+	}
+	young := map[cievents.HeadRef]*notedHead{ref("young"): {since: now.Add(-windowViewsAloneAfter), refused: true}}
+	if heads := views.takeRefused(now); !slices.Equal(heads, []cievents.HeadRef{ref("oldest")}) {
+		t.Errorf("%v is read alone, want the oldest refused head", heads)
+	}
+	views.noted = young
+	if heads := views.takeRefused(now); len(heads) != 0 {
+		t.Errorf("%v is read alone after %v, want none", heads, windowViewsAloneAfter)
+	}
 }
 
 // A round that does not commit stores no view and leaves an error for each head, so each stays noted.

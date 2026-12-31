@@ -922,6 +922,9 @@ The four share one module, which pins their dependency versions, and one image; 
   So only the first view of a round waits for a lock as long as it takes.
   A later view gives way after 10 ms: the round commits what it has, and that view is the first of the next round.
   PostgreSQL also looks for a deadlock from the side of a write that has waited `deadlock_timeout` for a row of the round, and would end that write if the round waited too at that moment, so a round older than half of that time takes no further lock.
+  An event of a head between the read and the write of a round refuses its view, so a head with many events could lose each round.
+  After each round the worker therefore takes the oldest head that was refused and has waited more than 2 seconds (`windowViewsAloneAfter`), and reads and writes it alone, because one head is read faster than 20.
+  It takes no lock on the head before the read, because the intake would wait for it.
   The deferred trigger of a view's cause locks its pull request's facts, so the round runs it with its view and not at the commit, where it would wait while the round holds every row.
   A view that is behind its record permits no merge, because `pull_request_serving_window_checks` shows a view only while its `ci_head_evidence` generation is the record's.
   The noted heads are in memory only, so each bind of `dispatch-ci` reads the open heads whose view is behind and notes them.

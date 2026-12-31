@@ -19,6 +19,7 @@ import (
 
 const (
 	windowViewsAtOnce     = 20
+	windowViewsAloneAfter = 2 * time.Second
 	windowViewsFirstRetry = time.Second
 	windowViewsLastRetry  = 30 * time.Second
 	findBehindTimeout     = 30 * time.Second
@@ -40,6 +41,7 @@ type notedHead struct {
 	since   time.Time
 	again   time.Time
 	writing bool
+	refused bool
 	after   time.Time
 	retry   duty.Backoff
 }
@@ -109,7 +111,16 @@ func (v *windowViews) note(heads []cievents.HeadRef, now time.Time) {
 	}
 }
 
-func (v *windowViews) take(now time.Time) (heads []cievents.HeadRef, wait time.Duration) {
+func (v *windowViews) takeRound(now time.Time) (heads []cievents.HeadRef, wait time.Duration) {
+	return v.take(now, windowViewsAtOnce, func(*notedHead) bool { return true })
+}
+
+func (v *windowViews) takeRefused(now time.Time) []cievents.HeadRef {
+	heads, _ := v.take(now, 1, func(head *notedHead) bool { return head.refused && now.Sub(head.since) > windowViewsAloneAfter })
+	return heads
+}
+
+func (v *windowViews) take(now time.Time, atMost int, wanted func(*notedHead) bool) (heads []cievents.HeadRef, wait time.Duration) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	wait = windowViewsLastRetry
@@ -118,12 +129,14 @@ func (v *windowViews) take(now time.Time) (heads []cievents.HeadRef, wait time.D
 			wait = min(wait, due)
 			continue
 		}
-		heads = append(heads, ref)
+		if wanted(head) {
+			heads = append(heads, ref)
+		}
 	}
 	slices.SortFunc(heads, func(a, b cievents.HeadRef) int {
 		return cmp.Or(v.noted[a].since.Compare(v.noted[b].since), cmp.Compare(a.Repo, b.Repo), cmp.Compare(a.SHA, b.SHA))
 	})
-	heads = heads[:min(len(heads), windowViewsAtOnce)]
+	heads = heads[:min(len(heads), atMost)]
 	for _, ref := range heads {
 		v.noted[ref].writing = true
 	}
@@ -134,7 +147,7 @@ func (v *windowViews) wrote(ref cievents.HeadRef, moved bool, err error, now tim
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	head := v.noted[ref]
-	head.writing = false
+	head.writing, head.refused = false, moved
 	switch {
 	case err != nil:
 		head.after = now.Add(head.retry.Next())
@@ -157,7 +170,7 @@ const ciWindowFailed = "dispatch ci intake: the merge window's view of a head wa
 
 func (v *windowViews) run(ctx context.Context) {
 	for ctx.Err() == nil {
-		heads, wait := v.take(time.Now())
+		heads, wait := v.takeRound(time.Now())
 		if len(heads) == 0 {
 			timer := time.NewTimer(wait)
 			select {
@@ -168,17 +181,24 @@ func (v *windowViews) run(ctx context.Context) {
 			timer.Stop()
 			continue
 		}
-		moved, errs := v.window.recordHeads(ctx, v.pool, cievents.StoreReader{Queryer: v.pool}, heads)
-		if ctx.Err() != nil {
-			return
+		v.record(ctx, heads)
+		if refused := v.takeRefused(time.Now()); len(refused) > 0 {
+			v.record(ctx, refused)
 		}
-		for i, ref := range heads {
-			if errs[i] != nil {
-				v.failures.Inc()
-				v.log.Error(ciWindowFailed, "repo", ref.Repo, "sha", ref.SHA, "error", errs[i])
-			}
-			v.wrote(ref, moved[i], errs[i], time.Now())
+	}
+}
+
+func (v *windowViews) record(ctx context.Context, heads []cievents.HeadRef) {
+	moved, errs := v.window.recordHeads(ctx, v.pool, cievents.StoreReader{Queryer: v.pool}, heads)
+	if ctx.Err() != nil {
+		return
+	}
+	for i, ref := range heads {
+		if errs[i] != nil {
+			v.failures.Inc()
+			v.log.Error(ciWindowFailed, "repo", ref.Repo, "sha", ref.SHA, "error", errs[i])
 		}
+		v.wrote(ref, moved[i], errs[i], time.Now())
 	}
 }
 
