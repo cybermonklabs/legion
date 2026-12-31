@@ -462,6 +462,21 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			failed,
 		}, "\n")
 	}
+	payload := func(row string) []string {
+		return []string{
+			"panic: the outbox fixture broke after this record:",
+			"2026/12/31 01:00:44 INFO outbox notice queued row=" + row + " kind=goal-check issue=LEGION-801",
+			"",
+			"goroutine 41 [running]:",
+		}
+	}
+	crashed := func(at, row string) string {
+		return output(test, append([]string{header}, logged(at, "2")...)...) +
+			framed(test, "--- FAIL: "+test+" (0.01s)") + output(test, payload(row)...) + finished(test, "fail", "0.01s")
+	}
+	crash := func(row string) string {
+		return strings.Join(append(append([]string{header}, payload(row)...), failed), "\n")
+	}
 	timedOut := func(at, state string) string {
 		return output(test, append(append([]string{header}, logged(at, "2")...),
 			"panic: test timed out after 10m0s",
@@ -682,6 +697,22 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 				unplaced("candidate-migrated", "2026/12/31 01:00:44 INFO outbox notice queuedrow=2"),
 		},
 		{
+			name:     "a store logger message followed by words that are not fields differs",
+			baseline: run(false, measured("01:00:44", "18.93s", captured, "2026/12/31 01:00:44 INFO outbox notice queued while checking the owner column")),
+			migrated: run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:00:44 INFO outbox notice queued while checking the project column")),
+			wantError: unplaced("untouched", "2026/12/31 01:00:44 INFO outbox notice queued while checking the owner column") + "\n" +
+				unplaced("candidate-migrated", "2026/12/31 01:00:44 INFO outbox notice queued while checking the project column") + "\n" +
+				changed(test, compared(captured, "2026/12/31 01:00:44 INFO outbox notice queued while checking the owner column"),
+					compared(captured, "2026/12/31 01:00:44 INFO outbox notice queued while checking the project column")),
+		},
+		{
+			name:     "a store logger record with a field whose key is not a bare identifier",
+			baseline: run(false, measured("01:00:44", "18.93s", captured, "2026/12/31 01:00:44 INFO outbox notice queued row=2 row-id=2")),
+			migrated: run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:00:44 INFO outbox notice queued row=2 row-id=2")),
+			wantError: unplaced("untouched", "2026/12/31 01:00:44 INFO outbox notice queued row=2 row-id=2") + "\n" +
+				unplaced("candidate-migrated", "2026/12/31 01:00:44 INFO outbox notice queued row=2 row-id=2"),
+		},
+		{
 			name:      "a time value in a line the test writes differs",
 			baseline:  run(false, measured("01:00:44", "18.93s", "    pause_test.go:178: the pause ends at 2026-12-31 01:00:44 +0000 UTC", captured)),
 			migrated:  run(true, measured("01:14:17", "8.82s", "    pause_test.go:178: the pause ends at 2026-12-31 01:14:17 +0000 UTC", captured)),
@@ -714,6 +745,18 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			baseline:   run(false, panicked("01:00:44", "18")),
 			migrated:   run(true, panicked("01:14:17", "18")),
 			wantOutput: receipt(test, 2, 2) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + trace("18") + "\n",
+		},
+		{
+			name:      "a store logger record inside a panic's message differs",
+			baseline:  run(false, crashed("01:00:44", "1")),
+			migrated:  run(true, crashed("01:14:17", "2")),
+			wantError: changed(test, crash("1"), crash("2")),
+		},
+		{
+			name:       "a store logger record inside a panic's message is the same on both schemas",
+			baseline:   run(false, crashed("01:00:44", "1")),
+			migrated:   run(true, crashed("01:14:17", "1")),
+			wantOutput: receipt(test, 2, 2) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + crash("1") + "\n",
 		},
 		{
 			name:     "a later line of a test's message differs",
@@ -782,12 +825,18 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			wantOutput: receipt(test, 6, 5) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
 		},
 		{
-			name: "store logger records whose payload does not parse",
-			baseline: run(false, measured("01:00:44", "18.93s", captured,
-				"2026/12/31 01:00:44 "+queuedOutside+`"not a list"`, "2026/12/31 01:00:44 "+queuedOutside)),
-			migrated: run(true, measured("01:14:17", "8.82s", captured,
-				"2026/12/31 01:14:17 "+queuedOutside+`"[/work/a.go:1 /work/b.go:2`, "2026/12/31 01:14:17 "+queuedOutside)),
-			wantOutput: receipt(test, 6, 6) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
+			name:       "a store logger record whose callers value is any quoted string",
+			baseline:   run(false, measured("01:00:44", "18.93s", captured, "2026/12/31 01:00:44 "+queuedOutside+`"not a list"`)),
+			migrated:   run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:14:17 "+queuedOutside+`"[/work/a.go:1]"`)),
+			wantOutput: receipt(test, 5, 5) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
+		},
+		{
+			name:     "store logger records whose fields are not in slog's text form",
+			baseline: run(false, measured("01:00:44", "18.93s", captured, "2026/12/31 01:00:44 "+queuedOutside)),
+			migrated: run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:14:17 "+queuedOutside+`"[/work/a.go:1 /work/b.go:2`)),
+			wantError: unplaced("untouched", "2026/12/31 01:00:44 "+queuedOutside) + "\n" +
+				unplaced("candidate-migrated", "2026/12/31 01:14:17 "+queuedOutside+`"[/work/a.go:1 /work/b.go:2`) + "\n" +
+				changed(test, compared(captured, "2026/12/31 01:00:44 "+queuedOutside), compared(captured, "2026/12/31 01:14:17 "+queuedOutside+`"[/work/a.go:1 /work/b.go:2`)),
 		},
 		{
 			name:       "a store logger record with another field key",
