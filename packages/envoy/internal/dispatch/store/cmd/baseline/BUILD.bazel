@@ -148,5 +148,8 @@ tool_harness_test(
         "//bazel/tools:go-module-pinned.sh",
     ],
     tags = ["block-network"],
-    tools = ["git"],
+    tools = [
+        "git",
+        "tar",
+    ],
 )
