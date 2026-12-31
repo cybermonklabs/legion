@@ -17,9 +17,10 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/synadia-io/orbit.go/jetstreamext"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -234,37 +235,52 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			denied := []string{other}
-			if row.atFlush {
+			if row.atFlush || row.atReply {
 				denied = []string{subject, other}
 			}
 			conn := answeringServer(t, denied[0], row.ack, denied[1:]...)
 			client := &Client{Conn: conn}
 			recorded := make(chan struct{})
 			var recordOnce sync.Once
-			var own error
+			var heldMu sync.Mutex
+			var own, held error
+			deliver := func(conn *nats.Conn) {
+				heldMu.Lock()
+				defer heldMu.Unlock()
+				recordOnce.Do(func() {
+					if own != nil {
+						client.onAsyncError(conn, own)
+					}
+					client.onAsyncError(conn, held)
+					close(recorded)
+				})
+			}
 			conn.SetErrorHandler(func(conn *nats.Conn, _ *nats.Subscription, err error) {
 				refused, ok := RefusedPublishSubject(err)
 				if !ok {
 					return
 				}
-				if refused == subject {
+				heldMu.Lock()
+				switch refused {
+				case subject:
 					own = err
-					return
+				case other:
+					held = err
 				}
-				if refused == other {
-					recordOnce.Do(func() {
-						if own != nil {
-							client.onAsyncError(conn, own)
-						}
-						client.onAsyncError(conn, err)
-						close(recorded)
-					})
+				heldMu.Unlock()
+				if refused == other && !row.atReply {
+					deliver(conn)
 				}
 			})
 			if row.atReply {
+				client.endConfirmDrainsAtOnce()
 				beforeReply := func() {
-					testwait.Receive(t, "the unrelated refusal to reach the pending request", recorded)
-					client.onAsyncError(conn, fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
+					testwait.Until(t, "both subject refusals to reach the connection's error handler", func() (bool, bool) {
+						heldMu.Lock()
+						defer heldMu.Unlock()
+						return true, own != nil && held != nil
+					})
+					deliver(conn)
 				}
 				client.replyWaitBegins.Store(&beforeReply)
 			}
@@ -295,302 +311,473 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 			if err := ctx.Err(); err != nil {
 				t.Fatalf("the caller ended before the request answered: %v", err)
 			}
-			if err := client.deniedPublish(other, time.Time{}); !errors.Is(err, ErrPublishDenied) {
-				t.Fatalf("the other subject's recorded refusal = %v, want it left for its own request", err)
-			}
 		})
 	}
 }
 
-func TestALateRecordOfARefusalTheFlushReportedAnswersNoRequestSentAfterIt(t *testing.T) {
+const refusedSubject = "$JS.API.CONSUMER.LIST.envoy"
+
+func TestALateRefusalGoesToTheRequestThatDrewItAndNotToOneSentAfterIt(t *testing.T) {
 	t.Parallel()
-	const subject = "$JS.API.CONSUMER.LIST.envoy"
-	server := startRefusingServer(t, refusingOnly(subject), false)
-	conn, refusals := server.connect(t)
-	client := &Client{Conn: conn}
+	peer := startWirePeer(t)
+	client, conn, refusals := peerClient(t, peer, false)
+	ctx := rowWait(t)
 
-	_, err := client.requestConfirmed(testwait.Context(t), subject, nil)
-	first := testwait.Receive(t, "the first request's refusal at the connection's error handler", refusals)
-	if !errors.Is(err, ErrPublishDenied) || !errors.Is(err, first) {
-		t.Fatalf("the first request answered %v, want its own refusal %v from its flush", err, first)
-	}
-	later := time.Now()
-	client.onAsyncError(conn, first)
-	requireNoLateRecord(t, client, conn, subject, later)
-}
-
-func TestARefusalReportedBeforeTheReconnectCallbackAnswersNoLaterRequest(t *testing.T) {
-	t.Parallel()
-	const subject = "$JS.API.CONSUMER.LIST.envoy"
-	server := startRefusingServer(t, refusingOnly(subject), true)
-	reconnected := make(chan struct{}, 1)
-	conn, refusals := server.connect(t, nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond),
-		nats.ReconnectHandler(func(*nats.Conn) {
-			select {
-			case reconnected <- struct{}{}:
-			default:
-			}
-		}))
-	client := &Client{Conn: conn}
-	testwait.Receive(t, "nats.go to reconnect once the server dropped its first connection", reconnected)
-	if reconnects := conn.Stats().Reconnects; reconnects != 1 {
-		t.Fatalf("reconnects = %d, want 1: the request runs on the transport after the reconnect", reconnects)
-	}
-
-	_, err := client.requestConfirmed(testwait.Context(t), subject, nil)
-	own := testwait.Receive(t, "the request's refusal at the connection's error handler", refusals)
-	if !errors.Is(err, ErrPublishDenied) || !errors.Is(err, own) {
-		t.Fatalf("the request on the reconnected transport answered %v, want its own refusal %v from its flush", err, own)
-	}
-	later := time.Now()
-	client.countConnectionEvent(conn)
-	client.onAsyncError(conn, own)
-	requireNoLateRecord(t, client, conn, subject, later)
-}
-
-func TestARequestWhoseFlushReportedItsRefusalAnswersWhileTheClientLockIsHeld(t *testing.T) {
-	t.Parallel()
-	const subject = "$JS.API.CONSUMER.LIST.envoy"
-	server := startRefusingServer(t, refusingOnly(subject), false)
-	conn, _ := server.connect(t)
-	client := &Client{Conn: conn}
-	locked := make(chan struct{})
-	unlock := make(chan struct{})
-	t.Cleanup(func() { close(unlock) })
-	var once sync.Once
-	hold := func(context.Context) {
-		once.Do(func() {
-			go func() {
-				client.mu.Lock()
-				defer client.mu.Unlock()
-				close(locked)
-				<-unlock
-			}()
-			<-locked
-		})
-	}
-	client.beforeConfirmedPublish.Store(&hold)
-	ctx, cancel := context.WithTimeout(testwait.Context(t), heldCallWindow)
-	defer cancel()
-
-	answered := runCall(func() (*nats.Msg, error) { return client.requestConfirmed(ctx, subject, nil) })
-	select {
-	case <-answered.done:
-	case <-ctx.Done():
-		t.Fatalf("a request whose flush reported its refusal did not answer within its %s deadline while another goroutine held the client's lock, as ResendRefusedCore holds it across a stalled write",
-			heldCallWindow)
-	}
-	if !errors.Is(answered.err, ErrPublishDenied) {
-		t.Fatalf("the request answered %v, want its own refusal from its flush", answered.err)
-	}
-	if client.mu.TryLock() {
-		client.mu.Unlock()
-		t.Fatal("control: the client's lock was free when the request answered, so the request met no held lock and this row holds nothing")
-	}
-}
-
-func TestRefusalsOfManyOtherSubjectsLeaveALateRefusalAnsweringNoLaterRequest(t *testing.T) {
-	t.Parallel()
-	const subject = "$JS.API.CONSUMER.LIST.envoy"
-	others := publishDenialDepth + 44
-	server := startRefusingServer(t, func(string) bool { return true }, false)
-	conn, refusals := server.connect(t)
-	client := &Client{Conn: conn}
-	ctx := testwait.Context(t)
-
-	_, err := client.requestConfirmed(ctx, subject, nil)
+	peer.hold()
+	first := runCall(func() (*nats.Msg, error) { return client.requestConfirmed(ctx, refusedSubject, nil) })
+	peer.next(t, "the first request's publish", "PUB", refusedSubject)
+	peer.next(t, "the first request's flush", "PING", "")
+	peer.refuse(refusedSubject)
+	peer.release()
 	own := testwait.Receive(t, "the first request's refusal at the connection's error handler", refusals)
-	if !errors.Is(err, ErrPublishDenied) || !errors.Is(err, own) {
-		t.Fatalf("the first request answered %v, want its own refusal %v from its flush", err, own)
-	}
-	for i := range others {
-		other := fmt.Sprintf("$JS.API.CONSUMER.INFO.envoy.other-%d", i)
-		if _, err := client.requestConfirmed(ctx, other, nil); !errors.Is(err, ErrPublishDenied) {
-			t.Fatalf("the request to %s answered %v, want its own refusal from its flush", other, err)
-		}
-	}
-	if published := server.published(); published != others+1 {
-		t.Fatalf("the server read %d publishes, want %d: each request on its own subject", published, others+1)
-	}
-	later := time.Now()
-	client.onAsyncError(conn, own)
-	requireNoLateRecord(t, client, conn, subject, later)
-}
 
-func TestTwoConfirmedRequestsOfOneDeniedSubjectEachPublishAndTakeTheirOwnRefusal(t *testing.T) {
-	t.Parallel()
-	const subject = "$JS.API.CONSUMER.LIST.envoy"
-	server := startRefusingServer(t, refusingOnly(subject), false)
-	conn, refusals := server.connect(t)
-	client := &Client{Conn: conn}
-	paused := make(chan context.Context, 1)
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	releaseSecond := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(releaseSecond)
-	var held atomic.Bool
-	hold := func(requestCtx context.Context) {
-		if !held.CompareAndSwap(false, true) {
-			return
-		}
-		paused <- requestCtx
-		select {
-		case <-release:
-		case <-requestCtx.Done():
-		}
-	}
-	client.beforeConfirmedPublish.Store(&hold)
-	ctx := testwait.Context(t)
-
-	second := runCall(func() (*nats.Msg, error) { return client.requestConfirmed(ctx, subject, nil) })
-	secondCtx := testwait.Receive(t, "the second request to stop before its publish", paused)
-	_, err := client.requestConfirmed(ctx, subject, nil)
-	first := testwait.Receive(t, "the first request's refusal at the connection's error handler", refusals)
-	if !errors.Is(err, ErrPublishDenied) || !errors.Is(err, first) {
-		t.Fatalf("the first request answered %v, want its own refusal %v from its flush", err, first)
-	}
-	client.onAsyncError(conn, first)
-	testwait.Until(t, "the record of the first request's refusal to be taken, or to have formed none", func() (bool, bool) {
-		return true, secondCtx.Err() != nil || client.recordedDenials(subject, time.Time{}) == 0
+	second := runCall(func() (*nats.Msg, error) {
+		return refusedBy(client, []string{refusedSubject}, func() (*nats.Msg, error) { return heldRequest(ctx, conn, refusedSubject) })
 	})
-	releaseSecond()
-	_, err = second.await(t, "the second request's answer")
+	frame := peer.next(t, "the second request's publish", "PUB", refusedSubject)
+	client.onAsyncError(conn, own)
+	peer.answer(t, frame, "answer")
 
-	if errors.Is(err, first) {
-		t.Fatalf("the second request, stopped before its publish, answered %v, the first request's refusal", err)
+	if reply, err := second.await(t, "the second request's answer"); err != nil || reply == nil || string(reply.Data) != "answer" {
+		t.Fatalf("a request sent after the first request's refusal reached the connection answered %v, %v; want its own server reply, not the first request's late refusal", reply, err)
 	}
-	if published := server.published(); published != 2 {
-		t.Fatalf("the server read %d publishes of %s, want 2: each request's own", published, subject)
-	}
-	own := testwait.Receive(t, "the second request's refusal at the connection's error handler", refusals)
-	if !errors.Is(err, ErrPublishDenied) || !errors.Is(err, own) {
-		t.Fatalf("the second request answered %v, want its own refusal %v", err, own)
+	if _, err := first.await(t, "the first request's answer"); !errors.Is(err, ErrPublishDenied) || !errors.Is(err, own) {
+		t.Fatalf("the first request, the only one on the wire when the server refused it, answered %v; want its own refusal %v", err, own)
 	}
 }
 
-type pausedBeforePublish struct{}
-
-func TestAnAsyncSendKeepsItsRefusalWhileConfirmedRequestsOfItsSubjectWait(t *testing.T) {
+func TestTwoConfirmedPublishesOnTheWireAtOneRefusalAreEachUncertain(t *testing.T) {
 	t.Parallel()
-	const subject = "notifications.dispatch.issue.ACME-11.message.created"
-	const waiting = 8
+	peer := startWirePeer(t)
+	client, conn, _ := peerClient(t, peer, true)
+	ctx := rowWait(t)
+	publish := func() (struct{}, error) {
+		return struct{}{}, client.publishConfirmed(ctx, conn, &nats.Msg{Subject: refusedSubject, Data: []byte("{}")}, conn.PublishMsg)
+	}
+
+	peer.hold()
+	first := runCall(publish)
+	peer.next(t, "the first publish", "PUB", refusedSubject)
+	peer.next(t, "the first publish's flush", "PING", "")
+	second := runCall(publish)
+	peer.next(t, "the second publish", "PUB", refusedSubject)
+	peer.next(t, "the second publish's flush", "PING", "")
+	peer.refuse(refusedSubject)
+	peer.release()
+
+	_, firstErr := first.await(t, "the first publish's answer")
+	_, secondErr := second.await(t, "the second publish's answer")
+	if errors.Is(firstErr, ErrPublishDenied) {
+		t.Fatalf("the first publish, which the server took, answered %v: the refusal it read is the second publish's", firstErr)
+	}
+	for _, sent := range []struct {
+		name string
+		err  error
+	}{{"first", firstErr}, {"second", secondErr}} {
+		requireUncertain(t, "the "+sent.name+" publish", sent.err)
+	}
+}
+
+func TestTwoConfirmedPublishesOnAConnectionNoClientOwnsAtOneRefusalAreEachUncertain(t *testing.T) {
+	t.Parallel()
+	peer := startWirePeer(t)
+	conn, err := nats.Connect(peer.url, nats.MaxReconnects(-1), nats.ReconnectWait(time.Millisecond), nats.ReconnectJitter(0, 0))
+	if err != nil {
+		t.Fatalf("connect to the scripted peer: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	ctx := rowWait(t)
+	var unowned *Client
+	publish := func() (struct{}, error) {
+		return struct{}{}, unowned.publishConfirmed(ctx, conn, &nats.Msg{Subject: refusedSubject, Data: []byte("{}")}, conn.PublishMsg)
+	}
+
+	peer.hold()
+	first := runCall(publish)
+	peer.next(t, "the first publish", "PUB", refusedSubject)
+	peer.next(t, "the first publish's flush", "PING", "")
+	second := runCall(publish)
+	peer.next(t, "the second publish", "PUB", refusedSubject)
+	peer.next(t, "the second publish's flush", "PING", "")
+	peer.refuse(refusedSubject)
+	peer.release()
+	_, firstErr := first.await(t, "the first publish's answer")
+	_, secondErr := second.await(t, "the second publish's answer")
+	requireUncertain(t, "the first publish on the connection no client owns", firstErr)
+	requireUncertain(t, "the second publish on the connection no client owns", secondErr)
+
+	peer.hold()
+	alone := runCall(publish)
+	peer.next(t, "the publish sent alone", "PUB", refusedSubject)
+	peer.next(t, "the flush of the publish sent alone", "PING", "")
+	peer.refuse(refusedSubject)
+	peer.release()
+	if _, err := alone.await(t, "the answer of the publish sent alone"); !errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("the publish sent alone on the connection no client owns answered %v; want ErrPublishDenied, since no other send could have drawn the refusal", err)
+	}
+}
+
+func TestAnAcceptedRequestWaitingForItsReplyTakesNoRefusalOfAPublishSentAfterIt(t *testing.T) {
+	t.Parallel()
+	peer := startWirePeer(t)
+	client, conn, refusals := peerClient(t, peer, true)
+	ctx := rowWait(t)
+
+	first := runCall(func() (*nats.Msg, error) {
+		return refusedBy(client, []string{refusedSubject}, func() (*nats.Msg, error) { return heldRequest(ctx, conn, refusedSubject) })
+	})
+	frame := peer.next(t, "the accepted request's publish", "PUB", refusedSubject)
+	peer.hold()
+	second := runCall(func() (struct{}, error) {
+		return struct{}{}, client.publishConfirmed(ctx, conn, &nats.Msg{Subject: refusedSubject, Data: []byte("{}")}, conn.PublishMsg)
+	})
+	peer.next(t, "the refused publish", "PUB", refusedSubject)
+	peer.next(t, "the refused publish's flush", "PING", "")
+	peer.refuse(refusedSubject)
+	peer.release()
+	_, secondErr := second.await(t, "the refused publish's answer")
+	testwait.Receive(t, "the refusal to reach the client", refusals)
+	peer.answer(t, frame, "answer")
+
+	if reply, err := first.await(t, "the accepted request's answer"); err != nil || reply == nil || string(reply.Data) != "answer" {
+		t.Fatalf("the request the server took answered %v, %v; want its server reply, not the refusal of the publish sent after it", reply, err)
+	}
+	requireUncertain(t, "the refused publish, beside a request that could have drawn the refusal", secondErr)
+}
+
+func TestARecordBasedRequestAndATrackedRequestOfOneSubjectTakeNoRefusalTheOtherCouldHaveDrawn(t *testing.T) {
+	t.Parallel()
+	t.Run("the tracked request is answered beside the record-based request's refusal", func(t *testing.T) {
+		t.Parallel()
+		peer := startWirePeer(t)
+		client, conn, refusals := peerClient(t, peer, true)
+		ctx := rowWait(t)
+		unanswered, giveUp := context.WithCancel(ctx)
+		defer giveUp()
+
+		recordBased := runCall(func() (*nats.Msg, error) {
+			return refusedBy(client, []string{refusedSubject}, func() (*nats.Msg, error) { return heldRequest(unanswered, conn, refusedSubject) })
+		})
+		peer.next(t, "the record-based request's publish", "PUB", refusedSubject)
+		peer.hold()
+		tracked := runCall(func() (*nats.Msg, error) { return client.requestConfirmed(ctx, refusedSubject, nil) })
+		frame := peer.next(t, "the tracked request's publish", "PUB", refusedSubject)
+		peer.next(t, "the tracked request's flush", "PING", "")
+		peer.refuse(refusedSubject)
+		peer.release()
+		testwait.Receive(t, "the refusal to reach the client", refusals)
+		peer.answer(t, frame, "answer")
+
+		if reply, err := tracked.await(t, "the tracked request's answer"); err != nil || reply == nil || string(reply.Data) != "answer" {
+			t.Fatalf("the tracked request the server took answered %v, %v; want its server reply, not the record-based request's refusal", reply, err)
+		}
+		giveUp()
+		_, err := recordBased.await(t, "the record-based request's answer")
+		requireUncertain(t, "the record-based request, beside a tracked request that could have drawn the refusal", err)
+		if !errors.Is(err, nats.ErrTimeout) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("the record-based request that ran out answered %v; want it to keep the timeout it ended on beside the refusal", err)
+		}
+	})
+	t.Run("an ended tracked request's late refusal reaches no newer record-based request", func(t *testing.T) {
+		t.Parallel()
+		peer := startWirePeer(t)
+		client, conn, refusals := peerClient(t, peer, false)
+		ctx := rowWait(t)
+		expiring, expire := context.WithCancel(ctx)
+		defer expire()
+
+		peer.hold()
+		tracked := runCall(func() (*nats.Msg, error) { return client.requestConfirmed(expiring, refusedSubject, nil) })
+		peer.next(t, "the tracked request's publish", "PUB", refusedSubject)
+		peer.next(t, "the tracked request's flush", "PING", "")
+		peer.refuse(refusedSubject)
+		peer.release()
+		own := testwait.Receive(t, "the tracked request's refusal at the connection's error handler", refusals)
+		expire()
+		if _, err := tracked.await(t, "the tracked request's answer"); err == nil {
+			t.Fatalf("the tracked request the server refused answered nil")
+		}
+
+		recordBased := runCall(func() (*nats.Msg, error) {
+			return refusedBy(client, []string{refusedSubject}, func() (*nats.Msg, error) { return heldRequest(ctx, conn, refusedSubject) })
+		})
+		frame := peer.next(t, "the record-based request's publish", "PUB", refusedSubject)
+		client.onAsyncError(conn, own)
+		peer.answer(t, frame, "answer")
+		if reply, err := recordBased.await(t, "the record-based request's answer"); err != nil || reply == nil || string(reply.Data) != "answer" {
+			t.Fatalf("the record-based request sent after the tracked request ended answered %v, %v; want its server reply, not the ended request's late refusal", reply, err)
+		}
+	})
+}
+
+func TestARefusedReadStillWaitingOnItsLibraryCallTakesNoLaterRefusalOfItsSubject(t *testing.T) {
+	t.Parallel()
+	peer := startWirePeer(t)
+	client, conn, refusals := peerClient(t, peer, true)
+	ctx := rowWait(t)
+	held, release := context.WithCancel(ctx)
+	defer release()
+	read := func(wait context.Context) func() (*nats.Msg, error) {
+		return func() (*nats.Msg, error) {
+			return refusedBy(client, []string{refusedSubject}, func() (*nats.Msg, error) { return heldRequest(wait, conn, refusedSubject) })
+		}
+	}
+
+	first := runCall(read(held))
+	peer.next(t, "the first read's publish", "PUB", refusedSubject)
+	peer.refuse(refusedSubject)
+	testwait.Receive(t, "the first read's refusal to reach the client", refusals)
+	if _, err := first.await(t, "the first read's answer"); !errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("the first read, alone on the wire when the server refused it, answered %v; want ErrPublishDenied", err)
+	}
+
+	second := runCall(read(ctx))
+	peer.next(t, "the second read's publish", "PUB", refusedSubject)
+	peer.refuse(refusedSubject)
+	if _, err := second.await(t, "the second read's answer"); !errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("the second read answered %v; want ErrPublishDenied: the first read, refused and still waiting on its library call, sends nothing more and cannot have drawn this refusal", err)
+	}
+}
+
+func TestARefusalOnABatchSubjectWhileTheBatchIsHeldStopsNoBatch(t *testing.T) {
+	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, "$JS.API.>", "_INBOX.>")
-	relay := testnats.StartUnansweredRelayOn(t, grant.URL, subject)
-	client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, WithEnvironment(testnats.SeedOnly(seed)))...)
+	client, err := ConnectOwningStream([]string{grant.URL}, answered(t, WithEnvironment(testnats.SeedOnly(seed)))...)
 	if err != nil {
-		t.Fatalf("connect as the user whose grant denies %s: %v", subject, err)
+		t.Fatalf("connect as the user whose grant denies the batch's subject: %v", err)
 	}
 	t.Cleanup(client.Close)
-	paused := make(chan struct{}, waiting)
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(releaseAll)
-	hold := func(requestCtx context.Context) {
-		if requestCtx.Value(pausedBeforePublish{}) == nil {
+	setStreamAllowsBatches(t, client.Conn, true)
+	items := internalBatchItems()[:3]
+	subject := items[0].Topic
+	conn := client.Connection()
+	handled := make(chan struct{})
+	var handledOnce sync.Once
+	installed := conn.ErrorHandler()
+	conn.SetErrorHandler(func(nc *nats.Conn, sub *nats.Subscription, err error) {
+		if installed != nil {
+			installed(nc, sub, err)
+		}
+		if refused, ok := RefusedPublishSubject(err); ok && refused == subject {
+			handledOnce.Do(func() { close(handled) })
+		}
+	})
+
+	w := client.WindowUntil(nil).(*window)
+	batch := &heldBatch{reached: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(batch.end)
+	w.newFastPublisher = func(jetstream.JetStream, ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
+		return batch, nil
+	}
+	outcome := w.PublishBatchAsync(t.Context(), items).Outcome
+	testwait.Receive(t, "the batch to hold at its first message", batch.reached)
+
+	ctx := rowWait(t)
+	published := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, conn.PublishMsg)
+	testwait.Receive(t, "the publish's refusal to reach the client", handled)
+	batch.end()
+	got := testwait.Receive(t, "the held batch's outcome", outcome)
+
+	var stop *BatchStopError
+	if !errors.As(got.Err, &stop) || errors.Is(stop.Cause, ErrPublishDenied) || !errors.Is(stop.Cause, errBatchHeld) {
+		t.Fatalf("the batch, which wrote nothing to %s, ended %+v; want its own end %v, not the refusal of the publish beside it", subject, got, errBatchHeld)
+	}
+	requireUncertain(t, "the publish, beside a batch of its subject that could have drawn the refusal", published)
+}
+
+func TestARefusalHeldAcrossTwoReconnectsReachesNoRequestOnTheNewestConnection(t *testing.T) {
+	t.Parallel()
+	peer := startWirePeer(t)
+	client, conn, refusals := peerClient(t, peer, false)
+	ctx := rowWait(t)
+	expiring, expire := context.WithCancel(ctx)
+	defer expire()
+
+	peer.hold()
+	first := runCall(func() (struct{}, error) {
+		return struct{}{}, client.publishConfirmed(expiring, conn, &nats.Msg{Subject: refusedSubject, Data: []byte("{}")}, conn.PublishMsg)
+	})
+	peer.next(t, "the first publish", "PUB", refusedSubject)
+	peer.next(t, "the first publish's flush", "PING", "")
+	peer.refuse(refusedSubject)
+	peer.release()
+	own := testwait.Receive(t, "the first publish's refusal at the connection's error handler", refusals)
+	expire()
+	first.await(t, "the first publish's answer")
+
+	for want := uint64(1); want <= 2; want++ {
+		peer.drop()
+		testwait.Until(t, fmt.Sprintf("reconnect %d", want), func() (uint64, bool) {
+			reconnects := conn.Stats().Reconnects
+			return reconnects, reconnects >= want && conn.IsConnected()
+		})
+	}
+
+	request := runCall(func() (*nats.Msg, error) {
+		return refusedBy(client, []string{refusedSubject}, func() (*nats.Msg, error) { return heldRequest(ctx, conn, refusedSubject) })
+	})
+	frame := peer.next(t, "the request's publish on the newest connection", "PUB", refusedSubject)
+	client.onAsyncError(conn, own)
+	peer.answer(t, frame, "answer")
+	if reply, err := request.await(t, "the request's answer"); err != nil || reply == nil || string(reply.Data) != "answer" {
+		t.Fatalf("the request on the newest connection answered %v, %v; want its server reply, not the refusal of a publish on the first connection", reply, err)
+	}
+}
+
+func requireUncertain(t *testing.T, what string, err error) {
+	t.Helper()
+	if !errors.Is(err, ErrPublishUncertain) || !errors.Is(err, ErrPublishUnconfirmed) || errors.Is(err, ErrPublishDenied) ||
+		!strings.Contains(err.Error(), "Permissions Violation for Publish to") {
+		t.Fatalf("%s answered %v; want ErrPublishUncertain, matching ErrPublishUnconfirmed and not ErrPublishDenied, carrying the server's refusal", what, err)
+	}
+}
+
+var errBatchHeld = errors.New("the test's held batch ended")
+
+type heldBatch struct {
+	reached chan struct{}
+	release chan struct{}
+	once    sync.Once
+	ended   sync.Once
+	closed  atomic.Bool
+}
+
+func (b *heldBatch) end() { b.ended.Do(func() { close(b.release) }) }
+
+func (b *heldBatch) AddMsg(*nats.Msg, ...jetstreamext.BatchMsgOpt) (*jetstreamext.FastPubAck, error) {
+	b.once.Do(func() { close(b.reached) })
+	<-b.release
+	return nil, errBatchHeld
+}
+
+func (b *heldBatch) CommitMsg(context.Context, *nats.Msg, ...jetstreamext.BatchMsgOpt) (*jetstreamext.BatchAck, error) {
+	<-b.release
+	return nil, errBatchHeld
+}
+
+func (b *heldBatch) Close(context.Context) (*jetstreamext.BatchAck, error) {
+	b.closed.Store(true)
+	return nil, errBatchHeld
+}
+
+func (b *heldBatch) IsClosed() bool { return b.closed.Load() }
+
+func heldRequest(ctx context.Context, conn *nats.Conn, subject string) (*nats.Msg, error) {
+	inbox := conn.NewInbox()
+	replies, err := conn.SubscribeSync(inbox)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = replies.Unsubscribe() }()
+	if err := conn.PublishRequest(subject, inbox, nil); err != nil {
+		return nil, err
+	}
+	reply, err := replies.NextMsgWithContext(ctx)
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("%w: %w", nats.ErrTimeout, ctx.Err())
+	}
+	return reply, err
+}
+
+func peerClient(t *testing.T, peer *wirePeer, deliver bool) (*Client, *nats.Conn, <-chan error) {
+	t.Helper()
+	conn, err := nats.Connect(peer.url, nats.MaxReconnects(-1), nats.ReconnectWait(time.Millisecond), nats.ReconnectJitter(0, 0))
+	if err != nil {
+		t.Fatalf("connect to the scripted peer: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	client := &Client{Conn: conn}
+	refusals := make(chan error, 16)
+	conn.SetErrorHandler(func(nc *nats.Conn, _ *nats.Subscription, err error) {
+		if _, ok := RefusedPublishSubject(err); !ok || !errors.Is(err, nats.ErrPermissionViolation) {
 			return
 		}
-		paused <- struct{}{}
-		select {
-		case <-release:
-		case <-requestCtx.Done():
+		if deliver {
+			client.onAsyncError(nc, err)
 		}
-	}
-	client.beforeConfirmedPublish.Store(&hold)
-	t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
-	ctx := context.WithValue(testwait.Context(t), pausedBeforePublish{}, true)
-
-	requests := make([]*running[*nats.Msg], waiting)
-	for i := range requests {
-		requests[i] = runCall(func() (*nats.Msg, error) { return client.requestConfirmed(ctx, subject, []byte("{}")) })
-	}
-	for range waiting {
-		testwait.Receive(t, "each confirmed request to stop before its publish", paused)
-	}
-	envelope := contracts.Envelope{
-		EventID:       "evt-async-beside-confirmed",
-		Source:        "dispatch",
-		SourceEventID: "source-async-beside-confirmed",
-		Topic:         subject,
-		DedupeKey:     "dedupe-async-beside-confirmed",
-		IssuedAt:      contracts.NowMillis(),
-	}
-	err = testwait.Receive(t, "the async send's answer", client.WindowUntil(nil).PublishAsync(envelope))
-	if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrNotAcknowledged) {
-		t.Fatalf("the async send the server refused answered %v, want its own refusal: a confirmed request waiting to publish took it", err)
-	}
-	releaseAll()
-	for i, request := range requests {
-		if _, err := request.await(t, "each confirmed request's answer"); !errors.Is(err, ErrPublishDenied) {
-			t.Fatalf("confirmed request %d answered %v, want its own refusal", i, err)
-		}
-	}
-	if sent := relay.Sent(); sent != waiting+1 {
-		t.Fatalf("the relay carried %d publishes of %s, want %d: the async send's and each confirmed request's own", sent, subject, waiting+1)
-	}
+		refusals <- err
+	})
+	return client, conn, refusals
 }
 
-func requireNoLateRecord(t *testing.T, client *Client, conn *nats.Conn, subject string, later time.Time) {
-	t.Helper()
-	if denial := client.deniedPublish(subject, later); denial != nil {
-		t.Fatalf("a request sent after the refusal of %s was reported took it from its late record: %v", subject, denial)
-	}
-	unsent := fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject)
-	client.onAsyncError(conn, unsent)
-	if denial := client.deniedPublish(subject, later); !errors.Is(denial, unsent) {
-		t.Fatalf("control: a refusal of %s that answers no publish of the client's = %v in the record, want %v, so the record shows no late refusal here", subject, denial, unsent)
-	}
+type wireFrame struct {
+	op      string
+	subject string
+	reply   string
 }
 
-type refusingServer struct {
+type wirePeer struct {
 	url     string
-	refuses func(subject string) bool
+	frames  chan wireFrame
 	mu      sync.Mutex
-	reads   int
+	link    net.Conn
+	sids    map[string]string
+	holding bool
+	held    int
 }
 
-func refusingOnly(subject string) func(string) bool {
-	return func(published string) bool { return published == subject }
-}
-
-func startRefusingServer(t *testing.T, refuses func(subject string) bool, dropFirst bool) *refusingServer {
+func startWirePeer(t *testing.T) *wirePeer {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	t.Cleanup(func() { listener.Close() })
-	server := &refusingServer{url: "nats://" + listener.Addr().String(), refuses: refuses}
+	peer := &wirePeer{url: "nats://" + listener.Addr().String(), frames: make(chan wireFrame, 64)}
+	t.Cleanup(func() {
+		listener.Close()
+		peer.drop()
+	})
 	go func() {
-		for first := true; ; first = false {
-			conn, err := listener.Accept()
+		for {
+			link, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			go server.serve(conn, first && dropFirst)
+			peer.mu.Lock()
+			peer.link, peer.sids, peer.held = link, map[string]string{}, 0
+			peer.mu.Unlock()
+			go peer.serve(link)
 		}
 	}()
-	return server
+	return peer
 }
 
-func (s *refusingServer) serve(conn net.Conn, drop bool) {
-	defer conn.Close()
-	fmt.Fprintf(conn, "INFO {\"server_id\":\"fake\",\"version\":\"2.10.29\",\"proto\":1,\"headers\":true,\"max_payload\":1048576}\r\n")
-	lines := bufio.NewReader(conn)
+func (p *wirePeer) serve(link net.Conn) {
+	defer link.Close()
+	fmt.Fprint(link, "INFO {\"server_id\":\"fake\",\"version\":\"2.10.29\",\"proto\":1,\"headers\":true,\"max_payload\":1048576}\r\n")
+	lines := bufio.NewReader(link)
 	for {
 		line, err := lines.ReadString('\n')
 		if err != nil {
 			return
 		}
 		fields := strings.Fields(line)
-		switch {
-		case len(fields) == 1 && fields[0] == "PING":
-			fmt.Fprint(conn, "PONG\r\n")
-			if drop {
-				return
+		if len(fields) == 0 {
+			continue
+		}
+		switch fields[0] {
+		case "PING":
+			p.mu.Lock()
+			held := p.holding && p.link == link
+			if held {
+				p.held++
+			} else {
+				fmt.Fprint(link, "PONG\r\n")
 			}
-		case len(fields) >= 3 && (fields[0] == "PUB" || fields[0] == "HPUB"):
+			p.mu.Unlock()
+			if held {
+				p.frames <- wireFrame{op: "PING"}
+			}
+		case "SUB":
+			if len(fields) >= 3 {
+				p.mu.Lock()
+				if p.link == link {
+					p.sids[fields[1]] = fields[len(fields)-1]
+				}
+				p.mu.Unlock()
+			}
+		case "PUB", "HPUB":
 			size, err := strconv.Atoi(fields[len(fields)-1])
 			if err != nil {
 				return
@@ -598,38 +785,61 @@ func (s *refusingServer) serve(conn net.Conn, drop bool) {
 			if _, err := io.ReadFull(lines, make([]byte, size+len("\r\n"))); err != nil {
 				return
 			}
-			s.mu.Lock()
-			s.reads++
-			s.mu.Unlock()
-			if s.refuses(fields[1]) {
-				fmt.Fprintf(conn, "-ERR 'Permissions Violation for Publish to %q'\r\n", fields[1])
+			frame := wireFrame{op: "PUB", subject: fields[1]}
+			if fields[0] == "PUB" && len(fields) == 4 || fields[0] == "HPUB" && len(fields) == 5 {
+				frame.reply = fields[2]
 			}
+			p.frames <- frame
 		}
 	}
 }
 
-func (s *refusingServer) published() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.reads
-}
-
-func (s *refusingServer) connect(t *testing.T, options ...nats.Option) (*nats.Conn, <-chan error) {
+func (p *wirePeer) next(t *testing.T, what, op, subject string) wireFrame {
 	t.Helper()
-	refusals := make(chan error, 4*publishDenialDepth)
-	handler := nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
-		if _, ok := RefusedPublishSubject(err); !ok || !errors.Is(err, nats.ErrPermissionViolation) {
-			return
+	for {
+		frame := testwait.Receive(t, what, p.frames)
+		if frame.op == op && frame.subject == subject {
+			return frame
 		}
-		select {
-		case refusals <- err:
-		default:
-		}
-	})
-	conn, err := nats.Connect(s.url, append([]nats.Option{nats.MaxReconnects(0), handler}, options...)...)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
 	}
-	t.Cleanup(conn.Close)
-	return conn, refusals
+}
+
+func (p *wirePeer) hold() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.holding = true
+}
+
+func (p *wirePeer) release() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.holding = false
+	for ; p.held > 0; p.held-- {
+		fmt.Fprint(p.link, "PONG\r\n")
+	}
+}
+
+func (p *wirePeer) refuse(subject string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	fmt.Fprintf(p.link, "-ERR 'Permissions Violation for Publish to %q'\r\n", subject)
+}
+
+func (p *wirePeer) answer(t *testing.T, frame wireFrame, data string) {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sid, ok := p.sids[frame.reply]
+	if !ok {
+		t.Fatalf("the scripted peer holds no subscription of the reply subject %q", frame.reply)
+	}
+	fmt.Fprintf(p.link, "MSG %s %s %d\r\n%s\r\n", frame.reply, sid, len(data), data)
+}
+
+func (p *wirePeer) drop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.link != nil {
+		p.link.Close()
+	}
 }

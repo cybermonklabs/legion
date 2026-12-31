@@ -61,6 +61,8 @@ func (*Client) afterPublishTransportForTest(string, bool) {}
 
 func (*Client) replyWaitBeginsForTest() {}
 
+func (*Client) confirmDrainEndsForTest() <-chan struct{} { return nil }
+
 func (*Client) beforeConfirmedPublishForTest(context.Context) {}
 
 func (*Client) afterInstallForTest(*nats.Conn) {}

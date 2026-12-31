@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -490,5 +491,45 @@ func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) 
 	}
 	if !client.DeployedStreamCaptures(topic) {
 		t.Fatalf("DeployedStreamCaptures(%s) = false after the ensure that added notifications.x.>", topic)
+	}
+}
+
+func TestAnUncertainRefusalOfTheStreamsReadLeavesItsSubjectsReadable(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		beside   bool
+		readable bool
+	}{
+		{"control: a refusal only the read could have drawn", false, false},
+		{"a refusal another send could have drawn as well", true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, hold := heldClient(t, WithStreamSubjectsRefresh(time.Hour), WithKeepInterval(time.Hour))
+			conn := client.Connection()
+			sends := 1
+			if row.beside {
+				client.openSend(conn, false, []string{streamInfoSubject}, nil)
+				sends = 2
+			}
+			fake := clocktest.New(time.Now())
+			ctx, cancel := fake.WithTimeout(testwait.Context(t), RequestTimeout)
+			defer cancel()
+			held := hold.Hold(streamInfoSubject)
+			read := runCall(func() (bool, error) { return client.readDeployedSubjects(ctx, conn, untilGiveUp(t)), nil })
+			testwait.Receive(t, "the hold to withhold the reply to the stream's read", held.Withheld())
+			if got := client.unresolvedSendsOf(streamInfoSubject); got != sends {
+				t.Fatalf("%d sends of %s are unresolved before the refusal; want %d", got, streamInfoSubject, sends)
+			}
+			client.answerRefusal(conn, fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, streamInfoSubject))
+			if row.beside {
+				fake.Advance(RequestTimeout)
+			}
+			readable, _ := read.await(t, "the read of the stream's subjects after the refusal")
+			if readable != row.readable || client.subjectsRefused.Load() == row.readable {
+				t.Fatalf("the read of the stream's subjects refused = %t, subjects refused %t; want the subjects marked refused only for a refusal no other send could have drawn", readable, client.subjectsRefused.Load())
+			}
+		})
 	}
 }

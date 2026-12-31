@@ -85,6 +85,7 @@ type clientTestHooks struct {
 	beforeConfirmedPublish atomic.Pointer[func(requestCtx context.Context)]
 	beforeCoreSubscription atomic.Pointer[func()]
 	afterCoreSubscription  atomic.Pointer[func(*nats.Subscription)]
+	confirmDrainEnds       atomic.Pointer[chan struct{}]
 }
 
 // WithAfterPublishTransport calls after with each topic's transport once a publish has chosen it.
@@ -181,6 +182,22 @@ func (c *Client) replyWaitBeginsForTest() {
 	if begins := c.replyWaitBegins.Load(); begins != nil {
 		(*begins)()
 	}
+}
+
+func (c *Client) endConfirmDrainsAtOnce() {
+	ended := make(chan struct{})
+	close(ended)
+	c.confirmDrainEnds.Store(&ended)
+}
+
+func (c *Client) confirmDrainEndsForTest() <-chan struct{} {
+	if c == nil {
+		return nil
+	}
+	if ended := c.confirmDrainEnds.Load(); ended != nil {
+		return *ended
+	}
+	return nil
 }
 
 func (c *Client) beforeConfirmedPublishForTest(requestCtx context.Context) {

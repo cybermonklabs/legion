@@ -402,11 +402,10 @@ type Client struct {
 	lastClosedWritten <-chan struct{}
 	closeWatch        *closeWatch
 
-	deniedPublishes            map[string][]publishViolation
 	sendsMu                    sync.Mutex
-	sends                      map[sendKey][]*sentPublish
-	sendOrders                 map[string]*sendOrder
-	sendsSwept                 time.Time
+	sends                      map[string]map[*pendingSend]struct{}
+	sendMatches                map[*pendingSend]struct{}
+	sendsOn                    map[*nats.Conn]*connRefusals
 	bucketGrantMu              sync.Mutex
 	bucketRefusalLogged        map[bucketRequestKey]struct{}
 	hasBucketRefusalLog        atomic.Bool
@@ -414,7 +413,6 @@ type Client struct {
 	bucketKeeperLogged         map[bucketRequestKey]struct{}
 	bucketProbes               map[bucketRequestKey]chan struct{}
 	copiedBucketNoGrantBackoff time.Duration
-	refusal                    atomic.Pointer[refusalWake]
 	streamNamesRefusalLogged   atomic.Bool
 	installing                 *nats.Conn
 
@@ -839,7 +837,6 @@ func (c *Client) install(nc *nats.Conn, ensure, dialedUp bool) error {
 	c.markConnected(nc, dialedUp, maxPayload)
 	c.noteSeverable(nc)
 	c.connectionChangedLocked()
-	c.clearPublishDenials()
 	c.mu.Unlock()
 	registerClient(c)
 	if dialedUp {
@@ -952,7 +949,7 @@ func (c *Client) readDeployedSubjectsAs(ctx context.Context, conn *nats.Conn, ti
 			return true
 		}
 	}
-	if errors.Is(err, ErrPublishDenied) || publishDenial(conn.LastError(), streamInfoSubject) != nil {
+	if errors.Is(err, ErrPublishDenied) {
 		c.log().Info("envoy nats may not read the stream's subjects; the client decides each topic's transport by the subjects it compiles",
 			slog.String("name", c.name), slog.String("subject", streamInfoSubject))
 		c.subjectsRefused.Store(true)
@@ -1683,7 +1680,7 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 		c.slowConsumers.Add(1)
 		return
 	}
-	if errors.Is(err, nats.ErrPermissionViolation) && c.recordPublishDenial(nc, err) {
+	if errors.Is(err, nats.ErrPermissionViolation) && c.answerRefusal(nc, err) {
 		return
 	}
 	refusal, ok := readSubscriptionRefusal(err)
@@ -2377,11 +2374,13 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 		err error
 	}
 	resent := false
+	var lastSent *pendingSend
 	send := func() (time.Time, *nats.PubAck, error) {
 		c.mu.Lock()
 		handleConn, js := c.Conn, c.js
 		c.mu.Unlock()
-		signal := c.refusalSignal()
+		sent := c.openSend(handleConn, false, []string{msg.Subject}, nil)
+		lastSent = sent
 		c.beforeStoredSendForTest(resent)
 		out := &nats.Msg{Subject: msg.Subject, Data: msg.Data, Header: maps.Clone(msg.Header)}
 		sentAt := time.Now()
@@ -2404,16 +2403,20 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 			})
 			answered <- answer{ack: ack, err: err}
 		}()
-		for {
-			select {
-			case got := <-answered:
-				return sentAt, got.ack, got.err
-			case <-signal:
-				signal = c.refusalSignal()
-				if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
-					return sentAt, nil, denied
-				}
+		select {
+		case got := <-answered:
+			if outcome := sent.result(); outcome != nil && !sendAnswered(got.err) {
+				sent.end(false)
+				return sentAt, nil, outcomeOver(outcome, got.err)
 			}
+			sent.end(sendAnswered(got.err))
+			return sentAt, got.ack, got.err
+		case <-sent.refused():
+			go func() {
+				got := <-answered
+				sent.end(sendAnswered(got.err))
+			}()
+			return sentAt, nil, sent.result()
 		}
 	}
 	expected := msg.Header.Get(nats.ExpectedStreamHdr)
@@ -2428,7 +2431,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 				return info, err
 			},
 			func(readCtx context.Context) (bool, error) {
-				return refusedBy(c, []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
+				return refusedByOn(c, c.Connection(), []string{jsAPI("STREAM.NAMES")}, func() (bool, error) {
 					name, err := c.JS().StreamNameBySubject(msg.Subject, nats.Context(readCtx))
 					eventline.APIError("Client.sendStored", "STREAM.NAMES", err)
 					if err != nil {
@@ -2452,9 +2455,12 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 		}, willNotTake)
 		return first, ack, err
 	}
-	sentAt, ack, err := sentAgain()
+	_, ack, err := sentAgain()
 	if errors.Is(err, ErrPublishDenied) {
 		return StoredAck{}, err
+	}
+	if errors.Is(err, ErrPublishUncertain) {
+		return StoredAck{}, unacknowledged(err, live)
 	}
 	mayHold := live && sendUnanswered(err)
 	var lost *connectionLost
@@ -2474,16 +2480,19 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 	if resend {
 		if !nearEnd(ctx) {
 			resent, firstMayHold = true, mayHold
-			sentAt, ack, err = sentAgain()
+			_, ack, err = sentAgain()
 			if errors.Is(err, ErrPublishDenied) {
 				return StoredAck{}, unacknowledged(err, firstMayHold)
+			}
+			if errors.Is(err, ErrPublishUncertain) {
+				return StoredAck{}, unacknowledged(err, firstMayHold || live)
 			}
 			mayHold = mayHold || live && sendUnanswered(err)
 		}
 	}
 	if err != nil {
-		if denied := c.deniedPublish(msg.Subject, sentAt); denied != nil {
-			return StoredAck{}, unacknowledged(denied, firstMayHold)
+		if outcome := lastSent.result(); outcome != nil {
+			return StoredAck{}, unacknowledged(outcome, firstMayHold || live && errors.Is(outcome, ErrPublishUncertain))
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
 	}

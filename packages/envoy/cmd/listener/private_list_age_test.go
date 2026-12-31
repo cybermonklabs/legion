@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -62,5 +65,57 @@ func TestAnUnchangedPrivateListIsListedAgainAfterALostUpdate(t *testing.T) {
 	rig.read(t)
 	if got, known := rig.private.current(); !known || !slices.Equal(got, []string{"LOST", "OLD"}) {
 		t.Fatalf("at %s the lost update is still absent: list = %v, known %t", bus.PrivateProjectsListedFor, got, known)
+	}
+}
+
+type refusedPrivateListStreams struct {
+	jetstream.JetStream
+	err   error
+	reads *atomic.Int32
+}
+
+func (s refusedPrivateListStreams) Stream(context.Context, string) (jetstream.Stream, error) {
+	s.reads.Add(1)
+	return nil, s.err
+}
+
+func TestAPrivateListReadRefusedWhereAnotherSendCouldHaveDrawnTheRefusalKeepsTheListAndStartsNoBackoff(t *testing.T) {
+	t.Parallel()
+	subject := "$JS.API.STREAM.INFO.KV_" + bus.PrivateProjectsBucket
+	for _, row := range []struct {
+		name   string
+		err    error
+		denied bool
+	}{
+		{"a read refused where another send could have drawn the refusal", fmt.Errorf("%w: %w", fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+			bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject), context.DeadlineExceeded), false},
+		{"control: a read the grant denies", fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, subject, natsgo.ErrPermissionViolation), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRigWith(t, privateRigOptions{})
+			rig.makePrivate(t, "OLD")
+			var reads atomic.Int32
+			kv := rig.private.kv
+			rig.private.kv = bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), refusedPrivateListStreams{JetStream: kv.Streams(), err: row.err, reads: &reads})
+			rig.private.refresh(t.Context())
+			if got, known := rig.private.current(); known == row.denied || !row.denied && !slices.Equal(got, []string{"OLD"}) {
+				t.Fatalf("after a read that failed with %v the list is %v, known %t; want [OLD] kept unless the grant denied the read", row.err, got, known)
+			}
+			rig.private.mu.Lock()
+			backoff, lastErr := rig.private.refusedOn != nil, rig.private.lastErr
+			rig.private.mu.Unlock()
+			if backoff != row.denied || !errors.Is(lastErr, row.err) {
+				t.Fatalf("after a read that failed with %v the reads back off: %t, with the failure %v; want a backoff only where the grant denied the read, and the failure kept", row.err, backoff, lastErr)
+			}
+			rig.private.refresh(t.Context())
+			want := int32(2)
+			if row.denied {
+				want = 1
+			}
+			if got := reads.Load(); got != want {
+				t.Fatalf("two refreshes after a read that failed with %v read the list %d times, want %d", row.err, got, want)
+			}
+		})
 	}
 }

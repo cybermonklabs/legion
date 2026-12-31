@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -176,17 +175,19 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 					}
 					t.Fatalf("the watch answered %v before its own create was sent, on the refusal of another consumer's create", got.err)
 				}
-				testwait.Until(t, "the record to hold the server's refusal of "+other+" (the last read is whether it did)", func() (bool, bool) {
+				testwait.Until(t, "the client to have handled the server's refusal of "+other+" (the last read is whether it did)", func() (bool, bool) {
 					select {
 					case got := <-answered:
 						early(got)
 					default:
 					}
-					holds := client.holdsRefusal(other, time.Time{})
-					return holds, holds
+					ran := client.ranRefusalOf(client.Conn, other)
+					return ran, ran
 				})
-				if found := testwait.Receive(t, "the watch's read of the record the refusal's signal woke", reads); found != nil {
-					early(testwait.Receive(t, "the answer of the watch whose read took another consumer's refusal", answered))
+				select {
+				case found := <-reads:
+					t.Fatalf("the watch was woken by the refusal of another consumer's create, which its shape does not match: %v", found)
+				default:
 				}
 				select {
 				case got := <-answered:
@@ -202,9 +203,6 @@ func TestAWatchIsAnsweredByItsOwnCreateAndNotByAnotherConsumersRefusal(t *testin
 					t.Fatalf("the watch answered a watcher its own construction did not build")
 				}
 				stopWatch(got.watcher)
-				if err := client.deniedPublish(other, time.Time{}); !errors.Is(err, ErrPublishDenied) {
-					t.Fatalf("the record's refusal of %s, after the watch = %v, want it left there for the request that earned it", other, err)
-				}
 			})
 
 			t.Run("its own create is refused", func(t *testing.T) {

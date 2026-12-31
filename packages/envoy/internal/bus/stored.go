@@ -1056,9 +1056,10 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again t
 		if err != nil {
 			return nil, err
 		}
-		reply, err := refusedByOwnSends(c, ctx, func() []string { return []string{msg.Subject} }, func(sends context.Context) (*nats.Msg, error) {
-			return c.requestConfirmedOn(sends, watch, msg, gated, again)
-		})
+		reply, err := c.requestConfirmedOn(ctx, watch, msg, gated, again)
+		if c.hasBucketRefusalLog.Load() && (err == nil || serverAnswered(err)) {
+			c.clearBucketRefusals([]string{msg.Subject})
+		}
 		if !sentNothingWhileDown(ctx, err) {
 			return reply, namedHeldOn(ctx, c.lockHeld(ctx), watch.conn, err)
 		}
@@ -1133,17 +1134,33 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
+	var published []*pendingSend
+	answeredBy := func(reply *nats.Msg) {
+		if reply != nil && len(published) == 1 {
+			published[0].end(true)
+		}
+	}
 	for wait := again; ; wait *= 2 {
-		err = c.publishConfirmedOn(ctx, requestCtx, watch, request)
+		var sent *pendingSend
+		sent, err = c.publishConfirmedOnSent(ctx, requestCtx, watch, request)
+		if sent != nil {
+			published = append(published, sent)
+		}
 		if wait != again || errors.Is(err, ErrRequestLostWithConnection) {
 			if reply, refused := readyReply(replies); reply != nil || refused != nil {
+				answeredBy(reply)
 				return reply, refused
 			}
 		}
 		if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 			return nil, err
 		}
-		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
+		waiting, stopWaiting := refusalEnds(requestCtx, sent)
+		reply, unanswered, waitErr := c.nextReply(waiting, replies, wait)
+		stopWaiting()
+		if refusal := sent.refusal(); reply == nil && refusal != nil {
+			return nil, refusal
+		}
 		if unanswered {
 			if reply, waitErr = readyReply(replies); reply == nil && waitErr == nil {
 				continue
@@ -1151,7 +1168,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		}
 		if waitErr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, cmp.Or(err, ctxErr)
+				return nil, cmp.Or(outcomeOver(err, ctxErr), ctxErr)
 			}
 			lost, named := watch.lossOf(ctx, requestCtx, waitErr)
 			if !named {
@@ -1162,6 +1179,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 			}
 		}
 		replied = true
+		answeredBy(reply)
 		return reply, nil
 	}
 }
@@ -1219,7 +1237,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
+	sent, err := c.publishConfirmedOnSent(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if errors.Is(err, ErrRequestLostWithConnection) {
 			select {
@@ -1234,12 +1252,17 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		return nil, err
 	}
 	c.replyWaitBeginsForTest()
+	waiting, stopWaiting := refusalEnds(requestCtx, sent)
+	defer stopWaiting()
 	var answer *nats.Msg
 	select {
 	case answer = <-replies:
-	case <-requestCtx.Done():
+	case <-waiting.Done():
+		if refusal := sent.refusal(); refusal != nil {
+			return nil, refusal
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, cmp.Or(err, ctxErr)
+			return nil, cmp.Or(outcomeOver(err, ctxErr), ctxErr)
 		}
 		if !lostWithConnection(requestCtx) {
 			return nil, requestCtx.Err()
@@ -1251,6 +1274,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		}
 	}
 	replied = true
+	sent.end(true)
 	if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
 		return nil, nats.ErrNoResponders
 	}

@@ -8,7 +8,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -54,13 +53,12 @@ func TestARefusalIsRecognisedByItsSubject(t *testing.T) {
 
 	const denied = "forbidden.subject"
 	conn := rp.client.Connection()
-	sent := time.Now()
 	if err := conn.Publish(denied, nil); err != nil {
 		t.Fatalf("publish to %s: %v", denied, err)
 	}
-	testwait.Until(t, "the client to record the server's denial of the publish to "+denied, func() (error, bool) {
-		err := rp.client.deniedPublish(denied, sent)
-		return err, err != nil
+	testwait.Until(t, "the client to handle the server's denial of the publish to "+denied, func() (bool, bool) {
+		handled := rp.client.ranRefusalOf(conn, denied)
+		return handled, handled
 	})
 	if err := conn.LastError(); !errors.Is(err, nats.ErrPermissionViolation) {
 		t.Fatalf("the connection's last error after a denied publish is %v, want the denial", err)

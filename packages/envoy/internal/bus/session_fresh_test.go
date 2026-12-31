@@ -1199,3 +1199,29 @@ func TestAFreshDeleteOfAConsumerThatOwesMessagesReportsTheDeleteAndWhatItOwed(t 
 		}
 	})
 }
+
+func TestAFreshAnswerOfAnUncertainRefusalIsNoMissingGrant(t *testing.T) {
+	t.Parallel()
+	const session = "ses_fresh_uncertain"
+	put := "$KV." + consumernames.SessionBucket + "." + session
+	for _, row := range []struct {
+		name       string
+		refusal    error
+		notGranted bool
+	}{
+		{"control: a refusal only the selection's send could have drawn", grantRefusalOf(put), true},
+		{"a refusal another send could have drawn as well", uncertainRefusalOf(put), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			consumers := &SessionConsumers{fresh: &freshSessions{}}
+			got := consumers.freshAnswer(session, row.refusal)
+			if !errors.Is(got, row.refusal) || errors.Is(got, ErrConsumerNotGranted) != row.notGranted || errors.Is(got, ErrPublishUncertain) == row.notGranted {
+				t.Fatalf("the fresh answer of %v = %v; want ErrConsumerNotGranted only for a refusal no other send could have drawn", row.refusal, got)
+			}
+			if key := consumers.fresh.key.Load(); key != nil {
+				t.Fatalf("the fresh answer of %v stored the key refusal %+v; want none, since a refusal of a send says nothing of the session's record", row.refusal, key)
+			}
+		})
+	}
+}

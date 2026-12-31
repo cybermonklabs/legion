@@ -1429,3 +1429,25 @@ func TestAPodLeavingTheDurableHandsItsQueuedMessagesBack(t *testing.T) {
 	release()
 	requireEachHandledOnceBy(t, "old", old.handled, nil, queued)
 }
+
+func TestADurableUpdateWhoseRefusalAnotherSendCouldHaveDrawnIsTakenAsPossiblyApplied(t *testing.T) {
+	t.Parallel()
+	update := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + bus.ListenerDurable("box-uncertain-move")
+	uncertain := fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q", bus.ErrPublishUncertain, update, bus.ErrPublishUnconfirmed, update)
+	for _, row := range []struct {
+		name    string
+		err     error
+		refused bool
+	}{
+		{name: "an update whose refusal another send could have drawn ran out of its context", err: fmt.Errorf("%w: %w", uncertain, context.DeadlineExceeded)},
+		{name: "an update whose refusal another send could have drawn ran out of time", err: fmt.Errorf("%w: %w", uncertain, natsgo.ErrTimeout)},
+		{name: "a refusal of the update itself", err: fmt.Errorf("bus: %w to %q: %w", bus.ErrPublishDenied, update, natsgo.ErrPermissionViolation), refused: true},
+		{name: "an update the server answered with an error", err: &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeConsumerNameExists, Description: "consumer name already in use"}, refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := durableUpdateRefused(row.err); got != row.refused {
+				t.Fatalf("durableUpdateRefused(%v) = %t, want %t", row.err, got, row.refused)
+			}
+		})
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -234,6 +235,7 @@ func TestEachErrorOfARoleRequestHasOneKind(t *testing.T) {
 	defer cancelPast()
 	lagging := laggingContext{Context: running, deadline: time.Now().Add(-time.Millisecond)}
 	refusal := deniedPublishError(heldRoleEndpoint, errors.New("the server's words"))
+	uncertain := error(&publishUncertain{subject: heldRoleEndpoint, violation: errors.New("the server's words")})
 	writeTimeout := &net.OpError{Op: "write", Net: "tcp", Err: os.ErrDeadlineExceeded}
 	for _, row := range []struct {
 		what  string
@@ -254,6 +256,7 @@ func TestEachErrorOfARoleRequestHasOneKind(t *testing.T) {
 		{"a flush after the deadline, before ctx's timer ran", lagging, errWindowElapsed(heldRoleEndpoint), nil, context.DeadlineExceeded},
 		{"the deadline", past, past.Err(), nil, context.DeadlineExceeded},
 		{"the caller's cancel, with a refusal that may be another's", cancelled, cancelled.Err(), &refusal, context.Canceled},
+		{"the deadline, with a refusal of the send that another send could have drawn", past, past.Err(), &uncertain, context.DeadlineExceeded},
 	} {
 		err := roleRequestError(row.ctx, heldRoleEndpoint, row.err, row.doubt)
 		requireRoleKind(t, row.what, err, row.want)
@@ -270,6 +273,7 @@ func TestServerRefusalReadsTheServersWordsAlone(t *testing.T) {
 	defer cancel()
 	denied := deniedPublishError(heldRoleEndpoint, errors.New(words))
 	unconfirmed := fmt.Errorf("bus: %w: another error of the connection", ErrPublishUnconfirmed)
+	uncertain := error(&publishUncertain{subject: heldRoleEndpoint, violation: errors.New(words)})
 	for _, row := range []struct {
 		what string
 		err  error
@@ -279,6 +283,8 @@ func TestServerRefusalReadsTheServersWordsAlone(t *testing.T) {
 		{"a refused reply subscription", &repliesRefused{errors.New(words)}, words},
 		{"the deadline beside a refused send", roleRequestError(past, heldRoleEndpoint, past.Err(), &denied), words},
 		{"the deadline beside an unconfirmed publish", roleRequestError(past, heldRoleEndpoint, past.Err(), &unconfirmed), ""},
+		{"a send's refusal that another send could have drawn", uncertain, ""},
+		{"the deadline beside a send's refusal that another send could have drawn", roleRequestError(past, heldRoleEndpoint, past.Err(), &uncertain), ""},
 		{"the deadline alone", roleRequestError(past, heldRoleEndpoint, past.Err(), nil), ""},
 		{"a loss", closedUnsent(), ""},
 	} {
@@ -286,6 +292,62 @@ func TestServerRefusalReadsTheServersWordsAlone(t *testing.T) {
 		if got != row.want || refused != (row.want != "") {
 			t.Errorf("%s holds the refusal %q, %t; want %q", row.what, got, refused, row.want)
 		}
+	}
+}
+
+func TestARoleRequestWhoseRefusalAnotherSendCouldHaveDrawnWaitsForItsAnswer(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, public, heldRoleEndpoint)
+	requester, err := ConnectRoleServiceRequester(t.Name(), []string{uri}, testnats.SeedOnly(seed), "_INBOX_held", heldRoleEndpoint)
+	if err != nil {
+		t.Fatalf("connect the requester: %v", err)
+	}
+	t.Cleanup(requester.Close)
+	if err := requester.AwaitReplies(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the replies: %v", err)
+	}
+	watch := awaitProbed(t, requester)
+	request := func(name string) *nats.Msg {
+		return &nats.Msg{Subject: heldRoleEndpoint, Reply: "_INBOX_held." + name, Data: []byte(name)}
+	}
+
+	var aloneDoubt atomic.Pointer[error]
+	if _, err := requester.requestOnItsReply(rowWait(t), watch, request("alone"), &aloneDoubt); !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
+		t.Fatalf("control: a refused request with no other send of its subject beside it answered %v; want ErrPublishDenied at once", err)
+	}
+
+	beside := openUnowned(nil, watch.conn, heldRoleEndpoint)
+	defer beside.close()
+	ctx, cancel := context.WithCancel(rowWait(t))
+	defer cancel()
+	var doubt atomic.Pointer[error]
+	asked := runCall(func() (*nats.Msg, error) { return requester.requestOnItsReply(ctx, watch, request("beside"), &doubt) })
+	held := testwait.Until(t, "the request beside another send of its subject to hold its refusal as doubt", func() (error, bool) {
+		if stored := doubt.Load(); stored != nil {
+			return *stored, true
+		}
+		return nil, asked.ended()
+	})
+	if !errors.Is(held, ErrPublishUncertain) || errors.Is(held, ErrPublishDenied) {
+		t.Fatalf("the request beside another send of its subject holds %v as doubt; want ErrPublishUncertain, since the other send could have drawn the refusal", held)
+	}
+	if asked.ended() {
+		_, early := asked.await(t, "the answer of the request whose refusal is uncertain")
+		t.Fatalf("the request whose refusal is uncertain answered %v while its caller still waited; want it to wait for its answer", early)
+	}
+	cancel()
+	_, err = asked.await(t, "the answer of the request whose refusal is uncertain, once its caller ended")
+	if !errors.Is(err, context.Canceled) || errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
+		t.Fatalf("the request whose refusal is uncertain answered %v once its caller ended; want the caller's context.Canceled alone", err)
+	}
+	ended := roleRequestError(ctx, heldRoleEndpoint, err, doubt.Load())
+	requireRoleKind(t, "the request whose refusal is uncertain", ended, context.Canceled)
+	if words, refused := ServerRefusal(ended); refused {
+		t.Fatalf("the request whose refusal is uncertain holds the server's refusal %q; want none, since another send could have drawn it", words)
+	}
+	if state, words := requester.ReplyState(); state != RepliesConfirmed {
+		t.Fatalf("the replies after the uncertain refusal of a send are %s, %q; want them still confirmed, so no request ends as a refused reply subscription", state, words)
 	}
 }
 

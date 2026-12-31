@@ -343,6 +343,7 @@ func TestListenerStateBucketRefusalClassification(t *testing.T) {
 		{name: "a subscription refusal", err: natsgo.ErrTimeout, after: fmt.Errorf("%w: Permissions Violation for Subscription to %q", natsgo.ErrPermissionViolation, "$KV.envoy_listener.>")},
 		{name: "unchanged last error", err: natsgo.ErrTimeout, before: stale, after: stale},
 		{name: "a timeout alone", err: natsgo.ErrTimeout},
+		{name: "a refusal another send could have drawn", err: fmt.Errorf("%w: %w: %w", bus.ErrPublishUncertain, bus.ErrPublishUnconfirmed, natsgo.ErrTimeout), after: violation("$JS.API.STREAM.INFO.KV_envoy_listener")},
 		{name: "not a violation", err: natsgo.ErrTimeout, after: errors.New(`Permissions Violation for Publish to "$KV.envoy_listener.x"`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

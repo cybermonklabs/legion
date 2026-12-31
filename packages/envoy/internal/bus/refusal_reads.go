@@ -61,7 +61,7 @@ func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalRe
 }
 
 func refusedVia[T any](r refusalReads, subjects []string, send func() (T, error)) (T, error) {
-	return refusedBy(r.owner, subjects, send)
+	return refusedByOn(r.owner, r.conn, subjects, send)
 }
 
 func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
@@ -310,11 +310,12 @@ func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error)
 // (internal/dispatch/delivery, keepDurable).
 //
 // It goes through requestConfirmed, so a request the connection's grant refuses ends at once with
-// ErrPublishDenied rather than at the end of ctx, and one whose connection is lost before the
-// answer comes ends as requestConfirmed's request does; its errors come back wrapped, and errors.Is
-// finds them. An API error the server answers, that refusal among them, comes back wrapped as the
-// *nats.APIError it is. A config that names no consumer is nats.ErrConsumerNameRequired, and
-// nothing is sent. A ctx with no deadline waits c.confirmedWait(), as requestConfirmed's does.
+// ErrPublishDenied rather than at the end of ctx when it was the one send that could have drawn
+// the refusal (ErrPublishUncertain at the end of ctx otherwise), and one whose connection is lost
+// before the answer comes ends as requestConfirmed's request does; its errors come back wrapped,
+// and errors.Is finds them. An API error the server answers, that refusal among them, comes back
+// wrapped as the *nats.APIError it is. A config that names no consumer is
+// nats.ErrConsumerNameRequired, and nothing is sent. A ctx with no deadline waits c.confirmedWait(), as requestConfirmed's does.
 //
 // The server's version is read once the client has a connection that can take the request
 // (connForRequest). A connection nats.go is reconnecting reports none, which reads as a

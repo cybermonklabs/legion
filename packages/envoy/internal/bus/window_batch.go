@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -310,26 +311,33 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
 	covered := 0
-	itemSends := make([]*sentPublish, len(messages))
 	cover := func() {
 		if stored := min(outcome.Stored, len(answers)); stored > covered {
 			w.answers.cover(answers[covered:stored])
-			for _, sent := range itemSends[covered:stored] {
-				sent.forget()
-			}
 			covered = stored
 		}
 	}
 	life := w.lifeEnded()
-	call := w.client.newPublishCall()
-	defer call.end()
+	var subjects []string
+	for _, msg := range messages {
+		if !slices.Contains(subjects, msg.Subject) {
+			subjects = append(subjects, msg.Subject)
+		}
+	}
+	sent := w.client.openPipelined(w.conn, subjects)
+	wrote, closing := false, false
+	defer func() {
+		if !closing {
+			sent.end(!wrote || outcome.Err == nil && outcome.Stored == len(messages))
+		}
+	}()
 	go func() {
 		select {
 		case <-ctx.Done():
 		case <-life:
 			cancel(ErrUnavailable)
-		case <-call.refusedSignal():
-			cancel(&BatchStopError{Cause: call.refusalSoFar()})
+		case <-sent.refused():
+			cancel(&BatchStopError{Cause: sent.result()})
 		}
 	}()
 	check := func() error {
@@ -387,12 +395,19 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 		outcome.Err = &BatchStopError{Cause: err}
 		return outcome
 	}
+	finish := func() {
+		closing = true
+		go func() {
+			w.finishClose(publisher, life, wait)
+			sent.end(false)
+		}()
+	}
 	defer func() {
 		if outcome.Err == nil || outcome.Sent == 0 || publisher.IsClosed() {
 			return
 		}
 		if w.answers.isStopped() {
-			go w.finishClose(publisher, life, wait)
+			finish()
 			return
 		}
 		if ack := w.closeBatch(publisher, life, wait); ack != nil {
@@ -400,13 +415,14 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 			cover()
 		}
 		if !publisher.IsClosed() {
-			go w.finishClose(publisher, life, wait)
+			finish()
 		}
 	}()
 	if err := w.fenced(); err != nil {
 		outcome.Err = err
 		return outcome
 	}
+	wrote = true
 	for i, msg := range messages {
 		if err := check(); err != nil {
 			outcome.Err = err
@@ -418,7 +434,6 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 		}
 		began := time.Now()
 		outcome.Sent++
-		itemSends[i] = call.track(w.conn, msg.Subject, w.reconnects)
 		if i < len(messages)-1 {
 			var ack *jetstreamext.FastPubAck
 			ack, err = publisher.AddMsg(msg)
@@ -449,7 +464,6 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 		if err != nil {
 			if (i == 0 && !publisher.IsClosed()) || orbitUnsent(err) {
 				outcome.Sent--
-				itemSends[i].forget()
 			}
 			break
 		}

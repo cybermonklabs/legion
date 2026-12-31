@@ -145,6 +145,12 @@ func TestSameErrorTreatsAValueThatCannotBeComparedAsChanged(t *testing.T) {
 	}
 }
 
+func forwardingClient(conn *nats.Conn) *Client {
+	client := &Client{Conn: conn}
+	conn.SetErrorHandler(func(nc *nats.Conn, _ *nats.Subscription, err error) { client.onAsyncError(nc, err) })
+	return client
+}
+
 func answeringServer(t *testing.T, deny string, ack string, moreDenied ...string) *nats.Conn {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
@@ -221,7 +227,7 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 	t.Parallel()
 	subject := "notifications.role.reviewer"
 	conn := answeringServer(t, subject, "")
-	client := &Client{Conn: conn}
+	client := forwardingClient(conn)
 	answered := func(msg *nats.Msg) error {
 		if err := conn.PublishMsg(msg); err != nil {
 			return err
@@ -239,7 +245,7 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 func TestAnUnconfirmedForwardTheStreamStoredIsDelivered(t *testing.T) {
 	t.Parallel()
 	conn := answeringServer(t, "notifications.other", storedAck)
-	client := &Client{Conn: conn}
+	client := forwardingClient(conn)
 
 	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 2*time.Second, Keep{})
 	if err != nil {
@@ -253,7 +259,7 @@ func TestAnUnconfirmedForwardTheStreamStoredIsDelivered(t *testing.T) {
 func TestAnUnconfirmedForwardWithoutTheStreamsAcknowledgementIsNotStored(t *testing.T) {
 	t.Parallel()
 	conn := answeringServer(t, "notifications.other", "")
-	client := &Client{Conn: conn}
+	client := forwardingClient(conn)
 
 	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 300*time.Millisecond, Keep{})
 	if err != nil {
@@ -272,7 +278,7 @@ func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
 	const window = 30 * time.Second
 	forward := func(t *testing.T, ack string) (StoredAck, bool, error) {
 		t.Helper()
-		client := &Client{Conn: answeringServer(t, "", ack)}
+		client := forwardingClient(answeringServer(t, "", ack))
 		pending, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), window, Keep{})
 		if err != nil {
 			t.Fatalf("the forward was refused outright: %v", err)

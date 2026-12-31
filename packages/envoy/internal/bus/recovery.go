@@ -44,14 +44,12 @@ func (c *Client) countConnectionEvent(nc *nats.Conn) {
 		return
 	}
 	reconnects := reconnectsOf(nc)
-	c.dropSendsBefore(nc, reconnects)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if nc != c.Conn || c.stopped() {
 		return
 	}
 	c.markHooksDueLocked()
-	c.clearPublishDenials()
 	c.subscriptionsMu.Lock()
 	core := &c.subscriptions[coreSubscription]
 	core.refused = false
@@ -77,6 +75,7 @@ func (c *Client) workThroughReconnects() {
 
 func (c *Client) onClosed(nc *nats.Conn, written <-chan struct{}) {
 	c.closedHookForTest()
+	c.forgetConnSends(nc)
 	c.connectionChanged()
 	c.runEventWork(c.recover)
 	c.closeHandled(nc, written)

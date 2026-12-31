@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -580,5 +581,74 @@ func TestAPublishFailureThatEndsTheAttemptIsCountedOnce(t *testing.T) {
 	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if body := response.Body.String(); !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="failed"} 1`) {
 		t.Fatalf("/metrics body = %q, want the unreachable destination counted once", body)
+	}
+}
+
+func TestASendWhoseRefusalAnotherSendCouldHaveDrawnIsCountedFailedAndBacksItsEventOff(t *testing.T) {
+	t.Parallel()
+	subject := laneStateTopic("T-1")
+	denied := fmt.Errorf("bus: %w to %q: nats: permissions violation: Permissions Violation for Publish to %q", bus.ErrPublishDenied, subject, subject)
+	uncertain := fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+		bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject)
+	for _, row := range []struct {
+		name       string
+		answer     error
+		reason     string
+		connection bool
+	}{
+		{"a denial", denied, "denied", false},
+		{"a confirmed publish whose refusal another send could have drawn", uncertain, "failed", false},
+		{"a window send whose refusal another send could have drawn", fmt.Errorf("bus: request to %q: %w: %w", subject, bus.ErrNotAcknowledged, uncertain), "failed", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			deps, registry := countingRefusals(Deps{})
+			sender := newHeldSender()
+			chains := []*chain{laneStateSingle("T-1")}
+			done := runChains(deps, sender, chains)
+			testwait.Receive(t, "the send to be made", sender.sent)
+			sender.answer(t, subject, row.answer)
+			testwait.Receive(t, "the chain to finish", done)
+			send := chains[0].sends[0]
+			if send.state != failed || send.connection != row.connection {
+				t.Fatalf("the send settled in state %d with the connection fact %t, want failed (%d) with %t", send.state, send.connection, failed, row.connection)
+			}
+			if settled := (Deps{}).settleEvent(send.event, false); settled.state != backedOff || settled.attempts != 1 || len(settled.refused) != 0 {
+				t.Fatalf("the send's event settled %+v, want it backed off once with no destination refused", settled)
+			}
+			reasons := failureReasons(t, registry)
+			if want := `envoy_dispatch_outbox_publish_failures_total{reason="` + row.reason + `"} 1`; !strings.Contains(reasons, want) ||
+				strings.Count(reasons, "envoy_dispatch_outbox_publish_failures_total{") != 1 {
+				t.Fatalf("/metrics body = %q, want %s alone", reasons, want)
+			}
+		})
+	}
+}
+
+func TestAnExpiredCopyWhoseRefusalAnotherSendCouldHaveDrawnIsCountedFailedAndTriedAgain(t *testing.T) {
+	t.Parallel()
+	subject := "notifications.role.reviewer"
+	uncertain := fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+		bus.ErrPublishUncertain, subject, bus.ErrPublishUnconfirmed, subject)
+	for _, row := range []struct {
+		name   string
+		err    error
+		reason string
+	}{
+		{"a denial", fmt.Errorf("bus: %w to %q: nats: permissions violation: Permissions Violation for Publish to %q", bus.ErrPublishDenied, subject, subject), "denied"},
+		{"a window send whose refusal another send could have drawn", fmt.Errorf("bus: request to %q: %w: %w", subject, bus.ErrNotAcknowledged, uncertain), "failed"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			deps, registry := countingRefusals(Deps{})
+			if verdict := judgeSend(context.Background(), deps, row.err, "expired copy"); verdict != (sendVerdict{outcome: sendFailed}) {
+				t.Fatalf("the send is judged %+v, want it failed and tried again", verdict)
+			}
+			reasons := failureReasons(t, registry)
+			if want := `envoy_dispatch_outbox_publish_failures_total{reason="` + row.reason + `"} 1`; !strings.Contains(reasons, want) ||
+				strings.Count(reasons, "envoy_dispatch_outbox_publish_failures_total{") != 1 {
+				t.Fatalf("/metrics body = %q, want %s alone", reasons, want)
+			}
+		})
 	}
 }

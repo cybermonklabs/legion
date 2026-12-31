@@ -44,9 +44,9 @@ var ErrUnavailable = errors.New("NATS is unreachable")
 // since no session subscribes to its agent subject (INFRA-771). Such a request is known to have
 // left this process when its flush confirmed the publish; a flush that failed or timed out - a
 // reconnecting or stalled connection still buffering the request - adds ErrPublishUnconfirmed
-// with its own reason, since that request is not known to have left. One the server denied is
-// ErrPublishDenied instead, as is one during which the server reported another error or the
-// connection dropped, since either may have hidden its denial.
+// with its own reason, since that request is not known to have left. One the server refused is
+// ErrPublishDenied instead when it was the one send that could have drawn the refusal; one whose
+// refusal another send could have drawn too adds ErrPublishUncertain.
 var ErrNotAcknowledged = errors.New("NATS did not acknowledge the publish")
 
 // ErrNotCaptured is wrapped by the outcome of a window's PublishAsync of a topic the stream does
@@ -220,7 +220,6 @@ type window struct {
 	conn                  *nats.Conn
 	js                    nats.JetStreamContext
 	life                  <-chan struct{}
-	reconnects            uint64
 	afterConnected        atomic.Pointer[func()]
 	pinCountRead          atomic.Pointer[func()]
 	connectionWaitEntered atomic.Pointer[func()]
@@ -403,18 +402,17 @@ func (w *window) pinFirst(wait time.Duration) error {
 	w.pinning.Lock()
 	defer w.pinning.Unlock()
 	if w.life == nil {
-		w.conn, w.js, w.life, w.reconnects = got.conn, got.js, got.life, got.reconnects
+		w.conn, w.js, w.life = got.conn, got.js, got.life
 	}
 	return nil
 }
 
 // pinnedLife is the client's connection pinned to one of its lives, as a window pins it.
 type pinnedLife struct {
-	conn       *nats.Conn
-	js         nats.JetStreamContext
-	life       <-chan struct{}
-	lives      *connLife
-	reconnects uint64
+	conn  *nats.Conn
+	js    nats.JetStreamContext
+	life  <-chan struct{}
+	lives *connLife
 }
 
 // pinLife waits within ctx for the client's connection (ensureConnWithContext, redialing a closed
@@ -445,7 +443,7 @@ func (c *Client) pinLife(ctx context.Context, afterConnected, countRead func()) 
 		if !life.pinIf(ch, count) {
 			continue
 		}
-		pinned.life, pinned.lives, pinned.reconnects = ch, life, count
+		pinned.life, pinned.lives = ch, life
 		return pinned, nil
 	}
 }
@@ -505,18 +503,14 @@ func windowHeader() nats.Header {
 }
 
 func (w *window) sendJetStream(msg *nats.Msg) (func() error, error) {
-	call := w.client.newPublishCall()
+	sent := w.client.openSend(w.conn, true, []string{msg.Subject}, nil)
 	sentAt := time.Now()
-	var future nats.PubAckFuture
-	sent, err := call.publish(w.conn, msg.Subject, w.reconnects, func() (err error) {
-		future, err = w.js.PublishMsgAsync(msg)
-		return err
-	})
+	future, err := w.js.PublishMsgAsync(msg)
 	if err != nil {
-		call.end()
+		sent.end(!writeFailed(err))
 		return w.publishFailed(err, msg)
 	}
-	return func() error { return w.acknowledged(future, call, sent, sentAt) }, nil
+	return func() error { return w.acknowledged(future, msg.Subject, sentAt, sent) }, nil
 }
 
 const requestReplies = 4
@@ -542,14 +536,13 @@ const requestReplies = 4
 //     acknowledges the copy. Any other acknowledgement error settles the request as that error,
 //     a full stream's as ErrStreamFull (streamFull). These replies do not wrap ErrNotAcknowledged
 //     or wait out opts.Timeout;
-//   - ErrPublishDenied when the server denied the publish: the request's flush shows it
-//     (confirmFlushed), or, when a violation of another subject hid it there, the server's
-//     refusal of this request's own publish does, which the connection's error handler gives to
-//     the oldest unanswered publish to that subject on that connection (answerSend), never to a
-//     later one. The flush runs beside the wait for the answer, not ahead of it, so an
-//     acknowledgement that lands first answers the request while the flush is still out; the
-//     refusal is read on the wait's own goroutine, as it arrives, when a flush that could not
-//     confirm the publish comes back and once more before the timeout is answered;
+//   - ErrPublishDenied when the server refused a publish to subject that no other send of the
+//     client on the connection could have drawn: the refusal names only the subject, so it
+//     answers this request alone when this request was the one send that could have drawn it.
+//     When another send could have drawn it too, the request waits on for its answer, and a
+//     timeout wraps ErrPublishUncertain beside ErrNotAcknowledged. The flush runs beside the wait
+//     for the answer, not ahead of it, so an acknowledgement that lands first answers the
+//     request while the flush is still out;
 //   - ErrUnavailable once the window's connection is lost or reconnects before an answer, whether
 //     the loss came before the flush, during it, or after it: the moment connLife ends the life
 //     the window pinned, whether or not the client has heard of the loss yet (lifeEnded), and
@@ -609,27 +602,27 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if set := w.requestDeadlineSet.Load(); set != nil {
 		(*set)(deadline)
 	}
-	before, err := w.observeToSend(deadline)
+	before, sent, err := w.observeToSend(deadline, subject)
 	if err != nil {
 		endReplies(inboxSub, false)
 		return nil, unsentBy(err)
 	}
 	written, err := w.admit()
 	if err != nil {
+		sent.end(true)
 		endReplies(inboxSub, false)
 		return nil, unsentBy(err)
 	}
-	call := w.client.newPublishCall()
-	sent, err := call.publish(w.conn, msg.Subject, before.reconnects, func() error { return w.conn.PublishMsg(msg) })
+	err = w.conn.PublishMsg(msg)
 	written()
 	if err != nil {
-		call.end()
+		sent.end(!writeFailed(err))
 		endReplies(inboxSub, false)
 		return w.publishFailed(err, msg)
 	}
 	return func() error {
-		defer call.end()
-		replied := false
+		replied, proven := false, false
+		defer func() { sent.end(proven || replied) }()
 		defer func() { endReplies(inboxSub, replied && w.current()) }()
 		var ackWait context.Context
 		if w.client.customAcknowledgementClock() {
@@ -648,11 +641,12 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			}
 			flushed <- w.client.confirmFlushed(ctx, w.conn, subject, before, deadline, sent)
 		}()
-		denied := call.refusalSoFar
+		denied := sent.refusal
 		var unconfirmed error
 		settleFlush := func(err error) error {
 			flushed = nil
 			if err == nil {
+				proven = true
 				return nil
 			}
 			if errors.Is(err, ErrPublishDenied) {
@@ -706,6 +700,9 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			if denial := denied(); denial != nil {
 				return denial
 			}
+			if outcome := sent.result(); unconfirmed == nil && outcome != nil {
+				unconfirmed = outcome
+			}
 			if unconfirmed != nil {
 				return fmt.Errorf("bus: request to %q: %w: %w", subject, ErrNotAcknowledged, unconfirmed)
 			}
@@ -714,8 +711,8 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		for {
 			w.client.beforeRequestWaitForTest(ended)
 			select {
-			case <-call.refusedSignal():
-				return denied()
+			case <-sent.refused():
+				return sent.result()
 			case err := <-flushed:
 				if settled := settleFlush(err); settled != nil {
 					return settled
@@ -740,7 +737,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	}, nil
 }
 
-func (w *window) observeToSend(deadline time.Time) (connState, error) {
+func (w *window) observeToSend(deadline time.Time, subject string) (connState, *pendingSend, error) {
 	var windowEnds time.Time
 	if w.deadline != nil {
 		windowEnds = w.deadline()
@@ -756,14 +753,24 @@ func (w *window) observeToSend(deadline time.Time) (connState, error) {
 		ctx, cancelWindow = windowTime.WithTimeout(ctx, windowEnds.Sub(windowTime.Now()))
 		defer cancelWindow()
 	}
-	before, answered := observeWithin(ctx, w.conn)
-	if err := w.expired(); err != nil {
-		return connState{}, err
-	}
+	opened := make(chan *pendingSend, 1)
+	before, answered := readWithin(ctx, func() connState {
+		opened <- w.client.openSend(w.conn, true, []string{subject}, nil)
+		return observe(w.conn)
+	})
 	if !answered {
-		return connState{}, reconnectingSend{refusal: fmt.Errorf("bus: %w: %w", ErrUnavailable, ctx.Err())}
+		go func() { (<-opened).end(true) }()
+		if err := w.expired(); err != nil {
+			return connState{}, nil, err
+		}
+		return connState{}, nil, reconnectingSend{refusal: fmt.Errorf("bus: %w: %w", ErrUnavailable, ctx.Err())}
 	}
-	return before, nil
+	sent := <-opened
+	if err := w.expired(); err != nil {
+		sent.end(true)
+		return connState{}, nil, err
+	}
+	return before, sent, nil
 }
 
 type replyAck struct {
@@ -818,8 +825,7 @@ func (w *window) probeFlush(timeout time.Duration) error {
 
 var expectedStreamMismatch = &nats.APIError{ErrorCode: 10060}
 
-func (w *window) acknowledged(future nats.PubAckFuture, call *publishCall, sent *sentPublish, sentAt time.Time) error {
-	defer call.end()
+func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt time.Time, sent *pendingSend) error {
 	var expired <-chan struct{}
 	if w.client.customAcknowledgementClock() {
 		ctx, cancel := w.client.publishAcknowledgementClock.WithTimeout(context.Background(), publishAcknowledgementTimeout)
@@ -827,14 +833,20 @@ func (w *window) acknowledged(future nats.PubAckFuture, call *publishCall, sent 
 		expired = ctx.Done()
 	}
 	ok, failed := future.Ok(), future.Err()
-	accepted := func() error {
-		sent.forget()
+	stored := func() error {
+		sent.end(true)
 		w.client.observeAcknowledgedSend(time.Since(sentAt))
 		return nil
 	}
 	failure := func(err error) error {
-		if denied := call.refusalSoFar(); denied != nil {
-			return denied
+		answered := errors.Is(err, nats.ErrNoResponders) || serverAnswered(err)
+		outcome := sent.result()
+		sent.end(answered)
+		if answered {
+			outcome = nil
+		}
+		if errors.Is(outcome, ErrPublishDenied) {
+			return outcome
 		}
 		if !w.current() || errors.Is(err, nats.ErrDisconnected) {
 			return fmt.Errorf("bus: %w: %w", ErrUnavailable, err)
@@ -843,26 +855,32 @@ func (w *window) acknowledged(future nats.PubAckFuture, call *publishCall, sent 
 			return fmt.Errorf("bus: %w: expected stream %q: %w", ErrNotAcknowledged, Stream, err)
 		}
 		if errors.Is(err, nats.ErrAsyncPublishTimeout) || errors.Is(err, nats.ErrNoResponders) {
+			if outcome != nil {
+				return fmt.Errorf("bus: %w: %w: %w", ErrNotAcknowledged, err, outcome)
+			}
 			return fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)
 		}
 		return streamFull(err)
 	}
-	select {
-	case <-ok:
-		return accepted()
-	case err := <-failed:
-		return failure(err)
-	case <-expired:
+	for {
 		select {
 		case <-ok:
-			return accepted()
+			return stored()
 		case err := <-failed:
 			return failure(err)
-		default:
-			return failure(nats.ErrAsyncPublishTimeout)
+		case <-expired:
+			select {
+			case <-ok:
+				return stored()
+			case err := <-failed:
+				return failure(err)
+			default:
+				return failure(nats.ErrAsyncPublishTimeout)
+			}
+		case <-sent.refused():
+			sent.end(false)
+			return sent.result()
 		}
-	case <-call.refusedSignal():
-		return call.refusalSoFar()
 	}
 }
 

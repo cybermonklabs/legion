@@ -3650,3 +3650,28 @@ func TestGitHubWildcardNarrowingNamesPatternsThatLoseCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestAnUncertainRefusalOfAConsumerRequestIsNoMissingGrant(t *testing.T) {
+	t.Parallel()
+	subject := consumerAPI("INFO", "uncertain")
+	t.Run("control: a refusal only the consumer request could have drawn", func(t *testing.T) {
+		t.Parallel()
+		client := refusingServerClient(t, subject)
+		var response struct{}
+		err := client.consumerRequest(testwait.Context(t), subject, nil, &response)
+		if !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) || client.consumerAnswered.Load() {
+			t.Fatalf("control: the consumer request refused alone = %v, answered %t; want ErrConsumerNotGranted and no answer", err, client.consumerAnswered.Load())
+		}
+	})
+	t.Run("a refusal another send could have drawn as well", func(t *testing.T) {
+		t.Parallel()
+		client := refusingServerClient(t, subject)
+		var response struct{}
+		err := refusedBesideAnotherSend(t, client, subject, func(ctx context.Context) error {
+			return client.consumerRequest(ctx, subject, nil, &response)
+		})
+		if !errors.Is(err, ErrPublishUncertain) || errors.Is(err, ErrConsumerNotGranted) || errors.Is(err, ErrPublishDenied) || client.consumerAnswered.Load() {
+			t.Fatalf("the consumer request refused beside another send of its subject = %v, answered %t; want ErrPublishUncertain, no ErrConsumerNotGranted and no answer", err, client.consumerAnswered.Load())
+		}
+	})
+}

@@ -103,6 +103,10 @@ func TestTheCILaneStartReadsAgainAfterAReadThatFailed(t *testing.T) {
 			ciEventsStreamFailedLine, map[string]any{"level": "WARN", "retry_in": startRetry.String()}},
 		{"no responders", func() (*natsgo.Msg, error) { return nil, natsgo.ErrNoResponders },
 			ciEventsStreamFailedLine, map[string]any{"level": "WARN", "retry_in": startRetry.String()}},
+		{"a refusal another send could have drawn", func() (*natsgo.Msg, error) {
+			return nil, fmt.Errorf("%w: %w", fmt.Errorf("bus: %w to %q: %w: nats: permissions violation: Permissions Violation for Publish to %q",
+				bus.ErrPublishUncertain, ciStreamInfoSubject, bus.ErrPublishUnconfirmed, ciStreamInfoSubject), context.DeadlineExceeded)
+		}, ciEventsStreamFailedLine, map[string]any{"level": "WARN", "retry_in": startRetry.String()}},
 		{"temporarily unavailable", errorAnswer(503, reconcile.ErrCodeTemporarilyUnavailable, "JetStream system temporarily unavailable"),
 			clusterStateLine, map[string]any{"level": "WARN", "declared_replicas": float64(3), "code": float64(reconcile.ErrCodeTemporarilyUnavailable)}},
 		{"no suitable peers", errorAnswer(400, reconcile.ErrCodeNoSuitablePeers, "no suitable peers for placement"),

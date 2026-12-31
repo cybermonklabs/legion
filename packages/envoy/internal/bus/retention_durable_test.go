@@ -264,3 +264,40 @@ func TestInterestRetentionIsOptInAndDoesNotFightLimitsListeners(t *testing.T) {
 		t.Fatalf("retention after mixed settings = %s, want interest", got)
 	}
 }
+
+type refusedRetentionRead struct {
+	nats.JetStreamContext
+	err error
+}
+
+func (js refusedRetentionRead) ConsumerInfo(string, string, ...nats.JSOpt) (*nats.ConsumerInfo, error) {
+	return nil, js.err
+}
+
+func TestAnUncertainRefusalOfTheRetentionDurablesReadStartsNoRetentionBackoff(t *testing.T) {
+	t.Parallel()
+	read := jsAPI("CONSUMER.INFO", Stream, RetentionDurable)
+	for _, row := range []struct {
+		name      string
+		refusal   error
+		backedOff bool
+	}{
+		{"control: a refusal only the durable's read could have drawn", grantRefusalOf(read), true},
+		{"a refusal another send could have drawn as well", uncertainRefusalOf(read), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := &Client{logger: captureLogs().logger}
+			c.retention.enabled.Store(true)
+			c.retention.confirmed.Store(true)
+			js := refusalReads{JetStreamContext: refusedRetentionRead{err: row.refusal}}
+			ours, err := c.ensureRetentionDurableLogged(testwait.Context(t), js, &nats.StreamInfo{})
+			if ours || (err == nil) != row.backedOff || (err != nil && !errors.Is(err, ErrPublishUncertain)) {
+				t.Fatalf("the retention durable's read refused with %v answered %t, %v; want no error only for a refusal no other send could have drawn", row.refusal, ours, err)
+			}
+			if c.makesRetentionSteps() == row.backedOff {
+				t.Fatalf("after the retention durable's read refused with %v the client makes retention steps: %t; want the backoff only for a refusal no other send could have drawn", row.refusal, c.makesRetentionSteps())
+			}
+		})
+	}
+}

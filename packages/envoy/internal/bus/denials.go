@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -54,6 +55,9 @@ func refusedSubscriptions() nats.Option {
 }
 
 func RefusedPublishSubject(err error) (string, bool) {
+	if errors.Is(err, ErrPublishUncertain) {
+		return "", false
+	}
 	match := publishRefusal.FindStringSubmatch(err.Error())
 	if match == nil {
 		return "", false
@@ -65,432 +69,554 @@ func RefusedPublishSubject(err error) (string, bool) {
 	return subject, true
 }
 
-const publishDenialRetention = time.Minute
+// ErrPublishUncertain is the outcome of a send when NATS refused a publish to its subject that another send on the
+// same connection could have drawn as well. The server's refusal names only the subject, so the client cannot tell
+// which of those sends it refused, and each of them gets this error. It matches ErrPublishUnconfirmed, since the send
+// may have been taken, and never ErrPublishDenied: it starts no grant backoff and no other refusal episode. A caller
+// that needs a definite answer sends again. RefusedPublishSubject reports no subject for it.
+var ErrPublishUncertain = errors.New("NATS refused a publish to this subject that more than one send could have drawn")
 
-const publishDenialDepth = 256
-
-type publishViolation struct {
+type publishUncertain struct {
+	subject   string
 	violation error
-	at        time.Time
 }
 
-func (c *Client) recordPublishDenial(nc *nats.Conn, violation error) bool {
+func (e *publishUncertain) Error() string {
+	return fmt.Sprintf("bus: %v to %q: %s", ErrPublishUncertain, e.subject, e.violation.Error())
+}
+
+func outcomeOver(outcome, unanswered error) error {
+	if unanswered == nil || !errors.Is(outcome, ErrPublishUncertain) {
+		return outcome
+	}
+	return fmt.Errorf("%w: %w", outcome, unanswered)
+}
+
+func (e *publishUncertain) denied() error {
+	return deniedPublishError(e.subject, e.violation)
+}
+
+func (e *publishUncertain) Unwrap() []error {
+	return []error{ErrPublishUncertain, ErrPublishUnconfirmed}
+}
+
+type pendingSend struct {
+	owner     *Client
+	conn      *nats.Conn
+	subjects  []string
+	matches   func(string) bool
+	single    bool
+	pipelined bool
+	blind     bool
+	v0        error
+	v0Ran     bool
+	opened    uint64
+	told      chan struct{}
+	outcome   error
+	definite  bool
+	ended     bool
+	settled   bool
+}
+
+type connRefusals struct {
+	lastRan   error
+	pendingV0 map[error][]*pendingSend
+	drains    map[error][]chan struct{}
+	ghosts    []*pendingSend
+	groups    []*refusalGroup
+	fencing   bool
+	wake      chan struct{}
+}
+
+type refusalGroup struct {
+	members []*pendingSend
+	refusal *publishUncertain
+}
+
+const (
+	confirmDrainWait   = 5 * time.Second
+	ghostFenceWait     = 5 * time.Second
+	ghostDrainWait     = time.Minute
+	ghostFencePause    = 100 * time.Millisecond
+	ghostFencePauseMax = 30 * time.Second
+)
+
+func countedViolation(err error) bool {
+	return err != nil && errors.Is(err, nats.ErrPermissionViolation) && publishRefusal.MatchString(err.Error()) &&
+		reflect.ValueOf(err).Comparable()
+}
+
+func (c *Client) refusalsOnLocked(conn *nats.Conn) *connRefusals {
+	if c.sendsOn == nil {
+		c.sendsOn = make(map[*nats.Conn]*connRefusals)
+	}
+	on := c.sendsOn[conn]
+	if on == nil {
+		on = &connRefusals{pendingV0: make(map[error][]*pendingSend), drains: make(map[error][]chan struct{}), wake: make(chan struct{}, 1)}
+		c.sendsOn[conn] = on
+	}
+	return on
+}
+
+func (c *Client) openSend(conn *nats.Conn, single bool, subjects []string, matches func(string) bool) *pendingSend {
+	return c.openSendAs(conn, single, false, subjects, matches)
+}
+
+func (c *Client) openPipelined(conn *nats.Conn, subjects []string) *pendingSend {
+	return c.openSendAs(conn, false, true, subjects, nil)
+}
+
+const unreadReconnects = ^uint64(0)
+
+func sendState(conn *nats.Conn) (connState, bool) {
+	return readHeldWithin(context.Background(), true, conn, func() connState {
+		return connState{lastError: conn.LastError(), reconnects: conn.Stats().Reconnects}
+	})
+}
+
+func (c *Client) openSendAs(conn *nats.Conn, single, pipelined bool, subjects []string, matches func(string) bool) *pendingSend {
+	if c == nil || conn == nil {
+		return nil
+	}
+	s := &pendingSend{owner: c, conn: conn, subjects: subjects, matches: matches, single: single, pipelined: pipelined, told: make(chan struct{})}
+	state, read := sendState(conn)
+	s.opened, s.v0 = state.reconnects, state.lastError
+	if !read {
+		s.opened, s.blind = unreadReconnects, true
+	}
+	c.sendsMu.Lock()
+	on := c.refusalsOnLocked(conn)
+	s.v0Ran = !read || !countedViolation(s.v0) || SameError(s.v0, on.lastRan)
+	waiting := !s.v0Ran
+	if waiting {
+		on.pendingV0[s.v0] = append(on.pendingV0[s.v0], s)
+	}
+	if matches != nil {
+		if c.sendMatches == nil {
+			c.sendMatches = make(map[*pendingSend]struct{})
+		}
+		c.sendMatches[s] = struct{}{}
+	}
+	if c.sends == nil {
+		c.sends = make(map[string]map[*pendingSend]struct{})
+	}
+	for _, subject := range subjects {
+		if c.sends[subject] == nil {
+			c.sends[subject] = make(map[*pendingSend]struct{})
+		}
+		c.sends[subject][s] = struct{}{}
+	}
+	c.sendsMu.Unlock()
+	if !waiting {
+		return s
+	}
+	if now, read := sendState(conn); !read || !SameError(now.lastError, s.v0) {
+		c.sendsMu.Lock()
+		if !s.v0Ran {
+			s.v0Ran, s.blind = true, true
+			on.pendingV0[s.v0] = slices.DeleteFunc(on.pendingV0[s.v0], func(other *pendingSend) bool { return other == s })
+		}
+		c.sendsMu.Unlock()
+	}
+	return s
+}
+
+func (s *pendingSend) refused() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	return s.told
+}
+
+func (s *pendingSend) refusal() error {
+	if s == nil {
+		return nil
+	}
+	select {
+	case <-s.told:
+		return s.result()
+	default:
+		return nil
+	}
+}
+
+func refusalEnds(ctx context.Context, sent *pendingSend) (context.Context, context.CancelFunc) {
+	told := sent.refused()
+	if told == nil {
+		return ctx, func() {}
+	}
+	waiting, cancel := context.WithCancel(ctx)
+	go func() {
+		select {
+		case <-told:
+			cancel()
+		case <-waiting.Done():
+		}
+	}()
+	return waiting, cancel
+}
+
+func (s *pendingSend) result() error {
+	if s == nil {
+		return nil
+	}
+	s.owner.sendsMu.Lock()
+	defer s.owner.sendsMu.Unlock()
+	return s.outcome
+}
+
+func (s *pendingSend) end(answered bool) {
+	if s == nil {
+		return
+	}
+	if answered && !s.single {
+		now := observe(s.conn)
+		answered = now.connected && now.reconnects == s.opened && SameError(now.lastError, s.v0)
+	}
+	c := s.owner
+	c.sendsMu.Lock()
+	defer c.sendsMu.Unlock()
+	switch {
+	case s.settled:
+	case answered:
+		c.acceptedLocked(s)
+	case s.definite && !s.pipelined:
+		c.settleLocked(s)
+	case !s.ended:
+		s.ended = true
+		on := c.refusalsOnLocked(s.conn)
+		on.ghosts = append(on.ghosts, s)
+		if !on.fencing {
+			on.fencing = true
+			go c.fenceGhosts(s.conn)
+		}
+	}
+}
+
+func (s *pendingSend) tellLocked(outcome error, definite bool) {
+	if s.definite || !definite && s.outcome != nil {
+		return
+	}
+	s.outcome, s.definite = outcome, definite
+	if !definite {
+		return
+	}
+	close(s.told)
+	if !s.pipelined && s.ended {
+		s.owner.settleLocked(s)
+	}
+}
+
+func (c *Client) acceptedLocked(s *pendingSend) {
+	if on := c.sendsOn[s.conn]; on != nil && s.single {
+		on.withdrawLocked(s)
+	}
+	c.settleLocked(s)
+}
+
+func (on *connRefusals) refuseLocked(s *pendingSend, denied error) {
+	s.tellLocked(denied, true)
+	if s.single {
+		on.withdrawLocked(s)
+	}
+}
+
+func (on *connRefusals) withdrawLocked(gone ...*pendingSend) {
+	for len(gone) != 0 {
+		s := gone[0]
+		gone = gone[1:]
+		kept := on.groups[:0]
+		for _, group := range on.groups {
+			if i := slices.Index(group.members, s); i >= 0 {
+				group.members = slices.Delete(group.members, i, i+1)
+			}
+			switch {
+			case len(group.members) >= 2:
+				kept = append(kept, group)
+			case len(group.members) == 1 && !group.members[0].definite:
+				last := group.members[0]
+				last.tellLocked(group.refusal.denied(), true)
+				gone = append(gone, last)
+			}
+		}
+		clear(on.groups[len(kept):])
+		on.groups = kept
+	}
+}
+
+func (on *connRefusals) dropGroupsOfLocked(s *pendingSend) {
+	on.groups = slices.DeleteFunc(on.groups, func(group *refusalGroup) bool { return slices.Contains(group.members, s) })
+}
+
+func (c *Client) settleLocked(s *pendingSend) {
+	s.settled = true
+	for _, subject := range s.subjects {
+		delete(c.sends[subject], s)
+		if len(c.sends[subject]) == 0 {
+			delete(c.sends, subject)
+		}
+	}
+	delete(c.sendMatches, s)
+	if on := c.sendsOn[s.conn]; on != nil && s.ended {
+		on.ghosts = slices.DeleteFunc(on.ghosts, func(ghost *pendingSend) bool { return ghost == s })
+	}
+}
+
+func (c *Client) answerRefusal(nc *nats.Conn, violation error) bool {
 	subject, ok := RefusedPublishSubject(violation)
 	if !ok {
 		return false
 	}
-	if c.answerSend(nc, subject, violation) {
-		return true
-	}
-	at := time.Now()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if nc != c.Conn && nc != c.installing {
-		return true
-	}
-	if c.deniedPublishes == nil {
-		c.deniedPublishes = make(map[string][]publishViolation)
-	}
-	for recorded, queue := range c.deniedPublishes {
-		spent := 0
-		for spent < len(queue) && at.Sub(queue[spent].at) > publishDenialRetention {
-			spent++
+	c.sendsMu.Lock()
+	on := c.refusalsOnLocked(nc)
+	candidates := c.candidatesLocked(nc, subject, violation)
+	switch len(candidates) {
+	case 0:
+	case 1:
+		if !candidates[0].blind {
+			on.refuseLocked(candidates[0], deniedPublishError(subject, violation))
+			break
 		}
-		switch {
-		case spent == len(queue):
-			delete(c.deniedPublishes, recorded)
-		case spent > 0:
-			c.deniedPublishes[recorded] = slices.Delete(queue, 0, spent)
+		fallthrough
+	default:
+		on.placeLocked(candidates, &publishUncertain{subject: subject, violation: violation})
+	}
+	if countedViolation(violation) {
+		on.lastRan = violation
+		for _, s := range on.pendingV0[violation] {
+			s.v0Ran = true
+		}
+		delete(on.pendingV0, violation)
+		for _, drained := range on.drains[violation] {
+			close(drained)
+		}
+		delete(on.drains, violation)
+		if len(on.ghosts) != 0 {
+			select {
+			case on.wake <- struct{}{}:
+			default:
+			}
 		}
 	}
-	c.keepDeniedPublishes(subject, append(c.deniedPublishes[subject], publishViolation{violation: violation, at: at}))
-	c.signalRefusal()
+	c.sendsMu.Unlock()
 	return true
 }
 
-func (c *Client) keepDeniedPublishes(subject string, queue []publishViolation) {
-	if len(queue) > publishDenialDepth {
-		queue = slices.Delete(queue, 0, len(queue)-publishDenialDepth)
+func (on *connRefusals) placeLocked(candidates []*pendingSend, uncertain *publishUncertain) {
+	for _, s := range candidates {
+		s.tellLocked(uncertain, false)
 	}
-	c.deniedPublishes[subject] = queue
-}
-
-type sendKey struct {
-	conn    *nats.Conn
-	subject string
-}
-
-type sentPublish struct {
-	key        sendKey
-	reconnects uint64
-	call       *publishCall
-	refusal    error
-	ended      time.Time
-	known      bool
-}
-
-type publishCall struct {
-	owner   *Client
-	refused context.Context
-	refuse  context.CancelFunc
-	refusal error
-	sends   []*sentPublish
-}
-
-type sendOrder struct {
-	mu      sync.Mutex
-	holders int
-}
-
-type publishCallKey struct{}
-
-func withPublishCall(ctx context.Context, call *publishCall) context.Context {
-	return context.WithValue(ctx, publishCallKey{}, call)
-}
-
-func publishCallOf(ctx context.Context) *publishCall {
-	call, _ := ctx.Value(publishCallKey{}).(*publishCall)
-	return call
-}
-
-func publishTracker(c *Client, conn *nats.Conn) *Client {
-	if c != nil {
-		return c
-	}
-	return clientOwning(conn)
-}
-
-func (c *Client) newPublishCall() *publishCall {
-	if c == nil {
-		return nil
-	}
-	refused, refuse := context.WithCancel(context.Background())
-	return &publishCall{owner: c, refused: refused, refuse: refuse}
-}
-
-func (call *publishCall) publish(conn *nats.Conn, subject string, reconnects uint64, write func() error) (*sentPublish, error) {
-	if call == nil {
-		return nil, write()
-	}
-	release := call.owner.holdSendOrder(subject)
-	defer release()
-	sent := call.track(conn, subject, reconnects)
-	if err := write(); err != nil {
-		sent.forget()
-		return nil, err
-	}
-	return sent, nil
-}
-
-func (call *publishCall) track(conn *nats.Conn, subject string, reconnects uint64) *sentPublish {
-	if call == nil {
-		return nil
-	}
-	c := call.owner
-	key := sendKey{conn: conn, subject: subject}
-	sent := &sentPublish{key: key, reconnects: reconnects, call: call}
-	c.sendsMu.Lock()
-	defer c.sendsMu.Unlock()
-	if c.sends == nil {
-		c.sends = make(map[sendKey][]*sentPublish)
-	}
-	now := time.Now()
-	c.sweepSendsLocked(now)
-	c.sends[key] = append(c.liveSendsLocked(key, now), sent)
-	call.sends = append(call.sends, sent)
-	return sent
-}
-
-func (call *publishCall) end() {
-	if call == nil {
+	if slices.ContainsFunc(candidates, func(s *pendingSend) bool { return !s.single || s.blind }) {
 		return
 	}
-	c := call.owner
-	c.sendsMu.Lock()
-	defer c.sendsMu.Unlock()
-	now := time.Now()
-	for _, sent := range call.sends {
-		if sent.ended.IsZero() {
-			sent.ended = now
+	within := func(group *refusalGroup) bool {
+		return !slices.ContainsFunc(group.members, func(member *pendingSend) bool { return !slices.Contains(candidates, member) })
+	}
+	if 1+len(slices.DeleteFunc(slices.Clone(on.groups), func(group *refusalGroup) bool { return !within(group) })) != len(candidates) {
+		on.groups = append(on.groups, &refusalGroup{members: slices.Clone(candidates), refusal: uncertain})
+		return
+	}
+	on.groups = slices.DeleteFunc(on.groups, within)
+	for _, s := range candidates {
+		s.tellLocked(uncertain.denied(), true)
+	}
+	on.withdrawLocked(candidates...)
+}
+
+func (c *Client) candidatesLocked(nc *nats.Conn, subject string, violation error) []*pendingSend {
+	var found []*pendingSend
+	consider := func(s *pendingSend) {
+		if s.settled || s.conn != nc || (s.definite && !s.pipelined) || SameError(s.v0, violation) || !s.v0Ran || slices.Contains(found, s) {
+			return
+		}
+		found = append(found, s)
+	}
+	for s := range c.sends[subject] {
+		consider(s)
+	}
+	for s := range c.sendMatches {
+		if s.matches(subject) {
+			consider(s)
 		}
 	}
-	call.sends = nil
+	return found
 }
 
-func (call *publishCall) refusalSoFar() error {
-	if call == nil {
-		return nil
+var alreadyDrained = func() chan struct{} {
+	done := make(chan struct{})
+	close(done)
+	return done
+}()
+
+func (c *Client) drainOf(conn *nats.Conn) (<-chan struct{}, bool) {
+	last := conn.LastError()
+	for countedViolation(last) {
+		c.sendsMu.Lock()
+		on := c.refusalsOnLocked(conn)
+		if SameError(last, on.lastRan) {
+			c.sendsMu.Unlock()
+			return alreadyDrained, true
+		}
+		done := make(chan struct{})
+		on.drains[last] = append(on.drains[last], done)
+		c.sendsMu.Unlock()
+		now := conn.LastError()
+		if SameError(now, last) {
+			return done, true
+		}
+		c.sendsMu.Lock()
+		on.drains[last] = slices.DeleteFunc(on.drains[last], func(other chan struct{}) bool { return other == done })
+		if len(on.drains[last]) == 0 {
+			delete(on.drains, last)
+		}
+		c.sendsMu.Unlock()
+		select {
+		case <-done:
+			return done, true
+		default:
+		}
+		last = now
 	}
-	call.owner.sendsMu.Lock()
-	defer call.owner.sendsMu.Unlock()
-	return call.refusal
+	return nil, false
 }
 
-func (call *publishCall) refusedSignal() <-chan struct{} {
-	if call == nil {
-		return nil
+func (s *pendingSend) drainedWithin(ctx context.Context, deadline time.Time) bool {
+	done, counted := s.owner.drainOf(s.conn)
+	if !counted {
+		return false
 	}
-	return call.refused.Done()
+	select {
+	case <-done:
+		return true
+	default:
+	}
+	wait := time.NewTimer(min(confirmDrainWait, time.Until(deadline)))
+	defer wait.Stop()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+	case <-wait.C:
+	case <-s.owner.confirmDrainEndsForTest():
+	}
+	return false
 }
 
-func (c *Client) holdSendOrder(subject string) (release func()) {
-	c.sendsMu.Lock()
-	if c.sendOrders == nil {
-		c.sendOrders = make(map[string]*sendOrder)
+func (c *Client) fenceGhosts(conn *nats.Conn) {
+	pause := ghostFencePause
+	for {
+		c.sendsMu.Lock()
+		on := c.sendsOn[conn]
+		if on == nil || len(on.ghosts) == 0 || c.stopped() {
+			if on != nil {
+				on.fencing = false
+			}
+			c.sendsMu.Unlock()
+			return
+		}
+		ghosts, wake := slices.Clone(on.ghosts), on.wake
+		c.sendsMu.Unlock()
+		if conn.IsClosed() {
+			c.forgetConnSends(conn)
+			return
+		}
+		if c.fenceOnce(conn, ghosts) {
+			pause = ghostFencePause
+			continue
+		}
+		timer := time.NewTimer(pause)
+		select {
+		case <-c.stopCh:
+		case <-wake:
+			pause = ghostFencePause
+		case <-timer.C:
+			pause = min(2*pause, ghostFencePauseMax)
+		}
+		timer.Stop()
 	}
-	order := c.sendOrders[subject]
-	if order == nil {
-		order = &sendOrder{}
-		c.sendOrders[subject] = order
+}
+
+func (c *Client) fenceOnce(conn *nats.Conn, ghosts []*pendingSend) bool {
+	reconnects := conn.Stats().Reconnects
+	if !conn.IsConnected() {
+		return false
 	}
-	order.holders++
-	c.sendsMu.Unlock()
-	order.mu.Lock()
-	return func() {
-		order.mu.Unlock()
+	if err := conn.FlushTimeout(ghostFenceWait); err != nil {
+		return false
+	}
+	after := observe(conn)
+	if !after.connected || after.reconnects != reconnects {
+		return false
+	}
+	done, counted := c.drainOf(conn)
+	if !counted {
 		c.sendsMu.Lock()
 		defer c.sendsMu.Unlock()
-		if order.holders--; order.holders == 0 {
-			delete(c.sendOrders, subject)
+		retired := false
+		for _, s := range ghosts {
+			if !s.settled && s.opened == reconnects && SameError(s.v0, after.lastError) {
+				c.unprovenLocked(s)
+				retired = true
+			}
 		}
+		return retired
 	}
-}
-
-func (sent *sentPublish) forget() {
-	if sent == nil {
-		return
-	}
-	c := sent.call.owner
-	c.sendsMu.Lock()
-	defer c.sendsMu.Unlock()
-	c.keepSendsLocked(sent.key, slices.DeleteFunc(c.sends[sent.key], func(queued *sentPublish) bool { return queued == sent }))
-}
-
-func (sent *sentPublish) ownRefusal() error {
-	if sent == nil {
-		return nil
-	}
-	sent.call.owner.sendsMu.Lock()
-	defer sent.call.owner.sendsMu.Unlock()
-	if sent.refusal == nil {
-		return nil
-	}
-	return deniedPublishError(sent.key.subject, sent.refusal)
-}
-
-func (sent *sentPublish) reported(err error) error {
-	sent.call.owner.sendsMu.Lock()
-	defer sent.call.owner.sendsMu.Unlock()
-	if sent.refusal != nil {
-		return deniedPublishError(sent.key.subject, sent.refusal)
-	}
-	if sent.ended.IsZero() {
-		sent.ended = time.Now()
-	}
-	sent.known = true
-	return err
-}
-
-func (sent *sentPublish) settle(err error) error {
-	var denied *publishDenied
-	switch {
-	case sent == nil:
-		return err
-	case err == nil:
-		sent.forget()
-		return nil
-	case errors.As(err, &denied):
-		return sent.reported(err)
-	}
-	if own := sent.ownRefusal(); own != nil {
-		return own
-	}
-	return err
-}
-
-func (c *Client) answerSend(nc *nats.Conn, subject string, violation error) bool {
-	c.sendsMu.Lock()
-	defer c.sendsMu.Unlock()
-	now := time.Now()
-	c.sweepSendsLocked(now)
-	key := sendKey{conn: nc, subject: subject}
-	queue := c.liveSendsLocked(key, now)
-	if len(queue) == 0 {
-		c.keepSendsLocked(key, queue)
+	timer := time.NewTimer(ghostDrainWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-c.stopCh:
+		return false
+	case <-timer.C:
 		return false
 	}
-	sent := queue[0]
-	c.keepSendsLocked(key, slices.Delete(queue, 0, 1))
-	sent.refusal = violation
-	switch {
-	case sent.known:
-		return true
-	case !sent.ended.IsZero():
-		return false
-	}
-	if call := sent.call; call.refusal == nil {
-		call.refusal = deniedPublishError(subject, violation)
-		call.refuse()
-	}
+	c.sendsMu.Lock()
+	defer c.sendsMu.Unlock()
+	c.retireLocked(ghosts)
 	return true
 }
 
-func (c *Client) dropSendsBefore(nc *nats.Conn, reconnects uint64) {
+func (c *Client) retireLocked(ghosts []*pendingSend) {
+	for _, s := range ghosts {
+		if !s.settled {
+			c.unprovenLocked(s)
+		}
+	}
+}
+
+func (c *Client) unprovenLocked(s *pendingSend) {
+	if on := c.sendsOn[s.conn]; on != nil {
+		on.dropGroupsOfLocked(s)
+	}
+	c.settleLocked(s)
+}
+
+func (c *Client) forgetConnSends(conn *nats.Conn) {
 	c.sendsMu.Lock()
 	defer c.sendsMu.Unlock()
-	for key, queue := range c.sends {
-		if key.conn == nc {
-			c.keepSendsLocked(key, slices.DeleteFunc(queue, func(sent *sentPublish) bool { return sent.reconnects < reconnects }))
+	for _, sends := range c.sends {
+		for s := range sends {
+			if s.conn == conn {
+				c.settleLocked(s)
+			}
 		}
 	}
-}
-
-func (c *Client) sweepSendsLocked(now time.Time) {
-	if now.Sub(c.sendsSwept) <= publishDenialRetention {
-		return
-	}
-	for key := range c.sends {
-		c.keepSendsLocked(key, c.liveSendsLocked(key, now))
-	}
-	c.sendsSwept = now
-}
-
-func (c *Client) liveSendsLocked(key sendKey, now time.Time) []*sentPublish {
-	queue := c.sends[key]
-	spent := 0
-	for spent < len(queue) && !queue[spent].ended.IsZero() && now.Sub(queue[spent].ended) > publishDenialRetention {
-		spent++
-	}
-	return slices.Delete(queue, 0, spent)
-}
-
-func (c *Client) keepSendsLocked(key sendKey, queue []*sentPublish) {
-	if len(queue) == 0 {
-		delete(c.sends, key)
-		return
-	}
-	c.sends[key] = queue
-}
-
-func (c *Client) deniedPublish(subject string, sentAt time.Time) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.deniedPublishLocked(subject, sentAt)
-}
-
-func (c *Client) deniedPublishLocked(subject string, sentAt time.Time) error {
-	if taken, ok := c.takeDeniedPublishLocked(subject, sentAt); ok {
-		return taken.err()
-	}
-	return nil
-}
-
-func (c *Client) takeDeniedPublishLocked(subject string, sentAt time.Time) (takenDenial, bool) {
-	queue := c.deniedPublishes[subject]
-	for index, denial := range queue {
-		if denial.at.Before(sentAt) {
-			continue
-		}
-		if len(queue) == 1 {
-			delete(c.deniedPublishes, subject)
-		} else {
-			c.deniedPublishes[subject] = slices.Delete(queue, index, index+1)
-		}
-		return takenDenial{subject: subject, publishViolation: denial}, true
-	}
-	return takenDenial{}, false
-}
-
-type takenDenial struct {
-	subject string
-	publishViolation
-}
-
-func (taken takenDenial) err() error {
-	return deniedPublishError(taken.subject, taken.violation)
-}
-
-func (c *Client) takeDeniedPublishOf(subjects []string, sentAt time.Time) (takenDenial, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, subject := range subjects {
-		if taken, ok := c.takeDeniedPublishLocked(subject, sentAt); ok {
-			return taken, true
+	for s := range c.sendMatches {
+		if s.conn == conn {
+			c.settleLocked(s)
 		}
 	}
-	return takenDenial{}, false
+	delete(c.sendsOn, conn)
 }
 
-func (c *Client) putBackDeniedPublish(taken takenDenial) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.deniedPublishes == nil {
-		c.deniedPublishes = make(map[string][]publishViolation)
+func sendAnswered(err error) bool {
+	return err == nil || serverAnswered(err) || errors.Is(err, nats.ErrNoResponders)
+}
+
+func backOffDenied(owner *Client, outcome error) {
+	if errors.Is(outcome, ErrPublishDenied) {
+		owner.backOffBucketRefusal(outcome)
 	}
-	queue := c.deniedPublishes[taken.subject]
-	index, _ := slices.BinarySearchFunc(queue, taken.at, func(recorded publishViolation, at time.Time) int {
-		return recorded.at.Compare(at)
-	})
-	c.keepDeniedPublishes(taken.subject, slices.Insert(queue, index, taken.publishViolation))
-	c.signalRefusal()
-}
-
-func (c *Client) deniedPublishOf(subjects []string, sentAt time.Time) error {
-	if taken, ok := c.takeDeniedPublishOf(subjects, sentAt); ok {
-		return taken.err()
-	}
-	return nil
-}
-
-func (c *Client) deniedPublishMatching(matches func(subject string) bool, sentAt time.Time) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for subject := range c.deniedPublishes {
-		if !matches(subject) {
-			continue
-		}
-		if denial := c.deniedPublishLocked(subject, sentAt); denial != nil {
-			return denial
-		}
-	}
-	return nil
-}
-
-func (c *Client) refusalSignal() <-chan struct{} {
-	return c.refusalContext().Done()
-}
-
-func (c *Client) refusalContext() context.Context {
-	for {
-		if wake := c.refusal.Load(); wake != nil {
-			return wake.ctx
-		}
-		fresh := newRefusalWake()
-		if c.refusal.CompareAndSwap(nil, fresh) {
-			return fresh.ctx
-		}
-		fresh.cancel()
-	}
-}
-
-type refusalWake struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-}
-
-func newRefusalWake() *refusalWake {
-	ctx, cancel := context.WithCancel(context.Background())
-	return &refusalWake{ctx: ctx, cancel: cancel}
-}
-
-func (c *Client) signalRefusal() {
-	if old := c.refusal.Swap(newRefusalWake()); old != nil {
-		old.cancel()
-	}
-}
-
-func (c *Client) clearPublishDenials() {
-	clear(c.deniedPublishes)
 }
 
 type publishDenied struct {
@@ -539,6 +665,64 @@ func clientOwning(conn *nats.Conn) *Client {
 	return nil
 }
 
+type unownedKey struct {
+	conn    *nats.Conn
+	subject string
+}
+
+type unownedSend struct {
+	key    unownedKey
+	shared bool
+}
+
+var (
+	unownedSendsMu sync.Mutex
+	unownedSends   = map[unownedKey][]*unownedSend{}
+)
+
+func openUnowned(owner *Client, conn *nats.Conn, subject string) *unownedSend {
+	if owner != nil || conn == nil {
+		return nil
+	}
+	s := &unownedSend{key: unownedKey{conn: conn, subject: subject}}
+	unownedSendsMu.Lock()
+	defer unownedSendsMu.Unlock()
+	others := unownedSends[s.key]
+	for _, other := range others {
+		other.shared = true
+	}
+	s.shared = len(others) != 0
+	unownedSends[s.key] = append(others, s)
+	return s
+}
+
+func (s *unownedSend) close() {
+	if s == nil {
+		return
+	}
+	unownedSendsMu.Lock()
+	defer unownedSendsMu.Unlock()
+	if kept := slices.DeleteFunc(unownedSends[s.key], func(other *unownedSend) bool { return other == s }); len(kept) != 0 {
+		unownedSends[s.key] = kept
+	} else {
+		delete(unownedSends, s.key)
+	}
+}
+
+func (s *unownedSend) judged(err error) error {
+	var denied *publishDenied
+	if s == nil || !errors.As(err, &denied) {
+		return err
+	}
+	unownedSendsMu.Lock()
+	shared := s.shared
+	unownedSendsMu.Unlock()
+	if !shared {
+		return err
+	}
+	return &publishUncertain{subject: denied.subject, violation: denied.violation}
+}
+
 func loggerOwning(conn *nats.Conn) *slog.Logger {
 	return clientOwning(conn).log()
 }
@@ -551,12 +735,17 @@ func refusedBy[T any](owner *Client, subjects []string, send func() (T, error)) 
 	if owner == nil {
 		return send()
 	}
-	return refusedByRecord(owner, func(sentAt time.Time) error { return owner.deniedPublishOf(subjects, sentAt) }, send, nil, subjects...)
+	return refusedByOn(owner, owner.Connection(), subjects, send)
 }
 
-func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, send func() (T, error), release func(T), subjects ...string) (T, error) {
-	signal := owner.refusalSignal()
-	sentAt := time.Now()
+func refusedByOn[T any](owner *Client, conn *nats.Conn, subjects []string, send func() (T, error)) (T, error) {
+	if owner == nil {
+		return send()
+	}
+	return refusedWhileSent(owner, owner.openSend(conn, false, subjects, nil), send, nil, subjects...)
+}
+
+func refusedWhileSent[T any](owner *Client, sent *pendingSend, send func() (T, error), release func(T), subjects ...string) (T, error) {
 	type answer struct {
 		value T
 		err   error
@@ -566,35 +755,32 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 		value, err := send()
 		answered <- answer{value: value, err: err}
 	}()
-	for {
-		select {
-		case got := <-answered:
-			if unanswered(got.err) {
-				if denial := denied(sentAt); denial != nil {
-					owner.backOffBucketRefusal(denial)
-					return got.value, denial
-				}
-			} else if len(subjects) != 0 && (got.err == nil || serverAnswered(got.err) || errors.Is(got.err, nats.ErrBucketNotFound)) {
-				owner.clearBucketRefusals(subjects)
+	select {
+	case got := <-answered:
+		if unanswered(got.err) {
+			if outcome := sent.result(); outcome != nil {
+				sent.end(false)
+				backOffDenied(owner, outcome)
+				return got.value, outcomeOver(outcome, got.err)
 			}
-			return got.value, got.err
-		case <-signal:
-			signal = owner.refusalSignal()
-			denial := denied(sentAt)
-			owner.signalledRecordReadForTest(denial)
-			if denial != nil {
-				owner.backOffBucketRefusal(denial)
-				if release != nil {
-					go func() {
-						if got := <-answered; got.err == nil {
-							release(got.value)
-						}
-					}()
-				}
-				var none T
-				return none, denial
-			}
+		} else if len(subjects) != 0 && (got.err == nil || serverAnswered(got.err) || errors.Is(got.err, nats.ErrBucketNotFound)) {
+			owner.clearBucketRefusals(subjects)
 		}
+		sent.end(sendAnswered(got.err))
+		return got.value, got.err
+	case <-sent.refused():
+		outcome := sent.result()
+		owner.signalledRecordReadForTest(outcome)
+		backOffDenied(owner, outcome)
+		go func() {
+			got := <-answered
+			sent.end(sendAnswered(got.err))
+			if release != nil && got.err == nil {
+				release(got.value)
+			}
+		}()
+		var none T
+		return none, outcome
 	}
 }
 
@@ -602,98 +788,61 @@ func refusedAfter[T any](owner *Client, subjects func() []string, send func() (T
 	if owner == nil {
 		return send()
 	}
-	sentAt := time.Now()
+	return refusedAfterConn(owner, owner.Connection(), subjects, send)
+}
+
+func refusedAfterConn[T any](owner *Client, conn *nats.Conn, subjects func() []string, send func() (T, error)) (T, error) {
+	if owner == nil {
+		return send()
+	}
+	sent := owner.openSend(conn, false, subjects(), nil)
 	value, err := send()
-	return value, owner.sentAnswer(subjects, sentAt, err)
+	return value, owner.sentAnswer(sent, subjects, err)
 }
 
 func refusedByContext[T any](owner *Client, ctx context.Context, subjects func() []string, send func(ctx context.Context) (T, error)) (T, error) {
 	if owner == nil {
 		return send(ctx)
 	}
-	sentAt := time.Now()
-	sendCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	watch := &refusalWatch{owner: owner, subjects: subjects, sentAt: sentAt, cancel: cancel}
-	watch.arm()
-	value, err := send(sendCtx)
-	if taken, ok := watch.stop(); ok {
-		if err != nil && !serverAnswered(err) {
-			return value, taken.err()
-		}
-		owner.putBackDeniedPublish(taken)
-	}
-	return value, owner.sentAnswer(subjects, sentAt, err)
+	return refusedByContextOn(owner, owner.Connection(), ctx, subjects, send)
 }
 
-func refusedByOwnSends[T any](owner *Client, ctx context.Context, subjects func() []string, send func(ctx context.Context) (T, error)) (T, error) {
+func refusedByContextOn[T any](owner *Client, conn *nats.Conn, ctx context.Context, subjects func() []string, send func(ctx context.Context) (T, error)) (T, error) {
 	if owner == nil {
 		return send(ctx)
 	}
+	sent := owner.openSend(conn, false, subjects(), nil)
 	sendCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	call := owner.newPublishCall()
-	stopWatch := context.AfterFunc(call.refused, cancel)
-	value, err := send(withPublishCall(sendCtx, call))
-	stopWatch()
-	call.end()
-	if refusal := call.refusalSoFar(); refusal != nil && err != nil && !serverAnswered(err) {
-		return value, refusal
+	if told := sent.refused(); told != nil {
+		finished := make(chan struct{})
+		defer close(finished)
+		go func() {
+			select {
+			case <-told:
+				cancel()
+			case <-finished:
+			}
+		}()
 	}
-	if owner.hasBucketRefusalLog.Load() && (err == nil || serverAnswered(err) || errors.Is(err, nats.ErrKeyNotFound)) {
-		owner.clearBucketRefusals(subjects())
+	value, err := send(sendCtx)
+	if outcome := sent.result(); outcome != nil && err != nil && !serverAnswered(err) {
+		sent.end(false)
+		backOffDenied(owner, outcome)
+		return value, outcomeOver(outcome, err)
 	}
-	return value, err
+	return value, owner.sentAnswer(sent, subjects, err)
 }
 
-type refusalWatch struct {
-	owner    *Client
-	subjects func() []string
-	sentAt   time.Time
-	cancel   context.CancelFunc
-	mu       sync.Mutex
-	stopped  bool
-	stopWake func() bool
-	taken    takenDenial
-	took     bool
-}
-
-func (w *refusalWatch) arm() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.stopWake = context.AfterFunc(w.owner.refusalContext(), w.wake)
-}
-
-func (w *refusalWatch) wake() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.stopped {
-		return
-	}
-	w.stopWake = context.AfterFunc(w.owner.refusalContext(), w.wake)
-	if taken, ok := w.owner.takeDeniedPublishOf(w.subjects(), w.sentAt); ok {
-		w.stopWake()
-		w.stopped = true
-		w.taken, w.took = taken, true
-		w.cancel()
-	}
-}
-
-func (w *refusalWatch) stop() (takenDenial, bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.stopped = true
-	w.stopWake()
-	return w.taken, w.took
-}
-
-func (c *Client) sentAnswer(subjects func() []string, sentAt time.Time, err error) error {
+func (c *Client) sentAnswer(sent *pendingSend, subjects func() []string, err error) error {
 	if unanswered(err) {
-		if denial := c.deniedPublishOf(subjects(), sentAt); denial != nil {
-			return denial
+		if outcome := sent.result(); outcome != nil {
+			sent.end(false)
+			return outcomeOver(outcome, err)
 		}
 	} else if c.hasBucketRefusalLog.Load() && (err == nil || serverAnswered(err) || errors.Is(err, nats.ErrKeyNotFound)) {
 		c.clearBucketRefusals(subjects())
 	}
+	sent.end(err == nil || serverAnswered(err) || errors.Is(err, nats.ErrKeyNotFound))
 	return err
 }
