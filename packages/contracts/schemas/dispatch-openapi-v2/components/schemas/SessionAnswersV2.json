@@ -38,8 +38,6 @@
     "session_id",
     "from",
     "to",
-    "items",
-    "total",
     "limit",
     "offset"
   ],

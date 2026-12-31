@@ -223,6 +223,7 @@ go_library(
         "issue_list_continuation.go",
         "issue_list_route_status.go",
         "issue_list_v2.go",
+        "issue_list_v2_as_of.go",
         "issue_managing_park.go",
         "issue_parent.go",
         "issue_patch.go",
