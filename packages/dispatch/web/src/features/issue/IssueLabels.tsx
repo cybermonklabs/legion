@@ -193,7 +193,7 @@ export function IssueLabels({
         }
         data-testid="issue-labels"
       >
-        <EditorLabels chip={chip} labels={displayLabels} />
+        <EditorLabels chip={chip} labels={displayLabels.filter((label) => label !== "label-new")} />
         <MultiSelect
           ariaDisabled={saving}
           disabled={disabled}
