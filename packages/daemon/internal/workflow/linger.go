@@ -796,13 +796,15 @@ func taskCloseRetroClaims(ctx context.Context, tx pgx.Tx, root record.Issue, ret
 		}
 		var token claim.Token
 		err := tx.QueryRow(ctx, `
-			select c.token
-			from task_agent_launches l
-			join task_issue_custody team on team.issue = l.issue and team.team_run = l.team_run
+			update task_agent_launches l
+			set retained_at_verified_close = i.closed_on_checks_at
+			from task_issue_custody team
 			join issues i on i.key = team.issue
-			join claims c on c.token = l.claim_token and c.issue = i.key
+			join claims c on c.issue = i.key
 			left join pending_task_deliveries d on d.claim_token = c.token
 			where l.issue = $1 and c.tree = $1 and c.project = $2
+			  and team.issue = l.issue and team.team_run = l.team_run and c.token = l.claim_token
+			  and i.closed_on_checks_at is not null
 			  and l.task_key = $3 and l.attempt = $4::uuid and l.launch = $5 and l.team_run = $6::uuid
 			  and l.session = $7 and c.session = l.session and l.session <> '' and l.ended_at is null
 			  and i.stopped_by = '' and not c.over and c.state in ('ready', 'idle', 'working')
@@ -810,7 +812,8 @@ func taskCloseRetroClaims(ctx context.Context, tx pgx.Tx, root record.Issue, ret
 			  and c.locator = l.process_locator
 			  and (d.claim_token is null or (d.delivery_id = l.binding_id::text and
 			       d.task_launch @> jsonb_build_object('delivery_id', d.delivery_id, 'issue', l.issue, 'task', l.task_key,
-			           'attempt', l.attempt, 'launch', l.launch, 'team_run', l.team_run, 'binding_id', l.binding_id)))`,
+			           'attempt', l.attempt, 'launch', l.launch, 'team_run', l.team_run, 'binding_id', l.binding_id)))
+			returning c.token`,
 			root.Key, project, retro.Task, retro.Attempt, retro.Launch, retro.TeamRun, retro.Session).Scan(&token)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
