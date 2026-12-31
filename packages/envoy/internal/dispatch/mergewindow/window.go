@@ -289,7 +289,7 @@ func newWindow(s Snapshot) *window {
 				}
 			}
 		}
-		if layer.Unread != "" && (!p.Draft || p.Queued || QueuePlaceUnread(p)) {
+		if layer.Unread != "" && !p.draftOutsideQueue() {
 			w.unreadLayer[i] = layer
 		}
 		w.strictQueueUnread[i] = layer.Fact == UnreadQueue &&
@@ -542,9 +542,14 @@ func (w *window) subject(i int) bool {
 		o.Review == "NONE" && o.Rules != nil && o.Rules.Reviews.Approvals == 0)
 }
 
-func (w *window) draft(i int) bool {
-	p := w.prs[i]
+// draftOutsideQueue is whether p is a draft that holds nobody: GitHub's merge queue does not hold
+// it, and its queue place was read.
+func (p PullRequest) draftOutsideQueue() bool {
 	return p.Draft && !p.Queued && !QueuePlaceUnread(p)
+}
+
+func (w *window) draft(i int) bool {
+	return w.prs[i].draftOutsideQueue()
 }
 
 func (w *window) mayLandOnDefault(i int) bool {
@@ -628,7 +633,7 @@ func (w *window) unread(i int) bool {
 	if !w.mayLendRank(i) || !w.mayLandOnDefault(i) && !QueuePlaceUnread(p) {
 		return false
 	}
-	maybe := !p.Draft || p.Queued || QueuePlaceUnread(p)
+	maybe := !w.draft(i)
 	return maybe && (w.readiness[i].Unread != "" ||
 		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != ""
 }
