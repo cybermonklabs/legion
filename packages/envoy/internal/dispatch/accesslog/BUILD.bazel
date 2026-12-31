@@ -6,6 +6,7 @@ go_library(
     name = "accesslog",
     srcs = [
         "accesslog.go",
+        "answer.go",
         "edit.go",
         "lines.go",
         "metrics.go",

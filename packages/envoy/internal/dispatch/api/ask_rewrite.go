@@ -224,7 +224,7 @@ type sideAnswer struct {
 
 func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRewriteRun, subject reviewer.Subject, deadline time.Time) <-chan sideAnswer {
 	answers := make(chan sideAnswer, 1)
-	s.Detached.Go(func() {
+	if !s.Detached.Go(func() {
 		switch {
 		case run.waiting != nil:
 			answers <- s.awaitRewriteAnswer(waiting, subject.Writer, *run.waiting)
@@ -233,7 +233,9 @@ func (s *server) askRewriteSideQuestion(ctx, waiting context.Context, run askRew
 		default:
 			answers <- sideAnswer{}
 		}
-	})
+	}) {
+		answers <- sideAnswer{}
+	}
 	return answers
 }
 

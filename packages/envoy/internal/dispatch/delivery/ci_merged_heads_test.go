@@ -94,7 +94,7 @@ func (r *recordWatchRig) settlerRecord(number int, sha string) cirecord.State {
 	if err != nil {
 		r.t.Fatalf("jetstream: %v", err)
 	}
-	reader, err := cirecord.OpenReader(r.conn, js, cirecord.WithSettlerLookup(), cirecord.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real())))
+	reader, err := cirecord.OpenReader(r.ctx, r.conn, js, cirecord.WithSettlerLookup(), cirecord.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real())))
 	if err != nil {
 		r.t.Fatalf("open the settler's CI reader: %v", err)
 	}
