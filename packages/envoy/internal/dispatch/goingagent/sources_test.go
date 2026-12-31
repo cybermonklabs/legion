@@ -48,7 +48,7 @@ func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) 
 				}
 				return agentwire.CallAnswer{Status: 200}, nil
 			}
-			run := agentwire.ClaimedRun{ID: "run-sources", LeaseToken: "lease-sources", Words: "label DEMO-1 wontfix", Person: "person@example.com", Line: agentwire.LineDo}
+			run := agentwire.ClaimedRun{ID: "run-sources", LeaseToken: "lease-sources", Words: "label DEMO-1 wontfix", Line: agentwire.LineDo, Person: "person@example.com"}
 			(&Agent{Wire: wire}).Work(t.Context(), run)
 			said := wire.said()
 			plan := slices.Index(said, "call "+agentwire.KindPlan)
@@ -114,7 +114,7 @@ func TestAPlanWritesTheRowsAutoReviewApprovedAndWaitsOnlyForTheRest(t *testing.T
 				}
 				return agentwire.CallAnswer{Status: 200}, nil
 			}
-			run := agentwire.ClaimedRun{ID: "run-auto", LeaseToken: "lease-auto", Words: "label DEMO-1 wontfix", Person: "person@example.com", Line: agentwire.LineDo}
+			run := agentwire.ClaimedRun{ID: "run-auto", LeaseToken: "lease-auto", Words: "label DEMO-1 wontfix", Line: agentwire.LineDo, Person: "person@example.com"}
 			(&Agent{Wire: wire}).Work(t.Context(), run)
 			said := wire.said()
 			plan := slices.Index(said, "call "+agentwire.KindPlan)

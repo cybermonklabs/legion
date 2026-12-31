@@ -10,9 +10,10 @@ var wordlessFormats = []string{"date", "date-time", "email", "uuid"}
 
 // Bare is the call with every string of its query and its body replaced by hidden, except a string
 // that the operation's own schema or declaration makes a key, an id or one of a fixed set: a body
-// member the arm picks or that Records or People names, a value the schema fixes with an enum or a
-// const or gives a format that holds no words (a date, a time, an email or a uuid), a query value
-// the schema makes no text, and a reference to an earlier row's record. The place of a string
+// member the arm picks or that Records or People names, the project a KeptMade route makes its
+// issue in, a value the schema fixes with an enum or a const or gives a format that holds no words
+// (a date, a time, an email or a uuid), a query value the schema makes no text, and a reference to
+// an earlier row's record. The place of a string
 // decides, never its member's name: a member the schema does not declare holds words wherever it
 // stands. The method and the path stay, since the path names the records the row shows as its
 // item. A call the catalogue does not hold keeps no string of its query or its body.
@@ -126,7 +127,7 @@ func (c Catalogue) bareBody(operation Operation, body map[string]any, hidden str
 func (o Operation) namesRecord(member string) bool {
 	_, picked := o.Picks[member]
 	_, record := o.Records[member]
-	return picked || record || slices.Contains(o.People, member)
+	return picked || record || slices.Contains(o.People, member) || o.Kept == KeptMade && member == KeptMadeProject
 }
 
 func (c Catalogue) bare(schemas []map[string]any, value any, hidden string, depth int) any {

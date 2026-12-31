@@ -41,7 +41,7 @@ func TestAgentSocketHandsOffCreatedRun(t *testing.T) {
 	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 	const rawPath = "/people/fixture-only-identity"
-	const rawBlock = "fixture-only-selection"
+	const rawBlock = "dispatch://FIXTURE-1/spec#b-fixture-only-selection"
 	created := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{
 		Words: "What changed?", Context: &api.GoingContextInputForTest{Path: rawPath, Block: rawBlock},
 	}, "alice")

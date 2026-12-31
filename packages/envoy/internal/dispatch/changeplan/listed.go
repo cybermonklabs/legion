@@ -39,7 +39,10 @@ func (f *filler) listsOf(s slot) []goingapi.Operation {
 	if s.member || s.list == "" {
 		return nil
 	}
-	return f.catalogue.Lists(s.list + "/{" + s.name + "}")
+	if lists := f.catalogue.Lists(s.list + "/{" + s.name + "}"); len(lists) != 0 {
+		return lists
+	}
+	return f.catalogue.ListsOf(f.operation.Words[s.name])
 }
 
 func (f *filler) findListed(s slot, lists []goingapi.Operation) (*finding, error) {

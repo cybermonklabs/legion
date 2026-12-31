@@ -159,6 +159,7 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 	}
 	refusal, kept, opening := "", "", NoAnswer
 	var cutOff going.ProseFault
+	cut := false
 	link := a.linker()
 	for try := range 2 {
 		stream := &streamer{ctx: ctx, run: a.run, link: link}
@@ -166,6 +167,7 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 		if err != nil && (!errors.As(err, &cutOff) || cutOff.Fault != agentloop.FaultLength) {
 			return Outcome{}, err
 		}
+		cut = err != nil
 		final, safe := link.all(strings.TrimSpace(written))
 		address := ""
 		if !safe && err == nil {
@@ -210,6 +212,9 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 			opening = unconfirmed
 			kept = cmp.Or(a.without(refused, final), kept)
 		}
+	}
+	if cut && kept == "" {
+		return Outcome{}, cutOff
 	}
 	if kept == "" {
 		var safe bool

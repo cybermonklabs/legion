@@ -38,6 +38,7 @@ export interface GoingAnswer {
   readonly error?: string | undefined;
   readonly unreachable?: string | undefined;
   readonly stopFailed?: boolean;
+  readonly tookMs?: number | undefined;
   readonly waitingUntil?: string | undefined;
 }
 
@@ -89,6 +90,16 @@ export function withFrame(answer: GoingAnswer, frame: ShortGoingEvent): GoingAns
     case GOING_EVENT_ERROR:
       return { ...answer, error: frame.data.code, state: "failed", waitingUntil: undefined };
   }
+}
+
+export function timedFrame(
+  answer: GoingAnswer,
+  frame: ShortGoingEvent,
+  since: number,
+  now: number
+): GoingAnswer {
+  const next = withFrame(answer, frame);
+  return frame.event === GOING_EVENT_END ? { ...next, tookMs: Math.max(0, now - since) } : next;
 }
 
 const GOING_FRAMES: ReadonlySet<string> = new Set<ShortGoingEvent["event"]>([

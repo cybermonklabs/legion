@@ -349,15 +349,39 @@ test("an answer that ended citing nothing and drawing no block says it rests on 
 });
 
 test("an answer that says it answers from general knowledge keeps that one line and adds no no-source note", () => {
-  for (const said of [
-    "The full answer answers this from general knowledge.",
-    "Two are open: DEMO-12 and DEMO-13. The full answer answers the rest from general knowledge.",
+  for (const [sent, said] of [
+    [
+      "The full answer answers this from general knowledge\\.",
+      "The full answer answers this from general knowledge.",
+    ],
+    [
+      "Two are open\\: DEMO\\-12 and DEMO\\-13\\. The full answer answers the rest from general knowledge\\.",
+      "Two are open: DEMO-12 and DEMO-13. The full answer answers the rest from general knowledge.",
+    ],
   ]) {
-    draw(answerOf([text(said), end(0)]));
+    draw(answerOf([text(sent), end(0)]));
     expect(screen.getByTestId("going-answer-text").textContent).toBe(said);
     expect(screen.queryByTestId("going-answer-no-source")).toBeNull();
     cleanup();
   }
+});
+
+test("an ended short answer says in its foot how many items it read and how long it took", () => {
+  draw(
+    { ...answerOf([text("Two are open."), end(6)]), tookMs: 4_200 },
+    {
+      onOpenInPanel: () => undefined,
+    }
+  );
+  expect(screen.getByTestId("going-answer-foot").textContent).toBe(
+    "Short answer · read 6 items · in 4 s"
+  );
+  cleanup();
+  draw(answerOf([text("One is open."), end(1)]));
+  expect(screen.getByTestId("going-answer-foot").textContent).toBe("Short answer · read 1 item");
+  cleanup();
+  draw(answerOf([text("Two are open.")]), { onStop: () => undefined });
+  expect(screen.queryByTestId("going-answer-foot")).toBeNull();
 });
 
 test("an answer waiting on the model service says until when, and its next text ends the wait", () => {

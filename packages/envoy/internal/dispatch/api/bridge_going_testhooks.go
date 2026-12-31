@@ -4,8 +4,11 @@ package api
 
 import (
 	"net/http"
+	"slices"
+	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -81,6 +84,11 @@ const GoingStreamPollForTest = goingStreamPoll
 
 type GoingToolRouteForTest = goingToolRoute
 
+func GoingUndoRefusalsForTest(route core.ApiRoute) []apicode.Code {
+	p, facts := mountedPolicy(route), routeFactsOf(route)
+	return slices.Concat(handlerOnlyRefusalCodes(p, facts), operationCodes(p, facts), slowWriteLayerCodes(), []apicode.Code{apicode.DatabaseUnavailable})
+}
+
 var KeptGoingFieldForTest = keptGoingField
 
 var ServerAutoReviewOptInForTest = (*server).AutoReviewOptIn
@@ -124,6 +132,10 @@ var ServerHiddenSourcesForTest = (*server).HiddenSources
 var ServerHidesRunWordsForTest = (*server).HidesRunWords
 
 var ServerHoldShortCardForTest = (*server).holdShortCard
+
+func ServerNewIssueOverrideForTest(v *server) *atomic.Pointer[core.NewIssueSettings] {
+	return &v.Hooks.NewIssueOverride
+}
 
 var ServerReadFirstLineForTest = (*server).readFirstLine
 

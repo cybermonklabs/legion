@@ -81,7 +81,7 @@ func TestAQuestionsReadIsSavedAsADispatchGetOfItsPath(t *testing.T) {
 	}
 }
 
-func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunEndsIt(t *testing.T) {
+func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunOrOfNoRouteEndsIt(t *testing.T) {
 	t.Parallel()
 	const label = "Read the saved views"
 	for _, c := range []struct {
@@ -91,8 +91,6 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunEndsIt(t *testing
 		unread string
 		status int
 	}{
-		{name: "a read the server does not know", code: apicode.AgentUnknownTool.FrameName(), unread: "Dispatch does not serve this read"},
-		{name: "a read the server cannot take", code: apicode.AgentBadRequest.FrameName(), unread: "Dispatch does not serve this read"},
 		{name: "an answer too large to keep", code: apicode.AgentTooLarge.FrameName(), unread: "its answer is too large to read"},
 		{name: "a call that failed", code: apicode.AgentCallFailed.FrameName(), unread: "Dispatch could not answer it now"},
 		{name: "a call that was refused", code: apicode.AgentCallRefused.FrameName(), unread: "Dispatch refused it"},
@@ -153,7 +151,8 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndARefusalOfTheRunEndsIt(t *testing
 			}
 		}
 	}
-	for _, code := range []string{apicode.AgentGrantEnded.FrameName(), apicode.AgentStaleLease.FrameName(), apicode.AgentCallBudget.FrameName()} {
+	for _, code := range []string{apicode.AgentGrantEnded.FrameName(), apicode.AgentStaleLease.FrameName(), apicode.AgentCallBudget.FrameName(),
+		apicode.AgentUnknownTool.FrameName(), apicode.AgentBadRequest.FrameName()} {
 		wire := &fakeWire{}
 		wire.answer = func(context.Context, agentwire.CallRequest) (agentwire.CallAnswer, error) {
 			return agentwire.CallAnswer{}, &agentwire.Error{Code: code, Message: "refused for the test"}
@@ -276,15 +275,16 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 		name    string
 		line    string
 		words   string
+		wants   string
 		yes     map[string]bool
 		settled string
 		plans   bool
 		replies bool
 	}{
-		{"no line and words that ask only for a change", "", "label DEMO-1 wontfix", change, agentwire.LineDo, true, false},
-		{"no line and words that ask", "", "what is DEMO-1 about", asks, agentwire.LineAsk, false, true},
-		{"the line ask and words that ask", agentwire.LineAsk, "what is DEMO-1 about", asks, "", false, true},
-		{"the line ask and words that ask and change", agentwire.LineAsk, "what is DEMO-1 about, and label it wontfix", both, agentwire.LineDo, true, true},
+		{"no line and words that ask only for a change", "", "label DEMO-1 wontfix", question.LineDo, change, agentwire.LineDo, true, false},
+		{"no line and words that ask", "", "what is DEMO-1 about", question.LineAsk, asks, agentwire.LineAsk, false, true},
+		{"the line ask and words that ask", agentwire.LineAsk, "what is DEMO-1 about", question.LineAsk, asks, "", false, true},
+		{"the line ask and words that ask and change", agentwire.LineAsk, "what is DEMO-1 about, and label it wontfix", question.LineDo, both, agentwire.LineDo, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -292,7 +292,7 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
 				switch {
 				case request.Kind == agentwire.KindDecision:
-					return agentwire.CallAnswer{Status: 200, Decision: decided(tc.yes, nil, request.Decision)}, nil
+					return agentwire.CallAnswer{Status: 200, Decision: decided(tc.yes, map[string]string{"wants": tc.wants}, request.Decision)}, nil
 				case request.Kind == agentwire.KindPlan:
 					return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
 				case request.Kind == agentwire.KindGrant && request.Prose:

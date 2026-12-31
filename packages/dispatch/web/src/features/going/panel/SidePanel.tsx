@@ -47,7 +47,7 @@ import {
   subscribePanel,
   widenPanel,
 } from "./panel-store";
-import { usePanelScope } from "./usePanelScope";
+import { usePanelScope, useWatchPageSelection } from "./usePanelScope";
 
 export const PANEL_ID = "going-side-panel";
 
@@ -83,6 +83,7 @@ function headOf(taking: PanelTakeOver | undefined, title: string | undefined): s
 
 export function SidePanel({ inset = "0px" }: { readonly inset?: string }): ReactNode {
   const state = usePanel();
+  useWatchPageSelection();
   if (!state.open) return null;
   return <PanelBody inset={inset} key={state.generation} state={state} />;
 }

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -29,6 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"priorities. limit=0 answers no priority and, without include=fault_issues, the fault counts alone, with "+
 			"no by_project and no by_priority: the counts the navigation rail reads through GET "+
 			"/api/v1/priorities?summary=true.", priorityFaultRows),
+		Going:    goingapi.Declared{Of: "/priorities/{id}", Noun: "priority", Label: "title"},
 		Handler:  (&server{Server: s}).listPrioritiesV2,
 		Resource: "priorities", Kind: core.KindCollectionForAPI, Key: "{id}",
 		CrossProject: true,
