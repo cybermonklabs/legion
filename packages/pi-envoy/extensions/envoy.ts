@@ -241,6 +241,7 @@ import {
   type Interest,
   isBusUnanswered,
   isTaskSubagentAddress,
+  listenerRoleKey,
   mayActOnRoleRecord,
   mergeInterestSources,
   type SubscribeResult,
@@ -408,7 +409,6 @@ import {
 import { FOLLOW_NOT_SAVED, FollowSaves } from "../src/follow-saves";
 import { cardIdentity, type HandledOutcome } from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
-import { listenerRoleKey } from "../src/listener-role-name";
 import {
   CONSUMER_STATE_ENTRY,
   ENVOY_MESSAGE,

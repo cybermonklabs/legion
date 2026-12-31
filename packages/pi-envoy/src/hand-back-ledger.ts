@@ -1,7 +1,11 @@
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
-import { type EnvoyClient, isBusUnanswered, stopHandBack } from "@legion/envoy-client/transport";
-import { listenerRoleKey } from "./listener-role-name";
+import {
+  type EnvoyClient,
+  isBusUnanswered,
+  listenerRoleKey,
+  stopHandBack,
+} from "@legion/envoy-client/transport";
 
 export interface HandBackLedger {
   readonly handBack: (topic: string, id: string, leftBy?: string) => Promise<void>;

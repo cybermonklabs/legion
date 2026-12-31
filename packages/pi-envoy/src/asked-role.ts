@@ -1,8 +1,7 @@
 import { lazySchema } from "@legion/contracts/lazy-schema";
-import { mayActOnRoleRecord } from "@legion/envoy-client/transport";
+import { listenerRoleKey, mayActOnRoleRecord } from "@legion/envoy-client/transport";
 import { lastCustomEntry } from "@legion/pi-shared/custom-entry";
 import { z } from "zod";
-import { listenerRoleKey } from "./listener-role-name";
 
 export const ROLE_ASKED_ENTRY = "envoy-role-asked";
 

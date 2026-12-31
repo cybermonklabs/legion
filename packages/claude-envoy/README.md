@@ -278,12 +278,18 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   built before a release stated its process can hand this session's role lane back without
   freeing the claim, which the listener marks rather than frees, so the mark is read as a role
   this process does not hold and the next heartbeat claims it back, its grant a fresh record
-  with no mark. This process hands no lane back itself. Shutdown (stdin end, SIGTERM, SIGINT, or the SIGHUP a
-  closing pane sends the whole process group) drains NATS and deregisters the session, naming
+  with no mark. This process hands a role lane back only when the session has taken another role,
+  and names the process that held the older one. Shutdown (stdin end, SIGTERM, SIGINT, or the SIGHUP
+  a closing pane sends the whole process group) drains NATS and deregisters the session, naming
   this process's client instance id, so the listener removes the registry entry only while it
-  still carries that id or none, and every topic hand-back names it too, so a release frees only
-  the role claims this process holds; a release the holder's own renewal beat under each of the
+  still carries that id or none, and every other topic hand-back names it too, so a release frees
+  only the role claims of the process it names; a release the holder's own renewal beat under each of the
   route's three conditional deletes fails rather than reporting one it did not make.
+- A session holds one role. Once the listener confirms the role that `envoy_role_set` asks for, this
+  process gives the older role back, and the answer names it in `released`. A role that is not free
+  yet waits in `${CLAUDE_PLUGIN_DATA}/roles/<session-id>.left.json`, and each heartbeat and the next
+  process of the session try again. In an agent to which Legion gave a role, `envoy_role_set`
+  refuses another one and sends nothing.
 - The SessionStart hook writes `<session-id>.envoy-sources.ndjson` beside the session's transcript in
   `~/.claude/projects/<project>/`, and the Codex hook writes the same file beside a rollout. It holds
   session ids alone, one JSON object per line for each start that says something new: which Envoy

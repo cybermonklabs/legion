@@ -1,12 +1,28 @@
 import { setTimeout as delay } from "node:timers/promises"
 import { SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
-import type { EnvoyClient, RoleClaimRetryState } from "@legion/envoy-client/transport"
+import { legionRoleStaysText } from "@legion/envoy-client/tool-contract"
+import {
+  type EnvoyClient,
+  listenerRoleKey,
+  type RoleClaimRetryState,
+} from "@legion/envoy-client/transport"
 import type { ChannelSession } from "./envoy-channel-server"
 import { logRoleClaimWarnings } from "./role-claim-warnings"
 
 export const ROLE_CLAIM_RETRY_MS = 10_000
 
 export const ROLE_CLAIM_WAIT_MS = SESSION_LIVE_WINDOW_MS + ROLE_CLAIM_RETRY_MS
+
+const legionRoles = new WeakMap<Pick<ChannelSession, "rememberRole">, string>()
+
+export function refuseLegionRoleMove(
+  session: Pick<ChannelSession, "rememberRole">,
+  role: string,
+): void {
+  const given = legionRoles.get(session)
+  if (given === undefined || listenerRoleKey(given) === listenerRoleKey(role)) return
+  throw new Error(legionRoleStaysText(given))
+}
 
 export async function claimLegionRole(deps: {
   readonly role: string
@@ -25,6 +41,7 @@ export async function claimLegionRole(deps: {
   const { role, sessionID, replaces, waitMs, retryMs } = deps
   const claiming = deps.claiming ?? (() => true)
   if (!claiming()) return false
+  legionRoles.set(deps.session, role)
   await deps.session.ensureRegistered()
   const deadline = Date.now() + waitMs
   let waited = false

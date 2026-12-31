@@ -1,8 +1,9 @@
 import { expect, jest, test } from "bun:test"
 import { mkdir, readdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts"
+import { LISTENER_CALL_TIMEOUT_MS, ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import { heldRoleText } from "@legion/envoy-client/tool-contract"
 import type { Interest, SubscribeResult } from "@legion/envoy-client/transport"
 import type {
   ChannelBrokerMessage,
@@ -29,6 +30,7 @@ import {
   waitFor,
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { type RoleStep, roleListener } from "./role-listener"
 
 isolatePaneEnvironment()
 
@@ -213,14 +215,19 @@ test("a role granted just before a kill replaces the older role of the session o
   const asked = askedRoleFile(stateDirectory, "ses_current")
   await writePersistedRole(asked, { ...killed, role: "reviewer" })
   const claimedRoles: string[] = []
+  const givenBack: unknown[] = []
   let heartbeats = 0
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
       client: recordingClient([], {
         setRole: async ({ role }) => {
           claimedRoles.push(role)
-          if (claimedRoles.length === 2) throw new Error("the listener did not answer")
+          if (claimedRoles.length === 1) throw new Error("the listener did not answer")
           return { claimed: true, interest: noInterest(), warnings: [] }
+        },
+        unsubscribe: async ({ topics, clientInstanceID }) => {
+          const roles = topics.filter((topic) => topic.startsWith(ROLE_TOPIC_PREFIX))
+          if (roles.length > 0) givenBack.push({ roles, by: clientInstanceID })
         },
         getRole: async (role) => {
           heartbeats += 1
@@ -234,7 +241,8 @@ test("a role granted just before a kill replaces the older role of the session o
 
   try {
     await waitFor(async () => heartbeats >= 3, "three heartbeats of the next process")
-    expect(claimedRoles.filter((role) => role === "reviewer")).toHaveLength(2)
+    expect(claimedRoles).toEqual(["reviewer", "architect", "reviewer"])
+    expect(givenBack).toEqual([{ roles: [`${ROLE_TOPIC_PREFIX}architect`], by: SUCCESSOR }])
     expect(await readPersistedRole(held)).toMatchObject({ role: "reviewer" })
     expect(await readPersistedRole(asked)).toBeUndefined()
   } finally {
@@ -255,6 +263,289 @@ test("a role that the listener refused is not claimed by the next process", asyn
   expect(next.setRoles).toEqual([])
   await next.session.shutdown()
 })
+
+test("a session that takes another role gives the older one back once it has the new one, and names it in the answer", async () => {
+  const listener = roleListener("ses_current")
+  const { session, take } = await listener.start(scratchState(), INSTANCE)
+  try {
+    expect(await take("architect")).not.toHaveProperty("released")
+    expect(await take("reviewer")).toHaveProperty("released", "architect")
+    expect(listener.calls).toEqual([
+      "ask architect",
+      "ask reviewer",
+      `give back architect of ${INSTANCE}`,
+    ])
+    expect(listener.holders()).toEqual({ reviewer: INSTANCE })
+
+    for (const same of ["reviewer", "_.reviewer"]) {
+      expect(await take(same)).not.toHaveProperty("released")
+      expect(listener.holders()).toEqual({ reviewer: INSTANCE })
+    }
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a refused role leaves the session with the role it has, and the next process asks for that role alone", async () => {
+  const stateDirectory = scratchState()
+  const listener = roleListener("ses_current")
+  listener.give("reviewer", { session: "ses_other", instance: "other-process" })
+  const first = await listener.start(stateDirectory, INSTANCE)
+  await first.take("architect")
+  await expect(first.take("reviewer")).rejects.toThrow("role reviewer is held by ses_other")
+  expect(listener.calls).toEqual(["ask architect", "ask reviewer"])
+
+  listener.lapse(INSTANCE)
+  const next = await listener.start(stateDirectory, SUCCESSOR)
+  try {
+    expect(listener.calls.slice(2)).toEqual(["ask architect"])
+    expect(listener.holders()).toEqual({ architect: SUCCESSOR, reviewer: "other-process" })
+  } finally {
+    await next.session.shutdown()
+    await first.session.shutdown()
+  }
+})
+
+async function killedInMove(stateDirectory: string, step: RoleStep) {
+  const listener = roleListener("ses_current")
+  const recorded = roleStateFile(stateDirectory, "ses_current")
+  const killed = await listener.start(stateDirectory, INSTANCE, {
+    writePersistedRole: async (file, record) => {
+      await writePersistedRole(file, record)
+      if (file === recorded) await listener.passes("record", record.role)
+    },
+  })
+  await killed.take("architect")
+  const reached = listener.cutAt(step, step === "give back" ? "architect" : "reviewer")
+  const moving = killed.take("reviewer")
+  moving.catch(() => undefined)
+  await Promise.race([reached, moving])
+  expect(listener.calls).toEqual(["ask architect", "ask reviewer"])
+  return {
+    listener,
+    async end(): Promise<void> {
+      listener.endCuts()
+      await killed.session.shutdown()
+    },
+  }
+}
+
+test.each([
+  ["before the listener has the request", "ask"],
+  ["before the answer comes", "answer"],
+  ["once its record names the new role", "record"],
+  ["while the older role is given back", "give back"],
+] as const)("a session whose process is killed %s keeps only the new role", async (_, step) => {
+  const stateDirectory = scratchState()
+  const { listener, end } = await killedInMove(stateDirectory, step)
+  const next = await listener.start(stateDirectory, SUCCESSOR, { heartbeatMs: 25 })
+  try {
+    expect(Object.keys(listener.holders())).toEqual(["reviewer"])
+    listener.lapse(INSTANCE)
+    await waitFor(async () => next.session.role() === "held", "the next process to hold a role")
+    expect(listener.holders()).toEqual({ reviewer: SUCCESSOR })
+    const givenBack = listener.calls.filter((call) => call.startsWith("give back"))
+    expect(givenBack).toEqual([`give back architect of ${INSTANCE}`])
+    const told = () => next.notices.filter((notice) => notice.includes("reviewer"))
+    await waitFor(async () => told().length > 0, "a line on the roles")
+    expect(told()).toEqual([expect.stringContaining(heldRoleText("reviewer", "architect"))])
+  } finally {
+    await next.session.shutdown()
+    await end()
+  }
+})
+
+test.each([
+  ["before the listener has the request", "ask"],
+  ["while the older role is given back", "give back"],
+] as const)(
+  "a session whose process is killed %s has the older role where another session took the new one",
+  async (_, step) => {
+    const stateDirectory = scratchState()
+    const { listener, end } = await killedInMove(stateDirectory, step)
+    listener.lapse(INSTANCE)
+    listener.give("reviewer", { session: "ses_other", instance: "other-process" })
+    const before = listener.calls.length
+    const next = await listener.start(stateDirectory, SUCCESSOR)
+    try {
+      expect(listener.calls.slice(before)).toEqual(["ask reviewer", "ask architect"])
+      expect(listener.holders()).toEqual({ architect: SUCCESSOR, reviewer: "other-process" })
+      expect(next.session.role()).toBe("held")
+    } finally {
+      await next.session.shutdown()
+      await end()
+    }
+  },
+)
+
+test("the agent is told once of a move that a kill cut, however often the older role is given back", async () => {
+  const stateDirectory = scratchState()
+  const { listener, end } = await killedInMove(stateDirectory, "answer")
+  listener.failGiveBacks(2)
+  const next = await listener.start(stateDirectory, SUCCESSOR, { heartbeatMs: 25 })
+  try {
+    const told = () => next.notices.filter((notice) => notice.includes("architect"))
+    await waitFor(async () => told().length > 0, "a line on the roles")
+    await listener.heartbeats()
+    await listener.heartbeats()
+    expect(listener.holders()).toEqual({ reviewer: INSTANCE })
+    expect(told()).toHaveLength(1)
+  } finally {
+    await next.session.shutdown()
+    await end()
+  }
+})
+
+test("a role restored while the listener does not answer goes once the killed process turns out to have the new one", async () => {
+  const stateDirectory = scratchState()
+  const { listener, end } = await killedInMove(stateDirectory, "answer")
+  listener.free("architect")
+  listener.silence("reviewer")
+  const next = await listener.start(stateDirectory, SUCCESSOR, { heartbeatMs: 25 })
+  try {
+    expect(listener.holders()).toEqual({ architect: SUCCESSOR, reviewer: INSTANCE })
+    listener.answerAgain()
+    await listener.heartbeats()
+    expect(listener.holders()).toEqual({ reviewer: INSTANCE })
+  } finally {
+    await next.session.shutdown()
+    await end()
+  }
+})
+
+test("a role that could not be given back is given back at a heartbeat", async () => {
+  const listener = roleListener("ses_current")
+  const { session, take } = await listener.start(scratchState(), INSTANCE, { heartbeatMs: 25 })
+  try {
+    await take("architect")
+    listener.failGiveBacks(1)
+    expect(await take("reviewer")).toHaveProperty("released", "architect")
+    await listener.heartbeats()
+    expect(listener.holders()).toEqual({ reviewer: INSTANCE })
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a role that a killed process could not give back is given back by the next one", async () => {
+  const stateDirectory = scratchState()
+  const listener = roleListener("ses_current")
+  const killed = await listener.start(stateDirectory, INSTANCE)
+  await killed.take("architect")
+  listener.failGiveBacks(1)
+  await killed.take("reviewer")
+  expect(listener.holders()).toEqual({ architect: INSTANCE, reviewer: INSTANCE })
+
+  const next = await listener.start(stateDirectory, SUCCESSOR)
+  try {
+    expect(listener.holders()).toEqual({ reviewer: INSTANCE })
+  } finally {
+    await next.session.shutdown()
+    await killed.session.shutdown()
+  }
+})
+
+test("a role that the session asks for again is not given back while the request is out", async () => {
+  const listener = roleListener("ses_current")
+  const { session, take } = await listener.start(scratchState(), INSTANCE, { heartbeatMs: 25 })
+  try {
+    await take("architect")
+    listener.failGiveBacks(Number.POSITIVE_INFINITY)
+    await take("reviewer")
+    const reached = listener.cutAt("answer", "architect")
+    const again = take("architect")
+    again.catch(() => undefined)
+    await Promise.race([reached, again])
+    listener.failGiveBacks(0)
+    await listener.heartbeats()
+    expect(listener.holders()).toEqual({ architect: INSTANCE, reviewer: INSTANCE })
+  } finally {
+    listener.endCuts()
+    await session.shutdown()
+  }
+})
+
+test.each([
+  ["renewed no more", ["ask architect", `give back architect of ${SUCCESSOR}`]],
+  ["free", []],
+] as const)(
+  "a role of another running process of the session is given back only once it is %s",
+  async (state, calls) => {
+    const stateDirectory = scratchState()
+    const listener = roleListener("ses_current")
+    const running = await listener.start(stateDirectory, INSTANCE)
+    await running.take("architect")
+    const second = await listener.start(stateDirectory, SUCCESSOR, { heartbeatMs: 25 })
+    try {
+      await second.take("reviewer")
+      const shared = listener.calls.length
+      await listener.heartbeats()
+      expect(new Set(listener.calls.slice(shared))).toEqual(new Set(["ask architect"]))
+      expect(listener.holders()).toEqual({ architect: INSTANCE, reviewer: SUCCESSOR })
+
+      const ended = listener.calls.length
+      if (state === "free") listener.free("architect")
+      else listener.lapse(INSTANCE)
+      await listener.heartbeats()
+      expect(listener.calls.slice(ended)).toEqual([...calls])
+      expect(listener.holders()).toEqual({ reviewer: SUCCESSOR })
+    } finally {
+      await second.session.shutdown()
+      await running.session.shutdown()
+    }
+  },
+)
+
+test.each([
+  ["still holds", false],
+  ["asked for, without an answer yet,", true],
+] as const)(
+  "a third role leaves no claim of the role that the killed process %s",
+  async (_, isSilent) => {
+    const stateDirectory = scratchState()
+    const { listener, end } = await killedInMove(stateDirectory, "answer")
+    if (isSilent) listener.silence("reviewer")
+    const next = await listener.start(stateDirectory, SUCCESSOR, { heartbeatMs: 25 })
+    try {
+      await next.take("auditor")
+      listener.answerAgain()
+      listener.lapse(INSTANCE)
+      await listener.heartbeats()
+      expect(listener.holders()).toEqual({ auditor: SUCCESSOR })
+    } finally {
+      await next.session.shutdown()
+      await end()
+    }
+  },
+)
+
+test.each(["unasked", "answer lost"] as const)(
+  "a role taken while an older one is still to move to the next session id stays (%s)",
+  async (how) => {
+    const stateDirectory = scratchState()
+    const handoff = sessionHandoffFile(stateDirectory, 789)
+    await writeSessionHandoff(handoff, "ses_old")
+    const listener = roleListener("ses_old")
+    const { session, take } = await listener.start(stateDirectory, INSTANCE, {
+      heartbeatMs: 25,
+      handoffPid: 789,
+    })
+    try {
+      await take("architect")
+      listener.silence("architect", how)
+      await writeSessionHandoff(handoff, "ses_new")
+      await waitFor(async () => session.role() === "not known", "the move to the next session id")
+      await listener.heartbeats()
+      expect(await take("reviewer")).toHaveProperty("released", "architect")
+      expect(session.role()).toBe("held")
+      expect(listener.holders()).toEqual({ reviewer: INSTANCE })
+      const older = roleStateFile(stateDirectory, "ses_old")
+      expect(await readPersistedRole(older)).toBeUndefined()
+    } finally {
+      await session.shutdown()
+    }
+  },
+)
 
 test("the record a remembered role writes names this process, so another one tells it from its own", async () => {
   const stateDirectory = scratchState()

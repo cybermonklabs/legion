@@ -1,6 +1,7 @@
 import { TradeUnansweredError } from "@legion/cipher-client/token-errors";
 import {
   BUS_UNANSWERED_PREFIX,
+  canonicalRole,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   type ENVELOPE_URGENCIES,
   type Envelope,
@@ -13,8 +14,10 @@ import {
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
   normalizeSubscriptionTopic,
+  roleClaimKey,
   type TranscriptSources,
 } from "@legion/contracts";
+import { goTrimSpace } from "@legion/contracts/go-blank";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { lazySchema } from "@legion/contracts/lazy-schema";
@@ -400,6 +403,15 @@ export function mayActOnRoleRecord(
   const wrote = namedProcess(writer);
   if (wrote === undefined || wrote === namedProcess(clientInstanceID)) return true;
   return !holdsRole;
+}
+
+export function listenerRoleName(role: string): string {
+  return goTrimSpace(role);
+}
+
+export function listenerRoleKey(role: string): string {
+  const { project, name } = canonicalRole(listenerRoleName(role));
+  return roleClaimKey(project, name);
 }
 
 export type SubscribeInput = {

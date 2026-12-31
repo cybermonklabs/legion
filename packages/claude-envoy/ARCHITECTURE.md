@@ -27,8 +27,6 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Its role claim keeps the first-turn wait and bound, giving the daemon time to send the first task before kept role messages.
 
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, what a Stop told a person is read only through pi-shared's `src/stop-told.ts`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
-  A role that the agent asks for is noted before the request (`askedRoleFile`), and the note goes with the answer: so a process that starts after a kill claims it softly, and tells the agent if another session holds it.
-  A process leaves another process's note alone while it holds a role that it did not restore just before, since the writer may still run.
   Claude Code holds a message that waits for the running turn in memory alone, so it has no effect yet: its frame stays open until a request has carried the message and its row is on disk, or a Stop withdraws it.
   A repeat of that open frame takes its words from Dispatch's copy of the attempt (`readAttempt` in pi-shared's `src/stop-told.ts`), since Dispatch accepts an attempt once.
   A session without host records keeps them in `turns/<session>.json` (`waiting`) instead.
@@ -38,6 +36,21 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   With records the mod remembers them only in memory, since the records find each message again: a card by its mark, a person's message by its saved UUID (`writeOnce` in `hooks/mod-writer.ts`).
   In such a session the server names the record of a card or a notice to the mod (`recordName` in `hooks/mod-protocol.ts`), and a card without that name is one of a session without records.
   A person's message has its attribution token instead, and a status line has neither.
+
+- A role that the agent asks for is noted before the request (`askedRoleFile`), beside the record of the role that the session has (`roleStateFile`), and the note goes with the answer.
+  A process that starts after a kill claims the noted role first, and softly.
+  Once the session has it, the process gives the recorded role back and tells the agent of both; a refusal that names the session itself means that the killed process got the role, so it counts as having it.
+  If another session holds the noted role, the process tells the agent so and restores the recorded role.
+  While the listener does not answer, the process restores the recorded role, gives nothing back and asks again at each heartbeat.
+  A process leaves another process's note alone while it holds a role that it did not restore just before, since the writer may still run.
+
+- A session has one role, so a role that it takes replaces the older one.
+  The older role goes on the list of roles to give back (`leftRolesFile`) before the record names the new one, and leaves the list once the listener has freed it, so each heartbeat and the next process try again.
+  A role is given back in the name of the process that held it when it moved.
+  Where another process may hold it, as with two terminals on one session, this process first claims it softly and gives it back once that is granted: the listener grants it only when no process has renewed the claim in its live window.
+
+- A role that Legion gave stays: `claimLegionRole` notes the role for its `ChannelSession`, and `envoy_role_set` refuses another role there and sends nothing.
+  A process whose Legion claim has not begun refuses nothing, since no file says who gave a role.
 
 - The shared host-record coordinator decides whether relay mail is handled; storage adapters only read, append and confirm.
   A Claude conversation receipt identifies a complete eligible transcript row, not a queued input or a mod response.

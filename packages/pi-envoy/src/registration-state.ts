@@ -4,6 +4,7 @@ import type { RegistrationVisit } from "@legion/envoy-client/registration-lane";
 import {
   EnvoyApiError,
   type EnvoyClient,
+  listenerRoleKey,
   newClientInstanceID,
   type RoleClaimRetryState,
   roleHeldBy,
@@ -20,7 +21,6 @@ import {
   type RoleHolderRead,
   type UnregisterTopics,
 } from "./listener-reads";
-import { listenerRoleKey } from "./listener-role-name";
 import type { RoleTopicFollows } from "./role-topics";
 import type { SessionInbound } from "./session-inbound";
 import {
