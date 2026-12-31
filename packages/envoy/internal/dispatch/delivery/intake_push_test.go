@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
 	"sync"
@@ -171,15 +172,26 @@ func TestAPushTheImporterCouldNotTakeIsHandedBackAndTakenAtItsRedelivery(t *test
 	}
 }
 
+// A base force push the intake cannot apply within its delivery bound is parked as owed, and the
+// next repair pass applies it from that record before it asks GitHub anything: a pass whose queue
+// read or comparison of the moved base GitHub fails still drops the branch's file lists and
+// leaves nothing owed, while it fails and keeps the stored base, so the next pass asks again.
+//
+// Fails where the pass applies the owed force push only after its GitHub reads: a failed
+// comparison or queue read leaves the force push owed, no record of it, and #9's list current.
 func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, branch string
 		blocked      bool
+		readFails    string
 	}{
 		{name: "first_try", branch: "main"},
 		{name: "past_the_cap", branch: "main", blocked: true},
 		{name: "past_the_cap_on_another_branch", branch: "release", blocked: true},
+		{name: "past_the_cap_and_a_comparison_GitHub_fails", branch: "main", blocked: true, readFails: "comparison"},
+		{name: "past_the_cap_and_a_new_base_GitHub_does_not_compare_yet", branch: "main", blocked: true, readFails: "comparison not made"},
+		{name: "past_the_cap_and_a_queue_read_GitHub_fails", branch: "main", blocked: true, readFails: "queue"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -268,7 +280,29 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			}
 			fake.mu.Lock()
 			fake.base = wantBase
+			switch row.readFails {
+			case "comparison":
+				fake.comparison = "refused"
+			case "comparison not made":
+				fake.comparison = "gone"
+				fake.app.handle("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, req *http.Request) {
+					fmt.Fprintln(w, req.PathValue("sha"))
+				})
+			case "queue":
+				fake.queueRefused = true
+			}
 			fake.mu.Unlock()
+			if row.readFails != "" {
+				if err := r.Repair(ctx); err == nil {
+					t.Fatalf("the repair pass whose %s read GitHub fails: nil, want that read's failure", row.readFails)
+				}
+				if sha, marked, owed, _, kept, current := state(); sha != "base" || marked != 1 || owed != 0 || !kept || current {
+					t.Fatalf("after the repair pass whose %s read GitHub fails: base = %q, force-push records = %d, owed base moves = %d, #9's list kept = %t, current = %t; want the base unmoved, the parked force push's record, none owed, and #9's list kept but read again", row.readFails, sha, marked, owed, kept, current)
+				}
+				fake.mu.Lock()
+				fake.comparison, fake.queueRefused = "", false
+				fake.mu.Unlock()
+			}
 			if err := r.Repair(ctx); err != nil {
 				t.Fatalf("the repair pass after the park: %v", err)
 			}
