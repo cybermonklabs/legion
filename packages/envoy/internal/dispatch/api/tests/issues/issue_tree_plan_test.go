@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -125,7 +126,7 @@ Probe the Plan.
 		if page >= 5 {
 			t.Fatal("the fixture's Plan cursor did not end")
 		}
-		read, _ := readAsAlice[projectedPage](t, handler, base+q.Encode())
+		read, _ := issuestest.ReadAsAlice[projectedPage](t, handler, base+q.Encode())
 		if read.View != "plan" {
 			t.Fatalf("tree returned the wrong view: %q", read.View)
 		}
@@ -254,7 +255,7 @@ func TestTreePlanRefusesUnindexedDocuments(t *testing.T) {
 		t.Fatalf("reconcile Plan blocks: %v", err)
 	}
 	apitest.RequireIndexedAt(t, database, plan.ID, 1)
-	answer, _ := readAsAlice[displaymodel.IssueTreeRead](t, handler, path)
+	answer, _ := issuestest.ReadAsAlice[displaymodel.IssueTreeRead](t, handler, path)
 	if !slices.ContainsFunc(answer.Nodes, func(node displaymodel.IssueTreeNode) bool {
 		return node.BlockID == "fresh-task" && node.PlanPosition != nil && node.Document != nil &&
 			node.Document.ArtifactID == plan.ID && node.Document.Version == 1
