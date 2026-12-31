@@ -308,12 +308,6 @@ func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[st
 				if err := json.Unmarshal([]byte(value), &frame); err != nil {
 					return fmt.Errorf("decode interaction frame %d: %w", seq, err)
 				}
-				data, err := replacePrivateJSON(frame["data"], hashScrubSeed(seedBase, table, "to_id", uint64(seq)), nil,
-					copyKept{fields: copyRules["going_events"].KeptJSONFields, seed: seedBase})
-				if err != nil {
-					return err
-				}
-				frame["data"] = data
 				out, err := json.Marshal(frame)
 				if err != nil {
 					return err
