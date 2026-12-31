@@ -76,6 +76,7 @@ import {
 } from "./two-builds-pair";
 import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
 import { signIn } from "./users";
+import { testTone } from "./wav-fixture";
 
 const terminalWebRoll =
   process.env.DISPATCH_E2E_SUPERVISED_STACK === "web" &&
@@ -185,6 +186,7 @@ interface Seeded {
   readonly issue: string;
   readonly issueArtifact: string;
   readonly issueFile: string;
+  readonly issueTone: string;
   readonly priority: string;
   readonly treeIssue: string;
   readonly treePost: string;
@@ -284,6 +286,11 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     contentType: "text/plain",
     name: "rollout.txt",
   });
+  const issueTone = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(testTone()),
+    contentType: "audio/wav",
+    name: "rollout.wav",
+  });
   const document = await createProjectDocument("CORE", {
     content: `# Handbook\n\n${shown.document}\n`,
     name: "handbook.md",
@@ -378,6 +385,7 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
+    issueTone: issueTone.artifact.slug,
     priority: priority.id,
     ...(await seedTree()),
   };
@@ -494,6 +502,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
   const drawsPictures = [...dist.files.keys()].some((file) => agentImagesChunk.test(file));
+  const drawsMedia = [...dist.files.keys()].some((file) => /\/MediaView-[^/]+\.js$/.test(file));
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
@@ -755,6 +764,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: `${issue}/artifacts/${seed.issueFile}`,
     },
+    ...(drawsMedia
+      ? [
+          {
+            route: "/issues/:key/*" as const,
+            shows: (page: Page) => [
+              page.getByRole("heading", { name: "rollout.wav" }),
+              page.locator("audio[controls][data-file-view-drawn]"),
+            ],
+            url: `${issue}/artifacts/${seed.issueTone}`,
+          },
+        ]
+      : []),
     {
       addsNoAsset: true,
       route: "/issues/:key/*",

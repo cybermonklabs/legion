@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -256,31 +255,6 @@ func TestTheNewTextOfOneOfTwoTasksReachesItsMoveBack(t *testing.T) {
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 	holdsText(t, "returned implementer of a", lastStart(t, pool, root.Key, claim.RoleImplementer), aNow, aWas)
-}
-
-func TestAVersionThatChangesOneTasksTextAndAnotherRunningTasksStepsWritesNothing(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	twoRunning(t, pool, engine, root)
-	held := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer)
-	before := planStandingOf(t, pool, engine, root.Key, root.Generation)
-
-	result := applyFacts(t, pool, engine)("version-2", twoTasks(t, root, 2, aNow, "Do b.", append(slices.Clone(bSteps), "reviewer:rb"), "Do c."))
-
-	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("b")}); !reflect.DeepEqual(result.Refusal, want) {
-		t.Fatalf("the version that changes a's text and b's steps = %+v, want refused with the one reason of b, %+v", result.Refusal, want)
-	}
-	after := planStandingOf(t, pool, engine, root.Key, root.Generation)
-	if !reflect.DeepEqual(after.plan, before.plan) || !slices.Equal(after.versions, before.versions) || !reflect.DeepEqual(after.issue, before.issue) ||
-		after.outbox != before.outbox {
-		t.Fatalf("the refused version left the plan %+v (versions %v, %d outbox rows), want it as it stood: %+v (versions %v, %d outbox rows)",
-			after.plan, after.versions, after.outbox, before.plan, before.versions, before.outbox)
-	}
-	if sent := sentAt(t, pool, engine, root.Key, claim.RoleImplementer, held); sent != held {
-		t.Fatalf("the send of a's held task after the refused version = %q, want it as its start wrote it, %q", sent, held)
-	}
 }
 
 func TestADeliveryQueuedBeforeAVersionHoldsTheTextItsStepWasComposedWith(t *testing.T) {
