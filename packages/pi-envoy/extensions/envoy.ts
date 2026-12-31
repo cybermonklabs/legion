@@ -8852,7 +8852,7 @@ function installReconcile(
     const manager = vars.activeSessionContext?.sessionManager;
     appendAskedRole(host, role);
     try {
-      if (manager !== undefined) {
+      if (manager === undefined) {
         await confirmSessionSave(manager).catch((error: unknown) => {
           throw new Error(
             `role ${role} was not asked for: the session file did not save the request first: ${messageFor(error)}`,
@@ -8862,7 +8862,6 @@ function installReconcile(
       }
       return await handle.claimRole(role);
     } finally {
-      settleAskedRole(host);
     }
   };
 
@@ -8879,7 +8878,6 @@ function installReconcile(
         claimed = await handle.claimRole(role, {
           soft: true,
           keepsHeldRole: true,
-          previousSessionID: asked.sessionID,
         });
       } catch (error) {
         handle.check();
@@ -8920,7 +8918,7 @@ function installReconcile(
     const asked = askedRole(context.sessionManager.getBranch?.() ?? [], {
       lineage: continuedBy(host),
       clientInstanceID: registrationState.clientInstanceID,
-      holdsRole: held !== undefined && held !== restoredRole,
+      holdsRole: false,
     });
     let recorded: SettledRole;
     try {

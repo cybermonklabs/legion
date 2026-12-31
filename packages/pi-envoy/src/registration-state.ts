@@ -432,7 +432,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       }
       if (!result.claimed) {
         const { holder } = result;
-        if (holder === id || options.keepsHeldRole) return { claimed: false, holder };
+        if (holder === id) return { claimed: false, holder };
         endRole();
         const waitingOnReap = await holds.observeAbandonedHold(topic, role, holder, live);
         refuseOnceStopping(

@@ -4089,8 +4089,7 @@ function installRoleRecord(
     if (vars.shuttingDown) return "pending"
     if (
       asked === undefined ||
-      asked.client_instance_id === options.clientInstanceID ||
-      !mayActOnRoleRecord(asked.client_instance_id, options.clientInstanceID, holdsRole)
+      asked.client_instance_id === options.clientInstanceID
     ) {
       return "settled"
     }
