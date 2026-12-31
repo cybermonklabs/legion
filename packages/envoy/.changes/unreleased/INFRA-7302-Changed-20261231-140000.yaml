@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  With `DISPATCH_SEARCH_KEYWORD_LIST=one`, a search on the way `one-narrow` by a reader who may not
+  read every project takes `total` and `total_capped` from its read, so its record holds no
+  `statement_count` step. The read looks the words up in the projects of its reader alone. The
+  numbers are those of the separate count. A search still sends that count where it asks for an
+  author, where more than 100,000 rows that its reader may read hold the words, and where fetching
+  them takes longer than half a second.
+
+  With `DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one`, the search of a restricted member who names no
+  project takes the way `one-wide` where the projects that they may read hold 100,000 rows or more.
+  The list is then the best 300 of all kinds, where it was the best 100 of each kind.
+
+  Migration `20261231140000_search_project_words` adds the function `search_project_words`, by which
+  that read looks words up in given projects. It locks no table. A server with `one` needs it. The
+  down file drops it by hand, once no server reads the one keyword list.
+time: 2026-12-31T14:00:00Z
