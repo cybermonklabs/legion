@@ -135,7 +135,7 @@ export function sentFacts(
   if (verb === "receipt") {
     const receipt = request.request;
     if (!isForFull(facts, receipt)) {
-      const result = receiptSent(facts, receipt, now);
+      const result = receiptSent(facts, receipt, now, isLastTry(facts, key, now));
       faults.push(...result.faults);
       next = { ...next, receipts: result.receipts };
     }

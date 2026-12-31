@@ -92,6 +92,27 @@ test("the end waits for the repeat of such a gap only if its pause is over befor
   }
 });
 
+test("while the program ends, a place that was answered lower goes one last time before its pause, and no further one", () => {
+  for (const [after, isEarly] of [
+    [2_999, true],
+    [3_000, false],
+  ] as const) {
+    const b = repeats();
+    b.judge.ends(b.now, b.now + 6_000);
+    b.now += after;
+    const last = b.send(confirms(gap()));
+    expect(b.judge.faults).toEqual(isEarly ? [early] : []);
+    b.answer(last, {
+      mailbox_id: "mailbox-1",
+      log_id: "log-1",
+      places: new Map([[SESSION, place(0)]]),
+    });
+    b.now += 300;
+    b.send(confirms(gap()));
+    expect(b.judge.faults).toContain(early);
+  }
+});
+
 test("such a gap waits too where the lower answer came to a receipt that named no place", () => {
   const b = repeats();
   b.judge.connects(b.now);

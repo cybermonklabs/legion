@@ -90,7 +90,7 @@ const still = "silence: the reads stand still for two minutes, and the host does
 const nothing =
   "silence: the host hears of a standstill, and nothing has stood still for two minutes";
 
-function showsAgain(): Bench {
+function showsAgain(hasSecondNumber = false): Bench {
   const b = begins();
   b.judge.given({ kind: "unreadable", messageId: ID(1), reason: { kind: "unreadable" } }, b.seen);
   b.judge.said(ID(1), "done", false, b.now);
@@ -101,6 +101,7 @@ function showsAgain(): Bench {
     places: new Map([[copy(1).session, { seq: 1n, log_id: "log-1", log_seq: 2n }]]),
   });
   b.judge.rests(b.seen);
+  if (hasSecondNumber) b.judge.live("mailbox-1", 2n, ID(1));
   b.judge.live("mailbox-1", 3n, ID(3));
   const call = b.send(read);
   b.now = NOW + 60_000;
@@ -121,14 +122,16 @@ for (const [seconds, faults] of [
     expect(b.judge.faults.filter((fault) => fault.startsWith("silence"))).toEqual([...faults]);
   });
 
-test("where a page shows only what may be forgotten, the host has to hear two minutes after it", () => {
-  const b = showsAgain();
-  b.now = NOW + 179_999;
-  b.judge.rests(b.seen);
-  expect(b.judge.faults).not.toContain(still);
-  b.now = NOW + 180_000;
-  b.judge.rests(b.seen);
-  expect(b.judge.faults).toContain(still);
+test("where a page shows only what may be forgotten, the host has to hear two minutes after it, also where a second number of it came live", () => {
+  for (const hasSecondNumber of [false, true]) {
+    const b = showsAgain(hasSecondNumber);
+    b.now = NOW + 179_999;
+    b.judge.rests(b.seen);
+    expect(b.judge.faults).not.toContain(still);
+    b.now = NOW + 180_000;
+    b.judge.rests(b.seen);
+    expect(b.judge.faults).toContain(still);
+  }
 });
 
 test("the end waits for a receipt whose pause after other_mailbox is over before the bound, and for no longer one", () => {

@@ -122,9 +122,12 @@ export function answerFacts(
       const answeredCalls = new Map(next.answeredCalls).set(key, Math.max(lastAnswered, call));
       return { ...next, answeredCalls, ...namedBy(next, call, list) };
     }
-    return request.verb === "mail" && "result" in answer && "copies" in answer.result
-      ? lateFacts(next, call, answer.result, request.request, seen)
-      : next;
+    if (request.verb !== "mail" || !("result" in answer) || !("copies" in answer.result))
+      return next;
+    const isOver = ([id, one]: readonly [number, Asked]) =>
+      one.id === UNREAD && id <= next.pagedAt && callKey(one.request) === key;
+    const open = new Map([...next.open].filter((one) => !isOver(one)));
+    return lateFacts({ ...next, open }, call, answer.result, request.request, seen);
   }
   if (isDefinite) next = { ...next, listAnswers: next.listAnswers + 1, trying: new Set() };
   const answeredCalls = new Map(next.answeredCalls).set(key, Math.max(lastAnswered, ...endedCalls));
