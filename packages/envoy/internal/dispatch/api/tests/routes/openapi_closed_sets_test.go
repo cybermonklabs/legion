@@ -62,6 +62,7 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"SearchRecordRead.status":         "how a search ended",
 	"StopGoingRunStateInput.state":    "the state that a write asks for a Going run",
 	"Subscriber.state":                "an agent session's state",
+	"TailEntry.state":                 "a merge queue entry's state",
 	"TaskCheck.state":                 "a check's state",
 	"TaskPull.state":                  "a pull request's state",
 	"TextRewrite.state":               "a rewrite's state",
@@ -109,6 +110,8 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 	alsoLists := map[string]any{
 		"InboxThreadFilters.urgency": core.QueryNone,
 		"CreateMessageInput.urgency": nil,
+		"DecisionEntry.answer_state": nil,
+		"DecisionEntry.urgency":      nil,
 		"EditAskV2Input.urgency":     nil,
 		"PatchIssueV2Input.status":   nil,
 	}

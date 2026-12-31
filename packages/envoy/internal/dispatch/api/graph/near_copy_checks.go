@@ -2,38 +2,13 @@ package graph
 
 import (
 	"context"
-	"errors"
-	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func (s *Server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
-	if !core.RequireUUIDPath(w, r, "near_copy_check", apicode.NearCopyCheckIDInput) {
-		return
-	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	id := r.PathValue("id")
-	check, err := readNearCopyCheck(r.Context(), pool, id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		core.WriteError(w, r, apicode.NearCopyCheckNotFound, "near-copy check "+id+" not found")
-		return
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, check)
-}
 
 func readNearCopyCheck(ctx context.Context, q store.Queryer, id string) (model.NearCopyCheck, error) {
 	var checks [1]model.NearCopyCheck

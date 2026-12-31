@@ -682,6 +682,9 @@ func DispatchOutboxInbox(machineID string) string {
 // project's Legion records. NATS cannot require its first project token to equal the record's own,
 // so the publisher must enforce that equality.
 //
+// On the ACP relay Dispatch may publish what a viewer says to each session's agent, and subscribe to
+// what the agent says back (acprelay.Subject).
+//
 // Dispatch may publish and subscribe on the document-room subjects (bus.RoomSubjectPrefix).
 // Replies stay under that prefix, so Dispatch needs neither allow_responses nor publish
 // access to _INBOX.>. No other grant in this package reaches the room subjects. A user
@@ -763,30 +766,36 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	})
 }
 
-func session(sessionID, replies string) Permissions {
-	return built(Permissions{
-		Publish: []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
-		Subscribe: []string{
-			bus.DeliverSubject(sessionID),
-			contracts.AgentStreamControlSubject(sessionID),
-		},
-	})
+func liveView(sessionID, replies string) Permissions {
+	return Permissions{
+		Publish:   []string{replies, contracts.AgentStreamFramesSubject(sessionID)},
+		Subscribe: []string{contracts.AgentStreamControlSubject(sessionID)},
+	}
+}
+
+func viewers(sessionID string) Permissions {
+	grant := liveView(sessionID, bus.SessionReplies(sessionID))
+	// Not in liveView: Host has the rights of SessionPattern, and a machine's login must not read or
+	// answer the viewers of every session.
+	grant.Publish = append(grant.Publish, acprelay.Subject(sessionID, "up.*"))
+	grant.Subscribe = append(grant.Subscribe, acprelay.Subject(sessionID, "open"), acprelay.Subject(sessionID, "down.*"))
+	return grant
+}
+
+func session(sessionID string, grant Permissions) Permissions {
+	grant.Subscribe = append([]string{bus.DeliverSubject(sessionID)}, grant.Subscribe...)
+	return built(grant)
 }
 
 func SessionPattern() Permissions {
-	return session("*", inboxes)
+	return session("*", liveView("*", inboxes))
 }
 
 func Session(sessionID string) (Permissions, error) {
 	if !SessionToken(sessionID) {
 		return Permissions{}, fmt.Errorf("session id %q is not one subject token", sessionID)
 	}
-	grant := session(sessionID, bus.SessionReplies(sessionID))
-	// Not in session: Host has the rights of SessionPattern, and a machine's login must not read or
-	// answer the viewers of every session.
-	grant.Publish = append(grant.Publish, acprelay.Subject(sessionID, "up.*"))
-	grant.Subscribe = append(grant.Subscribe, acprelay.Subject(sessionID, "open"), acprelay.Subject(sessionID, "down.*"))
-	return grant, nil
+	return session(sessionID, viewers(sessionID)), nil
 }
 
 func SessionToken(id string) bool {
@@ -803,11 +812,24 @@ func ServiceMachineID(id string) bool {
 	return MachineIDToken(id) && !strings.ContainsAny(id, "/=") && id != "-"
 }
 
-// DispatchMachineID reports whether id is a machine id Dispatch can run as (ENVOY_MACHINE_ID): an
-// id MachineIDToken and bus.CheckListenerMachineID take whose outbox inbox (DispatchOutboxInbox)
-// bus.QuotedAsItIs holds, as bus.DialReplyPath requires.
-func DispatchMachineID(id string) bool {
-	return MachineIDToken(id) && bus.CheckListenerMachineID(id) == nil && bus.QuotedAsItIs(DispatchOutboxInbox(id))
+// DispatchMachineIDRefusal answers why Dispatch cannot take id as its machine id (ENVOY_MACHINE_ID),
+// in words that follow the name of the setting and do not repeat the id. It answers "" for an id that
+// Dispatch can take: one that MachineIDToken and bus.CheckListenerMachineID take and whose outbox
+// inbox (DispatchOutboxInbox) bus.QuotedAsItIs holds, as bus.DialReplyPath requires.
+func DispatchMachineIDRefusal(id string) string {
+	if id == "" {
+		return "is empty"
+	}
+	if !MachineIDToken(id) {
+		return "holds a wildcard, a space or a control character"
+	}
+	if err := bus.CheckListenerMachineID(id); err != nil {
+		return err.Error()
+	}
+	if !bus.QuotedAsItIs(DispatchOutboxInbox(id)) {
+		return "holds a double quote, a character that does not print or a byte that is not UTF-8, so the outbox could not read the server's refusal of its inbox"
+	}
+	return ""
 }
 
 func Daemon() Permissions {
@@ -1046,16 +1068,10 @@ func CaptureRead() Permissions {
 // in again before then; natscred.LoginLife holds the one value both read.
 const CalloutUserLife = natscred.LoginLife
 
-// ShortestCalloutLife is the shortest life that the hub's auth callout draws for a service's login with
-// left to live, which is CalloutUserLife or the rest of its token, whichever is less. The callout draws
-// evenly from here up to left, so that logins that began together need not end together. With less than
-// two minutes left it draws nothing: a client that renews early would else sign in again and again at
-// the end of a token that nobody renews.
+// ShortestCalloutLife is natscred.ShortestCalloutLife, the one rule that the callout draws by and that
+// a service counts the end of its login from.
 func ShortestCalloutLife(left time.Duration) time.Duration {
-	if left < 2*time.Minute {
-		return left
-	}
-	return left * 7 / 10
+	return natscred.ShortestCalloutLife(left)
 }
 
 // AuditSubject is the subject nats-server publishes its JetStream audit events on, each in the

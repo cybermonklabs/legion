@@ -319,6 +319,7 @@ type Client struct {
 	callDeadline    clock.Deadline
 	logger          *slog.Logger
 	sessionCopyForm subjectnames.SessionCopyForm
+	testHooks       clientTestHooks
 }
 
 // CallWindow is the window every listener call gets. A send that misses it is
@@ -471,8 +472,7 @@ func WithSessionCopyForm(form subjectnames.SessionCopyForm) Option {
 // New returns a client for an Envoy listener's HTTP control API. It sends through an HTTP client on
 // a transport of its own (listenerTransport) that keeps listenerIdleConnections idle connections to
 // the listener, each for listenerconn.ClientIdleLimit.
-// That transport is built once every option has run, so its timeouts read the final window, clock and
-// call deadline.
+// That transport is built once every option has run, so its timeouts are the final window.
 func New(baseURL string, options ...Option) *Client {
 	client := &Client{
 		baseURL: strings.TrimSuffix(baseURL, "/"),
@@ -499,13 +499,15 @@ func (c *Client) listenerTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = listenerIdleConnections
 	transport.IdleConnTimeout = listenerconn.ClientIdleLimit
-	if c.clock != clock.Real() || !c.callDeadline.IsZero() {
-		return transport
-	}
-	transport.DialContext = (&net.Dialer{Timeout: c.window, KeepAlive: defaultDialKeepAlive}).DialContext
+	transport.DialContext = c.listenerDialer().DialContext
 	transport.TLSHandshakeTimeout = c.window
 	transport.ResponseHeaderTimeout = c.window
+	c.testHooks.afterTimeouts(transport, c.clock, c.callDeadline)
 	return transport
+}
+
+func (c *Client) listenerDialer() *net.Dialer {
+	return &net.Dialer{Timeout: c.window, KeepAlive: defaultDialKeepAlive}
 }
 
 func (c *Client) roundTrip(request *http.Request) (*http.Response, error) {
@@ -1133,7 +1135,8 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 // took the send and the send names no source session, its 404 with the code role_not_kept
 // (listenerwire.CodeRoleNotKept), which is ErrRoleNotKept and never ErrNotFound. A 404 whose body
 // names no reason is ErrUnavailable, and no other refusal matches ErrNotFound. A send for a role
-// that the listener kept for the role's next holder is its 202, which names the kept copy
+// that nobody holds and no session can claim is its 400, which fails the send for good. A send for a
+// role that the listener kept for the role's next holder is its 202, which names the kept copy
 // (keptSend).
 //
 // Every send carries the source dispatch (sendSource), and a send for a role its role mark, which

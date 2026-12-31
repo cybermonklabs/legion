@@ -40,9 +40,8 @@ func TestAPrivateProjectsNearCopyChecksReadAsAMissingProjects(t *testing.T) {
 	}
 	list := func(project string) string { return "/api/v2/projects/" + project + "/near-copy-checks" }
 	for _, route := range []struct{ name, private, missing, public string }{
-		{"the v2 list", list(apitest.PrivateTestProject), list(apitest.MissingProject), list(apitest.BrokerTestProject)},
-		{"v1 by id", "/api/v1/near-copy-checks/" + private, "/api/v1/near-copy-checks/" + absent, "/api/v1/near-copy-checks/" + public},
-		{"v2 by id", "/api/v2/near-copy-checks/" + private, "/api/v2/near-copy-checks/" + absent, "/api/v2/near-copy-checks/" + public},
+		{"the list", list(apitest.PrivateTestProject), list(apitest.MissingProject), list(apitest.BrokerTestProject)},
+		{"by id", "/api/v2/near-copy-checks/" + private, "/api/v2/near-copy-checks/" + absent, "/api/v2/near-copy-checks/" + public},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			hidden := read(apitest.UnlistedPerson, route.private)

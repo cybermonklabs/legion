@@ -68,33 +68,35 @@ func TestABoardWithoutTheEventStoreShowsCurrentStateAndSaysTelemetryIsNotConfigu
 		t.Fatalf("INFRA-1's phase row observed at %s, changed at %s, want hour 3 and hour 2", observedAt, changedAt)
 	}
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/INFRA/legion/board", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET the board: status=%d body=%s", response.Code, response.Body.String())
-	}
-	for _, empty := range []string{`"segments":[]`, `"stages":[]`, `"stage_stats":[]`, `"type_summaries":[]`} {
-		if !strings.Contains(response.Body.String(), empty) {
-			t.Errorf("the board: the body holds no %s: %s", empty, response.Body.String())
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, version+"/projects/INFRA/legion/board", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s board: status=%d body=%s", version, response.Code, response.Body.String())
 		}
-	}
-	board := apitest.DecodeBody[core.LegionBoardResponseForTest](t, response)
-	card := testserver.LegionCard(t, board, key)
-	if card.Phase != legion.PhaseImplementing || card.Slot == nil || *card.Slot != 0 ||
-		strings.Join(card.Roles, ",") != "implementer" || card.PhaseSince == nil || !card.PhaseSince.Equal(changedAt) {
-		t.Errorf("the board: card %+v, want implementing, slot 0, the implementer in a turn and phase_since %s (changed_at)", card, changedAt)
-	}
-	if keys := legionColumnKeys(t, board, legion.ColumnImplementing); strings.Join(keys, ",") != key {
-		t.Errorf("the board: the implementing column holds %v, want %s", keys, key)
-	}
-	numbers := board.Telemetry
-	if numbers.State != core.TelemetryNotConfiguredForTest || numbers.Note == nil || *numbers.Note != "telemetry not configured" {
-		t.Errorf("the board: telemetry state %q note %v, want not_configured and \"telemetry not configured\"", numbers.State, numbers.Note)
-	}
-	if len(numbers.Segments)+len(numbers.Stages)+len(numbers.StageStats)+len(numbers.TypeSummaries) != 0 {
-		t.Errorf("the board: telemetry holds numbers %+v, want none without a reader", numbers)
-	}
-	if !numbers.Window.To.Equal(board.ComputedAt) || !numbers.Window.From.Equal(board.ComputedAt.AddDate(0, 0, -core.LegionBoardTelemetryDaysForTest)) {
-		t.Errorf("the board: window %+v, want the seven days up to computed_at %s", numbers.Window, board.ComputedAt)
+		for _, empty := range []string{`"segments":[]`, `"stages":[]`, `"stage_stats":[]`, `"type_summaries":[]`} {
+			if !strings.Contains(response.Body.String(), empty) {
+				t.Errorf("%s board: the body holds no %s: %s", version, empty, response.Body.String())
+			}
+		}
+		board := apitest.DecodeBody[core.LegionBoardResponseForTest](t, response)
+		card := testserver.LegionCard(t, board, key)
+		if card.Phase != legion.PhaseImplementing || card.Slot == nil || *card.Slot != 0 ||
+			strings.Join(card.Roles, ",") != "implementer" || card.PhaseSince == nil || !card.PhaseSince.Equal(changedAt) {
+			t.Errorf("%s board: card %+v, want implementing, slot 0, the implementer in a turn and phase_since %s (changed_at)", version, card, changedAt)
+		}
+		if keys := legionColumnKeys(t, board, legion.ColumnImplementing); strings.Join(keys, ",") != key {
+			t.Errorf("%s board: the implementing column holds %v, want %s", version, keys, key)
+		}
+		numbers := board.Telemetry
+		if numbers.State != core.TelemetryNotConfiguredForTest || numbers.Note == nil || *numbers.Note != "telemetry not configured" {
+			t.Errorf("%s board: telemetry state %q note %v, want not_configured and \"telemetry not configured\"", version, numbers.State, numbers.Note)
+		}
+		if len(numbers.Segments)+len(numbers.Stages)+len(numbers.StageStats)+len(numbers.TypeSummaries) != 0 {
+			t.Errorf("%s board: telemetry holds numbers %+v, want none without a reader", version, numbers)
+		}
+		if !numbers.Window.To.Equal(board.ComputedAt) || !numbers.Window.From.Equal(board.ComputedAt.AddDate(0, 0, -core.LegionBoardTelemetryDaysForTest)) {
+			t.Errorf("%s board: window %+v, want the seven days up to computed_at %s", version, numbers.Window, board.ComputedAt)
+		}
 	}
 }
 
@@ -165,11 +167,11 @@ func seedVaultCard(t *testing.T, database *store.Store) {
 	apitest.SeedLegionObservation(t, database, "INFRA", key, legion.FieldPhase, `"implementing"`, time.Date(2026, 12, 21, 2, 0, 0, 0, time.UTC))
 }
 
-func infraBoardFor(t *testing.T, handler http.Handler, login string) core.LegionBoardResponseForTest {
+func infraBoardFor(t *testing.T, handler http.Handler, version, login string) core.LegionBoardResponseForTest {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/INFRA/legion/board", nil, login)
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, version+"/projects/INFRA/legion/board", nil, login)
 	if response.Code != http.StatusOK {
-		t.Fatalf("%s's GET of the board: status=%d body=%s", login, response.Code, response.Body.String())
+		t.Fatalf("%s's GET %s board: status=%d body=%s", login, version, response.Code, response.Body.String())
 	}
 	return apitest.DecodeBody[core.LegionBoardResponseForTest](t, response)
 }
@@ -179,7 +181,7 @@ const privateProjectNote = "This board shows no time per stage and no averages, 
 const privateCardsNote = "This board shows no time per stage for a card of a private project."
 
 // TestAPrivateProjectsBoardAsksTheEventStoreForNothing: while INFRA is private, its board sends the
-// event store no statement: the stand-in for the store fails the test
+// event store no statement at either version of the route: the stand-in for the store fails the test
 // on one. The telemetry member says not_configured, its note gives the private project as the
 // reason, and every list of it is empty and not null, over the seven days up to the read. The header
 // and the columns, with INFRA-1's card, are those of the board read while INFRA was public.
@@ -200,33 +202,35 @@ func TestAPrivateProjectsBoardAsksTheEventStoreForNothing(t *testing.T) {
 	testserver.MakeProjectPrivate(t, database, deps, "INFRA")
 	private.Store(true)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/INFRA/legion/board", nil, "alice")
-	body := response.Body.String()
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET the board: status=%d body=%s", response.Code, body)
-	}
-	for _, empty := range []string{`"segments":[]`, `"stages":[]`, `"stage_stats":[]`, `"type_summaries":[]`} {
-		if !strings.Contains(body, empty) {
-			t.Errorf("the board: the body holds no %s: %s", empty, body)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, version+"/projects/INFRA/legion/board", nil, "alice")
+		body := response.Body.String()
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s board: status=%d body=%s", version, response.Code, body)
 		}
-	}
-	board := apitest.DecodeBody[core.LegionBoardResponseForTest](t, response)
-	numbers := board.Telemetry
-	if numbers.State != core.TelemetryNotConfiguredForTest || numbers.Note == nil || *numbers.Note != privateProjectNote {
-		t.Errorf("the board: want telemetry not_configured with the note %q: %s", privateProjectNote, body)
-	}
-	if !numbers.Window.To.Equal(board.ComputedAt) || !numbers.Window.From.Equal(board.ComputedAt.AddDate(0, 0, -core.LegionBoardTelemetryDaysForTest)) {
-		t.Errorf("the board: window %+v, want the seven days up to computed_at %s", numbers.Window, board.ComputedAt)
-	}
-	if !reflect.DeepEqual(board.Header, public.Header) || !reflect.DeepEqual(board.Columns, public.Columns) {
-		t.Errorf("the board: header %+v and columns %+v, want those of the public board, %+v and %+v",
-			board.Header, board.Columns, public.Header, public.Columns)
+		for _, empty := range []string{`"segments":[]`, `"stages":[]`, `"stage_stats":[]`, `"type_summaries":[]`} {
+			if !strings.Contains(body, empty) {
+				t.Errorf("%s board: the body holds no %s: %s", version, empty, body)
+			}
+		}
+		board := apitest.DecodeBody[core.LegionBoardResponseForTest](t, response)
+		numbers := board.Telemetry
+		if numbers.State != core.TelemetryNotConfiguredForTest || numbers.Note == nil || *numbers.Note != privateProjectNote {
+			t.Errorf("%s board: want telemetry not_configured with the note %q: %s", version, privateProjectNote, body)
+		}
+		if !numbers.Window.To.Equal(board.ComputedAt) || !numbers.Window.From.Equal(board.ComputedAt.AddDate(0, 0, -core.LegionBoardTelemetryDaysForTest)) {
+			t.Errorf("%s board: window %+v, want the seven days up to computed_at %s", version, numbers.Window, board.ComputedAt)
+		}
+		if !reflect.DeepEqual(board.Header, public.Header) || !reflect.DeepEqual(board.Columns, public.Columns) {
+			t.Errorf("%s board: header %+v and columns %+v, want those of the public board, %+v and %+v",
+				version, board.Header, board.Columns, public.Header, public.Columns)
+		}
 	}
 }
 
 // TestAPrivateProjectsBoardWithoutTheEventStoreSaysThatTelemetryIsNotConfigured: a deployment has no
-// event store and INFRA is private. INFRA's board gives the missing event store as the reason, and not the
-// private project: it would show no number either way. Control: have
+// event store and INFRA is private. INFRA's board gives the missing event store as the reason, at both
+// versions of the route, and not the private project: it would show no number either way. Control: have
 // telemetryStatusOf look at the project first and the note names the private project.
 func TestAPrivateProjectsBoardWithoutTheEventStoreSaysThatTelemetryIsNotConfigured(t *testing.T) {
 	t.Parallel()
@@ -234,40 +238,44 @@ func TestAPrivateProjectsBoardWithoutTheEventStoreSaysThatTelemetryIsNotConfigur
 	seedBoardOnEventStore(t, handler, database)
 	testserver.MakeProjectPrivate(t, database, deps, "INFRA")
 
-	numbers := infraBoardFor(t, handler, "alice").Telemetry
-	if numbers.State != core.TelemetryNotConfiguredForTest || numbers.Note == nil || *numbers.Note != "telemetry not configured" {
-		t.Errorf("the board: telemetry %+v, want not_configured with the note \"telemetry not configured\"", numbers)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		numbers := infraBoardFor(t, handler, version, "alice").Telemetry
+		if numbers.State != core.TelemetryNotConfiguredForTest || numbers.Note == nil || *numbers.Note != "telemetry not configured" {
+			t.Errorf("%s board: telemetry %+v, want not_configured with the note \"telemetry not configured\"", version, numbers)
+		}
 	}
 }
 
 // TestAPublicProjectsBoardShowsTheEventStoresNumbers: INFRA is public while VAULT, another project,
 // is private. INFRA's board shows the rows of the event store's four views as the store answers
-// them, with telemetry configured and no note.
+// them, with telemetry configured and no note, at both versions of the route.
 func TestAPublicProjectsBoardShowsTheEventStoresNumbers(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newBoardOnEventStore(t, answerBoardStatement(t))
 	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
 
 	computedAt := time.Date(2026, 12, 21, 5, 0, 0, 0, time.UTC)
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/INFRA/legion/board", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET the board: status=%d body=%s", response.Code, response.Body.String())
-	}
-	numbers := apitest.DecodeBody[core.LegionBoardResponseForTest](t, response).Telemetry
-	want := core.LegionBoardTelemetryForTest{
-		State:  core.TelemetryConfiguredForTest,
-		Window: numbers.Window,
-		Segments: []telemetry.IssueSegment{{Project: "INFRA", IssueKey: "INFRA-1", IssueType: "bug", Kind: "stage",
-			Segment: "implementer", Segments: 1, Minutes: new(60.0), ComputedAt: &computedAt}},
-		Stages: []telemetry.IssueStage{{Project: "INFRA", IssueKey: "INFRA-1", IssueType: "bug", Stage: "implementer",
-			Visits: 1, Minutes: new(60.0), ComputedAt: &computedAt}},
-		StageStats: []telemetry.StageStat{{Project: "INFRA", IssueType: "bug", Kind: "stage", Segment: "implementer",
-			Ended: 2, Hours: new(1.5)}},
-		TypeSummaries: []telemetry.TypeSummary{{Project: "INFRA", IssueType: "bug", Finished: 3, OpenVisits: 1,
-			OpenVisitMinutes: []float64{90.5}}},
-	}
-	if !reflect.DeepEqual(numbers, want) {
-		t.Errorf("the board: telemetry %+v, want the store's rows %+v", numbers, want)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, version+"/projects/INFRA/legion/board", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s board: status=%d body=%s", version, response.Code, response.Body.String())
+		}
+		numbers := apitest.DecodeBody[core.LegionBoardResponseForTest](t, response).Telemetry
+		want := core.LegionBoardTelemetryForTest{
+			State:  core.TelemetryConfiguredForTest,
+			Window: numbers.Window,
+			Segments: []telemetry.IssueSegment{{Project: "INFRA", IssueKey: "INFRA-1", IssueType: "bug", Kind: "stage",
+				Segment: "implementer", Segments: 1, Minutes: new(60.0), ComputedAt: &computedAt}},
+			Stages: []telemetry.IssueStage{{Project: "INFRA", IssueKey: "INFRA-1", IssueType: "bug", Stage: "implementer",
+				Visits: 1, Minutes: new(60.0), ComputedAt: &computedAt}},
+			StageStats: []telemetry.StageStat{{Project: "INFRA", IssueType: "bug", Kind: "stage", Segment: "implementer",
+				Ended: 2, Hours: new(1.5)}},
+			TypeSummaries: []telemetry.TypeSummary{{Project: "INFRA", IssueType: "bug", Finished: 3, OpenVisits: 1,
+				OpenVisitMinutes: []float64{90.5}}},
+		}
+		if !reflect.DeepEqual(numbers, want) {
+			t.Errorf("%s board: telemetry %+v, want the store's rows %+v", version, numbers, want)
+		}
 	}
 }
 
@@ -287,23 +295,25 @@ func TestAPublicBoardAsksTheEventStoreForNothingOfAPrivateCard(t *testing.T) {
 		return answer(statement)
 	})
 	seedVaultCard(t, database)
-	public := infraBoardFor(t, handler, "alice")
+	public := infraBoardFor(t, handler, "/api/v2", "alice")
 	if rows := rowsByIssue(public.Telemetry); !maps.Equal(rows, map[string]int{"INFRA-1": 2, "VAULT-1": 2}) || public.Telemetry.Note != nil {
 		t.Fatalf("INFRA's board while VAULT is public: rows %v and note %v, want two rows of each card and no note", rows, public.Telemetry.Note)
 	}
 	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
 	private.Store(true)
 
-	board := infraBoardFor(t, handler, "alice")
-	if card, want := testserver.LegionCard(t, board, "VAULT-1"), testserver.LegionCard(t, public, "VAULT-1"); !reflect.DeepEqual(card, want) {
-		t.Errorf("the board: VAULT-1's card %+v, want it as it was while VAULT was public, %+v", card, want)
-	}
-	numbers := board.Telemetry
-	if rows := rowsByIssue(numbers); !maps.Equal(rows, map[string]int{"INFRA-1": 2}) {
-		t.Errorf("the board: rows %v, want INFRA-1's two and none of VAULT-1", rows)
-	}
-	if numbers.State != core.TelemetryConfiguredForTest || numbers.Note == nil || *numbers.Note != privateCardsNote {
-		t.Errorf("the board: telemetry %+v, want configured with the note %q", numbers, privateCardsNote)
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		board := infraBoardFor(t, handler, version, "alice")
+		if card, want := testserver.LegionCard(t, board, "VAULT-1"), testserver.LegionCard(t, public, "VAULT-1"); !reflect.DeepEqual(card, want) {
+			t.Errorf("%s board: VAULT-1's card %+v, want it as it was while VAULT was public, %+v", version, card, want)
+		}
+		numbers := board.Telemetry
+		if rows := rowsByIssue(numbers); !maps.Equal(rows, map[string]int{"INFRA-1": 2}) {
+			t.Errorf("%s board: rows %v, want INFRA-1's two and none of VAULT-1", version, rows)
+		}
+		if numbers.State != core.TelemetryConfiguredForTest || numbers.Note == nil || *numbers.Note != privateCardsNote {
+			t.Errorf("%s board: telemetry %+v, want configured with the note %q", version, numbers, privateCardsNote)
+		}
 	}
 }
 
@@ -319,7 +329,7 @@ func TestAPublicProjectsNumbersStayWholeBesideAPrivateCard(t *testing.T) {
 	const bobLogin = "bob@example.com"
 	testserver.SeedMember(t, database, deps, bobLogin, "full", "")
 	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
-	alone := infraBoardFor(t, handler, "alice").Telemetry
+	alone := infraBoardFor(t, handler, "/api/v2", "alice").Telemetry
 	if rows := rowsByIssue(alone); alone.State != core.TelemetryConfiguredForTest || alone.Note != nil ||
 		!maps.Equal(rows, map[string]int{"INFRA-1": 2, "INFRA-2": 2}) || len(alone.StageStats) != 1 || len(alone.TypeSummaries) != 1 {
 		t.Fatalf("INFRA's board without a card of VAULT: telemetry %+v, want two rows of each card, one stage stat, one type summary and no note", alone)
@@ -327,14 +337,16 @@ func TestAPublicProjectsNumbersStayWholeBesideAPrivateCard(t *testing.T) {
 	seedVaultCard(t, database)
 
 	for login, note := range map[string]*string{"alice": new(privateCardsNote), bobLogin: nil} {
-		board := infraBoardFor(t, handler, login)
-		if _, held := testserver.LegionCardHeld(board, "VAULT-1"); held != (note != nil) {
-			t.Errorf("the board: holds a card of VAULT-1 for %s: %t, want %t: only alice sees VAULT", login, held, !held)
-		}
-		want := alone
-		want.Window, want.Note = board.Telemetry.Window, note
-		if !reflect.DeepEqual(board.Telemetry, want) {
-			t.Errorf("the board: %s's telemetry %+v, want the rows of the board without VAULT's card, %+v", login, board.Telemetry, want)
+		for _, version := range []string{"/api/v1", "/api/v2"} {
+			board := infraBoardFor(t, handler, version, login)
+			if _, held := testserver.LegionCardHeld(board, "VAULT-1"); held != (note != nil) {
+				t.Errorf("%s board: holds a card of VAULT-1 for %s: %t, want %t: only alice sees VAULT", version, login, held, !held)
+			}
+			want := alone
+			want.Window, want.Note = board.Telemetry.Window, note
+			if !reflect.DeepEqual(board.Telemetry, want) {
+				t.Errorf("%s board: %s's telemetry %+v, want the rows of the board without VAULT's card, %+v", version, login, board.Telemetry, want)
+			}
 		}
 	}
 }
@@ -381,28 +393,30 @@ func TestABoardShowsNoZeroForATimeTheEventStoreLeavesOut(t *testing.T) {
 				t.Errorf("the board sent the event store a statement on none of its four views: %s", statement)
 				return ""
 			})
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/INFRA/legion/board", nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("GET the board: status=%d body=%s", response.Code, response.Body.String())
-			}
-			numbers := apitest.DecodeBody[struct {
-				Telemetry map[string]json.RawMessage `json:"telemetry"`
-			}](t, response).Telemetry
-			if state := string(numbers["state"]); state != `"configured"` {
-				t.Errorf("the board: telemetry state %s, want configured", state)
-			}
-			for _, view := range views {
-				var rows []map[string]any
-				if err := json.Unmarshal(numbers[view.list], &rows); err != nil {
-					t.Fatalf("the board: read %s: %v", view.list, err)
+			for _, version := range []string{"/api/v1", "/api/v2"} {
+				response := apitest.DispatchRequest(t, handler, http.MethodGet, version+"/projects/INFRA/legion/board", nil, "alice")
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s board: status=%d body=%s", version, response.Code, response.Body.String())
 				}
-				if len(rows) != 1 || rows[0]["issue_type"] != "bug" {
-					t.Errorf("the board: %s holds %s, want the store's one row", view.list, numbers[view.list])
-					continue
+				numbers := apitest.DecodeBody[struct {
+					Telemetry map[string]json.RawMessage `json:"telemetry"`
+				}](t, response).Telemetry
+				if state := string(numbers["state"]); state != `"configured"` {
+					t.Errorf("%s board: telemetry state %s, want configured", version, state)
 				}
-				for _, column := range view.times {
-					if shown, given := rows[0][column]; !given || shown != nil {
-						t.Errorf("the board: %s gives %s: %t, as %v, want it given as null: the store gave none", view.list, column, given, shown)
+				for _, view := range views {
+					var rows []map[string]any
+					if err := json.Unmarshal(numbers[view.list], &rows); err != nil {
+						t.Fatalf("%s board: read %s: %v", version, view.list, err)
+					}
+					if len(rows) != 1 || rows[0]["issue_type"] != "bug" {
+						t.Errorf("%s board: %s holds %s, want the store's one row", version, view.list, numbers[view.list])
+						continue
+					}
+					for _, column := range view.times {
+						if shown, given := rows[0][column]; !given || shown != nil {
+							t.Errorf("%s board: %s gives %s: %t, as %v, want it given as null: the store gave none", version, view.list, column, given, shown)
+						}
 					}
 				}
 			}
@@ -427,15 +441,17 @@ func TestABoardIsNotServedWhenTheVisibilityCannotBeRead(t *testing.T) {
 		return answer(statement)
 	})})
 	seedBoardOnEventStore(t, handler, database)
-	infraBoardFor(t, handler, "alice")
+	infraBoardFor(t, handler, "/api/v2", "alice")
 	unreadable.Store(true)
-	before := visibility.Failed.Load()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/INFRA/legion/board", nil, "alice")
-	if response.Code != http.StatusInternalServerError {
-		t.Errorf("GET the board: status=%d body=%s, want 500", response.Code, response.Body.String())
-	}
-	if visibility.Failed.Load() == before {
-		t.Errorf("GET the board: the read of the visibility did not meet the injected failure")
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		before := visibility.Failed.Load()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, version+"/projects/INFRA/legion/board", nil, "alice")
+		if response.Code != http.StatusInternalServerError {
+			t.Errorf("GET %s board: status=%d body=%s, want 500", version, response.Code, response.Body.String())
+		}
+		if visibility.Failed.Load() == before {
+			t.Errorf("GET %s board: the read of the visibility did not meet the injected failure", version)
+		}
 	}
 	if _, err := legion.GetSettings(t.Context(), database.Pool, "INFRA"); err != nil {
 		t.Errorf("INFRA's Legion settings cannot be read: %v, want only the visibility unreadable", err)
@@ -750,7 +766,7 @@ func TestALiveBoardShowsACardOnceItsProjectTurnsPublic(t *testing.T) {
 // refuses bob PROJECT_NOT_FOUND and ends his subscription, and tells alice alone LEGION_NOT_CONFIGURED.
 // Bob is made a full member again, the daemon is named again and records a change: alice is sent it, and
 // bob's next frame is the refusal of a malformed frame of his own, so his subscription did end. Control:
-// drop holdLegionSubsLocked's case of a project that its subscriber no longer sees and bob is told
+// drop holdSubsLocked's case of a project that its subscriber no longer sees and bob is told
 // LEGION_NOT_CONFIGURED.
 func TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone(t *testing.T) {
 	t.Parallel()
@@ -775,7 +791,7 @@ func TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone(t *testi
 
 	mark := hub.Mark()
 	testserver.SeedMember(t, rig.Database, hub.Deps, bobLogin, "restricted", "")
-	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v1/projects/INFRA/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
+	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v2/projects/INFRA/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
 		t.Fatalf("remove INFRA's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 	}
 	hub.WaitFor(t, mark, "the hub to route the removal of INFRA's daemon", notified(legion.StateChannel, "INFRA"))
@@ -797,7 +813,7 @@ func TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone(t *testi
 
 // TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors: a restricted member named on INFRA
 // alone reads INFRA's board and is answered 404 PROJECT_NOT_FOUND for VAULT's, a private project
-// that names them nowhere, as every other read of a hidden project
+// that names them nowhere, at both versions of the route, as every other read of a hidden project
 // is answered; and a live legion view of VAULT, held to the projects the same resolution reads
 // (subscribeLive's viewerOf), is refused with the same code, while one of INFRA is answered its
 // snapshot. VAULT's owner reads its board.
@@ -821,14 +837,16 @@ func TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors(t *testing.T) {
 		return err
 	})
 
-	hidden := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/projects/VAULT/legion/board", nil, bob)
-	if answer := apitest.DecodeBody[apitest.RefusalAnswer](t, hidden); hidden.Code != http.StatusNotFound || answer.Code != "PROJECT_NOT_FOUND" {
-		t.Errorf("bob's GET the VAULT board: status=%d body=%s, want 404 PROJECT_NOT_FOUND", hidden.Code, hidden.Body.String())
-	}
-	for _, read := range []struct{ login, project string }{{bob, "INFRA"}, {"alice", "VAULT"}} {
-		seen := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/projects/"+read.project+"/legion/board", nil, read.login)
-		if seen.Code != http.StatusOK {
-			t.Errorf("%s's GET the %s board: status=%d body=%s, want 200", read.login, read.project, seen.Code, seen.Body.String())
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		hidden := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, version+"/projects/VAULT/legion/board", nil, bob)
+		if answer := apitest.DecodeBody[apitest.RefusalAnswer](t, hidden); hidden.Code != http.StatusNotFound || answer.Code != "PROJECT_NOT_FOUND" {
+			t.Errorf("bob's GET %s VAULT board: status=%d body=%s, want 404 PROJECT_NOT_FOUND", version, hidden.Code, hidden.Body.String())
+		}
+		for _, read := range []struct{ login, project string }{{bob, "INFRA"}, {"alice", "VAULT"}} {
+			seen := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, version+"/projects/"+read.project+"/legion/board", nil, read.login)
+			if seen.Code != http.StatusOK {
+				t.Errorf("%s's GET %s %s board: status=%d body=%s, want 200", read.login, version, read.project, seen.Code, seen.Body.String())
+			}
 		}
 	}
 
@@ -854,8 +872,8 @@ func TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors(t *testing.T) {
 // INFRA and on VAULT, a private project, holds a live view of VAULT's board. Their name is taken
 // off VAULT's access list by a statement that raises no event, and VAULT's daemon records a change,
 // which marks the board; its recompute reads the member's projects again before it reads the board
-// (holdLegionSubs), so they are refused PROJECT_NOT_FOUND, as a fresh subscribe is, and sent no frame
-// of the board's new state. Control: have holdLegionSubsLocked hold no subscriber and the member is
+// (holdSubs), so they are refused PROJECT_NOT_FOUND, as a fresh subscribe is, and sent no frame
+// of the board's new state. Control: have holdSubsLocked hold no subscriber and the member is
 // sent the board's delta in place of the refusal.
 func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testing.T) {
 	t.Parallel()
@@ -909,7 +927,7 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 // public, and then becomes a restricted member whom no project lists. Released, the recompute answers
 // alice its delta and Bob nothing, since it read nothing of his projects, and marks the view again; the
 // next recompute reads them and refuses him PROJECT_NOT_FOUND, so he is sent no frame of VAULT's board.
-// Control: answer every sub of the view from the recompute (sendLocked in place of sendCheckedLocked)
+// Control: answer every sub of the view from the recompute (joinedUncheckedLocked answering false)
 // and Bob is sent the board's snapshot before his refusal.
 func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead(t *testing.T) {
 	t.Parallel()

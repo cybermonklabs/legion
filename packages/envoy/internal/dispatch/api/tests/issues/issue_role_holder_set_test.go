@@ -194,6 +194,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 		}}
 		contract := testserver.NewTourContract(t)
 		for _, path := range []string{
+			"/api/v1/issues/" + issue + "/role-holders",
 			"/api/v2/issues/" + issue + "/role-holder-set",
 		} {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
