@@ -6,7 +6,7 @@ import { type DeploymentIdentity, deploymentIdentity } from "./github-deployment
 import { attemptJob } from "./github-deployment-job.ts";
 import { deploymentHandoff, newerWorkflowRun } from "./github-deployment-next.ts";
 import { type GitHubSource, later, login, positiveId } from "./github-source.ts";
-import type { FollowDue, FollowInspection } from "./types.ts";
+import { type FollowDue, type FollowInspection, followWriteCancelled } from "./types.ts";
 
 function parseRun(source: GitHubSource, current: unknown, original: DeploymentIdentity) {
   const id = positiveId(field(current, "id"));
@@ -96,7 +96,7 @@ export async function inspectDeployment(
       return {};
     }
     const inspection = (await handoff?.notify(unresolved)) ?? { cause: unresolved };
-    if (inspection.delivered) return inspection;
+    if (inspection.delivered) return { ...inspection, ...(failure && { readFailure: failure }) };
     if (failure) throw failure.error;
     return inspection;
   }
@@ -171,11 +171,18 @@ export async function inspectDeployment(
       async send(_mark, beforeWrite) {
         const writer = await agent.writer("actions");
         if (!writer) throw new Error("GitHub session cannot restart this deployment job");
-        const fresh = parseRun(source, await source.json(source.item.endpoint), original);
-        if (fresh.attempt !== attempt || fresh.status !== "completed")
-          throw new Error("GitHub deployment attempt changed before restart");
-        if (beforeWrite && !(await beforeWrite())) return;
-        await agent.post(`/actions/jobs/${failed.id}/rerun`);
+        const response = await agent.post(
+          `/actions/jobs/${failed.id}/rerun`,
+          undefined,
+          beforeWrite ??
+            (async () => {
+              const fresh = parseRun(source, await source.json(source.item.endpoint), original);
+              if (fresh.attempt !== attempt || fresh.status !== "completed")
+                throw new Error("GitHub deployment attempt changed before restart");
+              return true;
+            })
+        );
+        if (response === followWriteCancelled) return;
         const after = await source.json(source.item.endpoint);
         const restarted = parseRun(source, after, original);
         if (

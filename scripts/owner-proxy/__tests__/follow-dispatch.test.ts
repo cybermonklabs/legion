@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { createDispatchInspector } from "../../../skills/owner-proxy/scripts/kinds/follow/dispatch.ts";
 import type { FollowRecord } from "../../../skills/owner-proxy/scripts/kinds/follow/records.ts";
-import type {
-  FollowDue,
-  FollowInspection,
-  FollowWrite,
+import {
+  type FollowDue,
+  type FollowInspection,
+  type FollowWrite,
+  followWriteCancelled,
 } from "../../../skills/owner-proxy/scripts/kinds/follow/types.ts";
 import { prepareFollowWork } from "../../../skills/owner-proxy/scripts/kinds/follow/wake.ts";
 import {
@@ -247,7 +248,8 @@ function fixture(
         throw new Error("Dispatch says this credential belongs to the owner");
       return { judge_session: session, token_id: "" };
     },
-    post: async (path, body, key) => {
+    post: async (path, body, key, beforeWrite) => {
+      if (beforeWrite && !(await beforeWrite())) return followWriteCancelled;
       operations.push(["post", path, body]);
       keys.push(key);
       posted.push({ path, body, key });
@@ -272,7 +274,7 @@ function fixture(
 
 test("only a post-answer comment by the asker advances a question", async () => {
   const proxy = { kind: "session", id: "agent-proxy", proven: true };
-  const issueComment = { ...comment, ask_id: null, author: asker };
+  const issueComment = { ...comment, ask_id: askId, author: asker, body: "I filed the change." };
   const events = [
     issueEvent(13, 13, "comment.created", after, { ...issueComment, author: proxy }, proxy),
     issueEvent(11, 11, "comment.created", before, issueComment, asker),
@@ -287,6 +289,27 @@ test("only a post-answer comment by the asker advances a question", async () => 
     progress: { at: after, ref: `${issueRef}/comment/${commentId}` },
   });
 });
+
+test.each([
+  ["An update about unrelated work.", {}],
+  [
+    `I filed the work for ${askRef}.`,
+    { progress: { at: after, ref: `${issueRef}/comment/${commentId}` } },
+  ],
+] as const)(
+  "a top-level asker comment advances only its linked question (%s)",
+  async (body, want) => {
+    const event = issueEvent(
+      12,
+      12,
+      "comment.created",
+      after,
+      { ...comment, ask_id: null, body },
+      asker
+    );
+    expect(await fixture({ events: [event] }).inspect(question, mark, config, true)).toEqual(want);
+  }
+);
 
 test("an accepted linked issue comment prevents a second copy outside the ask thread", async () => {
   const issueComment = {

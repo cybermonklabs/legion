@@ -50,7 +50,6 @@ async function actOnClaim(
     try {
       return await runtime.inspect(pending, mark);
     } catch (error) {
-      if (!replay) throw error;
       return { readFailure: { error } };
     }
   };

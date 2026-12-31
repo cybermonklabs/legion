@@ -82,6 +82,8 @@ export type FollowWriteResult =
 
 export type FollowActionResult = string | FollowWriteResult | undefined;
 
+export const followWriteCancelled = Symbol("follow write cancelled before launch");
+
 export interface FollowAction {
   type: "notify" | "restart";
   target: string;

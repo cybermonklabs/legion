@@ -161,7 +161,8 @@ export function withVisiblePostBudget<T>(
   env: Environment,
   body: string | undefined,
   post: () => Promise<T>,
-  summarize: (issue: string, body: string) => Promise<{ code: number | null; stderr: string }>
+  summarize: (issue: string, body: string) => Promise<{ code: number | null; stderr: string }>,
+  guard?: { check: () => Promise<boolean>; skipped: T }
 ): Promise<T | undefined> {
   const { destination } = write;
   return withVisibleWrite(
@@ -176,6 +177,7 @@ export function withVisiblePostBudget<T>(
         issue && origin ? { issue, origin } : undefined
       );
       if (!sent) return undefined;
+      if (guard && !(await guard.check())) return guard.skipped;
       return withVisibleWrite(
         write,
         async () => {

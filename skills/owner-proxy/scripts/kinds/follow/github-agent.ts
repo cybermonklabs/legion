@@ -2,6 +2,7 @@ import { captureCommand } from "../../lib/commands.ts";
 import { field, stringField } from "../../lib/json.ts";
 import { isolatedReportOrigin } from "../../lib/report-destination.ts";
 import { login } from "./github-source.ts";
+import { followWriteCancelled } from "./types.ts";
 
 const api = ["gh", "api"];
 const userName = /^[a-z\d](?:[a-z\d-]*[a-z\d])?(?:\[bot\])?$/i;
@@ -30,10 +31,11 @@ export class AgentGitHub {
     this.hostname = isolated ? new URL(isolated).host : "github.com";
   }
 
-  private call(cmd: string[]) {
+  private call(cmd: string[], beforeWrite?: () => Promise<boolean>) {
     return this.command([...api, ...cmd], {
       timeoutMs: 45_000,
       env: { ...process.env, GH_REPO: this.repository },
+      beforeWrite,
     });
   }
 
@@ -77,16 +79,24 @@ export class AgentGitHub {
     if (roles.includes(access)) return user;
   }
 
-  async post(endpoint: string, body?: { body: string }): Promise<unknown> {
+  async post(
+    endpoint: string,
+    body?: { body: string },
+    beforeWrite?: () => Promise<boolean>
+  ): Promise<unknown> {
     const input = body ? ["--raw-field", `body=${body.body}`] : [];
-    const result = await this.call([
-      "--hostname",
-      this.hostname,
-      "--method",
-      "POST",
-      `repos/${this.repository}${endpoint}`,
-      ...input,
-    ]);
+    const result = await this.call(
+      [
+        "--hostname",
+        this.hostname,
+        "--method",
+        "POST",
+        `repos/${this.repository}${endpoint}`,
+        ...input,
+      ],
+      beforeWrite
+    );
+    if (result.writeCancelled) return followWriteCancelled;
     if (result.dispatchRefusal || result.dispatchPostOmitted) {
       const reason = result.dispatchRefusal?.reason ?? result.stderr;
       throw new Error(`GitHub refused POST ${endpoint}: ${reason}`);

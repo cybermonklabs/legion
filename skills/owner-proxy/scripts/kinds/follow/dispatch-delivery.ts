@@ -6,6 +6,7 @@ import {
   type DispatchRow,
   type DispatchScope,
   type ReadPath,
+  referencesDispatchItem,
   row,
   timeOf,
 } from "./dispatch-source.ts";
@@ -72,11 +73,8 @@ export async function dispatchDelivery(
   const marker = dispatchNotificationMarker(mark, target);
   const addressesNextStep = (post: DispatchRow) => {
     const body = text(post.body) ?? "";
-    const linksAsk = body
-      .match(/dispatch:\/\/[^\s<>()[\]"'`,;]+/g)
-      ?.some((ref) => ref.replace(/[.!?]+$/, "") === scope.item);
     return (
-      (post.ask_id === scope.ask || linksAsk) &&
+      (post.ask_id === scope.ask || referencesDispatchItem(body, scope.item)) &&
       (body.split(/\r?\n/).includes(marker) || words.equivalent.test(body))
     );
   };

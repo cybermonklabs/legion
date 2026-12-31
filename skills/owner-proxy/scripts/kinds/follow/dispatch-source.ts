@@ -18,6 +18,14 @@ const issueAsk = new RegExp(`^dispatch://([A-Z][A-Z0-9]*-[1-9][0-9]*)/ask/(${uui
 const documentAsk = new RegExp(`^dispatch://([A-Z][A-Z0-9]*)/artifact/(${uuid})/ask/(${uuid})$`);
 const objectId = new RegExp(`^${uuid}$`);
 
+export function referencesDispatchItem(body: unknown, item: string): boolean {
+  return (
+    text(body)
+      ?.match(/dispatch:\/\/[^\s<>()[\]"'`,;]+/g)
+      ?.some((ref) => ref.replace(/[.!?]+$/, "") === item) ?? false
+  );
+}
+
 const excludedAskEventTypes = [
   "artifact.approved",
   "artifact.changes_requested",

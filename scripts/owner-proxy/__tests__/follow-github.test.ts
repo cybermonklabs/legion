@@ -41,7 +41,9 @@ function fixture(
       const response = responses[path];
       return response instanceof Response ? response.clone() : Response.json(response);
     },
-    async (cmd) => {
+    async (cmd, { beforeWrite }) => {
+      if (beforeWrite && !(await beforeWrite()))
+        return { stdout: "", stderr: "", code: null, timedOut: false, writeCancelled: true };
       const stdout = commands?.(cmd);
       if (stdout === undefined) throw new Error(`Unexpected gh command: ${cmd.join(" ")}`);
       return { stdout, stderr: "", code: 0, timedOut: false };
@@ -292,7 +294,7 @@ test("an overdue approved deployment without a pull request reminds the run owne
   );
 });
 
-test.each(["receipt", "pull reply", "commit reply", "unreadable pull"])(
+test.each(["receipt", "pull reply", "commit reply", "unreadable pull", "unreadable workflow"])(
   "a rejected deployment preserves cross-thread GitHub evidence after pull requests are linked (%s)",
   async (kind) => {
     const related = (number: number) => ({
@@ -328,7 +330,9 @@ test.each(["receipt", "pull reply", "commit reply", "unreadable pull"])(
           : { "/repos/example/deploy/issues/9/comments?per_page=100": [] }),
         "/repos/example/deploy/issues/10/comments?per_page=100": [ownerReply],
         "/repos/example/deploy/actions/workflows/7/runs?created=%3E%3D2026-03-02T20%3A00%3A00Z&per_page=100":
-          { total_count: 0, workflow_runs: [] },
+          kind === "unreadable workflow"
+            ? { total_count: 1, workflow_runs: [null] }
+            : { total_count: 0, workflow_runs: [] },
       },
       (cmd) => identity(cmd, "agent")
     );
@@ -337,7 +341,16 @@ test.each(["receipt", "pull reply", "commit reply", "unreadable pull"])(
       step: "replacement_or_reply",
       decision: { ...deploymentDue.decision, outcome: "rejected" },
     };
-    expect(await adapter.inspectGitHub(due, "follow-27", config)).toEqual(
+    const inspection = await adapter.inspectGitHub(due, "follow-27", config);
+    if (kind === "unreadable pull" || kind === "unreadable workflow") {
+      expect(inspection).toMatchObject({
+        delivered: `https://github.com/example/deploy/commit/${head}#commitcomment-73`,
+        readFailure: { error: expect.any(Error) },
+      });
+      expect(inspection.action).toBeUndefined();
+      return;
+    }
+    expect(inspection).toEqual(
       kind === "pull reply"
         ? {
             progress: {

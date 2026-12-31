@@ -5,6 +5,7 @@ import {
   type DispatchScope,
   eventRef,
   records,
+  referencesDispatchItem,
   row,
   sameActor,
   timeOf,
@@ -128,7 +129,8 @@ export function dispatchProgress(
       type === "comment.created" &&
       attributed &&
       due.step !== "document_revision" &&
-      (payload.ask_id == null || payload.ask_id === scope.ask)
+      (payload.ask_id === scope.ask ||
+        (payload.ask_id == null && (approval || referencesDispatchItem(payload.body, scope.item))))
     ) {
       found.push({ at, ref: scope.commentRef(payload.id) });
     }

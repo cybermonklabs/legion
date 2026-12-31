@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 
 const skill = new URL("../../../skills/owner-proxy/scripts/", import.meta.url);
 const session = "22b9f10c-ec88-4aa1-b4e7-d0311fbfb477";
@@ -58,9 +59,9 @@ async function withLedger(run: (directory: string, ledger: string) => Promise<vo
   }
 }
 
-async function invoke(args: string[], directory: string) {
+async function invoke(args: string[], directory: string, env: NodeJS.ProcessEnv = {}) {
   const child = Bun.spawn([process.execPath, ...args], {
-    env: { ...process.env, XDG_STATE_HOME: directory, XDG_CONFIG_HOME: directory },
+    env: { ...process.env, XDG_STATE_HOME: directory, XDG_CONFIG_HOME: directory, ...env },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -135,6 +136,79 @@ test("a resumed judge reads a ledger with a follow-through decision before testi
       directory
     );
     expect(result.code, result.stderr).toBe(0);
+  });
+});
+
+test("follow records a thrown Dispatch source read using its file ledger and reports", async () => {
+  await withLedger(async (directory, location) => {
+    const ledger = openLedger(location);
+    const first = (await ledger.readDays()).find((entry) => entry.id === id);
+    if (!first) throw new Error("Missing fixture decision");
+    const { item, project, revision, decision } = first;
+    await ledger.append(newEntry({ type: "start", kind: "proxy", session, actor: session, at }));
+    const due = newEntry({
+      type: "next_due",
+      kind: "questions",
+      session,
+      actor: session,
+      at,
+      item,
+      project,
+      revision,
+      mode: "shadow",
+      due: at,
+      follow: { decision, step: "asker_action", since: at, due: at, stalls: 0 },
+    });
+    await ledger.append(due);
+    const configPath = join(directory, "proxy.yaml");
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        owner: { email: "owner@example.org", github: "example-owner" },
+        model: "fixture/model",
+        ledger: location,
+        credentials: { dispatch: { read: "FIXTURE_DISPATCH" } },
+        kinds: {
+          approvals: "off",
+          questions: "shadow",
+          code_owner_reviews: "off",
+          deployments: "off",
+        },
+      })
+    );
+    const trace = join(directory, "source-attempts");
+    for (const executable of ["agent-secrets", "dispatch"]) {
+      await writeFile(
+        join(directory, executable),
+        `#!/bin/sh\nprintf '%s\\n' '${executable}' >> "$TRACE"\nprintf 'Dispatch fixture is unreachable\\n' >&2\nexit 1\n`,
+        { mode: 0o700 }
+      );
+    }
+    const result = await invoke(
+      [
+        new URL("owner-proxy.ts", skill).pathname,
+        "follow",
+        "--entry",
+        due.id,
+        "--config",
+        configPath,
+      ],
+      directory,
+      {
+        OMP_SESSION_ID: session,
+        DISPATCH_URL: "http://127.0.0.1:1",
+        PATH: `${directory}:${process.env.PATH}`,
+        TRACE: trace,
+      }
+    );
+    expect(await readFile(trace, "utf8")).toBe("agent-secrets\nagent-secrets\n");
+    expect(result.code, result.stdout).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ state: "stalled" });
+    const records = await ledger.readDays();
+    expect(records.filter(({ type }) => type === "report")).toMatchObject([
+      { failure_type: "source_unreadable", failure_item: item, delivery_route: "local" },
+    ]);
+    expect(records).toContainEqual(expect.objectContaining({ type: "followed", state: "stalled" }));
   });
 });
 

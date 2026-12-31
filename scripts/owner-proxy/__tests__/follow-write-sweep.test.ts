@@ -8,11 +8,12 @@ import {
   type FollowRecord,
   followMarker,
 } from "../../../skills/owner-proxy/scripts/kinds/follow/records.ts";
-import type {
-  FollowDecision,
-  FollowDue,
-  FollowInspection,
-  FollowWrite,
+import {
+  type FollowDecision,
+  type FollowDue,
+  type FollowInspection,
+  type FollowWrite,
+  followWriteCancelled,
 } from "../../../skills/owner-proxy/scripts/kinds/follow/types.ts";
 import { prepareFollowWork } from "../../../skills/owner-proxy/scripts/kinds/follow/wake.ts";
 import {
@@ -438,7 +439,8 @@ function dispatchFixture(route: DispatchRoute, fixture: SourceFixture) {
     {
       session: () => fixture.session(),
       checkIdentity: async (judge_session) => ({ judge_session, token_id: "" }),
-      async post(path, body, key) {
+      async post(path, body, key, beforeWrite) {
+        if (beforeWrite && !(await beforeWrite())) return followWriteCancelled;
         fixture.post({ path, body, key });
         if (fixture.gate) {
           const result = await captureKeyedDispatchCreate(path, key, body, {
@@ -525,7 +527,7 @@ function githubFixture(route: GitHubRoute, fixture: SourceFixture) {
       }
       throw new Error(`Unexpected GitHub fixture read ${path}`);
     },
-    async (command) => {
+    async (command, { beforeWrite }) => {
       if (
         command[2] === "graphql" &&
         command.includes("owner=example") &&
@@ -545,6 +547,8 @@ function githubFixture(route: GitHubRoute, fixture: SourceFixture) {
       }
       if (!command.includes("POST"))
         throw new Error(`Unexpected gh fixture command ${command.join(" ")}`);
+      if (beforeWrite && !(await beforeWrite()))
+        return { code: null, timedOut: false, stdout: "", stderr: "", writeCancelled: true };
       fixture.post({ path: command[6] ?? "", body: command[8]?.slice("body=".length), command });
       if (fixture.gate) {
         const result = await captureCommand(

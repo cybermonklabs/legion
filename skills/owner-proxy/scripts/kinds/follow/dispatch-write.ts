@@ -9,22 +9,35 @@ import {
 } from "./dispatch-receipt.ts";
 import type { DispatchScope, ReadPath } from "./dispatch-source.ts";
 import { requireDispatchSession } from "./identity.ts";
-import type { FollowAction, FollowAttribution, FollowDue, FollowWrite } from "./types.ts";
+import {
+  type FollowAction,
+  type FollowAttribution,
+  type FollowDue,
+  type FollowWrite,
+  followWriteCancelled,
+} from "./types.ts";
 
 export interface DispatchNotification {
   session(): string;
   checkIdentity(session: string): Promise<FollowAttribution>;
-  post(path: string, body: Record<string, unknown>, key: string): Promise<unknown>;
+  post(
+    path: string,
+    body: Record<string, unknown>,
+    key: string,
+    beforeWrite?: () => Promise<boolean>
+  ): Promise<unknown>;
 }
 
 export const ownNotification: DispatchNotification = {
   session: proxySession,
   checkIdentity: requireDispatchSession,
-  async post(path, body, key) {
+  async post(path, body, key, beforeWrite) {
     const result = await captureKeyedDispatchCreate(path, key, body, {
       timeoutMs: 30_000,
       keyedOutcome: true,
+      beforeWrite,
     });
+    if (result.writeCancelled) return followWriteCancelled;
     if (
       result.dispatchRefusal ||
       result.dispatchPostOmitted ||
@@ -85,8 +98,9 @@ export function dispatchAction(
     async send(sendMark, beforeWrite, recordedWriters, requestBody = body) {
       if (sendMark !== mark) throw new Error("Dispatch follow-through operation mark changed");
       const writers = recordedWriters ?? [await identify()];
-      if (beforeWrite && !(await beforeWrite())) return;
-      const outcome = object(await notification.post(path, requestBody, key));
+      const result = await notification.post(path, requestBody, key, beforeWrite);
+      if (result === followWriteCancelled) return;
+      const outcome = object(result);
       if (outcome?.status === "refused")
         throw new Error(`Dispatch refused the follow-through write (${String(outcome.code)})`);
       if (outcome?.status === "in_flight") return { state: "pending" };

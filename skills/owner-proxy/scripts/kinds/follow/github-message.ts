@@ -1,7 +1,7 @@
 import { stringField } from "../../lib/json.ts";
 import type { AgentGitHub } from "./github-agent.ts";
 import { actor, instant, later, positiveId } from "./github-source.ts";
-import type { FollowInspection } from "./types.ts";
+import { type FollowInspection, followWriteCancelled } from "./types.ts";
 
 type Comment = Record<string, unknown>;
 type CommentAnchor = "issuecomment-" | "discussion_r" | "commitcomment-";
@@ -100,6 +100,7 @@ export async function notifyOnThread(
           sameMessage,
           observed.commit ? "commitcomment-" : "issuecomment-"
         ),
+        ...(readFailure && { readFailure }),
       };
     }
   }
@@ -114,8 +115,8 @@ export async function notifyOnThread(
         if (sendingMark !== mark || (await agent.writer(permission)) !== writer) {
           throw new Error("GitHub notification identity or operation changed before sending");
         }
-        if (beforeWrite && !(await beforeWrite())) return;
-        const response = await agent.post(path, { body });
+        const response = await agent.post(path, { body }, beforeWrite);
+        if (response === followWriteCancelled) return;
         if (
           actor(response) !== writer ||
           typeof response !== "object" ||
