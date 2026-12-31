@@ -55,23 +55,6 @@ const repositoryBranchesQuery = `
 		and ($2::text = '' or repositories.repo = $2)
 	order by read.due desc, coalesce(retry.retry_at, case when not id.missing then b.read_at end) nulls first, repositories.repo`
 
-// RefreshRepositoryBranches is one pass over the repositories whose default branch or GitHub id is
-// due a read, or whose finished pull requests are still owed the answer of a changed default branch.
-// It lasts at most repositoryBranchPassLimit, and at most repositoryBranchDelayLimit more for the
-// last wait that it stores. A repository with no recorded id goes first until it fails, and then the
-// one that has waited longest. One whose read fails, or the write of what that read answered, waits
-// before its next read. A newer record of the branch by another process ends the wait of a failed
-// read, since the App then sees the repository, and leaves that of a failed write. Where the time of
-// the pass is over, only its first repository stores that wait: the end of the pass says nothing
-// about a later one, which keeps its place, so no repository can be the first of every pass and none
-// loses its turn to the ones before it.
-//
-// The corrections that a repository still owes need no answer of GitHub, so neither a failed read nor
-// its wait holds them back. Where one of them fails, the next pass tries it again.
-func RefreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client) error {
-	return refreshRepositoryBranches(ctx, pool, broker, client, "")
-}
-
 func refreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repository string) error {
 	pass, cancel := context.WithTimeout(ctx, repositoryBranchPassLimit)
 	defer cancel()
