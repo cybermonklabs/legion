@@ -57,7 +57,7 @@ func TestAHeadWaitsOnlyWhileEveryFactItLacksIsYoung(t *testing.T) {
 func TestAFactIsMissingFromTheFirstJudgementOfAnUnbrokenRun(t *testing.T) {
 	t.Parallel()
 	start := time.Unix(1_700_000_000, 0).UTC()
-	const checks, reviews, owners, bot = "the checks of #1", "the reviews of #2", "the code owners of #3", "the merge bot's groups"
+	const checks, reviews, owners, bot = "the checks of #1", "the reviews of #2", "changed files or CODEOWNERS data for #3", "the merge bot's groups"
 	lacking := func(facts ...string) Evaluation {
 		return Evaluation{Heads: []HeadVerdict{{Head: "h", Conclusion: "failure", PullRequests: []PullRequestVerdict{{Kind: NotJudged, Unread: facts}}}}}
 	}

@@ -45,6 +45,10 @@ type timelineFixture struct {
 	publish  []telemetrytest.Publish
 	stateID  string
 	stateRun string
+	// ids names the sequence the fixture's comment, hand-off and GitHub ids come from; empty
+	// gives random ids.
+	ids     string
+	idCount int
 }
 
 func newTimelineFixture(t *testing.T) *timelineFixture {
@@ -98,10 +102,20 @@ func (f *timelineFixture) issue(key, kind, when, filed, status string, labels, b
 	f.dispatch(key, kind, when, person, payload)
 }
 
+// newID answers a new id: random, or the next UUIDv5 of the sequence ids names, so two fixtures
+// that write the same steps write the same ids.
+func (f *timelineFixture) newID() string {
+	if f.ids == "" {
+		return uuid.NewString()
+	}
+	f.idCount++
+	return uuid.NewSHA1(uuid.NameSpaceURL, []byte(f.ids+"/"+strconv.Itoa(f.idCount))).String()
+}
+
 // comment adds a comment of issue with body, by actor, and answers its id.
 func (f *timelineFixture) comment(issue, when string, actor model.Actor, body string) string {
 	f.t.Helper()
-	id := uuid.NewString()
+	id := f.newID()
 	f.dispatch(issue, "comment.created", when, actor, map[string]any{"id": id, "body": body})
 	return id
 }
@@ -109,7 +123,7 @@ func (f *timelineFixture) comment(issue, when string, actor model.Actor, body st
 // handoff adds a worker's hand-off of phase, and answers its id.
 func (f *timelineFixture) handoff(issue, when, worker, phase string) string {
 	f.t.Helper()
-	id := uuid.NewString()
+	id := f.newID()
 	f.dispatch(issue, "handoff.recorded", when, session(worker), map[string]any{"handoff_id": id, "phase": phase, "version": 1})
 	return id
 }
@@ -189,14 +203,14 @@ func (f *timelineFixture) lane(lane string, payload map[string]any) {
 // stored route.
 func (f *timelineFixture) github(event, when string, body map[string]any) {
 	f.t.Helper()
-	f.githubAs(event, uuid.NewString(), when, body)
+	f.githubAs(event, f.newID(), when, body)
 }
 
 // githubAs is github under GitHub's delivery id delivery, which names the delivery's fact key.
 func (f *timelineFixture) githubAs(event, delivery, when string, body map[string]any) {
 	f.t.Helper()
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: body,
-		EventID: uuid.NewString(), TraceID: uuid.NewString()}, "")
+		EventID: f.newID(), TraceID: f.newID()}, "")
 	if len(items) == 0 {
 		f.t.Fatalf("the listener publishes GitHub's %s delivery nowhere", event)
 	}
@@ -245,7 +259,11 @@ func (f *timelineFixture) send(store *telemetrytest.Store) {
 
 // timelineIssues builds the fixture's six issues and answers it.
 func timelineIssues(t *testing.T) *timelineFixture {
-	f := newTimelineFixture(t)
+	return timelineIssuesOf(newTimelineFixture(t))
+}
+
+// timelineIssuesOf builds the fixture's six issues in f and answers it.
+func timelineIssuesOf(f *timelineFixture) *timelineFixture {
 	d := func(day, hm string) string { return "2026-12-" + day + "T" + hm + ":00Z" }
 
 	// The project's default assignee, the person an ask of an issue with no assignee waits on.
