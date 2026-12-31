@@ -110,4 +110,4 @@ go_test(
     ],
 )
 
-test_parts()
+test_parts(long_parts = ["standby_test"])

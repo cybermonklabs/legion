@@ -48,7 +48,7 @@ func flushedStore(t *testing.T) *store.Store {
 	})
 }
 
-func startStandby(t *testing.T, primary *store.Store) *standbyServer {
+func startStandby(t *testing.T, primary *store.Store, settings ...string) *standbyServer {
 	t.Helper()
 	locale := strings.TrimSuffix(runfile(t, "STANDBY_LOCALE_CTYPE"), "/C.utf8/LC_CTYPE")
 	s := &standbyServer{
@@ -66,6 +66,7 @@ func startStandby(t *testing.T, primary *store.Store) *standbyServer {
 	if s.settings, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 		t.Fatalf("read the primary's settings: %v", err)
 	}
+	s.settings = append(append(s.settings, "max_standby_streaming_delay=1s"), settings...)
 	at := primary.Pool.Config().ConnConfig
 	backup := exec.CommandContext(testwait.Context(t), filepath.Join(filepath.Dir(s.binary), "pg_basebackup"),
 		"-h", at.Host, "-p", strconv.Itoa(int(at.Port)), "-U", at.User, "-D", s.data, "-R", "-X", "stream", "--checkpoint=fast", "--no-sync")
@@ -137,10 +138,22 @@ func flushedPosition(ctx context.Context, primary store.Queryer) (position strin
 	return position, nil
 }
 
-const replayedPositionQuery = `select coalesce(pg_last_wal_replay_lsn() >= $1::text::pg_lsn, false)`
+const (
+	replayedPositionQuery = `select coalesce(pg_last_wal_replay_lsn() >= $1::text::pg_lsn, false)`
+	restOfTheLogQuery     = `select pg_logical_emit_message(false, 'dispatch', '', true)`
+	restOfTheLogAfter     = 5 * time.Millisecond
+)
 
-func awaitReplay(ctx context.Context, standby store.Queryer, position string) error {
-	poll := time.NewTicker(5 * time.Millisecond)
+func writeRestOfTheLog(ctx context.Context, primary store.Queryer) error {
+	if err := primary.QueryRow(ctx, restOfTheLogQuery).Scan(nil); err != nil {
+		return fmt.Errorf("make the primary write the rest of its log: %w", err)
+	}
+	return nil
+}
+
+func awaitReplay(ctx context.Context, primary, standby store.Queryer, position string) error {
+	began, asked := time.Now(), false
+	poll := time.NewTicker(time.Millisecond)
 	defer poll.Stop()
 	for {
 		var replayed bool
@@ -149,6 +162,12 @@ func awaitReplay(ctx context.Context, standby store.Queryer, position string) er
 		}
 		if replayed {
 			return nil
+		}
+		if !asked && time.Since(began) >= restOfTheLogAfter {
+			asked = true
+			if err := writeRestOfTheLog(ctx, primary); err != nil {
+				return err
+			}
 		}
 		select {
 		case <-ctx.Done():

@@ -156,7 +156,7 @@ func (w *standbyWorld) asked(from int) int {
 
 func (w *standbyWorld) run(t *testing.T, c standbyCase) {
 	t.Helper()
-	if err := awaitReplay(testwait.Context(t), w.standby.Pool, w.position(t)); err != nil {
+	if err := awaitReplay(testwait.Context(t), w.primary.Pool, w.standby.Pool, w.position(t)); err != nil {
 		t.Fatal(err)
 	}
 	resume := w.holdReplay(t)
@@ -180,7 +180,7 @@ func (w *standbyWorld) run(t *testing.T, c standbyCase) {
 	from, answered := len(w.sent.Statements()), make(chan standbyAnswer, 1)
 	ctx := testwait.Context(t)
 	go func() {
-		err := awaitReplay(ctx, w.standby.Pool, position)
+		err := awaitReplay(ctx, w.primary.Pool, w.standby.Pool, position)
 		answered <- standbyAnswer{response: w.serve(c.words), err: err}
 	}()
 	testwait.Until(t, "the search to wait for the replay, or to answer", func() (int, bool) {
