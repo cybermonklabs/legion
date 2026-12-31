@@ -106,6 +106,7 @@ const (
 	jobBootRepairs
 	jobCIIntake
 	jobChangePlanner
+	jobNATSAccess
 )
 
 const (
@@ -201,6 +202,7 @@ var jobs = [...]struct {
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
 	jobChangePlanner:                  {"change planner", apiRole, nil, nil},
+	jobNATSAccess:                     {"NATS access", workerRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {
