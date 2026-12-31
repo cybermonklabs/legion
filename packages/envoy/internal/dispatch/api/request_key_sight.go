@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -35,61 +36,49 @@ const (
 // the issue alone, and its check can stand on the issue's parent, in another project: keptCheck names that issue,
 // and keptDryRun is the dry run, which names none.
 var keptAnswers = map[string]keptAnswer{
-	"POST /api/v1/issues":         keptIssue,
-	"POST /api/v2/issues":         keptIssue,
-	"POST /api/v1/projects":       keptProject,
-	"POST /api/v2/projects":       keptProject,
-	"POST /api/v2/going-requests": keptQuestion,
+	"POST /issues":         keptIssue,
+	"POST /projects":       keptProject,
+	"POST /going-requests": keptQuestion,
 
-	"POST /api/v1/issues/{key}/results":                keptCheck,
-	"POST /api/v2/issues/{key}/results":                keptCheck,
-	"POST /api/v1/issues/{key}/results/dry-run":        keptDryRun,
-	"POST /api/v2/issues/{key}/results/dry-run":        keptDryRun,
-	"POST /api/v1/issues/{key}/result-carries":         keptCheck,
-	"POST /api/v2/issues/{key}/result-carries":         keptCheck,
-	"POST /api/v1/issues/{key}/result-carries/dry-run": keptDryRun,
-	"POST /api/v2/issues/{key}/result-carries/dry-run": keptDryRun,
+	"POST /issues/{key}/results":                keptCheck,
+	"POST /issues/{key}/results/dry-run":        keptDryRun,
+	"POST /issues/{key}/result-carries":         keptCheck,
+	"POST /issues/{key}/result-carries/dry-run": keptDryRun,
 
-	"POST /api/v1/agents/{session_id}/interrupts":     keptNoProject,
-	"POST /api/v2/agents/{session_id}/interrupts":     keptNoProject,
-	"POST /api/v1/agents/{session_id}/messages":       keptNoProject,
-	"POST /api/v2/agents/{session_id}/messages":       keptNoProject,
-	"POST /api/v1/broadcasts":                         keptBroadcast,
-	"POST /api/v2/broadcasts":                         keptBroadcast,
-	"DELETE /api/v2/credential-grants/{id}":           keptNoProject,
-	"POST /api/v1/credential-grants/{id}/revoke":      keptNoProject,
-	"POST /api/v1/credential-requests/machine-lookup": keptNoProject,
-	"POST /api/v1/credential-requests/{id}/approve":   keptNoProject,
-	"POST /api/v1/credential-requests/{id}/deny":      keptNoProject,
-	"POST /api/v1/credential-requests/{id}/dismiss":   keptNoProject,
-	"PUT /api/v2/credential-requests/{id}/state":      keptNoProject,
-	"POST /api/v2/definitions":                        keptNoProject,
-	"POST /api/v1/deploys":                            keptNoProject,
-	"POST /api/v2/deploys":                            keptNoProject,
-	"POST /api/v2/machine-login-lookups":              keptNoProject,
-	"POST /api/v1/me/inbox/dismiss":                   keptNoProject,
-	"POST /api/v1/me/inbox/dismiss-by-type":           keptNoProject,
-	"POST /api/v1/me/inbox/read":                      keptNoProject,
-	"POST /api/v1/me/inbox/read-by-type":              keptNoProject,
-	"PATCH /api/v2/me/marks":                          keptNoProject,
-	"PATCH /api/v2/me/marks/{kind}/{id}":              keptNoProject,
-	"PUT /api/v2/members/{email}":                     keptNoProject,
-	"POST /api/v1/priorities":                         keptNoProject,
-	"POST /api/v2/priorities":                         keptNoProject,
-	"PATCH /api/v1/priorities/{id}":                   keptNoProject,
-	"PATCH /api/v2/priorities/{id}":                   keptNoProject,
-	"DELETE /api/v2/priorities/{id}":                  keptNoProject,
-	"POST /api/v1/search-records/{id}/opened-hits":    keptNoProject,
-	"POST /api/v2/search-records/{id}/opened-hits":    keptNoProject,
-	"DELETE /api/v2/settings/new-issue":               keptNoProject,
-	"PUT /api/v2/settings/new-issue":                  keptNoProject,
+	"POST /agents/{session_id}/interrupts":     keptNoProject,
+	"POST /agents/{session_id}/messages":       keptNoProject,
+	"POST /broadcasts":                         keptBroadcast,
+	"DELETE /credential-grants/{id}":           keptNoProject,
+	"POST /credential-grants/{id}/revoke":      keptNoProject,
+	"POST /credential-requests/machine-lookup": keptNoProject,
+	"POST /credential-requests/{id}/approve":   keptNoProject,
+	"POST /credential-requests/{id}/deny":      keptNoProject,
+	"POST /credential-requests/{id}/dismiss":   keptNoProject,
+	"PUT /credential-requests/{id}/state":      keptNoProject,
+	"POST /definitions":                        keptNoProject,
+	"POST /deploys":                            keptNoProject,
+	"POST /machine-login-lookups":              keptNoProject,
+	"POST /me/inbox/dismiss":                   keptNoProject,
+	"POST /me/inbox/dismiss-by-type":           keptNoProject,
+	"POST /me/inbox/read":                      keptNoProject,
+	"POST /me/inbox/read-by-type":              keptNoProject,
+	"PATCH /me/marks":                          keptNoProject,
+	"PATCH /me/marks/{kind}/{id}":              keptNoProject,
+	"PUT /members/{email}":                     keptNoProject,
+	"POST /priorities":                         keptNoProject,
+	"PATCH /priorities/{id}":                   keptNoProject,
+	"DELETE /priorities/{id}":                  keptNoProject,
+	"POST /search-records/{id}/opened-hits":    keptNoProject,
+	"PUT /settings/delivery":                   keptNoProject,
+	"DELETE /settings/new-issue":               keptNoProject,
+	"PUT /settings/new-issue":                  keptNoProject,
 }
 
 func keptAnswerOf(route core.ApiRoute) keptAnswer {
 	if apiaccess.SightHoldsNoRow(route.Sight) {
 		return keptNoProject
 	}
-	return keptAnswers[route.Method+" "+route.Pattern]
+	return keptAnswers[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version))]
 }
 
 func unstatedKeptAnswers(routes []core.ApiRoute) []string {
