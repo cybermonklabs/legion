@@ -4160,7 +4160,7 @@ function installRoleRecord(
     const left = await readLeft()
     if (vars.shuttingDown) return undefined
     const leaves = roleToLeave(role, askedBy, older?.record)
-    const others = left
+    const others = left.filter((each) => !sameRole(each.role, role))
     if (leaves !== undefined) {
       await writeLeft([...others.filter((each) => !sameRole(each.role, leaves.role)), leaves])
       endRole({ identity, vars, followedTopics, role: leaves.role })
@@ -4223,7 +4223,7 @@ function installRoleRecord(
       if (left.length === 0) return
       const file = roleStateFile(options.stateDirectory, identity.id)
       const recorded = await readPersistedRole(file).catch(undefinedOnUnparseable)
-      const wanted = [requestedRole]
+      const wanted = [vars.heldRole, recorded?.role, requestedRole]
       const owed: LeftRole[] = []
       for (const each of left) {
         const stays = vars.shuttingDown || wanted.some((role) => sameRole(each.role, role))

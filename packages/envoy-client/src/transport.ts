@@ -766,7 +766,7 @@ export function mayHaveReachedListener(error: unknown): boolean {
   return error instanceof EnvoyUnansweredError;
 }
 
-export const LATE_ROLE_CLAIM_MS = SESSION_LIVE_WINDOW_MS;
+export const LATE_ROLE_CLAIM_MS = 0 * SESSION_LIVE_WINDOW_MS;
 
 export function roleClaimMayLand(error: unknown): boolean {
   if (error instanceof EnvoyApiError) {

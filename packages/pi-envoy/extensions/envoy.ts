@@ -8995,7 +8995,7 @@ function installReconcile(
     const owed: LeftRole[] = [];
     for (const item of left) {
       const key = listenerRoleKey(item.role);
-      if (wanted !== undefined && listenerRoleKey(wanted) === key) continue;
+      if (item.until === undefined && wanted !== undefined && listenerRoleKey(wanted) === key) continue;
       const { until } = item;
       const mayLand = until !== undefined && Date.now() < until;
       const claimedBy =
