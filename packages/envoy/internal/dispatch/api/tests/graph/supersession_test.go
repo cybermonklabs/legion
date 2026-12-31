@@ -34,14 +34,15 @@ type markRead struct {
 }
 
 type supersededAnswerRead struct {
-	By           model.Actor     `json:"by"`
-	At           time.Time       `json:"at"`
-	FirstAt      time.Time       `json:"first_at"`
-	ReplacedAt   *time.Time      `json:"replaced_at"`
-	Selected     []string        `json:"selected"`
-	Text         *string         `json:"text"`
-	Supersession markRead        `json:"supersession"`
-	TextTree     json.RawMessage `json:"text_tree"`
+	By            model.Actor       `json:"by"`
+	At            time.Time         `json:"at"`
+	FirstAt       time.Time         `json:"first_at"`
+	ReplacedAt    *time.Time        `json:"replaced_at"`
+	Selected      []string          `json:"selected"`
+	Text          *string           `json:"text"`
+	Supersession  markRead          `json:"supersession"`
+	TextTree      json.RawMessage   `json:"text_tree"`
+	SelectedTrees []json.RawMessage `json:"selected_trees"`
 }
 
 type markedNode struct {
@@ -373,11 +374,17 @@ func TestACorrectedAnswerKeepsItsBranchAndAMarkedOneStartsANewBranch(t *testing.
 			Nodes []markedNode `json:"nodes"`
 		}](t, response).Nodes {
 			for _, answer := range node.SupersededAnswers {
-				if !trees && len(answer.TextTree) != 0 {
-					t.Errorf("the superseded answer carries the tree %s, and the read asked for none", answer.TextTree)
+				if !trees && (len(answer.TextTree) != 0 || answer.SelectedTrees != nil) {
+					t.Errorf("the superseded answer carries the trees %s and %s, and the read asked for none", answer.TextTree, answer.SelectedTrees)
 				}
 				if trees {
 					apitest.RequireTreeOf(t, "the superseded answer", answer.TextTree, *answer.Text, pmdoc.DisplayLatest)
+					if len(answer.SelectedTrees) != len(answer.Selected) {
+						t.Fatalf("the superseded answer carries %d selected_trees for the labels %q, want one for each", len(answer.SelectedTrees), answer.Selected)
+					}
+					for index, label := range answer.Selected {
+						apitest.RequireTreeOf(t, "a label of the superseded answer", answer.SelectedTrees[index], label, pmdoc.DisplayLatest)
+					}
 				}
 			}
 		}
