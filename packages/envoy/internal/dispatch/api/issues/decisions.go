@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -73,7 +74,7 @@ func (s *Server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, who model.Actor, key string) {
@@ -86,7 +87,7 @@ func (s *Server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 	`, key).Scan(&refKey)
 	if errors.Is(err, pgx.ErrNoRows) {
-		core.WriteJSON(w, http.StatusOK, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 		return
 	}
 	if err != nil {
@@ -111,7 +112,7 @@ func (s *Server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 			answer.Entries = append(answer.Entries, entry)
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 // kept for one release: compat-objects

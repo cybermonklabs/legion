@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/asks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Method: http.MethodGet, Pattern: "/asks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightUntilPrivate,
 		Read:  core.ReadNoHistory,
 		Description: "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, " +
 			"whoever it waits on. state=open (the default; an open ask on an open issue or a project document), answered, " +
@@ -38,7 +39,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			(&server{Server: s}).askRoutes().ListV2(w, r, core.V2Query[askroutes.AskListV2Query](r))
 		},
-		Resource: "asks", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "asks", Kind: routing.KindCollection, Key: "{id}",
 		TimeFields:   []string{"created_at"},
 		CrossProject: true,
 		Query:        askroutes.AskListV2Query{},
@@ -47,12 +48,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: askroutes.AskListV2{},
 			NoETag: "Its as_of is the read's statement_timestamp() (asking.Asks.List).",
 		},
-		Authorities: []core.AuthorityRuleForAPI{askWaitingOnMeAuthority, core.AskMarkAuthority},
+		Authorities: []routing.AuthorityRule{askWaitingOnMeAuthority, core.AskMarkAuthority},
 		Refusals: core.ListRefusals(
 			core.ActingSessionMismatchRefusal, core.AssigneeNotSignedInRefusal, core.RefPrefixAmbiguousRefusal, core.DocumentDeletedRefusal,
 			apicode.Refusal{Condition: apicode.QuestionSourceWithoutDocument, Code: apicode.NotFound},
 			apicode.Refusal{Condition: apicode.AskListSourceMalformed, Code: apicode.InvalidQuery},
 		),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

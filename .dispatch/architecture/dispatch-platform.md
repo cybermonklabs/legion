@@ -43,15 +43,18 @@ paths:
   - packages/envoy/internal/dispatch/startup
   - packages/envoy/internal/dispatch/files
   - packages/envoy/internal/dispatch/config
+  - packages/envoy/internal/dispatch/platform/refusalform
   - packages/envoy/internal/dispatch/platform/routing
   - packages/envoy/internal/dispatch/platform/absent
   - packages/envoy/internal/dispatch/platform/writequeue
   - packages/envoy/internal/dispatch/platform/apiform
   - packages/envoy/internal/dispatch/platform/threadpage
+  - packages/envoy/internal/dispatch/platform/ownerrule
   - packages/envoy/internal/dispatch/platform/ownhistory
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/testlimits
   - packages/envoy/internal/dispatch/safedeletehooks
+  - packages/envoy/internal/dispatch/processcontrol
   - packages/envoy/internal/dispatch/webcaps
   - packages/envoy/internal/dispatch/specgraph
   - packages/envoy/internal/dispatch/specreport

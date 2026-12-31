@@ -12,12 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func ApproveRows(served *api.ServerForTest) []core.ApiRouteForTest {
 	var rows []core.ApiRouteForTest
 	for _, route := range api.ServerRoutesForTest(served) {
-		if slices.Contains(api.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule core.AuthorityRuleForTest) bool {
+		if slices.Contains(api.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule routing.AuthorityRule) bool {
 			return slices.Contains(rule.Scopes, model.ScopeApprove)
 		}) {
 			rows = append(rows, route)
@@ -36,7 +37,7 @@ func ApproveProbeBody(t *testing.T, route core.ApiRouteForTest) json.RawMessage 
 			continue
 		}
 		member := api.UnionMemberForTest(route.Body)
-		if _, named := route.Body.Arms[rule.Value]; rule.Where.In != core.PartBodyForTest || member == "" || rule.Where.Name != member || !named {
+		if _, named := route.Body.Arms[rule.Value]; rule.Where.In != routing.PartBody || member == "" || rule.Where.Name != member || !named {
 			t.Fatalf("%s %s: its rule %s needs %s, and the walk probes only a rule on an arm of a union",
 				route.Method, route.Pattern, rule, model.ScopeApprove)
 		}
@@ -66,6 +67,13 @@ func UnionArmBody(t *testing.T, route core.ApiRouteForTest, arm string) json.Raw
 
 func NewCredentialRelayRig(t *testing.T) (*apitest.FakeBrokerRig, *BrokerTokenRig) {
 	t.Helper()
+	return NewCredentialRelayRigServing(t, nil)
+}
+
+func NewCredentialRelayRigServing(t *testing.T, register RegisterServer) (*apitest.FakeBrokerRig, *BrokerTokenRig) {
+	t.Helper()
 	credentials := apitest.NewFakeBrokerRig(t)
-	return credentials, NewBrokerTokenRigOn(t, TestServerOptions{AgentSecretsURL: credentials.Server.URL, Admins: []string{apitest.BrokerTestPerson}})
+	return credentials, NewBrokerTokenRigOn(t, TestServerOptions{
+		AgentSecretsURL: credentials.Server.URL, Admins: []string{apitest.BrokerTestPerson}, Register: register,
+	})
 }

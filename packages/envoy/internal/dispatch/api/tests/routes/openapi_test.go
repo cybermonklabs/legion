@@ -24,7 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // The documents are committed artifacts and a generator's input, so two runs on one tree must
@@ -61,7 +64,7 @@ func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestOpenAPIDocumentDeclaresEverySchemaItReferences(t *testing.T) {
 	t.Parallel()
-	testserver.EachOpenAPIDocument(t, func(t *testing.T, tree any, document apitest.OpenAPIDocumentForTest) {
+	testserver.EachOpenAPIDocument(t, apptest.RenderedOpenAPI, func(t *testing.T, tree any, document apitest.OpenAPIDocumentForTest) {
 		references := map[string]bool{}
 		apitest.WalkOpenAPI(tree, "", func(_ string, node map[string]any) {
 			if reference, isString := node["$ref"].(string); isString {
@@ -92,7 +95,7 @@ func TestOpenAPIDocumentDeclaresEverySchemaItReferences(t *testing.T) {
 func TestEveryOperationHasAnIDAndDeclaresItsPathParameters(t *testing.T) {
 	t.Parallel()
 	slot := regexp.MustCompile(`\{([^{}]+)\}`)
-	testserver.EachOpenAPIDocument(t, func(t *testing.T, _ any, document apitest.OpenAPIDocumentForTest) {
+	testserver.EachOpenAPIDocument(t, apptest.RenderedOpenAPI, func(t *testing.T, _ any, document apitest.OpenAPIDocumentForTest) {
 		slots := 0
 		for path, item := range document.Paths {
 			for method, operation := range item {
@@ -124,7 +127,7 @@ func TestEveryOperationHasAnIDAndDeclaresItsPathParameters(t *testing.T) {
 
 func TestSessionMoveOpenAPIRequiresMoveBodyAndNoSessionQuery(t *testing.T) {
 	t.Parallel()
-	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	tree, _ := testserver.ReadOpenAPITreeOf(t, apptest.RenderedOpenAPI, core.ApiV2ForTest)
 	root := tree.(map[string]any)
 	for name, fields := range map[string][]string{
 		"SessionMoveConsumeInput": {"sandbox_uid", "session_id", "person"},
@@ -166,11 +169,11 @@ func TestSessionMoveOpenAPIRequiresMoveBodyAndNoSessionQuery(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
-	files, err := testserver.RenderedOpenAPI()
+	files, err := apptest.RenderedOpenAPI()
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
-	routes := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
+	routes := apptest.ReadOnlyTable()
 	for _, file := range files {
 		t.Run(filepath.Base(file.Path), func(t *testing.T) {
 			read, err := jsonschema.UnmarshalJSON(bytes.NewReader(file.Bytes))
@@ -194,8 +197,8 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 					checked++
 					status := fmt.Sprint(refusal.Status)
 					mediaType, plain := "application/json", []byte(`{"code":"REFUSED","error":"The request was refused."}`)
-					if core.ApiRouteRefusalFormForTest(route) == apirefusal.V2Problem {
-						mediaType = apirefusal.ProblemContentType
+					if core.ApiRouteRefusalFormForTest(route) == refusalform.V2Problem {
+						mediaType = refusalform.ProblemContentType
 						if plain, err = apirefusal.ProblemOf("REFUSED", "Refused", refusal.Status, plain); err != nil {
 							t.Fatal(err)
 						}
@@ -232,7 +235,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 				return
 			}
 			conflict := openAPIAnyOfRefs(apitest.OpenAPIAt(document, "paths", "/api/v1/issues/{key}", "patch", "responses", "409", "content", "application/json", "schema"))
-			for _, want := range []string{api.SchemaPrefix + "ForeignChildOpenError", api.SchemaPrefix + "ErrorBody"} {
+			for _, want := range []string{routing.SchemaPrefix + "ForeignChildOpenError", routing.SchemaPrefix + "ErrorBody"} {
 				if !slices.Contains(conflict, want) {
 					t.Errorf("PATCH /api/v1/issues/{key} answers 409 with %v, which does not name %s", conflict, want)
 				}
@@ -250,9 +253,9 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
-	unknown, plain := api.SchemaPrefix+"QueryKeyUnknownBody", api.SchemaPrefix+"ErrorBody"
+	unknown, plain := routing.SchemaPrefix+"QueryKeyUnknownBody", routing.SchemaPrefix+"ErrorBody"
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
+		tree, _ := testserver.ReadOpenAPITreeOf(t, apptest.RenderedOpenAPI, version)
 		paths, _ := tree.(map[string]any)["paths"].(map[string]any)
 		checked := 0
 		for _, pattern := range slices.Sorted(maps.Keys(paths)) {
@@ -295,7 +298,7 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 	t.Parallel()
 	const workspacePath = "/components/schemas/AttemptPlanTask/properties/workspace"
 	workspaceSeen := false
-	testserver.EachOpenAPIDocument(t, func(t *testing.T, tree any, _ apitest.OpenAPIDocumentForTest) {
+	testserver.EachOpenAPIDocument(t, apptest.RenderedOpenAPI, func(t *testing.T, tree any, _ apitest.OpenAPIDocumentForTest) {
 		read := 0
 		var misplaced []string
 		apitest.WalkOpenAPI(tree, "", func(path string, node map[string]any) {
@@ -344,7 +347,7 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestNoSchemaRequiresOneNameTwice(t *testing.T) {
 	t.Parallel()
-	testserver.EachOpenAPIDocument(t, func(t *testing.T, tree any, _ apitest.OpenAPIDocumentForTest) {
+	testserver.EachOpenAPIDocument(t, apptest.RenderedOpenAPI, func(t *testing.T, tree any, _ apitest.OpenAPIDocumentForTest) {
 		read := 0
 		var repeated []string
 		apitest.WalkOpenAPI(tree, "", func(path string, node map[string]any) {
@@ -434,7 +437,7 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 			if !names {
 				return schema
 			}
-			schema = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, api.SchemaPrefix))
+			schema = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, routing.SchemaPrefix))
 		}
 	}
 	answer := func(method, status string) map[string]any {
@@ -477,7 +480,7 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 				if !ok {
 					return schema
 				}
-				schema = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, api.SchemaPrefix))
+				schema = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(ref, routing.SchemaPrefix))
 			}
 		}
 		prefix := core.VersionPrefixForTest(version)
@@ -615,11 +618,11 @@ func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		name := strings.TrimPrefix(original["$ref"].(string), api.SchemaPrefix)
+		name := strings.TrimPrefix(original["$ref"].(string), routing.SchemaPrefix)
 		components := api.OpenAPIEmitterReflectorForTest(emitter).SpecEns().ComponentsEns()
 		want := maps.Clone(components.Schemas[name])
 		properties := maps.Clone(want["properties"].(map[string]any))
-		properties["write_recipients"] = map[string]any{"$ref": api.SchemaPrefix + "WriteRecipients"}
+		properties["write_recipients"] = map[string]any{"$ref": routing.SchemaPrefix + "WriteRecipients"}
 		want["properties"] = properties
 		for attempt := range 3 {
 			answer, err := api.OpenAPIEmitterRecipientAnswerForTest(emitter, original)
@@ -691,7 +694,7 @@ func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 	t.Parallel()
 	for _, version := range testserver.OpenAPIVersions {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
-			raw := testserver.RenderOpenAPI(t, version)
+			raw := testserver.RenderOpenAPI(t, apptest.RenderedOpenAPI, version)
 			read, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 			if err != nil {
 				t.Fatal(err)
@@ -729,7 +732,7 @@ func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 				{prefix + "/issues/{key}", "patch", "409", `{"code":"PARENT_STATUS_CONFLICT","error":"refused","issues":[],"changed":[]}`, true},
 				{prefix + "/issues/{key}", "get", "default", `{"code":"ISSUE_NOT_FOUND","error":"refused"}`, false},
 			} {
-				schema, err := contract.CompileAt("paths", row.path, row.method, "responses", row.status, "content", apirefusal.ProblemContentType, "schema")
+				schema, err := contract.CompileAt("paths", row.path, row.method, "responses", row.status, "content", refusalform.ProblemContentType, "schema")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -776,7 +779,7 @@ func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 // at /api/v2 declare the headers.
 func TestTheHooksDocumentDeclaresInvocationHeadersOnV2KeyedWritesAlone(t *testing.T) {
 	t.Parallel()
-	files, err := testserver.RenderedOpenAPI()
+	files, err := apptest.RenderedOpenAPI()
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
@@ -921,13 +924,13 @@ func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, 
 
 func TestSignedRetroRatingOpenAPI(t *testing.T) {
 	t.Parallel()
-	_, legacy := testserver.ReadOpenAPI(t, core.ApiV1ForTest)
+	_, legacy := testserver.ReadOpenAPI(t, apptest.RenderedOpenAPI, core.ApiV1ForTest)
 	for _, name := range []string{"Submission", "Receipt"} {
 		if _, exists := legacy.Components.Schemas[name]; exists {
 			t.Errorf("v1 unexpectedly advertises a signed report %s", name)
 		}
 	}
-	_, signed := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+	_, signed := testserver.ReadOpenAPI(t, apptest.RenderedOpenAPI, core.ApiV2ForTest)
 	for _, name := range []string{"Submission", "Receipt"} {
 		var schema struct {
 			Properties map[string]struct {

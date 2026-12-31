@@ -15,10 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -95,7 +97,7 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 				_, err := askroutes.NewAskOf(askroutes.CreateAskInput{Urgency: value}, false)
 				return err == nil
 			}},
-			{name: "the Inbox's urgency filter", also: []string{core.QueryNone}, takes: func(value string) bool {
+			{name: "the Inbox's urgency filter", also: []string{routing.QueryNone}, takes: func(value string) bool {
 				_, err := inbox.ParseInboxScopeFiltersForTest(inbox.InboxScopeFiltersForTest{Urgency: []string{value}})
 				return err == nil
 			}},
@@ -104,13 +106,13 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 	otherNames := map[string]string{"IssueStateInput.state": "status", "WorkflowStatus.value": "status"}
 	listsOfTheirOwn := map[string]bool{"InvocationStep.state": true, "IssueCloseState.state": true}
 	alsoLists := map[string]any{
-		"InboxThreadFilters.urgency": core.QueryNone,
+		"InboxThreadFilters.urgency": routing.QueryNone,
 		"CreateMessageInput.urgency": nil,
 		"EditAskV2Input.urgency":     nil,
 		"PatchIssueV2Input.status":   nil,
 	}
 
-	documents, err := testserver.RenderedOpenAPI()
+	documents, err := apptest.RenderedOpenAPI()
 	if err != nil {
 		t.Fatalf("render the documents: %v", err)
 	}

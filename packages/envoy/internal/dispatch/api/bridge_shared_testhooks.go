@@ -50,8 +50,6 @@ type AskRewriteRunForTest = askRewriteRun
 
 const AuthSecondsMetricForTest = authSecondsMetric
 
-const BodyNoneForTest = bodyNone
-
 var BuildGoingCatalogueForTest = buildGoingCatalogue
 
 var CallerHeaderValueForTest = callerHeaderValue
@@ -530,6 +528,8 @@ func ServerRoomReadsStartedForTest(v *server) *atomic.Int64 { return &v.RoomRead
 func ServerRostersForTest(v *server) *core.RosterCache { return &v.Rosters }
 
 var ServerRouteHandlerForTest = (*server).routeHandler
+
+var ServerWithRequestValueForTest = (*server).withRequestValue
 
 func ServerRouteIndexForTest(v *server) []core.RouteIndexEntry { return v.RouteIndex }
 

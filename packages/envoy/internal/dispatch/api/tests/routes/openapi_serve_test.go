@@ -7,6 +7,22 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/json"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"io"
 	"maps"
 	"net/http"
@@ -16,26 +32,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
 	t.Parallel()
 	var document map[string]any
-	if err := json.Unmarshal(testserver.RenderOpenAPI(t, core.ApiV1ForTest), &document); err != nil {
+	if err := json.Unmarshal(testserver.RenderOpenAPI(t, apptest.RenderedOpenAPI, core.ApiV1ForTest), &document); err != nil {
 		t.Fatal(err)
 	}
 	if declaration, present := document["x-dispatch-invocations"]; present {
@@ -45,7 +47,7 @@ func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
 
 func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	t.Parallel()
-	rendered, err := testserver.RenderedOpenAPI()
+	rendered, err := apptest.RenderedOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +170,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 			return parameter.In == "header" && parameter.Name == contracts.IdempotencyKeyHeader && parameter.Required
 		})
 		if !mounted || !requiredKey {
-			t.Fatalf("%s must be mounted with a required Idempotency-Key header", reportWriteRow)
+			t.Fatalf("%s must be mounted with a required Idempotency-Key header", callerfixture.ReportWriteRow)
 		}
 		oldPath := strings.TrimPrefix(apitest.LatestReportReadRow, "GET ")
 		if _, mounted := operations[oldPath]["put"]; mounted {
@@ -570,7 +572,7 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 			}
 			var reads []cachedPublicRead
 			for _, route := range api.ServerRoutesForTest(served) {
-				if route.Method != http.MethodGet || route.Caller.Kind != core.CallerNoneForTest {
+				if route.Method != http.MethodGet || route.Caller.Kind != routing.CallerNone {
 					continue
 				}
 				t.Run(route.Pattern+" anonymous", func(t *testing.T) {

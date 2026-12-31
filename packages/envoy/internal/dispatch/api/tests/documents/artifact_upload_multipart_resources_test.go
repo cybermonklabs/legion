@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 func TestArtifactMultipartEligibilityDoesNotRetainFilePayload(t *testing.T) {
@@ -92,7 +93,7 @@ func TestArtifactMultipartEligibilityStopsAtOrdinaryMetadataBudget(t *testing.T)
 	if !errors.As(err, &refusal) {
 		t.Fatalf("metadata inspection error=%v, want an ordinary parser refusal", err)
 	}
-	code, status, _ := apirefusal.VersionPair(apirefusal.V1, refusal.Code)
+	code, status, _ := apirefusal.VersionPair(refusalform.V1, refusal.Code)
 	if status != http.StatusRequestEntityTooLarge || code != "CAP_EXCEEDED" {
 		t.Errorf("metadata inspection=%d %s, want 413 CAP_EXCEEDED", status, code)
 	}

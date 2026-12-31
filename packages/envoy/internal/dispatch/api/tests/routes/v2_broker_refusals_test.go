@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -367,8 +367,8 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			if v2.Code != test.want.Status() || !maps.Equal(answered, want) {
 				t.Fatalf("%s %s answered %d %s, want %d %v", method, test.v2Path, v2.Code, v2.Body.String(), test.want.Status(), want)
 			}
-			if contentType := v2.Header().Get("Content-Type"); contentType != apirefusal.ProblemContentType {
-				t.Errorf("%s %s answered under %q, want %s", method, test.v2Path, contentType, apirefusal.ProblemContentType)
+			if contentType := v2.Header().Get("Content-Type"); contentType != refusalform.ProblemContentType {
+				t.Errorf("%s %s answered under %q, want %s", method, test.v2Path, contentType, refusalform.ProblemContentType)
 			}
 			if retryAfter := v2.Header().Get("Retry-After"); retryAfter != test.retryAfter {
 				t.Errorf("%s %s answered Retry-After %q, want the broker's %q", method, test.v2Path, retryAfter, test.retryAfter)
@@ -440,7 +440,7 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 				Detail: message, Code: apicode.IssuerUnavailable.Name(), Error: message,
 			}
 			if retryAfter := v2.Header().Get("Retry-After"); v2.Code != outage.Status || retryAfter != outage.RetryAfter ||
-				v2.Header().Get("Content-Type") != apirefusal.ProblemContentType || !reflect.DeepEqual(answered, want) {
+				v2.Header().Get("Content-Type") != refusalform.ProblemContentType || !reflect.DeepEqual(answered, want) {
 				t.Fatalf("%s %s answered %d, Retry-After %q, %s; want the broker's %d with its Retry-After %q and the problem %+v",
 					method, test.path, v2.Code, retryAfter, v2.Body.String(), outage.Status, outage.RetryAfter, want)
 			}

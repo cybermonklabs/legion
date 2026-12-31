@@ -13,8 +13,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func init() {
@@ -101,7 +101,7 @@ func referenceItemOf(pattern, name string) string {
 }
 
 func unservedReference(pattern string) string {
-	for _, name := range core.PatternWildcards(pattern) {
+	for _, name := range routing.PatternWildcards(pattern) {
 		if item := referenceItemOf(pattern, name); referenceItems[item] == nil {
 			return "the tour makes no record that " + item + " names"
 		}
@@ -112,7 +112,7 @@ func unservedReference(pattern string) string {
 func referenceReadOf(t *testing.T, tour *RouteTour, pattern string) string {
 	t.Helper()
 	read, named := pattern, map[string]string{}
-	for _, name := range core.PatternWildcards(pattern) {
+	for _, name := range routing.PatternWildcards(pattern) {
 		named[name] = referenceItems[referenceItemOf(pattern, name)](t, tour, named)
 		read = strings.Replace(read, "{"+name+"}", url.PathEscape(named[name]), 1)
 	}

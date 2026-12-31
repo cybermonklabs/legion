@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -84,9 +85,9 @@ func (missing TourMissing) Naming(t *testing.T, tour *RouteTour, route core.ApiR
 	return request
 }
 
-func JudgesItsWriterByBody(kind core.CallerKindForTest) bool {
+func JudgesItsWriterByBody(kind routing.CallerKind) bool {
 	switch kind {
-	case core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerStepWriterForTest, core.CallerIssuePlanForTest:
+	case routing.CallerLegionDaemon, routing.CallerRoleHolderDaemon, routing.CallerStepWriter, routing.CallerIssuePlan:
 		return true
 	}
 	return false
@@ -111,7 +112,7 @@ func (tour *RouteTour) Send(t *testing.T, route core.ApiRouteForTest, request To
 func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request TourRequest, key string) *http.Request {
 	t.Helper()
 	target := route.Pattern
-	for _, name := range core.PatternWildcards(route.Pattern) {
+	for _, name := range routing.PatternWildcards(route.Pattern) {
 		value, named := request.Path[name]
 		if !named {
 			t.Fatalf("the request names no {%s} of %s", name, route.Pattern)
@@ -230,14 +231,29 @@ func NewTourContract(t *testing.T) *TourContract {
 	return contract
 }
 
-func loadTourContract() (*TourContract, error) {
-	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(api.OpenAPIV2DocumentPath)))
+// NewTourContractOver takes its document, since the committed one states no route of a module that a
+// test composes.
+func NewTourContractOver(t *testing.T, document []byte) *TourContract {
+	t.Helper()
+	contract, err := tourContractAt(document)
 	if err != nil {
-		return nil, err
+		t.Fatal(err)
 	}
+	return contract
+}
+
+func loadTourContract() (*TourContract, error) {
 	document, err := committedOpenAPI[api.OpenAPIV2DocumentPath]()
 	if err != nil {
 		return nil, fmt.Errorf("read the committed /api/v2 document: %w", err)
+	}
+	return tourContractAt(document)
+}
+
+func tourContractAt(document []byte) (*TourContract, error) {
+	location, err := filepath.Abs(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(api.OpenAPIV2DocumentPath)))
+	if err != nil {
+		return nil, err
 	}
 	return TourContractOf(location, document)
 }

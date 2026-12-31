@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type ProjectControllerInput struct {
@@ -102,7 +103,7 @@ func controllerClears(r *http.Request, input ProjectControllerInput) bool {
 	return invalid == "" && session == nil && statusSession == nil
 }
 
-func refuseControllerWriter(_ *Server, w http.ResponseWriter, r *http.Request, rule CallerRule) {
+func refuseControllerWriter(_ *Server, w http.ResponseWriter, r *http.Request, rule routing.Caller) {
 	message := ControllerPublicationRefusal
 	if decoded, ok := DecodedV2(r); ok && decoded.BodyRead {
 		if input, ok := decoded.Body.(ProjectControllerInput); ok && controllerClears(r, input) {

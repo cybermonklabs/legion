@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -507,7 +508,7 @@ func removalRow18(t *testing.T, rig *removalRig) {
 		t.Fatalf("ask for the first page: status=%d body=%s", first.Status, first.Body)
 	}
 	answer := httptest.NewRecorder()
-	core.WriteJSON(answer, first.Status, json.RawMessage(first.Body))
+	routing.WriteJSON(answer, first.Status, json.RawMessage(first.Body))
 	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "GET /api/v2/agents/{session_id}/unsubscribe-requests"), answer)
 	page := apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, answer)
 	if len(page.Items) == 0 || len(page.Items) >= count {

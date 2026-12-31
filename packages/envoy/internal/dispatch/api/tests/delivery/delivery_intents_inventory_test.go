@@ -24,7 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -98,7 +100,7 @@ var deliveryRetryRoutes = []string{
 
 func deliveryWriteRoutes() map[string]string {
 	selected := map[string]string{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range apptest.Table(false) {
 		if route.Method == http.MethodGet {
 			continue
 		}
@@ -128,7 +130,7 @@ func deliveryWriteRoutes() map[string]string {
 func routeRequestTypes(route core.ApiRouteForTest) []reflect.Type {
 	var types []reflect.Type
 	switch route.Body.Kind {
-	case core.BodyStateUnionForTest, core.BodyKindUnionForTest:
+	case routing.BodyStateUnion, routing.BodyKindUnion:
 		for _, arm := range slices.Sorted(maps.Keys(route.Body.Arms)) {
 			types = append(types, route.Body.Arms[arm])
 		}

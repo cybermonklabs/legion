@@ -18,6 +18,8 @@ import (
 
 var ApplyRefusalFormsForTest = applyRefusalForms
 
+var AnswerSetOfForTest = answerSetOf
+
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
 
 const AsOfCallerV2RowForTest = asOfCallerV2Row
@@ -25,8 +27,6 @@ const AsOfCallerV2RowForTest = asOfCallerV2Row
 const AsOfMemberReadsRowForTest = asOfMemberReadsRow
 
 const AsOfMemberReadsV2RowForTest = asOfMemberReadsV2Row
-
-const AsOfUnsetForTest = asOfUnset
 
 type BoundaryMaskFieldsForTest struct {
 	Boundary []byte
@@ -43,11 +43,7 @@ var CallerRuleRefusalsForTest = callerRuleRefusals
 
 var ComposedRoutesForTest = composedRoutes
 
-const DocumentOwnerNoneForTest = documentOwnerNone
-
 const GitHubRequestsMetricForTest = gitHubRequestsMetric
-
-const IncludedPageMaxForTest = includedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
 
@@ -77,6 +73,8 @@ func OpenAPIEmitterReflectorForTest(v *openAPIEmitter) *openapi31.Reflector { re
 
 var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 
+var OpenAPIHookRoutesForTest = openAPIHookRoutes
+
 var OpenAPIRoutesForTest = openAPIRoutes
 
 var OpenAPITimestampForTest = openAPITimestamp
@@ -91,8 +89,6 @@ type RawFieldKeyOfForTest = rawFieldKeyOf
 
 var RawFieldMatchForTest = rawFieldMatch
 
-type ReadWritesForTest = readWrites
-
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
 
 var ReportMisnamedAbsentForTest = reportMisnamedAbsent
@@ -100,8 +96,6 @@ var ReportMisnamedAbsentForTest = reportMisnamedAbsent
 var RouteIndexEntriesForTest = routeIndexEntries
 
 type RouteIndexForTest = routeIndex
-
-type RouteIndexPositionForTest = routeIndexPosition
 
 var RouteIndexV2EntriesForTest = routeIndexV2Entries
 
@@ -152,6 +146,8 @@ var ServerJudgeCallerScopesForTest = (*server).judgeCallerScopes
 var ServerJudgeRulesForTest = (*server).judgeRules
 
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
+
+func ServerOperationsForTest(v *server) map[string]core.ApiRoute { return v.operations }
 
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 

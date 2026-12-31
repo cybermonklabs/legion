@@ -9,10 +9,11 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
-	sourceSeqPosition = core.PositionFieldForAPI{Field: "source_seq", Type: core.PositionInteger}
+	sourceSeqPosition = routing.PositionField{Field: "source_seq", Type: routing.PositionInteger}
 )
 
 type referencesV2Query struct {
@@ -23,7 +24,7 @@ type referencesV2Query struct {
 	DependencyKind string         `query:"dependency_kind" enum:"build,runtime"`
 	After          *string        `query:"after"`
 	Before         *string        `query:"before"`
-	Sort           core.QuerySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
+	Sort           routing.QuerySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
 }
 
 type referencesV2 struct {
@@ -60,10 +61,10 @@ func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	sortReferenceEdges(edges, core.LogOrder(r, query.Sort, sourceSeqPosition.Field, positions))
-	core.WriteJSON(w, http.StatusOK, referencesV2{Node: answer.Node, UnknownKinds: answer.UnknownKinds, Page: core.PageOf(edges, query.PageQuery)})
+	routing.WriteJSON(w, http.StatusOK, referencesV2{Node: answer.Node, UnknownKinds: answer.UnknownKinds, Page: core.PageOf(edges, query.PageQuery)})
 }
 
-func sortReferenceEdges(edges []core.GraphEdgeRead, sort core.QuerySort) {
+func sortReferenceEdges(edges []core.GraphEdgeRead, sort routing.QuerySort) {
 	switch {
 	case sort.Field == "created_at" && !sort.Descending:
 		slices.Reverse(edges)
