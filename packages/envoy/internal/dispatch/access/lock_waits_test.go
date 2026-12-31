@@ -27,8 +27,11 @@ import (
 // person's kind and an invited person's passkey sign-in (PrepareInvitedMember) wait behind
 // (storetest.RequireLockWaitsPastTheRolesDefault). A first passkey sign-in of a new person holds
 // the row it created through its own transaction too, whose link lock waits past the default, and
-// a second sign-in of that person waits behind it. The session owners' lock that
-// accessrule.RecordReachedProjects takes is held to the same in its own package.
+// a second sign-in of that person waits behind it. An enrollment holds its link's row from its
+// settlement (store.LockPasskeyLink) through the person's sessions' lock, which waits past the
+// default, and a removal that withdraws the person's unused links (withdrawUnlistedLinks) waits
+// behind it. The session owners' lock that accessrule.RecordReachedProjects takes is held to the
+// same in its own package.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
@@ -36,6 +39,14 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 	const member, newPerson = "member@example.test", "new-invitee@example.test"
 	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ($1, 'full')`, member); err != nil {
 		t.Fatalf("seed the full member whose row the owner write holds: %v", err)
+	}
+	const unlisted = "unlisted-invitee@example.test"
+	unlistedLink := sha256.Sum256([]byte("the link of a person no project names"))
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, _, err := store.MakeLinkTx(t.Context(), tx, unlistedLink, unlisted, "owner@example.test")
+		return err
+	}); err != nil {
+		t.Fatalf("make the unused link of a person no project names: %v", err)
 	}
 	group := func(ctx context.Context, tx pgx.Tx) error { return LockGroupName(ctx, tx, "operators") }
 	owner := func(ctx context.Context, tx pgx.Tx) error { return roomForAGroup(ctx, tx, "owner@example.test") }
@@ -58,6 +69,8 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 	sessionTie := func(ctx context.Context, tx pgx.Tx) error {
 		return TieSessionIn(ctx, tx, "ses_lock_wait", member)
 	}
+	enrollingLink := func(ctx context.Context, tx pgx.Tx) error { return store.LockPasskeyLink(ctx, tx, unlistedLink) }
+	withdrawal := func(ctx context.Context, tx pgx.Tx) error { return withdrawUnlistedLinks(ctx, tx, unlisted) }
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a group's name (LockGroupName)", Hold: group, Wait: group},
 		{Name: "the Slack channels (lockSlackChannels)", Hold: lockSlackChannels, Wait: lockSlackChannels},
@@ -66,6 +79,7 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "an invited person's row behind an owner write (PrepareInvitedMember)", Hold: ownerWrite, Wait: invitedMember},
 		{Name: "a new invited person's row behind another first sign-in of theirs (PrepareInvitedMember)", Hold: newInvitedMember, Wait: newInvitedMember},
 		{Name: "a session's person and proof (TieSession)", Hold: sessionTie, Wait: sessionTie},
+		{Name: "an unlisted person's unused link behind its enrollment (withdrawUnlistedLinks)", Hold: enrollingLink, Wait: withdrawal},
 	})
 }
 
