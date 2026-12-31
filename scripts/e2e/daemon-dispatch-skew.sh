@@ -2,14 +2,17 @@
 set -euo pipefail
 
 daemon_ref='' dispatch_ref='' pattern='' group='' count=1 out='' job=false
-root='' work='' daemon_tree='' dispatch_tree='' pg='' verdict_printed=false
+root='' work='' daemon_tree='' dispatch_tree='' pg='' password='' verdict_printed=false
 refuse() { echo "daemon-dispatch-skew: $*" >&2; exit 2; }
 die() { echo "daemon-dispatch-skew: $*" >&2; exit 3; }
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
-  local status=$? tree listed
+  local status=$? tree listed leaked scan
   trap - EXIT
   trap '' INT TERM HUP
+  if [ -n "$pg" ]; then
+    docker rm --force --volumes "$pg" >/dev/null || { echo "daemon-dispatch-skew: could not remove the container $pg" >&2; status=3; }
+  fi
   for tree in "$daemon_tree" "$dispatch_tree"; do
     [ -n "$tree" ] || continue
     listed=$(git -C "$root" worktree list --porcelain) || listed=''
@@ -20,8 +23,16 @@ cleanup() {
       status=3
     fi
   done
-  if [ -n "$pg" ]; then
-    docker rm --force --volumes "$pg" >/dev/null || { echo "daemon-dispatch-skew: could not remove the container $pg" >&2; status=3; }
+  if [ -n "$password" ] && [ -n "$out" ] && [ -d "$out" ]; then
+    scan=0
+    leaked=$(grep -rlF -e "$password" -- "$out" 2>/dev/null) || scan=$?
+    if [ -n "$leaked" ]; then
+      echo "daemon-dispatch-skew: the generated database password is in $(paste -sd ' ' <<<"$leaked")" >&2
+      status=3
+    elif [ "$scan" -gt 1 ]; then
+      echo "daemon-dispatch-skew: UNKNOWN: could not scan --out for the generated database password (grep exited $scan)" >&2
+      status=3
+    fi
   fi
   [ -z "$work" ] || rm -rf "$work"
   if [ "$verdict_printed" = false ] || [ "$status" -gt 1 ]; then
@@ -191,6 +202,8 @@ echo "omp      $omp ($("$omp" --version 2>&1))"
 image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 pg="${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+[[ $password =~ ^[0-9a-f]{32}$ ]] || die 'could not generate the database password'
+redact() { LC_ALL=C sed -u "s/$password/[redacted]/g"; }
 (umask 077 && printf 'POSTGRES_PASSWORD=%s\n' "$password" >"$work/postgres.env")
 docker run --detach --name "$pg" --network bridge --cpus 2 --memory 2g --shm-size=1g \
   --mount type=tmpfs,destination=/var/lib/postgresql --env-file "$work/postgres.env" "$image" \
@@ -201,12 +214,15 @@ for _ in $(seq 300); do
   if docker exec "$pg" pg_isready -q -h 127.0.0.1 -U postgres; then ready=true; break; fi
   sleep 1
 done
-[ "$ready" = true ] || { docker logs "$pg" >&2 || true; die "$pg did not accept connections within 300 s"; }
+[ "$ready" = true ] || { docker logs "$pg" 2>&1 | redact >&2 || true; die "$pg did not accept connections within 300 s"; }
 address=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$pg") || die "could not inspect $pg"
 [ -n "$address" ] || die "$pg has no address on Docker's bridge network"
-dsn="postgres://postgres:$password@$address:5432/postgres?sslmode=disable"
-connections=$(PGPASSWORD=$password PGCONNECT_TIMEOUT=10 psql "postgres://postgres@$address:5432/postgres?sslmode=disable" -XAtq -c 'show max_connections') ||
+login="postgres:$password"
+dsn="postgres://$login@$address:5432/postgres?sslmode=disable"
+connections=$(PGPASSWORD=$password PGCONNECT_TIMEOUT=10 psql "postgres://postgres@$address:5432/postgres?sslmode=disable" -XAtq -c 'show max_connections' 2>"$work/psql.stderr") || {
+  redact <"$work/psql.stderr" >&2 || true
   die "$address:5432, $pg's address on Docker's bridge network, could not be reached from this process (above): the tests reach Postgres there, so the run needs a Docker that shares this machine's network, a rootful Docker on this Linux machine; run in a build Job with --job otherwise"
+}
 [ "$connections" = 1039 ] || die "$pg allows $connections connections, want 1039"
 echo "postgres $pg on $address:5432, max_connections $connections"
 
@@ -277,8 +293,10 @@ set +e
   LEGION_E2E_REPO_ROOT=$dispatch_tree LEGION_TEST_PG_DSN=$dsn DISPATCH_TEST_DATABASE_URL=$dsn \
     BROKER_TEST_DATABASE_URL=$dsn LEGION_E2E_PG_DSN=$dsn LEGION_TEST_OMP=$omp \
     go test ./internal/daemon -json -race -count="$count" -timeout "$((60 * count))m" -run "$pattern"
-) 2> "$log_dir/go-test.stderr.log" | tee "$log_dir/go-test.json" | python3 -c "$report_py" "$expected" "$log_dir/verdict.tsv" "$count"
+) 2>"$work/go-test.stderr.raw" | redact | tee "$log_dir/go-test.json" | python3 -c "$report_py" "$expected" "$log_dir/verdict.tsv" "$count"
 statuses=("${PIPESTATUS[@]}")
+redact <"$work/go-test.stderr.raw" >"$log_dir/go-test.stderr.log"
+stderr_status=$?
 set -e
 if [ -s "$log_dir/go-test.stderr.log" ]; then
   echo "--- go test's standard error"
@@ -286,10 +304,10 @@ if [ -s "$log_dir/go-test.stderr.log" ]; then
 fi
 echo "go test exited ${statuses[0]}"
 echo "finished $(date -u +%Y-%m-%dT%H:%M:%SZ) after $((SECONDS - start_seconds)) s"
-[ "${statuses[1]}" = 0 ] || die 'could not write the test log'
-[ "${statuses[2]}" -le 1 ] || die "the result reader failed (exit ${statuses[2]})"
+[ "${statuses[1]}" = 0 ] && [ "${statuses[2]}" = 0 ] && [ "$stderr_status" = 0 ] || die 'could not write the test log'
+[ "${statuses[3]}" -le 1 ] || die "the result reader failed (exit ${statuses[3]})"
 verdict_printed=true
-if [ "${statuses[0]}" = 0 ] && [ "${statuses[2]}" = 0 ]; then
+if [ "${statuses[0]}" = 0 ] && [ "${statuses[3]}" = 0 ]; then
   echo 'SKEW PASS'
   exit 0
 fi

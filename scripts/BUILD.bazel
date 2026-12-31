@@ -550,6 +550,16 @@ tool_harness_test(
     tools = ["git"],
 )
 
+tool_harness_test(
+    name = "daemon_dispatch_skew_docker_test",
+    size = "small",
+    src = "daemon-dispatch-skew-docker.test.sh",
+    data = [
+        "e2e/daemon-dispatch-skew-docker.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+)
+
 daemon_dispatch_skew_live_test(name = "daemon_dispatch_skew_live_test")
 
 tool_harness_test(

@@ -27,7 +27,10 @@ The daemon's test binary compiles against the `packages/envoy` of its own worktr
 
 It needs git, go, python3, psql, curl, tar, sha256sum and a Docker that shares this machine's network, such as a rootful Docker on this Linux machine.
 It starts its own PostgreSQL from the pinned pgvector-textsearch image with `--cpus 2 --memory 2g`, its data directory on tmpfs and a 1 GiB `/dev/shm`, as [the overview](overview.md#running-the-proofs) gives every scratch Postgres.
-The server's password is one the script generates, which it gives Docker through an `--env-file` written under `umask 077`.
+It sets no `--memory-swap`.
+Docker then records `MemorySwap` as twice the memory limit, 4294967296, where its daemon supports swap limits, so the server can use up to 2 GiB of swap on a host with swap; a Docker without swap limit support records -1.
+The server's password is 32 hexadecimal digits that the script generates and writes to an env file under `umask 077`, which it gives Docker with `--env-file`.
+The script replaces that password with `[redacted]` in go test's JSON events, in go test's standard error, in the `psql` diagnostic of a server it cannot reach and in the database log it prints when the server does not accept connections within 300 s.
 The container publishes no host port, so Docker chooses none:
 the script names the server at its address on Docker's bridge network, port 5432, in `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL` and `LEGION_E2E_PG_DSN`.
 A `DOCKER_HOST`, or with none set the current Docker context's endpoint, that is not a local socket, a context whose endpoint cannot be read, or an address there that `psql` cannot reach, fails the run by name before any test starts; a build Job (`--job`, below) needs none of them.
@@ -64,7 +67,9 @@ A test of a published release runs on the Job's own image helper, which runs the
 ## The manual Bazel test
 
 `//scripts:daemon_dispatch_skew_live_test` is a manual target for an isolated `--grade-docker` Job.
-It runs the local script with two staged inputs named `daemon-pack` and `dispatch-pack`.
+It runs this script twice against a PostgreSQL in the Job's test Docker, with the daemon commit `a8d1243215896292303a83ca01ebe3213e20485f` and the Dispatch commit `05cdb479489f0cb6fca2362c549173e3d85161d2`:
+once with one named database test, which must pass, and once with a selector that matches no test, which the script must reject.
+The two commits reach the Job as two staged inputs named `daemon-pack` and `dispatch-pack`.
 From a local clone that has the two commits and their trees, make the input files with these commands.
 
 ```sh
@@ -73,24 +78,19 @@ scripts/e2e/make-daemon-dispatch-skew-pack.sh . 05cdb479489f0cb6fca2362c549173e3
 sha256sum daemon-pack dispatch-pack
 ```
 
-Each pack holds the specified commit and its tree without ancestor history.
 Stage the packs as immutable objects and pass `--input "daemon-pack=$daemon_object#$daemon_generation@$daemon_sha256"` and `--input "dispatch-pack=$dispatch_object#$dispatch_generation@$dispatch_sha256"` to the Job.
-`import-daemon-dispatch-skew-pack.sh` verifies each pack's commit, tree and reachable objects before importing it into the scratch repository.
-`daemon-dispatch-skew-live.sh` creates that repository, runs both arms and sends SIGTERM if the test container's working set exceeds 30 GiB.
-`daemon-dispatch-skew-docker.sh` uses the declared local image and samples PostgreSQL's database counters.
-It checks the limits that Docker records for the container, and then the limits that the kernel applies inside the container.
-The test Docker of a `--grade-docker` Job cannot start a process in a running container: `docker exec` fails there with `error executing setns process`.
-So the wrapper reads PostgreSQL only with `psql` over Docker's bridge network, with the password from the script's env file.
-It answers the script's `pg_isready` probe with a query.
-It reads `/proc/self/cgroup`, `/proc/self/mountinfo` and the container's `cpu.max`, `memory.max` and `memory.peak` with `pg_read_file` in the server process.
-Docker must record a private cgroup namespace for the container, so `/sys/fs/cgroup` in the server is the container's own cgroup.
-The tmpfs at `/var/lib/postgresql` must serve PostgreSQL's `data_directory`, and a 1 GiB tmpfs must serve `/dev/shm`.
-The wrapper finds the mount that serves each path as the kernel does: from the root mount through each parent directory, by parent mount ID, so a mount on an ancestor directory or stacked on top hides the mounts below it.
-Two mounts that could serve one step fail the check, and the evidence keeps the whole `mountinfo`.
-The run fails by name if a value is wrong, and it records a value that it cannot read as UNKNOWN.
-Use `--mem 32Gi --shm 1Gi` for the test container and its shared memory.
-The target runs one named database test and then a selector that matches no Go tests to exercise failure cleanup.
-The Job's Bazel evidence archive holds both cleanup reports, the effective limits, the database samples and the named Go test's result.
+Use `--mem 32Gi --shm 1Gi` for the test container and its shared memory: the launcher refuses to run unless the memory limit of its container's cgroup is 32 GiB.
+These pages describe the parts of the test:
+
+- [`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md), the target's launcher, which guards the container's memory, runs both arms, checks what each arm leaves behind and keeps the evidence.
+
+- [`daemon-dispatch-skew-docker.sh`](daemon-dispatch-skew-docker.md), the `docker` that the launcher puts first on `PATH`, which checks the limits of the script's Postgres and reads the server without `docker exec`.
+
+- [`make-daemon-dispatch-skew-pack.sh`](make-daemon-dispatch-skew-pack.md), which makes a pack of one commit and its tree.
+
+- [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md), which checks such a pack and imports its commit into the test's scratch repository.
+
+- [`daemon-dispatch-skew-event.jq`](daemon-dispatch-skew-event.md), which selects the named test's passing event from go test's JSON output.
 
 ## Output and exit status
 
@@ -106,11 +106,19 @@ If there is no ordinary failure, `daemon-go-job.sh` returns 4 for skips or not-r
 A failed or missing test or a nonzero Go exit makes the Job return 1, even when other tests skip or do not run; the skew script also exits 1.
 The script exits 0 on `SKEW PASS` and 1 on a failed run, including a local compile failure or a local run that reports no result.
 It exits 2 on invalid input, and 3 when it reports a setup, cleanup or log-collection failure or the Job returns a skip verdict.
-At exit, also after a failure or a signal, it removes both worktrees by their exact paths and the container by its name.
+At exit, also after a failure or a signal, it removes the container by its name, then both worktrees by their exact paths.
+It then searches `--out` for the password:
+a match fails the run with exit status 3 and names each file that holds it, and a search that fails is UNKNOWN and also exits 3.
+Last, it removes its scratch directory.
+The cleanup ignores SIGINT, SIGTERM and SIGHUP.
 
 ## Selector regression fixture
 
 `bash scripts/daemon-dispatch-skew.test.sh` runs the real script against historical and current refs in a scratch Git repository.
 It controls Go, service, Oh My Pi and Job execution boundaries without building packages, starting services or submitting Jobs.
-It checks exact group selection, current-ref refusals, explicit regex selection and missing, skipped, failed and incomplete results.
+It checks exact group selection, current-ref refusals, a remote `DOCKER_HOST`, explicit regex selection and missing, skipped, failed and incomplete results.
+The stand-in `docker` records the effective value of each `docker run` flag, where the last occurrence of a flag counts, and the test requires exactly two CPUs, 2g of memory, the tmpfs data directory, the bridge network and a 1g `/dev/shm`, so a later `--memory 4g` or any other setting fails it.
+The test fails when any argument of any stand-in command holds the password.
+It checks that `psql` gets the password through `PGPASSWORD`, that the four test database URLs carry it, that the env file has mode 0600 and holds the one key `POSTGRES_PASSWORD`, and that two runs use different passwords.
+It checks that a failing test that prints its database URL with the password reaches the output and the files under `--out` with the password redacted, that a `psql` diagnostic that holds the password reaches the output redacted, and that a file under `--out` that holds the password fails the run with exit status 3 and is named.
 Bazel runs it as `//scripts:daemon_dispatch_skew_test`.
