@@ -29,12 +29,12 @@ import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
 import { type ClaudeToolRecord, claudeToolRecord } from "./claude-tool-kinds"
 import {
+  advanceTimeline,
   claudeResponseRow,
   claudeTimelineRow,
   readClaudeTranscriptEvent,
   responseBlockShows,
   type TimelineChain,
-  timelineStep,
 } from "./claude-transcript-events"
 import { paneCardText } from "./legion-inbox"
 
@@ -757,7 +757,7 @@ function parentByTime({ rows }: JsonlIndex<NativeRow>, walked: ReadonlySet<strin
 
 interface TimelinePlaces {
   readonly places: ReadonlyMap<string, number>
-  readonly chains: readonly (readonly [start: number, chain: TimelineChain])[]
+  readonly liveFrom: (through: number) => number
 }
 
 function timelinePlaces(
@@ -765,16 +765,37 @@ function timelinePlaces(
   identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
 ): TimelinePlaces {
   const places = new Map<string, number>()
-  const chains: (readonly [start: number, chain: TimelineChain])[] = []
-  let chain: TimelineChain = { lastSlot: undefined, placed: undefined }
+  const chains = new Float64Array(native.rows.size * 3)
+  const chain: TimelineChain = { lastSlot: undefined, placed: undefined }
+  let offset = 0
   for (const row of native.rows.values()) {
     const kept = identityOf(row.uuid)?.place
-    const step = timelineStep(chain, kept, row.takesPlace, row.time)
-    chain = step.chain
-    if (kept !== undefined || row.takesPlace) places.set(row.uuid, step.place)
-    chains.push([row.start, chain])
+    const place = advanceTimeline(chain, kept, row.takesPlace, row.time)
+    if (kept !== undefined || row.takesPlace) places.set(row.uuid, place)
+    chains[offset++] = row.start
+    chains[offset++] = chain.lastSlot ?? Number.NaN
+    chains[offset++] = chain.placed ?? Number.NaN
   }
-  return { chains, places }
+  return {
+    places,
+    liveFrom(through) {
+      for (let at = chains.length - 3; at >= 0; at -= 3) {
+        if (!((chains[at] ?? Number.POSITIVE_INFINITY) < through)) continue
+        const lastSlot = chains[at + 1]
+        const placed = chains[at + 2]
+        return advanceTimeline(
+          {
+            lastSlot: Number.isNaN(lastSlot) ? undefined : lastSlot,
+            placed: Number.isNaN(placed) ? undefined : placed,
+          },
+          undefined,
+          false,
+          undefined,
+        )
+      }
+      return Number.NEGATIVE_INFINITY
+    },
+  }
 }
 
 function responseKeysOf(messages: readonly NativeMessage[]): Map<string, string> {
@@ -1605,7 +1626,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       if (state === "stale") return undefined
       return warnRead(new TranscriptChanged(unsettledReason(sourceName)))
     }
-    const { chains, places } = timelinePlaces(snapshot, identityOf)
+    const { liveFrom, places } = timelinePlaces(snapshot, identityOf)
     const messages = transcriptMessages(snapshot, identityOf, tagOf, options)
     let responseKeys: Map<string, string> | undefined
     return {
@@ -1616,13 +1637,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
         const at = row === undefined ? undefined : places.get(row.uuid)
         return at === undefined ? undefined : { at }
       },
-      liveFrom: (through) => {
-        let before: TimelineChain | undefined
-        for (const [start, chain] of chains) if (start < through) before = chain
-        return before === undefined
-          ? Number.NEGATIVE_INFINITY
-          : timelineStep(before, undefined, false, undefined).place
-      },
+      liveFrom,
       messages,
       responseKeys: () => {
         responseKeys ??= responseKeysOf(messages)

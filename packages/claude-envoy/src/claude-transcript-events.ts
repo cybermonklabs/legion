@@ -573,8 +573,8 @@ function isTimelineType(type: unknown): type is ClaudeTimelineType {
 export const SLOTS_PER_MS = 1_024
 
 export interface TimelineChain {
-  readonly placed: number | undefined
-  readonly lastSlot: number | undefined
+  placed: number | undefined
+  lastSlot: number | undefined
 }
 
 export interface TimelineStep {
@@ -584,18 +584,30 @@ export interface TimelineStep {
 }
 
 export function timelineStep(
-  chain: TimelineChain,
+  chain: Readonly<TimelineChain>,
   kept: number | undefined,
   takesPlace: boolean,
   time: number | undefined,
 ): TimelineStep {
+  const next = { ...chain }
+  const place = advanceTimeline(next, kept, takesPlace, time)
+  return { chain: next, place, slot: next.lastSlot !== undefined }
+}
+
+export function advanceTimeline(
+  chain: TimelineChain,
+  kept: number | undefined,
+  takesPlace: boolean,
+  time: number | undefined,
+): number {
   const { lastSlot, placed } = chain
   if (
     kept !== undefined &&
     !Number.isInteger(kept) &&
     (placed === undefined || kept < placed + 1)
   ) {
-    return { chain: { lastSlot: kept, placed }, place: kept, slot: true }
+    chain.lastSlot = kept
+    return kept
   }
   if (kept === undefined && !takesPlace) {
     const from =
@@ -604,12 +616,15 @@ export function timelineStep(
         : (lastSlot ?? placed)
     const next = from + 1 / SLOTS_PER_MS
     if (next < Math.floor(from) + 1) {
-      return { chain: { lastSlot: next, placed }, place: next, slot: true }
+      chain.lastSlot = next
+      return next
     }
   }
   const newest = placed ?? (lastSlot === undefined ? undefined : Math.floor(lastSlot))
   const place = conversationPlace(newest, kept ?? time)
-  return { chain: { lastSlot: undefined, placed: place }, place, slot: false }
+  chain.lastSlot = undefined
+  chain.placed = place
+  return place
 }
 
 export interface ClaudeTimelineRow {
