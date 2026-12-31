@@ -851,6 +851,7 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 		name, table, insert string
 		kind                MarkKind
 		besideMarkID        string
+		changed             string
 	}{
 		{name: "a resolved comment", table: "comments", kind: MarkComment, insert: resolvedCommentInsert},
 		{name: "an answered ask", table: "asks", kind: MarkAsk, insert: answeredAskInsert},
@@ -858,6 +859,8 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 			name: "a resolved comment beside a mark whose id no row can hold", table: "comments",
 			kind: MarkComment, insert: resolvedCommentInsert, besideMarkID: "c-\x00",
 		},
+		{name: "a resolved comment whose words changed since", table: "comments", kind: MarkComment, insert: resolvedCommentInsert, changed: "gamma"},
+		{name: "an answered ask whose words changed since", table: "asks", kind: MarkAsk, insert: answeredAskInsert, changed: "gamma"},
 	} {
 		t.Run(closed.name, func(t *testing.T) {
 			t.Parallel()
@@ -880,7 +883,18 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 				"quote": "beta", "orphaned": false, "block_id": held,
 			})
 
-			editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, "beta"))
+			words := "beta"
+			if closed.changed != "" {
+				words = closed.changed
+				editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+					for _, run := range tree.Children[0].Children {
+						run.Text = strings.Replace(run.Text, "beta", words, 1)
+					}
+					return tree
+				})
+				settleCurrentGeneration(t, service, artifactID)
+			}
+			editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, words))
 			if closed.besideMarkID != "" {
 				editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 					outro := tree.Children[len(tree.Children)-1].Children[0]
