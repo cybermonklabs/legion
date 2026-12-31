@@ -25,14 +25,14 @@ import (
 //
 // keyFillGuard.end runs every deferred trigger and compares PostgreSQL's counts of written rows with its own: its table has
 // as many as the batch gave keys, each table that takes keys has as many as the propagations report
-// (dispatch.keys_passed_<table>), and every other table has none, but for one update of key_fills and, in a batch that
-// feeds agent_sessions, the writes of session_tuple_marks (refuses). PostgreSQL keeps what a session's earlier transactions
-// wrote in these counts until the session reports it, so the check compares two readings of one transaction. A step that
-// can write embeddings, itself or by passing keys on, may add rows to embeddings_write_counts: a running server installs
-// triggers on embeddings that count each write there. No migration makes those triggers, so the guard names them
-// (serverTriggers). A NOTIFY and a step of a sequence are not counted. A trigger that logs each changed column of its table
-// therefore has to leave the keys out before the table gets them, as those of delivery_runs and delivery_run_jobs do not do
-// yet.
+// (dispatch.keys_passed_<table>), and every other table has none, but for one update of key_fills, in a batch that feeds
+// agent_sessions the writes of session_tuple_marks, and, in a step that can write embeddings, itself or by passing keys
+// on, the rows it adds to embeddings_write_counts (refuses). PostgreSQL keeps what a session's earlier transactions wrote
+// in these counts until the session reports it, so the check compares two readings of one transaction. A running server
+// installs triggers on embeddings that count each write in embeddings_write_counts. No migration makes those triggers, so
+// the guard names them (serverTriggers). A NOTIFY and a step of a sequence are not counted. A trigger that logs each
+// changed column of its table therefore has to leave the keys out before the table gets them, as those of delivery_runs
+// and delivery_run_jobs do not do yet.
 var ErrKeyFillStrayed = errors.New("the key fill would change more than keys")
 
 type countedRows struct{ Inserted, Updated, Deleted, Passed, Strayed int64 }
