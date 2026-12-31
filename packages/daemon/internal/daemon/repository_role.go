@@ -133,7 +133,7 @@ func (r *repositoryRoles) head(ctx context.Context, repo ghrepo.Repository, key 
 	now := r.now()
 	loading.provisional = event.needsRecheck(started, commit)
 	loading.commit, loading.err = commit, err
-	loading.expires = now.Add(repositoryRoleHeadMaxAge)
+	loading.expires = now.Add(repositoryRoleHeadMaxAge - time.Minute)
 	if loading.provisional {
 		loading.expires = now.Add(repositoryCacheRecheckWait)
 	}
