@@ -140,6 +140,7 @@ import {
   roleHeldBy,
   type SetRoleResult,
   type SubscribeResult,
+  UNNAMED_HOLDER,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
 import { isUserTurnCandidate, TakeUnansweredError } from "@legion/pi-shared/accept-user-turn"
@@ -4126,6 +4127,7 @@ interface RoleMove extends RoleRequest {
   readonly file: string
   readonly leaves: LeftRole | undefined
   isGranted: boolean
+  isLeftStanding: boolean
 }
 
 function installRoleRecord(
@@ -4348,6 +4350,7 @@ function installRoleRecord(
   }
 
   const leaveClaimStanding = async (role: string, older: string): Promise<void> => {
+    if (running?.sessionID === older && sameRole(running.role, role)) running.isLeftStanding = true
     const left = await readLeft()
     const others = left.filter((each) => !sameRole(each.role, role) || each.session_id !== older)
     if (others.length < left.length) await writeLeft(others)
@@ -4365,13 +4368,12 @@ function installRoleRecord(
         clientInstanceID,
       })
     const answer = await ask(record?.session_id)
-    if (answer.claimed || vars.shuttingDown) return answer
-    const { holder } = answer
-    if (holder === sessionID || holder === record?.session_id) return answer
-    const holding = await client.getRole(role)
-    const heldBy = holding.client_instance_id
-    if (vars.shuttingDown || holding.holder !== holder || !heldBy) return answer
-    if (heldBy !== clientInstanceID && heldBy !== record?.client_instance_id) return answer
+    if (answer.claimed || vars.shuttingDown || answer.holder === UNNAMED_HOLDER) return answer
+    if (answer.holder === sessionID || answer.holder === record?.session_id) return answer
+    const { holder, client_instance_id: heldBy } = await client.getRole(role)
+    const standing: SetRoleResult = { claimed: false, holder }
+    if (vars.shuttingDown || holder === sessionID || !heldBy) return standing
+    if (heldBy !== clientInstanceID && heldBy !== record?.client_instance_id) return standing
     const moved = await ask(holder)
     if (vars.shuttingDown) return moved
     if (moved.claimed) await endOlderRegistration(holder)
@@ -4389,10 +4391,10 @@ function installRoleRecord(
   }
 
   const endFailedMove = async (move: RoleMove, error: unknown): Promise<void> => {
-    const { file, role, sessionID, leaves, isGranted } = move
+    const { file, role, sessionID, leaves, isGranted, isLeftStanding } = move
     requestedRole = undefined
     if (vars.shuttingDown) return
-    const isOwed = isGranted || roleClaimMayLand(error)
+    const isOwed = !isLeftStanding && (isGranted || roleClaimMayLand(error))
     const isSessionLeft = identity.id !== sessionID
     if (isOwed && (isSessionLeft || !sameRole(role, vars.heldRole))) {
       const owed: LeftRole = {
@@ -4427,7 +4429,7 @@ function installRoleRecord(
         checkMove(request)
         return await noteAskedRole(file, request.role)
       })
-      const move: RoleMove = { ...request, file, leaves, isGranted: false }
+      const move: RoleMove = { ...request, file, leaves, isGranted: false, isLeftStanding: false }
       running = move
       try {
         const claimed = await claim(leaves?.role)

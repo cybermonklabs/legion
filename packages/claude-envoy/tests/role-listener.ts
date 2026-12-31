@@ -6,6 +6,7 @@ import {
   EnvoyUnansweredError,
   listenerRoleKey,
   type SetRoleInput,
+  UNNAMED_HOLDER,
 } from "@legion/envoy-client/transport"
 import { executeEnvoyTool, startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
@@ -22,6 +23,7 @@ export function roleListener(sessionID: string) {
   const claims = new Map<string, RoleClaim>()
   const registered = new Map<string, string>()
   const lapsed = new Set<string>()
+  const hidden = new Set<string>()
   const silent = new Map<string, "unasked" | "answer lost">()
   const calls: string[] = []
   const cuts: PromiseWithResolvers<void>[] = []
@@ -82,7 +84,10 @@ export function roleListener(sessionID: string) {
         const key = listenerRoleKey(role)
         const held = claims.get(key)
         if (held !== undefined && isRefused(held, input)) {
-          return { claimed: false, holder: held.session }
+          return {
+            claimed: false,
+            holder: hidden.has(held.session) ? UNNAMED_HOLDER : held.session,
+          }
         }
         claims.set(key, { session, instance })
         if (silent.has(role)) throw new EnvoyUnansweredError("the listener did not answer")
@@ -106,7 +111,7 @@ export function roleListener(sessionID: string) {
       },
       getRole: async (role) => {
         const held = claims.get(listenerRoleKey(role))
-        if (held === undefined) {
+        if (held === undefined || hidden.has(held.session)) {
           throw new EnvoyApiError({
             method: "GET",
             url: `http://envoy.test/v1/roles/${role}`,
@@ -145,6 +150,9 @@ export function roleListener(sessionID: string) {
     },
     lapse: (instance: string): void => {
       lapsed.add(instance)
+    },
+    hide: (session: string): void => {
+      hidden.add(session)
     },
     silence: (role: string, how: "unasked" | "answer lost" = "unasked"): void => {
       silent.set(role, how)

@@ -957,6 +957,7 @@ async function formerController(optionsOn: OptionsOn, setRole: FakeClient["setRo
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
   const registry = listener({ [SESSION]: [legacyAgentSubject(SESSION), CONTROLLER_TOPIC] })
+  let holder = SESSION
   const starting = startChannelSession(
     optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: nats,
@@ -964,8 +965,12 @@ async function formerController(optionsOn: OptionsOn, setRole: FakeClient["setRo
       heartbeatMs: 25,
       client: {
         ...registry.client,
-        setRole,
-        getRole: async (role) => ({ role, holder: SESSION, last_seen: 1, state: "live" }),
+        setRole: async (input) => {
+          const answer = await setRole(input)
+          holder = answer.claimed ? input.sessionID : answer.holder
+          return answer
+        },
+        getRole: async (role) => ({ role, holder, last_seen: 1, state: "live" }),
       },
     }),
   )

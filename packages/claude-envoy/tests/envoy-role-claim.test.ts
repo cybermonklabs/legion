@@ -10,6 +10,7 @@ import {
   type Interest,
   LATE_ROLE_CLAIM_MS,
   type SubscribeResult,
+  UNNAMED_HOLDER,
 } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import type {
@@ -862,6 +863,24 @@ test("a role that a late request took back stays under the session id before whe
   }
 })
 
+test("a role that a request, answered only after the loss, took back stays under the session id before where another terminal has that session", async () => {
+  const moved = await movedWhileAskedAgain()
+  const { stateDirectory, listener, session, again, end } = moved
+  try {
+    listener.register("ses_old", "other-process")
+    const landed = listener.cutAt("answer", "architect")
+    listener.resume()
+    await landed
+    await listener.heartbeats()
+    expect(session.role()).toBe("none")
+    listener.resume()
+    await Promise.allSettled([again])
+    await expectLostToOlderID(stateDirectory, listener, moved)
+  } finally {
+    await end()
+  }
+})
+
 test("a role that a late request of a killed process took back stays under the session id before where another terminal has that session", async () => {
   useRowGuard(30_000)
   const stateDirectory = scratchState()
@@ -964,6 +983,70 @@ test.each([
     }
   },
 )
+
+test("the agent is told once of a role that another session took, where the listener hides that session", async () => {
+  const listener = roleListener("ses_current")
+  const { session, notices, take } = await listener.start(scratchState(), INSTANCE, {
+    heartbeatMs: 25,
+  })
+  try {
+    await take("architect")
+    listener.hide("ses_other")
+    listener.give("architect", { session: "ses_other", instance: "other-process" })
+    await listener.heartbeats()
+    await listener.heartbeats()
+    expect(ofArchitect(notices)).toEqual([
+      expect.stringContaining(lostRoleText("architect", UNNAMED_HOLDER)),
+    ])
+    expect(session.role()).toBe("none")
+    expect(listener.holders()).toEqual({ architect: "other-process" })
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("the agent is told of no loss where it takes the role back just after a heartbeat is refused it", async () => {
+  const listener = roleListener("ses_current")
+  let onRefusal = async (): Promise<void> => undefined
+  const { session, notices, take } = await listener.start(scratchState(), INSTANCE, {
+    heartbeatMs: 25,
+    client: {
+      ...listener.client,
+      setRole: async (input) => {
+        const answer = await listener.client.setRole(input)
+        if (!answer.claimed) await onRefusal()
+        return answer
+      },
+    },
+  })
+  try {
+    await take("architect")
+    const asked = listener.cutAt("ask", "architect")
+    const again = take("architect")
+    again.catch(() => undefined)
+    await Promise.race([asked, again])
+    const takenBack = Promise.withResolvers<void>()
+    onRefusal = async () => {
+      listener.lapse("other-process")
+      const granted = listener.cutAt("answer", "architect")
+      listener.resume()
+      await granted
+      takenBack.resolve()
+    }
+    listener.give("architect", { session: "ses_other", instance: "other-process" })
+    await takenBack.promise
+    await listener.heartbeats()
+    listener.resume()
+    await again
+    await listener.heartbeats()
+    expect(ofArchitect(notices)).toEqual([])
+    expect(session.role()).toBe("held")
+    expect(listener.holders()).toEqual({ architect: INSTANCE })
+  } finally {
+    listener.endCuts()
+    await session.shutdown()
+  }
+})
 
 test("the agent is told once of a role that another session took before the process started", async () => {
   const stateDirectory = scratchState()
@@ -1655,6 +1738,7 @@ test("a refused claim naming a third session holder drops the predecessor's reco
       setRoles.push(input)
       return { claimed: false, holder: "ses_other" }
     },
+    getRole: async (role) => ({ role, holder: "ses_other", last_seen: 1, state: "live" }),
   })
   const session = await startChannelSession(
     sessionOptions(identity, stateDirectory, { client, heartbeatMs: 25 }),

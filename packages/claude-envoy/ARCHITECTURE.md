@@ -52,6 +52,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Before the request and again once the listener has granted the role, `checkMove` asks whether the session is still the one that asked, is not stopping and has no other role from Legion.
   Where the second look or a save fails, the session keeps the role it had, `envoy_role_set` answers with the failure, and the granted role goes on the list of roles to give back, under the session id that asked for it.
   Where the session holds that role under its present session id, only the claim under the older id is given back.
+  Where the listener has left the role under the older id to another process that runs that session, nothing is given back.
   The note of the request goes only once that list is saved.
   So where that save fails too, and in a stop, which saves nothing, the next process still knows of the role.
 
@@ -66,8 +67,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - A role is lost only where another session holds it: a heartbeat or a start then drops the role with its record and tells the agent once which session that is (`loseRole`).
   A refusal that names the session itself is no loss.
-  On any other refusal the process asks the listener who holds the role (`claimHeldRole`).
-  This session made the claim, under an id from before a `/clear`, where that holder is the one of the refusal and the claim carries the client instance id of this process, or at a start that of the process that wrote the record.
+  A refusal that names no holder is a loss at once, since the listener hides that session from a lookup too.
+  On any other refusal the process asks the listener who holds the role (`claimHeldRole`) and goes by that answer, since the role can have moved since the refusal.
+  So it is no loss where the agent's own tool has taken the role back in between.
+  This session made the claim, under an id from before a `/clear`, where the claim carries the client instance id of this process, or at a start that of the process that wrote the record.
   A claim that carries no client instance id is another session's.
   The claim does not say which process has the older id now, since another terminal can have resumed that session.
   So the process asks for the role once more with the older id as its predecessor, and the listener decides by the registration of that id (`roleSupersessionVerdict` in `packages/envoy/cmd/listener/role_holder.go`).
