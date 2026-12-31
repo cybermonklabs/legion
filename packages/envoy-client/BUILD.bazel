@@ -44,6 +44,7 @@ _RUNTIME_READS = {
         "test/ci-results-stack.ts",
         "test/dispatch-cli-live.ts",
     ]),
+    "README.md": "src/__tests__/native-session-readme.test.ts",
     "scripts/build-dispatch-cli.sh": "src/__tests__/dispatch-cli.test.ts",
     "src/__tests__/fixtures/command-surface.json": "src/__tests__/dispatch-command-surface.test.ts",
     "src/process-exit.ts": "src/__tests__/process-exit.test.ts",
@@ -168,6 +169,8 @@ _NATIVE_HUB = [
 
 _NATIVE_HUB_LIVE = ["src/__tests__/native-roles-hub.test.ts"]
 
+_NATIVE_SESSION_HUB_LIVE = ["src/__tests__/native-session-hub.test.ts"]
+
 _NATIVE_ROLE_FAULTS = ["src/__tests__/native-role-mail-runs.test.ts"]
 
 _NATIVE_ROLE_ORDERS = ["src/__tests__/native-role-orders.test.ts"]
@@ -176,11 +179,14 @@ _NATIVE_ROLE_ORDERS_LATER_STARTS = ["src/__tests__/native-role-orders-later-star
 
 _NATIVE_ROLE_CASES = glob(["src/__tests__/native-role-cases*.test.ts"])
 
-_NATIVE_SESSION = glob(["src/__tests__/native-session*.test.ts"])
+_NATIVE_SESSION = glob(
+    ["src/__tests__/native-session*.test.ts"],
+    exclude = _NATIVE_SESSION_HUB_LIVE,
+)
 
 _NATIVE_ROLES = glob(
     ["src/__tests__/native-*.test.ts"],
-    exclude = _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_SESSION,
+    exclude = _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_SESSION_HUB_LIVE + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_SESSION,
 )
 
 _DISPATCH_SUBCOMMANDS = [
@@ -230,7 +236,7 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_SESSION + _NATIVE_ROLES + _NATIVE_HUB + _NATIVE_HUB_LIVE + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_SESSION + _NATIVE_ROLES + _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_SESSION_HUB_LIVE + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
@@ -261,6 +267,23 @@ envoy_bun_test(
         "--timeout",
         "45000",
     ] + _NATIVE_HUB_LIVE,
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA,
+    env = {"LEGION_E2E": "1"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+    tools = ["nats_servers"],
+)
+
+envoy_bun_test(
+    name = "bun_test_native_session_hub",
+    size = "small",
+    srcs = _NATIVE_SESSION_HUB_LIVE,
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + _NATIVE_SESSION_HUB_LIVE,
     candidates = _TEST_SUPPORT,
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},

@@ -728,6 +728,51 @@ The session subscribes to orders once its host takes them, so that whoever asks 
 An order comes with a `reply` only where its reply subject is one that the session's grant lets it publish on, since the server's refusal would be read as a word on the session's rights.
 A frame or a reply that cannot go out now is dropped and its call says so, since the client would otherwise keep it and send an old picture later.
 
+### What a host relies on
+
+`SessionMailHost` (`host.ts`) is all that the library asks of a host, and `SessionMail` (`mail-options.ts`) is all that a host can ask of the library.
+
+| From | To | What crosses the boundary |
+| --- | --- | --- |
+| Host | Library | What it has saved (`SessionMailOptions`), its changes of topics, the roles that it wants, the end, and one answer for each item that it was given |
+| Library | Host | `give` with one message, one gap or one message that cannot be read, `save` with news of the list, `wholeList` with a question for its topics, and notices in `tell` and `tellSession` |
+| Library | Service | The calls `list`, `mail`, `receipt`, `refuse` and `heartbeat`, each under the context of the connection's rights |
+| Service | Library | Each answer on the inbox of that context, and each stored copy on the session's live name |
+
+The host saves three things, and each of them is one write:
+
+- A message that it has handled goes to disk by its `message_id`, with the newest `status().listConfirmedAt`, before the host answers `handled`.
+
+- The news of a `save` goes to disk whole, before its promise resolves.
+
+- A change of a topic goes to disk before `change` hears of it, and it stays there until the `answered` of a `save` names it.
+
+A start has one order:
+
+1. The host gives back what it has saved.
+
+2. The first list goes out with each change that has no answer yet, and `ready` resolves once that list is stored.
+
+3. The first page is read after that, from the place that the service has for the session.
+
+4. Receipts go out after that page.
+
+A connection that takes the place of a lost one begins with the page, and one under other rights begins with the list.
+
+This is what the library promises about one message:
+
+| When | What the host can count on |
+| --- | --- |
+| While the program runs | The message comes once and in the order of the mailbox, also over a lost server and a change of rights |
+| The host has answered `not-now` | It comes again, after five seconds at the earliest |
+| The program starts again | It comes again if the service has not taken its receipt, so the host looks for its `message_id` in the record and answers `handled-before` |
+| New rights bring a message that the old ones hid | It comes late, after newer ones |
+| The message cannot be read | It comes as `unreadable`, without its content |
+| Mail can be missing | A `gap` says so, and it comes again until the host has answered that it is handled |
+
+At most 16 messages of the session are open at the host, and the next one waits for an answer.
+`bun_test_native_session_hub` plays the start, the loss of a server, new rights, the topics and the end against three pinned NATS servers, with the rights of a session's own login.
+
 ## Decisions
 
 - The `dispatch` command derives its commands and flags from the Dispatch tool specs in `@legion/contracts`.
