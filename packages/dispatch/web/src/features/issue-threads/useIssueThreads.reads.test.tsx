@@ -1503,11 +1503,12 @@ test.each(["comment", "message", "ask"] as const)(
 test("a row far from the screen is held as a line of its subject until it comes near, a row on the screen stays drawn, a row that goes far is held again at its drawn height, the newest row is always drawn, and a row keeps its element while it is held and drawn", async () => {
   const control = installIntersectionObserver();
   const measure = Element.prototype.getBoundingClientRect;
+  let onScreen = "reply:far-21";
   Element.prototype.getBoundingClientRect = function (this: Element) {
     if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 600);
     const row = this.getAttribute("data-inbox-row");
     if (row === null) return measure.call(this);
-    return new DOMRect(0, row === "reply:far-21" ? 100 : 1_000, 800, 73);
+    return new DOMRect(0, row === onScreen ? 100 : 1_000, 800, 73);
   };
   try {
     const threads = Array.from({ length: 30 }, (_, index) =>
@@ -1550,6 +1551,7 @@ test("a row far from the screen is held as a line of its subject until it comes 
     const scroller = document.querySelector("[data-issue-threads-scroller]");
     if (scroller === null) throw new Error("the list has no scroller");
     const drawnRow = rowOf("far-1");
+    onScreen = "";
     act(() => {
       control.away(rowOf("far-0"), 5, scroller);
       control.away(rowOf("far-1"), 5, scroller);
@@ -1634,6 +1636,65 @@ test("a held row stays in the accessibility tree, a held row that takes the focu
     await waitFor(() => expect(heldRows()).toContain("reply:far-2"));
     expect(heldRows(), "the row that holds the focus").not.toContain("reply:far-1");
     expect(document.activeElement).toBe(focused);
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    control.restore();
+  }
+});
+
+test("a row that is on the screen again before the list drew it as gone far stays drawn", async () => {
+  const control = installIntersectionObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  let onScreen = "";
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 600);
+    const row = this.getAttribute("data-inbox-row");
+    if (row === null) return measure.call(this);
+    return new DOMRect(0, row === onScreen ? 100 : 1_000, 800, 73);
+  };
+  try {
+    drawThreadsTab(30);
+    await waitFor(() => expect(heldRows()).toHaveLength(10));
+    const scroller = document.querySelector("[data-issue-threads-scroller]");
+    if (scroller === null) throw new Error("the list has no scroller");
+    act(() => {
+      control.away(threadsRow("far-1"), 5, scroller);
+      control.away(threadsRow("far-2"), 5, scroller);
+      onScreen = "reply:far-1";
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(heldRows(), "the row that stayed far").toContain("reply:far-2");
+    expect(heldRows(), "the row on the screen again").not.toContain("reply:far-1");
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    control.restore();
+  }
+});
+
+test("Home draws a row that was put away before the next frame, also when the observer reports the row near before the scroll event", async () => {
+  const control = installIntersectionObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  let scrolled = 2_000;
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 600);
+    if (!this.hasAttribute("data-inbox-row")) return measure.call(this);
+    const index = [...(this.parentElement?.children ?? [])].indexOf(this);
+    return new DOMRect(0, index * 73 - scrolled, 800, 73);
+  };
+  try {
+    drawThreadsTab(30);
+    await waitFor(() => expect(heldRows()).toHaveLength(7));
+    const scroller = document.querySelector("[data-issue-threads-scroller]");
+    if (scroller === null) throw new Error("the list has no scroller");
+    const second = threadsRow("far-1");
+    act(() => control.away(second, 5, scroller));
+    expect(heldRows(), "the row that was put away").toContain("reply:far-1");
+    act(() => {
+      scrolled = 0;
+      control.show(second);
+      scroller.dispatchEvent(new Event("scroll"));
+      expect(heldRows(), "the row in the frame after the jump").not.toContain("reply:far-1");
+    });
   } finally {
     Element.prototype.getBoundingClientRect = measure;
     control.restore();
