@@ -36,7 +36,7 @@ _BY_SERVICE = {
 }
 
 # keep
-_READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
+_READS_REST_ON = ["TestReviewProbeASwapBetweenTheReadAndTheFirstTryLeavesNoRow"]
 
 # keep
 _TABLE_CLASSES = [
