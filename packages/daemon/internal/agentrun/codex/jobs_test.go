@@ -339,8 +339,10 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 		"a script left it running, and a later one worked on":                           {[]string{starting, answer("37.000", "call_1s", cellEnds), script("38.000", "call_2", `await tools.exec_command({cmd: "ls"});`), end, answer("40.700", "call_2", cellEnds)}, over, true},
 		"a script left it running, and an earlier one that ran on ended after it":       {[]string{earlier, answer("35.000", "call_0", cellRuns), starting, answer("37.000", "call_1s", cellEnds), waiting, end, answer("40.700", "call_2", cellEnds)}, over, true},
 		"it ran on, and an earlier script that ran on ended after it":                   {[]string{earlier, answer("35.000", "call_0", cellRuns), starts, first, waiting, end, answer("40.700", "call_2", cellEnds)}, over, true},
-		"a script collected the output":                                                 {[]string{starts, first, scripted, end, answer("40.700", "call_2", cellEnds)}, over, false},
-		"a script asked before its end":                                                 {[]string{starts, first, scripted, answer("39.000", "call_2", cellEnds), end}, over, true},
+		"a script collected the output":                                                 {[]string{starts, first, scripted, end, answer("40.700", "call_2", cell("MARK42e1\n"))}, over, false},
+		"a script asked before its end, and does not show it":                           {[]string{starts, first, scripted, end, answer("40.700", "call_2", cellEnds)}, over, true},
+		"a script asked before its end, and says that it runs":                          {[]string{starts, first, scripted, end, answer("40.700", "call_2", cell("running"))}, over, true},
+		"a script asked and answered before its end":                                    {[]string{starts, first, scripted, answer("39.000", "call_2", cellEnds), end}, over, true},
 
 		"a stored script collected the output":                        {[]string{starts, first, stored, end, answer("40.700", "call_2", cell("MARK42e1\n"))}, over, false},
 		"a stored script asked after its end":                         {[]string{starts, first, end, script("41.000", "call_2", `await eval(load("poll"))(45447);`), answer("41.010", "call_2", cell("exit code 0"))}, over, false},
