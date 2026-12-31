@@ -5,19 +5,21 @@ import { act, type RenderResult, render, waitFor, within } from "@testing-librar
 
 import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { noAnswer } from "../../__tests__/kept-page";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { ExternalLink } from "../../api/types";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 
 function renderLink(link: ExternalLink) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={queryClient}>
       <GitHubLink link={link} />
     </QueryClientProvider>
   );
-  return { ...view, q: within(view.container) };
+  return { ...view, q: within(view.container), queryClient };
 }
 
 const json = (body: unknown) =>
@@ -52,6 +54,32 @@ for (const { value, address } of GITHUB_ADDRESSES) {
     }
   });
 }
+
+test("a link keeps its title and state when a later read gets no answer, and gives them up once GitHub refuses it", async () => {
+  const url = "https://github.com/owner/repository/issues/7";
+  const githubRest = spyOn(api, "githubRest").mockResolvedValue(
+    json({ state: "open", title: "Ship the header" })
+  );
+  const view = renderLink({ kind: "github_issue", url });
+  const readAgain = (error: Error) => {
+    githubRest.mockRejectedValue(error);
+    return act(() => view.queryClient.invalidateQueries({ queryKey: ["github-link", url] }));
+  };
+  const drawn = () => view.q.getByRole("link").textContent;
+  try {
+    await view.q.findByText("Ship the header");
+    await readAgain(noAnswer());
+    expect(view.queryClient.getQueryState(["github-link", url])?.status).toBe("error");
+    expect(drawn()).toBe("#7Ship the headeropen");
+    await readAgain(new ApiError(404, { error: "Not Found" }));
+    expect(drawn()).toBe("#7owner/repository");
+    await readAgain(noAnswer());
+    expect(drawn()).toBe("#7owner/repository");
+  } finally {
+    view.unmount();
+    githubRest.mockRestore();
+  }
+});
 
 test("a pull request whose checks could not be read says so beside its title and state", async () => {
   const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {

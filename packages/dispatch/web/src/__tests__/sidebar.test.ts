@@ -6,7 +6,7 @@ import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import { issueQuery, myInboxCountQuery, whoAmIQuery } from "../api/queries";
+import { issueQuery, myInboxCountQuery, projectsQuery, whoAmIQuery } from "../api/queries";
 import type {
   CredentialPendingRow,
   IssueSummary,
@@ -17,6 +17,7 @@ import type {
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
+import { noAnswer, refusal } from "./kept-page";
 
 function WorkspaceSidebar(props: ComponentProps<typeof Sidebar>) {
   const workspace = useAgentWorkspace(props.user.login, false);
@@ -440,6 +441,40 @@ test("sidebar keeps its hide control available while navigation loads", async ()
     listProjects.mockRestore();
   }
 });
+
+test.each([
+  ["pinned issues", "listIssues", ["issues", "pinned"]],
+  ["projects", "listProjects", projectsQuery().queryKey],
+] as const)(
+  "the navigation stays when a later read of its %s gets no answer, and goes when Dispatch refuses it",
+  async (_what, method, queryKey) => {
+    const sidebar = renderSidebar();
+    const readAgain = () => act(() => sidebar.queryClient.invalidateQueries({ queryKey }));
+
+    try {
+      const project = await screen.findByRole("link", { name: /CORE.*Core/ });
+      const pinned = screen.getByRole("link", { name: /CORE-1.*Pinned work/ });
+      act(() => project.focus());
+      sidebar[method].mockRejectedValue(noAnswer());
+      await readAgain();
+      expect(sidebar.queryClient.getQueryState(queryKey)?.status).toBe("error");
+      expect(pinned).toBeInTheDocument();
+      expect(project).toHaveFocus();
+      expect(screen.queryByText("Could not load navigation.")).not.toBeInTheDocument();
+
+      sidebar[method].mockRejectedValue(refusal());
+      await readAgain();
+      expect(screen.getByText("Could not load navigation.")).toBeInTheDocument();
+      expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+    } finally {
+      sidebar.view.unmount();
+      sidebar.getCredentialPending.mockRestore();
+      sidebar.getIssue.mockRestore();
+      sidebar.listIssues.mockRestore();
+      sidebar.listProjects.mockRestore();
+    }
+  }
+);
 
 test("the rail's Priorities entry opens the page and counts both faults as one number", async () => {
   const sidebar = renderSidebar(OFF_INBOX, undefined, summary(5, 7));

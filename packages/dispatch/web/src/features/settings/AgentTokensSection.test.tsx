@@ -31,6 +31,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
+import { meQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { endPressOnLeaving } from "../../components/focus-place";
@@ -2421,6 +2422,34 @@ test("Revoke it and mint another, pressed twice with no network, revokes the tok
   }
 });
 
+test.each([
+  ["still send", "gets no answer", noAnswer, { minted: 3, revoked: 1 }],
+  ["send nothing", "is refused", refusal, { minted: 1, revoked: 0 }],
+] as const)(
+  "Create token and the replacement of a lost token %s when a later read of the reader's rights %s",
+  async (_send, _read, error, sent) => {
+    const user = userEvent.setup();
+    const page = await mintLostWith(user, [madeAt("lost", "reviewer", 60_000), token], [true]);
+    const getMe = spyOn(api, "getMe").mockRejectedValue(error());
+    try {
+      const replace = await screen.findByRole("button", { name: "Revoke it and mint another" });
+      await act(() => page.queryClient.invalidateQueries({ queryKey: meQuery().queryKey }));
+      expect(getMe).toHaveBeenCalled();
+      await user.click(replace);
+      await afterFrameAndTasks();
+      await pressNewToken(user, "planner");
+      await afterFrameAndTasks();
+      expect({
+        minted: page.createAgentToken.mock.calls.length,
+        revoked: page.revokeAgentToken.mock.calls.length,
+      }).toEqual(sent);
+    } finally {
+      page.restore();
+      getMe.mockRestore();
+    }
+  }
+);
+
 test("leaving Settings during the replacement's project read starts neither write", async () => {
   const original = { ...madeAt("lost", "reviewer", 60_000), projects: ["CORE"] };
   const requested = Promise.withResolvers<void>();
@@ -3038,7 +3067,7 @@ test.each([
       expect(offers).toHaveLength(made.length);
       for (const offer of offers)
         await waitFor(() => expect(offer).not.toHaveAttribute("aria-disabled"));
-      answerMe(() => Response.json({ code: "INTERNAL", error: "not now" }, { status: 500 }));
+      answerMe(() => Response.json({ code: "FORBIDDEN", error: "not you" }, { status: 403 }));
       await act(() => page.queryClient.refetchQueries({ queryKey: ["me"] }));
       const refusal = await screen.findByRole("alert");
       expect(refusal.querySelector("p")).toHaveTextContent(message);

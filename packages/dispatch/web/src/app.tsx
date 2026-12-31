@@ -31,7 +31,7 @@ import { ApiError, api, isNoIdentity, isReadRefusal, isUnauthorized } from "./ap
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
-import { readFailed } from "./api/page-error";
+import { readFailed, usePageRead } from "./api/page-error";
 import { readWhoAmI, type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askAfterSignInNews, removeReaderReads, signInToldAt } from "./api/query-client";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
@@ -1270,14 +1270,14 @@ function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
   useEffect(() => {
     writesOf(queryClient).resume(login);
   }, [login, queryClient]);
-  const githubAccount = useQuery(githubAccountQuery(user.principal_key));
+  const accountQuery = githubAccountQuery(user.principal_key);
+  const githubAccount = useQuery(accountQuery);
+  const { replaced: accountUnread } = usePageRead(accountQuery.queryKey, githubAccount);
   useGitHubAccountSharing(user.principal_key, githubAccount.data);
   setGitHubSnippetReader(
     login,
     user.principal_key ?? "",
-    user.principal_key === undefined || githubAccount.isError
-      ? null
-      : (githubAccount.data ?? "pending")
+    user.principal_key === undefined || accountUnread ? null : (githubAccount.data ?? "pending")
   );
   useEventFeed();
   return (

@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { api, isFinalGitHubProxyError } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { GITHUB } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -151,10 +152,11 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const href = safeExternalHref(link.url);
   const address = parseGitHubAddress(link.url);
   const isPullRequest = address?.kind === "pull";
+  const referenceKey = ["github-link", link.url];
   const githubReference = useQuery({
     ...GITHUB,
     enabled: address !== undefined,
-    queryKey: ["github-link", link.url],
+    queryKey: referenceKey,
     queryFn: async () => {
       const response = await api.githubRest(
         `repos/${address?.owner}/${address?.name}/${isPullRequest ? "pulls" : "issues"}/${address?.number}`
@@ -163,6 +165,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     },
     retry: false,
   });
+  const referenceRead = usePageRead(referenceKey, githubReference);
   const headSHA = isPullRequest ? githubReference.data?.head?.sha : undefined;
   const checks = useQuery({
     ...GITHUB,
@@ -226,8 +229,8 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   }
   const repository = `${address.owner}/${address.name}`;
   const number = `#${address.number}`;
-  const reference = githubReference.isError ? undefined : githubReference.data;
-  const unavailable = reference === undefined && isFinalGitHubProxyError(githubReference.error);
+  const unavailable = isFinalGitHubProxyError(githubReference.error);
+  const reference = referenceRead.replaced || unavailable ? undefined : githubReference.data;
   const state =
     reference === undefined
       ? undefined

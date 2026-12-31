@@ -99,7 +99,7 @@ Each concern goes through one module (paths under `web/src/`):
   The first refusal stands until an answer, except that an older server's word that it has no such route yet gives way to a later refusal, within one retried read as between reads.
   `api/access-rule.test.ts` holds the states over random sequences of reads, and `components/PageError.test.tsx` where the focus goes.
   Outside the rule are the places that give way to their error at any failed read:
-  the delivery settings form, the margin's comments, the requirement coverage on the old Spec tab, the list of people, the collaborators, the subscribers of an issue, a document or a question, the broadcasts, the Verification tab, a plan's tasks on the Plan tab, a document's reviews, a deleted document, related items, a pull request's checks, a component's children, a priority's history, a handoff in a conversation, an agent's card on the Agents page and the sidebar.
+  the delivery settings form, the margin's comments, the requirement coverage on the old Spec tab, the list of people, the collaborators, the subscribers of an issue, a document or a question, the broadcasts, the Verification tab, a plan's tasks on the Plan tab, a document's reviews, a deleted document, related items, a pull request's checks, a component's children, a priority's history, a handoff in a conversation and an agent's card on the Agents page.
   So is a read that only adds to a page, which keeps its data silently (`standsFailed` in `features/refs/reference-target.ts`).
   The lists of the old issue page's Threads tab keep what they have loaded at any failed read, a refusal too, under one line with Retry: a reader who loses the issue loses the page at the issue's own read.
 

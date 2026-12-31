@@ -136,6 +136,8 @@ export function AgentTokensSection(): ReactNode {
   const tokens = useQuery({ queryKey: agentTokensQueryKey, queryFn: () => api.listAgentTokens() });
   const tokensRead = usePageRead(agentTokensQueryKey, tokens);
   const me = useQuery(meQuery());
+  const rights = usePageRead(meQuery().queryKey, me);
+  const caller = rights.replaced ? undefined : me.data;
   const projects = useQuery(projectsQuery());
   const projectKeys = projects.data?.map(({ key }) => key);
   const limited = me.data?.member_kind === "restricted";
@@ -223,7 +225,7 @@ export function AgentTokensSection(): ReactNode {
   /** Every token the page lists now, read at a press. */
   const listedIds = () => (tokens.data ?? []).map((token) => token.id);
   const mint = ({ expiresAt, name, projects, scopes }: NewTokenInput) => {
-    if (!me.isSuccess || (limited && projects.length === 0)) return;
+    if (caller === undefined || (limited && projects.length === 0)) return;
     createToken.mutate({
       before: listedIds(),
       expiresAt: expiresAt.toISOString(),
@@ -310,7 +312,7 @@ export function AgentTokensSection(): ReactNode {
     createToken.isPending ||
     me.isPending ||
     (needsProjectRead && readOut(projects));
-  const replaceRefused = readFailed(me) ? CALLER_UNREAD : undefined;
+  const replaceRefused = rights.replaced ? CALLER_UNREAD : undefined;
   const copyToken = () => {
     if (shownToken === undefined) {
       return;
@@ -337,7 +339,7 @@ export function AgentTokensSection(): ReactNode {
   };
   if (tokensRead.replaced && editing !== undefined) setEditing(undefined);
   const edited = tokens.data?.find((token) => token.id === editing);
-  const callerRefusal = readFailed(me)
+  const callerRefusal = rights.replaced
     ? {
         message: CALLER_UNREAD,
         onRetry: () => void me.refetch(),
@@ -589,7 +591,7 @@ export function AgentTokensSection(): ReactNode {
 
       {newTokenOpen ? (
         <NewTokenDialog
-          callerPending={!me.isSuccess}
+          callerPending={caller === undefined}
           limited={limited}
           minting={createToken.isPending}
           offered={mintScopes}

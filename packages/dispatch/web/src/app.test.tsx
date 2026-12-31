@@ -8,12 +8,14 @@ import { realClock, settle, tick } from "./__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "./__tests__/frames";
 import { graphNode } from "./__tests__/graph-fixture";
 import { heldSession } from "./__tests__/held-session";
+import { noAnswer, refusal } from "./__tests__/kept-page";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
 import { answerIssuePatches } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
+import { githubAccountQuery } from "./api/github-account";
 import { liveSocketFor } from "./api/live-socket";
 import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
@@ -27,6 +29,7 @@ import "./features/project/ProjectPage";
 import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
+import { drawGitHubSnippets } from "./features/refs/github-snippets";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
 import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
@@ -210,6 +213,50 @@ test("a sign-in from another tab drops every write of the person before, stops i
     realClock();
     otherTab.close();
     app.teardown();
+  }
+});
+
+test("the lines drawn for a GitHub link stay when a later read of the reader's GitHub account gets no answer, and go when Dispatch refuses it", async () => {
+  const getAccount = spyOn(api, "getGitHubAccount").mockResolvedValue({
+    connection_generation: "1",
+    github_login: "alice-gh",
+    github_user_id: "42",
+    state: "connected",
+  });
+  const getSnippet = spyOn(api, "getGitHubSnippet").mockResolvedValue({
+    metadata: { deadline: Date.now() + 60_000, repositoryId: "30" },
+    snippet: { commit: "a".repeat(40), lines: ["the first line"], path: "guide.txt" },
+  });
+  const user = {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+    principal_key: "alice-key",
+  } as const;
+  const app = renderApp({ whoAmI: async () => user });
+  const { queryKey } = githubAccountQuery(user.principal_key);
+  const readAgain = (error: Error) => {
+    getAccount.mockRejectedValue(error);
+    return act(() => app.queryClient.invalidateQueries({ queryKey }));
+  };
+  const text = document.createElement("div");
+  text.innerHTML = '<p><a href="https://github.com/acme/widgets/blob/main/guide.txt#L1"></a></p>';
+  document.body.append(text);
+  try {
+    await waitFor(() => expect(app.queryClient.getQueryData(queryKey)).toBeDefined());
+    const stop = drawGitHubSnippets(text);
+    const lines = await within(text).findByText("the first line");
+    await readAgain(noAnswer());
+    expect(app.queryClient.getQueryState(queryKey)?.status).toBe("error");
+    expect(lines.isConnected).toBe(true);
+    await readAgain(refusal());
+    expect(lines.isConnected).toBe(false);
+    stop();
+  } finally {
+    text.remove();
+    app.teardown();
+    getAccount.mockRestore();
+    getSnippet.mockRestore();
   }
 });
 
