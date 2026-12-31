@@ -253,9 +253,9 @@ pub struct Store {
     pub facts: Facts,
     /// The files of records that were refused when the store was opened, with the reason.
     pub refused: Vec<Error>,
-    /// Of those that are damaged the one that was written or used last: when that was, in milliseconds since 1970, and its
-    /// path. Nobody knows of which units it had a record. One that another version wrote is not damaged.
-    pub damaged: Option<(u64, String)>,
+    /// Of those, damaged or of another version, the one that was written or used last: when that was, in milliseconds since
+    /// 1970, and what is so of it, in words. Nobody knows of which units it had a record.
+    pub unread: Option<(u64, String)>,
     /// The file of the stamps where the host named one ([`Store::keep_stamps_in`]); else `stamps` in the store.
     stamps_in: Option<PathBuf>,
     /// Whether the records of other versions were taken in too ([`Store::meet`]).
@@ -320,7 +320,7 @@ impl Store {
             runs: Cell::default(),
             facts: Facts::default(),
             refused: Vec::new(),
-            damaged: None,
+            unread: None,
             stamps_in: None,
             took_others: false,
         };
@@ -353,7 +353,7 @@ impl Store {
         self.runs.set(None);
         self.stamps_in = None;
         self.refused.clear();
-        self.damaged = None;
+        self.unread = None;
         self.is_passed = false;
         self.refresh()
     }
@@ -562,11 +562,15 @@ impl Store {
                 if self.serves(&one.file.maker) { self.take(one) } else { self.waiting.push(one) }
             }
             Err(refused) => {
-                if refused.is_damaged {
-                    let at = fs::metadata(&path).and_then(|there| there.modified());
-                    let of = (millis(at.unwrap_or_else(|_| SystemTime::now())), path.display().to_string());
-                    self.damaged = self.damaged.take().max(Some(of));
-                }
+                // A whole file that another version wrote can have the latest record of a unit as well as a damaged one can
+                // (contract, case 52): an engine of a newer form of records, on the same store.
+                let what = match refused.is_damaged {
+                    true => format!("{} is damaged", path.display()),
+                    false => format!("{} is of another version of the engine", path.display()),
+                };
+                let at = fs::metadata(&path).and_then(|there| there.modified());
+                let of = (millis(at.unwrap_or_else(|_| SystemTime::now())), what);
+                self.unread = self.unread.take().max(Some(of));
                 self.refuse(Error::new(format!("{}: {}", path.display(), refused.why)));
             }
         }
@@ -618,6 +622,16 @@ impl Store {
     /// The outputs of this unit in the records of other versions that were not taken in.
     pub fn waiting(&self, unit: &str) -> Vec<BTreeMap<String, Kept>> {
         self.waiting.iter().flat_map(|one| one.file.outputs(unit)).collect()
+    }
+
+    /// Shows the outputs of each record that there is, of whichever version, with its unit.
+    pub fn each_output(&self, mut show: impl FnMut(&str, &BTreeMap<String, Kept>)) {
+        for (unit, all) in &self.records {
+            all.iter().for_each(|record| show(unit, &record.outputs));
+        }
+        for one in &self.waiting {
+            one.file.all_outputs().iter().for_each(|(unit, outputs)| show(unit, outputs));
+        }
     }
 
     /// The questions that the run of the one record asked itself and the other record does not have.
@@ -1411,7 +1425,7 @@ impl Store {
             }
         }
         self.refused.clear();
-        self.damaged = None;
+        self.unread = None;
         Ok(())
     }
 
@@ -1827,14 +1841,14 @@ fn places_of<'r>(record: &'r Record) -> HashMap<At<'r>, (&'r str, bool)> {
 
 /// Takes those of these records of a unit from the ones that go that alone say what a result left in a project.
 ///
-/// Where a result is put back, the engine takes away what others left. It knows that from their records alone, whether they are
-/// complete or not, and only what is as one of them had it goes: a file at a place where this result has nothing, and a
-/// directory at the place of an output that is none in this result, without which it could not be put back at all. Any other
-/// directory stays. So a record stays where one of those that stay would need to know what it left, and none of them has the
-/// same content there. One that stays by this counts with the others then, so this goes on until none is found. Where all
-/// results of a unit have files at the same places, whichever is put back writes over the other one, and none stays by this.
-/// Where none of a unit would stay, as where each of its runs may miss something, the newest does: the next run can have other
-/// places.
+/// Where a result is put back, the engine takes away what others left, or says that it was left, so that nobody is kept who looks
+/// there. It knows that from their records alone, whether they are complete or not, and only of what is as one of them had it: a file
+/// or a directory at a place where this result has nothing, and a directory at the place of an output that is none in this result,
+/// without which it could not be put back at all. So a record stays where one of those that stay would need to know what it left,
+/// and none of them has the same content there. One that stays by this counts with the others then, so this goes on until none is
+/// found. Where all results of a unit have files at the same places, whichever is put back writes over the other one, and none
+/// stays by this. Where none of a unit would stay, as where each of its runs may miss something, the newest does: the next run can
+/// have other places.
 ///
 /// Two cases are left, both with a file or a directory in one project whose record went, and a result with other places that
 /// another project made after that: all records of the unit went, since nobody used one for so long, or all had the same places
@@ -1858,9 +1872,8 @@ fn keep_who_left_something(all: &[Rc<Record>], goes: &mut HashSet<String>) {
                 }
             }
         }
-        let is_needed = |at: &At, is_dir: bool| match is_dir {
-            true => count == 0 || no_dirs.contains(at),
-            false => there.get(at).is_none_or(|records| *records < count),
+        let is_needed = |at: &At, is_dir: bool| {
+            is_dir && no_dirs.contains(at) || there.get(at).is_none_or(|records| *records < count)
         };
         let says_alone = |(name, places): &&(&str, HashMap<At, (&str, bool)>)| {
             let says = |(at, (content, is_dir)): (&At, &(&str, bool))| {
@@ -1894,7 +1907,7 @@ fn leaves_something(all: &[Rc<Record>], goes: &HashSet<String>, go: &[Ranked]) -
     go.iter().any(|(_, record)| {
         let own = places_of(record);
         let needs = |at: &At, is_dir: bool| match own.get(at) {
-            None => !is_dir,
+            None => true,
             Some((_, has_dir)) => is_dir && !has_dir,
         };
         open.iter().any(|((at, is_dir), since)| *since <= record.at_ms && needs(at, *is_dir))

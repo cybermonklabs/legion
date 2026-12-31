@@ -7,8 +7,10 @@
 pub const COMMIT: &str = env!("INCREMENTAL_COMMIT");
 
 pub mod accept;
+mod alone;
 pub mod apart;
 pub mod aside;
+pub mod back;
 pub mod clock;
 pub mod decide;
 pub mod drive;
@@ -19,6 +21,7 @@ pub mod foreseen;
 pub mod hidden;
 pub mod host;
 pub mod kit;
+pub mod left;
 pub mod load;
 pub mod makers;
 pub mod memory;
@@ -30,7 +33,6 @@ pub mod profile;
 pub mod races;
 pub mod reads;
 pub mod reason;
-pub mod recording;
 pub mod say;
 pub mod start;
 pub mod stays;

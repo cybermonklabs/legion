@@ -116,13 +116,6 @@ pub trait Plugin {
     fn starts_next_run(&mut self, _units: &[StartsLater]) -> Result<bool> {
         Ok(false)
     }
-    /// The results of these units may be out of date as the run ends: each read at a path that another unit changed in this
-    /// run, and holds what was there before, or nobody knows which of the two it holds. Nobody had said that the unit reads there,
-    /// or the run had ordered the two. It comes once, with all of them, when the run ends, and not where there are none. True says that the plug-in tells it to whoever has to know. Else
-    /// the engine says one line of them all. The run is no failure by that.
-    fn out_of_date(&mut self, _units: &[OutOfDate]) -> Result<bool> {
-        Ok(false)
-    }
     /// Only a status calls this: a run would put this output of `unit` back, which is not in its place now. `entries` is
     /// what lies there then, each by its path below that place, the place itself by the empty path ([`World::foresee`]). It
     /// comes before anything of a unit behind `unit` is asked, so that a plug-in that lists the output for an answer lists
@@ -155,7 +148,8 @@ pub trait Plugin {
     /// `puts`: [`PutAnswer::Put`], or [`PutAnswer::Refuse`] with its words, where what stands there or beside it is
     /// somebody's that the plug-in keeps, or [`PutAnswer::Leave`]. The engine asks it before anything of the unit is
     /// written, in a run and in a status alike, and only where an output is not as the result has it: a unit whose outputs
-    /// are all in their places asks nothing. One refusal puts nothing of the unit back: it has no result then, and it does
+    /// are all in their places asks nothing. It asks twice where another result left a file that may have to go: before
+    /// that one goes, and before the outputs come. One refusal puts nothing of the unit back: it has no result then, and it does
     /// not run. [`PutAnswer::Put`] says that what stands there may go, a symbolic link too. A plug-in that keeps nothing of
     /// anybody's has no word for these places, which is `None`: each is put back, but nothing is put over a link that stands
     /// where the result has a file or a directory, and the unit runs.
@@ -192,19 +186,6 @@ pub struct StartsLater {
     /// What is known of the change behind that, for whoever says it in words of its own: whether something changed while the unit
     /// ran, after that, or not at all as far as anybody can tell.
     pub news: News,
-}
-
-/// A unit whose result may be out of date as the run ends ([`Plugin::out_of_date`]).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct OutOfDate {
-    /// Its name.
-    pub unit: String,
-    /// A path at which it read, as it asked for it: what has to be declared as an input of the unit.
-    pub path: String,
-    /// A unit that writes there.
-    pub by: String,
-    /// How many more such paths it read.
-    pub more: usize,
 }
 
 /// How a unit ended that nobody had to run.
@@ -825,14 +806,16 @@ impl Drop for Reading {
 }
 
 /// Reads the lines of a program in a thread of its own, each as a message. A `ran` line gets the times of the file systems
-/// of its outputs when it comes ([`Ran::said_at`]), and not when the engine takes it: an output can change in between.
+/// of its outputs when it comes ([`Ran::said_at`]), and not when the engine takes it: an output can change in between. Where the system
+/// gives no more threads, the one message is that.
 pub(crate) fn read_lines<T: DeserializeOwned + Send + 'static>(
     from: impl Read + Send + 'static,
     clock: Arc<Mutex<Option<Clock>>>,
     ran: fn(&mut T) -> Option<&mut Ran<Named>>,
 ) -> Receiver<Result<T>> {
     let (say, said) = channel();
-    std::thread::spawn(move || {
+    let refused = say.clone();
+    let reads = move || {
         for line in BufReader::new(from).split(b'\n') {
             let mut one = line.on("its output").and_then(|line| {
                 let _reading = Reading(profile::clock_ns());
@@ -855,7 +838,10 @@ pub(crate) fn read_lines<T: DeserializeOwned + Send + 'static>(
                 return;
             }
         }
-    });
+    };
+    if let Err(error) = std::thread::Builder::new().spawn(reads).on("the thread that reads its output") {
+        let _ = refused.send(Err(error));
+    }
     said
 }
 

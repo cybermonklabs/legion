@@ -343,6 +343,71 @@ fn cases() -> Vec<Case> {
             .setup(old())
             .change(new()),
         odd("a path below /proc/self/cwd", &["read", "/proc/self/cwd/a"], changed("file a")).setup(old()).change(new()),
+        odd(
+            "its own directory, by the root and then the directory",
+            &["read", "/proc/self/root/proc/self/cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        odd(
+            "its own directory, by the root, twice",
+            &["read", "/proc/self/root/proc/self/root/proc/self/cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        odd(
+            "its own directory, from another directory of /proc",
+            &["read", "/proc/sys/../self/cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        odd(
+            "its own directory, from the descriptors of a process",
+            &["read", "/proc/self/fd/../cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        odd("its own directory, from /dev/fd", &["read", "/dev/fd/../cwd/a"], changed("file a"))
+            .setup(old())
+            .change(new()),
+        odd(
+            "its own directory, from the threads of a process",
+            &["read", "/proc/self/task/../cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        odd("its own directory, from the process itself", &["read", "/proc/self/../self/cwd/a"], changed("file a"))
+            .setup(old())
+            .change(new()),
+        odd("its own directory, from its thread", &["read", "/proc/thread-self/../../cwd/a"], changed("file a"))
+            .setup(old())
+            .change(new()),
+        odd(
+            "its own directory, by the root and then /dev/fd",
+            &["read", "/proc/self/root/dev/fd/../cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        case(
+            "standard input, by the root",
+            &["/bin/sh", "-c", "exec <{d}/a; read x </proc/self/root/dev/stdin; echo $x"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        case(
+            "a descriptor, by the root",
+            &["/bin/sh", "-c", "exec 7<{d}/a; read x </proc/self/root/dev/fd/7; echo $x"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
         case("a path below /dev/fd", &["/bin/sh", "-c", "exec 7<{d}/a; read x </dev/fd/7; echo $x"], changed("file a"))
             .setup(old())
             .change(new()),
@@ -831,6 +896,8 @@ fn watched() -> Vec<(String, i64)> {
 /// Calls that no case can rest on, each with the reason.
 const NOT_TRIED: &[(&str, &str)] = &[
     ("SYS_rt_sigaction", "it brings nothing in, and tests/signals.rs has what comes of it"),
+    ("SYS_exit", "it brings nothing in, and tests/killed.rs has what comes of it"),
+    ("SYS_exit_group", "as exit"),
     ("SYS_faccessat", "the recorder's own test look, so every record is incomplete without it"),
     ("SYS_fork", "only units have use for it, and tests/marks.rs has them"),
     ("SYS_vfork", "as fork"),
@@ -859,7 +926,7 @@ macro_rules! numbers {
 
 const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_access SYS_alarm SYS_bind SYS_capget SYS_capset SYS_chdir SYS_chmod SYS_chown SYS_chroot SYS_clone SYS_clone3 SYS_connect
-    SYS_creat SYS_execve SYS_execveat SYS_faccessat SYS_faccessat2 SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_fcntl
+    SYS_creat SYS_execve SYS_execveat SYS_exit SYS_exit_group SYS_faccessat SYS_faccessat2 SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_fcntl
     SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fsmount SYS_futimesat SYS_getcwd SYS_getdents SYS_getdents64
     SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_ioctl SYS_ioprio_get SYS_kill
     SYS_lchown SYS_lgetxattr SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_llistxattr SYS_lremovexattr SYS_lsetxattr

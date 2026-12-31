@@ -27,15 +27,18 @@
 //!
 //! A unit `needs:<file>:<line>` gives the line to a shell, and the plug-in says before it runs that it needs that file.
 //!
-//! A unit `fails:<line>` gives the line to a shell, and fails where that does.
-//!
 //! With `HAND_OUT` a unit can lose its end: the line of `cut:<line>` ends the process that marks the unit, the plug-in ends that of
 //! `limited:<line>` once the file `started` is there, and `unbuilt:` never gets a process. Each of them failed.
 //!
-//! A word `edits:<file>:<text>` writes that file when the plug-in hears its second request to run, and `edits-soon:` before it says
-//! that the unit of the first one ended.
-//!
 //! With the word `loads` among the units it names `load.sh` as the program that loads the project, and no answer rests on it.
+//!
+//! The program of a unit `start:` can also say, in capitals so that no output holds a path as it stands: `variable:<NAME>`, the
+//! value of that variable as it got it; `environ:<NAME>`, the same as `/proc/self/environ` has it; or `maps`, the path of its
+//! own file as `/proc/self/maps` names it.
+//!
+//! With the word `hands-where` among the units it hands the program of each unit `start:` the variable `WHERE`, the root and
+//! `/x`, and says nothing of it. It learns the root from the link in `/proc/self/fd` of a file of the project that it opened by
+//! its relative path. With `hands-where-cwd` it learns the root by `getcwd`, and with `hands-nowhere` the value is `nowhere`.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -47,16 +50,20 @@ fn mark(word: &str, unit: &str) {
     }
 }
 
+/// The root, as the link in `/proc/self/fd` of a file of the project that this process opened by its relative path names it.
+fn root_by_a_link() -> String {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::File::open("data/plain.txt").expect("a file of the project");
+    let at = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).expect("its link");
+    at.parent().and_then(std::path::Path::parent).expect("the root").display().to_string()
+}
+
 fn names(dir: &str) -> std::io::Result<String> {
     let names = std::fs::read_dir(dir)?.map(|entry| Ok(entry?.file_name().display().to_string()));
     let mut names = names.collect::<std::io::Result<Vec<_>>>()?;
     names.sort();
     Ok(names.join(" "))
 }
-
-/// What a unit `fails:` gives.
-const WELL: &str = "well";
-const FAILED: &str = "failed";
 
 fn work(name: &str, how: &str, what: &str) -> Value {
     let text = |found: std::io::Result<String>| found.unwrap_or_else(|error| error.kind().to_string());
@@ -95,11 +102,6 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             let line = if is_whole { what } else { what.split_once(':').expect("programs or a file, and a line").1 };
             let out = std::process::Command::new("/bin/sh").args(["-c", line]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
-        }
-        // Fails where the line does.
-        "fails" => {
-            let ended = std::process::Command::new("/bin/sh").args(["-c", what]).status().expect("a shell");
-            if ended.success() { WELL } else { FAILED }.to_owned()
         }
         // Reads a file and writes it in capitals beside it.
         "copy" => {
@@ -196,6 +198,20 @@ fn started(unit: &str, what: &str) {
         mark("ready", unit);
     }
     match what.split_once(':') {
+        // In capitals, so that no output holds a path as it stands.
+        Some(("variable", name)) => return print!("{}", std::env::var(name).unwrap_or_default().to_uppercase()),
+        Some(("environ", name)) => {
+            let all = std::fs::read("/proc/self/environ").expect("its variables");
+            let named = format!("{name}=");
+            let value = all.split(|byte| *byte == 0).find_map(|one| one.strip_prefix(named.as_bytes()));
+            return print!("{}", String::from_utf8_lossy(value.unwrap_or_default()).to_uppercase());
+        }
+        _ if what == "maps" => {
+            let maps = std::fs::read_to_string("/proc/self/maps").expect("its maps");
+            let own =
+                maps.lines().filter_map(|line| line.split_whitespace().nth(5)).find(|path| path.ends_with("/prog"));
+            return print!("{}", own.unwrap_or_default().to_uppercase());
+        }
         Some(("read", path)) => drop(std::fs::read(path).expect("the file")),
         // As `follow` of a unit, but in the program that the unit started: the whole path stands in the file `path`.
         Some(("follow", path)) => {
@@ -269,6 +285,17 @@ fn main() {
     let (sets, hears): (Vec<_>, Vec<_>) = (of("set").collect(), of("hears").map(|word| &word[1]).collect());
     let places: std::collections::BTreeMap<_, _> = of("place").map(|word| (&word[1], &word[2])).collect();
     let loads = units.iter().any(|unit| unit == "loads");
+    // The variable that it hands the program of each unit `start:`, and says nothing of.
+    let handed = units.iter().find_map(|unit| match unit.as_str() {
+        "hands-where" => Some(format!("{}/x", root_by_a_link())),
+        "hands-where-cwd" => Some(format!("{}/x", std::env::current_dir().expect("a directory").display())),
+        "hands-nowhere" => Some("nowhere".to_owned()),
+        _ => None,
+    });
+    if let Some(value) = handed {
+        // SAFETY: this process has no other thread yet.
+        unsafe { std::env::set_var("WHERE", value) };
+    }
     units.retain(|unit| unit.contains('='));
     let how_of = |name: &str| units.iter().find_map(|unit| unit.strip_prefix(name)?.strip_prefix('=')).expect("a unit");
     // With a unit that only looks, two requests can be open, and the one with that unit ends after the next one: another
@@ -283,8 +310,7 @@ fn main() {
         hello["load"] = json!({"command": ["/bin/sh", "load.sh"]});
     }
     say(&json!({"plugin": hello}));
-    let edit = |kind| of(kind).for_each(|word| std::fs::write(&word[1], &word[2]).expect("a file"));
-    let (mut late, mut runs) = (Vec::new(), 0);
+    let mut late = Vec::new();
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
         if let Some(asked) = request["answer"]["questions"].as_array() {
@@ -308,11 +334,6 @@ fn main() {
             };
             say(&json!({"answers": asked.iter().map(answer).collect::<Vec<_>>()}));
             continue;
-        }
-        runs += 1;
-        // One request is open at most, so with this one the engine has taken the end of the first.
-        if runs == 2 {
-            edit("edits");
         }
         for unit in request["run"]["units"].as_array().into_iter().flatten() {
             let name = unit["unit"].as_str().expect("its name");
@@ -389,9 +410,6 @@ fn main() {
                 outputs
             };
             let mut ran = json!({"unit": name, "ended": "done", "outputs": outputs});
-            if how == "fails" && ran["outputs"]["found"]["text"] == FAILED {
-                ran["ended"] = json!("failed");
-            }
             // What stands for the content of that file does not change here.
             if ["start", "warm"].contains(&how) {
                 let asked = json!([[{"own": ["start", "prog"]}, "yes"]]);
@@ -425,19 +443,12 @@ fn main() {
             if name == "skips" {
                 ran["outputs"] = json!({"word": {"text": "skip"}});
             }
-            // One whose plug-in names the file that it read, and leaves the answer to the engine.
-            if name == "named" {
-                ran["asked"] = json!([{"file": what}]);
-            }
             // One that knows of something that nobody can see.
             if name == "claims" {
                 (ran["complete"], ran["observed_by"]) = (json!(true), json!("plug-in"));
             }
             if name == "doubts" {
                 ran["complete"] = json!("it asked a person");
-            }
-            if runs == 1 {
-                edit("edits-soon");
             }
             say(&json!({"ran": ran}));
         }

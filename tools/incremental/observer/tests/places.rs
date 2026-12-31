@@ -1,5 +1,8 @@
 //! The record says which programs learned where the root is, and a piped process can write its errors into its output.
 
+mod common;
+
+use common::copy;
 use observer::{Ask, Seen, Settings, Way};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -97,16 +100,14 @@ fn a_link_of_the_work_into_proc_tells_where_the_root_is() {
 /// program by that path, and is named. So is the program then, since a shell tells each where it is, in `PWD`.
 #[test]
 fn the_start_of_the_work_names_no_program() {
-    let copy = |place: &Path| {
-        std::fs::copy("/bin/true", place.join("t")).unwrap();
-    };
+    let t = |place: &Path| copy("/bin/true", &place.join("t"));
     for way in ways() {
-        let (_, seen, _) = run_with(&["{d}/t"], way, false, "/usr/bin:/bin", copy);
+        let (_, seen, _) = run_with(&["{d}/t"], way, false, "/usr/bin:/bin", t);
         assert_eq!(seen.knows_root, BTreeSet::new(), "{way:?}: given by its whole path");
         assert!(!asks_the_place(&seen), "{way:?}");
-        let (_, seen, _) = run_with(&["t"], way, false, "{d}:/usr/bin:/bin", copy);
+        let (_, seen, _) = run_with(&["t"], way, false, "{d}:/usr/bin:/bin", t);
         assert_eq!(seen.knows_root, BTreeSet::new(), "{way:?}: found in PATH");
-        let (_, seen, place) = run_with(&["/bin/sh", "-c", "{d}/t"], way, false, "/usr/bin:/bin", copy);
+        let (_, seen, place) = run_with(&["/bin/sh", "-c", "{d}/t"], way, false, "/usr/bin:/bin", t);
         let both = [real("/bin/sh"), place.join("t").display().to_string()];
         assert_eq!(seen.knows_root, BTreeSet::from(both), "{way:?}: sh started it");
         assert!(asks_the_place(&seen), "{way:?}");
@@ -163,5 +164,57 @@ fn a_piped_process_can_write_its_errors_into_its_output() {
         assert_eq!(said, "out\nerr\n", "{way:?}");
         let (said, ..) = run(&words, way, false);
         assert_eq!(said, "out\n", "{way:?}");
+    }
+}
+
+/// `/proc` can be mounted at another place too, as below the root of another system. What is below it there is the process that looks as well.
+#[test]
+fn what_a_process_reads_of_itself_by_another_name_of_proc_is_a_gap() {
+    const INSIDE: &str = "OBSERVER_TEST_HAS_PROC_TWICE";
+    if std::env::var_os(INSIDE).is_none() {
+        let name = "what_a_process_reads_of_itself_by_another_name_of_proc_is_a_gap";
+        let mut alone = std::process::Command::new("unshare");
+        alone
+            .args(["-Urm"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(INSIDE, "yes");
+        let done = alone.output().expect("a process with mounts of its own");
+        let said = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+        if let Some(why) = said.lines().find(|line| line.starts_with("UNKNOWN: ") || line.starts_with("unshare: ")) {
+            println!("UNKNOWN: /proc can have no other name here: {why}");
+            return;
+        }
+        assert!(done.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    let mount = |place: &Path| {
+        std::fs::create_dir(place.join("on")).unwrap();
+        let mut mount = std::process::Command::new("mount");
+        let done = mount.args(["--rbind", "/proc"]).arg(place.join("on")).output().unwrap();
+        if !done.status.success() {
+            println!("UNKNOWN: {}", String::from_utf8_lossy(&done.stderr).trim());
+        }
+        std::fs::create_dir(place.join("in")).unwrap();
+        std::fs::write(place.join("in/a"), "text\n").unwrap();
+    };
+    for way in ways() {
+        for (what, has_gap) in [
+            ("read x < {d}/on/version", false),
+            ("read x < {d}/on/self/cwd/a", true),
+            ("read x < {d}/on/self/fd/../cwd/a", true),
+            ("exec 7< a; read x < {d}/on/self/fd/7", true),
+            ("[ -e {d}/on/self/fd/7 ]; exec 7< a", true),
+            ("read x < {d}/on/self/status", true),
+            ("ln -s {d}/on/self/cwd l; read x < l/a", true),
+        ] {
+            let line = format!("cd in; {what}");
+            let (_, seen, place) = run_with(&["/bin/sh", "-c", &line], way, false, "/usr/bin:/bin", mount);
+            if !place.join("on/self").exists() {
+                return;
+            }
+            let is_named = seen.gaps.iter().any(|gap| gap.starts_with("process: "));
+            assert_eq!(is_named, has_gap, "{way:?}: {what}: {:?}", seen.gaps);
+        }
     }
 }

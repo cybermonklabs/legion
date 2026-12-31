@@ -14,7 +14,7 @@ use incremental::{Error, On, Result};
 use leanplug::check::{Before, Modules};
 use leanplug::graph::Graph;
 use leanplug::plug::{Compiler, Lake, Lean, VERSION};
-use leanplug::project::Project;
+use leanplug::project::{Project, changed_since_load};
 use leanplug::taken::Taken;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -114,7 +114,8 @@ fn run(options: Options) -> Result<u8> {
     let _lock = world.lock()?;
     // Lake loads the project while this thread reads the store. Neither needs anything of the other.
     let (lakeside, cache) = (beside("lakeside", "LAKESIDE")?, options.cache.clone());
-    let loading = std::thread::spawn(move || load(&lakeside, &root, &cache));
+    let loads = move || load(&lakeside, &root, &cache);
+    let loading = std::thread::Builder::new().spawn(loads.clone());
     let mut store = Store::open_to_run(&options.store)?;
     for refused in &store.refused {
         eprintln!("not used: {refused}");
@@ -125,7 +126,12 @@ fn run(options: Options) -> Result<u8> {
     let ready = Ready::of(&mut store, maker)?;
     drop(open);
     let start = profile::Span::new(profile::Class::Start);
-    let (project, graph) = loading.join().map_err(|_| Error::new("the thread that loads the project ended"))??;
+    let (mut project, graph) = match loading {
+        Ok(loading) => loading.join().map_err(|_| Error::new("the thread that loads the project ended"))??,
+        // The system gives no more threads.
+        Err(_) => loads()?,
+    };
+    let (loaded, root) = (std::mem::take(&mut project.loaded), project.root.clone());
     for other in &project.others {
         eprintln!("leanplug: `lake build` makes {other} too, and this program does not");
     }
@@ -164,6 +170,12 @@ fn run(options: Options) -> Result<u8> {
     };
     for line in plugin.of_toolchain(ends.values().filter(is_for_toolchain).count()) {
         eprintln!("leanplug: {line}");
+    }
+    let changed = changed_since_load(&loaded);
+    if !changed.is_empty() {
+        let names: Vec<String> =
+            changed.iter().map(|path| path.strip_prefix(&root).unwrap_or(path).display().to_string()).collect();
+        eprintln!("leanplug: {} changed while this run had it loaded; the next run loads it again", names.join(", "));
     }
     for (why, count) in plugin.counts() {
         eprintln!("leanplug: {count} modules compile again whenever something below them changes: {why}");

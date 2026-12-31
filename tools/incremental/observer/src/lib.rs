@@ -15,6 +15,7 @@ pub mod accept;
 pub mod answer;
 mod cache;
 mod child;
+mod doings;
 mod ends;
 mod filter;
 mod guard;
@@ -295,12 +296,14 @@ pub fn start(
     let name = format!("watched process {}, list", STARTED.fetch_add(1, Relaxed));
     let world = Arc::new(World::new(settings.clone(), env, name));
     world.given(env);
+    world.meets(dir.as_os_str().as_encoded_bytes());
     let stop = match way {
         Way::Notify => Some(filter::RET_USER_NOTIF),
         Way::Trace => Some(filter::RET_TRACE),
         Way::Either | Way::None => None,
     };
-    let filter = || stop.map(|stop| filter::build(stop, &settings.blind));
+    let ends_stop = way == Way::Notify && notify::is_hasty();
+    let filter = || stop.map(|stop| filter::build(stop, &settings.blind, ends_stop));
     let watching = if way == Way::Notify {
         let _ = filter().map(|filter| world.guard.set(guard::Guard::new(filter)));
         Some(notify::Watching::new(settings.threads)?)
@@ -456,7 +459,11 @@ impl Watched {
                 (ended, lives_on)
             }
             // Only the thread that traces may wait for it.
-            (None, Some(thread)) => thread.join().unwrap_or((125, false)),
+            (None, Some(thread)) => thread.join().unwrap_or_else(|_| {
+                // The kernel ends the work with the thread that traces it.
+                self.world.blind("the recorder failed while it traced the work".to_owned());
+                (child::wait(self.process.pid), false)
+            }),
             (None, None) => (child::wait(self.process.pid), false),
         };
         // Each of these waited for the first process. What it started went to this process then, and `kill` finds that

@@ -367,8 +367,8 @@ unsafe fn has_own_table() -> bool {
 
 /// Waits for the next number that the child says: an error, if it is below zero. At the end of the pipe nothing comes any more. It
 /// does not always end with the child, since another process that this one started at the same moment has the other end too until its
-/// program starts. So a child that is dead is asked for as well, which takes a free descriptor: without one this goes on until the
-/// other process lets go too.
+/// program starts, and before the first number this process has it itself. So a child that is dead is asked for as well, which takes a
+/// free descriptor: without one this goes on until there is one, or until everybody else has let go of the other end.
 fn hear(said: &mut File, pid: i32) -> Result<i32> {
     loop {
         let mut poll = pollfd { fd: said.as_raw_fd(), events: POLLIN, revents: 0 };
@@ -518,6 +518,7 @@ mod tests {
             std::process::exit(0);
         }
         let at = std::env::temp_dir().join(format!("observer-closed-{}", std::process::id()));
+        let _alone = crate::mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let mut other = std::process::Command::new(std::env::current_exe().unwrap());
         let mut other = other.args(["--exact", name]).env("OBSERVER_CLOSED", &at).spawn().unwrap();
         let begin = std::time::Instant::now();
@@ -537,6 +538,7 @@ mod tests {
     fn what_was_open_at_the_start_of_a_work_is_closed_for_all_before_that_begins() {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
+        let _alone = crate::mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let at = std::env::temp_dir().join(format!("observer-written-{}", std::process::id()));
         let mut ways = vec![None];
         ways.extend(crate::notify::works().then(|| Some(Keeper::new().unwrap())));
@@ -545,7 +547,7 @@ mod tests {
             let mut program = File::options().create(true).write(true).truncate(true).mode(0o755).open(&at).unwrap();
             program.write_all(b"#!/bin/sh\nexit 7\n").unwrap();
             assert_eq!(unsafe { flock(program.as_raw_fd(), LOCK_EX) }, 0);
-            let filter = keeper.as_ref().map(|_| crate::filter::build(crate::filter::RET_USER_NOTIF, &[]));
+            let filter = keeper.as_ref().map(|_| crate::filter::build(crate::filter::RET_USER_NOTIF, &[], false));
             let dir = std::env::temp_dir();
             let work = start(&["/bin/true".into()], &dir, &[], keeper.as_ref(), filter, true, false).unwrap();
             drop(program);
@@ -574,6 +576,7 @@ mod tests {
     /// waited for.
     #[test]
     fn a_process_that_was_waited_for_ends_nobody_at_its_number() {
+        let _alone = crate::mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         let [go, said] = [File::open("/dev/null").unwrap(), File::open("/dev/null").unwrap()];
         let mut child =

@@ -30,7 +30,25 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+
+/// How many units began or ended in this program.
+static TURNS: AtomicU64 = AtomicU64::new(0);
+
+thread_local! {
+    /// How many that were when this thread began to wait for the call that it serves now. Nothing where it serves none.
+    static WAITED: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// This thread waits for a call that the kernel holds, until [`answers`].
+pub fn waits() {
+    WAITED.set(Some(TURNS.load(Relaxed)));
+}
+
+/// The kernel makes that call now.
+pub fn answers() {
+    WAITED.set(None);
+}
 
 /// What belongs to no unit, and counts for each.
 pub const SHARED: usize = 0;
@@ -273,6 +291,9 @@ pub struct Target {
     name: String,
     began: usize,
     ended: Option<usize>,
+    /// The directories which its processes held when a call went from there, each by its name and with its device and its inode. Nothing
+    /// where nobody asks for it again.
+    pub held: HashMap<Vec<u8>, Option<(u64, u64)>>,
     /// The facts of the machine among them, each with what it was at the first use, where it can change while work runs.
     pub hosts: BTreeMap<Cow<'static, str>, Option<Got>>,
     /// What was not seen, and how often.
@@ -308,6 +329,7 @@ impl Default for Target {
             name: String::new(),
             began: 0,
             ended: None,
+            held: HashMap::new(),
             hosts: BTreeMap::new(),
             gaps: BTreeMap::new(),
             root: None,
@@ -601,10 +623,9 @@ impl Spans {
         if me.ended.is_some_and(|ended| change.first >= ended) {
             return Beside::Past;
         }
-        let alone = [change.by];
         let units = match (by.is_unit, is_nobodys) {
-            (true, _) => &alone[..],
-            (_, false) => &by.units,
+            (true, _) => vec![change.by],
+            (_, false) => by.units.clone(),
             _ if is_beside => return Beside::Units(vec![String::new()]),
             _ => return Beside::Past,
         };
@@ -618,15 +639,15 @@ impl Spans {
         Beside::Units(units.iter().filter(|unit| ran(unit)).map(|unit| self.targets[*unit].name.clone()).collect())
     }
 
-    /// From when on all that a change was made of was over: each unit that can have made it had ended. What belongs to no unit
-    /// has no end, so there its last time says it.
-    pub fn over(&self, change: &Change) -> usize {
+    /// Whether all that a change was made of was over at this time: each unit that can have made it had ended. What belongs to no
+    /// unit has no end, so there its last time says it.
+    pub fn was_over(&self, change: &Change, at: usize) -> bool {
         let by = &self.targets[change.by];
-        let ended = |unit: &usize| self.targets[*unit].ended.unwrap_or(usize::MAX);
+        let has_ended = |unit: &usize| self.targets[*unit].ended.is_some_and(|ended| ended <= at);
         match (by.is_unit, by.units.is_empty()) {
-            (true, _) => ended(&change.by),
-            (_, false) => by.units.iter().map(ended).max().unwrap_or(usize::MAX),
-            _ => change.last + 1,
+            (true, _) => has_ended(&change.by),
+            (_, false) => by.units.iter().all(has_ended),
+            _ => change.last < at,
         }
     }
 
@@ -785,6 +806,7 @@ impl Spans {
     }
 
     fn begins_or_ends(&mut self, tid: i32, unit: String, begins: bool) {
+        TURNS.fetch_add(1, Relaxed);
         let old = self.units.get(&unit).map(|one| one.target).filter(|_| begins);
         if let Some(target) = self.units.get(&unit).map(|one| one.target) {
             self.open.values_mut().for_each(|open| open.retain(|one| *one != target));
@@ -1127,6 +1149,11 @@ impl Spans {
 
     /// Whose use it is what this thread does now.
     pub fn target(&mut self, tid: i32) -> usize {
+        // A unit began or ended since this thread of the recorder waits for the call. If the one that made it has died meanwhile, its
+        // call would count for whoever is open now, and the kernel never makes it.
+        if WAITED.get().is_some_and(|at| at != TURNS.load(Relaxed)) && mem::is_gone(tid) {
+            return self.nobody(tid);
+        }
         if !self.by_family && self.open.values().all(Vec::is_empty) {
             return SHARED;
         }
@@ -1140,16 +1167,21 @@ impl Spans {
         let line = line.clone();
         let target = self.find_target(&line, tid);
         // Nobody can say whose this is, since the thread is not there any more. So its call was never made: the kernel makes
-        // it once the recorder has taken it. The next thread can get the same number.
+        // it once the recorder has taken it.
         if target == SHARED && mem::is_gone(tid) {
-            self.lines.remove(&tid);
-            self.targets[GONE] = Target::default();
-            return GONE;
+            return self.nobody(tid);
         }
         if let Some(line) = self.lines.get_mut(&tid) {
             line.target = Some(target);
         }
         target
+    }
+
+    /// This thread is not there any more. The next one can get the same number.
+    fn nobody(&mut self, tid: i32) -> usize {
+        self.lines.remove(&tid);
+        self.targets[GONE] = Target::default();
+        GONE
     }
 
     /// Whose use it is what a thread does that is here.
@@ -1356,6 +1388,41 @@ mod tests {
         let other = others.filter_map(|entry| entry.file_name().to_str()?.parse().ok()).next();
         assert!(other.is_none_or(|pid: i32| !mem::is_gone(pid)), "{other:?}");
         println!("a process of another user: {other:?}");
+    }
+
+    /// Another thread of the recorder can be at the end of the unit while this one has a call of the unit in its hands.
+    #[test]
+    fn a_call_whose_thread_died_before_its_unit_ended_counts_for_nobody() {
+        let _held = mem::STARTS.lock();
+        for (by_family, waits_for) in [false, true].into_iter().flat_map(|one| [(one, false), (one, true)]) {
+            let mut shell = std::process::Command::new("/bin/sh")
+                .args(["-c", "sleep 9 & echo $!; wait; echo over; read end"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let by = shell.id().cast_signed();
+            let mut says = std::io::BufRead::lines(std::io::BufReader::new(shell.stdout.take().unwrap()));
+            let tid: i32 = says.next().unwrap().unwrap().parse().unwrap();
+            let mut spans = Spans::new(None, by_family, "process".to_owned());
+            spans.begins(by);
+            spans.begins_or_ends(by, "one".to_owned(), true);
+            waits();
+            let unit = spans.target(tid);
+            assert!(unit > GONE, "{by_family}: it is of the unit while it is there");
+            unsafe { libc::kill(tid, libc::SIGKILL) };
+            assert_eq!(says.next().unwrap().unwrap(), "over");
+            if !waits_for {
+                answers();
+            }
+            spans.begins_or_ends(by, "one".to_owned(), false);
+            // The control waits for no call. Where families count, the processes above it are looked for, and that says it as well.
+            assert_eq!(spans.target(tid) == GONE, waits_for || by_family, "{by_family}, {waits_for}");
+            assert_ne!(spans.target(by), GONE, "{by_family}: this one is there");
+            answers();
+            drop(shell.stdin.take());
+            shell.wait().unwrap();
+        }
     }
 
     #[test]

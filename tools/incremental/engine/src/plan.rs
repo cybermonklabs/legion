@@ -436,6 +436,11 @@ impl Plan {
         self.all.iter().filter(|one| one.is_needed).map(|one| one.unit.unit.as_str())
     }
 
+    /// Whether this is a needed unit.
+    pub fn needs(&self, name: &str) -> bool {
+        self.by_name.get(name).is_some_and(|no| self.all[*no].is_needed)
+    }
+
     /// The needed units that were not taken, each with one for which it waits.
     pub fn waiting(&self) -> impl Iterator<Item = (&str, &str)> {
         let left = self.all.iter().enumerate().filter(|(_, one)| one.is_needed && !one.is_decided);

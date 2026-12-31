@@ -145,6 +145,7 @@ impl Shared {
     fn serve(&self) {
         while !self.done.load(Relaxed) {
             let mut call: Notif = unsafe { std::mem::zeroed() };
+            crate::span::waits();
             if unsafe { ioctl(self.listener, RECV as _, &raw mut call) } == 0 {
                 self.hand_over.takes();
                 self.answer(&call);
@@ -159,23 +160,37 @@ impl Shared {
     fn answer(&self, call: &Notif) {
         let tid = call.pid.cast_signed();
         let mut answer = Answer { id: call.id, val: 0, error: 0, flags: CONTINUE };
-        self.world.take(&Call { tid, nr: call.nr, arch: call.arch, args: call.args });
-        if let Some(guard) = self.world.guard.get().filter(|guard| guard.is_on()) {
-            self.lets_go(guard, call, &mut answer);
-            if guard.takes(tid, call.nr, call.args, call.ip) && self.is_hasty {
-                self.hold_fast(call.id);
+        let taken = Call { tid, nr: call.nr, arch: call.arch, args: call.args };
+        let (mut asks, mut told, mut waits) = (None, None, false);
+        // Whatever fails here, the call gets its answer. Else its thread would stand still for good.
+        self.world.surely(&taken, || {
+            self.world.take(&taken);
+            #[cfg(test)]
+            tests::fail(call);
+            if let Some(guard) = self.world.guard.get().filter(|guard| guard.is_on()) {
+                self.lets_go(guard, call, &mut answer);
+                waits = guard.takes(tid, call.nr, call.args, call.ip);
             }
-        }
-        // Before the answer, so that the thread stops behind its call and before its program goes on.
-        let asks = self.world.awaits(tid, call.nr);
-        let guard = self.world.guard.get().filter(|_| asks.is_some());
-        let told = guard.and_then(|guard| guard.tells(tid, call.nr, call.ip));
-        if told.is_some() && self.is_hasty {
+            // Before the answer, so that the thread stops behind its call and before its program goes on.
+            asks = self.world.awaits(tid, call.nr);
+            let guard = self.world.guard.get().filter(|_| asks.is_some());
+            told = guard.and_then(|guard| guard.tells(tid, call.nr, call.ip));
+        });
+        let does = self.world.doings.number();
+        if self.is_hasty && (waits || does.is_some() || told.is_some()) {
             self.hold_fast(call.id);
         }
+        crate::span::answers();
         self.hand_over.answers();
         // ENOENT here: the caller died in the meantime, or a signal ended its wait, so its call never ran.
         let is_made = unsafe { ioctl(self.listener, SEND as _, &raw const answer) } == 0;
+        if let Some(number) = does {
+            // A hasty kernel can take the answer for a thread that was killed before it, and gives the call up then. From that kill on the
+            // thread says that it was killed until it is gone. If it is gone and did not say itself that it ends, it was killed too: a
+            // thread that did had another call here, and then nothing is left under this number.
+            let is_killed = || mem::is_killed(tid) || mem::is_gone(tid);
+            self.world.doings.ends(number, &taken, is_made && !(self.is_hasty && is_killed()));
+        }
         if let Some(asks) = asks.filter(|_| is_made) {
             self.world.ended(&asks, told.as_ref().and_then(Told::gave));
         }
@@ -214,7 +229,7 @@ impl Shared {
 
 /// Whether the kernel can end a call for a signal although it took the answer. Linux 6.17 repaired that
 /// (`cce436aafc2`), and what was tried is 6.18.
-fn is_hasty() -> bool {
+pub fn is_hasty() -> bool {
     let mut about: utsname = unsafe { std::mem::zeroed() };
     unsafe { uname(&raw mut about) };
     let release = unsafe { std::ffi::CStr::from_ptr(about.release.as_ptr()) }.to_string_lossy();
@@ -303,6 +318,37 @@ impl Drop for Watching {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Settings, Way};
+    use std::io::Write;
+    use std::sync::atomic::AtomicI32;
+
+    /// The process of which the recorder fails at a call of `chdir`.
+    static FAILS: AtomicI32 = AtomicI32::new(0);
+
+    pub fn fail(call: &Notif) {
+        let is_it = c_long::from(call.nr) == SYS_chdir && call.pid.cast_signed() == FAILS.load(SeqCst);
+        assert!(!is_it, "planted");
+    }
+
+    /// Only one thread serves here, and it has to be there for the calls after that one too.
+    #[test]
+    fn a_call_at_which_the_recorder_fails_goes_on_and_the_record_says_so() {
+        if !works() {
+            return;
+        }
+        let root = std::env::temp_dir();
+        let line = ["/bin/sh", "-c", "read x; cd /; [ -e /tmp ] && echo on"].map(Into::into);
+        let settings = Settings { root: root.clone(), way: Way::Notify, threads: 1, ..Settings::default() };
+        let mut watched = crate::start(&line, &root, &[], &settings, true).unwrap();
+        let (mut to, from) = watched.pipes().unwrap();
+        FAILS.store(watched.pid(), SeqCst);
+        to.write_all(b"\n").unwrap();
+        let mut poll = pollfd { fd: from.as_raw_fd(), events: POLLIN, revents: 0 };
+        assert_eq!(unsafe { libc::poll(&raw mut poll, 1, 20_000) }, 1, "the work stands still");
+        assert_eq!(watched.wait().unwrap(), 0);
+        let gaps = watched.whole(&[]).gaps;
+        assert!(gaps.contains(&format!("recorder: the recorder failed at call {SYS_chdir}")), "{gaps:?}");
+    }
 
     #[test]
     fn a_processor_is_handed_over_only_while_the_work_asks_one_call_at_a_time() {

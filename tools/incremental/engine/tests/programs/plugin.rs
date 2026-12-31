@@ -95,19 +95,6 @@ fn long(unit: &str) {
     ran(unit, json!({"ended": if unit == "quick" || records() { "done" } else { "failed" }}));
 }
 
-/// `i-of-n` waits for all `n`, so all end only if all are open at once.
-fn all_at_once(unit: &str) {
-    fs::write(unit, "").unwrap();
-    let (_, count) = unit.split_once("-of-").unwrap();
-    let count: usize = count.parse().unwrap();
-    let are_there = || (0..count).all(|one| Path::new(&format!("{one}-of-{count}")).exists());
-    let until = Instant::now() + Duration::from_secs(10);
-    while !are_there() && Instant::now() < until {
-        sleep(Duration::from_millis(1));
-    }
-    ran(unit, json!({"ended": if are_there() { "done" } else { "failed" }}));
-}
-
 /// Says how many units ran at the same time.
 fn beside(unit: &str) {
     static RUNNING: AtomicUsize = AtomicUsize::new(0);
@@ -137,12 +124,6 @@ fn main() {
         "beside" => {
             let units = json!([{"unit": "a"}, {"unit": "alone", "beside": 1}, {"unit": "b"}, {"unit": "c"}]);
             serve(&units, beside);
-        }
-        // As many units as the third argument says.
-        "all at once" => {
-            let count: usize = arguments[2].parse().unwrap();
-            let units: Vec<Value> = (0..count).map(|one| json!({"unit": format!("{one}-of-{count}")})).collect();
-            serve(&json!(units), all_at_once);
         }
         "long" => serve(&json!([{"unit": "long"}, {"unit": "quick"}]), long),
         // One unit, whose asker has the standpoint that the third argument holds.

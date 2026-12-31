@@ -256,6 +256,43 @@ fn owned((name, identity): (&str, &str)) -> (String, String) {
     (name.to_owned(), identity.to_owned())
 }
 
+/// The kernel refuses the program each thread, and no process. It loads the project all the same, and says why nothing compiles.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_build_that_gets_no_thread_says_so() {
+    use libc::{BPF_ABS, BPF_JEQ, BPF_JMP, BPF_JSET, BPF_K, BPF_LD, BPF_RET, BPF_W, SECCOMP_RET_ERRNO, sock_filter};
+    use std::os::unix::process::CommandExt as _;
+    let refuse = || {
+        let one = |code: u32, jt, jf, k| sock_filter { code: code as u16, jt, jf, k };
+        let mut lines = [
+            one(BPF_LD | BPF_W | BPF_ABS, 0, 0, 0),
+            // The C library takes the older call then.
+            one(BPF_JMP | BPF_JEQ | BPF_K, 3, 0, libc::SYS_clone3 as u32),
+            one(BPF_JMP | BPF_JEQ | BPF_K, 0, 4, libc::SYS_clone as u32),
+            one(BPF_LD | BPF_W | BPF_ABS, 0, 0, 16),
+            one(BPF_JMP | BPF_JSET | BPF_K, 1, 2, libc::CLONE_THREAD as u32),
+            one(BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ERRNO | libc::ENOSYS as u32),
+            one(BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ERRNO | libc::EAGAIN as u32),
+            one(BPF_RET | BPF_K, 0, 0, libc::SECCOMP_RET_ALLOW),
+        ];
+        let program = libc::sock_fprog { len: lines.len() as u16, filter: lines.as_mut_ptr() };
+        // SAFETY: system calls with numbers, and with what lives until they return.
+        let is_set = unsafe {
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+                && libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &raw const program) == 0
+        };
+        if is_set { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    };
+    let project = Project::new("no-thread", "-- one\n", 40);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_leanplug"));
+    // SAFETY: it makes system calls alone.
+    let command = unsafe { project.with(&mut command, &[], &[]).pre_exec(refuse) };
+    let ran = command.output().unwrap();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(ran.status.code(), Some(2), "{said}");
+    assert!(said.contains("a thread that compiles: "), "{said}");
+}
+
 /// What a build from nothing costs with so many modules that load the library.
 fn cost_of(count: usize) -> Cost {
     let project = Project::new(&format!("of-{count}"), "-- one\n", count);
@@ -923,11 +960,12 @@ fn a_run_reads_each_source_once() {
     assert!((size * 9 / 10..size * 3 / 2).contains(&more), "{more} bytes more are read for a source of {size}");
 }
 
-/// The recorder sees a step run its assembler, and the record of the step has the digest of that file. A run in which one
-/// step runs reads the bytes of that program once. A run in which many steps run reads them at most once for each step that
-/// began before the record of the first of them came to the engine, and not once for each step: the engine hands the
-/// digests that recorders read in the run to the plug-in, and the recorder of a later step reads a file again only where
-/// its stamp moved.
+/// The recorder sees a step run its assembler, and the record of the step has the digest of that file. A run reads the bytes of that
+/// program once, whether one step runs or many: the engine hands the digests that recorders read in the run to the plug-in, and the
+/// recorder of a later step reads a file again only where its stamp moved.
+///
+/// One job at a time: steps that begin before the record of the first one came each read all programs that they run, and how many
+/// those are is a matter of time.
 #[test]
 fn a_run_reads_the_c_compiler_once() {
     let (size, steps): (usize, usize) = (8 << 20, 16);
@@ -941,21 +979,24 @@ fn a_run_reads_the_c_compiler_once() {
         fs::write(tools.join("as"), [fs::read(tools.join("as")).unwrap(), vec![0; size]].concat()).unwrap();
         project.uses(&json!({"cc_flags": [format!("-B{}", tools.display())]}));
         settle();
-        let (ran, first) = project.run();
+        let run = || {
+            let (is_good, ran, cost, [_, said]) = project.try_of(&["--jobs", "1"], &[]);
+            assert!(is_good, "{said}");
+            (ran, cost.read)
+        };
+        let (ran, first) = run();
         assert!(ran.len() > steps, "each module compiles, so each of the {steps} steps runs: {ran:?}");
         project.write_fast(&format!("{imports}-- two\n"));
         settle();
-        let (_, again) = project.run();
-        [first.read, again.read]
+        [first, run().1]
     });
     let ([first, again], size) = ([0, 1].map(|at| large[at] - small[at]), size as u64);
     println!(
         "for an assembler of {size} bytes {first} more are read where {steps} steps run, and {again} where one does"
     );
-    // Each of the four jobs of the run can begin a step before the first record comes; without the digests of the earlier
-    // steps, the run reads the assembler once for each of the steps.
-    assert!((size * 9 / 10..size * 8).contains(&first), "{first} bytes more are read for {steps} steps");
-    assert!((size * 9 / 10..size * 3 / 2).contains(&again), "{again} bytes more are read for an assembler of {size}");
+    for (more, steps) in [(first, steps), (again, 1)] {
+        assert!((size * 9 / 10..size * 3 / 2).contains(&more), "{more} bytes more are read for {steps} steps");
+    }
 }
 
 /// What else Lake makes is said once, also where the run fails.

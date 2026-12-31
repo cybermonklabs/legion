@@ -60,6 +60,20 @@ fn a_program_that_reads_the_variables_of_who_started_it_knows_the_root_that_one_
 }
 
 #[test]
+fn who_reads_its_arguments_knows_the_root_that_one_holds() {
+    let scratch = Scratch::new("place-cmdline");
+    let below = scratch.at.join("x").display().to_string();
+    // It looks for this among its arguments, so it finds it.
+    let looks = |given: &str, file| knows(&scratch.at, &scratch.at, &["/bin/grep", "-c", given, file], "");
+    for file in ["/proc/self/cmdline", "/proc/thread-self/cmdline"] {
+        assert!(looks(&below, file), "{file}");
+        assert!(!looks("/nowhere/x", file), "the control, with no root in it: {file}");
+    }
+    let other = ["/bin/grep", "-c", "-e", &below, "-e", "Max", "/proc/self/limits"];
+    assert!(!knows(&scratch.at, &scratch.at, &other, ""), "the control: another file");
+}
+
+#[test]
 fn the_root_counts_by_the_name_that_the_client_gave_and_by_its_real_one() {
     let scratch = Scratch::new("place-link");
     std::fs::create_dir(scratch.at.join("real")).unwrap();
@@ -70,28 +84,71 @@ fn the_root_counts_by_the_name_that_the_client_gave_and_by_its_real_one() {
     }
 }
 
+/// Its own file stands there too. The controls run a program from elsewhere, which nothing there tells of the root.
 #[test]
-fn who_reads_its_map_knows_the_root_by_each_file_there_but_its_own_program() {
+fn who_reads_its_map_knows_the_root_by_each_file_there() {
     let scratch = Scratch::new("place-maps");
     scratch.write("data.txt", "data");
     std::fs::create_dir(scratch.at.join("bin")).unwrap();
     std::fs::copy(ODD, scratch.at.join("bin/odd")).unwrap();
     for name in ["maps", "smaps", "numa_maps"] {
         let at = format!("/proc/self/{name}");
-        for program in [ODD, "bin/odd"] {
-            let knows =
-                |words: &[&str]| knows(&scratch.at, &scratch.at, &[&[program][..], words].concat(), "/nowhere/x");
-            if !Path::new(&at).exists() {
-                println!("UNKNOWN: this kernel has no {at}");
-                continue;
-            }
-            assert!(knows(&["mapped", ".", &at, "data.txt"]), "{program} {name}");
-            assert!(knows(&["mapped", "/proc/self", name, "data.txt"]), "{program} {name}, by its relative name");
-            assert!(!knows(&["mapped", ".", &at]), "the control, which maps nothing of the root: {program} {name}");
-            assert!(
-                !knows(&["mapped", ".", &at, "/bin/cat"]),
-                "the control, which maps another file: {program} {name}"
-            );
+        if !Path::new(&at).exists() {
+            println!("UNKNOWN: this kernel has no {at}");
+            continue;
+        }
+        let knows = |words: &[&str]| knows(&scratch.at, &scratch.at, words, "/nowhere/x");
+        assert!(knows(&[ODD, "mapped", ".", &at, "data.txt"]), "{name}");
+        assert!(knows(&[ODD, "mapped", "/proc/self", name, "data.txt"]), "{name}, by its relative name");
+        assert!(knows(&["bin/odd", "mapped", ".", &at]), "{name}: its own file");
+        assert!(!knows(&[ODD, "mapped", ".", &at]), "the control, which maps nothing of the root: {name}");
+        assert!(!knows(&[ODD, "mapped", ".", &at, "/bin/cat"]), "the control, which maps another file: {name}");
+        assert!(!knows(&["bin/odd", "mapped", ".", "/proc/self/status"]), "the control, which reads no map: {name}");
+    }
+}
+
+/// The C library looks into the map for the first thread's stack, as each program in Rust starts, and tells nobody what files
+/// stand there. So this program, which lies below the root, can hold elsewhere. Only that look is let go: it has its name of the
+/// map from the library's own file.
+#[test]
+fn what_the_c_library_reads_in_the_map_tells_nobody_and_what_anybody_else_reads_there_does() {
+    let (scratch, elsewhere) = (Scratch::new("place-stack"), Scratch::new("place-stack-library"));
+    std::fs::create_dir(scratch.at.join("bin")).unwrap();
+    std::fs::copy(ODD, scratch.at.join("bin/odd")).unwrap();
+    for of in [&scratch, &elsewhere] {
+        of.write("libc.so.7", "/proc/self/maps\0");
+        of.write("other.so.7", "/proc/self/maps\0");
+    }
+    let outside = |name: &str| elsewhere.at.join(name).display().to_string();
+    let knows = |words: &[&str]| knows(&scratch.at, &scratch.at, &[&["bin/odd"][..], words].concat(), "/nowhere/x");
+    assert!(!knows(&["stack"]), "the library's look, at the start and once more");
+    assert!(knows(&["stack", "/proc/self/maps"]), "the program's own look after that one");
+    assert!(knows(&["opens-its-map-by", "own"]), "a text in the read-only part of the program");
+    assert!(!knows(&["opens-its-map-by", &outside("libc.so.7")]), "a text of a library with this name");
+    assert!(knows(&["opens-its-map-by", &outside("other.so.7")]), "a text of another library");
+    assert!(knows(&["opens-its-map-by", "libc.so.7"]), "a library with this name below the root");
+    for by in ["0", "1"] {
+        assert!(knows(&["reads-its-map-by-number", by]), "{by}");
+    }
+}
+
+/// The same for a program in C. Where the C library is part of the program's own file, nobody can tell whose look it is. Such a
+/// program knows the root already as it starts, since the library then asks the kernel for the program's path.
+#[test]
+fn a_program_with_the_c_library_in_its_own_file_knows_the_root_and_one_that_loads_it_does_not() {
+    let scratch = Scratch::new("place-static");
+    let source = "#define _GNU_SOURCE\n#include <pthread.h>\nint main(int n, char **all) {\n  pthread_attr_t is;\n  \
+                  return n > 1 ? 0 : pthread_getattr_np(pthread_self(), &is);\n}\n";
+    scratch.write("stack.c", source);
+    for (kind, counts) in [("-static", true), ("-pthread", false)] {
+        let cc =
+            std::process::Command::new("cc").args([kind, "stack.c", "-o", "stack"]).current_dir(&scratch.at).output();
+        if !cc.as_ref().is_ok_and(|cc| cc.status.success()) {
+            println!("UNKNOWN: no C compiler here makes a program with {kind}: {cc:?}");
+            continue;
+        }
+        for words in [&["./stack"][..], &["./stack", "nothing"]] {
+            assert_eq!(knows(&scratch.at, &scratch.at, words, "/nowhere/x"), counts, "{kind}: {words:?}");
         }
     }
 }

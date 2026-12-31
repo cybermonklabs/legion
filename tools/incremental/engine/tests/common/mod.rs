@@ -10,7 +10,7 @@ use incremental::message::{
     Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, PutAnswer,
     Question, Ran, ToPut, Two, Unit, Use, Why,
 };
-use incremental::plugin::{Event, OutOfDate, Plugin, StartsLater, WithoutRun};
+use incremental::plugin::{Event, Plugin, StartsLater, WithoutRun};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde::Serialize;
@@ -156,9 +156,6 @@ pub type PutBack = (String, String, Vec<(PathBuf, Entry)>, Option<String>, usize
 /// What a plug-in does with the units that the next run starts.
 pub type HearsLater<'a> = Box<dyn FnMut(&[StartsLater]) -> Result<bool> + 'a>;
 
-/// What a plug-in does with the results that may be out of date.
-pub type HearsOutOfDate<'a> = Box<dyn FnMut(&[OutOfDate]) -> Result<bool> + 'a>;
-
 /// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
 pub struct Closures<'a> {
     pub version: &'a str,
@@ -201,8 +198,6 @@ pub struct Closures<'a> {
     pub claims: RefCell<Vec<String>>,
     /// What it does with the units that the next run starts ([`Plugin::starts_next_run`]). Without it, the engine says a line.
     pub hears_later: Option<HearsLater<'a>>,
-    /// The same for the results that may be out of date ([`Plugin::out_of_date`]).
-    pub hears_out_of_date: Option<HearsOutOfDate<'a>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
     pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
     /// What [`Plugin::foresees`] said, in turn.
@@ -211,6 +206,8 @@ pub struct Closures<'a> {
     pub before_put: Option<PutWith<'a>>,
     /// Each time that [`Plugin::before_put`] was asked: the unit, and the names of its outputs.
     pub puts_asked: RefCell<Vec<(String, Vec<String>)>>,
+    /// Each unit that [`Plugin::outputs_come_back`] named, in turn.
+    pub come_back: RefCell<Vec<String>>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     /// How many requests it takes at a time.
@@ -219,6 +216,8 @@ pub struct Closures<'a> {
     pub slowest: Option<String>,
     /// How many questions were asked when the first end of that unit came.
     pub asked_by_slowest: Option<usize>,
+    /// The units that never end.
+    pub endless: Vec<String>,
     events: VecDeque<Event>,
     last: VecDeque<Event>,
 }
@@ -252,14 +251,15 @@ impl<'a> Closures<'a> {
             claim: None,
             claims: RefCell::default(),
             hears_later: None,
-            hears_out_of_date: None,
             without_run: RefCell::default(),
             foreseen: Vec::new(),
             before_put: None,
             puts_asked: RefCell::default(),
+            come_back: RefCell::default(),
             clock: None,
             takes: 1,
             slowest: None,
+            endless: Vec::new(),
             asked_by_slowest: None,
             events: VecDeque::new(),
             last: VecDeque::new(),
@@ -365,8 +365,12 @@ impl Plugin for Closures<'_> {
         };
         let shares: Vec<Asked> = self.shared.iter().map(got).collect();
         let is_slow = units.iter().any(|one| self.slowest.as_ref() == Some(&one.unit));
+        let is_endless = units.iter().any(|one| self.endless.contains(&one.unit));
         for unit in units {
             let mut ran = (self.run)(&unit.unit);
+            if is_endless {
+                continue;
+            }
             if !self.shared.is_empty() {
                 ran.shared.push(shared.clone());
             }
@@ -376,6 +380,9 @@ impl Plugin for Closures<'_> {
                 self.ends(&mut ran);
                 self.events.push_back(Event::Ran(ran));
             }
+        }
+        if is_endless {
+            return Ok(());
         }
         let events = if is_slow { &mut self.last } else { &mut self.events };
         if !self.shared.is_empty() {
@@ -432,14 +439,15 @@ impl Plugin for Closures<'_> {
         self.hears_later.as_mut().map_or(Ok(false), |hears| hears(units))
     }
 
-    fn out_of_date(&mut self, units: &[OutOfDate]) -> Result<bool> {
-        self.hears_out_of_date.as_mut().map_or(Ok(false), |hears| hears(units))
-    }
-
     fn before_put(&mut self, unit: &str, puts: &[ToPut]) -> Result<Option<Vec<PutAnswer>>> {
         let names = puts.iter().map(|put| put.name.clone()).collect();
         self.puts_asked.borrow_mut().push((unit.to_owned(), names));
         Ok(self.before_put.as_mut().map(|answer| answer(unit, puts)))
+    }
+
+    fn outputs_come_back(&mut self, unit: &str) -> Result<()> {
+        self.come_back.borrow_mut().push(unit.to_owned());
+        Ok(())
     }
 
     fn foresees(&mut self, unit: &str, output: &str, entries: &[(PathBuf, Entry)], file: Option<&Path>) -> Result<()> {

@@ -15,7 +15,7 @@ use incremental::hidden::Key;
 use incremental::message::{
     Claim, Do, Given, Handed, Kept, Observer, PutAnswer, Question, Ran, ToPut, Unplaced, Use, Why,
 };
-use incremental::plugin::{Event, OutOfDate, Plugin, StartsLater, WithoutRun, watched};
+use incremental::plugin::{Event, Plugin, StartsLater, WithoutRun, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::say::{because, seen};
 use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
@@ -135,8 +135,6 @@ struct Inside {
     hears_ends: bool,
     /// Whether the host says itself which units the next run starts ([`Plugin::starts_next_run`]).
     hears_later: bool,
-    /// Whether the host says itself which results may be out of date ([`Plugin::out_of_date`]).
-    hears_out_of_date: bool,
     /// Whether the host wants to hear before outputs of a unit are put back ([`Plugin::outputs_come_back`]).
     hears_put_backs: bool,
     /// Whether the host wants to hear what an output holds that a run would put back ([`Plugin::foresees`]).
@@ -399,20 +397,6 @@ impl Plugin for Inside {
         .map_err(python)
     }
 
-    fn out_of_date(&mut self, units: &[OutOfDate]) -> Result<bool> {
-        if !self.hears_out_of_date {
-            return Ok(false);
-        }
-        let _span = Span::new(Class::Plugin);
-        Python::attach(|py| {
-            self.host
-                .bind(py)
-                .call_method1("out_of_date", (pythonize(py, units)?,))
-                .map(|_| true)
-        })
-        .map_err(python)
-    }
-
     fn foresees(
         &mut self,
         unit: &str,
@@ -621,8 +605,6 @@ fn whole(
         Python::attach(|py| host.bind(py).hasattr("ended_without_run")).map_err(python)?;
     let hears_later =
         Python::attach(|py| host.bind(py).hasattr("starts_next_run")).map_err(python)?;
-    let hears_out_of_date =
-        Python::attach(|py| host.bind(py).hasattr("out_of_date")).map_err(python)?;
     let hears_put_backs =
         Python::attach(|py| host.bind(py).hasattr("outputs_come_back")).map_err(python)?;
     let foresees = Python::attach(|py| host.bind(py).hasattr("foresees")).map_err(python)?;
@@ -695,7 +677,6 @@ fn whole(
         claims,
         hears_ends,
         hears_later,
-        hears_out_of_date,
         hears_put_backs,
         foresees,
         asks_before_put,

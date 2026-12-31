@@ -161,7 +161,8 @@ The recorder looks at each path from a process of its own. `/proc/self`, `/dev/f
 it reads there where the path leads for the work, and asks about that. A link that the unit itself made into `/proc` counts as
 if the unit had named what it leads to. Where such a link goes on by the directory or an open file of a process, and another
 thread or process can change that before the call is done, it is the gap `process`. So is each link into `/proc` that was there
-before the unit, such as one to `/proc/self/fd`: also where nothing is there for the recorder.
+before the unit, such as one to `/proc/self/fd`: also where nothing is there for the recorder. And so is each path that a call
+was to change whose process was killed before the kernel made that call: what is there then is no doing of the unit.
 
 Where the client has rights that no mode gives, as root has, a process that gives them up (`setuid`, `capset`, a user
 namespace) may less than the client, which can then not say what that one may. That is the gap `identity`.
@@ -202,7 +203,7 @@ lacked something, it can have missed more than that one look. So then it is the 
 
 Of a stopped call the recorder sees what it asks for, and not what it gets. Only where the work asks for an address
 (`bind`, `listen`) it counts what the kernel gave, so that thread is traced until the call has ended, also under
-notification. Where the work itself traces the thread, that is a named gap.
+notification. Where the work itself traces the thread, or the system has no more thread for the recorder, that is a named gap.
 
 `src/filter.rs` is the list of calls that bring nothing in and pass without a stop. Every other call stops, **also one that
 no list here names**, so a call that the recorder does not know becomes a named gap and never passes unseen.
@@ -232,11 +233,15 @@ How a signal ends no such call (`src/guard.rs`):
 - Beside its signals and its forks nothing of such a process stops for that. A Go program sets no such handler; `dash`, `bash`,
   Python and Node do.
 - A process has one tracer. Before one of the work traces such a process, the recorder lets it go, and that is a named gap
-  (`signal`), as it is where the kernel does not let the recorder trace.
+  (`signal`), as it is where the kernel does not let the recorder trace or gives it no thread for that.
 - A handler for a signal of a fault (`SIGSEGV`, `SIGBUS` and their like) does not count, since a thread that waits makes no
   fault, and each program in Rust has such a handler. Where one process sends another such a signal, that is the gap.
 - Before Linux 6.17 a signal can also end a call that the recorder has taken, if the answer comes at the same moment. Below
   6.18, which was tried, a call that can wait first gets something to do there, after which only a fatal signal ends its wait.
+- There the kernel can also take the answer and still give up a call whose process was killed just before. So for a call that changes
+  something the recorder then looks whether its thread was killed. For that a thread or a process that ends by itself stops there once
+  more (`exit`, `exit_group`): one that is gone and did not was killed. A process that is killed right after such a call is taken for
+  one whose call was given up, and its unit runs again without need.
 
 What stays: two equal calls for a lock or a connection, one right after the other and with nothing between them that the
 recorder sees. If a signal ends the second one before the recorder took it, it says `EINTR`, though it had nothing to wait for.
@@ -291,6 +296,12 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   clock; and a file that has its old content again at the end, where the unit read it in between.
 - **A file with two names, and a directory that is mounted at two places.** A program that compares inodes sees that two paths
   are one thing. For directories the record asks for each link on the way, which says it. For these two no question does.
+- **A descriptor that another thread closes or puts something else in, while a call goes from it** (`openat`). The recorder looks where
+  it leads before the kernel makes the call, and `close` and `dup2` do not come to it. The record can then have a file of the old
+  directory, though the work read the one of the new, and its result can be kept wrongly. Such a program races with itself: also
+  without a recorder nobody can say which of the two files it reads. To see it, each `close` would have to stop, and so each file that is
+  opened. For the directory of the process itself that is not so: who changes it is held too, and a call that is on its way then counts
+  for both directories.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
   just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
   kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than
@@ -303,6 +314,8 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   without need.
   - A directory on the way that was moved away, had another one in its place and was moved back is seen where the recorder looked in
     between, and it looks once in each tick of the clock while units use what is below it.
+  - A directory in which the work is, or that it has open, is still the same one for the work after somebody moved it or took it away. A
+    new run looks for it by its name and can find another one. So the record is incomplete where a call goes from such a directory.
   - Goes unnoticed: a name that came to a listed directory and went, or went and came back; and something that was there for a while
     where the unit found nothing. There the record compares what was found and not when it changed.
   - Where the unit itself, or another unit of this recorder, gives the file another name or takes one away, its time changes too. If a

@@ -31,6 +31,12 @@ use std::rc::Rc;
 // or from an engine of version 8 before the reasons had kinds.
 // Of the layers, version 6 is the one beside records 7, and version 5 the one beside records 6. They only save time, so no older
 // one is read.
+/// An engine that reads neither this form nor the one before it leaves such a file alone: it refuses it whole, as one of another
+/// version. With "older" above 0 it then has to say that a record is missing, as the unit may have run since (`Store::unread`,
+/// `Engine::lost`; the scene is `a_unit_with_older_runs_runs_once_where_a_file_of_another_form_can_have_its_last_run` in
+/// tests/carried.rs). Engines without that, all before the commit that added this comment and 0850250f605 among them, keep the
+/// unit on an older record instead, for good. So whoever raises this form, or [`SHARED`], writes in the commit's text: who goes
+/// back to such an engine gives it an empty store.
 const RECORDS: &str = "incremental records 8";
 /// The version before. An engine reads the records of that too, so that nothing runs because the engine is a newer one.
 ///
@@ -95,7 +101,8 @@ impl Writer {
         let missing = match complete {
             Complete::Yes => return self.0.push(0),
             Complete::No(missing) => serde_json::to_vec(missing),
-            Complete::Unsaid => serde_json::to_vec(&Missing::new(Gap::Unsaid, "nobody said that it is complete")),
+            // A finished record says one or the other (`Engine::record`); this says what that one place says.
+            Complete::Unsaid => serde_json::to_vec(&Missing::unsaid()),
         };
         self.0.push(2);
         self.bytes(&missing.expect("a reason has only texts and questions"));
@@ -599,6 +606,8 @@ pub struct Unread {
     at: usize,
     /// Where the outputs of each record begin in the bytes, by unit.
     made: OnceCell<HashMap<String, Vec<usize>>>,
+    /// What [`Unread::all_outputs`] read.
+    outputs: OnceCell<Vec<(String, BTreeMap<String, Kept>)>>,
 }
 
 /// Why a file of records is not used.
@@ -613,7 +622,9 @@ impl Unread {
     /// Checks a file of records with this name.
     pub fn new(name: String, bytes: Vec<u8>) -> std::result::Result<Self, Refused> {
         match made_by(&name, &bytes) {
-            Ok((maker, at_ms, form, at)) => Ok(Self { name, maker, at_ms, form, bytes, at, made: OnceCell::new() }),
+            Ok((maker, at_ms, form, at)) => {
+                Ok(Self { name, maker, at_ms, form, bytes, at, made: OnceCell::new(), outputs: OnceCell::new() })
+            }
             Err(why) => Err(Refused { why, is_damaged: !is_whole(&name, &bytes) }),
         }
     }
@@ -652,6 +663,13 @@ impl Unread {
     pub fn outputs(&self, unit: &str) -> Vec<BTreeMap<String, Kept>> {
         let places = self.made().get(unit).into_iter().flatten();
         places.filter_map(|at| Reader(self.bytes.get(*at..)?).outputs()).collect()
+    }
+
+    /// The outputs of all its records, each with its unit. They are read once, as this can be asked round after round.
+    pub fn all_outputs(&self) -> &[(String, BTreeMap<String, Kept>)] {
+        let read =
+            || self.units().flat_map(|unit| self.outputs(unit).into_iter().map(|one| (unit.clone(), one))).collect();
+        self.outputs.get_or_init(read)
     }
 
     /// One that is not written as this version says has none here, and is refused where its records are taken in.

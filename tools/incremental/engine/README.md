@@ -116,6 +116,7 @@ You can say more than the answer:
 
 - `{"answer": "one", "rests_on": [{"file": "lines.txt"}], "complete": true}`: the engine keeps the answer, and next time asks only what it rests on.
   Say `complete` only if the list also names the directory or the list that you looked through, and what you looked for and did not find.
+  Without `complete` the engine asks you again next time, and what you named counts in this run: where another unit writes there after the asker was decided, the asker is decided again.
   An answer on which others rest must change whenever something changes that can change one of them.
   The digest of its value is enough only if the value holds all of that.
 
@@ -135,6 +136,11 @@ An answer that rests on another of your questions is kept only if that one says 
 
 To share a long list, make it a question of its own.
 If 9,700 declarations rest on 63 packages, let "declaration F of package P" rest on "package P", and only "package P" on its files.
+
+Keep a chain of answers short, where each rests on the next one, if many askers get answers that rest on it.
+The `asker` of a unit is a name that you choose for whoever asks, such as the program that the unit is a part of.
+Once the units have run, the engine goes down the whole chain again for each asker: 400 askers over a chain of 400 answers took 0.8 s, 800 over 800 took 3.3 s, and 1,600 over 1,600 took 14 s.
+An answer that names all its files itself has no such chain.
 
 If most answers depend on the asker, give each unit a `standpoint`: one question that covers all that makes the view of its asker another one, such as the ordered list of the modules that it can see.
 Beside `"by_asker": true` give the answer for all: what every module of the project says of this question, in order.
@@ -184,7 +190,11 @@ Your program lives until the engine ends, so it can keep workers warm between re
   It happens each time if the unit sets the times of a directory above the file, as `cp -a` and `tar` do.
 
 - A unit that ran starts again in the same run only where an output of another unit that it read is another one now: by its path, through one of your own answers, through a list that it named, or through the load of the project.
-  It does so once at most.
+  It does so once at most, however it ended.
+  It starts again too where its result can not be used: somebody withdraws it while the run goes on, no result may be used at all, or it can not be put back.
+  That can come again, so a unit has at most 18 starts in a run.
+  A unit that would start once more fails, and the run says that it does not come to rest, with the path and who writes there.
+  Nothing of that unit is kept, and what does not need it ends as usual.
   Where anything else is wrong with its record, the unit stays as it ended, also as failed.
   Standard error then says once `<unit>: its record is not used: …` or what changed, and that the next run starts the unit.
   What a unit wrote itself never starts it again, and neither does a directory in which another unit made something.
@@ -279,9 +289,18 @@ Some file systems give no time to a file without a name, and the store can be on
 Nothing that units write on such a file system is kept, and the engine says so once in each run.
 
 An output that is put back replaces all that is at its path, so what you add to a directory that is an output is lost.
-Elsewhere the engine removes nothing.
+Elsewhere the engine removes only files that other results left.
+When a result of a unit comes back, a file goes that another result of the unit had where this one has nothing, if it is as that result left it and no unit has it.
+Where a link or a mount is on the way to such a file, or an output of a unit can be the same file by another path, nobody can tell whose it is.
+Then it stays, and the engine says `<path>, which a result of <unit> left, stays: <reason>`; delete it if nobody needs it.
+Until then no result is kept of a unit that opened that file, looked for it or listed a directory above it, so that unit runs each time.
+A directory that was an output as a whole goes in the same way, if that holds for each file in it.
+Else all of it stays with such a line, as with `stays: not all that is in it is as it was then` once you put something into it.
+A directory in which such a file was stays, also where nothing is in it any more, and then the engine says `... stays: it is empty, and nobody can tell who made it`.
+A directory that stays counts as a file that stays: until somebody deletes it, no result is kept of a unit that looked at it, at what was left in it, or listed a directory above it.
+So a unit that lists an empty directory of yours runs each time too, once a result had a file in it; with a file of yours in the directory it does not.
+What a unit left which is kept, and not put back, has no line.
 An output has to be below the project, and no two units can have the same one, or one inside the other.
-If an older result comes back, what a newer run made besides stays where it is, and a unit that lists the directory sees it.
 Where an output can not be put back, as in a directory that the engine may not write, its unit fails without a run, `failed    <unit>: its output <name> can not be put back: <path>: <reason>`; a unit that needs it gets `no run`, and all others go on.
 A plug-in that keeps files of people beside outputs says, before any output of a unit is put back, what happens to each one that is not in its place (the trait's `before_put`, or that of a Python host; a plug-in program has none): `"put"`; `{"refuse": "<words>"}`, where nothing of the unit is put back and it fails with `failed    <unit>: its output <name> is not put back: <words>`; or `{"leave": "<note>"}`, where what is there stays as it is, the engine says the note once in the run, and the unit is kept where it put nothing else back.
 Leave only an output that no unit reads, such as a file that the plug-in writes beside a result for itself: the next run asks again.
@@ -346,13 +365,8 @@ Your reply may depend on nothing but the two answers, because the engine keeps i
 
 ### When there is much to say
 
-- `"takes": 8` in your first line lets the engine have 8 `run` requests open at once, or fewer where somebody gives a smaller `--jobs`.
-  Without `--jobs` your number alone counts, so say one that fits the machine, unless you give out the work yourself.
+- `"takes": 8` in your first line lets the engine have 8 `run` requests open at once, up to its `--jobs`.
   It may ask an `answer` between them.
-  A request is open until the engine has taken its `done` line, and the engine takes your lines in the order in which you wrote them.
-  Until then, change and delete nothing that its units used: the engine still looks at it for their records.
-  The next request alone does not show that moment, because it can have been on its way when you wrote `done`.
-  Count instead: when `run` request number R comes, the engine has taken at least the first R − `takes` of your `done` lines.
 
 - `{"names": [question, …]}` gives numbers to questions, from 0 on.
   Later lines can say the number in place of the question.
@@ -421,7 +435,7 @@ So the engine adds the question `{"place": "lib"}`, or `{"place": ""}` for the r
 
 - one of its questions names a path in the place, or for the root an absolute path in it, also by a symbolic link that leads there;
 - a call of the unit named a file of the place by its whole path, where the engine watched (see below): a path that it read from a file, one that it put together out of pieces, one through `/proc/self/cwd`, one that is not there, and `getcwd`, by which a program asks where it is. What the recorder does to start your program, before it runs, does not count: the path of your program is one of its arguments (below);
-- a process of the unit read `environ`, `maps`, `smaps` or `numa_maps` of itself or of another process of the work in `/proc`, where the engine watched, and the location of the place is in it: in a variable that this process was started with, or as the path of a file that it has mapped, other than its own program;
+- a process of the unit read `cmdline`, `environ`, `maps`, `smaps` or `numa_maps` of itself or of another process of the work in `/proc`, where the engine watched, and the location of the place is in it: in an argument or a variable that this process was started with, or as the path of a file that it has mapped, such as its own program. What the C library reads in `maps` to find the stack, as each program in Rust does at its start, does not count, unless that library is part of the program's own file;
 - the unit was given a variable that holds the location of the place, where the engine watched: your program started it with one, or a process of the unit started another program with one.
   The engine sees what each program is started with, and not who reads it, and it doesn't see a variable that a process sets for itself.
   The variables that the engine gave your program do not count here, with the values that they had, since the next line is about them;
@@ -429,6 +443,7 @@ So the engine adds the question `{"place": "lib"}`, or `{"place": ""}` for the r
 - one of its outputs holds the path in its bytes.
 
 Such a unit runs again when the place is another directory.
+A shell gives each program that it starts the variable `PWD`, so a unit whose program a shell starts counts as one that knows where the root is.
 If you hear yourself which unit reads such a variable, by whichever way, name the variable in your first line: `"hears": ["PWD"]`.
 Then the engine doesn't count what holds it, and you name `{"place": ""}` in `asked` for each unit that read it.
 A file that you name in `parts` does not count: you say there which questions stand for it.
@@ -570,6 +585,8 @@ It works on Linux with an x86-64 processor.
   Measure with nothing changed: run twice, and take the second run.
   `paths_looked_at_again` counts the looks at a path that the run had looked at before: with nothing changed it is 0.
 
+- Where nothing has run for ten seconds after a unit ended and the engine still computes, it says so once in the run: how many units have ended, and what it is doing.
+
 ## An edit while a run goes on
 
 `incremental-engine run` looks at each path once while no unit runs, and that look serves each later decision of the run until a unit starts.
@@ -578,10 +595,6 @@ A link or a mount can lead to the output by another path.
 So before the run ends or a unit starts, the engine finds each answer once more that served on after an output was put back.
 Where one is another answer now, the engine decides all units once more, and from then on it forgets every look at each output that it puts back.
 An edit that somebody makes after the look counts in the next run at the latest: this run may keep a unit on what it saw, and the next run runs it.
-Where a unit read what another one writes and nobody declared that, the two can run in either order, and the result can be out of date as the run ends.
-Then the run ends with one line that says how many such results there are, and of the first three which path to declare and who writes it.
-A host gets all of them in `out_of_date` and can say it in its own way.
-A unit of which the engine knows that it read what is there in the end is not among them, and the exit code is the same as without.
 A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
 A file that somebody has open for writing, such as a database that a notebook uses, does not run its units: only another content does.
 Who has a file mapped in memory can change it without another time, so each run reads such a file once for its decisions, and once more after each unit that had known it before.
@@ -591,23 +604,6 @@ Three things are not seen: what is written through memory while a unit runs and 
 A unit whose own output is still open for writing when it ends runs again, as nobody knows what the output will hold.
 `status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
 `host` looks anew for each decision: the host runs the units itself.
-
-## The result first, the record afterwards
-
-The recorder makes a run slower.
-With `run --then-record` you do not wait for it.
-The run gives its results without the recorder, and then starts itself once more with it, behind you: in a session of its own, and after all else that wants the processor or the disk.
-Only that second run makes records that are used, so nothing is kept on the word of the first one.
-The run says at its end how many results are not recorded yet, and where the second run writes what it says.
-
-- The next command in the same project ends the recording at once, with all that it started, and then does its own work.
-  What was recorded by then stays, and every other of these units runs again.
-- Where a unit ended in one way without the recorder and in another way with it, the next run says so.
-  One that failed first is not kept as good, though its record says so, and it runs again.
-  An edit between the two runs can be the reason too: the engine does not tell the two apart, and one more run is the price.
-- Your program gets `PATH` and what `--give` names in both runs, or the two would differ for that.
-- A unit that asks for its priority (`{"host": "nice"}`) is recorded once more after all others, at the priority that you have.
-  A record made behind you would never hold for you.
 
 ## Running all again
 

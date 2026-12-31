@@ -1,6 +1,11 @@
 //! The Lean plug-in of the engine: it decides with Lean's short records (`.qkeys`, `.qcontrib`) which modules of a Lake
 //! project compile again, and compiles them as `lake build` does.
 
+#[cfg(test)]
+#[path = "../../observer/tests/common/refused_threads.rs"]
+#[allow(dead_code)]
+mod refused_threads;
+
 pub mod check;
 pub mod compile;
 pub mod contrib;

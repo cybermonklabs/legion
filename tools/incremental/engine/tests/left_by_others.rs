@@ -89,7 +89,7 @@ fn used(store: &Path, ago: Duration) {
 
 /// Each case: the results in turn, the last of which lies in its place when the collection comes, how many newest ones that
 /// leaves, and which one is wanted then.
-const CASES: [(&[&str], usize, &str); 7] = [
+const CASES: [(&[&str], usize, &str); 8] = [
     // The only one with `b` would go.
     (&["b 1", "a 1", "b 1"], 1, "a 1"),
     // Another one with `b` stays, but it had another text, and only a file as a result had it is taken away.
@@ -98,6 +98,8 @@ const CASES: [(&[&str], usize, &str); 7] = [
     (&["b 1", "a 2", "a 1", "a 2"], 1, "b 1"),
     // One that may miss something goes always, and it wrote its file all the same.
     (&["a 1", "b 1 part"], 100, "a 1"),
+    // The only one with a directory where the other one has nothing would go.
+    (&["b/ 1", "a 1", "b/ 1"], 1, "a 1"),
     // The only one with a directory where the other one has a file. The engine takes only a directory away that the unit made.
     (&["a/ 1", "a 1", "a/ 1"], 1, "a 1"),
     // Another one with a directory there stays, but it had another text.

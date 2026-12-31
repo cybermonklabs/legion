@@ -33,12 +33,14 @@ pub const UNWAITED: &str = "has the time of the line that says that its unit end
 /// A time of a file system: seconds and nanoseconds since 1970.
 type Time = (i64, i64);
 
-fn time_of(time: SystemTime) -> Time {
+/// This moment, as a file system says it.
+pub(crate) fn time_of(time: SystemTime) -> Time {
     let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
     (since.as_secs().cast_signed(), i64::from(since.subsec_nanos()))
 }
 
-fn changed(there: &Metadata) -> Time {
+/// When this changed last, as its file system says it.
+pub(crate) fn changed(there: &Metadata) -> Time {
     (there.ctime(), there.ctime_nsec())
 }
 

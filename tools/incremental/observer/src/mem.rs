@@ -4,6 +4,7 @@ use crate::answer::{errno, open, path as path_of, read_link};
 use crate::looks::{self, look as look_at};
 use crate::span::Files;
 use libc::*;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
@@ -47,11 +48,75 @@ pub fn is_empty(tid: i32, at: u64) -> bool {
     at == 0 || (read(tid, at, &mut b) == Ok(1) && b[0] == 0)
 }
 
+/// What the read of one call has to do with the directory of its process. Another thread can change that before the kernel makes the
+/// call.
+#[derive(Default)]
+pub struct Based {
+    /// Whether the call goes from there.
+    pub is_used: bool,
+    /// The directory that counts, where it is not the one of now.
+    on: Option<Vec<u8>>,
+    /// The paths that the call gave, each with its address.
+    pub texts: Vec<(u64, Vec<u8>)>,
+    /// The directories from which it goes, by the names that they have now.
+    pub from: Vec<Vec<u8>>,
+}
+
+/// A call goes from this directory, which the process holds.
+pub fn goes_from(dir: &[u8]) {
+    BASED.with_borrow_mut(|based| {
+        based.iter_mut().filter(|based| based.on.is_none()).for_each(|based| based.from.push(dir.to_vec()));
+    });
+}
+
+thread_local! {
+    /// There only while this thread of the recorder reads a call.
+    static BASED: RefCell<Option<Based>> = const { RefCell::new(None) };
+}
+
+/// Reads a call with `read`, and tells what of it depends on the directory of its process.
+pub fn based(read: impl FnOnce()) -> Based {
+    BASED.set(Some(Based::default()));
+    read();
+    BASED.take().unwrap_or_default()
+}
+
+/// Reads it once more, as if the process were in another directory. The call can be over by now, so the paths are given. It can come in
+/// the middle of the read of another call.
+pub fn based_on(on: &[u8], texts: &[(u64, Vec<u8>)], read: impl FnOnce()) {
+    let other = BASED.replace(Some(Based { on: Some(on.to_vec()), texts: texts.to_vec(), ..Based::default() }));
+    read();
+    BASED.set(other);
+}
+
 /// A path argument, made absolute. Empty where the call gave an empty path.
 /// With that, whether it ends in a slash or in `/.`, so that the kernel follows a link there, and how much of it is the
 /// directory from which it goes on: nothing where the call itself gave a whole path, which says that the work knows where that
 /// path is ([`crate::Ask::Place`]).
 pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, usize), i32> {
+    let of_it = |based: &Based| based.texts.iter().find(|(of, _)| *of == at).map(|(_, text)| text.clone());
+    let text = if let Some(known) = BASED.with_borrow(|based| based.as_ref().and_then(of_it)) {
+        known
+    } else {
+        let text = text_at(tid, at)?;
+        BASED.with_borrow_mut(|based| based.iter_mut().for_each(|based| based.texts.push((at, text.clone()))));
+        text
+    };
+    if text.is_empty() {
+        return Ok((Vec::new(), false, 0));
+    }
+    let follows = text.ends_with(b"/") || text.ends_with(b"/.");
+    if text[0] == b'/' {
+        return Ok((clean(&text), follows, 0));
+    }
+    let mut base = if dir == AT_FDCWD { cwd(tid)? } else { fd_path(tid, dir)? };
+    let size = base.len();
+    base.push(b'/');
+    base.extend_from_slice(&text);
+    Ok((clean(&base), follows, size))
+}
+
+fn text_at(tid: i32, at: u64) -> Result<Vec<u8>, i32> {
     let mut b = [0u8; PATH_MAX as usize];
     // Most paths are short: read one small piece first.
     let mut got = read(tid, at, &mut b[..256])?;
@@ -65,25 +130,14 @@ pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, usize), i32> 
             },
         }
     };
-    if end == 0 {
-        return Ok((Vec::new(), false, 0));
-    }
-    let follows = b[..end].ends_with(b"/") || b[..end].ends_with(b"/.");
-    if b[0] == b'/' {
-        return Ok((clean(&b[..end]), follows, 0));
-    }
-    let mut base = if dir == AT_FDCWD { link(&format!("/proc/{tid}/cwd"))? } else { fd_path(tid, dir)? };
-    let size = base.len();
-    base.push(b'/');
-    base.extend_from_slice(&b[..end]);
-    Ok((clean(&base), follows, size))
+    Ok(b[..end].to_vec())
 }
 
 pub fn absolute(tid: i32, dir: i32, path: &[u8]) -> Vec<u8> {
     if path.starts_with(b"/") {
         return clean(path);
     }
-    let base = if dir == AT_FDCWD { link(&format!("/proc/{tid}/cwd")) } else { fd_path(tid, dir) };
+    let base = if dir == AT_FDCWD { cwd(tid) } else { fd_path(tid, dir) };
     let mut base = base.unwrap_or_default();
     base.push(b'/');
     base.extend_from_slice(path);
@@ -171,17 +225,22 @@ const OPENS: [c_long; 5] = [SYS_open, SYS_openat, SYS_openat2, SYS_creat, SYS_op
 /// Whether a thread can be in the middle of a call that opens a file. The recorder let that call go on, so the file can be
 /// open a moment from now though it is not yet.
 fn is_opening(tid: i32) -> bool {
+    is_in(tid, &OPENS)
+}
+
+/// Whether a thread can be in the middle of one of these calls. The recorder read it, and it has made no other one since.
+pub fn is_in(tid: i32, calls: &[c_long]) -> bool {
     let Ok(stat) = text_of(format!("/proc/{tid}/stat")) else { return !is_gone(tid) };
     let state = stat[stat.rfind(')').map_or(0, |at| at + 1)..].trim_start().chars().next();
     // It has ended or is ending, or it is stopped, and then it waits for the tracer with a call that nobody has read yet.
-    if state.is_none_or(|state| "ZXTt".contains(state)) || state_in(&stat).is_some_and(|(_, is_ending)| is_ending) {
+    if state.is_none_or(|state| "ZXTt".contains(state)) || state_in(&stat).is_some_and(|end| end.is_near) {
         return false;
     }
     match text_of(format!("/proc/{tid}/syscall")) {
         // Where it runs, no number is there, and nothing says whether it does so inside a call.
         Ok(now) => {
             let call = now.split_ascii_whitespace().next().and_then(|word| word.parse().ok());
-            call.is_none_or(|call: c_long| OPENS.contains(&call))
+            call.is_none_or(|call: c_long| calls.contains(&call))
         }
         // gVisor has no such file. There a thread that sleeps is in a call that waits for something, and to open is none.
         Err(ENOENT) => state != Some('S'),
@@ -327,7 +386,21 @@ pub fn proc_link(pid: i32, what: &[u8]) -> Result<Vec<u8>, i32> {
 }
 
 pub fn cwd(tid: i32) -> Result<Vec<u8>, i32> {
-    proc_link(tid, b"cwd")
+    let on = BASED.with_borrow_mut(|based| {
+        let based = based.as_mut()?;
+        based.is_used = true;
+        based.on.clone()
+    });
+    on.map_or_else(|| proc_link(tid, b"cwd"), Ok)
+}
+
+/// Whether two threads have one directory, so that each changes it for the other one. `can` counts where the kernel does not say.
+pub fn have_one_directory(one: i32, other: i32, can: bool) -> bool {
+    const KCMP_FS: c_int = 3;
+    match unsafe { syscall(SYS_kcmp, one, other, KCMP_FS, 0, 0) } {
+        -1 => can || group(one) == group(other),
+        differs => differs == 0,
+    }
 }
 
 pub fn realpath(p: &[u8]) -> Option<Vec<u8>> {
@@ -721,31 +794,55 @@ fn all_of(pid: i32, is_so: fn(i32) -> bool) -> bool {
 
 /// Whether a thread has ended, also where nobody has buried it yet.
 pub fn is_dead(tid: i32) -> bool {
-    state(tid).0
+    end_of(tid).is_there
 }
 
 /// Whether a thread has ended, or is ending and so makes no call any more. By then the kernel can have taken its memory and its
 /// directory from it, so that a look at it says nothing of what it was.
 pub fn is_ending(tid: i32) -> bool {
-    let (is_dead, is_ending) = state(tid);
-    is_dead || is_ending
+    let end = end_of(tid);
+    end.is_there || end.is_near
 }
 
-/// Whether a thread has ended, and whether the kernel is about to end it.
-fn state(tid: i32) -> (bool, bool) {
+/// Whether a signal has ended this thread or is about to, so that it makes no call that it had not begun when that came. One that ended by
+/// itself was not killed, and of one that is buried this says nothing.
+///
+/// The kernel takes the kill off the thread just before it marks that as killed, and one look sees the mark first and the kill after it.
+/// So it takes two.
+pub fn is_killed(tid: i32) -> bool {
+    (0..2).any(|_| end_of(tid).is_kill)
+}
+
+/// How far a thread is on the way to its end.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct End {
+    is_there: bool,
+    is_near: bool,
+    /// A signal ends it.
+    is_kill: bool,
+}
+
+fn end_of(tid: i32) -> End {
     match text_of(format!("/proc/{tid}/stat")) {
         Ok(text) => state_in(&text).unwrap_or_default(),
         // Nothing is there of one that is buried. Any other reason not to see it is none to call it ended.
-        Err(_) => (is_gone(tid), is_gone(tid)),
+        Err(_) => {
+            let is_gone = is_gone(tid);
+            End { is_there: is_gone, is_near: is_gone, is_kill: false }
+        }
     }
 }
 
-fn state_in(text: &str) -> Option<(bool, bool)> {
+fn state_in(text: &str) -> Option<End> {
     const PF_EXITING: u64 = 4;
+    const PF_SIGNALED: u64 = 0x400;
+    const KILL: u64 = 1 << (SIGKILL - 1);
     // The name of its program comes before that, and can hold anything.
     let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace();
-    let is_dead = matches!(words.next()?, "Z" | "X");
-    Some((is_dead, words.nth(5)?.parse::<u64>().ok()? & PF_EXITING != 0))
+    let is_there = matches!(words.next()?, "Z" | "X");
+    let flags = words.nth(5)?.parse::<u64>().ok()?;
+    let has_kill = words.nth(21)?.parse::<u64>().ok()? & KILL != 0;
+    Some(End { is_there, is_near: flags & PF_EXITING != 0, is_kill: flags & PF_SIGNALED != 0 || has_kill })
 }
 
 /// Whether the kernel has no such thread any more. It says so itself, since `/proc` can hide a thread that is there.
@@ -970,27 +1067,29 @@ fn whose_again(pid: i32, me: i32) -> Whose {
     }
 }
 
-/// The path of each file that a process has mapped, without the program that it runs: the runtime of a language can read the
-/// map as each program starts, to find the stack. That file is known by its device and inode, as the one with the address at
-/// which the program begins, since a path can be another file by now. `None` where nobody says it.
+/// The path of each file that a process has mapped. `None` where nobody says it.
 pub fn mapped(pid: i32) -> Option<Vec<Vec<u8>>> {
-    const AT_ENTRY: u64 = 9;
-    let read = |name: &str| bytes_of(format!("/proc/{pid}/{name}")).ok();
-    let (map, facts) = (read("maps")?, read("auxv")?);
-    let facts: Vec<u64> = facts.as_chunks::<8>().0.iter().map(|word| u64::from_ne_bytes(*word)).collect();
-    let entry = facts.as_chunks::<2>().0.iter().find(|[kind, _]| *kind == AT_ENTRY).map(|[_, at]| *at);
+    let map = bytes_of(format!("/proc/{pid}/maps")).ok()?;
     // `start-end rights offset device inode`, and the path after more than one space.
-    let lines: Vec<Vec<&[u8]>> =
-        map.split(|byte| *byte == b'\n').map(|line| line.splitn(6, |byte| *byte == b' ').collect()).collect();
-    let has_entry = |line: &&Vec<&[u8]>| {
-        let range = std::str::from_utf8(line[0]).ok().and_then(|range| range.split_once('-'));
-        let ends =
-            range.and_then(|(from, to)| Some((u64::from_str_radix(from, 16).ok()?, u64::from_str_radix(to, 16).ok()?)));
-        ends.zip(entry).is_some_and(|((from, to), entry)| (from..to).contains(&entry))
-    };
-    let files = lines.iter().filter(|line| line.len() == 6);
-    let program = files.clone().find(has_entry).map(|line| &line[3..5]);
-    Some(files.filter(|line| Some(&line[3..5]) != program).map(|line| line[5].trim_ascii_start().to_vec()).collect())
+    let paths = map.split(|byte| *byte == b'\n').filter_map(|line| line.splitn(6, |byte| *byte == b' ').nth(5));
+    Some(paths.map(|path| path.trim_ascii_start().to_vec()).collect())
+}
+
+/// The path of the C library where a text at this address of a process stands in its file, and the process cannot have written
+/// it. So the library itself made the call that has it. One that is part of the program's own file is not told from the program.
+pub fn libc_at(tid: i32, at: u64) -> Option<Vec<u8>> {
+    let map = bytes_of(format!("/proc/{tid}/maps")).ok()?;
+    let number = |word: &[u8]| u64::from_str_radix(std::str::from_utf8(word).ok()?, 16).ok();
+    let line = map.split(|byte| *byte == b'\n').find(|line| {
+        let mut ends = line.split(|byte| b"- ".contains(byte)).map(number);
+        matches!((ends.next(), ends.next()), (Some(Some(from)), Some(Some(to))) if (from..to).contains(&at))
+    })?;
+    // `start-end rights offset device inode`, and the path after more than one space.
+    let words: Vec<&[u8]> = line.splitn(6, |byte| *byte == b' ').collect();
+    let [_, rights, _, _, _, path] = words[..] else { return None };
+    let (path, name) = (path.trim_ascii_start(), path.rsplit(|byte| *byte == b'/').next()?);
+    let is_libc = !rights.contains(&b'w') && (name.starts_with(b"libc.so") || name.starts_with(b"libc-"));
+    is_libc.then(|| path.to_vec())
 }
 
 /// The variables with which a program is started, each as `NAME=value`.
@@ -1072,7 +1171,7 @@ pub fn tells(path: &[u8], t: (i64, i64)) -> bool {
 
 /// Whether the file system at this path is one that takes its times from this kernel's clock. A layered one (overlayfs) has those
 /// of the file system below it, and does not say which one that is.
-fn has_the_kernels_clock(path: &[u8]) -> bool {
+pub fn has_the_kernels_clock(path: &[u8]) -> bool {
     is_on_one_of(path, &[EXT4_SUPER_MAGIC, BTRFS_SUPER_MAGIC, TMPFS_MAGIC, F2FS, XFS])
 }
 
@@ -1257,18 +1356,27 @@ mod tests {
 
     #[test]
     fn the_state_of_a_thread_stands_behind_the_name_of_its_program() {
-        let text = |name: &str, state: &str, flags: u64| format!("7 ({name}) {state} 1 7 7 0 -1 {flags} 0 0 0 0 0 0\n");
+        let text = |name: &str, state: &str, flags: u64, signals: u64| {
+            format!(
+                "7 ({name}) {state} 1 7 7 0 -1 {flags} 0 0 0 0 0 0 0 0 20 0 1 0 99 1 1 9 1 1 1 1 1 {signals} 0 0 0\n"
+            )
+        };
+        let end = |is_there, is_near, is_kill| End { is_there, is_near, is_kill };
         for (text, is) in [
-            (text("sh", "S", 0x40_4000), (false, false)),
-            (text("sh", "R", 0x40_0004), (false, true)),
-            (text("sh", "Z", 0x40_800c), (true, true)),
-            (text("sh", "X", 0x40_800c), (true, true)),
-            (text("a) Z 1 7 7 0 -1 4 (b", "S", 0x40_4000), (false, false)),
+            (text("sh", "S", 0x40_4000, 0), end(false, false, false)),
+            (text("sh", "S", 0x40_4000, !0x100), end(false, false, false)),
+            (text("sh", "S", 0x40_4000, 0x100), end(false, false, true)),
+            (text("sh", "R", 0x40_0400, 0), end(false, false, true)),
+            (text("sh", "R", 0x40_0004, 0), end(false, true, false)),
+            (text("sh", "Z", 0x40_800c, 0), end(true, true, false)),
+            (text("sh", "Z", 0x40_840c, 0), end(true, true, true)),
+            (text("sh", "X", 0x40_800c, 0), end(true, true, false)),
+            (text("a) Z 1 7 7 0 -1 4 (b", "S", 0x40_4000, 0), end(false, false, false)),
         ] {
             assert_eq!(state_in(&text), Some(is), "{text}");
         }
-        assert_eq!(state(std::process::id().cast_signed()), (false, false));
-        assert_eq!(state(i32::MAX), (true, true));
+        assert_eq!(end_of(std::process::id().cast_signed()), End::default());
+        assert_eq!(end_of(i32::MAX), end(true, true, false));
     }
 
     /// The kernel can refuse a look for a reason that has nothing to do with who is looked at: here the recorder has no
@@ -1288,9 +1396,9 @@ mod tests {
         }
         let (me, above) = (std::process::id().cast_signed(), unsafe { getppid() });
         let of = Holders { own: vec![me], around: Vec::new(), others: Vec::new() };
-        let look = || (state(me), whose(above), crate::answer::host("identity"));
+        let look = || (end_of(me), whose(above), crate::answer::host("identity"));
         let before = look();
-        assert_eq!((before.0, before.1), ((false, false), Whose::Stranger));
+        assert_eq!((before.0, before.1), (End::default(), Whose::Stranger));
         assert_ne!(before.2, crate::Got::Unknown);
         let mut limit: rlimit = unsafe { std::mem::zeroed() };
         assert_eq!(unsafe { getrlimit(RLIMIT_NOFILE, &raw mut limit) }, 0);
@@ -1298,7 +1406,31 @@ mod tests {
         assert_eq!(unsafe { setrlimit(RLIMIT_NOFILE, &raw const none) }, 0);
         let (now, held) = (look(), held(&of));
         assert_eq!(unsafe { setrlimit(RLIMIT_NOFILE, &raw const limit) }, 0);
-        assert_eq!((now, held), (((false, false), Whose::Stranger, crate::Got::Unknown), None));
+        assert_eq!((now, held), ((End::default(), Whose::Stranger, crate::Got::Unknown), None));
+    }
+
+    #[test]
+    fn who_was_killed_is_told_from_who_ended_by_itself() {
+        let until = |what: &str, is: &dyn Fn() -> bool| {
+            let begin = Instant::now();
+            while !is() {
+                assert!(begin.elapsed() < Duration::from_secs(20), "{what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let bury = |pid| assert_eq!(unsafe { waitpid(pid, std::ptr::null_mut(), 0) }, pid);
+        let by_itself = forked(|| ());
+        until("it ends", &|| is_dead(by_itself));
+        assert!(!is_killed(by_itself));
+        bury(by_itself);
+        assert!(!is_killed(by_itself), "nobody can tell any more");
+        let killed = forked(|| unsafe { _ = pause() });
+        assert!(!is_killed(killed));
+        unsafe { kill(killed, SIGKILL) };
+        assert!(is_killed(killed), "from the moment of the kill");
+        until("it ends", &|| is_dead(killed));
+        assert!(is_killed(killed));
+        bury(killed);
     }
 
     /// Makes a process that does this and never comes back. It has nothing open but the first three.

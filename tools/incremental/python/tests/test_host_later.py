@@ -1,5 +1,4 @@
-"""A host that says itself which units the next run starts, or which results may be out of date, and one that leaves that to
-the engine.
+"""A host that says itself which units the next run starts, and one that leaves that to the engine.
 
 The module looks once whether the host has `starts_next_run`. One that has it gets each such unit once, at the end of the run,
 with the reason that the next run gives for it, and the engine says no line of them.
@@ -103,63 +102,3 @@ def test_the_engine_says_a_line_only_where_the_host_does_not(host: str, tmp_path
     lines = [line for line in done.stderr.splitlines() if line.startswith("u0: ")]
     assert len(lines) == (host == "Plain"), done.stderr
     assert all(line.endswith("the next run starts it") for line in lines), lines
-
-
-class Mutual(Plain):
-    """`u0` reads `b` and writes `a`, and `u1` reads `a` and writes `b`: undeclared, and another text in each start."""
-
-    reads = {"u0": "b", "u1": "a"}
-    writes = {"u0": "a", "u1": "b"}
-
-    def __init__(self, root: pathlib.Path) -> None:
-        super().__init__()
-        self.root = root
-        root.mkdir()
-        for name in self.writes.values():
-            (root / name).write_text("before")
-
-    def _answer(self, question: Any) -> Any:
-        if "asks" in question:
-            return {"value": {"asks": [{"file": self.reads[question["asks"]]}]}}
-        return super()._answer(question)
-
-    def run(self, work: Any) -> None:
-        for one in work["units"]:
-            self.ran.append((one["unit"], one["why"]))
-            path = self.writes[one["unit"]]
-            (self.root / path).write_text(f"start {len(self.ran)}")
-            ran = {"unit": one["unit"], "ended": "done", "complete": True, "observed_by": "plug-in"}
-            self.sink.say({"ran": {**ran, "asked": [], "outputs": {"text": {"path": path}}}})
-        self.sink.say({"done": work["id"]})
-
-
-class MutualTells(Mutual):
-    """The same host, which says itself which results may be out of date."""
-
-    def __init__(self, root: pathlib.Path) -> None:
-        super().__init__(root)
-        self.old: list[Any] = []
-
-    def out_of_date(self, units: list[Any]) -> None:
-        self.old.append(units)
-
-
-def test_a_host_hears_once_which_results_may_be_out_of_date_and_what_to_declare(tmp_path: pathlib.Path) -> None:
-    host = MutualTells(tmp_path / "root")
-    _run(tmp_path / "root", host)
-    [units] = host.old
-    all_of_them = [
-        {"unit": "u0", "path": "b", "by": "u1", "more": 0},
-        {"unit": "u1", "path": "a", "by": "u0", "more": 0},
-    ]
-    assert units and all(one in all_of_them for one in units), units
-
-
-@pytest.mark.parametrize("host", ["Mutual", "MutualTells"])
-def test_the_engine_says_what_may_be_out_of_date_only_where_the_host_does_not(host: str, tmp_path: pathlib.Path) -> None:
-    root = f"pathlib.Path({str(tmp_path / 'root')!r})"
-    program = f"import pathlib, test_host_later as t; t._run({root}, t.{host}({root}))"
-    env = {**os.environ, "PYTHONPATH": str(pathlib.Path(__file__).parent)}
-    done = subprocess.run([sys.executable, "-c", program], env=env, capture_output=True, text=True, check=True)
-    lines = [line for line in done.stderr.splitlines() if " may be out of date " in line]
-    assert len(lines) == (host == "Mutual"), done.stderr

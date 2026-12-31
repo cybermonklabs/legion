@@ -518,7 +518,8 @@ pub struct Full<Q = Question> {
     #[serde(default, skip_serializing_if = "is_false")]
     pub by_asker: bool,
     /// The cheaper questions on which the answer rests. They name the list or the set that was looked through, and what
-    /// was looked for and is not there, not only what was found.
+    /// was looked for and is not there, not only what was found. Where they are not all ([`Full::complete`]), each counts in
+    /// this run: a unit that got the answer is decided again where another one writes there after that.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
     pub rests_on: Vec<Q>,
     /// Whether `rests_on` names all. The engine then keeps the answer, and next time asks those questions in its place, for
@@ -926,7 +927,8 @@ pub struct Unplaced {
     pub path: String,
     /// The number of the error, where the system gave one.
     pub errno: Option<i32>,
-    /// The error, as the system says it, or the plug-in's words where it refused.
+    /// The error, as the system says it, with whose result left a file that is in the way, or the plug-in's words where it
+    /// refused.
     pub error: String,
     /// What could not be done.
     pub step: Step,

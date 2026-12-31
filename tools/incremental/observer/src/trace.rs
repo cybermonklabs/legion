@@ -79,7 +79,7 @@ pub fn watch(pid: i32, world: Arc<World>) -> Result<JoinHandle<(i32, bool)>> {
 fn serve(first: i32, world: &World) -> (i32, bool) {
     let mut ended: Option<(i32, Instant)> = None;
     let mut round = Vec::new();
-    let mut asked = HashMap::new();
+    let mut behind = HashMap::new();
     loop {
         let mut status = 0;
         let is_quick = ended.is_some() || !round.is_empty();
@@ -93,7 +93,7 @@ fn serve(first: i32, world: &World) -> (i32, bool) {
                     ended = Some((child::code(status), Instant::now()));
                     crate::mem::disown(first);
                 }
-                stopped(tid, status, world, &mut asked);
+                stopped(tid, status, world, &mut behind);
             });
         } else {
             match (tid, ended) {
@@ -114,12 +114,31 @@ fn gave(tid: i32, call: &Call) -> Option<i64> {
     (is_read && regs.orig_rax as i32 == call.nr).then_some(regs.rax.cast_signed())
 }
 
-/// Lets a stopped thread go on. One that has ended needs nothing, but nobody saw what the call gave that it was in. `asked` has
-/// the calls of which that counts, by their threads.
-fn stopped(tid: i32, status: i32, world: &World, asked: &mut HashMap<i32, Asks>) {
-    if !WIFSTOPPED(status) {
-        if let Some(asks) = asked.remove(&tid) {
+/// A call behind which its thread is to stop, since it counts whether the kernel makes it, or what it gives.
+struct Behind {
+    call: Call,
+    asks: Option<Asks>,
+    does: Option<u64>,
+}
+
+impl Behind {
+    /// The thread has ended, or begun a program, and did not stop behind the call. Nobody saw what the call gave, or whether there was one.
+    fn lose(self, world: &World) {
+        if let Some(asks) = self.asks {
             world.ended(&asks, None);
+        }
+        if let Some(number) = self.does {
+            world.doings.ends(number, &self.call, false);
+        }
+    }
+}
+
+/// Lets a stopped thread go on. One that has ended needs nothing, but nobody saw what the call gave that it was in. `behind` has
+/// the calls of which that counts, by their threads.
+fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behind>) {
+    if !WIFSTOPPED(status) {
+        if let Some(lost) = behind.remove(&tid) {
+            lost.lose(world);
         }
         return;
     }
@@ -129,8 +148,9 @@ fn stopped(tid: i32, status: i32, world: &World, asked: &mut HashMap<i32, Asks>)
         EVENT_SECCOMP => match stopped_call(tid) {
             Ok(call) => {
                 world.take(&call);
-                if let Some(asks) = world.awaits(tid, call.nr) {
-                    asked.insert(tid, asks);
+                let (does, asks) = (world.doings.number(), world.awaits(tid, call.nr));
+                if does.is_some() || asks.is_some() {
+                    behind.insert(tid, Behind { call, asks, does });
                     how = PTRACE_SYSCALL;
                 }
             }
@@ -140,21 +160,27 @@ fn stopped(tid: i32, status: i32, world: &World, asked: &mut HashMap<i32, Asks>)
         },
         EVENT_STOP if [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal) => how = PTRACE_LISTEN,
         0 if signal == SIGTRAP | 0x80 => {
-            if let Some(asks) = asked.remove(&tid) {
-                match gave(tid, asks.call()) {
+            if let Some(one) = behind.remove(&tid) {
+                match gave(tid, &one.call) {
                     // This stands there where a call begins. An old kernel stops there too.
                     Some(gave) if gave == -i64::from(ENOSYS) => {
-                        asked.insert(tid, asks);
+                        behind.insert(tid, one);
                         how = PTRACE_SYSCALL;
                     }
-                    gave => world.ended(&asks, gave),
+                    None => one.lose(world),
+                    gave => {
+                        if let Some(number) = one.does {
+                            world.doings.ends(number, &one.call, true);
+                        }
+                        one.asks.iter().for_each(|asks| world.ended(asks, gave));
+                    }
                 }
             }
         }
         // The first thread of the process had this number until now. The kernel ended it and says nothing of that.
         EVENT_EXEC => {
-            if let Some(asks) = asked.remove(&tid) {
-                world.ended(&asks, None);
+            if let Some(lost) = behind.remove(&tid) {
+                lost.lose(world);
             }
         }
         0 => {
@@ -164,8 +190,10 @@ fn stopped(tid: i32, status: i32, world: &World, asked: &mut HashMap<i32, Asks>)
         _ => {}
     }
     // It fails for a thread that was killed while it stood there, and the kernel skips the call of that one.
-    if unsafe { ptrace(how, tid, 0, deliver as c_ulong) } != 0 {
-        asked.remove(&tid);
+    if unsafe { ptrace(how, tid, 0, deliver as c_ulong) } != 0
+        && let Some(Behind { call, does: Some(number), .. }) = behind.remove(&tid)
+    {
+        world.doings.ends(number, &call, false);
     }
 }
 
@@ -185,14 +213,16 @@ mod tests {
             assert_eq!(unsafe { ptrace(PTRACE_SEIZE, tid, 0, options) }, 0);
         }
         let at = SocketAddr::from(([127, 0, 0, 1], 7001));
-        let mut asked = HashMap::from([(two.pid, world.asks_for(two.pid, at))]);
+        let asks = world.asks_for(two.pid, at);
+        let call = *asks.call();
+        let mut behind = HashMap::from([(two.pid, Behind { call, asks: Some(asks), does: None })]);
         two.starts_now();
         let mut status = 0;
         assert_eq!(unsafe { waitpid(two.pid, &raw mut status, __WALL) }, two.pid);
         assert_eq!((WSTOPSIG(status), status >> 16), (SIGTRAP, EVENT_EXEC), "it says that a program began");
-        assert_eq!(gave(two.pid, asked[&two.pid].call()), None, "that is no answer for the call of the other thread");
-        stopped(two.pid, status, &world, &mut asked);
-        assert!(asked.is_empty());
+        assert_eq!(gave(two.pid, &call), None, "that is no answer for the call of the other thread");
+        stopped(two.pid, status, &world, &mut behind);
+        assert!(behind.is_empty());
         let gaps = world.gaps_of_all();
         assert!(gaps.len() == 1 && gaps[0].contains("nobody could see whether the work got the address"), "{gaps:?}");
     }

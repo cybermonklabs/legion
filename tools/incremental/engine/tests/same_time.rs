@@ -745,7 +745,7 @@ fn what_the_plug_in_says_otherwise_since_a_run_is_seen_by_its_own_record() {
         let answer = |asked: &Question| if *asked == own { steady(says) } else { yes(asked) };
         after_a_run_that_asked_less(&got(own.clone(), "1"), answer, |_, engine, case| {
             let otherwise = engine.answered_otherwise(&[unit("u")], false).unwrap();
-            assert_eq!(otherwise.contains("u"), is_another, "{case}: it says {says}");
+            assert_eq!(otherwise.contains_key("u"), is_another, "{case}: it says {says}");
         });
     }
 }

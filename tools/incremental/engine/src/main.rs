@@ -13,7 +13,7 @@ use incremental::say::{because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
 use incremental::store::{self, Maker, Store, Withdrawal};
 use incremental::world::World;
-use incremental::{Error, Result, host, profile, recording};
+use incremental::{Error, Result, host, profile};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -23,7 +23,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--then-record] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
+usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine status --store <dir> [--root <dir>] [--force] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n> | --elsewhere <dir>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
@@ -49,12 +49,8 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
           the directories sets and loads that older engines kept
 version   prints the commit from which this program was built, with +dirty where its tree differed from it
 
---jobs    so many requests to run units are open at once at most. Without it the plug-in alone says how many it takes
 --force   each unit runs, whatever holds. Its record is as that of any run, so the next run without --force keeps it.
           One that fails though nothing changed takes its earlier results with it: the next run starts it
---then-record  without --watch: gives the results without the recorder, and then starts the same run once more behind you,
-          with it. That one makes the records. The next command in this project ends it. Your program gets only the
-          variables that --give names, as with --watch
 --by      who made a record, such as the directory of the project. It is no question: a unit kept on a record made with
           another text for a name given now says that text
 
@@ -89,18 +85,13 @@ struct Options {
     beside: usize,
     watch: Watch,
     is_forced: bool,
-    /// The results first and the record afterwards ([`recording`]), and that this is the second of the two runs.
-    then_records: bool,
-    is_recording: bool,
-    /// It is the part of that run which works behind the user.
-    is_behind: bool,
     key: Option<PathBuf>,
     plain: Vec<String>,
 }
 
 fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
-    // Without the word, the plug-in alone says how many requests it takes at once.
-    let mut options = Options { root: PathBuf::from("."), jobs: usize::MAX, days: 30, ..Options::default() };
+    let jobs = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut options = Options { root: PathBuf::from("."), jobs, days: 30, ..Options::default() };
     let text = |value: OsString| value.into_string().map_err(|_| Error::new("an option is not UTF-8"));
     while let Some(option) = given.next() {
         let mut value = || given.next().ok_or_else(|| Error::new(format!("{} needs a value", option.display())));
@@ -120,11 +111,6 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             Some("--drop-refused") => options.drop_refused = true,
             Some("--force") => options.is_forced = true,
             Some("--watch") => options.is_watched = true,
-            Some(recording::THEN_RECORD) => options.then_records = true,
-            Some(recording::RECORDING) => (options.is_watched, options.is_recording) = (true, true),
-            Some(recording::BEHIND) => {
-                (options.is_watched, options.is_recording, options.is_behind) = (true, true, true);
-            }
             Some("--beside") => {
                 options.beside = text(value()?)?.parse().map_err(|_| Error::new("--beside needs a number"))?;
             }
@@ -179,22 +165,10 @@ fn open(options: &Options, how: fn(&Path) -> Result<Store>) -> Result<(World, St
 /// The same, with the project for this engine alone, and as it was before a check that was killed.
 fn enter(options: &Options) -> Result<(World, Store, File)> {
     let _span = profile::Span::new(profile::Class::Open);
-    if !options.is_recording {
-        stop_recording(options)?;
-    }
     let (world, store) = open(options, Store::open_to_run)?;
     let lock = world.lock()?;
     put_back(&world, &store)?;
     Ok((world, store, lock))
-}
-
-/// Ends the recording that an earlier run left behind it in this project: nobody waits for that one.
-fn stop_recording(options: &Options) -> Result<()> {
-    match (&options.store, options.root.canonicalize()) {
-        (Some(store), Ok(root)) => recording::stop(store, &root),
-        // Each of the two is told where it is needed.
-        _ => Ok(()),
-    }
 }
 
 /// Puts the files of the project back that a check changed and that it could not put back, because it was killed.
@@ -214,7 +188,7 @@ fn put_back(world: &World, store: &Store) -> Result<()> {
 impl Options {
     /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
     fn given(&self) -> Option<Vec<String>> {
-        (self.is_watched || self.then_records || !self.watch.given.is_empty()).then(|| self.watch.given.clone())
+        (self.is_watched || !self.watch.given.is_empty()).then(|| self.watch.given.clone())
     }
 }
 
@@ -254,21 +228,6 @@ fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf
 }
 
 fn run(options: &Options) -> Result<bool> {
-    if options.then_records && options.is_watched {
-        return Err(Error::new("--then-record is for a run without --watch, which records itself"));
-    }
-    if options.is_behind {
-        recording::step_back();
-    } else if options.is_recording {
-        let root =
-            options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
-        let units = recording::behind(options.store.as_deref().unwrap_or(Path::new("")), &root)?;
-        return if units.is_empty() { Ok(true) } else { settle(&Options { units, ..options.clone() }) };
-    }
-    settle(options)
-}
-
-fn settle(options: &Options) -> Result<bool> {
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
     let named = &options.maker;
@@ -282,12 +241,8 @@ fn settle(options: &Options) -> Result<bool> {
     if options.is_forced {
         engine.force_all();
     }
-    let dir = options.store.clone().unwrap_or_default();
-    if !options.is_recording {
-        recording::tell(&mut engine, &dir, &root)?;
-    }
     if let Some(load) = &load {
-        start_load(options, &mut engine, load, root.clone())?;
+        start_load(options, &mut engine, load, root)?;
     }
     let ends = drive(&mut engine, &options.units, options.jobs)?;
     tell_clocks(&engine);
@@ -301,10 +256,6 @@ fn settle(options: &Options) -> Result<bool> {
         Kept::Path(..) => None,
     };
     let words: BTreeMap<String, String> = kept.filter_map(|(unit, _)| word(unit)).collect();
-    let ran = ends.iter().filter(|(unit, end)| {
-        options.then_records && matches!(end, End::Ran(..) | End::Failed(..)) && !engine.is_recorded(unit)
-    });
-    let unrecorded: BTreeMap<String, bool> = ran.map(|(unit, end)| (unit.clone(), end.is_good())).collect();
     {
         let _span = profile::Span::new(profile::Class::Free);
         drop(engine);
@@ -313,15 +264,6 @@ fn settle(options: &Options) -> Result<bool> {
     report(&ends, &made_by, &words, &options.maker.by);
     report_lines(&lines);
     tell_unfit();
-    if !unrecorded.is_empty() {
-        let count = unrecorded.len();
-        let log = recording::begin(&dir, &root, unrecorded)?;
-        eprintln!(
-            "{count} results are not recorded yet, so each of these units runs again. They are being recorded now, until the next \
-             command here: {}",
-            log.display()
-        );
-    }
     Ok(ends.values().all(End::is_good))
 }
 

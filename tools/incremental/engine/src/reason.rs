@@ -44,6 +44,13 @@ pub enum NotUsed {
     Lacks,
     /// What its unit saw through a view can not be compared with what it sees now.
     View,
+    /// Its unit looked where a file or a directory is that a result of another one left, and that may not be there from nothing.
+    LeftBehind {
+        /// The file or the directory.
+        path: String,
+        /// The unit whose result left it.
+        unit: String,
+    },
     /// An output of it can not be put back or used where it is. The gap is one of those that name an output.
     Output(Gap),
 }
@@ -251,6 +258,11 @@ impl Missing {
     /// This gap, in these words.
     pub fn new(gap: Gap, why: impl Into<String>) -> Self {
         Self { gap: Box::new(gap), why: why.into() }
+    }
+
+    /// Where the one who ran it did not say whether anything is missing.
+    pub fn unsaid() -> Self {
+        Self::new(Gap::Unsaid, "nobody said that it is complete")
     }
 }
 
