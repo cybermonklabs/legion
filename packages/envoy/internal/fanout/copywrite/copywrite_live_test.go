@@ -63,6 +63,25 @@ func send(t testing.TB, w *Writer, c route.Copy, m route.Message) Result {
 	return result(t, ch)
 }
 
+func held(t testing.TB, reads nats.JetStreamContext) []native.CopyHeader {
+	t.Helper()
+	info, err := reads.StreamInfo("ENVOY_MAILBOXES")
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers := make([]native.CopyHeader, info.State.LastSeq)
+	for i := range headers {
+		raw, err := reads.GetMsg("ENVOY_MAILBOXES", uint64(i+1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if headers[i], err = native.ParseCopyHeader(raw.Header); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return headers
+}
+
 func closeWriter(t testing.TB, w *Writer) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -102,9 +121,8 @@ func TestConditionalCopyAcrossContexts(t *testing.T) {
 	}
 	stale := &nats.Msg{Subject: native.SessionMailboxPrefix + "session." + strings.Repeat("a", 64), Header: nats.Header{jetstream.ExpectedLastSubjSeqHeader: {"1"}, jetstream.ExpectedLastSubjSeqSubjHeader: {native.SessionMailboxPrefix + "session.*"}}, Data: []byte("stale")}
 	_, err = js.PublishMsg(context.Background(), stale, jetstream.WithRetryAttempts(0))
-	answer := classify(nil, err)
-	if answer.Outcome != Refused || answer.Seq != 2 {
-		t.Fatalf("stale condition answer: %+v, %v", answer, err)
+	if at, numbered := refusedAt(err); !wrongLast(err) || !numbered || at != 2 {
+		t.Fatalf("stale condition: refused at %d (%t), %v; want the number of the second copy", at, numbered, err)
 	}
 }
 
