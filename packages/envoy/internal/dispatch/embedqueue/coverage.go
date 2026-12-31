@@ -523,17 +523,6 @@ func readCoverage(ctx context.Context, database *store.Store, identity string, c
 }
 
 func readCoverageAs(ctx context.Context, database *store.Store, identity string, viewer model.Viewer, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, error) {
-	if !viewer.All {
-		var every bool
-		if viewer.Open {
-			if err := database.Pool.QueryRow(ctx, callerSeesEveryProject, access.VisibilityArgument(viewer)).Scan(&every); err != nil {
-				return model.SearchCoverage{}, coverageFailed(ctx, fmt.Errorf("ask whether the caller sees every project: %w", err))
-			}
-		}
-		if !every {
-			return model.SearchCoverage{}, ErrCoverageNotForCaller
-		}
-	}
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: %w", err)
@@ -564,6 +553,17 @@ func readKeptCoverage(ctx context.Context, tx pgx.Tx, identity string, viewer mo
 			return model.SearchCoverage{}, coverageFailed(ctx, fmt.Errorf("ask whether the caller reads every row: %w", err))
 		}
 		if !whole {
+			return model.SearchCoverage{}, ErrCoverageNotForCaller
+		}
+	}
+	if !viewer.All {
+		var every bool
+		if viewer.Open {
+			if err := tx.QueryRow(ctx, callerSeesEveryProject, access.VisibilityArgument(viewer)).Scan(&every); err != nil {
+				return model.SearchCoverage{}, coverageFailed(ctx, fmt.Errorf("ask whether the caller sees every project: %w", err))
+			}
+		}
+		if !every {
 			return model.SearchCoverage{}, ErrCoverageNotForCaller
 		}
 	}
