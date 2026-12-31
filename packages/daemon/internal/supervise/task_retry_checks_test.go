@@ -60,3 +60,23 @@ func TestATaskRetryInANewSessionMakesTheChecksOfAFreshSessionBeforeItChangesAnyt
 		}
 	})
 }
+
+func TestATaskRetryQueuesAnExhaustedWorkerAgainWithItsBudgetsWhole(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := queuedClaim()
+	c.State, c.Generation, c.Budgets.LaunchFailures = StateExhausted, 3, 4
+	c.Failure, c.FailureCause, c.FailedAt = "launch failures ran out", CauseLaunchRefused, h.clock.Now()
+	h.token = c.Token
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(h.store.load(h.token))
+	if err := h.m.PrepareTaskRetry(h.ctx, TaskRetry{Generation: c.Generation, By: AskedByOperator}); err != nil {
+		t.Fatalf("PrepareTaskRetry of an exhausted worker = %v, want it done", err)
+	}
+	if stored := h.store.load(h.token); stored.State != StateQueued || stored.Budgets.LaunchFailures != 0 || stored.Failure != "" {
+		t.Fatalf("after the retry the exhausted worker is stored %s with %d failed launches and failure %q, want it queued with its budgets whole: its task's next launch starts only a queued claim",
+			stored.State, stored.Budgets.LaunchFailures, stored.Failure)
+	}
+}

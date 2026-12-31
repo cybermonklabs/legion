@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -77,11 +78,7 @@ func TestTheStateCountsAndListsTheProjectsOpenGiveUps(t *testing.T) {
 		// No issue owns a message whose subject does not decode, so only a release before this one
 		// kept a record of it; the state still lists the records such a release kept.
 		var err error
-		if newest, err = records.NoteFailure(ctx, tx, undecodable, 1, longError, base.Add(time.Hour)); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `update intake_failures set given_up_at = $2, give_up_reason = $3, ended_delivery = deliveries,
-			updated_at = $2 where id = $1`, newest.ID, base.Add(time.Hour), string(record.GiveUpUndecodable))
+		newest, err = recordtest.SeedKeptGiveUp(ctx, tx, undecodable, 1, record.GiveUpUndecodable, longError, base.Add(time.Hour))
 		return err
 	}); err != nil {
 		t.Fatalf("record the undecodable message: %v", err)
