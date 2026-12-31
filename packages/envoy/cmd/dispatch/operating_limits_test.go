@@ -38,8 +38,8 @@ func TestOperatingLimitsExportsUsableBounds(t *testing.T) {
 		{"internal/dispatch/store", "ListenerConnections", 0},
 		{"internal/dispatch/store", "LargeTableBytes", 0},
 		{"internal/dispatch/store", "SmallIndexBuildBudget", 30 * time.Second},
-		{"internal/dispatch/api", "IndexBuildOverdueAfter", 6 * time.Hour},
-		{"internal/dispatch/api", "IndexBuildOverdueEvery", time.Hour},
+		{"internal/dispatch/api/platform", "IndexBuildOverdueAfter", 6 * time.Hour},
+		{"internal/dispatch/api/platform", "IndexBuildOverdueEvery", time.Hour},
 	} {
 		found := false
 		for _, row := range printed.Limits {
