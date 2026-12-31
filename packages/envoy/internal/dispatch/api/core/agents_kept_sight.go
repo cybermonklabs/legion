@@ -51,7 +51,7 @@ func (s *Server) RosterVisibilityAnew(ctx context.Context, ids []string) (roster
 }
 
 func sightGroupOf(viewer model.Viewer) model.Viewer {
-	return model.Viewer{Open: viewer.Open, All: viewer.All, Sees: viewer.Sees, AnyPrivate: viewer.AnyPrivate}
+	return model.Viewer{Open: viewer.Open, All: viewer.All, Sees: append(slices.Clone(viewer.Sees), viewer.Person+viewer.Session), AnyPrivate: viewer.AnyPrivate}
 }
 
 func (s *Server) keptVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
