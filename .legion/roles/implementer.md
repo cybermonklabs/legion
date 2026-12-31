@@ -51,12 +51,14 @@ Test prompt, skill and task-agent behavior, not their wording.
 
   ```bash
   git fetch origin
-  landed=$(git commit-tree "$(git merge-tree --write-tree origin/main <first>)" -p origin/main -m first)
-  git merge-tree --write-tree "$landed" <second>
+  tree=$(git merge-tree --write-tree origin/main <first>) &&
+    landed=$(git commit-tree "$tree" -p origin/main -m first) &&
+    git merge-tree --write-tree "$landed" <second>
   ```
 
-  They conflict in that order when the last command exits 1, and it names the files.
-  When `git commit-tree` fails, `<first>` conflicts with `main` itself: solve that before you compare.
+  They conflict in that order when this exits 1 and names the files.
+  When it exits 1 and prints nothing, `<first>` conflicts with `main` itself, and `echo "$tree"` names the files: solve that before you compare.
+  When it prints an error, such as an unknown commit, it says nothing about a conflict.
   Run both orders, and answer from these results alone.
   A merge of one head into the other, or onto a commit that also has the first head as a parent, uses another merge base: it can name conflicts that never come, and miss conflicts that do.
 

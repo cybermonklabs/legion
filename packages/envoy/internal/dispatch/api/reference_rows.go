@@ -131,7 +131,10 @@ func (s *server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) 
 	found, count := false, 0
 	_, err := s.inReferenceSnapshot(ctx, &listing, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if found, err = refs.ReferencedByIssueReadable(ctx, tx, who, listing); err != nil || !found {
+		stop := core.AuthTimeOf(ctx).Span()
+		found, err = refs.ReferencedByIssueReadable(ctx, tx, who, listing)
+		stop()
+		if err != nil || !found {
 			return err
 		}
 		count, err = refs.ReferencedByCount(ctx, tx, who, listing)

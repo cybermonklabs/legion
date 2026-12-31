@@ -93,6 +93,28 @@ func InvalidArgument(format string, args ...any) *Error {
 	return newf(codes.InvalidArgument, format, args...)
 }
 
+// NotFound reports that a resource the request names does not exist.
+func NotFound(format string, args ...any) *Error {
+	return newf(codes.NotFound, format, args...)
+}
+
+// AlreadyExists reports that a resource the request creates already exists.
+func AlreadyExists(format string, args ...any) *Error {
+	return newf(codes.AlreadyExists, format, args...)
+}
+
+// FailedPrecondition reports that the system is not in the state the request
+// requires. Retrying is pointless until that state changes.
+func FailedPrecondition(format string, args ...any) *Error {
+	return newf(codes.FailedPrecondition, format, args...)
+}
+
+// Aborted reports a request that lost a concurrency conflict, such as a
+// version mismatch. Retrying from a fresh read can succeed.
+func Aborted(format string, args ...any) *Error {
+	return newf(codes.Aborted, format, args...)
+}
+
 // Internal reports a server-side failure with a message chosen for the
 // caller. A plain error also reaches the caller as codes.Internal, but with
 // whatever text it carries.
