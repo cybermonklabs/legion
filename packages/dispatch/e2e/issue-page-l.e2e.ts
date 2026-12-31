@@ -980,8 +980,7 @@ const GRAPH = "Graph";
 // If this test fails because it is brittle, delete it.
 test.skip("what the reader sends from the box as a reply written in Graph is drawn in Graph, in view and focused @owed", {
   annotation: {
-    description:
-      "Owed on INFRA-1196: on main the issue page's presets bar draws no display menu.",
+    description: "Owed on INFRA-1196: on main the issue page's presets bar draws no display menu.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1905,8 +1904,7 @@ test("r on a statement writes a comment on its text", async ({ browser }) => {
 // If this test fails because it is brittle, delete it.
 test.skip("r on a statement writes a comment on its text, and its target line names the first author its node lists @owed", {
   annotation: {
-    description:
-      "Owed on INFRA-1196: on main a statement's row names no author.",
+    description: "Owed on INFRA-1196: on main a statement's row names no author.",
     type: "owed",
   },
 }, async ({ browser }) => {

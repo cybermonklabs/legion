@@ -1667,8 +1667,7 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
 
 test.skip("/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list: a message's context row opens its record in Threads @owed", {
   annotation: {
-    description:
-      "Owed on INFRA-1196: on main the outline draws no context row for a message.",
+    description: "Owed on INFRA-1196: on main the outline draws no context row for a message.",
     type: "owed",
   },
 }, async ({ browser }) => {
