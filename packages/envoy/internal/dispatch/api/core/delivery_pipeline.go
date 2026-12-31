@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/url"
@@ -68,8 +69,9 @@ func (s *Server) ReadPipelinePopulation(ctx context.Context, settings delivery.D
 
 func (p *pipelinePopulation) leaveOutUnseenRuns(ctx context.Context, q store.Queryer, viewer model.Viewer, repository string) error {
 	var numbers []int
-	var branches, heads []string
+	var branches, heads, keys []string
 	for _, run := range p.checks.Runs {
+		keys = append(keys, issuesOfBranch(run)...)
 		if run.PRNumber != nil {
 			numbers = append(numbers, *run.PRNumber)
 			continue
@@ -82,7 +84,7 @@ func (p *pipelinePopulation) leaveOutUnseenRuns(ctx context.Context, q store.Que
 	pulls := map[string][]int{}
 	if len(heads) > 0 {
 		rows, err := q.Query(ctx, `select number, head_ref, head_sha from pull_request_heads
-			where lower(repo) = lower($1) and (head_ref = any($2) or head_sha = any($3))`, repository, branches, heads)
+			where lower(repo) = lower($1) and (head_ref = any($2) or head_sha = any($3))`, repository, distinct(branches), distinct(heads))
 		if err != nil {
 			return fmt.Errorf("read the pull requests of runs that name none: %w", err)
 		}
@@ -96,7 +98,11 @@ func (p *pipelinePopulation) leaveOutUnseenRuns(ctx context.Context, q store.Que
 			return fmt.Errorf("read the pull requests of runs that name none: %w", err)
 		}
 	}
-	sights, err := PullRequestSights(ctx, q, viewer, repository, numbers)
+	sights, err := PullRequestSights(ctx, q, viewer, repository, distinct(numbers))
+	if err != nil {
+		return err
+	}
+	seen, err := SeenIssues(ctx, q, distinct(keys))
 	if err != nil {
 		return err
 	}
@@ -110,9 +116,14 @@ func (p *pipelinePopulation) leaveOutUnseenRuns(ctx context.Context, q store.Que
 		return len(ran) > 0 && !slices.ContainsFunc(ran, func(number int) bool {
 			sight, told := sights[number]
 			return !told || sight.Hidden
-		})
+		}) && !slices.ContainsFunc(issuesOfBranch(run), func(key string) bool { return !seen[key] })
 	})
 	return nil
+}
+
+func distinct[T cmp.Ordered](values []T) []T {
+	slices.Sort(values)
+	return slices.Compact(values)
 }
 
 func deliveryPipelineCompute(settings delivery.DeliverySettings, pop pipelinePopulation, at, now time.Time) deliveryPipelineResponse {

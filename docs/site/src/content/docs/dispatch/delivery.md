@@ -59,9 +59,10 @@ days end on and the moment its failing jobs look back from; left out, it is now.
 While a project is private, and for a limited member at any time, a view leaves out what its reader
 may not see: a pull request that an issue of such a project holds or links, or that names one in its
 title or branch, with what is counted from it, and an unowned P0 of such a project. Three bare
-numbers count every pull request all the same: `unfetchable_count`, and `deploys_with_prs` and
-`with_prs_per_day` of `measures`. `pipeline` leaves out the check runs of such a pull request, and a
-run that no stored pull request explains. A priority that comes from such an issue stays without the
+numbers still tell of such pull requests: `unfetchable_count` counts every pull request, and
+`deploys_with_prs` and `with_prs_per_day` of `measures` count a deploy that shipped one merged before
+the window. `pipeline` leaves out the check runs of such a pull request, a run whose own branch names
+an issue of such a project, and a run that no stored pull request explains. A priority that comes from such an issue stays without the
 issue's key. A session that the reader may not see is shown by its id, also where it made or changed
 a session group, and a session group that holds one is left out; its other sessions stand under
 their own titles. The last error of the reconcile, which can name any issue, is given as

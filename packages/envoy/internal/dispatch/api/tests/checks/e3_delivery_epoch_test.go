@@ -84,6 +84,7 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 	assertRead("initial", initial, false)
 	hub.Settle(t)
 
+	updated := watchTimeline()
 	epoch := api.ServerSocketAccessForTest(rig.Served).Epoch()
 	apitest.AccessWrite(t, database, "grant Bob access to VAULT", func(tx pgx.Tx) error {
 		_, _, err := access.AddPrincipal(t.Context(), tx, api.ServerDepsForTest(rig.Served).Events, "VAULT", access.PrincipalPerson, bob, model.BrowserActor("alice"))
@@ -96,24 +97,26 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 	}
 	assertViewer("committed grant", &viewer, true)
 
-	updated := watchTimeline()
 	second := apitest.HubPR(2, now.Add(-2*time.Hour))
 	second.IssueKey = &issue
 	apitest.UpsertPR(t, database, second)
 	hub.PassQuiet(t)
-	for {
-		frame := client.Next(t, "the timeline delta after the access notice")
-		if _, ok := frame.(core.DeliveryLiveFreshness); ok {
-			continue
+	held := map[string]string{}
+	for held["acme/widgets#2"] == "" {
+		switch frame := client.Next(t, "the timeline with acme/widgets#2 after the access notice").(type) {
+		case core.DeliveryLiveFreshness:
+		case core.DeliveryLiveSnapshot:
+			if held = frame.Revs.Items["prs"]; held["acme/widgets#1"] == "" {
+				t.Fatalf("the snapshot after the access notice holds %v; want acme/widgets#1 in it", held)
+			}
+		case core.DeliveryLiveDelta:
+			if got := testserver.LiveUpsertIDs(t, frame, "prs"); held["acme/widgets#1"] == "" || !slices.Equal(got, []string{"acme/widgets#2"}) {
+				t.Fatalf("a delta upserts %v onto %v; want a snapshot of the new view first, then acme/widgets#2", got, held)
+			}
+			held["acme/widgets#2"] = "a delta's"
+		default:
+			t.Fatalf("frame = %+v; want the timeline", frame)
 		}
-		delta, ok := frame.(core.DeliveryLiveDelta)
-		if !ok || delta.Sub != sub {
-			t.Fatalf("frame = %+v; want a delta of %s", frame, sub)
-		}
-		if got := testserver.LiveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
-			t.Fatalf("timeline delta upserts %v; want acme/widgets#2", got)
-		}
-		break
 	}
 	assertRead("post-notice recompute", updated, true)
 }

@@ -251,6 +251,9 @@ func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	h.note(deliveryHubNote{what: "recompute position", view: spec.key, through: read.seq})
 	h.mu.Lock()
 	view.readingSeq, view.reading = read.seq, true
+	for sub := range view.subs {
+		sub.awaitsRead = false
+	}
 	if g.epoch == epoch {
 		view.dirty, view.immediate = false, false
 		read.marks, view.marks = view.marks, nil
@@ -493,7 +496,7 @@ func deliveryLiveCompute(kind string, settings delivery.DeliverySettings, pop de
 func (h *DeliveryHub) sendLocked(g *hubGeneration, view *deliveryView, checked checkedSubs, now time.Time) int {
 	sent := 0
 	for sub := range view.subs {
-		if !h.joinedUncheckedLocked(g, sub, checked, now) && h.answerLocked(g, sub) {
+		if !sub.awaitsRead && !h.joinedUncheckedLocked(g, sub, checked, now) && h.answerLocked(g, sub) {
 			sent++
 		}
 	}

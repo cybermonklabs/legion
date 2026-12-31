@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -135,7 +136,7 @@ func newOutsiderViewWorldOn(t *testing.T, database *store.Store) *outsiderViewWo
 	} {
 		world.merge(t, pull)
 	}
-	for issue, linked := range map[string][]string{world.vault: {"pull/9085", "pull/9087", "pull/9088"}, world.plum: {"issues/9088", "pull/9089"}} {
+	for issue, linked := range map[string][]string{world.vault: {"pull/9085", "pull/9087", "pull/9088"}, world.plum: {"issues/9088", "pull/9089", "pull/9098"}} {
 		apitest.SeedExec(t, database, "the links of "+issue, `insert into issue_external_links (issue_key, url, kind)
 			select $1, 'https://github.com/acme/widgets/' || page, 'url' from unnest($2::text[]) as linked(page)`, issue, linked)
 	}
@@ -148,6 +149,8 @@ func newOutsiderViewWorldOn(t *testing.T, database *store.Store) *outsiderViewWo
 		{id: 7101, number: 9071, ago: 2 * time.Hour, jobs: []string{"echidna suite", "plum suite"}},
 		{id: 7102, commitOf: 9081, branch: "legion/" + world.vault + "-wording", ago: 2 * time.Hour, jobs: []string{"kinkajou suite"}},
 		{id: 7103, commitOf: 9999, branch: "scratch", ago: 2 * time.Hour, jobs: []string{"bilby suite"}},
+		{id: 7105, commitOf: 9072, branch: "legion/" + world.vault + "-export", ago: 2 * time.Hour, jobs: []string{"jerboa suite"}},
+		{id: 7106, number: 9098, branch: "legion/" + world.vault + "-import", ago: 2 * time.Hour, jobs: []string{"degu suite"}},
 	} {
 		world.failRun(t, run)
 	}
@@ -155,7 +158,7 @@ func newOutsiderViewWorldOn(t *testing.T, database *store.Store) *outsiderViewWo
 	world.agentToken = apitest.MintListingToken(t, rig.Handler, listedMember, "an agent of the listed member's", []string{"HUB"})
 
 	names := []string{"VAULT", "Quokka", "narwhal", "wombat", "tapir", "serval", "dingo", "tayra", "fossa", "margay", "caracal", "quoll", "Pangolin", "Okapi", "Numbat", "Civet", "Genet", "Axolotl", "Potoroo"}
-	world.vaultJobs = []string{"echidna", "kinkajou", "bilby", "runs/7101", "runs/7102", "runs/7103"}
+	world.vaultJobs = []string{"echidna", "kinkajou", "bilby", "jerboa", "degu", "runs/7101", "runs/7102", "runs/7103", "runs/7105", "runs/7106"}
 	world.vaultMarkers = slices.Concat([]string{"no such session"}, names, world.vaultJobs)
 	world.shownToListed = append([]string{vaultSession, "#9071", "#9073", "#9074", "#9078", "#9079", "#9080", "#9081", "#9085", "#9087", "#9088"}, names...)
 	return world
@@ -249,6 +252,9 @@ func (world *outsiderViewWorld) merge(t *testing.T, pull outsiderMerge) {
 	pr.Title, pr.Sessions = pull.title, []string{cmp.Or(pull.session, hubSession)}
 	if pull.delivered != "" {
 		pr.IssueKey = &pull.delivered
+	}
+	if pull.branch != "" {
+		pr.Attribution = &delivery.AttributionInputs{BranchKeys: attributiontext.Keys(strings.ToUpper(pull.branch))}
 	}
 	apitest.UpsertPR(t, world.rig.Database, pr)
 	if pull.head != "" || pull.branch != "" {
@@ -475,7 +481,9 @@ func requireTheFixedError(t *testing.T, what string, body json.RawMessage) {
 // the issue of the delivery, of the stored head or of both, beside one of HUB's too, by a link of
 // VAULT's issue, alone, beside a link of HUB's or on a pull request of HUB's, or by a key in the pull
 // request's own title or branch. Its pipeline counts the runs of two of those, by the run's pull request
-// number or by its branch and commit, and one run that names no known pull request. Each view tells the
+// number or by its branch and commit, one run that names no known pull request, and two whose own branch
+// names VAULT's issue: on the commit of a pull request of HUB's, and with the number of one that is not
+// stored and that HUB's issue links. Each view tells the
 // listed member the last error, which names VAULT's issue. The outsider's and the agent's views show
 // none of that, nor the key of the VAULT parent that HUB's Fig repair has its priority from: they keep
 // what HUB holds or alone links, the group of HUB's session alone, the two groups that VAULT's session
@@ -498,9 +506,11 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 	requireAllOf(t, "the listed member's timeline", listed.bodies["timeline"], append([]string{"no such session", "Mirabelle notes", `"priority_from":"` + world.outage + `"`}, world.shownToListed...))
 	requireAllOf(t, "the listed member's measures", listed.bodies["measures"], []string{"VAULT", "Axolotl", "no such session"})
 	requireAllOf(t, "the listed member's pipeline", listed.bodies["pipeline"], []string{"VAULT", "no such session"})
-	requireChecks(t, "the listed member's pipeline", listed.bodies["pipeline"], 2*measures.SlowestMinResults+5, []string{
+	requireChecks(t, "the listed member's pipeline", listed.bodies["pipeline"], 2*measures.SlowestMinResults+7, []string{
 		"bilby suite: 1 of 1, last in " + outsiderRunURL(7103),
+		"degu suite: 1 of 1, last in " + outsiderRunURL(7106),
 		"echidna suite: 1 of 1, last in " + outsiderRunURL(7101),
+		"jerboa suite: 1 of 1, last in " + outsiderRunURL(7105),
 		"kinkajou suite: 1 of 1, last in " + outsiderRunURL(7102),
 		"medlar suite: 1 of 1, last in " + outsiderRunURL(outsiderMedlarRun),
 		"plum suite: 2 of 2, last in " + outsiderRunURL(7101),
@@ -637,6 +647,81 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 	}
 }
 
+// TestAPageThatResumesAfterAProjectTurnedPrivateGetsTheViewWhole: the outsider's page has the timeline of
+// a public VAULT and loses its socket. VAULT turns private, and the page comes back with what it holds.
+// It gets the timeline whole and without VAULT: a delta would say which of its rows went.
+func TestAPageThatResumesAfterAProjectTurnedPrivateGetsTheViewWhole(t *testing.T) {
+	t.Parallel()
+	world := newOutsiderViewWorld(t)
+	world.notices.Run(t)
+	subscribe := testserver.DeliverySubscribe("timeline", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, ""))
+	client := world.rig.DialBuild(t, "dev", apitest.AsUser(outsideMember))
+	client.Send(t, subscribe)
+	before := client.Snapshot(t, "timeline")
+	requireAllOf(t, "the timeline while VAULT is public", before.Body, world.shownToListed)
+	_ = client.Conn.Close()
+	world.makeVault(t, model.ProjectPrivate)
+
+	var err error
+	if subscribe.Resume, err = json.Marshal(core.DeliveryLiveResume{Seq: before.Seq, Revs: before.Revs}); err != nil {
+		t.Fatalf("write the resume: %v", err)
+	}
+	client = world.rig.DialBuild(t, "dev", apitest.AsUser(outsideMember))
+	client.Send(t, subscribe)
+	sent := client.Take(t, "the answer to the resume")
+	requireNothingOfVault(t, "the answer to the resume", sent, world.vaultMarkers)
+	if _, whole := testserver.DecodeSocketFrame(t, sent).(core.DeliveryLiveSnapshot); !whole {
+		t.Errorf("the answer to the resume is %s, want the timeline whole", sent)
+	}
+}
+
+// TestAReaderWhoJoinsWhileTheClockNarrowsAViewWaitsForARead: VAULT is private, and the outsider's
+// timeline shows HUB's plum jam. An issue of VAULT's then links that pull request, which marks no view.
+// The oldest pull request leaves the timeline's week, and while the hub narrows the rows that it kept, a
+// second person who sees as little opens the timeline. The first body they get is without plum jam.
+func TestAReaderWhoJoinsWhileTheClockNarrowsAViewWaitsForARead(t *testing.T) {
+	t.Parallel()
+	world := newOutsiderViewWorld(t)
+	pause := pauseNotes(world.hub.Hub)
+	world.makeVault(t, model.ProjectPrivate)
+	world.notices.Run(t)
+	view := testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")
+	client := world.rig.DialBuild(t, "dev", apitest.AsUser(outsideMember))
+	client.Send(t, testserver.DeliverySubscribe("timeline", view))
+	requireAllOf(t, "the outsider's timeline", client.Snapshot(t, "timeline").Body, []string{"plum jam"})
+	world.hub.SettleConnected(t)
+	world.hub.SettlePastQuiet(t)
+	apitest.SeedExec(t, world.rig.Database, "a link of VAULT's issue", `insert into issue_external_links (issue_key, url, kind)
+		values ($1, 'https://github.com/acme/widgets/pull/9072', 'url')`, world.vault)
+
+	narrowing := pause.At(testserver.RecomputeBegin(core.DeliveryCauseExpiryForTest))
+	world.hub.Clock.Advance(11 * time.Minute)
+	narrowing.Wait(t, "of the oldest pull request's leaving")
+	caller := model.BrowserActor(secondOutside)
+	viewer, err := access.Resolve(t.Context(), world.rig.Database.Pool, caller)
+	if err != nil {
+		t.Fatalf("read what the second outsider sees: %v", err)
+	}
+	caller.Viewer = &viewer
+	second, joining := testserver.NewFakeLiveConn(), testserver.SubscribeFrame("timeline", view)
+	joining.Caller, joining.MissesProject = caller, true
+	joining.ReaderEpoch = api.ServerSocketAccessForTest(world.rig.Served).Epoch()
+	world.hub.Hub.Subscribe(second, joining)
+	narrowing.proceed()
+
+	for {
+		switch frame := second.Next(t, "the second outsider's first timeline").(type) {
+		case core.DeliveryLiveFreshness:
+		case core.DeliveryLiveSnapshot:
+			requireNothingOfVault(t, "the second outsider's first timeline", frame.Body, append([]string{"plum jam", "#9072", "sloe wine"}, world.vaultMarkers...))
+			requireAllOf(t, "the second outsider's first timeline", frame.Body, []string{"medlar jelly"})
+			return
+		default:
+			t.Fatalf("frame = %+v, want the timeline whole", frame)
+		}
+	}
+}
+
 // TestAViewThatIsCheckedFirstTellsNoWordsThatAnotherWouldStillSee: the outsiders hold the three views
 // while VAULT is public, and VAULT turns private to the listed member while the check of the open
 // views stands still, so each view asks what its reader sees at its own next read. A P0 of HUB's has
@@ -701,8 +786,8 @@ func TestTheDeliveryViewsAreTheSameBytesForEveryMemberWhileNothingIsPrivate(t *t
 
 // TestAPullRequestThatMovesBeforeItIsJudgedStaysOut: VAULT is private, and the outsider opens the
 // timeline alone. Once its rows are read, and before the stored rows say which of them are hidden, one
-// pull request that VAULT-1 held is HUB's, and another no longer names it in its title. The rows still
-// say so, and the first timeline names neither.
+// pull request that VAULT-1 held is HUB's, and two others no longer name it, in the title and in the
+// branch. The rows still say so, and the first timeline names none of them.
 func TestAPullRequestThatMovesBeforeItIsJudgedStaysOut(t *testing.T) {
 	t.Parallel()
 	gate := storetest.NewStatementGate()
@@ -714,9 +799,10 @@ func TestAPullRequestThatMovesBeforeItIsJudgedStaysOut(t *testing.T) {
 		func(ctx context.Context, _ *pgx.Conn) {
 			_, err := world.rig.Database.Pool.Exec(ctx, `
 				with delivered as (
-					update delivery_pull_requests set issue_key = $1, title = replace(title, $2, 'it') where number in (9071, 9080)
+					update delivery_pull_requests set issue_key = $1, title = replace(title, $2, 'it'), attribution_branch_keys = array_remove(attribution_branch_keys, $2)
+					where number in (9071, 9080, 9081)
 				)
-				update pull_request_heads set issue_key = $1, title = replace(title, $2, 'it') where number in (9071, 9080)`, world.plum, world.vault)
+				update pull_request_heads set issue_key = $1, title = replace(title, $2, 'it'), head_ref = replace(head_ref, $2, 'it') where number in (9071, 9080, 9081)`, world.plum, world.vault)
 			moved <- err
 		})
 
@@ -731,7 +817,7 @@ func TestAPullRequestThatMovesBeforeItIsJudgedStaysOut(t *testing.T) {
 	default:
 		t.Fatal("the timeline came before anything read which pull requests are hidden")
 	}
-	requireNothingOfVault(t, "the first timeline", page.bodies["timeline"], append([]string{"#9071", "#9080"}, world.vaultMarkers...))
+	requireNothingOfVault(t, "the first timeline", page.bodies["timeline"], append([]string{"#9071", "#9080", "#9081"}, world.vaultMarkers...))
 	requireAllOf(t, "the first timeline", page.bodies["timeline"], []string{"plum jam"})
 }
 

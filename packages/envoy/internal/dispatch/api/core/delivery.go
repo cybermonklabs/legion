@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -343,14 +342,6 @@ func (p *deliveryPopulation) leaveOutUnseen(ctx context.Context, q store.Queryer
 	p.prs, p.waiting = slices.DeleteFunc(p.prs, unseen), slices.DeleteFunc(p.waiting, unseen)
 	p.unownedP0 = slices.DeleteFunc(p.unownedP0, func(issue delivery.UnownedIssue) bool { return !seen[issue.Key] })
 	return nil
-}
-
-func issuesNamedBy(pr delivery.DeliveryPullRequest) []string {
-	keys := attributiontext.Keys(pr.Title)
-	if pr.IssueKey != nil {
-		keys = append(keys, *pr.IssueKey)
-	}
-	return keys
 }
 
 func (p *deliveryPopulation) unnameUnseen(ctx context.Context, q store.Queryer, viewer model.Viewer, sessionIDs []string) error {

@@ -34,12 +34,11 @@ type deliveryLiveConn interface {
 }
 
 type DeliverySubscription struct {
-	Sub     string
-	View    DeliveryLiveView
-	Resume  *DeliveryLiveResume
-	Visible []string
-	Caller  model.Actor
-	// MissesProject says that Caller does not see every project.
+	Sub           string
+	View          DeliveryLiveView
+	Resume        *DeliveryLiveResume
+	Visible       []string
+	Caller        model.Actor
 	MissesProject bool
 	ReaderEpoch   <-chan struct{} `json:"-" dispatch:"private"`
 }
@@ -67,6 +66,7 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 		case err != nil:
 			slog.Warn("dispatch: delivery live resume answers a snapshot: read the oldest kept change", "error", err)
 		case oldest > 0 && seq < oldest-1:
+		case frame.MissesProject:
 		default:
 			held = &frame.Resume.Revs
 		}
@@ -100,7 +100,7 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 	view.subs[sub] = struct{}{}
 	subs[frame.Sub] = sub
 	if sub.checksSight() && sub.epoch != h.Server.SocketAccess.Epoch() {
-		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
+		h.awaitReadLocked(g, sub, now)
 		return true
 	}
 	h.answerJoinedLocked(g, sub, now)
@@ -109,12 +109,19 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 
 func (h *DeliveryHub) answerJoinedLocked(g *hubGeneration, sub *deliverySub, now time.Time) {
 	switch view := sub.view; {
+	case sub.missesProject && !LegionLiveView(view.spec.kind):
+		h.awaitReadLocked(g, sub, now)
 	case view.computing || view.immediate:
 	case view.body != nil && !view.dirty:
 		h.answerLocked(g, sub)
 	default:
 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	}
+}
+
+func (h *DeliveryHub) awaitReadLocked(g *hubGeneration, sub *deliverySub, now time.Time) {
+	sub.awaitsRead = true
+	h.markDirtyLocked(g, sub.view, now, deliveryCauseSubscribe)
 }
 
 func (h *DeliveryHub) Unsubscribe(conn deliveryLiveConn, sub string) {
@@ -243,6 +250,7 @@ type deliverySub struct {
 	caller        model.Actor
 	epoch         <-chan struct{}
 	missesProject bool
+	awaitsRead    bool
 	revs          DeliveryLiveRevs
 	needsSnapshot bool
 	needsVerdict  bool
