@@ -22,35 +22,6 @@ const (
 	recordsCanaryDSN   = "PRIVATE_CANARY_SEED_DSN"
 )
 
-func (tc *testCampaign) resume(args ...string) []string {
-	return append([]string{"-state", tc.state, "-resume", "-namespace", "example-namespace", "-campaign", tc.records.owner.Campaign}, args...)
-}
-
-func (tc *testCampaign) losePod() {
-	tc.t.Helper()
-	keep := []string{"cluster.sh", "loadgen", "repository", "seed.dsn"}
-	entries, err := os.ReadDir(filepath.Dir(tc.state))
-	if err != nil {
-		tc.t.Fatal(err)
-	}
-	for _, e := range entries {
-		if !slices.Contains(keep, e.Name()) {
-			if err := os.RemoveAll(filepath.Join(filepath.Dir(tc.state), e.Name())); err != nil {
-				tc.t.Fatal(err)
-			}
-		}
-	}
-	for _, flag := range []string{"-catalog-snapshots", "-recall-command"} {
-		dir := argAfter(tc.start, flag)
-		if flag == "-recall-command" {
-			dir = filepath.Dir(dir)
-		}
-		if err := os.RemoveAll(dir); err != nil {
-			tc.t.Fatal(err)
-		}
-	}
-}
-
 func recordsLossProblems(tc *testCampaign) []string {
 	var problems []string
 	err := tc.run(tc.resume()...)
@@ -435,10 +406,26 @@ func TestCampaignRestoreRefuses(t *testing.T) {
 func TestCampaignEndsWithItsRecordsClaimAloneAndNamesIt(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, nil)
+	var unread string
+	tc.records.refuseUID = func(claim string) bool {
+		if unread == "" && strings.HasSuffix(claim, "-evidence") {
+			unread = claim
+		}
+		return claim == unread
+	}
 	if err := tc.run(tc.start...); err != nil {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
 	}
 	id := tc.records.owner.Campaign
+	for _, claim := range append(attemptClaims(tc.stateNow()), id+"-records") {
+		line, said := "campaign: "+claim+"=uid-of-"+claim+"\n", tc.out.String()
+		if claim != unread && !strings.Contains(said, line) || claim == unread && (strings.Contains(said, claim+"=") || !strings.Contains(said, "the UID of the claim "+claim+" was not read")) {
+			t.Errorf("the campaign ended without a line %q, or with one for %s, whose UID was not read; it printed:\n%s", line, unread, said)
+		}
+	}
+	if unread == "" {
+		t.Error("the campaign asked for the UID of no attempt's claim")
+	}
 	claim, remove := id+"-records", "loadgen campaign-records -namespace example-namespace -campaign "+id+" -delete"
 	if tc.records.pod || !tc.records.made {
 		t.Errorf("at the campaign's end the records' pod runs %t and the claim stays %t, want the claim alone", tc.records.pod, tc.records.made)

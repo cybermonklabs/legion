@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,8 +30,8 @@ const (
 	campaignRecordsRoot      = "/work/records"
 	campaignRecordsRole      = "campaign-records"
 	campaignRecordsNone      = "none"
-	campaignRecordsPodReady  = "600s"
-	campaignRecordsPodGoneIn = "120s"
+	campaignRecordsPodReady  = 10 * time.Minute
+	campaignRecordsPodGoneIn = 2 * time.Minute
 )
 
 const campaignRecordsWriteScript = `cd "$1" || exit 9
@@ -81,6 +82,8 @@ else
 fi
 `
 
+var campaignPodUID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
 type kubeCampaignRecords struct {
 	namespace string
 	campaign  string
@@ -88,15 +91,23 @@ type kubeCampaignRecords struct {
 
 func (k kubeCampaignRecords) name() string { return campaignRecordsName(k.campaign) }
 
+func (k kubeCampaignRecords) cluster() kubeCampaignCluster {
+	return kubeCampaignCluster{cfg: campaignConfig{Namespace: k.namespace}}
+}
+
 func (k kubeCampaignRecords) kubectl(ctx context.Context, args ...string) (string, error) {
-	return kubeCampaignCluster{cfg: campaignConfig{Namespace: k.namespace}}.kubectl(ctx, args...)
+	return k.cluster().kubectl(ctx, args...)
 }
 
 func (k kubeCampaignRecords) create(ctx context.Context, manifest string, owner campaignRecordsOwner) error {
 	if !recallKubeName.MatchString(k.namespace) || !recallKubeName.MatchString(k.name()) {
 		return fmt.Errorf("the namespace %q or the campaign %q is no Kubernetes name", k.namespace, k.campaign)
 	}
-	fields := []string{"__RECORDS_NAME__", k.name(), "__NAMESPACE__", k.namespace, "__RECORDS_CLAIM_BYTES__", strconv.FormatInt(campaignRecordsClaimBytes, 10)}
+	creator := os.Getenv("POD_UID")
+	if manifest == campaignRecordsClaimManifest && !campaignPodUID.MatchString(creator) {
+		return fmt.Errorf("POD_UID %q is not the UID of the campaign's pod, which the claim %s names as its maker: give it from the pod's metadata.uid", creator, k.name())
+	}
+	fields := []string{"__CREATOR_POD__", creator, "__RECORDS_NAME__", k.name(), "__NAMESPACE__", k.namespace, "__RECORDS_CLAIM_BYTES__", strconv.FormatInt(campaignRecordsClaimBytes, 10)}
 	for _, f := range [][2]string{{"__CAMPAIGN_ID__", owner.Campaign}, {"__CAMPAIGN_ISSUE__", owner.Issue}, {"__STATE_DIR__", owner.StateDir}, {"__RECORDS_IMAGE__", owner.Image}} {
 		quoted, err := json.Marshal(f[1])
 		if err != nil {
@@ -133,6 +144,14 @@ func (k kubeCampaignRecords) claim(ctx context.Context) (*recallDispositionClaim
 	return claim, nil
 }
 
+func (k kubeCampaignRecords) UID(ctx context.Context, claim string) (string, error) {
+	found, err := readRecallDispositionClaim(ctx, recallDispositionIdentity{Namespace: k.namespace, Claim: claim})
+	if err != nil || found == nil {
+		return "", err
+	}
+	return found.Metadata.UID, nil
+}
+
 func (k kubeCampaignRecords) Owner(ctx context.Context) (campaignRecordsOwner, error) {
 	claim, err := k.claim(ctx)
 	if err != nil {
@@ -147,39 +166,56 @@ func (k kubeCampaignRecords) Open(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	out, err := k.kubectl(ctx, "get", "pod", k.name(), "--ignore-not-found", "-o", "json")
-	if err != nil {
+	found, ready, err := k.podState(ctx)
+	if err != nil || ready {
 		return false, err
 	}
-	if out != "" {
-		var pod struct {
-			Metadata struct {
-				DeletionTimestamp string `json:"deletionTimestamp"`
-			} `json:"metadata"`
-			Status struct {
-				Conditions []struct {
-					Type   string `json:"type"`
-					Status string `json:"status"`
-				} `json:"conditions"`
-			} `json:"status"`
-		}
-		if err := json.Unmarshal([]byte(out), &pod); err != nil {
-			return false, fmt.Errorf("the pod %s: %w", k.name(), err)
-		}
-		for _, cond := range pod.Status.Conditions {
-			if cond.Type == "Ready" && cond.Status == "True" && pod.Metadata.DeletionTimestamp == "" {
-				return false, nil
-			}
-		}
-		if _, err := k.kubectl(ctx, "delete", "pod", k.name(), "--ignore-not-found", "--grace-period=0", "--force", "--wait=true", "--timeout="+campaignRecordsPodGoneIn); err != nil {
+	if found {
+		if err := k.cluster().deleteUntilGone(ctx, campaignRecordsPodGoneIn, "pod", k.name(), "--grace-period=0", "--force"); err != nil {
 			return false, err
 		}
 	}
 	if err := k.create(ctx, campaignRecordsPodManifest, owner); err != nil {
 		return false, err
 	}
-	_, err = k.kubectl(ctx, "wait", "--for=condition=Ready", "pod/"+k.name(), "--timeout="+campaignRecordsPodReady)
-	return true, err
+	bound, stop := context.WithTimeout(ctx, campaignRecordsPodReady)
+	defer stop()
+	for {
+		found, ready, err := k.podState(bound)
+		switch {
+		case err != nil || ready:
+			return true, err
+		case !found:
+			return true, fmt.Errorf("the pod %s was deleted before it was ready", k.name())
+		case !sleepUntil(bound, time.Now().Add(campaignKubeLook)):
+			return true, fmt.Errorf("the pod %s was not ready within %s", k.name(), campaignRecordsPodReady)
+		}
+	}
+}
+
+func (k kubeCampaignRecords) podState(ctx context.Context) (found, ready bool, err error) {
+	out, err := k.kubectl(ctx, "get", "pod", k.name(), "--ignore-not-found", "-o", "json")
+	if err != nil || out == "" {
+		return false, false, err
+	}
+	var pod struct {
+		Metadata struct {
+			DeletionTimestamp string `json:"deletionTimestamp"`
+		} `json:"metadata"`
+		Status struct {
+			Conditions []struct {
+				Type   string `json:"type"`
+				Status string `json:"status"`
+			} `json:"conditions"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(out), &pod); err != nil {
+		return true, false, fmt.Errorf("the pod %s: %w", k.name(), err)
+	}
+	for _, cond := range pod.Status.Conditions {
+		ready = ready || cond.Type == "Ready" && cond.Status == "True" && pod.Metadata.DeletionTimestamp == ""
+	}
+	return true, ready, nil
 }
 
 func (k kubeCampaignRecords) exec(ctx context.Context, script string, args ...string) *exec.Cmd {
@@ -331,6 +367,5 @@ func unpackCampaignRecords(in io.Reader, dir string) ([]byte, error) {
 }
 
 func (k kubeCampaignRecords) Stop(ctx context.Context) error {
-	_, err := k.kubectl(ctx, "delete", "pod", k.name(), "--ignore-not-found", "--wait=true", "--timeout="+campaignRecordsPodGoneIn)
-	return err
+	return k.cluster().deleteUntilGone(ctx, campaignRecordsPodGoneIn, "pod", k.name())
 }

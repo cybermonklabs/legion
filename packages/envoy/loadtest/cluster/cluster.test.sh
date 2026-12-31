@@ -463,7 +463,7 @@ part_render() (
   out=$repo/nats.yaml
   mkdir -p "$cluster" "$tools" "$repo/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
-  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,scratch.sh,recall.sh,shapes.sh,failover.sh,render-nats.sh,nats-values.yaml} "$cluster/"
+  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,scratch.sh,recall.sh,run-state.sh,shapes.sh,failover.sh,render-nats.sh,nats-values.yaml} "$cluster/"
   cp -- "$here"/readiness-*.sql "$cluster/"
   cp --no-preserve=mode -- "$here"/nats-*.tgz "$cluster/"
   chart=("$cluster"/nats-*.tgz)
@@ -635,6 +635,15 @@ proof_guard_from_env
 mkdir -p "$fake" "$bin" "$fake/stepdir"
 mkfifo "$fake/sample-hold"
 
+# fake-word RUN WORD UID QUESTION [MORE-OWNERS]: a word to the run-job Job RUN with the UID, as the
+# campaign sends it for the state's QUESTION.
+cat >"$bin/fake-word" <<'EOF'
+#!/usr/bin/env bash
+mkdir -p "$FAKE_DIR/words"
+printf '{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "word-%s-%s-%s", "labels": {"app.kubernetes.io/part-of": "dispatch-loadtest", "dispatch-loadtest/run": "%s", "dispatch-loadtest/role": "word"}, "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "%s", "uid": "%s"}%s]}}\n' \
+  "$1" "$4" "$2" "$1" "$1" "$3" "${5:-}" >"$FAKE_DIR/words/word-$1-$4-$2"
+EOF
+
 cat >"$bin/kubectl" <<'EOF'
 #!/usr/bin/env bash
 # The fake kubectl: records each call, flags one without -n <FAKE_NS>, answers from FAKE_DIR.
@@ -698,7 +707,9 @@ if [ -n "${FAKE_EXEC_DROPPED:-}" ] && [[ $* == *" exec "*"$FAKE_EXEC_DROPPED"* ]
   exit 0
 fi
 printf . >>"$FAKE_DIR/kubectl-count"
-printf '%s\n' "$*" >>"$FAKE_DIR/kubectl.log"
+logged=$*
+[ -z "${FAKE_PLAIN_LOG:-}" ] || logged=${logged//"$LOADTEST_RUN_NAME-"/}
+printf '%s\n' "$logged" >>"$FAKE_DIR/kubectl.log"
 # kubectl-calls.log: one line per call, tagged with the caller's session, so a check can pair two
 # calls of one cluster.sh command whatever the run's daemons (each a session of its own, setsid)
 # call in between, and whatever lines one call's arguments span. Not the process group: kube and
@@ -1008,8 +1019,30 @@ recall_run() {
 recall_end() { read -r code started ended <"$FAKE_DIR/recall.$1.end"; }
 fake_clock() { cat -- "$FAKE_DIR/clock" 2>/dev/null || date +%s; }
 case $verb in
+  # A run's state on its own Job: run-state.json holds the last one, run-states each, and steps-current
+  # each step as it begins. A line "WORD FILTER" of FAKE_WORDS is the campaign's WORD for the question of
+  # a state that meets the jq FILTER.
+  annotate)
+    if [ "${#sent[@]}" != 7 ] || [ "${sent[3]}" != job ] || [[ ${sent[5]} != dispatch-loadtest/state=* ]] || [ "${sent[6]}" != --overwrite ]; then
+      echo "error: no annotation of a run's Job with its state: ${sent[*]}" >&2
+      exit 1
+    fi
+    [ -z "${FAKE_ANNOTATE_FAIL:-}" ] || { echo 'error: jobs.batch is forbidden' >&2; exit 1; }
+    state=${sent[5]#*=} run_step=$(jq -r '.step // ""' "$FAKE_DIR/run-state.json" 2>/dev/null) || run_step=""
+    jq -e --arg last "$run_step" '.step | strings | select(. != $last)' <<<"$state" | jq -r . >>"$FAKE_DIR/steps-current"
+    printf '%s\n' "$state" | tee "$FAKE_DIR/run-state.json" >>"$FAKE_DIR/run-states"
+    while IFS=' ' read -r word filter; do
+      [ -n "$word" ] || continue
+      ! jq -e "$filter" <<<"$state" >/dev/null || fake-word "${sent[4]}" "$word" "$JOB_UID" "$(jq -r .question <<<"$state")"
+    done <<<"${FAKE_WORDS:-}"
+    ;;
   get)
     case "$*" in
+      *" get configmap word-"*" --ignore-not-found -o json")
+        for name in "${sent[@]:4}"; do
+          [ ! -f "$FAKE_DIR/words/$name" ] || cat -- "$FAKE_DIR/words/$name"
+        done | jq -s 'if length > 0 then {apiVersion: "v1", kind: "List", items: .} else empty end'
+        ;;
       *" get job catalog-"*" -o json")
         name=$(awk '{ for (i = 1; i < NF; i++) if ($i == "job") { print $(i + 1); exit } }' <<<"$*")
         if [ ! -f "$FAKE_DIR/catalog.$name.yaml" ]; then
@@ -1316,13 +1349,24 @@ case $verb in
       rm -f "$FAKE_DIR/drive-lost"
     elif grep -q '^kind: Job$' <<<"$input" && grep -qE '^ +dispatch-loadtest/role: restore$' <<<"$input"; then
       # The restore Job (manifests/restore.yaml): kept in created.yaml, and its one pod,
-      # restore-q8x4m, running until the Job is deleted, unless FAKE_RESTORE_NO_POD leaves it
-      # pending. restore-job.log holds "create LINE", the call's line in kubectl.log.
+      # restore-q8x4m, running until the Job is deleted. restore-job.log holds "create LINE", the
+      # call's line in kubectl.log. A Job with the init container seed-files copies FAKE_SEED_IMAGE,
+      # the image's /seed-image, into the pod's /inputs; with FAKE_SEED_PULL_FAIL it stays pending.
+      # One with the campaign's ConfigMap has the files of FAKE_CAMPAIGN_SQL at /sql.
       printf '%s\n---\n' "$input" >>"$FAKE_DIR/created.yaml"
-      [ -n "${FAKE_RESTORE_NO_POD:-}" ] ||
-        jq -n '{items: [{metadata: {name: "restore-q8x4m", labels: {"dispatch-loadtest/role": "restore"}},
-          spec: {nodeName: "node-3", containers: [{name: "restore", image: "example.io/x@sha256:00", resources: {}}]},
-          status: {phase: "Running", containerStatuses: [{name: "restore", restartCount: 0, lastState: {}}]}}]}' >"$FAKE_DIR/pods.role.restore.json"
+      seed_pull=""
+      if grep -q '^ *- name: seed-files$' <<<"$input"; then
+        seed_pull=${FAKE_SEED_PULL_FAIL:-}
+        rm -rf -- "$FAKE_DIR/restore/inputs" && mkdir -p "$FAKE_DIR/restore/inputs"
+        [ -n "$seed_pull" ] || cp -R "$FAKE_SEED_IMAGE/seed" "$FAKE_DIR/restore/inputs/"
+      fi
+      if grep -q '^ *name: dispatch-scratch-campaign-sql$' <<<"$input"; then
+        rm -rf -- "$FAKE_DIR/restore/sql" && cp -R "$FAKE_CAMPAIGN_SQL" "$FAKE_DIR/restore/sql"
+      fi
+      jq -n --arg pull "$seed_pull" '{items: [{metadata: {name: "restore-q8x4m", labels: {"dispatch-loadtest/role": "restore"}},
+        spec: {nodeName: "node-3", containers: [{name: "restore", image: "example.io/x@sha256:00", resources: {}}]},
+        status: (if $pull == "" then {phase: "Running", containerStatuses: [{name: "restore", restartCount: 0, lastState: {}}]}
+          else {phase: "Pending", initContainerStatuses: [{name: "seed-files", state: {waiting: {reason: $pull}}}]} end)}]}' >"$FAKE_DIR/pods.role.restore.json"
       printf 'create %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" >>"$FAKE_DIR/restore-job.log"
     elif grep -q '^kind: Job$' <<<"$input" && grep -qE '^ +dispatch-loadtest/role: scratch-sql$' <<<"$input"; then
       name=$(awk '$1 == "name:" { print $2; exit }' <<<"$input")
@@ -1546,30 +1590,21 @@ case $verb in
     # changed part, naming it; otherwise it records the source as loadgen does (restore-source, which
     # the fake psql reads), its snapshot FAKE_RESTORE_SNAPSHOT or 2026-12-19T03:00:00.123456Z and its
     # restore's start 2026-12-19T10:00:00Z. A script that gives psql its login (pq), the restore of a
-    # database outside the pod and the SQL pod's, runs here as that pod runs it, with each /work of
-    # its arguments mapped to FAKE_DIR/restore/work, its loadgen the run's fake one and its psql the
-    # fake below.
+    # database outside the pod and the SQL pod's, runs here as that pod runs it, with each /work,
+    # /inputs and /sql of its arguments mapped into FAKE_DIR/restore, its loadgen the run's fake one and its
+    # psql the fake below.
     restore_re=' exec (-i )?(restore-[a-z0-9]+) -c '
     if [[ " $* " =~ $restore_re ]]; then
       if [ ! -f "$FAKE_DIR/pods.role.restore.json" ]; then
         echo "Error from server (NotFound): pods \"${BASH_REMATCH[2]}\" not found" >&2
         exit 1
       fi
-      if [[ $c == *"pq() {"* ]]; then
-        printf '%s\n' "${cmd[*]}" >>"$FAKE_DIR/restore-runs"
+      if [[ $c == *"pq() {"* ]] || [ "${cmd[0]}" = sha256sum ]; then
+        [ "${cmd[0]}" = sha256sum ] || printf '%s\n' "${cmd[*]}" >>"$FAKE_DIR/restore-runs"
         mkdir -p "$FAKE_DIR/restore/work"
-        "${cmd[@]//\/work/$FAKE_DIR/restore/work}"
-        exit $?
-      fi
-      # The seed's carrier's reads and moves in /work/seed, run there as the pod runs them;
-      # FAKE_SEED_EXEC_FAIL answers each as a kube identity that may not exec into the pod.
-      if [[ " ${cmd[*]} " == *" /work/seed"* ]]; then
-        if [ -n "${FAKE_SEED_EXEC_FAIL:-}" ]; then
-          echo "Error from server (Forbidden): pods \"${BASH_REMATCH[2]}\" is forbidden: User \"system:serviceaccount:builds:issue\" cannot create resource \"pods/exec\" in API group \"\"" >&2
-          exit 1
-        fi
-        mkdir -p "$FAKE_DIR/restore/work"
-        "${cmd[@]//\/work/$FAKE_DIR/restore/work}"
+        cmd=("${cmd[@]//\/work/$FAKE_DIR/restore/work}")
+        cmd=("${cmd[@]//\/inputs\//$FAKE_DIR/restore/inputs/}")
+        "${cmd[@]/#\/sql\//$FAKE_DIR/restore/sql/}"
         exit $?
       fi
       printf '%s\n' "${cmd[*]}" >>"$FAKE_DIR/restore-runs"
@@ -1829,15 +1864,8 @@ case $verb in
         printf '{"form": "pass-end", "passes": [{"partitions": 2}], "totals": {"read_bytes": 4000000000}, "first_pass_start": "2026-12-22T10:00:01Z", "last_pass_end": "2026-12-22T10:20:00Z", "rate_bytes_per_s": 2000000}\n' >"$FAKE_DIR/runner$graph_out"
         ;;
       "cat /work/steps/"*"/prewarm-rate"*.json) cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
-      # The campaign's answer to a run's ask for the index swap, where the part wrote one.
-      "cat /work/steps/swap-index/answer") cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
-      # Which step runs, written as each replay-mix step starts (steps-current keeps each): where
-      # FAKE_YIELD_AT_CURRENT names that step, the campaign's yield of it follows at once.
-      'sh -c printf "%s\n" "$1" >/work/steps/current sh '*)
-        mkdir -p "$FAKE_DIR/runner/work/steps/${cmd[4]}"
-        printf '%s\n' "${cmd[4]}" | tee "$FAKE_DIR/runner/work/steps/current" >>"$FAKE_DIR/steps-current"
-        [ "${FAKE_YIELD_AT_CURRENT:-}" != "${cmd[4]}" ] || : >"$FAKE_DIR/runner/work/steps/${cmd[4]}/yield"
-        ;;
+      "grep -E  loadgen run: "*" /work/steps/"*"/run.log") grep -E -- "${cmd[2]}" "$FAKE_DIR/runner${cmd[3]}" ;;
+      'sh -c [ -e "$1" ] || : >"$1" sh /work/steps/'*) [ -e "$FAKE_DIR/runner${cmd[4]}" ] || : >"$FAKE_DIR/runner${cmd[4]}" ;;
       # The issue pod's answer to calibrate's pause: once the runner holds the pause file and no
       # profile.json, the next look for one finds the next of FAKE_CALIBRATE_PROFILE's space-separated
       # files there, as the issue pod copies it in, each a line of calibrate-handed; with none left, no
@@ -1856,7 +1884,7 @@ case $verb in
         ;;
       "mv -- /work/steps/calibrate/"*) mv -- "$FAKE_DIR/runner${cmd[2]}" "$FAKE_DIR/runner${cmd[3]}" ;;
       "cat /work/steps/calibrate/"*) cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
-      # The yield file of a step past 60 minutes, and a stale window-end file removed before it runs.
+      # A step's file, and a stale window-end file removed before a step past 60 minutes runs.
       "test -e /work/steps/"*) [ -e "$FAKE_DIR/runner${cmd[2]}" ] || exit 1 ;;
       "rm -f -- /work/steps/"*) rm -f -- "$FAKE_DIR/runner${cmd[3]}" ;;
       # loadgen graph-walkable run in the exec (graph_walkable_script's script), as
@@ -2892,29 +2920,6 @@ case $verb in
         fi
         [ "$code" = waiting ] || cat -- "$FAKE_DIR/recall.$name.log"
         ;;
-      # A catalog Job's log: where catalog_answers, loadgen catalog-fetch's line and FAKE_DIR's
-      # catalog-fixture.json framed as loadgen job-files frames it, in chunks of 48 KiB, the Job's
-      # name its run; with FAKE_CATALOG=corrupt, one byte of the second chunk changed. Otherwise the
-      # Catalog's refusal.
-      *" job/catalog-"*)
-        for a in "$@"; do [[ $a != job/catalog-* ]] || name=${a#job/}; done
-        if ! catalog_answers "$name"; then
-          echo 'loadgen catalog-fetch: listing the SKUs of Cloud SQL answered 401 Unauthorized'
-          exit 0
-        fi
-        f=$FAKE_DIR/catalog-fixture.json
-        bytes=$(stat -c %s "$f") n=$(( ($(stat -c %s "$f") + 49151) / 49152 ))
-        echo "loadgen catalog-fetch: wrote the SKUs of Cloud SQL into /tmp/catalog/catalog.json"
-        printf 'loadtest-file %s catalog.json begin %s %s %s\n' "$name" "$bytes" "$(sha256sum "$f" | cut -d' ' -f1)" "$n"
-        for ((i = 1; i <= n; i++)); do
-          chunk=$(tail -c "+$(((i - 1) * 49152 + 1))" "$f" | head -c 49152 | base64 -w0)
-          if [ "${FAKE_CATALOG:-}" = corrupt ] && ((i == 2)); then
-            if [ "${chunk:8:1}" = A ]; then chunk=${chunk:0:8}B${chunk:9}; else chunk=${chunk:0:8}A${chunk:9}; fi
-          fi
-          printf 'loadtest-file %s catalog.json %d/%d %s\n' "$name" "$i" "$n" "$chunk"
-        done
-        printf 'loadtest-file %s catalog.json end\n' "$name"
-        ;;
       # A Dispatch pod's log with kubectl's timestamps: FAKE_DIR/podlog.POD where a part writes one.
       *" -c envoy-dispatch --timestamps "*)
         pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
@@ -2939,10 +2944,6 @@ case $verb in
     fi
     if [ -n "${FAKE_CP_GROWING:-}" ] && [ "$(readlink -f -- "$4")" = "$(readlink -f -- "$FAKE_CP_GROWING")" ]; then
       echo 'error: archive/tar: write too long' >&2
-      exit 1
-    fi
-    if [ -n "${FAKE_SEED_CP_FAIL:-}" ] && [[ $5 == restore-*:/work/seed/* ]]; then
-      echo "error: unable to upgrade connection: Forbidden (user=system:serviceaccount:builds:issue, verb=create, resource=pods, subresource=exec)" >&2
       exit 1
     fi
     case $5 in
@@ -3219,6 +3220,15 @@ case $1 in
   replay-seed-named)
     [ "$2" = -manifest ] && [ -f "$3" ] || exit 2
     ;;
+  # The file catalog-fixture.json of a catalog Job that still stands, whole in the log from the read
+  # after FAKE_LOGGED_AFTER on.
+  job-files-fetch)
+    job=""
+    for ((n = 2; n <= $#; n++)); do [ "${!n}" != -job ] || { n=$((n + 1)); job=${!n}; }; done
+    [ -f "$FAKE_DIR/catalog.$job.yaml" ] || { echo "fake loadgen: the Job $job is gone, and its log may be cut" >&2; exit 1; }
+    (($(grep -c '^job-files-fetch ' "$FAKE_DIR/loadgen.log") > ${FAKE_LOGGED_AFTER:-0})) || { echo "loadgen: catalog.json: chunk 2 of 2 is missing" >&2; exit 1; }
+    mkdir -p -- "$out" && cp -- "$FAKE_DIR/catalog-fixture.json" "$out/catalog.json"
+    ;;
   trigger-sql) printf '%s\n' '-- the commit-time trigger of loadgen trigger-sql' ;;
   open-docs-reading) cat -- "$FAKE_OPEN_DOCS_EMBEDDED" ;;
   replay-input)
@@ -3312,10 +3322,8 @@ case $1 in
   # -restore-create, and under it a server that holds dispatch (FAKE_DIR/cloudsql-dispatch-db,
   # which the fake psql's create database makes), naming it. restore records the source as the
   # fake kubectl's does, or, with FAKE_RESTORE=refuse, refuses a changed part. Given -seed-manifest
-  # (a manifest in the pod, "restore seed NAME ISSUE WAIT" its line), it writes waiting into its
-  # -seed-dir, waits there for ready (at most FAKE_SEED_WAIT_S, 60 s), as loadgen's seed restore
-  # does, then holds each part there to the manifest's SHA-256, naming a changed one, and records
-  # the seed from that manifest; with no ready it ends naming its -seed-wait.
+  # (a manifest in the pod, "restore seed NAME ISSUE" its line), it holds each part in its -seed-dir
+  # to the manifest's SHA-256, naming a changed one, and records the seed from that manifest.
   copy)
     dsn="" create="" prev=""
     for a in "$@"; do
@@ -3335,26 +3343,16 @@ case $1 in
     fi
     ;;
   restore)
-    prefix="" seed="" issue="" dir="" wait="" prev=""
+    prefix="" seed="" issue="" dir="" prev=""
     for a in "$@"; do
       [ "$prev" != -dump-prefix ] || prefix=$a
       [ "$prev" != -seed-manifest ] || seed=$a
       [ "$prev" != -seed-issue ] || issue=$a
       [ "$prev" != -seed-dir ] || dir=$a
-      [ "$prev" != -seed-wait ] || wait=$a
       prev=$a
     done
     if [ -n "$seed" ]; then
-      printf 'restore seed %s %s %s\n' "${seed##*/}" "$issue" "$wait" >>"$FAKE_DIR/pod-calls"
-      mkdir -p "$dir" && : >"$dir/waiting"
-      for _ in $(seq $((${FAKE_SEED_WAIT_S:-60} * 10))); do
-        [ ! -e "$dir/ready" ] || break
-        read -r -t 0.1 <>"$FAKE_DIR/sample-hold" || :
-      done
-      if [ ! -e "$dir/ready" ]; then
-        echo "restore: no carrier finished the seed's parts: ${dir#"$FAKE_DIR"/restore}/ready was not there within the restore's -seed-wait $wait" >&2
-        exit 1
-      fi
+      printf 'restore seed %s %s\n' "${seed##*/}" "$issue" >>"$FAKE_DIR/pod-calls"
       while IFS=' ' read -r file sha; do
         got=$(sha256sum <"$dir/$file" 2>/dev/null | cut -d' ' -f1)
         if [ "$got" != "$sha" ]; then
@@ -4155,7 +4153,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
-  FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
+  FAKE_GRAPH_HOLD FAKE_WORDS FAKE_PLAIN_LOG FAKE_ANNOTATE_FAIL JOB_UID FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
@@ -4278,16 +4276,22 @@ reset_fake() {
     "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/hnsw-m1-pids" "$fake/hnsw-m1-left" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" "$fake/kept-periods.json" \
     "$fake/neighbour-runs" "$fake/graph-runs" "$fake/graph-stall-logs" "$fake/fill-read" "$fake/fill-resumed" "$fake/fill-paused-after-multiply" "$fake/search-build-reads" "$fake/named.yaml" "$fake"/*-lock.json "$fake/mark-ready-runs" \
     "$fake/before-probed" "$fake/before-running" "$fake/before-lock" "$fake"/catalog.*.yaml "$fake/catalog-events" \
-    "$fake"/recall.* "$fake/recall-events" "$fake/recall-ready-polls" "$fake/recall-indexes" "$fake"/secret.*.json "$fake/steps-current" "$fake/copy-marker" \
+    "$fake"/recall.* "$fake/recall-events" "$fake/recall-ready-polls" "$fake/recall-indexes" "$fake"/secret.*.json "$fake/steps-current" "$fake/run-state.json" "$fake/run-states" "$fake/copy-marker" \
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
     "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips" "$fake/probe-visibility"
-  rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files"
+  rm -rf -- "$fake/runner" "$fake/words" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
   echo '1600000 100000' >"$fake/cpu.max"
 }
+
+readonly own_uid=22222222-3333-4444-5555-666666666666
+
+# own_words WORDS: the runs of this part are the run-job Job own7, its UID own_uid, and WORDS are the
+# campaign's words to it (FAKE_WORDS); kubectl.log names its objects without its prefix.
+own_words() { export LOADTEST_RUN_NAME=own7 JOB_UID=$own_uid FAKE_PLAIN_LOG=1 FAKE_WORDS=$1; }
 
 run_cluster() {
   set +e
@@ -4583,7 +4587,7 @@ write_typing_bundle() {
     "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
 }
 
-readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals "
+readonly cluster_test_static_parts=" start-sites all-flags shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals "
 
 # check_part_end gives the part's processes a time of their own after the TERM, and not wait_for's: a
 # part may pass the deadline of its waits before it ends, and wait_for then looks once and gives up.
@@ -5918,6 +5922,22 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
   ! (render_manifest "$MANIFESTS/restore.yaml" RESTORE_SERVICE_ACCOUNT=dispatch-copy-restore RESTORE_DEADLINE=86400 RESTORE_WORK=1Gi RESTORE_EPHEMERAL=2Gi \
     DUMP_BUCKET=example-dump-bucket DUMP_PREFIX=dumps/a,uid=0 "${values[@]}") >/dev/null 2>&1 ||
     fail "restore.yaml took a DUMP_PREFIX holding a comma, which would add a mount option"
+  ! grep -qE 'automountServiceAccountToken|seed-files' <<<"$out" || fail "the dump's restore pod lost its account's token, or takes a seed's image"
+  local seed_ref form
+  seed_ref=registry.example.com/example/seed@sha256:$(printf 'd%.0s' {1..64})
+  for form in seed sql none; do
+    out=$(render_manifest "$MANIFESTS/restore.yaml" RESTORE_SERVICE_ACCOUNT=default RESTORE_DEADLINE=86400 RESTORE_WORK=1Gi RESTORE_EPHEMERAL=5Gi \
+      $([ "$form" != seed ] || printf '%s\n' "SEED_FILES_IMAGE=$seed_ref" SEED_INPUTS=3Gi) $([ "$form" != sql ] || echo CAMPAIGN_SQL_CONFIGMAP=dispatch-scratch-campaign-sql) "${values[@]}" |
+      PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(sys.stdin)))') || fail "restore.yaml did not render with the files '$form'"
+    jq -e --arg form "$form" --arg ref "$seed_ref" '.spec.template.spec | .serviceAccountName == "default" and .automountServiceAccountToken == false
+      and (.volumes | map(select(.name != "work"))) == ({seed: [{name: "inputs", emptyDir: {sizeLimit: "3Gi"}}], sql: [{name: "sql", configMap: {name: "dispatch-scratch-campaign-sql"}}], none: []}[$form])
+      and (.containers[0].volumeMounts | map(select(.name != "work"))) == ({seed: [{name: "inputs", mountPath: "/inputs"}], sql: [{name: "sql", mountPath: "/sql", readOnly: true}], none: []}[$form])
+      and (.initContainers // []) == (if $form == "seed" then [{name: "seed-files", image: $ref, imagePullPolicy: "Always",
+        command: ["cp", "-R", "/seed-image/seed", "/inputs/"],
+        resources: {requests: {cpu: "1", memory: "1Gi", "ephemeral-storage": "5Gi"}, limits: {cpu: "1", memory: "1Gi", "ephemeral-storage": "5Gi"}},
+        volumeMounts: [{name: "inputs", mountPath: "/inputs"}]}] else [] end)' <<<"$out" >/dev/null ||
+      fail "restore.yaml with the files '$form' is not of its one form: $(jq -c .spec.template.spec <<<"$out")"
+  done
   render_all() {
     local m
     for m in "${manifests[@]}"; do
@@ -7069,7 +7089,7 @@ part_named_prepare() {
 prepare_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-named-prepare
-LOADTEST_RUN_NAME=own7 FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" \
+LOADTEST_RUN_NAME=own7 JOB_UID=$own_uid FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" \
   --github-fake sample --github-fake-image "$requests_image" --merge-window-no-record "the test's merge window worker has no record"
 ((RC == 0)) || fail "prepare under a name of its own exited $RC: $(cat "$tmp/out")"
 named_calls_hold prepare
@@ -7081,7 +7101,7 @@ named_shape_holds() {
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-named-shape
-LOADTEST_RUN_NAME=own7 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --neighbour-profile "$nprofile" \
+LOADTEST_RUN_NAME=own7 JOB_UID=$own_uid run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --neighbour-profile "$nprofile" \
   --prewarm "$1" --prewarm-duration 1m --prewarm-at 30s
 ((RC == 0)) || fail "shape under a name of its own exited $RC: $(cat "$tmp/out")"
 named_calls_hold shape
@@ -7098,7 +7118,7 @@ part_named_calibrate() {
 calibrate_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-named-calibrate
-LOADTEST_RUN_NAME=own7 FAKE_CALIBRATE_PROFILE=$nprofile run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
+LOADTEST_RUN_NAME=own7 JOB_UID=$own_uid FAKE_CALIBRATE_PROFILE=$nprofile run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
 ((RC == 0)) || fail "calibrate under a name of its own exited $RC: $(cat "$tmp/out")"
 named_calls_hold calibrate
 pass "calibrate under a name of its own names and selects only what its manifests hold under that name"
@@ -11766,9 +11786,10 @@ prepare_setup
 prepare_seed_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-no-build
-seed_args+=(--before-multiply-sql "$before" --before-multiply-sql "$fill" --before-multiply-sql "$index"
+cp -- "$before" "$fill" "$index" "$seed_sql/"
+seed_args+=(--before-multiply-sql "${before##*/}" --before-multiply-sql "${fill##*/}" --before-multiply-sql "${index##*/}"
   --dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on --graph-build-timeout 2m)
-seed_prepare "$parts" FAKE_SCRATCH_TRACK_IO=off FAKE_GRAPH_BUILT_NONE=1 FAKE_BEFORE_LOCK_ERROR=1 FAKE_SEARCH_INDEX=none FAKE_SEARCH_LEFT=old FAKE_SEARCH_BUILD=fails
+seed_prepare "$seed_files" FAKE_SCRATCH_TRACK_IO=off FAKE_GRAPH_BUILT_NONE=1 FAKE_BEFORE_LOCK_ERROR=1 FAKE_SEARCH_INDEX=none FAKE_SEARCH_LEFT=old FAKE_SEARCH_BUILD=fails
 ((RC == 0)) || fail "prepare whose pods logged no graph build and whose search index build failed exited $RC: $(tail -n 5 "$tmp/out")"
 jq -e '.largest_graph == null and (.largest_graph_note | test("names index=meaning_vectors_p1_hnsw, the largest meaning graph at the multiple"))
   and [.before_multiply[] | [.blocks_writes, .lock_error]] == [[null, "ERROR:  permission denied for table embeddings"], [false, null], [null, "ERROR:  permission denied for table embeddings"]]
@@ -11807,13 +11828,13 @@ FAKE_SEARCH_INDEX=none FAKE_SEARCH_BUILD=fails run_cluster prepare "${up_args[@]
 pass "the seed may record three failed search builds; the image-migrated dump with the same absent index refuses before multiply or freeze"
 }
 
-seed_test_parts() {
-  local dir=$1
+seed_test_image() {
+  local dir=$1/seed
   mkdir -p "$dir"
   printf 'the seed dump, its first part\n' >"$dir/linux-replay-seed-0114.dump.part00"
   printf 'and its second\n' >"$dir/linux-replay-seed-0114.dump.part01"
   seed_sha=$(cat "$dir/linux-replay-seed-0114.dump.part00" "$dir/linux-replay-seed-0114.dump.part01" | sha256sum | cut -d' ' -f1)
-  seed_manifest=$tmp/replay-2026-10-26.json
+  seed_manifest=$dir/manifest.json
   jq -n --arg sha "$seed_sha" --arg s0 "$(sha256sum <"$dir/linux-replay-seed-0114.dump.part00" | cut -d' ' -f1)" \
     --arg s1 "$(sha256sum <"$dir/linux-replay-seed-0114.dump.part01" | cut -d' ' -f1)" \
     --argjson b0 "$(wc -c <"$dir/linux-replay-seed-0114.dump.part00")" --argjson b1 "$(wc -c <"$dir/linux-replay-seed-0114.dump.part01")" \
@@ -11825,64 +11846,70 @@ seed_test_parts() {
 }
 
 prepare_seed_setup() {
-  part=seed1 mark=$tmp/seed-mark-0a.sql guard=$tmp/seed-guard-g1.sql parts=$tmp/seed-parts changed=$tmp/seed-parts-changed
-  nomanifest=$tmp/replay-noseed.json failed=$tmp/replay-failed-check.json
+  part=seed1 seed_files=$tmp/seed-image seed_sql=$tmp/campaign-sql changed=$tmp/seed-image-changed other=$tmp/seed-image-other
+  nomanifest=$tmp/replay-noseed.json failed=$tmp/replay-failed-check.json manifest=$tmp/given/manifest.json
+  seed_ref=registry.example.com/example/seed@sha256:$(printf 'd%.0s' {1..64})
   inst=$(scratch_full "$part")
-  seed_test_parts "$parts"
-  manifest=$seed_manifest sha=$seed_sha
-  cp -r "$parts" "$changed"
-  printf 'another first part\n' >"$changed/linux-replay-seed-0114.dump.part00"
+  seed_test_image "$seed_files"
+  mkdir -p "$tmp/given" "$seed_sql" && cp "$seed_manifest" "$manifest"
+  printf -- '-- the mark: copy_scratch.marker for :copy_instance\n' >"$seed_sql/mark.sql"
+  printf -- '-- the guard: the marked copy alone\n' >"$seed_sql/guard.sql"
+  printf -- '-- before the multiply\n' >"$seed_sql/aprime.sql"
+  sha=$seed_sha
+  cp -r "$seed_files" "$changed" && cp -r "$seed_files" "$other"
+  printf 'another first part\n' >"$changed/seed/linux-replay-seed-0114.dump.part00"
+  jq '.project = "OTHER"' "$manifest" >"$other/seed/manifest.json"
   jq '.seed = null' "$manifest" >"$nomanifest"
   jq '.seed.check.passed = false' "$manifest" >"$failed"
-  printf -- '-- the mark: copy_scratch.marker for :copy_instance\n' >"$mark"
-  printf -- '-- the guard: the marked copy alone\n' >"$guard"
   da=$(delete_after 24)
   seed_program=$cluster
   seed_args=(--instance-part "$part" --delete-after "$da" --tier db-custom-32-212992 --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb 7000
-    --seed-manifest "$manifest" --seed-issue EXAMPLE-639 --private-projects none "${tool_args[@]}" --prod-address "$cloudsql_prod_addr"
-    --mark-sql "$mark" --guard-sql "$guard" --neighbour-prefix loadtest_neighbour_ --production-flags "$prod_flags")
+    --seed-files-image "$seed_ref" --seed-manifest "$manifest" --seed-issue EXAMPLE-639 --private-projects none "${tool_args[@]}" --prod-address "$cloudsql_prod_addr"
+    --mark-sql mark.sql --guard-sql guard.sql --neighbour-prefix loadtest_neighbour_ --production-flags "$prod_flags")
   export FAKE_FAST_SLEEP='70 30 10' FAKE_COPY_MULTIPLE=1
   scratch_env "$inst"
 }
 
 seed_prepare() {
-  local from=$1 pid=""
+  local from=$1
   shift
-  : >"$tmp/carry.out"
-  if [ -n "$from" ]; then
-    env "$@" FAKE_FAST_SLEEP= bash "$cluster" seed-carry --namespace "$ns" --job "$part" --manifest "$manifest" --dir "$from" --wait 300s >"$tmp/carry.out" 2>&1 &
-    pid=$!
-  fi
   set +e
-  env "$@" FAKE_MIGRATE=carries bash "$seed_program" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]}" >"$tmp/out" 2>&1
+  env "$@" FAKE_SEED_IMAGE="$from" FAKE_CAMPAIGN_SQL="$seed_sql" FAKE_MIGRATE=carries bash "$seed_program" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]}" >"$tmp/out" 2>&1
   RC=$?
-  [ -z "$pid" ] || {
-    ((RC == 0)) || kill "$pid" 2>/dev/null
-    wait "$pid"
-  }
   set -e
 }
 
 part_prepare_seed_refusals() {
 
-local flags bad i image doc job cm mountdir
+local flags bad i image doc job cm mountdir seed_job
 prepare_seed_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed
-for bad in "--dump-bucket $restore_bucket|--dump-bucket and --dump-prefix are refused beside it" \
-  "--dump-prefix $restore_prefix|--dump-bucket and --dump-prefix are refused beside it" \
-  "--multiple 10|--multiple 10 with --seed-manifest" "--seed-wait 2x|--seed-wait '2x' is not a whole number" \
-  "--seed-wait 25h|--seed-wait '25h' is not a whole number of s, m or h below the restore's own"; do
+for bad in "--dump-bucket $restore_bucket|--dump-bucket, --dump-prefix and --restore-service-account are refused beside it" \
+  "--dump-prefix $restore_prefix|--dump-bucket, --dump-prefix and --restore-service-account are refused beside it" \
+  "--restore-service-account example-restore|--dump-bucket, --dump-prefix and --restore-service-account are refused beside it" \
+  "--multiple 10|--multiple 10 with --seed-manifest"; do
   read -r -a flags <<<"${bad%%|*}"
   run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]}" "${flags[@]}"
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "prepare --seed-manifest took '${bad%%|*}': $(cat "$tmp/out")"
 done
-flags=()
-for ((i = 0; i < ${#seed_args[@]}; i++)); do
-  if [ "${seed_args[i]}" = --seed-issue ]; then i=$((i + 1)); else flags+=("${seed_args[i]}"); fi
+for bad in "--seed-issue|--seed-issue <key> is required with --seed-manifest" "--seed-files-image|--seed-files-image REF@sha256 is required with --seed-manifest" \
+  "--seed-manifest|--seed-issue and --seed-files-image go with --seed-manifest"; do
+  flags=()
+  for ((i = 0; i < ${#seed_args[@]}; i++)); do
+    if [ "${seed_args[i]}" = "${bad%%|*}" ]; then i=$((i + 1)); else flags+=("${seed_args[i]}"); fi
+  done
+  run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${flags[@]}"
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "prepare of a seed took no ${bad%%|*}: $(cat "$tmp/out")"
 done
-run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${flags[@]}"
-{ ((RC != 0)) && grep -qF -- '--seed-issue <key> is required with --seed-manifest' "$tmp/out"; } || fail "prepare --seed-manifest took no --seed-issue: $(cat "$tmp/out")"
+for bad in "mark.sql|../mark.sql|--mark-sql '../mark.sql' is not the name of a file" "guard.sql|/etc/guard.sql|--guard-sql '/etc/guard.sql' is not the name of a file" \
+  "$seed_ref|${seed_ref%@*}:latest|--seed-files-image '${seed_ref%@*}:latest' is not registry/repository@sha256:<digest>"; do
+  IFS='|' read -r -a flags <<<"$bad"
+  run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]/#${flags[0]}/${flags[1]}}"
+  { ((RC != 0)) && grep -qF -- "${flags[2]}" "$tmp/out"; } || fail "prepare of a seed took '${flags[1]}': $(cat "$tmp/out")"
+done
+run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]}" --before-multiply-sql a/prime.sql
+{ ((RC != 0)) && grep -qF -- "--before-multiply-sql 'a/prime.sql' is not the name of a file" "$tmp/out"; } || fail "prepare of a seed took SQL of another folder: $(cat "$tmp/out")"
 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]/#$manifest/$nomanifest}"
 { ((RC != 0)) && grep -qF -- 'names no seed (seed is null)' "$tmp/out"; } || fail "prepare took a manifest with no seed: $(cat "$tmp/out")"
 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]/#$manifest/$failed}"
@@ -11891,16 +11918,20 @@ no_create || fail "a refused prepare --seed-manifest created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused prepare --seed-manifest ran the tool: $(cat "$fake/scratch-sql-calls")"
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
 run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 -- \
-  prepare --seed-manifest "$manifest" --seed-issue EXAMPLE-639
+  prepare --seed-files-image "$seed_ref" --seed-manifest "$manifest" --seed-issue EXAMPLE-639 --mark-sql mark.sql --guard-sql guard.sql --before-multiply-sql aprime.sql
 ((RC == 0)) || fail "run-job -- prepare --seed-manifest exited $RC: $(cat "$tmp/out")"
 doc=$(PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$tmp/out") || fail "run-job did not print YAML: $(cat "$tmp/out")"
 cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
 job=$(jq -c '.items[] | select(.kind == "Job")' <<<"$doc")
 mountdir=$(jq -r '.spec.template.spec.containers[0].volumeMounts[0].mountPath' <<<"$job")
-[ "$(jq -r '.data["seed-manifest"]' <<<"$cm")" = "$(cat "$manifest")" ] &&
-  jq -e --arg p "$mountdir/seed-manifest/replay-2026-10-26.json" '.spec.template.spec.containers[0].args | index("--seed-manifest") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
-  fail "run-job did not carry --seed-manifest under its own name: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
-pass "prepare --seed-manifest refuses a dump's flags beside it, no --seed-issue, a multiple other than 1, a --seed-wait that is no duration or not inside the restore's deadline and a manifest with no seed or a failed check before the tool's create; and run-job carries the manifest under its own name"
+[ "$(jq -r '.data["seed-manifest"]' <<<"$cm")" = "$(cat "$manifest")" ] && [ "$(jq -c '.data | keys' <<<"$cm")" = '["seed-manifest"]' ] &&
+  jq -e --arg p "$mountdir/seed-manifest/manifest.json" --arg r "$seed_ref" '.spec.template.spec.containers[0].args == ["prepare", "--seed-files-image", $r, "--seed-manifest", $p,
+    "--seed-issue", "EXAMPLE-639", "--mark-sql", "mark.sql", "--guard-sql", "guard.sql", "--before-multiply-sql", "aprime.sql"]' <<<"$job" >/dev/null ||
+  fail "run-job did not carry --seed-manifest alone under its own name, or did not leave the names of the ConfigMap's SQL: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
+seed_job=(run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 --)
+run_cluster "${seed_job[@]}" prepare --mark-sql mark.sql
+{ ((RC != 0)) && grep -qF -- "--mark-sql 'mark.sql' is not a file" "$tmp/out"; } || fail "run-job took a name for a file with no --seed-files-image: $(cat "$tmp/out")"
+pass "prepare --seed-manifest refuses a dump's flags beside it, no --seed-issue, no --seed-files-image or one that is no digest, SQL that is no plain name, a multiple other than 1 and a manifest with no seed or a failed check before the tool's create; and run-job carries the manifest under its own name and leaves the names of the ConfigMap's SQL as they are"
 }
 
 part_prepare_seed_fields() {
@@ -11909,7 +11940,7 @@ local bad wrong=$tmp/replay-wrong-field.json
 [ -x "$long_loadgen" ] || fail "this part runs the real loadgen: name its binary in CLUSTER_TEST_LOADGEN"
 prepare_seed_setup
 reset_fake
-export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed-fields FAKE_SEED_WAIT_S=1
+export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed-fields
 for bad in '.seed.creator_event_prepard = true|the unknown field seed.creator_event_prepard' \
   '.creator_event_prepared = true|the unknown field creator_event_prepared' \
   '.seed.creator_event_prepared = "true"|seed.creator_event_prepared is "true", not true or false' \
@@ -11946,44 +11977,51 @@ pass "prepare --seed-manifest refuses, before the tool's create, a manifest with
 
 part_prepare_seed() {
 
-local run_dir prep_json doc
+local run_dir prep_json doc from_image from_sql
 prepare_seed_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed
-seed_prepare "$parts"
-((RC == 0)) || fail "prepare --seed-manifest exited $RC: $(cat "$tmp/out") (its carrier: $(cat "$tmp/carry.out"))"
-grep -qF "seed-carry: carried 2 of the seed's 2 parts into restore-q8x4m:/work/seed" "$tmp/carry.out" ||
-  fail "the carrier beside prepare did not carry the seed's parts: $(cat "$tmp/carry.out")"
+seed_args+=(--before-multiply-sql aprime.sql)
+seed_prepare "$seed_files"
+((RC == 0)) || fail "prepare --seed-manifest exited $RC: $(cat "$tmp/out")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 doc=$(awk '/^# restore.yaml:/ { on = 1 } on { print } on && /^---$/ { exit }' "$fake/created.yaml")
-for bad in gcsfuse 'bucketName:' 'mountPath: /dump'; do
+for bad in gcsfuse 'bucketName:' 'mountPath: /dump' dispatch-copy-restore; do
   ! grep -qF -- "$bad" <<<"$doc" || fail "the seed's restore Job holds the dump's '$bad': $doc"
 done
-for want in 'serviceAccountName: dispatch-copy-restore' 'sizeLimit: 3Gi' 'ephemeral-storage: 4Gi'; do
+for want in 'serviceAccountName: default' 'automountServiceAccountToken: false' "image: $seed_ref" 'imagePullPolicy: Always' \
+  'command: [cp, -R, /seed-image/seed, /inputs/]' 'sizeLimit: 3Gi' 'ephemeral-storage: 5Gi'; do
   grep -qF -- "$want" <<<"$doc" || fail "the seed's restore Job lacks '$want': $doc"
 done
-cmp -s "$manifest" "$fake/restore/work/replay-2026-10-26.json" || fail "the manifest did not reach the restore's pod under its own name"
+from_image=$(awk '/^# restore.yaml:/ { if (n++) printf "%d", seed; seed = 0 } /- name: seed-files$/ { seed = 1 } END { printf "%d", seed }' "$fake/created.yaml")
+from_sql=$(awk '/^# restore.yaml:/ { if (n++) printf "%d", sql; sql = 0 } /^ *name: dispatch-scratch-campaign-sql$/ { sql = 1 } END { printf "%d", sql }' "$fake/created.yaml")
+[[ $from_image =~ ^10+$ && $from_sql =~ ^010*10+$ ]] ||
+  fail "of the run's SQL pods in their order, not the restore alone takes the seed's image, or not the mark and the SQL before the multiply alone the campaign's SQL: $from_image $from_sql"
+! grep -E ' cp ' "$fake/kubectl.log" | grep -qE 'manifest\.json|mark\.sql|guard\.sql|before-multiply' ||
+  fail "a file of the seed's image was copied into a pod: $(grep -E ' cp ' "$fake/kubectl.log")"
 [ "$(sed -n 1,5p "$fake/pod-calls")" = "guard postgres restore-create
 psql postgres create database dispatch
 guard dispatch
-restore seed replay-2026-10-26.json EXAMPLE-639 60m
+restore seed manifest.json EXAMPLE-639
 psql dispatch create extension if not exists pg_stat_statements" ] ||
   fail "the seed's restore did not run behind the restore's guards: $(cat "$fake/pod-calls")"
-grep -qF " sh /work/replay-2026-10-26.json EXAMPLE-639 4 60m" "$fake/restore-runs" ||
-  fail "the seed's restore was not given the manifest in its pod, the issue, the jobs and the wait: $(cat "$fake/restore-runs")"
-in_order "restore=$(kline 'exec restore-q8x4m -c restore')" "mark=$(kline '-f /work/mark.sql')" \
+grep -qF " sh EXAMPLE-639 4" "$fake/restore-runs" && grep -qF -- "loadgen restore -seed-manifest /inputs/seed/manifest.json " "$fake/restore-runs" ||
+  fail "the seed's restore was not given the image's manifest, the issue and the jobs: $(cat "$fake/restore-runs")"
+in_order "restore=$(kline 'exec restore-q8x4m -c restore')" "mark=$(kline '-f /sql/mark.sql')" "guard=$(kline '-f /sql/guard.sql' last)" \
   "migration=$(kline 'select max(version) from schema_migrations')" "fixture=$(kline "-- replay fixture preparation $sha")" \
   "migrate=$(awk '$1 == "create" && $2 == "migrate-dispatch" { print $3; exit }' "$fake/job-events.log")" \
   "multiply=$(kline 'copy-multiply')" "mark-ready=$(kline '/work/loadgen copy -mark-ready ')"
 grep -A12 -- '^copy-multiply ' "$fake/runner-starts" | grep -qE -- '-multiple 1( |$)' && ! grep -q -- '-recovery-point' "$fake/runner-starts" ||
   fail "the seed was not copied at multiple 1 from its restored source: $(grep -A12 -- '^copy-multiply ' "$fake/runner-starts")"
-jq -e --arg sha "$sha" '.restore | .kind == "seed" and .seed_manifest == "replay-2026-10-26.json" and .seed_dump_sha256 == $sha
+jq -e --arg sha "$sha" '.restore | .kind == "seed" and .seed_manifest == "manifest.json" and .seed_dump_sha256 == $sha
   and .seed_issue == "EXAMPLE-639" and .snapshot == "2026-10-26T23:34:00Z" and .build_started_at == "2026-12-19T10:00:00Z" and .size_bytes == 10737418240
   and (has("seed_bucket") | not)' "$run_dir/state.json" >/dev/null ||
   fail "state.json does not record the seed's restore: $(jq -c .restore "$run_dir/state.json")"
 prep_json=$fake/runner/work/copy/prepare.json
-jq -e --arg sha "$sha" '.snapshot == "2026-10-26T23:34:00Z" and .build_started_at == "2026-12-19T10:00:00Z"
-  and .seed == {manifest: "replay-2026-10-26.json", dump_sha256: $sha, issue: "EXAMPLE-639",
+jq -e --arg sha "$sha" --arg mark "$(sha256sum <"$seed_sql/mark.sql" | cut -d' ' -f1)" --arg guard "$(sha256sum <"$seed_sql/guard.sql" | cut -d' ' -f1)" \
+  '.snapshot == "2026-10-26T23:34:00Z" and .build_started_at == "2026-12-19T10:00:00Z"
+  and .mark.sha256 == $mark and .guard_sha256 == $guard and [.before_multiply[].file] == ["aprime.sql"]
+  and .seed == {manifest: "manifest.json", dump_sha256: $sha, issue: "EXAMPLE-639",
     fixture_preparation: {ran: true, seed_dump_sha256: $sha, project: "LINUX", person: "person-seed", events_changed: 1}}
   and ([.steps[].step] | index("restore") < index("mark") and index("mark") < index("seed-fixture") and index("seed-fixture") < index("migrate")
     and index("migrate") < index("multiply"))' "$prep_json" >/dev/null ||
@@ -11995,7 +12033,7 @@ jq -e --slurpfile p "$prep_json" '.ready_at == $p[0].frozen_at' "$fake/runner/wo
   jq -e '.search_index_build == {outcome: "none", line: null, failures: []}' "$prep_json" >/dev/null &&
   grep -qF "prepare: dispatch-fill logs no search index build and none runs on dispatch, so dispatch-fill stops" "$tmp/out" ||
   fail "prepare whose dispatch-fill logs no search index build, as main's or a head's that found its indexes built, did not end the wait at its first reading, say so, and record search_index_build none with a null line: $(grep -c 'pg_stat_progress_create_index' "$fake/pod-calls") database reads, $(jq -c .search_index_build "$prep_json" 2>/dev/null)"
-pass "prepare --seed-manifest restores the seed in the restore's pod of the restore identity with no dump mount and its /work sized for the seed's parts and joined dump, behind the guard on postgres and on dispatch, its restore waiting for the parts its carrier brings into /work/seed, records it in state.json with its issue, marks it, reads its migration against the manifest's, runs loadgen replay-creator-sql's fixture preparation for its SHA-256, runs the head's migrate Job, copies it at multiple 1 from the restored source, and names the seed and its fixture preparation in prepare.json with no dump snapshot; its dispatch-fill, logging no search index build, stops at the wait's first reading, and prepare.json's search_index_build is none with a null line"
+pass "prepare --seed-manifest restores the seed in a pod with no identity and no dump mount, whose init container copies the seed image's files into /inputs, sized for the seed's parts and joined dump, behind the guard on postgres and on dispatch, takes the mark, the guard and the SQL before the multiply from the campaign's ConfigMap in SQL pods that take no image, records it in state.json with its issue, marks it, reads its migration against the manifest's, runs loadgen replay-creator-sql's fixture preparation for its SHA-256, runs the head's migrate Job, copies it at multiple 1 from the restored source, and names the seed and its fixture preparation in prepare.json with no dump snapshot; its dispatch-fill, logging no search index build, stops at the wait's first reading, and prepare.json's search_index_build is none with a null line"
 }
 
 part_prepare_seed_prepared() {
@@ -12003,15 +12041,15 @@ part_prepare_seed_prepared() {
 local name prep_json=$fake/runner/work/copy/prepare.json
 prepare_seed_setup
 jq '.seed += {migration: 20261230183000, creator_event_prepared: true, unindexed_documents: 7, counts: {projects: 2}}' "$manifest" >"$tmp/prepared.json" &&
-  mv -- "$tmp/prepared.json" "$manifest"
+  mv -- "$tmp/prepared.json" "$manifest" && cp -- "$manifest" "$seed_files/seed/manifest.json"
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed-prepared
-seed_prepare "$parts" FAKE_SEED_MIGRATION=20261230183000 FAKE_FIXTURE=projects FAKE_LOADGEN_FAIL=replay-creator-sql
-((RC == 0)) || fail "prepare on a prepared seed of two projects exited $RC: $(cat "$tmp/out") (its carrier: $(cat "$tmp/carry.out"))"
+seed_prepare "$seed_files" FAKE_SEED_MIGRATION=20261230183000 FAKE_FIXTURE=projects FAKE_LOADGEN_FAIL=replay-creator-sql
+((RC == 0)) || fail "prepare on a prepared seed of two projects exited $RC: $(cat "$tmp/out")"
 [ "$(grep -E '^replay-(seed-named|creator-sql) ' "$fake/loadgen.log")" = "replay-seed-named -manifest $manifest" ] ||
   fail "prepare did not ask loadgen once whether the repository names the prepared seed, or asked for the creator's statement: $(grep '^replay-' "$fake/loadgen.log")"
 ! grep -qF -- '-- replay fixture preparation' "$fake/kubectl.log" || fail "prepare ran the creator's statement on a prepared seed"
-in_order "mark=$(kline '-f /work/mark.sql')" "migration=$(kline 'select max(version) from schema_migrations')" \
+in_order "mark=$(kline '-f /sql/mark.sql')" "migration=$(kline 'select max(version) from schema_migrations')" \
   "migrate=$(awk '$1 == "create" && $2 == "migrate-dispatch" { print $3; exit }' "$fake/job-events.log")" "multiply=$(kline 'copy-multiply')"
 jq -e --arg sha "$sha" '.seed.fixture_preparation == {ran: false, seed_dump_sha256: $sha, creator_event_prepared: true}' "$prep_json" >/dev/null ||
   fail "prepare.json does not say that the seed's creator event was prepared before: $(jq -c .seed "$prep_json" 2>/dev/null)"
@@ -12029,7 +12067,7 @@ part_prepare_seed_old_ids() {
 prepare_seed_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed-old-ids
-seed_prepare "$parts" FAKE_SEED_OLD_IDS=1 FAKE_READY_RESIDENCY=read-by-embedder
+seed_prepare "$seed_files" FAKE_SEED_OLD_IDS=1 FAKE_READY_RESIDENCY=read-by-embedder
 ((RC == 0)) && [ -e "$fake/seed-ids-moved" ] || fail "prepare on a seed with the older id map exited $RC or did not move it: $(cat "$tmp/out")"
 in_order "fixture=$(kline "-- replay fixture preparation $sha")" "move=$(kline 'alter table loadtest.replay_ids set schema public')" \
   "migrate=$(awk '$1 == "create" && $2 == "migrate-dispatch" { print $3; exit }' "$fake/job-events.log")"
@@ -12055,7 +12093,7 @@ reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed-graphs-unread
 printf '%s\n' "$EPOCHSECONDS" >"$fake/clock"
 seed_program=$tmp/cluster-fake-clock.sh seed_args+=(--graph-build-timeout 2m)
-seed_prepare "$parts" FAKE_READY_RESIDENCY=pending:meaning_vectors_p0_hnsw
+seed_prepare "$seed_files" FAKE_READY_RESIDENCY=pending:meaning_vectors_p0_hnsw
 { ((RC == 1)) && grep -qF "copy: residency was not ready within 120 s: meaning_vectors_p0_hnsw" "$tmp/out"; } ||
   fail "prepare on a seed whose server never reads a meaning graph exited $RC, or does not name the graph and the bound: $(cat "$tmp/out")"
 ! grep -qF 'copy-rank-copy' "$fake/kubectl.log" && ! jq -e 'has("frozen_at")' "$fake/runner/work/copy/prepare.json" >/dev/null 2>&1 ||
@@ -12068,131 +12106,59 @@ prepare_seed_stops() {
   local first=$1 last=$2 flags i
   local -a rows
   prepare_seed_setup
-  rows=("|FAKE_SEED_WAIT_S=1|no carrier finished the seed's parts: /work/seed/ready was not there within the restore's -seed-wait 60m|restore"
-    "$parts|FAKE_FIXTURE=projects|loadgen replay-creator-sql's statement failed on the restored seed|fixture"
-    "$changed|FAKE_SEED_WAIT_S=60|part linux-replay-seed-0114.dump.part00 has SHA-256 $(sha256sum <"$changed/linux-replay-seed-0114.dump.part00" | cut -d' ' -f1); the manifest says $(jq -r '.seed.parts[0].sha256' "$manifest")|restore"
-    "$parts|FAKE_SEED_MIGRATION=113|the restored seed is at migration 113, the manifest says 114|fixture"
-    "$parts|FAKE_FIXTURE=unverified|the fixture preparation returned no verified changed-event record|fixture")
+  sed 's/^now()/POD_WAIT_SECONDS=30\n&/' "$tmp/cluster-fake-clock.sh" >"$tmp/cluster-short-wait.sh"
+  rows=("$seed_files|FAKE_SEED_PULL_FAIL=ImagePullBackOff|the image $seed_ref was not pulled (ImagePullBackOff), and no other source of the seed is taken|no-load"
+    "$other|FAKE_SEED_PULL_FAIL=|the seed image's manifest has SHA-256 $(sha256sum <"$other/seed/manifest.json" | cut -d' ' -f1), --seed-manifest $(sha256sum <"$manifest" | cut -d' ' -f1)|no-load"
+    "$seed_files|FAKE_FIXTURE=projects|loadgen replay-creator-sql's statement failed on the restored seed|fixture"
+    "$changed|FAKE_SEED_PULL_FAIL=|part linux-replay-seed-0114.dump.part00 has SHA-256 $(sha256sum <"$changed/seed/linux-replay-seed-0114.dump.part00" | cut -d' ' -f1); the manifest says $(jq -r '.seed.parts[0].sha256' "$manifest")|restore"
+    "$seed_files|FAKE_SEED_MIGRATION=113|the restored seed is at migration 113, the manifest says 114|fixture"
+    "$seed_files|FAKE_FIXTURE=unverified|the fixture preparation returned no verified changed-event record|fixture")
   for ((i = first; i <= last; i++)); do
     IFS='|' read -r -a flags <<<"${rows[i - 1]}"
     reset_fake
+    printf '%s\n' "$EPOCHSECONDS" >"$fake/clock"
     export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed-stop-$i
+    seed_program=$cluster
+    [ "${flags[3]}" != no-load ] || seed_program=$tmp/cluster-short-wait.sh
     seed_prepare "${flags[0]}" "${flags[1]}"
     { ((RC == 1)) && grep -qF -- "${flags[2]}" "$tmp/out"; } || fail "prepare --seed-manifest under ${flags[1]} exited $RC or does not say '${flags[2]}': $(cat "$tmp/out")"
     case ${flags[3]} in
+      no-load)
+        [ ! -s "$fake/pod-calls" ] && [ "$(awk '$1 == "create" || $1 == "delete" { print $1 }' "$fake/restore-job.log" | paste -sd' ')" = "create delete" ] ||
+          fail "prepare under ${flags[1]} opened the database, or did not make and delete one restore Job: $(cat "$fake/pod-calls" 2>/dev/null) $(cat "$fake/restore-job.log")"
+        jq -e --arg r "$seed_ref" '.seed_image == $r and .seed_pods == [{pod: "restore-q8x4m", node: "node-3"}]' "$fake/run-state.json" >/dev/null ||
+          fail "prepare under ${flags[1]} did not keep the pod that took the seed's image, and its node, in the run's state: $(cat "$fake/run-state.json" 2>/dev/null)"
+        ;;
       restore)
-        [ "$(tail -n1 "$fake/pod-calls")" = "restore seed replay-2026-10-26.json EXAMPLE-639 60m" ] && [ "$(awk '$1 == "delete"' "$fake/restore-job.log" | wc -l)" = 1 ] &&
-          ! grep -qF -- '-f /work/mark.sql' "$fake/kubectl.log" || fail "prepare under ${flags[1]} went on after the seed's restore, or did not delete its Job: $(cat "$fake/pod-calls")"
+        [ "$(tail -n1 "$fake/pod-calls")" = "restore seed manifest.json EXAMPLE-639" ] && [ "$(awk '$1 == "delete"' "$fake/restore-job.log" | wc -l)" = 1 ] &&
+          ! grep -qF -- '-f /sql/mark.sql' "$fake/kubectl.log" || fail "prepare under ${flags[1]} went on after the seed's restore, or did not delete its Job: $(cat "$fake/pod-calls")"
         ;;
       fixture)
         ! grep -q ' migrate-dispatch ' "$fake/job-events.log" && ! grep -qF 'copy-multiply' "$fake/kubectl.log" ||
           fail "prepare under ${flags[1]} ran the migrate step or the copy after the fixture preparation stopped"
         ;;
     esac
-    [ ! -f "$fake/lock.json" ] && grep -qF -- "delete $inst" "$tmp/out" || fail "prepare under ${flags[1]} did not run down and name the instance's delete command: $(cat "$tmp/out")"
+    [ ! -f "$fake/lock.json" ] && [ ! -f "$fake/own7-lock.json" ] && grep -qF -- "delete $inst" "$tmp/out" || fail "prepare under ${flags[1]} did not run down and name the instance's delete command: $(cat "$tmp/out")"
   done
 }
 
 part_prepare_seed_stops() {
 
-prepare_seed_stops 1 2
-pass "no carrier by the restore's wait and a restored seed of two projects that the creator's statement refuses stop prepare --seed-manifest before what follows, and it runs down and names the instance's delete command"
+own_words ''
+prepare_seed_stops 1 3
+pass "an image that is not pulled and one with another manifest stop prepare --seed-manifest before it opens the database, and a restored seed of two projects that the creator's statement refuses stops it before what follows; it runs down and names the instance's delete command; the run's state names each pod that took the image, and its node"
 }
 
 part_prepare_seed_part_stops() {
 
-prepare_seed_stops 3 4
-pass "a carried part that does not verify and another migration stop prepare --seed-manifest before what follows, and it runs down and names the instance's delete command"
+prepare_seed_stops 4 5
+pass "a part of the image that does not verify and another migration stop prepare --seed-manifest before what follows, and it runs down and names the instance's delete command"
 }
 
 part_prepare_seed_fixture_stops() {
 
-prepare_seed_stops 5 5
+prepare_seed_stops 6 6
 pass "an unverified fixture stops prepare --seed-manifest before the migrate step and the copy, and it runs down and names the instance's delete command"
-}
-
-part_seed_fetch() {
-
-local dir=$tmp/seed-fetch seed_sha seed_manifest wrong=$tmp/replay-wrong-sha.json
-seed_test_parts "$tmp/seed-source"
-mkdir -p "$fake/artifacts/EXAMPLE-639"
-cp "$tmp/seed-source/linux-replay-seed-0114.dump.part00" "$fake/artifacts/EXAMPLE-639/linux-replay-seed-0114-dump-part00.v1"
-cp "$tmp/seed-source/linux-replay-seed-0114.dump.part01" "$fake/artifacts/EXAMPLE-639/linux-replay-seed-0114-dump-part01.v2"
-jq '.seed.dump_sha256 = ("e" * 64)' "$seed_manifest" >"$wrong"
-unset DISPATCH_TOKEN_FILE
-run_cluster seed-fetch --namespace "$ns" --manifest "$seed_manifest" --issue EXAMPLE-639 --dir "$dir"
-((RC == 0)) || fail "seed-fetch exited $RC: $(cat "$tmp/out")"
-[ "$(cat "$fake/dispatch-api.log")" = "/api/v1/issues/EXAMPLE-639/artifacts/linux-replay-seed-0114-dump-part00/versions/1
-/api/v1/issues/EXAMPLE-639/artifacts/linux-replay-seed-0114-dump-part01/versions/2" ] &&
-  cmp -s "$dir/linux-replay-seed-0114.dump.part00" "$tmp/seed-source/linux-replay-seed-0114.dump.part00" &&
-  cmp -s "$dir/linux-replay-seed-0114.dump.part01" "$tmp/seed-source/linux-replay-seed-0114.dump.part01" ||
-  fail "seed-fetch did not fetch each part once, in order, through dispatch api: $(cat "$fake/dispatch-api.log" 2>/dev/null)"
-: >"$fake/dispatch-api.log"
-run_cluster seed-fetch --namespace "$ns" --manifest "$seed_manifest" --issue EXAMPLE-639 --dir "$dir"
-((RC == 0)) && [ ! -s "$fake/dispatch-api.log" ] || fail "seed-fetch again exited $RC or fetched again parts it held: $(cat "$fake/dispatch-api.log")"
-printf 'changed\n' >"$fake/artifacts/EXAMPLE-639/linux-replay-seed-0114-dump-part01.v2"
-rm -f -- "$dir/linux-replay-seed-0114.dump.part01"
-run_cluster seed-fetch --namespace "$ns" --manifest "$seed_manifest" --issue EXAMPLE-639 --dir "$dir"
-{ ((RC != 0)) && grep -qF "part linux-replay-seed-0114.dump.part01: sha256 $(printf 'changed\n' | sha256sum | cut -d' ' -f1), the manifest says" "$tmp/out" &&
-  [ ! -e "$dir/linux-replay-seed-0114.dump.part01" ]; } || fail "seed-fetch kept a changed part, or did not name it: $(cat "$tmp/out")"
-cp "$tmp/seed-source/linux-replay-seed-0114.dump.part01" "$fake/artifacts/EXAMPLE-639/linux-replay-seed-0114-dump-part01.v2"
-run_cluster seed-fetch --namespace "$ns" --manifest "$wrong" --issue EXAMPLE-639 --dir "$dir"
-{ ((RC != 0)) && grep -qF "the joined seed parts' sha256 is $seed_sha, the manifest's dump_sha256 $(printf 'e%.0s' {1..64})" "$tmp/out"; } ||
-  fail "seed-fetch took parts whose join is not the manifest's seed: $(cat "$tmp/out")"
-rm -rf -- "$dir"
-FAKE_DISPATCH_API_FAIL=1 run_cluster seed-fetch --namespace "$ns" --manifest "$seed_manifest" --issue EXAMPLE-639 --dir "$dir"
-{ ((RC != 0)) && grep -qF "dispatch: GET /api/v1/issues/EXAMPLE-639/artifacts/linux-replay-seed-0114-dump-part00/versions/1: 403 Forbidden" "$tmp/out"; } ||
-  fail "a refused download did not stop seed-fetch with the CLI's answer: $(cat "$tmp/out")"
-run_cluster seed-fetch --namespace "$ns" --manifest "$seed_manifest" --issue 'dispatch://EXAMPLE-639' --dir "$dir"
-{ ((RC != 0)) && grep -qF -- "--issue 'dispatch://EXAMPLE-639' is not an issue key" "$tmp/out"; } || fail "seed-fetch took an issue of no key: $(cat "$tmp/out")"
-pass "seed-fetch fetches the seed's parts one at a time through dispatch api where the pod holds no token file, keeps a part whose SHA-256 matches, refuses and deletes a changed one, refuses parts whose join is not the manifest's seed, and stops on a refused download with the CLI's answer"
-}
-
-part_seed_carry() {
-
-local parts=$tmp/seed-carry-parts seed_sha seed_manifest pod_dir=$fake/restore/work/seed lines
-reset_fake
-seed_test_parts "$parts"
-export FAKE_FAST_SLEEP=10
-local carry=(seed-carry --namespace "$ns" --job seed1 --manifest "$seed_manifest" --dir "$parts")
-run_cluster "${carry[@]}" --wait 1s
-{ ((RC != 0)) && grep -qF "no restore pod of the Job seed1 did not wait for the seed's parts (/work/seed/waiting) within --wait 1s" "$tmp/out"; } ||
-  fail "seed-carry with no restore pod did not stop at its --wait: $(cat "$tmp/out")"
-jq -n '{items: [{metadata: {name: "restore-q8x4m", labels: {"dispatch-loadtest/role": "restore"}}, status: {phase: "Running"}},
-  {metadata: {name: "restore-x2b7q", labels: {"dispatch-loadtest/role": "restore"}}, status: {phase: "Running"}}]}' >"$fake/pods.role.restore.json"
-run_cluster "${carry[@]}" --wait 1s
-{ ((RC != 0)) && grep -qF "the Job seed1 runs several restore pods (restore-q8x4m restore-x2b7q)" "$tmp/out"; } || fail "seed-carry took one of several restore pods: $(cat "$tmp/out")"
-jq -n '{items: [{metadata: {name: "restore-q8x4m", labels: {"dispatch-loadtest/role": "restore"}}, status: {phase: "Running"}}]}' >"$fake/pods.role.restore.json"
-run_cluster "${carry[@]}" --wait 1s
-{ ((RC != 0)) && grep -qF "restore-q8x4m did not wait for the seed's parts (/work/seed/waiting) within --wait 1s" "$tmp/out" && [ ! -e "$pod_dir/ready" ]; } ||
-  fail "seed-carry carried into a pod whose restore does not wait: $(cat "$tmp/out")"
-mkdir -p "$pod_dir" && : >"$pod_dir/waiting"
-: >"$fake/kubectl.log"
-run_cluster "${carry[@]}"
-((RC == 0)) || fail "seed-carry exited $RC: $(cat "$tmp/out")"
-grep -qF -- "get pods -l job-name=seed1-restore,dispatch-loadtest/role=restore -o json" "$fake/kubectl.log" ||
-  fail "seed-carry did not look for the restore pod of the Job seed1's restore Job: $(grep -F 'get pods' "$fake/kubectl.log")"
-lines=$(grep -E ' cp | mv | touch ' "$fake/kubectl.log" | sed -E 's/^.* (cp|mv|touch) /\1 /; s#'"$parts"'/##; s#restore-q8x4m:##')
-[ "$lines" = "cp linux-replay-seed-0114.dump.part00 /work/seed/linux-replay-seed-0114.dump.part00.part -c restore
-mv /work/seed/linux-replay-seed-0114.dump.part00.part /work/seed/linux-replay-seed-0114.dump.part00
-cp linux-replay-seed-0114.dump.part01 /work/seed/linux-replay-seed-0114.dump.part01.part -c restore
-mv /work/seed/linux-replay-seed-0114.dump.part01.part /work/seed/linux-replay-seed-0114.dump.part01
-touch /work/seed/ready" ] || fail "seed-carry did not copy each part to .part, move it, then write ready last: $lines"
-cmp -s "$parts/linux-replay-seed-0114.dump.part01" "$pod_dir/linux-replay-seed-0114.dump.part01" && [ -e "$pod_dir/ready" ] && ! ls "$pod_dir"/*.part >/dev/null 2>&1 ||
-  fail "the restore's pod does not hold the parts and ready, with no half part: $(ls "$pod_dir")"
-rm -f -- "$pod_dir/ready" "$pod_dir/linux-replay-seed-0114.dump.part01"
-: >"$fake/kubectl.log"
-run_cluster "${carry[@]}"
-((RC == 0)) && [ "$(grep -c ' cp ' "$fake/kubectl.log")" = 1 ] && grep -qF 'dump.part01.part' "$fake/kubectl.log" ||
-  fail "a second carrier copied again a part the pod held: $(grep ' cp ' "$fake/kubectl.log")"
-rm -f -- "$pod_dir/ready" "$pod_dir/linux-replay-seed-0114.dump.part00"
-FAKE_SEED_CP_FAIL=1 run_cluster "${carry[@]}"
-{ ((RC != 0)) && grep -qF "seed-carry: kubectl -n $ns cp $parts/linux-replay-seed-0114.dump.part00 restore-q8x4m:/work/seed/linux-replay-seed-0114.dump.part00.part -c restore answered: error: unable to upgrade connection: Forbidden" "$tmp/out" &&
-  [ ! -e "$pod_dir/ready" ]; } || fail "a refused cp did not stop seed-carry quoting kubectl's answer: $(cat "$tmp/out")"
-FAKE_SEED_EXEC_FAIL=1 run_cluster "${carry[@]}"
-{ ((RC != 0)) && grep -qF "(the read of /work/seed/waiting) answered: Error from server (Forbidden): pods \"restore-q8x4m\" is forbidden" "$tmp/out"; } ||
-  fail "a refused exec did not stop seed-carry quoting kubectl's answer: $(cat "$tmp/out")"
-pass "seed-carry refuses several restore pods of its Job, waits until --wait for the one whose restore waits for the parts, copies each part to .part and moves it to its name, then writes ready last; a second carrier copies only a part the pod lacks; a refused cp or exec stops it quoting kubectl's answer"
 }
 
 search_index_records() {
@@ -12366,6 +12332,7 @@ shape_prewarm_run() {
   done
   [ -z "$2" ] || args+=(--headroom "$2" --headroom-duration 1m)
   [ -z "$3" ] || args+=(--prewarm "$3" --prewarm-duration 1m --prewarm-at 30s)
+  own_words ''
   FAKE_GRAPH_COLD_PREWARM=stop run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${args[@]}" --neighbour-start-minute 39 "${@:4}"
   ((RC == 0)) || fail "shape exited $RC: $(cat "$tmp/out")"
   run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
@@ -12377,7 +12344,7 @@ shape_prewarm_own() {
 set $inst --tier db-custom-N4-48-393216 --edition ENTERPRISE --storage-type HYPERDISK_BALANCED --iops 60000 --throughput 1200$1
 delete $inst" ] || fail "shape's tool calls are not the clone, the set, each prewarm step's and the delete: $(scratch_verbs)"
   [ "$(paste -sd' ' "$fake/steps-current" 2>/dev/null)" = "$2" ] ||
-    fail "the steps did not each write their name into the runner's /work/steps/current as they started: $(cat "$fake/steps-current" 2>/dev/null)"
+    fail "the steps are not each in the run's state as they started: $(cat "$fake/steps-current" 2>/dev/null)"
   jq -e --argjson v "$3" 'length == ($v | length) and all(.[]; (.requested_at | test("^[0-9]{4}-")) and (.returned_at | test("^[0-9]{4}-")) and .exit == 0)
     and map(.verb) == $v' "$fake/runner/work/steps/shape/verbs.json" >/dev/null ||
     fail "verbs.json does not time each verb of the run: $(cat "$fake/runner/work/steps/shape/verbs.json" 2>/dev/null)"
@@ -12857,13 +12824,14 @@ local run_dir
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-past-60
+own_words 'yield .step == "prewarm-restart"'
 local p60=(--prewarm restart,stop --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60 restart --prewarm-past-60-size 3m
   --prewarm-scope-bytes 10000000000 --drop-neighbours) p60_start
-FAKE_GRAPH_HOLD=prewarm-restart FAKE_YIELD_AT_CURRENT=prewarm-restart run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" "${p60[@]}"
+FAKE_GRAPH_HOLD=prewarm-restart run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" "${p60[@]}"
 ((RC == 0)) || fail "shape with a step past 60 minutes exited $RC: $(cat "$tmp/out")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 [ "$(paste -sd' ' "$fake/steps-current")" = "shape prewarm-restart" ] ||
-  fail "a step ran after the step past 60 minutes ended at its yield, or a step did not write /work/steps/current: $(cat "$fake/steps-current")"
+  fail "a step ran after the step past 60 minutes ended at its yield, or a step is not in the run's state: $(cat "$fake/steps-current")"
 grep -qF "each hub claim is" "$tmp/out" && grep -qF "its window of 1800 + 9360 s" "$tmp/out" ||
   fail "the hub's claims are not sized for the step past 60 minutes' --prewarm-past-60-size (90 min more of the longest warm-up, 2 min, 2 prewarm steps of 30 min and 1 min, 2 min more): $(grep -F 'each hub claim is' "$tmp/out")"
 p60_start=$(grep '^replay-mix-prewarm-restart ' "$fake/runner-starts")
@@ -12884,12 +12852,12 @@ grep -qxE '/work/loadgen prewarm-report -step /work/steps/prewarm-restart -name 
 grep -qxE 'prewarm-restart [^ ]+ prewarm-restart\.json prewarm-arm-restart\.json graphs-warm-restart\.json prewarm-log-restart\.txt prewarm-rate-restart\.json prewarm-end-restart\.json' "$fake/job-files-runs" ||
   fail "job-files did not ship prewarm-end-restart.json with the step's files: $(cat "$fake/job-files-runs")"
 jq -e '[.prewarm_steps[].step] == ["prewarm-restart", "prewarm-stop"] and .prewarm_steps[0].past_60.ended == "yield" and (.prewarm_steps[0] | has("skipped") | not)
-  and .prewarm_steps[1].skipped == true and (.prewarm_steps[1].skip_reason | test("ended at its yield file")) and (.prewarm_steps[1] | has("past_60") | not)' \
+  and .prewarm_steps[1].skipped == true and (.prewarm_steps[1].skip_reason | test("ended at the campaign'"'"'s word yield")) and (.prewarm_steps[1] | has("past_60") | not)' \
   "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
   fail "shape.json does not name how the step past 60 minutes ended and the stop step skipped with why: $(jq -c .prewarm_steps "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
 [ ! -e "$run_dir/hub-store-cut-step.txt" ] && [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone restart delete" ] ||
   fail "the run with a step past 60 minutes left the store watch cutting a step that had ended, or did not end with its restart and the clone's delete: $(scratch_verbs)"
-pass "a step past 60 minutes (--prewarm-past-60, here the first restart) runs its window up to the instance's life with the hub's claims sized for --prewarm-past-60-size, ends at its yield file with its graph wait stopped and its window-end file touched, ships prewarm-end-<id>.json, its prewarm-report given its prewarm-rate file, and the stop step after it does not run, recorded skipped with why"
+pass "a step past 60 minutes (--prewarm-past-60, here the first restart) runs its window up to the instance's life with the hub's claims sized for --prewarm-past-60-size, ends at the campaign's word yield with its graph wait stopped and its window-end file touched, ships prewarm-end-<id>.json, its prewarm-report given its prewarm-rate file, and the stop step after it does not run, recorded skipped with why"
 }
 
 part_shape_prewarm_yield() {
@@ -12900,7 +12868,8 @@ reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-yield
 local fake_image
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
-LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_SCRATCH_TRACK_IO=off FAKE_YIELD_AT_CURRENT=prewarm-restart run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" \
+own_words 'yield .step == "prewarm-restart"'
+LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_SCRATCH_TRACK_IO=off run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" \
   --prewarm restart,stop --prewarm-duration 1m --prewarm-at 30s --drop-neighbours --hub-claim-bytes 5000000000 --pause-after-measured --pause-max 30s \
   --github-fake sample --github-fake-image "$fake_image" --merge-window-no-record "the test's merge window worker has no record of the day" --merges-per-day 1450
 [ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 3600
@@ -12920,7 +12889,7 @@ grep -qE '^replay-mix-prewarm-restart .* -duration 1m -window-end-file /work/ste
   fail "the run did not set the clone's track_io_timing flag on alone, or the prewarm step that yielded before its restart restarted the instance or ran prewarm-report: $(scratch_verbs)"
 jq -e '[.prewarm_steps[].step] == ["prewarm-restart", "prewarm-stop"] and (.prewarm_steps[0].yield_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T"))
   and (.prewarm_steps[0] | has("restart_at") or has("skipped") | not)
-  and .prewarm_steps[1].skipped == true and (.prewarm_steps[1].skip_reason | test("prewarm-restart ended at its yield file"))
+  and .prewarm_steps[1].skipped == true and (.prewarm_steps[1].skip_reason | test("prewarm-restart ended at the campaign'"'"'s word yield"))
   and .track_io_flag == {read: "off", set: true, after: "on"}' \
   "$fake/runner/work/steps/shape/shape.json" >/dev/null && jq -e '.databaseFlags.track_io_timing == "on"' "$fake/runner/work/steps/shape/instance.json" >/dev/null ||
   fail "shape.json does not name the prewarm step's yield, the stop step skipped with why and the clone's flag set on: $(jq -c '{prewarm_steps, track_io_flag}' "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
@@ -12929,15 +12898,16 @@ jq -e '.hub_claim_gi == 5 and .hub_claim_bytes == 5000000000' "$run_dir/state.js
   jq -e '.hub_claim == {basis: "hub_claim_bytes", bytes: 5000000000, claim_gi: 5}' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
   fail "the hub's claims are not --hub-claim-bytes 5000000000 in whole GiB, 5Gi, in state.json, the hub's render and shape.json: $(jq -c '{hub_claim_gi, hub_claim_bytes}' "$run_dir/state.json"), $(grep -n 'storage:' "$fake/applied.yaml")"
 jq -e '.pause.ended_by == "max" and .pause.max_s == 30 and (.pause.start | test("^[0-9]{4}-")) and (.pause.end | test("^[0-9]{4}-"))' "$fake/runner/work/steps/shape/shape.json" >/dev/null &&
-  [[ $(cat "$run_dir/paused" 2>/dev/null) =~ ^shape\ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]] && [ ! -e "$fake/runner/work/steps/paused" ] ||
-  fail "the pause after the measured step did not write paused, wait its --pause-max and remove paused, or shape.json does not record it: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null), $(cat "$run_dir/paused" 2>/dev/null)"
-in_order "measured=$(awk '/job-files -step/ && /run-measured.json/ { print NR; exit }' "$fake/kubectl.log")" "paused=$(kline ':/work/steps/paused')" \
-  "resume=$(kline 'test -e /work/steps/resume')" "unpaused=$(kline 'rm -f -- /work/steps/paused')" "prewarm=$(kline 'run -source mix -allow-foreign -name prewarm-restart ')"
-[ "$(grep -c 'test -e /work/steps/resume' "$fake/kubectl.log")" = 4 ] ||
-  fail "the pause of 30 s did not look for /work/steps/resume every 10 s: $(grep -c 'test -e /work/steps/resume' "$fake/kubectl.log") looks"
+  [ "$(jq -c --slurpfile r "$fake/runner/work/steps/shape/shape.json" 'select(.paused_since) | .paused_since == $r[0].pause.start and .step == "shape"' "$fake/run-states")" = true ] &&
+  jq -e 'has("paused_since") | not' "$fake/run-state.json" >/dev/null ||
+  fail "the pause after the measured step is not in the run's state for its --pause-max alone, or shape.json does not record it: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null), $(cat "$fake/run-states")"
+in_order "measured=$(awk '/job-files -step/ && /run-measured.json/ { print NR; exit }' "$fake/kubectl.log")" "paused=$(kline '"paused_since"')" \
+  "resume=$(kline '-resume --ignore-not-found')" "unpaused=$(kline_after "$(kline '-resume --ignore-not-found')" 'dispatch-loadtest/state=')" "prewarm=$(kline 'run -source mix -allow-foreign -name prewarm-restart ')"
+[ "$(grep -c -- '-resume --ignore-not-found' "$fake/kubectl.log")" = 4 ] ||
+  fail "the pause of 30 s did not look for the word resume every 10 s: $(grep -c -- '-resume --ignore-not-found' "$fake/kubectl.log") looks"
 jq -e --arg img "$fake_image" '.merges_per_day == 1450 and .github_fake == {latency: "sample", image: $img}' "$fake/runner/work/steps/shape/shape.json" >/dev/null ||
   fail "shape.json does not name the run's GitHub fake and merges rate: $(jq -c '{merges_per_day, github_fake}' "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
-pass "a prewarm step that is not past 60 minutes ends its window at its window-end file and ends at its yield file before its restart, firing none, and the steps after it are skipped with why; the clone's track_io_timing flag the tool answers off is set on through the tool before up, and shape.json records the flag; --hub-claim-bytes makes each hub claim its bytes in whole GiB in state.json, the hub's render and shape.json; --pause-after-measured writes paused once run-measured.json is shipped, waits for resume or --pause-max, removes paused and records the pause; shape.json names the GitHub fake (its latency and image) and the merges rate the run took; and a shape run in a run-job Job gives its runner and SQL pods that Job's deadline and its tool and migrate Jobs their own"
+pass "a prewarm step that is not past 60 minutes ends its window at its window-end file and ends at the campaign's word yield before its restart, firing none, and the steps after it are skipped with why; the clone's track_io_timing flag the tool answers off is set on through the tool before up, and shape.json records the flag; --hub-claim-bytes makes each hub claim its bytes in whole GiB in state.json, the hub's render and shape.json; --pause-after-measured says so in the run's state once run-measured.json is shipped, waits for the word resume or --pause-max, takes it out again and records the pause; shape.json names the GitHub fake (its latency and image) and the merges rate the run took; and a shape run in a run-job Job gives its runner and SQL pods that Job's deadline and its tool and migrate Jobs their own"
 }
 
 part_shape_void() {
@@ -12988,8 +12958,8 @@ grep -qxE "shape [^ ]+ verbs.json shape.json run.json" "$fake/job-files-runs" &&
   jq -e --arg c "$prep" '.replay_start == null and .copy == $c and .wave == 1' "$fake/runner/work/steps/shape/run.json" >/dev/null ||
   fail "a late run did not ship run.json saying it replayed nothing: $(cat "$fake/runner/work/steps/shape/run.json" 2>/dev/null)"
 jq -e '.pause.skipped == true and .pause.max_s == 60 and (.pause | has("start") or has("ended_by") | not)' "$fake/runner/work/steps/shape/shape.json" >/dev/null &&
-  ! grep -qF ':/work/steps/paused' "$fake/kubectl.log" && ! grep -qF 'test -e /work/steps/resume' "$fake/kubectl.log" ||
-  fail "a late run, which has no measured step, paused after it (/work/steps/paused written or resume looked for), or shape.json's pause does not say it skipped: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+  ! grep -qF '"paused_since"' "$fake/kubectl.log" && ! grep -qF -- '-resume --ignore-not-found' "$fake/kubectl.log" ||
+  fail "a late run, which has no measured step, paused after it (its state says so, or it looked for the word resume), or shape.json's pause does not say it skipped: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
 pass "a measured step whose wait reached the deadline (exit 3) is late, not void: shape.json's late record and sentence, a line for the architect, no later replay and no pause after it, exit 0; it runs down and deletes the clone"
 }
 
@@ -13110,7 +13080,8 @@ part_shape_data_cache() {
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-skip
-mkdir -p "$fake/runner/work/steps/shape" && : >"$fake/runner/work/steps/shape/warmup-done" && : >"$fake/runner/work/steps/resume"
+mkdir -p "$fake/runner/work/steps/shape" && : >"$fake/runner/work/steps/shape/warmup-done"
+own_words 'resume .paused_since'
 FAKE_SEARCH_P95=1.6 FAKE_GRAPH_COLD=headroom-1.5 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_args[@]}" --data-cache --neighbour-conns 96 \
   --pause-after-measured --pause-max 1h
 ((RC == 0)) || fail "shape whose search p95 misses its limit exited $RC: $(cat "$tmp/out")"
@@ -13125,7 +13096,7 @@ grep -qE '^replay-mix-shape .* -duration 2m -warmup 7200s -warmup-min 1800s -war
   fail "the measured replay and the neighbour load do not warm up for at least --warmup and at most 2 hours, ending at the runner's warmup-done: $(grep -E '^(replay-mix|neighbour)-shape ' "$fake/runner-starts")"
 grep -qE '^replay-mix-headroom-1.2 .* -warmup 30m ' "$fake/runner-starts" && [ "$(grep -c -- '-warmup-end-file' "$fake/runner-starts")" = 2 ] ||
   fail "a headroom step reused the measured warm-up's file: $(grep -- '-warmup' "$fake/runner-starts")"
-grep -qF "The campaign touches it when the last 10 minutes' mean disk reads are under 5% of the highest minute since load began and their mean CPU is within 5 points of the preceding 10 minutes" "$tmp/out" ||
+grep -qF "The campaign sends it when the last 10 minutes' mean disk reads are under 5% of the highest minute since load began and their mean CPU is within 5 points of the preceding 10 minutes" "$tmp/out" ||
   fail "shape did not state its disk-read and CPU warm-up rule: $(cat "$tmp/out")"
 jq -e '.prewarm == ["restart", "restart:DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PREWARM_SESSIONS=3", "stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank"] and .search_request_line_p95_s == 1.6 and .prewarm_skipped == true and .void_step == "headroom-1.5"
   and .neighbour_conns == 96
@@ -13135,9 +13106,9 @@ jq -e '.prewarm == ["restart", "restart:DISPATCH_MEANING_VECTOR_ARMS=off,DISPATC
   fail "shape.json does not record the p95, the skip, the void headroom step, the neighbour connections and the cache's warm-up: $(cat "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
 grep -qF 'are skipped' "$tmp/out" || fail "shape did not say its prewarm steps are skipped: $(cat "$tmp/out")"
 jq -e '.pause.ended_by == "resume" and .pause.max_s == 3600' "$fake/runner/work/steps/shape/shape.json" >/dev/null &&
-  [ "$(grep -c 'test -e /work/steps/resume' "$fake/kubectl.log")" = 1 ] ||
-  fail "the pause did not end at the resume file at its first look: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
-pass "on a shape with the data cache the measured replay and its neighbour load warm up until the runner's warmup-done, once --warmup has passed, or for 2 hours, a line naming the runner pod and the file, and shape.json copies the replay's record of it; a measured search p95 above 1 s skips the prewarm steps and records it, the headroom steps still running and one whose graphs stay cold void; and the pause after the measured step ends at the resume file at its first look"
+  [ "$(grep -c -- '-resume --ignore-not-found' "$fake/kubectl.log")" = 1 ] ||
+  fail "the pause did not end at the word resume at its first look: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+pass "on a shape with the data cache the measured replay and its neighbour load warm up until the runner's warmup-done, once --warmup has passed, or for 2 hours, a line naming the runner pod and the file, and shape.json copies the replay's record of it; a measured search p95 above 1 s skips the prewarm steps and records it, the headroom steps still running and one whose graphs stay cold void; and the pause after the measured step ends at the word resume at its first look"
 }
 
 part_shape_base_build() {
@@ -13210,7 +13181,8 @@ shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-after-hour
 after_hour_ready_pods
-mkdir -p "$fake/runner/work/steps/shape" && : >"$fake/runner/work/steps/resume"
+mkdir -p "$fake/runner/work/steps/shape"
+own_words 'resume .paused_since'
 printf '{"bound_s": 1200}\n' >"$fake/runner/work/steps/shape/after-hour.json"
 printf '{"table": "search_items_queue", "seconds": []}\n' >"$fake/runner/work/steps/shape/queue-count.json"
 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours \
@@ -13241,8 +13213,8 @@ grep -qxF 'time=2026-12-22T10:00:01Z level=INFO msg="dispatch: prewarming meanin
 grep '^pg-shape ' "$fake/runner-starts" | grep -qF -- ' -queue-count-out /work/steps/shape/queue-count.json' && [ "$(grep -cx 'pg-shape' "$fake/runner-stops")" = 2 ] ||
   fail "the measured step's count of the queue did not go on past its window to a second stop after item 2: $(grep '^pg-' "$fake/runner-starts"); stops: $(grep '^pg-' "$fake/runner-stops")"
 in_order "after-hour-ended=$(kline 'cat /work/logs/after-hour-shape.rc')" "count-ended=$(kline_after "$(kline 'cat /work/logs/after-hour-shape.rc')" 'pg-shape')" "stopped=$stopped"
-in_order "measured=$(awk '/job-files -step/ && /run-measured.json/ { print NR; exit }' "$fake/kubectl.log")" "paused=$(kline ':/work/steps/paused')" \
-  "after-hour=$started" "resume=$(kline 'test -e /work/steps/resume')" "unpaused=$(kline 'rm -f -- /work/steps/paused')"
+in_order "measured=$(awk '/job-files -step/ && /run-measured.json/ { print NR; exit }' "$fake/kubectl.log")" "paused=$(kline '"paused_since"')" \
+  "after-hour=$started" "resume=$(kline '-resume --ignore-not-found')" "unpaused=$(kline_after "$(kline '-resume --ignore-not-found')" 'dispatch-loadtest/state=')"
 grep -qxE 'shape [^ ]+ after-hour.json queue-count.json' "$fake/job-files-runs" && grep -qxE 'shape [^ ]+ kept-lines.json kept-lines.jsonl.gz' "$fake/job-files-runs" ||
   fail "item 2's record and the queue's count, and item 4's kept lines, were not shipped: $(cat "$fake/job-files-runs")"
 jq -e '[.[].name] == ["hour", "drain", "after_hour"] and .[0].from == "2026-10-28T10:00:00Z" and .[0].to == "2026-10-28T10:01:00Z" and .[0].logs == "final-metrics-"
@@ -13413,8 +13385,8 @@ readonly swap_retry_line='time=2026-12-22T10:31:00Z level=INFO msg="dispatch: bu
 readonly swap_built_line='time=2026-12-22T10:40:00Z level=INFO msg="dispatch: built the search indexes in the background; a search of the present now reads them" built=1 took=20m0s'
 readonly swap_main_read='CREATE INDEX search_items_search ON public.search_items USING gin (search) WITH (fastupdate=off)|t'
 
-# swap_setup: a first run at the head's build on the fake clock, its Dispatch pod ready when it
-# starts again, and the campaign's answer to its ask for the swap already in the runner.
+# swap_setup [WORD]: a first run at the head's build on the fake clock, its Dispatch pod ready when it
+# starts again, and WORD (swap-go) the campaign's answer to its ask for the swap.
 swap_setup() {
   local snap
   shape_start_by_setup
@@ -13423,7 +13395,7 @@ swap_setup() {
     source: {kind: "dump", snapshot_time: $s, build_started_at: $s}, ready_at: $r}' >"$reuse"
   reset_fake
   after_hour_ready_pods
-  mkdir -p "$fake/runner/work/steps/swap-index" && printf '%s\n' "${1:-go}" >"$fake/runner/work/steps/swap-index/answer"
+  own_words "${1:-swap-go} .swap_asked"
 }
 
 part_shape_swap_index() {
@@ -13490,7 +13462,8 @@ swap_unit() {
   (
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
     source "$cluster"
-    NS=$ns RUNNER_POD=$runner_pod RUN=lt-swap RUN_DIR=$run_dir CMD=shape STATE=$run_dir/state.json
+    NS=$ns RUNNER_POD=$runner_pod RUN=lt-swap RUN_DIR=$run_dir CMD=shape STATE=$run_dir/state.json RUN_NAME=own7
+    export JOB_UID=$own_uid FAKE_WORDS
     printf '{"runner_pod": "%s"}\n' "$runner_pod" >"$STATE"
     copy_is_ours() { :; }
     dispatch_replicas() { echo 'dispatch 1'; }
@@ -13534,15 +13507,23 @@ for kind in not-ready built ready; do
   [[ $got == $want ]] || fail "the swap's servers' start ($kind) ended '$got', want '$want'"
 done
 reset_fake
-mkdir -p "$fake/runner/work/steps/swap-index" && printf 'skip: a run waits for a place (1 of them), which this run frees by ending\n' >"$fake/runner/work/steps/swap-index/answer"
+FAKE_WORDS='swap-skip .swap_asked'
 # shellcheck disable=SC2016
 got=$(swap_unit skip 'sleep() { printf "%s\n" "$(($(<"$FAKE_DIR/clock") + $1))" >"$FAKE_DIR/clock"; }; swap_ask; printf "%s|%s\n" "$?" "$SWAP_NOT_RUN"')
-[[ $got == '1|the campaign answered: a run waits for a place (1 of them), which this run frees by ending' ]] && [ -s "$fake/runner/work/steps/swap-index/asked" ] &&
-  [ "$(cat "$fake/runner/work/steps/current")" = swap-index ] || fail "the swap's ask answered skip gave '$got', its ask or its current step unwritten"
-rm -f -- "$fake/runner/work/steps/swap-index/answer"
+[[ $got == '1|the campaign answered skip, and its record says why' ]] && jq -se 'length == 2 and all(.[]; .step == "swap-index" and .question == 1) and (map(has("swap_asked")) == [true, false])' "$fake/run-states" >/dev/null ||
+  fail "the swap's ask answered skip gave '$got', or the run's state does not hold its ask until the answer alone: $(cat "$fake/run-states")"
+reset_fake
+FAKE_WORDS='swap-go .swap_asked'
+# shellcheck disable=SC2016
+got=$(swap_unit go 'swap_ask; printf "%s|%s\n" "$?" "$SWAP_NOT_RUN"')
+[ "$got" = '0|' ] && jq -e '.step == "swap-index" and .question == 2 and (has("swap_asked") | not)' "$fake/run-state.json" >/dev/null ||
+  fail "the swap's ask answered go gave '$got', or the run opened no new question for the swap's own words: $(cat "$fake/run-states")"
+reset_fake
+FAKE_WORDS=''
 # shellcheck disable=SC2016
 got=$(swap_unit unanswered 'sleep() { printf "%s\n" "$(($(<"$FAKE_DIR/clock") + $1))" >"$FAKE_DIR/clock"; }; swap_ask; printf "%s|%s\n" "$?" "$SWAP_NOT_RUN"')
-[[ $got == '1|the campaign gave no answer within 3600 s of its ask' ]] || fail "the swap's unanswered ask gave '$got'"
+[[ $got == '1|the campaign gave no answer within 3600 s of its ask' ]] && jq -e 'has("swap_asked") | not' "$fake/run-state.json" >/dev/null ||
+  fail "the swap's unanswered ask gave '$got', or stays open in the run's state: $(cat "$fake/run-states")"
 for kind in main other; do
   reset_fake
   # shellcheck disable=SC2016 # the body's variables are the sourcing shell's
@@ -13599,7 +13580,7 @@ for kind in failed built bound store yield replay-end; do
         failed) printf "%s\n" "$swap_start_line" "$swap_failed_line" "$swap_retry_line" "$swap_built_line" >"$RUN_DIR/steps/shape/swap-dispatch-5d9c-r2.log" ;;
         built) printf "%s\n" "$swap_start_line" "$swap_built_line" >"$RUN_DIR/steps/shape/swap-dispatch-5d9c-r2.log" ;;
         store) hub_store_stop nats-0 107374182400 96636764160 ;;
-        yield) : >"$FAKE_DIR/runner/work/steps/swap-index/yield" ;;
+        yield) fake-word own7 yield "$own_uid" 1 ;;
       esac
     }
     after_hour_pods() { echo "[]"; }
@@ -13607,6 +13588,7 @@ for kind in failed built bound store yield replay-end; do
     printf "%s\n" swap-index >"$RUN_DIR/$HUB_STORE_CUT_STEP"
     SWAP_BOUND_END_S=$((start + 7200)) REPLAY_WINDOW_END_S=$((start + 9000))
     [ "$swap_kind" != replay-end ] || REPLAY_WINDOW_END_S=$((start + 3600))
+    run_step swap-index
     swap_watch swap-index || :
     printf "%s %s %s|%s|%s\n" "$SWAP_ENDED" "$((SWAP_STOPPED_S - start))" "$([ -e "$RUN_DIR/$HUB_STORE_STOP" ] && echo stopped || echo running)" "$SWAP_START_LINE" "$SWAP_FAIL_LINE$SWAP_END_LINE"')
   case $kind in
@@ -13713,8 +13695,8 @@ grep -qxE "shape [^ ]+ instance.json" "$fake/job-files-runs" && grep -qxE "shape
   jq -e '.replay_start == null' "$fake/runner/work/steps/shape/run.json" >/dev/null ||
   fail "a run past its --start-by did not ship instance.json, then verbs.json, shape.json and run.json with no replay start: $(cat "$fake/job-files-runs")"
 jq -e '.pause.skipped == true and .pause.max_s == 60 and (.pause | has("start") or has("ended_by") | not)' "$fake/runner/work/steps/shape/shape.json" >/dev/null &&
-  ! grep -qF ':/work/steps/paused' "$fake/kubectl.log" && ! grep -qF 'test -e /work/steps/resume' "$fake/kubectl.log" ||
-  fail "a run past its --start-by, which has no measured step, paused after it (/work/steps/paused written or resume looked for), or shape.json's pause does not say it skipped: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
+  ! grep -qF '"paused_since"' "$fake/kubectl.log" && ! grep -qF -- '-resume --ignore-not-found' "$fake/kubectl.log" ||
+  fail "a run past its --start-by, which has no measured step, paused after it (its state says so, or it looked for the word resume), or shape.json's pause does not say it skipped: $(jq -c .pause "$fake/runner/work/steps/shape/shape.json" 2>/dev/null)"
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "clone delete" ] && [ ! -f "$fake/lock.json" ] ||
   fail "a run past its --start-by did not run down and delete its clone: $(scratch_verbs)"
 pass "a run past --start-by before its replay starts no graph wait and no replay, records late {cause: own_steps, at, start_by} and no pause, ships its records, runs down, deletes its clone and exits 75"
@@ -14373,27 +14355,32 @@ pass "run-job carries shape's --hot-set-relations, --reuse-copy, --mix, --embed-
 
 part_catalog() {
 
-local image out=$tmp/catalog/skus.json bad flags job doc created read_at deleted
+local image out=$tmp/catalog/skus.json view=projects/example-project/locations/global/buckets/example/views/example bad flags job doc from to
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'c%.0s' {1..64})
 reset_fake
-export LOADTEST_CLUSTER_ROOT=$tmp/root-catalog FAKE_FAST_SLEEP=5
+go build -o "$tmp/catalog-loadgen" ./loadtest
+chmod +x "$tmp/catalog-loadgen"
+export LOADTEST_CLUSTER_ROOT=$tmp/root-catalog FAKE_FAST_SLEEP=5 LOADTEST_CLUSTER_LOADGEN=$tmp/catalog-loadgen
 mkdir -p "$tmp/catalog"
+local -a from_log=(--project example-project --log-view "$view")
 jq -n '{skus: [range(0; 600) | {skuId: "AAAA-BBBB-\(.)", description: "Cloud SQL for PostgreSQL: Zonal - vCPU in Americas \(.)",
   serviceRegions: ["us-west1"], pricingInfo: [{pricingExpression: {usageUnit: "h", tieredRates: [{unitPrice: {currencyCode: "USD", units: "0", nanos: 41300000}}]}}]}]}' \
   >"$fake/catalog-fixture.json"
-(($(stat -c %s "$fake/catalog-fixture.json") > 49152)) || fail "the catalog fixture fits one chunk"
-for bad in "--out $out|--image <ref@sha256> is required" "--image $image|--out FILE is required" \
-  "--image not-a-digest --out $out|--image 'not-a-digest' is not" "--image $image --out $tmp/nowhere/skus.json|--out '$tmp/nowhere/skus.json' is in no directory" \
-  "--image $image --out $out --restore-service-account Bad_SA|--restore-service-account 'Bad_SA' is not" "--image $image --out $out extra|no positional arguments"; do
+for bad in "--out $out|--image <ref@sha256> is required" "--image $image ${from_log[*]}|--out FILE is required" \
+  "--image $image --out $out --log-view $view|--project P is required" "--image $image --out $out --project example-project|--log-view VIEW is required" \
+  "--image not-a-digest --out $out|--image 'not-a-digest' is not" "--image $image ${from_log[*]} --out $tmp/nowhere/skus.json|--out '$tmp/nowhere/skus.json' is in no directory" \
+  "--image $image ${from_log[*]} --out $out --restore-service-account Bad_SA|--restore-service-account 'Bad_SA' is not" "--image $image --out $out extra|no positional arguments"; do
   read -r -a flags <<<"${bad%%|*}"
   run_cluster catalog --namespace "$ns" "${flags[@]}"
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "catalog took '${bad%%|*}': $(cat "$tmp/out")"
 done
+LOADTEST_CLUSTER_LOADGEN=$tmp/no-loadgen run_cluster catalog --namespace "$ns" --image "$image" "${from_log[@]}" --out "$out"
+{ ((RC != 0)) && grep -qF "the loadgen '$tmp/no-loadgen'" "$tmp/out"; } || fail "catalog took no loadgen that reads the Job's file: $(cat "$tmp/out")"
 run_cluster catalog --image "$image" --out "$out"
 { ((RC != 0)) && grep -qF -- '--namespace is required' "$tmp/out"; } || fail "catalog took no --namespace: $(cat "$tmp/out")"
 no_create || fail "a refused catalog created something"
 
-run_cluster catalog --namespace "$ns" --image "$image" --out "$out"
+FAKE_LOGGED_AFTER=2 run_cluster catalog --namespace "$ns" --image "$image" "${from_log[@]}" --out "$out"
 ((RC == 0)) || fail "catalog exited $RC: $(cat "$tmp/out")"
 cmp -s "$fake/catalog-fixture.json" "$out" || fail "catalog's --out is not the SKU list the Job framed: $(head -c 200 "$out" 2>/dev/null)"
 job=$(awk '$1 == "create" { print $2; exit }' "$fake/catalog-events")
@@ -14401,7 +14388,7 @@ job=$(awk '$1 == "create" { print $2; exit }' "$fake/catalog-events")
 doc=$(doc_of Job "$job" "$fake/created.yaml" | PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(sys.stdin)))') ||
   fail "the catalog Job is not YAML: $(cat "$fake/created.yaml")"
 jq -e --arg img "$image" --arg j "$job" '.spec.template.spec as $s | $s.containers[0] as $c
-  | $c.image == $img and $s.serviceAccountName == "dispatch-copy-restore" and $s.automountServiceAccountToken == true and $s.restartPolicy == "Never"
+  | $c.name == "cluster" and $c.image == $img and $s.serviceAccountName == "dispatch-copy-restore" and $s.automountServiceAccountToken == true and $s.restartPolicy == "Never"
   and $s.hostAliases == [{ip: "199.36.153.8", hostnames: ["cloudbilling.googleapis.com"]}]
   and .spec.backoffLimit == 0 and .spec.activeDeadlineSeconds == 900
   and .spec.template.metadata.annotations["cluster-autoscaler.kubernetes.io/safe-to-evict"] == "false"
@@ -14409,27 +14396,30 @@ jq -e --arg img "$image" --arg j "$job" '.spec.template.spec as $s | $s.containe
   and ($c.command | .[0:2] == ["sh", "-c"] and (.[2] | test("loadgen catalog-fetch -out /tmp/catalog/catalog.json")) and (.[2] | test("loadgen job-files -step /tmp/catalog")) and .[-1] == $j)' \
   <<<"$doc" >/dev/null ||
   fail "the catalog Job is not the image's loadgen catalog-fetch and job-files under the Job's name, as the restore identity with cloudbilling.googleapis.com at Google's private address, one pod no autoscaler evicts, backoffLimit 0 and a deadline of 900 s: $doc"
-created=$(awk -v j="$job" '$1 == "create" && $2 == j { print $3 }' "$fake/catalog-events")
-read_at=$(kline "logs job/$job")
-deleted=$(awk -v j="$job" '$1 == "delete" && $2 == j { print $3 }' "$fake/catalog-events")
-in_order "create=$created" "log=$read_at" "delete=$deleted"
-grep -qF 'loadgen catalog-fetch: wrote the SKUs' "$LOADTEST_CLUSTER_ROOT/catalog/$job.log" || fail "catalog did not keep the Job's log in CLUSTER_ROOT/catalog"
+grep -q "^delete $job " "$fake/catalog-events" || fail "catalog kept its Job: $(cat "$fake/catalog-events")"
+! grep -qE '(^| )logs ' "$fake/kubectl.log" || fail "catalog read the log of a pod: $(grep -E '(^| )logs ' "$fake/kubectl.log")"
+from=$(sed -nE 's/^job-files-fetch .* -from ([^ ]+) .*/\1/p' "$fake/loadgen.log" | sort -u) to=$(sed -nE 's/^job-files-fetch .* -to ([^ ]+) .*/\1/p' "$fake/loadgen.log" | tail -n1)
+[ "$(sed -E 's/ -from .* -out / -out /' <<<"$(grep '^job-files-fetch ' "$fake/loadgen.log")" | uniq -c | sed 's/^ *//')" = \
+  "3 job-files-fetch -project example-project -view $view -namespace $ns -job $job -run $job -out $LOADTEST_CLUSTER_ROOT/catalog/$job" ] &&
+  [[ $from < $(date -u -d '-55 seconds' +%Y-%m-%dT%H:%M:%SZ) && $to > $(date -u +%Y-%m-%dT%H:%M:%SZ) ]] ||
+  fail "catalog did not read its Job's file through the view until it was whole: $(grep '^job-files-fetch ' "$fake/loadgen.log")"
 [ ! -f "$fake/lock.json" ] || fail "catalog took the namespace's lock"
 
-rm -f -- "$out" "$fake/catalog-events"
-run_cluster catalog --namespace "$ns" --image "$image" --out "$out" --restore-service-account other-account
+rm -f -- "$out" "$fake/catalog-events" "$fake/loadgen.log"
+run_cluster catalog --namespace "$ns" --image "$image" "${from_log[@]}" --out "$out" --restore-service-account other-account
 ((RC == 1)) || fail "catalog of a Job the Catalog refused exited $RC, not 1: $(cat "$tmp/out")"
-grep -qF 'ended Failed, so no SKU list was written' "$tmp/out" && grep -qF '401 Unauthorized' "$tmp/out" ||
-  fail "catalog's stop does not name the failed Job and its log: $(cat "$tmp/out")"
+grep -qF 'ended Failed, so no SKU list was written; its log in Cloud Logging says why' "$tmp/out" && [ ! -e "$fake/loadgen.log" ] ||
+  fail "catalog's stop does not name the failed Job and its log, or it read a file of it: $(cat "$tmp/out")"
 [ ! -e "$out" ] && grep -q '^delete catalog-' "$fake/catalog-events" || fail "the failed catalog wrote --out or kept its Job: $(cat "$fake/catalog-events")"
 
 rm -f -- "$fake/catalog-events"
-FAKE_CATALOG=corrupt run_cluster catalog --namespace "$ns" --image "$image" --out "$out"
-((RC == 1)) || fail "catalog of a changed chunk exited $RC, not 1: $(cat "$tmp/out")"
-grep -qF 'does not reassemble to its header' "$tmp/out" || fail "catalog's stop does not say the frame does not reassemble: $(cat "$tmp/out")"
+FAKE_LOGGED_AFTER=1000 run_cluster_fake_clock catalog --namespace "$ns" --image "$image" "${from_log[@]}" --out "$out"
+((RC == 1)) || fail "catalog of a file that is never whole exited $RC, not 1: $(cat "$tmp/out")"
+grep -qF 'held no whole catalog.json' "$tmp/out" && grep -qF 'chunk 2 of 2 is missing' "$tmp/out" && [ "$(($(<"$fake/clock") - clock_start))" = 300 ] ||
+  fail "catalog's stop does not say that the file was not whole in 300 s: $(cat "$fake/clock") $(cat "$tmp/out")"
 [ -z "$(ls -A "$tmp/catalog")" ] && grep -q '^delete catalog-' "$fake/catalog-events" ||
-  fail "the changed chunk left a file beside --out or kept its Job: $(ls -A "$tmp/catalog") $(cat "$fake/catalog-events")"
-pass "catalog reads Cloud SQL's SKU list in a Job of its own (catalog-<4 random bytes>, one pod no autoscaler evicts, backoffLimit 0, 900 s) as the restore identity with cloudbilling.googleapis.com at Google's private address, reads the framed list from its log once it has ended, deletes the Job, writes --out where the frame reassembles to its header's bytes and sha256, and takes no lock; a Job the Catalog refused and a changed chunk stop it with no --out, and each flag is refused before any Job"
+  fail "the file that was never whole left something beside --out or kept its Job: $(ls -A "$tmp/catalog") $(cat "$fake/catalog-events")"
+pass "catalog reads Cloud SQL's SKU list in a Job of its own (catalog-<4 random bytes>, one pod no autoscaler evicts, backoffLimit 0, 900 s) as the restore identity with cloudbilling.googleapis.com at Google's private address, reads the list through the log view once the Job has completed, again until it is whole, and no pod's log, deletes the Job, writes --out, and takes no lock; a Job the Catalog refused and a list that is not whole in 300 s stop it with no --out, and each flag is refused before any Job"
 }
 
 recall_setup() {
@@ -14844,7 +14834,8 @@ for kind in before graph replay; do
     export FAKE_GRAPH_HOLD=$ustep FAKE_RC_UNTIL_STOP=1
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
     source "$cluster"
-    NS=$ns RUNNER_POD=$runner_pod RUN=lt-unjudged RUN_DIR=$run_dir CMD=shape STATE=$run_dir/state.json
+    NS=$ns RUNNER_POD=$runner_pod RUN=lt-unjudged RUN_DIR=$run_dir CMD=shape STATE=$run_dir/state.json RUN_NAME=own7
+    export JOB_UID=$own_uid
     printf '{"runner_pod": "%s"}\n' "$runner_pod" >"$STATE"
     copy_is_ours() { :; }
     printf '%s\n' "$clock_start" >"$fake/clock"
@@ -14853,13 +14844,14 @@ for kind in before graph replay; do
     sleep() {
       local t=$(($(<"$fake/clock") + $1))
       printf '%s\n' "$t" >"$fake/clock"
-      ((t < u_at)) || : >"$fake/runner/work/steps/$u_step/yield"
+      ((t < u_at)) || fake-word own7 yield "$own_uid" 1
     }
     replay_arm_prewarm() { printf '%s\n' "$(($(now) - clock_start))" >>"$tmp/unjudged-arms"; }
     replay_logs_follow() { :; }
     GRAPH_BOUNDS=('ask_part>10000' 'comment_block>10000' 'document_block>10000' 'issue>=5100' 'message_block>10000')
     OPT=([warmup]=1800s) PREWARM_STEP=restart PREWARM_AT=1800 SHAPE_PAST_60="" SHAPE_PREWARM_POLL_SECONDS=120
     REPLAY_START_S=$clock_start REPLAY_WINDOW_START_S=$((clock_start + 1800)) REPLAY_WINDOW_END_S=$((clock_start + 5400))
+    run_step "$ustep"
     if [ "$kind" = graph ]; then
       printf '%s\n' "$((clock_start + 1900))" >"$fake/clock"
       prewarm_graph_wait "$ustep" 3500
@@ -14987,7 +14979,8 @@ for kind in "$@"; do
     export FAKE_GRAPH_HOLD=$step
     # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
     source "$cluster"
-    NS=$ns RUNNER_POD=$runner_pod RUN=lt-past-60 RUN_DIR=$run_dir CMD=shape STATE=$run_dir/state.json
+    NS=$ns RUNNER_POD=$runner_pod RUN=lt-past-60 RUN_DIR=$run_dir CMD=shape STATE=$run_dir/state.json RUN_NAME=own7
+    export JOB_UID=$own_uid
     printf '{"runner_pod": "%s"}\n' "$runner_pod" >"$STATE"
     copy_is_ours() { :; }
     printf '%s\n' "$clock_start" >"$fake/clock"
@@ -15004,14 +14997,15 @@ for kind in "$@"; do
             echo 0 >"$fake/graph-jobs/$p60_job.rc"
           fi
           ;;
-        yield) ((t < ws + 2400)) || : >"$fake/runner/work/steps/$p60_step/yield" ;;
-        fix_room) ((t < ws + 2400)) || : >"$fake/runner/work/steps/$p60_step/fix-room" ;;
+        yield) ((t < ws + 2400)) || fake-word own7 yield "$own_uid" 1 ;;
+        fix_room) ((t < ws + 2400)) || fake-word own7 fix-room "$own_uid" 1 ;;
         store) ((t < ws + 3000)) || hub_store_stop nats-0 107374182400 96636764160 ;;
       esac
     }
     GRAPH_BOUNDS=('ask_part>10000' 'comment_block>10000' 'document_block>10000' 'issue>=5100' 'message_block>10000')
     OPT=([warmup]=1800s) PREWARM_STEP=restart-3 SHAPE_PAST_60=restart-3 SHAPE_PREWARM_SECONDS=3600 SHAPE_SCOPE_BYTES=10000000000
     SHAPE_PREWARM_POLL_SECONDS=120 SHAPE_DELETE_AFTER=$(date -u -d "@$((ws + life + 1800))" +%Y-%m-%dT%H:%M:%SZ)
+    run_step "$step"
     shape_past_60_plan "$step"
     printf '%s\n' "$((ws + 100))" >"$fake/clock"
     REPLAY_WINDOW_START_S=$ws
@@ -15036,9 +15030,9 @@ for kind in "$@"; do
     fail "the step past 60 minutes ($kind) did not end $want within one look of $lo s into its window, its graph wait's exit $want_wrc and its window at most ${life}s: ended, seconds, exit and window '$got'"
   entry=$(tail -n3 <<<"$got" | head -n1) why=$(tail -n2 <<<"$got" | head -n1)
   case $kind in
-    yield) [[ ${rec[4]:-} == 20* && ${rec[5]:-} == none && $why == *"ended at its yield file: a run waits for this run's place" ]] &&
+    yield) [[ ${rec[4]:-} == 20* && ${rec[5]:-} == none && $why == *"ended at the campaign's word yield: a run waits for this run's place" ]] &&
       jq -e 'length == 1 and (.[0].yield_at | test("^20")) and (.[0] | has("fix_room_at") | not)' <<<"$entry" >/dev/null ;;
-    fix_room) [[ ${rec[4]:-} == none && ${rec[5]:-} == 20* && $why == *"ended at its fix-room file: a named fix to the recall check would no longer fit after step 5" ]] &&
+    fix_room) [[ ${rec[4]:-} == none && ${rec[5]:-} == 20* && $why == *"ended at the campaign's word fix-room: a named fix to the recall check would no longer fit after step 5" ]] &&
       jq -e 'length == 1 and (.[0].fix_room_at | test("^20")) and (.[0] | has("yield_at") | not)' <<<"$entry" >/dev/null ;;
     *) [[ ${rec[4]:-} == none && ${rec[5]:-} == none && $why == none ]] ;;
   esac || fail "the step past 60 minutes ($kind) did not record its cut as its own (yield_at or fix_room_at, and the later steps' skip reason): $got"
@@ -15064,7 +15058,7 @@ done
 part_shape_past_60_cuts() {
 
 shape_past_60_kinds fix_room life store
-pass "shape's step past 60 minutes ends at its fix-room file, at the instance's life (--delete-after less 1800 s, its window's longest length) and at the hub's store watch past its stop line, which cuts it and stops nothing of the run; each time it touches its window's end file, stops its graph wait and records how it ended, when, the bytes the prewarm read and left of the scope and the projected end at the prewarm's rate"
+pass "shape's step past 60 minutes ends at the campaign's word fix-room, at the instance's life (--delete-after less 1800 s, its window's longest length) and at the hub's store watch past its stop line, which cuts it and stops nothing of the run; each time it touches its window's end file, stops its graph wait and records how it ended, when, the bytes the prewarm read and left of the scope and the projected end at the prewarm's rate"
 }
 
 part_bus_allow_batched() {
@@ -15132,6 +15126,8 @@ source "$here/test-fleet.sh"
 source "$here/test-end-run.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-long-run.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-long-run.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-run-state.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-run-state.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"

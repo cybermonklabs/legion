@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 )
@@ -23,6 +22,7 @@ type fakeCampaignRecords struct {
 	manifest  []byte
 	blobs     map[string][]byte
 	fault     func(write int) string
+	refuseUID func(claim string) bool
 	reader    *campaignRecords
 	// renewed is the digest of the reading of the public projects that the test wrote into the state
 	// directory by itself, where no write of the campaign could store it.
@@ -125,6 +125,13 @@ func (f *fakeCampaignRecords) Stop(context.Context) error {
 	return nil
 }
 
+func (f *fakeCampaignRecords) UID(_ context.Context, claim string) (string, error) {
+	if f.refuseUID != nil && f.refuseUID(claim) {
+		return "", errors.New("the claim's read was refused")
+	}
+	return "uid-of-" + claim, nil
+}
+
 func (f *fakeCampaignRecords) sha() string {
 	if f.manifest == nil {
 		return ""
@@ -192,7 +199,7 @@ func (f *fakeCampaignRecords) lacks(t *testing.T, dir string) []string {
 		if name == "inputs/"+campaignPublicProjectsFile && file.SHA256 == renewed {
 			continue
 		}
-		if stored, ok := f.reader.held.Files[name]; !strings.Contains(name, "/carriers/") && (!ok || stored.SHA256 != file.SHA256) {
+		if stored, ok := f.reader.held.Files[name]; !ok || stored.SHA256 != file.SHA256 {
 			out = append(out, name)
 		}
 	}
@@ -207,4 +214,33 @@ func testRecordsOf(t *testing.T, dir, campaign string) *campaignRecords {
 		t.Fatal(err)
 	}
 	return newCampaignRecords(context.Background(), store, dir, campaign)
+}
+
+func (tc *testCampaign) resume(args ...string) []string {
+	return append([]string{"-state", tc.state, "-resume", "-namespace", "example-namespace", "-campaign", tc.records.owner.Campaign}, args...)
+}
+
+func (tc *testCampaign) losePod() {
+	tc.t.Helper()
+	keep := []string{"cluster.sh", "loadgen", "repository", "seed.dsn"}
+	entries, err := os.ReadDir(filepath.Dir(tc.state))
+	if err != nil {
+		tc.t.Fatal(err)
+	}
+	for _, e := range entries {
+		if !slices.Contains(keep, e.Name()) {
+			if err := os.RemoveAll(filepath.Join(filepath.Dir(tc.state), e.Name())); err != nil {
+				tc.t.Fatal(err)
+			}
+		}
+	}
+	for _, flag := range []string{"-catalog-snapshots", "-recall-command"} {
+		dir := argAfter(tc.start, flag)
+		if flag == "-recall-command" {
+			dir = filepath.Dir(dir)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			tc.t.Fatal(err)
+		}
+	}
 }

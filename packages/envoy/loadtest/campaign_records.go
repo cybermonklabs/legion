@@ -13,7 +13,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,8 +48,6 @@ func campaignRecordsKeep(rel string) bool {
 		return slices.Contains(campaignRecordsTop, rel)
 	case strings.HasPrefix(rel, campaignCatalogDir+"/"):
 		return false
-	case top == "dumps" && path.Base(path.Dir(rel)) == "carriers" && path.Ext(rel) == ".log":
-		return false
 	}
 	return slices.Contains(campaignRecordsTrees, top)
 }
@@ -80,6 +77,7 @@ type campaignRecordsStore interface {
 	Read(ctx context.Context, blobs string) ([]byte, error)
 	Write(ctx context.Context, held string, manifest []byte, blobs map[string][]byte) error
 	Stop(ctx context.Context) error
+	UID(ctx context.Context, claim string) (string, error)
 }
 
 type campaignRecordsClaim struct {

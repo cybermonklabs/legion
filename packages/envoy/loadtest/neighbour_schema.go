@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -110,12 +111,9 @@ database whose schema is a catalog and that no -catalog-snapshots gives, or that
 snapshot does not hold, is named, and the seed makes no database for it.`)
 	profilePath := fs.String("profile", "", "the profile loadgen neighbour-profile wrote, whose databases are read (required)")
 	repo := fs.String("repo", ".", "the repository the migrations are read from with git")
-	at := fs.String("schema-at", "", "the commit every set is read at unless -release names its own (required unless -release names each set)")
-	releases := repeatedPairs{}
-	fs.Var(releases, "release", "SET=COMMIT: the commit one set (broker, daemon, dispatch) is read at, or DATABASE=COMMIT: the commit one database of the profile reads its set at, repeated")
+	factsFile := fs.String("facts", "", "a file of loadgen campaign-facts that holds the migrations, read in place of -repo")
+	at, releases, accepted := neighbourSchemaFlags(fs)
 	snapshotsDir := fs.String("catalog-snapshots", "", "the directory of catalog snapshots, one .json file a CronJob run, whose pair's newer snapshot gives the DDL of each database whose schema no repository holds")
-	var accepted repeatedValues
-	fs.Var(&accepted, "accept-short", "SCHEMA.TABLE: a table that neighbour-seed may leave short of its measured size in any database, repeated; it ends at any other")
 	out := fs.String("out", "", "where the schemas are written, gzipped JSON (required)")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
@@ -136,11 +134,21 @@ snapshot does not hold, is named, and the seed makes no database for it.`)
 			return err
 		}
 	}
-	f, err := readNeighbourSchemas(p, *repo, *at, releases, pair)
+	read := func(name, commit string) (neighbourSchemaSet, error) {
+		return readNeighbourMigrationSet(*repo, name, commit)
+	}
+	if *factsFile != "" {
+		facts, err := readCampaignFacts(*factsFile)
+		if err != nil {
+			return fmt.Errorf("-facts: %w", err)
+		}
+		read = facts.neighbourSet
+	}
+	f, err := readNeighbourSchemas(p, read, *at, releases, pair)
 	if err != nil {
 		return err
 	}
-	f.AcceptedShort = accepted
+	f.AcceptedShort = *accepted
 	if err := writeNeighbourSchemaFile(*out, f); err != nil {
 		return err
 	}
@@ -162,7 +170,15 @@ snapshot does not hold, is named, and the seed makes no database for it.`)
 	return nil
 }
 
-func readNeighbourSchemas(p neighbourProfile, repo, at string, releases map[string]string, pair *catalogSnapshotPair) (neighbourSchemaFile, error) {
+func neighbourSchemaFlags(fs *flag.FlagSet) (at *string, releases repeatedPairs, accepted *repeatedValues) {
+	at = fs.String("schema-at", "", "the commit every set is read at unless -release names its own (required unless -release names each set)")
+	releases, accepted = repeatedPairs{}, &repeatedValues{}
+	fs.Var(releases, "release", "SET=COMMIT: the commit one set (broker, daemon, dispatch) is read at, or DATABASE=COMMIT: the commit one database of the profile reads its set at, repeated")
+	fs.Var(accepted, "accept-short", "SCHEMA.TABLE: a table that neighbour-seed may leave short of its measured size in any database, repeated; it ends at any other")
+	return at, releases, accepted
+}
+
+func readNeighbourSchemas(p neighbourProfile, read func(name, commit string) (neighbourSchemaSet, error), at string, releases map[string]string, pair *catalogSnapshotPair) (neighbourSchemaFile, error) {
 	f := neighbourSchemaFile{Databases: map[string]string{}, Gaps: map[string]string{}}
 	for key := range releases {
 		if _, ok := neighbourSchemaSources[key]; ok {
@@ -212,7 +228,7 @@ func readNeighbourSchemas(p neighbourProfile, repo, at string, releases map[stri
 				return f, fmt.Errorf("%s takes the %s schema: -schema-at or -release %s=COMMIT is required", d.Name, name, name)
 			}
 			if _, ok := f.set(key); !ok {
-				set, err := readNeighbourMigrationSet(repo, name, commit)
+				set, err := read(name, commit)
 				if err != nil {
 					return f, err
 				}

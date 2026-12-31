@@ -27,7 +27,7 @@ RUN set -eu; \
       *) echo "loadtest: unsupported architecture '$TARGETARCH'" >&2; exit 1 ;; \
     esac; \
     apt-get update; \
-    apt-get install -y --no-install-recommends bash ca-certificates curl postgresql-client; \
+    apt-get install -y --no-install-recommends bash ca-certificates curl git postgresql-client xz-utils; \
     rm -rf /var/lib/apt/lists/*; \
     t="$(mktemp -d)"; \
     curl -fsSLo "$t/kubectl" "https://dl.k8s.io/release/v${kubectl_version}/bin/linux/${TARGETARCH}/kubectl"; \
