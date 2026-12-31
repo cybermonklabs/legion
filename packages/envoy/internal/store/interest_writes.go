@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -180,8 +182,12 @@ var ErrInterestPlanConflict = errors.New("the interest record changed under the 
 //
 // A full registration usually re-sends the topics its session's row holds, so it returns the
 // current row without writing when the encoding of the merged row equals that of the row it read,
-// apart from UpdatedAt, and the row is younger than InterestRefreshAge (interestRow), as a role
-// claim's merge does (mergeStoredRow). An unchanged row is thus rewritten at most once per
+// apart from UpdatedAt, the row is younger than InterestRefreshAge (interestRow), and no removal
+// of topics sent at the row's revision went without an answer (RemovalUnanswered), as a role
+// claim's merge does (mergeStoredRow). Such a removal can still reach the bucket, and it names the
+// revision it read, so a write of the unchanged row at that revision settles which of the two
+// stands: either the bucket refuses the removal, or it refuses this write and the caller plans
+// again. Any other unchanged row is rewritten at most once per
 // InterestRefreshAge by these writes, and by no heartbeat that takes the listener's unchanged
 // path, which writes no row, so while the session changes nothing a live row's UpdatedAt lags its
 // last heartbeat until the listener's next full registration of it. Reap counts a row's age from
@@ -246,7 +252,7 @@ func (r *Registry) writeRowAt(ctx context.Context, cur storedRow, revision uint6
 	if err != nil {
 		return Interest{}, 0, false, err
 	}
-	if unchanged {
+	if unchanged && !r.RemovalUnanswered(item.SessionID, revision) {
 		return cur.Interest, revision, true, nil
 	}
 	written, epoch, err := r.putInterestAt(ctx, item.SessionID, merged, buf, revision, cur.layout, sent)
@@ -774,11 +780,54 @@ func (r *Registry) writeChangedRow(ctx context.Context, sessionID string, item I
 		return false, err
 	}
 	stored, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, layout, sent)
-	if err != nil || !stored.Stored {
+	if err != nil {
+		if !kvchunk.Refused(err) {
+			r.noteUnansweredRemoval(sessionID, revision)
+		}
 		return false, err
+	}
+	if !stored.Stored {
+		return false, nil
 	}
 	r.recordInterest(storedRow{Interest: item, layout: stored.Layout}, stored.Revision, epoch, nil)
 	return true, nil
+}
+
+type unansweredRemoval struct {
+	revision uint64
+	at       time.Time
+}
+
+func (r *Registry) noteUnansweredRemoval(sessionID string, revision uint64) {
+	now := r.now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	maps.DeleteFunc(r.unanswered, func(_ string, noted unansweredRemoval) bool {
+		return now.Sub(noted.at) > InterestRefreshAge
+	})
+	if revision < r.unanswered[sessionID].revision {
+		return
+	}
+	if r.unanswered == nil {
+		r.unanswered = make(map[string]unansweredRemoval)
+	}
+	r.unanswered[sessionID] = unansweredRemoval{revision: revision, at: now}
+}
+
+// RemovalUnanswered says whether this registry sent a removal of topics from the session's interest
+// row at revision and got no answer, so that the bucket can still take the removal over the row as
+// it stands there. A registration or a role claim that finds nothing to change then writes the row
+// all the same (UpsertPlanned). Every stored write of the row moves its revision, and so ends this.
+//
+// The registry forgets such a removal once it is more than InterestRefreshAge old and another one
+// goes without an answer. By then the row at that revision is as old, so a registration rewrites it
+// for its age, and a session that sent no registration since is no longer live, so its next one
+// takes the listener's full path.
+func (r *Registry) RemovalUnanswered(sessionID string, revision uint64) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	noted, ok := r.unanswered[sessionID]
+	return ok && noted.revision == revision
 }
 
 func first(value string, fallback string) string {

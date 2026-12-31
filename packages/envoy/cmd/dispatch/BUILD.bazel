@@ -471,7 +471,6 @@ _LIVE_TESTS = {
 # keep
 _LIVE_ENV = {
     "DISPATCH_TEST_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
-    "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
 }
 
 # keep
@@ -562,10 +561,21 @@ _DISPATCH_TEST_PARTS = [
         cases = [
             "TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher",
             "TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget",
-            "TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit",
         ],
         rule = dict(
             name = "dispatch_process_bounds_test",
+            size = "medium",
+            timeout = "moderate",
+            of = "dispatch_test",
+            deadline = 120,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"],
+        rule = dict(
+            name = "dispatch_waiting_write_stop_test",
             size = "medium",
             timeout = "moderate",
             of = "dispatch_test",
@@ -598,17 +608,28 @@ _DISPATCH_TEST_PARTS = [
     dict(
         args = ["-test.parallel=2"],
         cases = [
-            "TestAProcessStartedWhileNATSIsDownServesAndConnectsLater",
             "TestAServerWhoseBusHandshakeHangsServesAfterTheBound",
             "TestMigrateExitsNonZeroWhenARequiredPassFails",
         ],
         rule = dict(
             name = "dispatch_migrate_bounds_test",
-            size = "medium",
-            timeout = "moderate",
+            size = "small",
+            timeout = "short",
             of = "dispatch_test",
-            deadline = 120,
-            services = ["postgres"],
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestAProcessStartedWhileNATSIsDownServesAndConnectsLater"],
+        rule = dict(
+            name = "dispatch_nats_down_start_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
@@ -1201,6 +1222,7 @@ go_test(
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
@@ -1527,7 +1549,6 @@ go_tagged_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_multiprocess_test.tsv",
     deadline = 300,
     env = {
-        "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },
     local_tag = True,

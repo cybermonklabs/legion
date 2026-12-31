@@ -15,7 +15,6 @@ import {
   LauncherStartTaskAnswerSchema,
   LauncherStopAnswerSchema,
   LauncherTurnAnswerSchema,
-  LauncherWaitBodySchema,
 } from "@legion/contracts/launcher";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { until } from "@legion/test-fixtures/wait";
@@ -121,7 +120,6 @@ describe("fixture validation against contract schemas", () => {
     DeclareWaitAnswer: LauncherDeclareWaitAnswerSchema,
     SavedRequest: LauncherSavedRequestSchema,
     SavedAnswer: LauncherSavedAnswerSchema,
-    WaitBody: LauncherWaitBodySchema,
   };
 
   for (const entry of fixture.lines) {
@@ -145,7 +143,6 @@ describe("refused fixtures reject through contract schemas", () => {
     DeclareWaitAnswer: LauncherDeclareWaitAnswerSchema,
     SavedRequest: LauncherSavedRequestSchema,
     SavedAnswer: LauncherSavedAnswerSchema,
-    WaitBody: LauncherWaitBodySchema,
   };
 
   for (const entry of fixture.refused) {
@@ -3130,6 +3127,7 @@ import {
   LauncherTurnStartedSchema,
   LauncherVersionRefusedSchema,
   LauncherWaitAnsweredSchema,
+  LauncherWaitRefusedSchema,
   LauncherWaitSavedSchema,
 } from "@legion/contracts/launcher";
 import type { ZodTypeAny } from "zod";
@@ -3154,7 +3152,7 @@ const validSchemaMap: Record<string, ZodTypeAny> = {
   DeclareWaitRequest: LauncherDeclareWaitRequestSchema,
   WaitAnswered: LauncherWaitAnsweredSchema,
   WaitSaved: LauncherWaitSavedSchema,
-  WaitBody: LauncherWaitBodySchema,
+  WaitRefused: LauncherWaitRefusedSchema,
   SavedReport: LauncherSavedReportSchema,
   SavedWait: LauncherSavedWaitSchema,
   SavedAnswer: LauncherSavedAnswerSchema,
@@ -3169,12 +3167,11 @@ const refusedSchemaMap: Record<string, ZodTypeAny> = {
   Request: LauncherRequestSchema,
   SavedRequest: LauncherSavedRequestSchema,
   SavedAnswer: LauncherSavedAnswerSchema,
-  WaitBody: LauncherWaitBodySchema,
 };
 
 describe("fixture validation (6725ace2 — v9/v10)", () => {
   test(`fixture counts: ${fixtureData.lines.length} valid, ${fixtureData.refused.length} refused`, () => {
-    expect(fixtureData.lines.length).toBe(52);
+    expect(fixtureData.lines.length).toBe(51);
     expect(fixtureData.refused.length).toBe(26);
   });
 

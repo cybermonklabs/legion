@@ -913,14 +913,19 @@ func TestAReadThatFindsNoConsumerForgetsItsUnansweredFilterUpdate(t *testing.T) 
 	ctx := testwait.Context(t)
 	for _, row := range []struct {
 		name string
-		read func(session string) error
+		want error
+		call func(session string) error
 	}{
-		{"info", func(session string) error {
-			_, err := consumers.Info(ctx, session)
+		{"ensure", nil, func(session string) error {
+			_, err := consumers.Ensure(ctx, session, twoFollows, 0)
 			return err
 		}},
-		{"filter", func(session string) error { return consumers.UpdateFilter(ctx, session, twoFollows) }},
-		{"restart", func(session string) error {
+		{"delete", nil, func(session string) error {
+			_, err := consumers.Delete(ctx, session, nil)
+			return err
+		}},
+		{"filter", ErrSessionConsumerNotFound, func(session string) error { return consumers.UpdateFilter(ctx, session, twoFollows) }},
+		{"restart", ErrSessionConsumerNotFound, func(session string) error {
 			_, err := consumers.RestartAtFloor(ctx, session, twoFollows)
 			return err
 		}},
@@ -934,8 +939,8 @@ func TestAReadThatFindsNoConsumerForgetsItsUnansweredFilterUpdate(t *testing.T) 
 		if err := owner.JS().DeleteConsumer(Stream, created.Name); err != nil {
 			t.Fatalf("%s: delete the consumer as another listener does: %v", row.name, err)
 		}
-		if err := row.read(session); !errors.Is(err, ErrSessionConsumerNotFound) {
-			t.Fatalf("%s of a session whose consumer is gone = %v, want %v", row.name, err, ErrSessionConsumerNotFound)
+		if err := row.call(session); !errors.Is(err, row.want) {
+			t.Fatalf("%s of a session whose consumer is gone = %v, want %v", row.name, err, row.want)
 		}
 		if left := consumers.filterUnanswered(created.Name); left.filters != nil {
 			t.Errorf("%s found no consumer and left its unanswered filter update %v, want none", row.name, left.filters)
