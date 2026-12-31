@@ -1,0 +1,29 @@
+kind: Changed
+body: |-
+    The project's controller no longer gets six automatic notices. Its only automatic notices are of
+    an issue's creation, its close and its priority change.
+    - A start or a claim that waits on a round a project limit holds back is logged once for each
+      wait, with the issue, the round, the limit and what waits; no `pod-wait-held` notice is sent.
+      A round held back by a cache that is not ready or an unread replacement repository is logged
+      at each sweep, and nobody is told.
+    - A pod update round held past its bound is told once to the issue's architect, as a
+      `message-refused` notice whose text names the round, the pod, what holds it, the round's
+      reasons and each waiting claim with its state and whether it answered. The controller gets no
+      `update-stalled` notice.
+    - A memory kill in the controller's own pod is logged, one line for each kill, and the
+      controller gets no `memory-guard-kill` notice.
+    - A production check look whose start the issue's closed tree holds is logged, with the pull
+      request and the role, and the controller gets no `production-check-held` notice.
+    - A start the deployment refuses because it no longer lists the step's model is told to the
+      issue's architect, as a `message-refused` notice that carries the refusal and the step's
+      obligation. The controller gets no `core-obligation-controller` notice.
+    - A refused close or status write whose issue has no running architect and no running
+      architect above it stays queued for the issue's own architect. The daemon no longer turns it
+      into an `architect-escalation` notice to the controller. An architect's own `escalate` still
+      reaches the controller.
+    A queued `pod-wait-held`, `update-stalled`, `memory-guard-kill`, `production-check-held` or
+    `core-obligation-controller` notice that an earlier release wrote is settled unsent, with one
+    log line. Rolling back needs no step: every earlier release decodes `message-refused` notices.
+time: 2026-12-31T08:03:56.000000000Z
+custom:
+    Issue: INFRA-3570
