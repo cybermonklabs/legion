@@ -11,7 +11,8 @@ import (
 )
 
 type createStagedInput struct {
-	On *bool `json:"on" required:"true"`
+	On             *bool `json:"on" required:"true"`
+	ImageLinksOnly bool  `json:"image_links_only"`
 }
 
 func (s *server) setCreateStaged(w http.ResponseWriter, r *http.Request) {
@@ -24,6 +25,10 @@ func (s *server) setCreateStaged(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidBody, "want {on: true or false}")
 		return
 	}
-	pmdoc.SetCreateStagedForTest(*input.On)
+	if input.ImageLinksOnly {
+		pmdoc.CreateImageLinksForTest(*input.On)
+	} else {
+		pmdoc.SetCreateStagedForTest(*input.On)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

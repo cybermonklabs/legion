@@ -244,8 +244,12 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 }
 
 func backwardJudge(s State, b Backward) backwardJudged {
-	if b.Role == Architect && b.Generation != 0 && b.Generation != s.Generation {
-		return backwardFenced(409, "BACKWARD_STALE_GENERATION", backwardStaleGenerationWords(s.Issue, b.Generation, s.Generation))
+	if b.Generation != 0 && b.Generation != s.Generation {
+		words := backwardStaleGenerationWords(s.Issue, b.Generation, s.Generation)
+		if b.Role != Architect {
+			words = backwardEndedRunWords(b.Role, s.Issue, b.Generation, s.Generation)
+		}
+		return backwardFenced(409, "BACKWARD_STALE_GENERATION", words)
 	}
 	if b.Role == Architect && b.Run != s.OpenStep {
 		return backwardFenced(409, "BACKWARD_STALE_ENTRY", backwardStaleEntryWords(s.Issue, b.Run, s.OpenStep))
