@@ -169,18 +169,37 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It replaces only each run's own database names and the duration of a result line that `go test -json` frames for that test, when the test's result event holds the same duration.
   It drops the `=== RUN`, `=== PAUSE` and `=== CONT` lines of that test, the replay's own markers, testdb's migrated-template line, and, in the package output, the final `PASS` and `FAIL` lines and the sqlcheck summaries.
   It keeps `=== ATTR` and every other framing line.
-  Outside that output, it leaves out the unindented records that the store's logger and the tree lock write to standard error: the timestamp layout, level and message that the previous releases use, then only `key=value` fields in slog's text form.
-  A quoted value counts only in the exact form that `strconv.Quote` writes, as slog does.
-  It prints how many it left out on each schema.
-  Until [#18250](https://github.com/cybermonklabs/legion/pull/18250) compares the records it leaves out, it refuses a test that fails on both schemas with any record left out.
-  The replay compares no passing test's log output, and its oracle is the test's own assertions, so a logger record that the test prints itself, indented, is compared.
-  It refuses any other line, even one that is the same on both schemas.
-  A database name that the run's test process drew matches the other run's name with the same prefix only as a whole identifier: at the start or end of a line, next to a space, a tab or one of `'(),.;:=/?[]`, or as the whole of a double-quoted identifier.
+  The replay overlays the previous daemon's `testdb.RandomName` so that it appends each database name it draws to a file that the replay creates for each package's test process in that run, and no line that a test writes adds a name.
+  Such a name matches the other run's name with the same prefix only as a whole identifier: at the start or end of a line, next to a space, a tab or one of `'(),.;:=/?[]`, or as the whole of a double-quoted identifier.
   Any other difference, such as a port, a time in a line the test writes, or a blank line, refuses.
+  The hook fails, and so does the name's draw, when `LEGION_ROLLBACK_DATABASES` names no file.
+  testdb draws a migrated template's name, `<prefix>_template_<16 hex>`, through `RandomName` before it prints `testdb: migrated template <prefix>`, so the check prints, for each run, how many names the file holds and how many such lines it read.
+  It refuses as UNKNOWN when, for one prefix, the file holds fewer names with that prefix and `_template_` than lines, however many other names it holds.
+  It judges each package process's file on its own when that process ends, and again after it merges the packages.
   Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source.
   The check reports how many passing tests used that template.
   For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
   Set `LEGION_TEST_PG_DSN` to an isolated PostgreSQL server and add `--replay` before the commit arguments to run the database tests and check index compatibility locally.
+
+- From the output of each test and each package in that replay, the Release Packages check takes out the unindented records that the store's logger and the tree lock write to standard error: the timestamp layout, level and message that the previous releases use, then only `key=value` fields in slog's text form.
+  A quoted value counts only in the exact form that `strconv.Quote` writes, as slog does.
+  `go test -json` names for such a record whichever test wrote output last, so for each package the check compares the records of all its tests and of its package output as one collection, in any order.
+  A record in an output event that names no package would join no package, so the check refuses it as UNKNOWN.
+  A record's key is everything after its timestamp, which must be a valid time, with the run's own database names replaced.
+  A key that is on one schema more often than on the other refuses, and the refusal prints each such record in full.
+  The tree lock writes `tree lock: retrying transaction` with the fields `operation` and `reason` once for each retry of a transaction (`internal/treelock/stats.go:90` in the previous releases), so the number of these records depends on timing.
+  From legion-v42.0.24 the record has a third field, `cause`, the text of the error that ended the attempt.
+  It compares these records by text alone, the cause included: a text on one schema only refuses, and the check prints the count of each text on each schema.
+  The store writes five records about a transaction whose commit reply was lost (`internal/platform/pg/commit.go:435`, `:442`, `:542`, `:546` and `:549` in the previous releases), and their text holds the server's transaction ID, the number of commit hooks and the errors of the commit and of the read of its status.
+  The check takes out a record with one of these messages only when its fields are exactly those of that line, in that order, and prints the count of each message on each schema.
+  Its `transaction` must be a positive decimal number with no leading zero, as PostgreSQL writes an assigned `xid8` as text, and its `hooks` a decimal count with no leading zero, as slog writes `len(hooks)`; a record with any other value stays among the compared records.
+  The goroutine that commits writes nothing when the transaction has no ID; otherwise it writes `:435` when its read of the status says committed, nothing when it says aborted, and `:442` when it cannot say; after `:442` it starts one watcher, which writes at most one of `:542` (committed), `:546` (aborted) and `:549` (the pool closed), and the test process can exit before it writes.
+  So on each schema C, the count of `:435` and `:542`, is the number of lost replies proved committed, and U, the count of `:442` less those of `:542` and `:546`, is the number left unresolved.
+  The check refuses when U is negative or smaller than the count of `:549` on either schema, and when no number from C to C + U on one schema is also in that range on the other.
+  It does not compare the transaction IDs, the hook counts or the errors in these records.
+  Apart from those records, the replay compares no passing test's output: its oracle is the test's own assertions.
+  A logger record that a test prints itself, indented, is compared as a line of that test's output only when the test fails on both schemas.
+  In the output of a test that fails on both schemas, it refuses any other unindented line, even one that is the same on both schemas.
 
 - When changing Bun or a pinned release tool, update its version and digest together.
 

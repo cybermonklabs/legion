@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch now tells the issue architect directly of each defect it records against delivered task work, whether a task report, check settlement or a workflow import records it. Each defect gets one message to the architect's session. The message names the task, its attempt, the merge commit that delivered it and the report, and says that the fix is the issue's next change, which starts once every current task is done.
+time: 2026-12-31T06:44:27Z
+custom:
+  Issue: INFRA-3570
