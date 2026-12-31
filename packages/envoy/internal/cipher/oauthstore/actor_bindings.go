@@ -43,7 +43,6 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
 	}
 	defer s.Rollback(ctx)
-	// The live-session index serializes simultaneous registrations, including the first one.
 	db := s.db(ctx)
 	_, err = db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects)
 		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10 where not exists (
@@ -53,7 +52,6 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder
 	if err != nil {
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
 	}
-	// Read and compare the row even on a retry. A conflicting write never changes its key or grant.
 	stored, err := s.ActorBindingForSession(ctx, b.Session)
 	if err != nil {
 		return ActorBinding{}, "", err
@@ -125,7 +123,6 @@ func (s *Store) EndActorBinding(ctx context.Context, b ActorBinding) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	db := tx
-	// An ended row also fences a first registration that has not committed or has not arrived.
 	if _, err := db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, person, project_scope, projects, ended_at)
 		values ($1, $2, $3, $4, $5, $6, '', '', '', '{}', now()) on conflict (session, generation) do nothing`,
 		uuid.New(), b.Session, b.ActorUID, b.Generation, b.Registrar, b.Owner); err != nil {
@@ -141,10 +138,12 @@ func (s *Store) EndActorBinding(ctx context.Context, b ActorBinding) error {
 	if err != nil {
 		return err
 	}
-	// This statement starts after the lock, so it sees tokens a concurrent mint committed.
 	if _, err := db.Exec(ctx, EndTokensSQL(`signature in (
 		select signature from oauth_actor_access_tokens where binding_id = $1
 	)`), id); err != nil {
+		return err
+	}
+	if err := writeEndedRight(ctx, db, "binding", id, "binding_ended"); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
