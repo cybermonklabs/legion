@@ -232,6 +232,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			return
 		}
 
+		prepared.handler = handler
 		key.Echo(w)
 		claim, answered := s.claimRequestKey(w, r, login, key.Logical, prepared.digest, mounted, route)
 		if answered {
@@ -276,7 +277,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			answer.ReplaceBody(refusal)
 		}
 		s.settleRequestKey(detached, r, claim, answer, keepsAnswer && !dropsAnswer.Load(),
-			route.ReadsRow != nil && !readChecked.Load(), outsideMayStand.Load())
+			route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r), outsideMayStand.Load())
 		if named && !keepsSteps {
 			answer.ReplaceBody(refusal)
 		}
@@ -417,6 +418,7 @@ type preparedKeyedRequest struct {
 	err          error
 	inspectErr   error
 	stopCounting func()
+	handler      http.HandlerFunc
 }
 
 func (prepared *preparedKeyedRequest) close() {
