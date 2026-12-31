@@ -81,8 +81,9 @@ type Admission struct {
 
 	signalRead func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)
 
-	lingerWake func(pass uint64, deadline time.Time)
-	passes     atomic.Uint64
+	lingerWake     func(pass uint64, deadline time.Time)
+	listingDropped func(keys []string)
+	passes         atomic.Uint64
 }
 
 type operation struct {
@@ -100,6 +101,12 @@ func (a *Admission) UseStalledTreeNotice(bound time.Duration) {
 
 func (a *Admission) UseLingerWake(wake func(pass uint64, deadline time.Time)) {
 	a.lingerWake = wake
+}
+
+// UseRetainedListingDrop tells dropped, after the commit, the issues whose retained listings a pass dropped at
+// retainedListingTries failures in a row, so the daemon can list them again.
+func (a *Admission) UseRetainedListingDrop(dropped func(keys []string)) {
+	a.listingDropped = dropped
 }
 
 func (a *Admission) UseTaskReader(read func(string)) {

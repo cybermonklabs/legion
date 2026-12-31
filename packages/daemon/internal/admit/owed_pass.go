@@ -229,13 +229,14 @@ func (a *Admission) QueueRetainedListings(ctx context.Context, summaries []intak
 	})
 }
 
-// retainedListingTries is how many owed passes in a row a retained listing can fail before it is dropped. The listing
-// pass after the drop queues it again, so one listing that keeps failing neither stops the owed pass nor holds it.
+// retainedListingTries is how many owed passes in a row a retained listing can fail before it is dropped. The daemon
+// lists the issue of a dropped listing again later, so one listing that keeps failing neither stops the owed pass nor
+// holds it.
 const retainedListingTries = 6
 
 const (
 	retainedListingFailedLine  = "admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass"
-	retainedListingDroppedLine = "admission: a retained listing failed in owed passes in a row and is dropped; the next listing pass queues it again"
+	retainedListingDroppedLine = "admission: a retained listing failed in owed passes in a row and is dropped; a later listing of its issue queues it again"
 )
 
 // clearRetainedListings ends the retained listings of a committed pass: an applied listing leaves, and a failed one
@@ -273,12 +274,17 @@ func (a *Admission) clearRetainedListings(listings map[string]heldSummary, faile
 	}
 	a.mu.Unlock()
 	slices.SortFunc(failures, func(left, right failure) int { return cmp.Compare(left.key, right.key) })
+	var dropped []string
 	for _, f := range failures {
 		if f.dropped {
 			a.log.Error(retainedListingDroppedLine, "issue", f.key, "seq", f.seq, "failures", f.count, "error", f.err)
+			dropped = append(dropped, f.key)
 			continue
 		}
 		a.log.Warn(retainedListingFailedLine, "issue", f.key, "seq", f.seq, "failures", f.count, "limit", retainedListingTries, "error", f.err)
+	}
+	if len(dropped) != 0 && a.listingDropped != nil {
+		a.listingDropped(dropped)
 	}
 }
 

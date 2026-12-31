@@ -326,6 +326,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick = o.controllerFirstWake, o.idleTick
 		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
+		if o.retainedRelistAfter > 0 && workflow.retainedRelist != nil {
+			workflow.retainedRelist.after = o.retainedRelistAfter
+		}
 		if workflow.rateEvents != nil {
 			workflow.rateEvents.firstTick = o.rateEventsFirstTick
 		}
