@@ -102,6 +102,25 @@ func selectedNames(result waysback.Result) []string {
 	return names
 }
 
+// namesAbove names the store's migrations above version, newest first, as selectedNames names
+// them. Above claimsBootRelaunchOwedVersion, the newest migration of this release, they are the
+// migrations that main adds later, and a run takes them back before this release's.
+func namesAbove(t *testing.T, version int) []string {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, migration := range slices.Backward(all) {
+		if migration.Version <= version {
+			break
+		}
+		names = append(names, strings.TrimSuffix(migration.Name, ".up.sql"))
+	}
+	return names
+}
+
 func plantedMigration(version int, slug string, header ...string) migrations.Migration {
 	lines := []string{fmt.Sprintf("-- %d_%s.up.sql — a migration the runner's tests plant.", version, slug), "--"}
 	for _, line := range header {
@@ -151,12 +170,13 @@ func TestTheRunnerTakesAStoreBackToTheTargetsMigrations(t *testing.T) {
 	if result.Code != waysback.ExitDone {
 		t.Fatalf("the runner exited %d, want 0:\n%s", result.Code, out)
 	}
-	// Store.Migrate records 20261229215009 together with 20261228153529, so it comes off last.
-	if got, want := selectedNames(result), []string{
+	// Main's migrations above this release come off first. Store.Migrate records 20261229215009
+	// together with 20261228153529, so it comes off last.
+	if got, want := selectedNames(result), append(namesAbove(t, claimsBootRelaunchOwedVersion),
 		"20261230195906_claims_boot_relaunch_owed", "20261230032324_taskway_runs_and_turn_ends", "20261229143831_kept_forgotten",
 		"20261229130633_dispatch_recovery_generations", "20261229083200_selected_claim_states", "20261229081038_admission_blockers",
 		"20261228174929_open_check_claims_over", "20261229215009_recover_quiet_tree_notices",
-	}; !slices.Equal(got, want) {
+	); !slices.Equal(got, want) {
 		t.Fatalf("the runner took back %q, want %q: newest first by what the store recorded", got, want)
 	}
 	if got, want := result.Kept, []int{20261229081038, quietTreeNoticeRecoveryVersion}; !slices.Equal(slices.Sorted(slices.Values(got)), want) {
@@ -441,10 +461,12 @@ func TestTheRunnerRefusesTheKeptForgottenWayBackAfterTheStepKeyWayBackAndChanges
 			if result.Code != waysback.ExitRefused {
 				t.Fatalf("the runner exited %d, want 3", result.Code)
 			}
-			if got, want := selectedNames(result), []string{
-				"20261230125723_readmitted_approval_step_key", "20261230195906_claims_boot_relaunch_owed", "20261230032324_taskway_runs_and_turn_ends",
-				"20261229143831_kept_forgotten", "20261229215009_recover_quiet_tree_notices",
-			}; !slices.Equal(got, want) {
+			// The planted step key migration is recorded last, so it comes off first; main's
+			// migrations above this release follow it.
+			want := append([]string{"20261230125723_readmitted_approval_step_key"}, namesAbove(t, claimsBootRelaunchOwedVersion)...)
+			want = append(want, "20261230195906_claims_boot_relaunch_owed", "20261230032324_taskway_runs_and_turn_ends",
+				"20261229143831_kept_forgotten", "20261229215009_recover_quiet_tree_notices")
+			if got := selectedNames(result); !slices.Equal(got, want) {
 				t.Errorf("the runner selected %q, want %q", got, want)
 			}
 			for _, says := range []string{"20261229143831_kept_forgotten", "owed the approval of both steps", "P0001"} {
