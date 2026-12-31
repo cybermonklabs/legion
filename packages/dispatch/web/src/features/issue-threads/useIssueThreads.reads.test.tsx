@@ -13,7 +13,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -58,7 +58,11 @@ import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
 import messageRootBody from "../issue-page/threads/fixtures/message-root.json";
 import messagesInBody from "../issue-page/threads/fixtures/messages-in.json";
 import agentMessagesBody from "../issue-page/threads/fixtures/messages-none.json";
+import { parseIssuePath } from "../refs/page-routes";
 import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
+import { PanelShown } from "../shell/KeptPanel";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { issueThreadRow } from "./issue-thread-rows";
 import ThreadsTab from "./ThreadsTab";
 import { threadEventsQuery } from "./thread-events";
@@ -2760,3 +2764,160 @@ for (const press of [
     }
   });
 }
+
+function KeyedThreads({ editLabels }: { readonly editLabels: () => void }): ReactNode {
+  const { pathname } = useLocation();
+  const route = parseIssuePath(pathname);
+  useKeymapScope("issue");
+  useKeymapScope("threads");
+  useKeymap("issue", [
+    { effect: "moves the reader", id: "labels", keys: "l", label: "Edit labels", run: editLabels },
+  ]);
+  return (
+    <>
+      <p data-testid="address">{pathname}</p>
+      <ThreadsTab
+        issueKey={ISSUE.key}
+        priorities={ISSUE}
+        record={route?.kind === "threads" ? route.record : undefined}
+        title={ISSUE.title}
+      />
+    </>
+  );
+}
+
+async function drawKeyedThreads(width: number, shown = true) {
+  const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.hasAttribute("data-issue-threads") ? width : (real?.get?.call(this) ?? 0);
+    },
+  });
+  const client = seededClient({
+    comments: [commentThread("c-5", 5), commentThread("c-4", 4), commentThread("c-3", 3)],
+  });
+  readSeeds(client);
+  client.setQueryData(issueQuery(ISSUE.key).queryKey, {
+    closed_at: null,
+    key: ISSUE.key,
+    title: ISSUE.title,
+  } as unknown as IssueDetails);
+  client.setQueryData(["subscribers", ISSUE.key], []);
+  const read = commentBody as unknown as CommentRead;
+  for (const id of ["c-5", "c-4", "c-3"]) {
+    client.setQueryData(commentQuery(id).queryKey, {
+      ...read,
+      comment: { ...read.comment, id, issue_key: ISSUE.key },
+    });
+  }
+  const editLabels = jest.fn();
+  render(
+    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <PanelShown value={shown}>
+            <KeyedThreads editLabels={editLabels} />
+          </PanelShown>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  await rowDrawn("reply:c-3");
+  return {
+    editLabels,
+    focused: () =>
+      document.activeElement?.getAttribute("data-inbox-row") ??
+      document.activeElement?.getAttribute("data-testid") ??
+      document.activeElement?.tagName,
+    opened: () => parseIssuePath(screen.getByTestId("address").textContent ?? ""),
+    restore: () => {
+      if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
+    },
+    user: userEvent.setup(),
+  };
+}
+
+function openThread(record?: string) {
+  return { key: ISSUE.key, kind: "threads", ...(record === undefined ? {} : { record }) };
+}
+
+// SLOW(>=2s): it opens three threads beside the list with the keys.
+test("beside the list, the Inbox's keys walk the threads, enter the open one and its reply box, and come back to its row", async () => {
+  const page = await drawKeyedThreads(1_440);
+  try {
+    const { user } = page;
+    await user.keyboard("j");
+    expect(page.opened()).toEqual(openThread("c-5"));
+    expect(page.focused()).toBe("reply:c-5");
+    await user.keyboard("jj");
+    expect(page.opened()).toEqual(openThread("c-3"));
+    await user.keyboard("j");
+    expect(page.opened(), "j on the last thread").toEqual(openThread("c-3"));
+    await user.keyboard("k");
+    expect(page.opened()).toEqual(openThread("c-4"));
+    await user.keyboard("{ArrowUp}{ArrowDown}");
+    expect(page.opened()).toEqual(openThread("c-4"));
+    expect(page.focused()).toBe("reply:c-4");
+
+    await user.keyboard("l");
+    expect(page.focused()).toBe("inbox-pane-scroller");
+    expect(page.editLabels).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(page.focused()).toBe("reply:c-4");
+    await user.keyboard("{Escape}");
+    expect(page.focused()).toBe("BODY");
+    await user.keyboard("l");
+    expect(page.editLabels, "l with the focus outside the threads").toHaveBeenCalledTimes(1);
+
+    await user.keyboard("r");
+    const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    expect(document.activeElement).toBe(box);
+    await user.keyboard("jkrolfy{Escape}");
+    expect(box.value).toBe("jkrolfy");
+    expect(document.activeElement).toBe(box);
+    expect(page.opened()).toEqual(openThread("c-4"));
+  } finally {
+    page.restore();
+  }
+});
+
+// SLOW(>=2s): it opens and leaves two threads in the list's place with the keys.
+test("in the single-item layout, j and k move the focus, Enter and r open the focused thread, and Escape comes back to its row", async () => {
+  const page = await drawKeyedThreads(700);
+  try {
+    const { user } = page;
+    await user.keyboard("jjk{ArrowDown}");
+    expect(page.focused()).toBe("reply:c-4");
+    expect(page.opened()).toEqual(openThread());
+    await user.keyboard("{Enter}");
+    expect(page.opened()).toEqual(openThread("c-4"));
+    await waitFor(() => expect(page.focused()).toBe("inbox-pane-scroller"));
+    await user.keyboard("j");
+    expect(page.opened()).toEqual(openThread("c-3"));
+    await waitFor(() => expect(page.focused()).toBe("inbox-pane-scroller"));
+    await user.keyboard("{Escape}");
+    expect(page.opened()).toEqual(openThread());
+    await waitFor(() => expect(page.focused()).toBe("reply:c-3"));
+    await user.keyboard("kr");
+    expect(page.opened()).toEqual(openThread("c-4"));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Reply" }))
+    );
+  } finally {
+    page.restore();
+  }
+});
+
+test("the keys of Threads do nothing while another tab of the issue is shown", async () => {
+  const page = await drawKeyedThreads(1_440, false);
+  try {
+    await page.user.keyboard("jfo");
+    expect(page.opened()).toEqual(openThread());
+    expect(page.focused()).toBe("BODY");
+    await page.user.keyboard("l");
+    expect(page.editLabels).toHaveBeenCalledTimes(1);
+  } finally {
+    page.restore();
+  }
+});
