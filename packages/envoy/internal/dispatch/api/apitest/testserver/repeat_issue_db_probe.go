@@ -4,8 +4,11 @@ package testserver
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -38,8 +41,9 @@ type repeatIssueDBTraceKey struct{}
 type repeatIssueDBSpanKey struct{}
 
 type repeatIssueDBTrace struct {
-	mu    sync.Mutex
-	spans []repeatIssueDBSpan
+	mu     sync.Mutex
+	spans  []repeatIssueDBSpan
+	inputs map[repeatIssueDBInput]int
 }
 
 type repeatIssueDBSpan struct {
@@ -48,6 +52,72 @@ type repeatIssueDBSpan struct {
 	Kind       string
 	SQL        string
 	Statements int
+	Details    []repeatIssueDBStatement `json:",omitempty"`
+}
+
+type repeatIssueDBInput struct {
+	sql, typedArgs string
+}
+
+type repeatIssueDBStatement struct {
+	Fingerprint string
+	Prefix      string
+	Input       int
+	Args        int
+}
+
+func (trace *repeatIssueDBTrace) statement(sql string, args []any) repeatIssueDBStatement {
+	detail := repeatIssueDBStatement{
+		Fingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte(sql))), Prefix: repeatIssueSQLPrefix(sql), Args: len(args),
+	}
+	if len(args) == 0 {
+		args = nil
+	}
+	types := make([]string, len(args))
+	for i, arg := range args {
+		if arg == nil {
+			types[i] = "<nil>"
+			continue
+		}
+		kind := reflect.TypeOf(arg)
+		for element := kind; ; {
+			if element.PkgPath() != "" {
+				// Named types can supply their own database or JSON encoders.
+				return detail
+			}
+			switch element.Kind() {
+			case reflect.Array, reflect.Pointer, reflect.Slice:
+				element = element.Elem()
+				continue
+			case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+				reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64, reflect.String:
+			default:
+				// Do not claim equality of typed values whose encoders we did not check.
+				return detail
+			}
+			break
+		}
+		types[i] = kind.PkgPath() + ":" + kind.String()
+	}
+	encoded, err := json.Marshal(struct {
+		Types []string
+		Args  []any
+	}{types, args})
+	if err != nil {
+		return detail
+	}
+	key := repeatIssueDBInput{sql, string(encoded)}
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	if trace.inputs == nil {
+		trace.inputs = make(map[repeatIssueDBInput]int)
+	}
+	detail.Input = trace.inputs[key]
+	if detail.Input == 0 {
+		detail.Input = len(trace.inputs) + 1
+		trace.inputs[key] = detail.Input
+	}
+	return detail
 }
 
 type repeatIssueDBTracer struct{}
@@ -57,7 +127,10 @@ func (repeatIssueDBTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 	if strings.EqualFold(strings.TrimSpace(data.SQL), "commit") {
 		kind = "commit"
 	}
-	return startRepeatIssueDBSpan(ctx, conn, kind, data.SQL, 1)
+	if trace, active := ctx.Value(repeatIssueDBTraceKey{}).(*repeatIssueDBTrace); active {
+		return startRepeatIssueDBSpan(ctx, conn, kind, data.SQL, 1, []repeatIssueDBStatement{trace.statement(data.SQL, data.Args)})
+	}
+	return ctx
 }
 
 func (repeatIssueDBTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
@@ -68,7 +141,15 @@ func (repeatIssueDBTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, 
 	if data.Batch == nil || len(data.Batch.QueuedQueries) == 0 {
 		return ctx
 	}
-	return startRepeatIssueDBSpan(ctx, conn, "batch", data.Batch.QueuedQueries[0].SQL, len(data.Batch.QueuedQueries))
+	trace, active := ctx.Value(repeatIssueDBTraceKey{}).(*repeatIssueDBTrace)
+	if !active {
+		return ctx
+	}
+	details := make([]repeatIssueDBStatement, 0, len(data.Batch.QueuedQueries))
+	for _, query := range data.Batch.QueuedQueries {
+		details = append(details, trace.statement(query.SQL, query.Arguments))
+	}
+	return startRepeatIssueDBSpan(ctx, conn, "batch", data.Batch.QueuedQueries[0].SQL, len(details), details)
 }
 
 func (repeatIssueDBTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
@@ -78,23 +159,28 @@ func (repeatIssueDBTracer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx
 }
 
 func (repeatIssueDBTracer) TraceCopyFromStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
-	return startRepeatIssueDBSpan(ctx, conn, "copy", data.TableName.Sanitize(), 1)
+	return startRepeatIssueDBSpan(ctx, conn, "copy", data.TableName.Sanitize(), 1, nil)
 }
 
 func (repeatIssueDBTracer) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromEndData) {
 	finishRepeatIssueDBSpan(ctx)
 }
 
-func startRepeatIssueDBSpan(ctx context.Context, conn *pgx.Conn, kind, sql string, statements int) context.Context {
-	if _, active := ctx.Value(repeatIssueDBTraceKey{}).(*repeatIssueDBTrace); !active {
-		return ctx
-	}
+func repeatIssueSQLPrefix(sql string) string {
 	sql = strings.Join(strings.Fields(sql), " ")
 	if len(sql) > 180 {
 		sql = sql[:180]
 	}
+	return sql
+}
+
+func startRepeatIssueDBSpan(ctx context.Context, conn *pgx.Conn, kind, sql string, statements int, details []repeatIssueDBStatement) context.Context {
+	if _, active := ctx.Value(repeatIssueDBTraceKey{}).(*repeatIssueDBTrace); !active {
+		return ctx
+	}
 	return context.WithValue(ctx, repeatIssueDBSpanKey{}, repeatIssueDBSpan{
-		PID: conn.PgConn().PID(), Start: time.Now().UnixNano(), Kind: kind, SQL: sql, Statements: statements,
+		PID: conn.PgConn().PID(), Start: time.Now().UnixNano(), Kind: kind, SQL: repeatIssueSQLPrefix(sql),
+		Statements: statements, Details: details,
 	})
 }
 
@@ -164,6 +250,7 @@ func repeatIssueDBProbe(t testing.TB, handler http.Handler, database *store.Stor
 	t.Logf("REPEAT_ISSUE_DB_SETTINGS plan=%s fsync=%s synchronous_commit=%s", plan, fsync, synchronousCommit)
 	if t.Name() == repeatIssueDBTest {
 		checkRepeatIssueDBProbe(t, database, observer)
+		checkRepeatIssueDBInputs(t, database)
 	}
 
 	// Only the sampler uses the observer. Actual requests keep their normal pool.
@@ -217,6 +304,11 @@ func repeatIssueDBProbe(t testing.TB, handler http.Handler, database *store.Stor
 		if len(spans) == 0 || samples.Ticks == 0 {
 			t.Errorf("repeat issue probe saw %d SQL spans and %d sample ticks", len(spans), samples.Ticks)
 		}
+		details := make([][]repeatIssueDBStatement, len(spans))
+		for i := range spans {
+			details[i] = spans[i].Details
+			spans[i].Details = nil
+		}
 		entry, err := json.Marshal(struct {
 			Start, End int64
 			Ticks      int
@@ -228,6 +320,15 @@ func repeatIssueDBProbe(t testing.TB, handler http.Handler, database *store.Stor
 			return
 		}
 		t.Logf("REPEAT_ISSUE_DB %s", entry)
+		binds, err := json.Marshal(struct {
+			Start   int64
+			Details [][]repeatIssueDBStatement
+		}{began.UnixNano(), details})
+		if err != nil {
+			t.Errorf("encode repeat issue bind groups: %v", err)
+			return
+		}
+		t.Logf("REPEAT_ISSUE_BINDS %s", binds)
 	})
 }
 
@@ -289,4 +390,43 @@ func checkRepeatIssueDBProbe(t testing.TB, database *store.Store, observer *pgx.
 		t.Fatalf("repeat issue database probe missed control: lock=%t commit=%t wait=%s:%s", lock, commit, blocked.WaitType, blocked.WaitEvent)
 	}
 	t.Logf("REPEAT_ISSUE_DB_CONTROL matched %s:%s to the blocked backend and measured its commit", blocked.WaitType, blocked.WaitEvent)
+}
+
+func checkRepeatIssueDBInputs(t testing.TB, database *store.Store) {
+	t.Helper()
+	trace := &repeatIssueDBTrace{}
+	ctx := context.WithValue(t.Context(), repeatIssueDBTraceKey{}, trace)
+	const statement = `select $1::bigint /* repeat issue bind control */`
+	probes := []int64{11, 17, 11}
+	batch := &pgx.Batch{}
+	for _, value := range probes {
+		if _, err := database.Pool.Exec(ctx, statement, value); err != nil {
+			t.Fatalf("run the single-statement bind control: %v", err)
+		}
+		batch.Queue(statement, value)
+	}
+	result := database.Pool.SendBatch(ctx, batch)
+	for _, value := range probes {
+		var read int64
+		if err := result.QueryRow().Scan(&read); err != nil || read != value {
+			_ = result.Close()
+			t.Fatalf("run the batch bind control for %d: got %d, %v", value, read, err)
+		}
+	}
+	if err := result.Close(); err != nil {
+		t.Fatalf("close the batch bind control: %v", err)
+	}
+	var groups []int
+	for _, span := range trace.spans {
+		for _, detail := range span.Details {
+			if strings.Contains(detail.Prefix, "repeat issue bind control") {
+				groups = append(groups, detail.Input)
+			}
+		}
+	}
+	if len(groups) != 6 || groups[0] == 0 || groups[1] == 0 || groups[0] == groups[1] ||
+		!slices.Equal(groups, []int{groups[0], groups[1], groups[0], groups[0], groups[1], groups[0]}) {
+		t.Fatalf("input equality control missed equal or different binds across query and batch: %v", groups)
+	}
+	t.Log("REPEAT_ISSUE_BIND_CONTROL matched equal binds and separated different binds in both query and batch")
 }
