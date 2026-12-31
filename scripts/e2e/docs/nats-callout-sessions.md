@@ -25,8 +25,10 @@ the Oh My Pi extension under the stand-in host its own suite drives (`packages/p
 Claude Code's channel server under a stand-in `claude` that speaks MCP to it and plays the Legion inbox it writes each delivery to (`role-takeover/claude-client.ts --inbox`),
 and the Codex plugin, `@sjawhar/codex-envoy`, built and packed as the release packs it (`scripts/build.ts --codex-out`, `bun pm pack`) and installed where Codex installs it, under a stand-in `codex` (`role-takeover/codex-client.ts`, compiled into a binary named `codex`).
 The stand-in starts the plugin's MCP server from the installed manifest with only the manifest's `env_vars`, the variables Codex CLI 0.154.0 hands every MCP server and, where a run sets it, `NODE_EXTRA_CA_CERTS`, runs the plugin's hooks as Codex does (`SessionStart` at the first prompt and at `/new`), keeps the transcript the plugin reads, and answers the plugin's `codex queue`.
+The callout script uses a Bun preload to set a 250 ms planned redial wait for the four plugin processes.
+It adds `BUN_OPTIONS` to the test copy of Codex's manifest so the stand-in passes the preload to the plugin server.
 
-`--packed`, for a change of the plugins' connections, runs the same stand-ins on every plugin as its release holds it:
+`--packed`, for a change of the plugins' connections, uses release-built plugin code under the same stand-ins:
 pi-envoy's `dist/envoy.js` out of the tarball `lib/pack-plugin.sh` packs, claude-envoy's `dist/envoy-channel.js` out of `scripts/build.ts`, and codex-envoy as in the default.
 Each session token then lives 60 s, so a renewal falls inside the run, and it adds the `token-renewed` and `receives-after-renewal` checks (`32 of 32 checks passed (hosts: plugins)`).
 
@@ -39,6 +41,7 @@ The probes dial TCP in every mode, and so do the sessions of `--real-hosts`.
 `--real-hosts`, run by hand on a Legion pod or any box given the pins and the model routes, is the hosts themselves:
 the Oh My Pi binary in RPC mode with this checkout's pi-envoy packed as the release packs it, the pinned Claude Code under `legion claude-bridge` (built from this checkout) with this checkout's claude-envoy,
 and the pinned Codex CLI in a tmux server of the run's own with this checkout's codex-envoy packed as the release packs it and installed with Codex's own `codex plugin marketplace add` and `codex plugin add` into a fresh Codex home under `${XDG_CACHE_HOME:-$HOME/.cache}` (outside `TMPDIR`, where Codex refuses its helper binaries).
+Only `--real-hosts` uses the production broker redial schedule.
 It needs a model route (`LEGION_E2E_MODEL_BASE_URL`, `LEGION_E2E_MODEL_KEY_FILE`, `LEGION_E2E_MODEL_ID`, `LEGION_E2E_CLAUDE_MODEL`), the omp binary (`LEGION_E2E_OMP_PATH`, default the build `.omp-pin` names where mise has it installed, else the `omp` on `PATH`, else the worker image's `/opt/omp/bin/omp`), its `--version` held to `.omp-pin`'s release and a mise install of oh-my-pi to its build, and the Claude Code pin (`LEGION_E2E_CLAUDE_CODE_PIN`, default the worker image's `/opt/legion/claude-code`), installed under `$TMPDIR` with `npm ci` and its `--version` held to the pin, as `envoy-session-states.sh` takes them.
 Codex needs a route of its own, an OpenAI Responses-compatible endpoint, and its pin: `LEGION_E2E_CODEX_BASE_URL` (the endpoint, its `/v1` included), `LEGION_E2E_CODEX_KEY_FILE` (its key, preflighted: `GET /models` must answer the key 200 and list the model, and answer no key otherwise), `LEGION_E2E_CODEX_MODEL`, `LEGION_E2E_CODEX_PATH` (the `codex` binary) and `LEGION_E2E_CODEX_VERSION` (the release the deployment pins, tested with 0.154.0), which `codex --version` must print as `codex-cli <version>`.
 A missing input refuses the run, naming it; it needs `tmux` too.
@@ -52,7 +55,7 @@ Each trades the stack's pod identity for a token naming its own session, which t
 | :--- | :--- |
 | `receives (omp)`, `receives (claude)`, `receives (codex-env)`, `receives (codex-file)` | a direct message (`POST /v1/messages/send`) reaches the session: its own consumer (`s-<id>`, `/jsz`) acks the stream sequence it was delivered, which the listener does only on the host's `done` (a Codex session's once `codex queue` stored the message); the hub lists the connection as admitted as `session/<id>` (`/connz?auth=true`), and the host shows the message |
 | `receives-after-listener-restart (…)` | the same, after the listener was restarted on its port |
-| `receives-after-hub-restart (…)` | the same, after natsd was restarted on its address and port and store, while the plugins ran, and the listener reconnected to it: it is the run's first outage, so a plugin redials at once, while the hub is down, unless its token was renewed just before, when it waits first |
+| `receives-after-hub-restart (…)` | the same, after natsd was restarted on its address and port and store while the plugins ran, and the listener reconnected to it |
 | `sent-while-away (…)` | the run stops every plugin's process, restarts natsd once more, sends each session a message while the hub lists no connection admitted as it, and lets the processes go on: the session's consumer acks the message and the host shows it once; a list that cannot be read fails the row |
 | `token-renewed (…)` | `--packed` only: with nothing restarted, the hub lists a connection of the session that it did not list at the start, and the hub still lists the session as admitted 2 s after the token of the first connection ended, which only a renewed token allows; it fails where the hub listed none to begin with |
 | `receives-after-renewal (…)` | `--packed` only: the same as `receives`, on that connection |
