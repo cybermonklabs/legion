@@ -3959,7 +3959,7 @@ impl<'a> Engine<'a> {
         }
         // What is put below such a link would go to where that leads, over what somebody has there. A link that somebody made leads on,
         // as for a run.
-        let links = self.left_links(unit, outputs);
+        let links = if found.is_empty() { Vec::new() } else { self.left_links(unit, outputs) };
         let above =
             |link: &Path, at: &Path| at.ancestors().skip(1).find(|above| left::is_one(above, link)).map(Path::to_owned);
         let mut puts = Vec::with_capacity(found.len());
