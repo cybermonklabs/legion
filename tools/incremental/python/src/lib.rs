@@ -15,8 +15,8 @@ use incremental::engine::{AllUnits, Engine, OwnNames};
 use incremental::foreseen::{Entry, StartPut};
 use incremental::hidden::Key;
 use incremental::message::{
-    Answer, Claim, Do, Given, Handed, Kept, Observer, PutAnswer, Question, Ran, ToPut, Unplaced,
-    Use, Why,
+    Answer, Claim, Complete, Do, Given, Handed, Kept, Observer, PutAnswer, Question, Ran, ToPut,
+    Unplaced, Use, Why,
 };
 use incremental::place::Below;
 use incremental::plugin::{Event, OutOfDate, OwnName, Plugin, StartsLater, WithoutRun, watched};
@@ -1515,6 +1515,27 @@ fn given_by_hand(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<Has
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
 
+/// The words of `complete` of the newest record of each of these units, where that record says that something may be
+/// missing: those that the host gave, or the engine's where it found the gap itself. A unit whose newest record says that
+/// nothing is missing, or that has no record, is left out.
+#[pyfunction]
+fn incomplete(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, String>> {
+    let found = py.detach(|| {
+        let found = with_store_there(&store, |store| {
+            let of = |unit: &String| match &store.records(unit).first()?.complete {
+                Complete::No(missing) => Some(missing.why.clone()),
+                Complete::Yes | Complete::Unsaid => None,
+            };
+            let units = units.into_iter();
+            units
+                .filter_map(|unit| of(&unit).map(|why| (unit, why)))
+                .collect::<HashMap<_, _>>()
+        })?;
+        Ok(found.unwrap_or_default())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
 /// Whether the outputs of the newest record of each of these units are in their places as that run left them, also where the
 /// unit has to run for another reason. A unit without a record is left out.
 #[pyfunction]
@@ -1774,6 +1795,7 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(would_collect, module)?)?;
     module.add_function(wrap_pyfunction!(file_digest, module)?)?;
     module.add_function(wrap_pyfunction!(given_by_hand, module)?)?;
+    module.add_function(wrap_pyfunction!(incomplete, module)?)?;
     module.add_function(wrap_pyfunction!(outputs_in_place, module)?)?;
     module.add_function(wrap_pyfunction!(hear::hear_events, module)?)?;
     module.add_function(wrap_pyfunction!(never_open, module)?)?;

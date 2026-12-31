@@ -2,9 +2,9 @@
 that are gone, and reads no file of records again that it read before. A file of records is written once, under the digest
 of what it holds.
 
-What only reads a store (`asked`, `noted`, `packed`, `given_by_hand`, `outputs_in_place`, `outputs_named`, `answers_now`) reads
-that one too, where it has the records of each version that are in the store. Else the store that was opened to be read stays
-open for the next of these.
+What only reads a store (`asked`, `noted`, `packed`, `given_by_hand`, `incomplete`, `outputs_in_place`, `outputs_named`,
+`answers_now`) reads that one too, where it has the records of each version that are in the store. Else the store that was
+opened to be read stays open for the next of these.
 
 Each session runs in a process of its own, which writes the engine's profile line after each run (`INCREMENTAL_PROFILE`):
 its count `record_files_read` says how many files of records were read, and `store_kept_open` how often a run or `asked`
@@ -154,6 +154,7 @@ def _readers(root: pathlib.Path, store: pathlib.Path) -> dict[str, Any]:
         and {**packed, "bytes": hashlib.sha256(packed["bytes"]).hexdigest()},
         "packed of u1": module.packed(at, "u1"),
         "given_by_hand": module.given_by_hand(at, units),
+        "incomplete": module.incomplete(at, units),
         "outputs_in_place": module.outputs_in_place(at, str(root), units),
         "outputs_named": sorted(
             [unit, str(path)] for unit, path in module.outputs_named(at, "a")
