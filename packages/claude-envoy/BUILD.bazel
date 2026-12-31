@@ -623,6 +623,16 @@ bun_test(
             ],
         )
         for part, rows in _CODEX_RECORD_DELIVERY_ROWS.items()
+    ] + [
+        (
+            "count_new_row_%d" % n,
+            _CODEX_POD_SESSION_TESTS,
+            [
+                "-t",
+                "'^a /new goes on '",
+            ],
+        )
+        for n in range(48)
     ]
 ]
 
