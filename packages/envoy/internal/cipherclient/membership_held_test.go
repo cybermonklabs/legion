@@ -70,6 +70,7 @@ func TestMembershipHeldKeepsTheSignInAuthority(t *testing.T) {
 func TestARefusalNamesTheIdentityItRefused(t *testing.T) {
 	t.Parallel()
 	const tokenFile = "/var/run/secrets/tokens/not-a-secret-path"
+	brokerNoEntry := brokerCorpusDescription(t, "no entry lists the service account ")
 	for _, tc := range []struct {
 		name   string
 		source Source
@@ -80,16 +81,19 @@ func TestARefusalNamesTheIdentityItRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
-				return 400, map[string]any{"error": "invalid_grant", "error_description": "no entry lists the account this token names"}
+				return 400, map[string]any{"error": "invalid_request", "error_description": brokerNoEntry}
 			})
 			client, err := New(Config{BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Subject: tc.source, HTTP: &http.Client{Transport: ownTransport(t)}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			_, err = client.Token(context.Background())
-			want := "the secrets broker refused " + tc.names + ": HTTP 400 invalid_grant: no entry lists the account this token names"
-			if err == nil || err.Error() != want {
-				t.Fatalf("the refusal reads %v; want %q", err, want)
+			var refused *RefusedError
+			if !errors.As(err, &refused) || refused.Status != 400 || refused.Code != "invalid_request" || refused.Description != brokerNoEntry {
+				t.Fatalf("the refusal reads %v; want the broker's status, code and description", err)
+			}
+			if !strings.Contains(err.Error(), tc.names) || !strings.Contains(err.Error(), brokerNoEntry) {
+				t.Fatalf("the refusal reads %q; want it to name %s and carry the broker's words", err, tc.names)
 			}
 			if strings.Contains(err.Error(), tokenFile) {
 				t.Fatalf("the refusal reads %q: it prints the token file's path, a configured value", err)

@@ -20,7 +20,7 @@ const StubBrokerAccount = "system:serviceaccount:legion:controller"
 
 // SessionRequiredRefusal is the broker's refusal of a trade that names no session for an entry
 // that fixes none.
-const SessionRequiredRefusal = "The subject token was refused: exchange: the request names no session and the entry fixes none: " +
+const SessionRequiredRefusal = "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names no session and the entry fixes none: " +
 	StubBrokerAccount + " is listed with no session of its own, so the request names one."
 
 // StubBroker is the secrets broker's token endpoint and nothing else: it answers every trade
@@ -59,7 +59,7 @@ func NewStubBrokerFixingASession(t *testing.T, refusal, fixed string) *StubBroke
 		w.Header().Set("Content-Type", "application/json")
 		said, code := refusal, "invalid_request"
 		if said == "" && fixed != "" && session != fixed {
-			said = "The subject token was refused: exchange: the request names a session the entry does not fix: " +
+			said = "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: the request names a session the entry does not fix: " +
 				StubBrokerAccount + "'s tokens name the session " + fixed + "."
 		}
 		if said != "" {

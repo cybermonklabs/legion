@@ -502,7 +502,7 @@ func TestTheBootRefusesAListenerThatRefusesTheDaemonsToken(t *testing.T) {
 	}
 
 	t.Run("the broker refusing for good the trade the lookup makes again", func(t *testing.T) {
-		const words = "The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion:legion-daemon."
+		const words = "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion:legion-daemon."
 		broker := newCredentialBroker(t, func(n int64) (int, map[string]any) {
 			switch n {
 			case 0:

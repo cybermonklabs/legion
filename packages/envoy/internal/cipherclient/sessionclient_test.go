@@ -293,10 +293,10 @@ func TestSessionClientRunsTheTradeInsideSpend(t *testing.T) {
 		life        time.Duration
 	}{{"ordinary", "", 0}, {"read", "read", 5*time.Minute + time.Second}} {
 		t.Run(row.name, func(t *testing.T) {
-			const description = "no entry lists the account this token names"
+			description := brokerCorpusDescription(t, "no entry lists the service account ")
 			broker := newStubBroker(t, func(n int, form url.Values) (int, map[string]any) {
 				if n == 0 {
-					return http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": description}
+					return http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": description}
 				}
 				return acceptSessionTrade(n, form)
 			})

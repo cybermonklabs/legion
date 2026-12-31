@@ -125,6 +125,7 @@ go_test(
         "airlock_placeholder_test.go",
         "authority_test.go",
         "brokerclient_redaction_test.go",
+        "brokercorpus_test.go",
         "compact_test.go",
         "connproof_test.go",
         "detect_test.go",
@@ -184,7 +185,10 @@ go_test(
         "wire_test.go",
         "x509tls_linux_test.go",
     ],
-    data = glob(["testdata/**"]) + ["//packages/envoy/cmd/cipher-refgen:testdata/refusals.json"],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",
+        "//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json",
+    ],
     embed = [":cipherclient"],
     embedsrcs = ["testhooks.go"],
     deps = [

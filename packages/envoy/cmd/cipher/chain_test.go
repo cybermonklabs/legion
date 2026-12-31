@@ -142,7 +142,7 @@ func newChainBroker(t *testing.T, settings map[string]any) *chainBroker {
 		if refuse {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"invalid_request","error_description":"The subject token was refused: exchange: no entry lists this identity: no entry lists the Google account machine@example.iam.gserviceaccount.com."}`))
+			_, _ = w.Write([]byte(`{"error":"invalid_request","error_description":"The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: no entry lists the Google account machine@example.iam.gserviceaccount.com."}`))
 			return
 		}
 		writeJSON(w, map[string]any{

@@ -21,6 +21,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "brokeranswer_test.go",
+        "brokerfixedsession_test.go",
         "brokerrefusals_test.go",
         "failure_test.go",
         "tlsalert_class_test.go",

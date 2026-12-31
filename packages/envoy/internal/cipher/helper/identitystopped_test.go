@@ -112,7 +112,7 @@ const stoppedLine = "the helper stopped trading this machine's identity: nothing
 
 func TestAStoppedTradeLoopSaysNothingTradesAgain(t *testing.T) {
 	t.Parallel()
-	const refusal = "The subject token was refused: exchange: no entry lists this identity: no entry lists the Google account box@fleet.iam.gserviceaccount.com, which the actor token names as the machine."
+	const refusal = "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: no entry lists the Google account box@fleet.iam.gserviceaccount.com, which the actor token names as the machine."
 	r := newStoppedLoopRig(t, &stopAnswer{status: http.StatusBadRequest,
 		body: map[string]string{"error": "invalid_request", "error_description": refusal}})
 	line := waitForRecord(t, r.out, stoppedLine)
