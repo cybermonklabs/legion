@@ -1183,6 +1183,8 @@ type crashingCatchUpTx struct {
 	crash func()
 }
 
+func (tx *crashingCatchUpTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx *crashingCatchUpTx) Query(ctx context.Context, statement string, args ...any) (pgx.Rows, error) {
 	if statement == catchUpStatement {
 		tx.crash()
