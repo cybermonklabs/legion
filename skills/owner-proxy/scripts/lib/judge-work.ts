@@ -124,6 +124,7 @@ export function readWork(value: unknown): JudgeWork {
 
 export function matchesWork(entry: ProxyEntry, work: JudgeWork) {
   return (
+    entry.type !== "sample_draw" &&
     entry.kind === work.kind &&
     entry.item === work.item &&
     isDeepStrictEqual(entry.revision, work.revision)

@@ -141,38 +141,58 @@ test("file keeps the arrived day after midnight and returns the latest open stat
 test.each([
   { dimension: "arrival", arrived: "2026-12-10T23:59:00.000001Z", request_seq: 1 },
   { dimension: "sequence", arrived: "2026-12-10T23:59:00.000000Z", request_seq: 2 },
-])("a same-version approval with a different $dimension gets a separate claim", async (change) => {
-  const ledger = openLedger(tempPath());
-  const request = {
-    ...found,
-    kind: "approvals",
-    revision: { documents: [{ artifact_id: "fixture-document", version: 1 }] },
-    arrived: `${day}T23:59:00.000000Z`,
-    request_seq: 1,
-  };
-  const { arrived, request_seq } = change;
-  const later = {
-    ...request,
-    id: nextVersion.id,
-    at: nextVersion.at,
-    arrived,
-    request_seq,
-  };
-  await ledger.append(request, { ifLatest: null });
-  await ledger.append(later, { ifLatest: null });
-  expect(await ledger.openEntries()).toEqual([request, later]);
-});
+])(
+  "a same-version approval with a new $dimension must match the previous claim",
+  async (change) => {
+    const ledger = openLedger(tempPath());
+    const request = {
+      ...found,
+      kind: "approvals",
+      revision: { documents: [{ artifact_id: "fixture-document", version: 1 }] },
+      arrived: `${day}T23:59:00.000000Z`,
+      request_seq: 1,
+    };
+    const { arrived, request_seq } = change;
+    const later = {
+      ...request,
+      id: nextVersion.id,
+      at: nextVersion.at,
+      arrived,
+      request_seq,
+    };
+    await ledger.append(request, { ifLatest: null });
+    await expect(ledger.append(later, { ifLatest: null })).rejects.toThrow("Ledger claim conflict");
+    await ledger.append(later, { ifLatest: request.id });
+    const stale = newEntry({
+      ...request,
+      id: undefined,
+      type: "retry",
+      at: `${next}T00:05:00.000Z`,
+    });
+    await expect(ledger.append(stale, { ifLatest: later.id })).rejects.toThrow(
+      "Ledger claim conflict"
+    );
+    expect(await ledger.readDays()).toEqual([request, later]);
+    expect(await ledger.openEntries()).toEqual([later]);
+  }
+);
 
 test("a numeric question row without an arrival cannot join two dated claims", async () => {
   const ledger = openLedger(tempPath());
-  const later = { ...nextVersion, revision: found.revision, arrived: `${day}T23:59:01.000Z` };
+  const later = {
+    ...nextVersion,
+    revision: found.revision,
+    arrived: `${day}T23:59:01.000Z`,
+    revision_arrived: `${day}T23:59:01.000Z`,
+  };
   const undated = newEntry({ ...retry, arrived: undefined, at: `${next}T00:05:00.000Z` });
   await ledger.append(found, { ifLatest: null });
-  await ledger.append(later, { ifLatest: null });
+  await ledger.append(later, { ifLatest: found.id });
   await expect(ledger.append(undated, { ifLatest: later.id })).rejects.toThrow(
     "Ledger claim conflict"
   );
-  expect(await ledger.openEntries()).toEqual([found, later]);
+  expect(await ledger.readDays()).toEqual([found, later]);
+  expect(await ledger.openEntries()).toEqual([later]);
 });
 
 test("file rejects a stale snapshot before inserting and the public writer rereads before retrying", async () => {

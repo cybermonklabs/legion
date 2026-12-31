@@ -75,14 +75,24 @@ export async function startJudge(
   const mode = effectiveMode(config, records, work.kind, work.project);
   if (mode === "off" || stopIsCurrent(records))
     throw new Error("This item is outside the running proxy's scope");
+  const renewedApproval =
+    standalone &&
+    work.kind === "approvals" &&
+    work.request_seq !== undefined &&
+    latest?.type === "verdict" &&
+    latest.state === "final" &&
+    typeof latest.request_seq === "number" &&
+    work.request_seq > latest.request_seq;
   if (
     latest &&
+    !renewedApproval &&
     !["found", "slot_free", "retry", "stale_caught", "cancelled"].includes(latest.type)
   ) {
     throw new LedgerConflictError(`Item already has a judge or verdict: ${work.item}`);
   }
   if (
     work.entry_id !== (latest?.id ?? null) &&
+    !renewedApproval &&
     !(standalone && latest?.type === "retry" && latest.standalone === true) &&
     !(latest?.type === "slot_free" && history.at(-2)?.id === work.entry_id)
   ) {
@@ -105,7 +115,7 @@ export async function startJudge(
   const prepare = async () => {
     job.work.packetDir ??= await preparePackets?.();
     await prepareJudgePacket(job, config.owner.email, judgeDirectory(job.session), {
-      boundArrival: standalone && job.work.revision_arrived !== undefined,
+      boundArrival: standalone && (job.work.revision_arrived !== undefined || renewedApproval),
       ...trackPacketReads(config, work),
     });
     if (work.kind === "questions" || work.kind === "approvals") {

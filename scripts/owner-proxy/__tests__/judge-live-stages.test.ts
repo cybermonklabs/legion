@@ -346,6 +346,7 @@ test.each(fixtures)(
       const transition = join(directory, "dispatch-updated");
       const approvalScenario = fixture.approvalScenario;
       const ordinary = fixture.name === "ordinary question";
+      const seededSample = fixture.name === "option label";
       const approval =
         change === "hand-back" || approvalScenario !== undefined || !!fixture.issueSpec;
       const approvedDocument = fixture.issueSpec
@@ -811,6 +812,13 @@ const found = await ledger.append(newEntry({ type:"found", kind:"questions", ite
   project:"TEST", revision:${JSON.stringify(fixture.createdAt ? arrived : null)}, mode:"shadow",
   arrived:${JSON.stringify(arrived)}, state:"open",
   session:"fixture-session", actor:"fixture-parent" }));
+if (${seededSample}) {
+  await ledger.append(newEntry({
+    type:"sample_draw", kind:found.kind, item:found.item, project:found.project,
+    revision:found.revision, mode:"shadow", session:"fixture-session", actor:"fixture-parent",
+    rate:0.5, sampled:false,
+  }));
+}
 const preparePacket = ${
         fixture.inMemoryPacketReads
           ? `async (work) => {
@@ -1123,11 +1131,13 @@ try {
       expect(result.exitCode).toBe(0);
       expect(rows.map((row: { type: string }) => row.type)).toEqual([
         "found",
+        ...(seededSample ? ["sample_draw"] : []),
         "judging",
         "verdict_before",
         "verdict",
       ]);
-      const [, , before, final] = rows;
+      const [before, final] = rows.slice(-2);
+      if (seededSample) expect(final).toHaveProperty("sample", false);
       const expectedAnswer =
         fixture.decisionList === "with-answer"
           ? {
@@ -1192,6 +1202,7 @@ try {
       if (ordinary) {
         expect(before.verdict_before.review).toEqual(ordinaryReview);
         expect(final.review).toEqual(ordinaryReview);
+        expect(final).not.toHaveProperty("sample");
         expect(instructions.missing_approved_specs).toEqual([projectSpec]);
         expect(before.missing_approved_specs).toEqual([projectSpec]);
         expect(final.missing_approved_specs).toEqual([projectSpec]);

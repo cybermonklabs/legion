@@ -12,8 +12,11 @@ assert(
 );
 const judgeSkill = resolve(judgeSource);
 const routes = judgeOnly ? (["judge"] as const) : (["judge", "recovery", "cover"] as const);
-const flock = Bun.which("flock");
-assert(flock);
+const programs = ["flock", "sh", "cat"].map((name) => {
+  const path = Bun.which(name);
+  assert(path, `The cold-process fixture needs ${name}`);
+  return { name, path };
+});
 const handwritten = await Bun.file(new URL("./cold-process-ledger.md", import.meta.url)).text();
 assert.equal(handwritten.split("\n").filter((line) => line.startsWith("{")).length, 13);
 let history = handwritten;
@@ -77,7 +80,7 @@ for (const route of routes) {
     const state = join(dir, "state");
     await mkdir(bin, { recursive: true });
     await symlink(process.execPath, join(bin, "bun"));
-    await symlink(flock, join(bin, "flock"));
+    await Promise.all(programs.map(({ name, path }) => symlink(path, join(bin, name))));
     await writeFile(
       join(bin, "dispatch"),
       `#!/bin/sh\n[ "$1" = comment ] && [ "$3" = dispatch://EXAMPLE-2 ] || exit 77\nprintf '%s\\n' "$@" >> "$RECOVERY_REPORT_LOG"\n`,

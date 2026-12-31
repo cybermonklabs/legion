@@ -39,6 +39,7 @@ interface Block {
 }
 
 export interface RecordDocument {
+  artifactId?: string;
   markdown: string;
   token: string;
   blocks: Block[];
@@ -122,7 +123,7 @@ export async function readDocumentText(
       `${name} cannot be read: ${textPath} answered no markdown, token and blocks`
     );
   }
-  return { markdown, token, blocks };
+  return { markdown, token, blocks, artifactId: id };
 }
 
 export function recordSectionPlacement(

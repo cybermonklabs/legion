@@ -9,6 +9,7 @@ import {
   parseVerdict,
   readRevisionJudgement,
 } from "../../../skills/owner-proxy/scripts/lib/judge-model.ts";
+import { finalJudgeEntry } from "../../../skills/owner-proxy/scripts/lib/judge-records.ts";
 import { judgeInStages } from "../../../skills/owner-proxy/scripts/lib/judge-stages.ts";
 import * as judgement from "../../../skills/owner-proxy/scripts/lib/judge-verdict.ts";
 import { readWork } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
@@ -388,6 +389,64 @@ test("act parsers preserve valid daily review evidence and omit malformed review
   const malformed = { ...raw, review: { ...review, confidence: 2 } };
   expect(parseVerdict(malformed, [])).not.toHaveProperty("review");
   expect(judgement.parseLateVerdict(malformed, [], late)).not.toHaveProperty("review");
+});
+
+test.each([
+  { name: "sampled", sampled: true, rate: 0, current: true },
+  { name: "not sampled", sampled: false, rate: 1, current: true },
+  { name: "undrawn", sampled: true, rate: 1, current: false },
+])("a verdict uses the durable draw when the revision is $name", ({ sampled, rate, current }) => {
+  const at = "2026-01-01T00:00:00.000Z";
+  const item = "dispatch://TEST-1/ask/843b4aec-2804-42a5-9459-c60603000001";
+  const artifact_id = "843b4aec-2804-42a5-9459-c60603000003";
+  const revision = (version: number) => ({ documents: [{ artifact_id, version }] });
+  const work = readWork({
+    item,
+    kind: "approvals",
+    project: "TEST",
+    revision: revision(2),
+    arrived: at,
+    entry_id: null,
+    free_at: null,
+    mode: "shadow",
+  });
+  const seed = newEntry({
+    type: "found",
+    kind: work.kind,
+    item,
+    revision: revision(current ? 2 : 1),
+    mode: work.mode,
+    session: "fixture",
+    actor: "fixture",
+    at,
+  });
+  const fields = {
+    job: {
+      work,
+      started: at,
+      session: "fixture",
+      configPath: "/fixture/config",
+      ledger: "/fixture/ledger",
+      checkout: "/fixture",
+      standalone: true,
+    },
+    config: { model: "fixture/model", sample: rate },
+    mode: "shadow" as const,
+    result: {
+      verdict: after,
+      verdict_before: before,
+      verdict_before_at: at,
+      verdict_before_hash: createHash("sha256").update(JSON.stringify(before)).digest("hex"),
+    },
+    seal: {},
+    finished: at,
+    cost: 0,
+    records: [{ ...seed, type: "sample_draw", sampled, rate: 0.5 }],
+  };
+  const entry = finalJudgeEntry(fields);
+  if (current) expect(entry).toHaveProperty("sample", sampled);
+  else expect(entry).not.toHaveProperty("sample");
+  expect(entry).not.toHaveProperty("sample_draw");
 });
 
 test.each([

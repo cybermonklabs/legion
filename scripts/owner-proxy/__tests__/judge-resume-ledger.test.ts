@@ -1,7 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { watch } from "node:fs";
+import { mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
@@ -15,6 +16,7 @@ import {
   prepareJudgePacket,
   readJudgeArgument,
 } from "../../../skills/owner-proxy/scripts/lib/judge-files.ts";
+import { decisionEvidenceCut } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import {
   type JudgeJob,
   type JudgeWork,
@@ -256,7 +258,9 @@ test("an approval resume binds a replacement packet to the saved request instanc
       packetDir: supplied,
     });
     expect(work.request_seq).toBe(42);
-    expect(() => readWork({ ...work, request_seq: "42" })).toThrow("invalid identity");
+    expect(() => readWork({ ...work, request_seq: "42" })).toThrow(
+      "invalid Dispatch request binding"
+    );
     const job: JudgeJob = {
       work,
       session: "fixture-session",
@@ -279,7 +283,14 @@ test("an approval resume binds a replacement packet to the saved request instanc
     await writeFile(join(supplied, "argument.json"), JSON.stringify(argument));
     const bind = () => prepareJudgePacket(job, "owner", destination, { boundArrival: true });
     const writeFacts = (item: typeof binding) =>
-      writeFile(factsPath, JSON.stringify({ item, facts: { evidence: [] }, withheld: [] }));
+      writeFile(
+        factsPath,
+        JSON.stringify({
+          item: { ...item, id: "843b4aec-2804-42a5-9459-c60603000001" },
+          facts: { evidence: [] },
+          withheld: [],
+        })
+      );
 
     await writeFacts({ ...binding, request_seq: 44 });
     await expect(bind()).rejects.toThrow(
@@ -401,8 +412,27 @@ exec ${quote(realFlock)} "$@"
       ),
     ]);
 
-    // The resume process gets the fixture's PATH, state directory and refused model explicitly.
-    const result = await fixture.runResume(fixture.activeConfig, undefined, "/bin/false");
+    await using lock = await open(`${fixture.activeLedger}.lock`, "a");
+    expect(
+      await Bun.spawn([realFlock, "--exclusive", "--nonblock", "0"], { stdin: lock.fd }).exited
+    ).toBe(0);
+    const stopMoved = Promise.withResolvers<void>();
+    const changes = watch(directory, { persistent: false }, (event, name) => {
+      if (event === "rename" && name === basename(stopped)) stopMoved.resolve();
+    });
+    const resume = fixture.runResume(fixture.activeConfig, undefined, "/bin/false");
+    try {
+      await Promise.race([
+        stopMoved.promise,
+        resume.then(({ stderr }) => {
+          throw new Error(`The retry did not contend with the stop fixture: ${stderr}`);
+        }),
+      ]);
+    } finally {
+      changes.close();
+      await lock.close();
+    }
+    const result = await resume;
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ session: fixture.job.session });
     const rows = await openLedger(fixture.activeLedger).readDays();
@@ -1246,6 +1276,15 @@ test.each([false, true])(
       await writeFile(
         fixture.activeLedger,
         insertInDay("", before.at.slice(0, 10), before.kind, renderEntry(before))
+      );
+      const work = fixture.job.work;
+      await writeFile(
+        join(fixture.jobDir, "packet", "facts.json"),
+        JSON.stringify({
+          item: { ...work, evidence_at: decisionEvidenceCut(work) },
+          facts: { subject, evidence: [] },
+          withheld: [],
+        })
       );
       if (!sealed) {
         await writeFile(

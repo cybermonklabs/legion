@@ -10,6 +10,7 @@ export function appendVerdict(ledger: Ledger, entry: ProxyEntry, records: ProxyE
   }
   const matching = records.filter(
     (record) =>
+      record.type !== "sample_draw" &&
       record.item === entry.item &&
       record.kind === entry.kind &&
       isDeepStrictEqual(record.revision, entry.revision)

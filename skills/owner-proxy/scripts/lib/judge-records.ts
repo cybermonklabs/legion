@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Mode, ProxyConfig } from "./config.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import type { InstructionSeal } from "./instruction-seal.ts";
@@ -28,9 +29,21 @@ export function firstJudgeEntry(
   });
 }
 
+export function recordedJudgeSample(records: readonly ProxyEntry[], work: JudgeJob["work"]) {
+  const draw = records.findLast(
+    (entry) =>
+      entry.type === "sample_draw" &&
+      entry.kind === work.kind &&
+      entry.item === work.item &&
+      isDeepStrictEqual(entry.revision, work.revision)
+  );
+  return typeof draw?.sampled === "boolean" ? draw.sampled : undefined;
+}
+
 export function finalJudgeEntry(input: {
   job: JudgeJob;
-  config: Pick<ProxyConfig, "model" | "sample">;
+  config: Pick<ProxyConfig, "model">;
+  records: readonly ProxyEntry[];
   result: StagedJudgement;
   mode: Exclude<Mode, "off">;
   seal: InstructionSeal;
@@ -44,7 +57,6 @@ export function finalJudgeEntry(input: {
     verdict.verdict === "act"
       ? { ...verdict, act_text: withAttribution(verdict.act_text) }
       : verdict;
-  const sampleDraw = Math.random();
   return newEntry({
     ...judgeFields(job),
     ...prior,
@@ -56,8 +68,7 @@ export function finalJudgeEntry(input: {
     ...(input.missingSpecs?.length && { missing_approved_specs: input.missingSpecs }),
     finished,
     due: judgeDue(job.work),
-    sample_draw: sampleDraw,
-    sample: sampleDraw < config.sample,
+    sample: recordedJudgeSample(input.records, job.work),
     model: config.model,
     cost,
     reason:

@@ -57,6 +57,10 @@ import { withJudgeRead } from ${JSON.stringify(join(lib, "judge-read-failures.ts
 import { startJudge } from ${JSON.stringify(join(lib, "judge-runtime.ts"))};
 import { readWork } from ${JSON.stringify(join(lib, "judge-work.ts"))};
 const input = workerData;
+const spawn = Bun.spawn;
+Bun.spawn = (command, options) => Array.isArray(command)
+  ? spawn(command, { ...options, env: options?.env ?? process.env })
+  : spawn({ ...command, env: command.env ?? process.env });
 const config = loadConfig(input.configPath);
 const work = readWork(input.work);
 const outcome = {};
@@ -401,7 +405,7 @@ test("the parent packet reuses a previously bound ask and still checks its ident
   ]);
   expect(facts.cannotRead).toBeUndefined();
   const wrong = await dispatchFacts(item, "owner", { read, ask: { ...saved, id: artifact } });
-  expect(wrong.cannotRead).toContain(`different ask at ${askPath}`);
+  expect(wrong.cannotRead).toContain(`other than the requested item at ${askPath}`);
 });
 
 test.each([

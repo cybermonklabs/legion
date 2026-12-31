@@ -97,6 +97,12 @@ export function dispatchVisibleDestination(cmd: readonly string[]): string | und
     throw new Error("Owner proxy Dispatch API calls require an explicit command-line method");
   const method = option(args, "--method")?.toUpperCase() ?? "GET";
   if (subcommand === "api" && (method === "GET" || method === "HEAD")) return;
+  if (
+    subcommand === "api" &&
+    method === "POST" &&
+    option(args, "--path") === "/api/v1/markdown/round-trip"
+  )
+    return;
   return (
     option(args, "--ref") ??
     option(args, "--issue") ??

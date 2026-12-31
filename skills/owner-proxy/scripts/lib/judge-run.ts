@@ -32,7 +32,7 @@ import {
 } from "./judge-model.ts";
 import { decisionEvidenceCut } from "./judge-packet.ts";
 import { PersistentJudgeReadFailure, UnreadableJudgeFact } from "./judge-read-failures.ts";
-import { recordJudgeRetry } from "./judge-records.ts";
+import { recordedJudgeSample, recordJudgeRetry } from "./judge-records.ts";
 import { judgeDirectory, loadActiveJudgeConfig, withJudgeLedger } from "./judge-runtime.ts";
 import {
   type JudgeVerdict,
@@ -163,13 +163,11 @@ async function runJudge(job: JudgeJob) {
     const useModel = mayPrompt && inputs && !inputs.facts.cannotRead;
     const decisionFailurePath = join(directory, DECISION_READ_FAILURE_FILE);
     if (useModel) await rm(decisionFailurePath, { force: true });
-    const remaining = requireTime();
-    const activeModel = useModel
-      ? judgeModel({ directory, session, model: config.model, timeoutMs: remaining })
-      : undefined;
-    model = activeModel;
+    requireTime();
+    const startModel = () =>
+      (model ??= judgeModel({ directory, session, model: config.model, timeoutMs: requireTime() }));
     const checkDecisionRead = async () => {
-      if (!activeModel) return;
+      if (!model) return;
       const file = Bun.file(decisionFailurePath);
       if (!(await file.exists())) return;
       const failure: unknown = await file.json();
@@ -190,15 +188,15 @@ async function runJudge(job: JudgeJob) {
     const result = await judgeInStages({
       initial: async () => {
         const prompt = () => {
-          if (!activeModel) throw new Error("The judgement has no readable facts packet");
-          return activeModel.prompt(FIRST_PROMPT);
+          if (!useModel) throw new Error("The judgement has no readable facts packet");
+          return startModel().prompt(FIRST_PROMPT);
         };
         const read = (unreadableFact?: string) =>
           readFirstJudgement(logPath, prompt, config.always_ask, {
             kind: work.kind,
             unreadableFact,
           });
-        if (activeModel) await setDecisionReadTime(directory, replayCut);
+        if (useModel) await setDecisionReadTime(directory, replayCut);
         const { verdict, reads } = await read(inputs?.facts.cannotRead)
           .finally(checkDecisionRead)
           .catch((error: unknown) => {
@@ -258,7 +256,7 @@ async function runJudge(job: JudgeJob) {
       },
       final: async (argument, before) => {
         requireTime();
-        if (!activeModel) throw new Error("The late judgement response did not complete");
+        if (!useModel) throw new Error("The late judgement response did not complete");
         if (firstSeal.instructions_revision && guidanceRevision) {
           const current = await instructionSealMatches(
             firstSeal,
@@ -284,7 +282,7 @@ async function runJudge(job: JudgeJob) {
         await setDecisionReadTime(directory, replayCut);
         const revised = await readRevisionJudgement(
           () =>
-            activeModel.prompt(
+            startModel().prompt(
               `${fixed ? `${FIRST_PROMPT}\nReread the tools before the revised judgement. ` : "Call dispatch_decision_support again for this verdict. "}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: work.item })}`
             ),
           config.always_ask,
@@ -311,7 +309,8 @@ async function runJudge(job: JudgeJob) {
         return verification.result;
       },
     });
-    finished = activeModel ? await activeModel.close() : new Date().toISOString();
+    const completedModel = model;
+    finished = completedModel ? await completedModel.close() : new Date().toISOString();
     model = undefined;
     const latestRecords = await current();
     const activeConfig = readActiveConfig();
@@ -358,7 +357,6 @@ async function runJudge(job: JudgeJob) {
       verdict.verdict === "act"
         ? { ...verdict, act_text: withAttribution(verdict.act_text) }
         : verdict;
-    const sampleDraw = Math.random();
     requireTime();
     latest = await appendVerdict(
       ledger,
@@ -373,10 +371,9 @@ async function runJudge(job: JudgeJob) {
         mode: work.mode === "shadow" ? "shadow" : mode,
         finished,
         due: judgeDue(work),
-        sample_draw: sampleDraw,
-        sample: sampleDraw < config.sample,
+        sample: recordedJudgeSample(latestRecords, work),
         model: config.model,
-        cost: (activeModel?.cost() ?? 0) + verificationCost,
+        cost: (completedModel?.cost() ?? 0) + verificationCost,
         reason:
           verdict.verdict === "hold" &&
           result.verdict_before.verdict !== "hold" &&
