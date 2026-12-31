@@ -12,6 +12,7 @@ import {
   compactInboxLink,
   expectInboxCount,
   expectSidebarInboxCount,
+  holdReadMarks,
   replyRowId,
   seedAcceptedSend,
   seedAgentThread,
@@ -80,6 +81,7 @@ test("one click marks six hundred and twenty-one threads read, leaves every row 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    await holdReadMarks(page);
     await page.goto("/");
     const rows = page.locator("[data-inbox-row]");
     await expect(rows.first()).toBeVisible();
@@ -191,6 +193,7 @@ test("a refused Mark all read brings the marks and the counts back and says noth
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    await holdReadMarks(page);
     await page.goto("/");
     const rows = page.locator("[data-inbox-row]");
     await expect(rows.first()).toBeVisible();
