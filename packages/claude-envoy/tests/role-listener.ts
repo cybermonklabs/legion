@@ -22,18 +22,18 @@ export function roleListener(sessionID: string) {
   const lapsed = new Set<string>()
   const silent = new Map<string, "unasked" | "answer lost">()
   const calls: string[] = []
-  const ends: ((error: Error) => void)[] = []
+  const cuts: PromiseWithResolvers<void>[] = []
   let failingGiveBacks = 0
   let registrations = 0
   let next: { readonly step: RoleStep; readonly role: string; reached(): void } | undefined
 
   const passes = async (step: RoleStep, role: string): Promise<void> => {
     if (next?.step !== step || next.role !== role) return
-    const { promise, reject } = Promise.withResolvers<never>()
-    ends.push(reject)
+    const cut = Promise.withResolvers<void>()
+    cuts.push(cut)
     next.reached()
     next = undefined
-    await promise
+    await cut.promise
   }
 
   const client: EnvoyClient = {
@@ -46,7 +46,9 @@ export function roleListener(sessionID: string) {
         registrations += 1
         return noInterest(input.sessionID)
       },
-      setRole: async ({ sessionID: session, role, clientInstanceID: instance = "" }) => {
+      setRole: async (input) => {
+        const { sessionID: session, role, soft, previousSessionID } = input
+        const { clientInstanceID: instance = "" } = input
         calls.push(`ask ${role}`)
         await passes("ask", role)
         if (silent.get(role) === "unasked") {
@@ -54,8 +56,11 @@ export function roleListener(sessionID: string) {
         }
         const key = listenerRoleKey(role)
         const held = claims.get(key)
-        if (held !== undefined && held.instance !== instance && !lapsed.has(held.instance)) {
-          return { claimed: false, holder: held.session }
+        if (held !== undefined && !lapsed.has(held.instance)) {
+          const isKnown = held.session === session || held.session === previousSessionID
+          if (held.instance !== instance || (soft === true && !isKnown)) {
+            return { claimed: false, holder: held.session }
+          }
         }
         claims.set(key, { session, instance })
         if (silent.has(role)) throw new EnvoyUnansweredError("the listener did not answer")
@@ -120,8 +125,11 @@ export function roleListener(sessionID: string) {
       next = { step, role, reached }
       return promise
     },
+    resume(): void {
+      for (const cut of cuts.splice(0)) cut.resolve()
+    },
     endCuts(): void {
-      for (const end of ends.splice(0)) end(new Error("the test ended"))
+      for (const cut of cuts.splice(0)) cut.reject(new Error("the test ended"))
     },
     async heartbeats(): Promise<void> {
       const from = registrations

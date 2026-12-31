@@ -5,6 +5,7 @@ import {
   type EnvoyClient,
   listenerRoleKey,
   type RoleClaimRetryState,
+  UNNAMED_HOLDER,
 } from "@legion/envoy-client/transport"
 import type { ChannelSession } from "./envoy-channel-server"
 import { logRoleClaimWarnings } from "./role-claim-warnings"
@@ -43,7 +44,7 @@ export async function claimLegionRole(deps: {
   if (!claiming()) return false
   legionRoles.set(deps.session, role)
   await deps.session.ensureRegistered()
-  return await deps.session.whileClaiming(role, async () => {
+  const claim = async (): Promise<boolean> => {
     const deadline = Date.now() + waitMs
     let waited = false
     while (claiming()) {
@@ -57,14 +58,16 @@ export async function claimLegionRole(deps: {
         signal: deps.signal,
         ...(replaces ? { previousSessionID: replaces } : {}),
       })
-      if (!claiming()) return false
       if (result.claimed) {
         logRoleClaimWarnings(deps.log, role, sessionID, result.warnings)
-        await deps.session.rememberRole(role)
+        await deps.session.rememberRole(role, claiming)
         return true
       }
+      if (!claiming()) return false
       if (result.holder !== sessionID) {
-        throw new Error(`Envoy role ${role} is held by live session ${result.holder}`)
+        const { holder } = result
+        const named = holder === UNNAMED_HOLDER ? holder : `live session ${holder}`
+        throw new Error(`Envoy role ${role} is held by ${named}`)
       }
       const left = deadline - Date.now()
       if (left <= 0) {
@@ -81,5 +84,6 @@ export async function claimLegionRole(deps: {
       await delay(Math.min(retryMs, left), undefined, { signal: deps.signal })
     }
     return false
-  })
+  }
+  return await deps.session.whileClaiming(role, claim, sessionID)
 }

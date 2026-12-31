@@ -173,8 +173,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The client measures the episode because only it knows why the host refused, and only it sees past that give-up, which ends what the listener can time of one frame.
 
 - `roleHeldBy` and `mayActOnRoleRecord` are the one role rule of every client on the listener's path: a lookup confirms a hold only for this session and for this process, or for a claim that names no process, and a record another process wrote is acted on only while this process holds no role.
+  For the note of a role that a process asked for, a role that this process only restored from a record does not count as held, so the note is still acted on.
   The listener frees on a release only the claims of the process that the release names, so a second client on a live session's id renews and releases only its own claims, and names another process only to end what a killed one left.
   `listenerRoleKey` says whether two names are one role to the listener, as `alpha` and `_.alpha` are, so a client compares roles through it.
+  The listener names no holder to a caller that may not see it, and `setRole` reads that refusal as any other, with `UNNAMED_HOLDER` in place of the session id.
 
 - `roleClaimMayLand` says whether a claim that failed may still give the role: one of its attempts got no answer, or an answer that does not say what happened.
   Such a claim can also reach the listener after the client gave it up, so a client gives the role back again and again for `LATE_ROLE_CLAIM_MS`.

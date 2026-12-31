@@ -309,6 +309,7 @@ export const envoyToolSpecs = [
     name: "envoy_role_set",
     description:
       "Claim a named role for this session. Envoy routes `notifications.role.<role>` messages to the holder. " +
+      "A session holds one role: a new role gives the older one back, and a role that Legion gave stays. " +
       "Envoy refuses a role change if another plugin holds subscriptions that depend on the current role.",
     arguments: (schema) => ({ role: schema.string() }),
     operation: EnvoyToolOperation.setRole,
