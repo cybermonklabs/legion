@@ -46,7 +46,21 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	triggerStates := func() string {
+		t.Helper()
+		var states string
+		if err := database.Pool.QueryRow(ctx, `
+			select string_agg(tgrelid::regclass || '.' || tgname || ' ' || tgenabled::text, ', ' order by tgrelid::regclass::text, tgname)
+			from pg_catalog.pg_trigger where not tgisinternal`).Scan(&states); err != nil {
+			t.Fatalf("read whether each trigger is on: %v", err)
+		}
+		return states
+	}
+	migrated := triggerStates()
 	apitest.SeedNearCopyPlanCorpus(t, database, 16)
+	if seeded := triggerStates(); seeded != migrated {
+		t.Fatalf("the seed leaves the triggers in the states\n%s\nwant those of the migrated schema\n%s", seeded, migrated)
+	}
 	title := apitest.NearCopyPlanWord(0) + " " + apitest.NearCopyPlanWord(1)
 	spec := apitest.NearCopyPlanWord(2) + " " + apitest.NearCopyPlanWord(3) + "."
 

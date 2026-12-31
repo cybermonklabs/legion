@@ -189,3 +189,13 @@ func (c *JudgedConn) Release() {
 	}
 	c.conn.Release()
 }
+
+// Closing is nil while c's connection stands. Where the end of a statement's context closed it, the channel
+// closes once the driver has sent that statement's cancel and let the connection go. Read it before Release.
+func (c *JudgedConn) Closing() <-chan struct{} {
+	driver := c.conn.Conn().PgConn()
+	if !driver.IsClosed() {
+		return nil
+	}
+	return driver.CleanupDone()
+}
