@@ -2106,8 +2106,9 @@ func TestAReceiptStandsForACICopyWhereTheConsumerSendsIt(t *testing.T) {
 				row.forget(t, rig)
 			}
 			run := &relayRun{sessionID: rig.sessionID, filter: row.began}
-			msg, sent, err := rig.relays.resolveCICopy(testwait.Context(t), run, rig.streamID(t),
+			msg, verdict, err := rig.relays.resolveCICopy(testwait.Context(t), run, rig.streamID(t),
 				bus.SessionMessage{Subject: held.Subject, Data: held.Data, StreamSeq: held.Sequence, StoredAt: held.Time})
+			sent := verdict.action == framePass
 			if err != nil || sent != row.sent {
 				t.Fatalf("the relay sends the copy without its body: %t (%v), want %t", sent, err, row.sent)
 			}
