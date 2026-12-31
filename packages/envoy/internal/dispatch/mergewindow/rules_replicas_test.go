@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -51,12 +54,17 @@ func TestARulesReadBackoffOfOneReplicaKeepsAnotherReplicasDecision(t *testing.T)
 	}
 }
 
-// fixedRules answers rules that require the check required alone, of the Version required.
+// fixedRules answers rules that require the check required alone, of the Version required, and
+// records the rules it read as the production reader does (delivery.RecordBranchRules).
 type fixedRules struct{ required string }
 
 func (f fixedRules) ReadBranchRules(_ context.Context, _, branch string) (mergewindow.GitHubReadinessRules, error) {
 	return mergewindow.GitHubReadinessRules{Ref: branch, Required: []string{f.required},
 		Checks: mergewindow.BranchRules{Read: true, Version: f.required}}, nil
+}
+
+func (fixedRules) RecordBranchRules(ctx context.Context, tx pgx.Tx, repo, branch string, rules mergewindow.GitHubReadinessRules, started time.Time) error {
+	return delivery.RecordBranchRules(ctx, tx, repo, branch, rules, started)
 }
 
 // A decision records the rules it read on the repository's row, where the intake reads which checks

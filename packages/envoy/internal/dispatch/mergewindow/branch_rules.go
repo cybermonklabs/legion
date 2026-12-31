@@ -19,6 +19,14 @@ type BranchRulesReader interface {
 	ReadBranchRules(ctx context.Context, repo, branch string) (GitHubReadinessRules, error)
 }
 
+// BranchRulesRecorder records rules a read of branch answered on repo's row of
+// merge_window_repositories in tx (delivery.RecordBranchRules), against the fence of the latest
+// ruleset wake, which delivery writes too. The evaluator records the rules it reads where its
+// BranchRulesReader is one; where it is not, the row keeps the rules it holds, unread after a wake.
+type BranchRulesRecorder interface {
+	RecordBranchRules(ctx context.Context, tx pgx.Tx, repo, branch string, rules GitHubReadinessRules, started time.Time) error
+}
+
 // UnreadBranchRules is the window's unread fact while the rules of its default branch could not be
 // read.
 func UnreadBranchRules(branch string) string {
@@ -30,7 +38,7 @@ func UnreadBranchRules(branch string) string {
 // before its rules endpoint answers the changed rules. It is a margin chosen well above the lag
 // expected, not a lag GitHub states or one measured: until it has passed, no readiness read stores
 // facts (delivery's storeReadinessSubject), and a record of the rules does not make the
-// repository's rules read (recordBranchRules).
+// repository's rules read (delivery.RecordBranchRules).
 const RulesSettle = 10 * time.Second
 
 // RulesetWakeFenceID is the ruleset id of a repository's ruleset wake in
@@ -186,52 +194,16 @@ func (e *Evaluator) boundRulesFailure(repo string, err error, now time.Time) tim
 	return now.Add(wait)
 }
 
-// recordBranchRules writes rules on repo's row of merge_window_repositories where they differ from
-// the recorded ones. The window judges by the rules it read; the intake reads the row's required
-// checks to know which check runs to journal and which statuses can make a read due. The write is
+// recordBranchRules records rules on repo's row of merge_window_repositories through the reader
+// (BranchRulesRecorder), which judges the read's start against the latest ruleset wake. The write is
 // fenced by the generation of the lease of the pass that read the rules (duty.WriteFenced), so a
-// holder that lost the lease does not replace the rules its successor recorded. A ruleset wake made
-// the row's rules unread (reviews_read); rules whose read started, at started on the database's
-// clock, within RulesSettle of the latest wake keep them unread, since that read may have answered
-// the rules from before the change, however late its answer is written. The write first locks the
-// row, which a ruleset wake holds from before its fence until it commits (writeWindowSource in
-// delivery): the update then reads the fence of a wake it waited for, which a statement that began
-// before that wake committed could not see.
+// holder that lost the lease does not replace the rules its successor recorded.
 func (e *Evaluator) recordBranchRules(ctx context.Context, repo, branch string, rules GitHubReadinessRules, started time.Time) error {
-	if e.Pool == nil {
+	recorder, ok := e.Rules.(BranchRulesRecorder)
+	if e.Pool == nil || !ok {
 		return nil
 	}
-	apps := rules.Checks.CheckApps
-	if apps == nil {
-		apps = map[string][]int64{}
-	}
-	required := rules.Required
-	if required == nil {
-		required = []string{}
-	}
-	reviews := rules.Reviews
 	return duty.WriteFenced(ctx, e.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		// The lock takes the repository's row whatever its default branch: the update's own check of
-		// the branch then runs on a row this write holds.
-		if _, err := tx.Exec(ctx, `select from merge_window_repositories where repo = lower($1)
-			for no key update`, repo); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `
-			with settled as (
-				select not exists (select from merge_window_readiness_policy_fences p
-					where p.repo = lower($1) and p.recorded_at + $11::float8 * interval '1 second' >= $12::timestamptz) as rules_read
-			)
-			update merge_window_repositories set required_checks = $3, required_check_apps = $4::jsonb, merge_queue = $5,
-				required_approving_review_count = $6, require_code_owner_review = $7, require_last_push_approval = $8,
-				required_review_thread_resolution = $9, required_reviewers = $10, reviews_read = settled.rules_read
-			from settled
-			where repo = lower($1) and default_branch = $2
-				and (required_checks, required_check_apps, merge_queue, required_approving_review_count, require_code_owner_review,
-					require_last_push_approval, required_review_thread_resolution, required_reviewers, reviews_read)
-				is distinct from ($3, $4::jsonb, $5, $6, $7, $8, $9, $10, settled.rules_read)`,
-			repo, branch, required, apps, rules.Checks.MergeQueue, reviews.Approvals, reviews.CodeOwners,
-			reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, RulesSettle.Seconds(), started)
-		return err
+		return recorder.RecordBranchRules(ctx, tx, repo, branch, rules, started)
 	})
 }
