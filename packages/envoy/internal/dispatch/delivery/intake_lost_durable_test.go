@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -23,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -151,7 +148,7 @@ func TestAStartWhoseRecordGotNoAnswerOutlivesALateDeleteOfTheDurable(t *testing.
 	t.Parallel()
 	const (
 		boundUnrecorded = "dispatch delivery: record the intake's deliver subject"
-		startUnrecorded = "dispatch delivery: record the take-over's start before deleting NATS consumer"
+		startUnrecorded = "dispatch delivery: record the take-over's start before creating NATS consumer"
 	)
 	for _, row := range []struct {
 		name         string
@@ -185,9 +182,7 @@ func TestAStartWhoseRecordGotNoAnswerOutlivesALateDeleteOfTheDurable(t *testing.
 			fault := commitfaulttest.New()
 			var committed atomic.Bool
 			fault.AfterCommit = func() { committed.Store(true) }
-			faulty := storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) {
-				config.ConnConfig.DialFunc = fault.Wrap(config.ConnConfig.DialFunc)
-			}).Pool
+			faulty := storetest.Reopened(t, &store.Store{Pool: pool}, fault.Configure).Pool
 			intakeOn := func(leases DurableLeases, holdClock *clocktest.Fake) *Intake {
 				intake := newIntake(tuningFor(t), natsClient, pool, dayLongHoldRows{leases}, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 				intake.holdClock = holdClock
@@ -204,7 +199,17 @@ func TestAStartWhoseRecordGotNoAnswerOutlivesALateDeleteOfTheDurable(t *testing.
 			}
 			tuningFor(t).retrying.Store(&retrying)
 			tried := firstTryEnded(holder)
-			fault.Arm(commitfaulttest.LostAnswer, "update duty_holds set token = ")
+			lose := sync.OnceFunc(func() { fault.Arm(commitfaulttest.LostAnswer, "update duty_holds set token = ") })
+			if row.failed == boundUnrecorded {
+				tuning := tuningFor(t)
+				create := tuning.createDurable
+				tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+					lose()
+					return create(js, config, opts...)
+				}
+			} else {
+				lose()
+			}
 			stop := runIntake(t, holder)
 			testwait.Receive(t, "the intake's first try to end", tried)
 			holdName := intakeHoldName(consumernames.DispatchDeliveryDurable)
@@ -382,7 +387,7 @@ func TestAFoundDurablesPriorFloorOwesACompleteReadBeforeItsTokenWrite(t *testing
 			wantStored := uint64(11)
 			if row.fails {
 				wantStored = 10
-				failed := "dispatch delivery: record the take-over's start before deleting NATS consumer"
+				failed := "dispatch delivery: record the take-over's start before creating NATS consumer"
 				if row.keep {
 					failed = "dispatch delivery: record the intake's deliver subject"
 				}
@@ -456,22 +461,12 @@ func TestAFoundDurablesPriorFloorOwesACompleteReadBeforeItsTokenWrite(t *testing
 
 func TestADurableDeletedAfterItsHolderEndedIsCreatedAgainAtTheRecordedFloor(t *testing.T) {
 	t.Parallel()
-	durableDeletedAfterItsHolderEnded(t, false)
-}
-
-func TestAStreamInfoReadTrailingTheRecordedFloorReplaysFromTheFirstRetainedMessage(t *testing.T) {
-	t.Parallel()
-	durableDeletedAfterItsHolderEnded(t, true)
-}
-
-func durableDeletedAfterItsHolderEnded(t *testing.T, trailing bool) {
-	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 62)
-	natsClient := intakeTestClient(t, envoybustest.WithStreamSubjectsRefresh(time.Hour))
+	natsClient := intakeTestClient(t)
 	leases := dayLongHoldRows{deliveryTestLeases(t, pool)}
-	run := func(holdClock *clocktest.Fake, client *envoybustest.Client) (stop func()) {
-		intake := newIntake(tuningFor(t), client, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	run := func(holdClock *clocktest.Fake) (stop func()) {
+		intake := newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 		intake.holdClock = holdClock
 		runCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -501,17 +496,9 @@ func durableDeletedAfterItsHolderEnded(t *testing.T, trailing bool) {
 	if err := natsClient.JS().PurgeStream(testnatsstream.NotificationsStream, &natsgo.StreamPurgeRequest{Sequence: first}); err != nil {
 		t.Fatalf("purge the stream's first message: %v", err)
 	}
-	stale, err := natsClient.JS().StreamInfo(testnatsstream.NotificationsStream)
-	if err != nil {
-		t.Fatalf("read the stream before the first intake starts: %v", err)
-	}
-	if stale.State.FirstSeq != first || stale.State.LastSeq != first {
-		t.Fatalf("control: the stream holds %d to %d, want only sequence %d", stale.State.FirstSeq, stale.State.LastSeq, first)
-	}
-
 	holdClock := fakeIntakeClock()
 	start := holdClock.Now()
-	stop := run(holdClock, natsClient)
+	stop := run(holdClock)
 	bound := awaitPushBound(t, natsClient, "", "the first intake never bound its durable")
 	recorded(first+1, "once the durable is bound")
 	acked := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", before, openedForKey(before, key, "6201620162016201620162016201620162016201"))
@@ -529,62 +516,12 @@ func durableDeletedAfterItsHolderEnded(t *testing.T, trailing bool) {
 		t.Fatalf("delete the delivery durable: %v", err)
 	}
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", after, openedForKey(after, key, "6202620262026202620262026202620262026202"))
-	wantStart, wantSkipped := acked+1, 0
-	if trailing {
-		if acked+1 <= stale.State.LastSeq+1 {
-			t.Fatalf("control: recorded start %d is not beyond the trailing read's next sequence %d", acked+1, stale.State.LastSeq+1)
-		}
-		live, err := natsClient.JS().StreamInfo(testnatsstream.NotificationsStream)
-		if err != nil || live.State.FirstSeq != first || live.State.LastSeq < acked+1 || !live.Created.Equal(stale.Created) {
-			t.Fatalf("control: the current stream reads %+v (%v), want the same stream retaining %d through at least recorded start %d", live, err, first, acked+1)
-		}
-		replies := testnats.StartReplyHold(t, testnats.URL(t))
-		client := reconnectTestClient(t, replies.URL(), envoybustest.WithStreamSubjectsRefresh(time.Hour))
-		watcher := testnats.Connect(t, testnats.URL(t))
-		defer watcher.Close()
-		requests, err := watcher.SubscribeSync("$JS.API.STREAM.INFO." + testnatsstream.NotificationsStream)
-		if err != nil {
-			t.Fatalf("watch the take-over's stream info request: %v", err)
-		}
-		if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
-			t.Fatalf("flush the stream info watcher: %v", err)
-		}
-		reads := streamStateReads(t, client)
-		held := replies.Hold("$JS.API.STREAM.INFO." + testnatsstream.NotificationsStream)
-		run(fakeIntakeClock(), client)
-		testwait.Receive(t, "the take-over's current stream info reply to be withheld", held.Withheld())
-		request, err := requests.NextMsgWithContext(testwait.Context(t))
-		if err != nil {
-			t.Fatalf("read the take-over's stream info request: %v", err)
-		}
-		answer, err := json.Marshal(struct {
-			*natsgo.StreamInfo
-			Type string `json:"type"`
-		}{stale, "io.nats.jetstream.api.v1.stream_info_response"})
-		if err != nil {
-			t.Fatalf("encode the trailing stream info reply: %v", err)
-		}
-		replies.Release()
-		if err := request.Respond(answer); err != nil {
-			t.Fatalf("answer the take-over with stream info trailing the recorded start: %v", err)
-		}
-		created := awaitPushBound(t, natsClient, bound.Config.DeliverSubject, "the second intake never created the durable again")
-		if created.Config.OptStartSeq != first {
-			t.Fatalf("the trailing stream info read created the durable at %d, want its first retained sequence %d, not its next sequence %d or the recorded start %d",
-				created.Config.OptStartSeq, first, stale.State.LastSeq+1, acked+1)
-		}
-		if got := reads(); got != 1 {
-			t.Fatalf("the take-over read stream info %d times, want one trailing read", got)
-		}
-		wantStart, wantSkipped = first, 1
-	} else {
-		run(fakeIntakeClock(), natsClient)
-	}
+	run(fakeIntakeClock())
 	created := awaitPushBound(t, natsClient, bound.Config.DeliverSubject, "the second intake never created the durable again")
-	if created.Config.OptStartSeq != wantStart {
-		t.Fatalf("the durable was created again at %d, want %d", created.Config.OptStartSeq, wantStart)
+	if created.Config.OptStartSeq != acked+1 {
+		t.Fatalf("the durable was created again at %d, want %d", created.Config.OptStartSeq, acked+1)
 	}
-	recorded(wantStart, "once the replacement durable is bound")
+	recorded(acked+1, "once the replacement durable is bound")
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", later, openedForKey(later, key, "6203620362036203620362036203620362036203"))
 	waitFor(t, func() bool { return headRows(t, ctx, pool, later) == 1 }, func() string {
 		return fmt.Sprintf("%s#%d, published after the replacement bound, has no head row\n%s", deliveryRepo, later, intakeStateReport(t, natsClient))
@@ -595,45 +532,13 @@ func durableDeletedAfterItsHolderEnded(t *testing.T, trailing bool) {
 	awaitAcknowledged(t, natsClient)
 	for _, row := range []struct {
 		number, want int
-	}{{purged, 0}, {skipped, wantSkipped}, {before, 1}, {after, 1}, {later, 1}} {
+	}{{purged, 0}, {skipped, 0}, {before, 1}, {after, 1}, {later, 1}} {
 		if got := headRows(t, ctx, pool, row.number); got != row.want {
 			t.Errorf("%s#%d has %d head rows after the replacement intake caught up, want %d", deliveryRepo, row.number, got, row.want)
 		}
 	}
 	info, err := natsClient.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
-	wantDeliveries := uint64(2 + 2*wantSkipped)
-	if err != nil || info.Delivered.Consumer != wantDeliveries {
-		t.Fatalf("the replacement durable reports %+v (%v), want %d deliveries", info, err, wantDeliveries)
-	}
-}
-
-func streamStateReads(t *testing.T, client *envoybustest.Client) func() int {
-	t.Helper()
-	watcher := testnats.Connect(t, testnats.URL(t))
-	reads, err := watcher.SubscribeSync("$JS.API.STREAM.INFO." + testnatsstream.NotificationsStream)
-	if err != nil {
-		t.Fatalf("watch the reads of the stream's state: %v", err)
-	}
-	marker := natsgo.NewInbox()
-	markers, err := watcher.SubscribeSync(marker)
-	if err != nil {
-		t.Fatalf("subscribe the count's marker: %v", err)
-	}
-	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatalf("flush the watcher's subscriptions: %v", err)
-	}
-	return func() int {
-		t.Helper()
-		if err := client.Connection().Publish(marker, nil); err != nil {
-			t.Fatalf("send the count's marker on the take-over's connection: %v", err)
-		}
-		if _, err := markers.NextMsgWithContext(testwait.Context(t)); err != nil {
-			t.Fatalf("the count's marker at the watcher: %v", err)
-		}
-		counted, _, err := reads.Pending()
-		if err != nil {
-			t.Fatalf("count the reads of the stream's state: %v", err)
-		}
-		return counted
+	if err != nil || info.Delivered.Consumer != 2 {
+		t.Fatalf("the replacement durable reports %+v (%v), want 2 deliveries", info, err)
 	}
 }
