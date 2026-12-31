@@ -10,7 +10,8 @@ body: |-
   unchanged head the daemon opens the imported worktree again, and at a new head it makes the
   merger a copy of its own at that head. A head with an ordinary commit that nobody reviewed, a
   pull request with no producer's report, or a producer whose pass is stale, still gets `409`.
-  A merger that a plan names, and not the import, keeps the rules of an ordinary task.
+  A merger that a plan names, and not the import, keeps the rules of an ordinary task, also when
+  its name starts with `converted-`: the import names a converted task `converted-` and a UUID.
 time: 2026-12-31T06:10:10Z
 custom:
   Issue: INFRA-4843
