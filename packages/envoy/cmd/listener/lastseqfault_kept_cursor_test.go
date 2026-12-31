@@ -175,11 +175,6 @@ const keptCursorNoControl = "no read of the second walk met the fault, so markDr
 	"which roleKeepLaneCursor.write's PublishCursorAt names), the " +
 	"first walk's, so the cursor did not go back behind an earlier copy's Kept for the planted reader to act on"
 
-const keptCursorLedgerNoControl = "no read of the second walk met the fault, so markDrained had nothing to act on, " +
-	"and the second walk passed over the copies the first walk forwarded, which the delivery ledger holds as delivered " +
-	"(keptRoleForwardAttempt), and forwarded the copies the first walk left, since only forwards count toward its drain bound, " +
-	"so the cursor ended at the lane's last copy and the walk after the fault found no copy past it for the planted reader to hand past"
-
 var keptCursorExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
 	lastseqfault.AfterLanding: {
 		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.BeforeReads, Variant: lastseqfault.PlantedSuccess}: {Harms: []string{"skipped"}},
@@ -191,7 +186,7 @@ var keptCursorExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfaul
 	lastseqfault.BeforeLanding: {
 		{Fault: lastseqfault.LeaderCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}: {Harms: []string{"skipped"}},
 		{Fault: lastseqfault.EveryCopy, Placement: lastseqfault.AfterReads, Variant: lastseqfault.PlantedSuccess}:  {Harms: []string{"skipped"}},
-		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}:                                       {None: keptCursorLedgerNoControl},
+		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}:                                       {Harms: []string{"skipped"}},
 	},
 }
 
