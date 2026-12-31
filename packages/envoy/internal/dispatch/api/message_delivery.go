@@ -607,9 +607,7 @@ func finishPendingMessageDelivery(
 		return fmt.Errorf("encode target delivery frame: %w", err)
 	}
 	if message.IssueKey != nil {
-		if pending.project, _, err = core.IssueProject(ctx, tx, *message.IssueKey); err != nil {
-			return fmt.Errorf("read the project of the message's issue %s: %w", *message.IssueKey, err)
-		}
+		pending.project, _ = contracts.IssueProject(*message.IssueKey)
 	}
 	pending.frame, pending.message = frame, message
 	return tx.Commit(ctx)
