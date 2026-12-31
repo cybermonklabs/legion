@@ -21,26 +21,45 @@ func passedStagingCommit() ([]mergewindow.CheckRun, []mergewindow.CommitStatus) 
 }
 
 // A group that the GitHub tester passed in land mode merges when each required check of the rules
-// the bot judged with passed at the staging commit, from each App the rules take it from. A
-// required check missing or failed there, or passed only by another App, merges nothing.
+// the bot judged with passed at the staging commit, from each App the rules take it from, and at
+// least one of them ended with success (spec R21): neutral and skipped pass. A required check
+// missing, failed or still running there, or passed only by another App, merges nothing, and so
+// does a commit where no required check ended with success.
 func TestMergeBotLandsAGroupTheGitHubTesterPassed(t *testing.T) {
 	const otherApp int64 = 99
+	type commit struct {
+		runs     []mergewindow.CheckRun
+		statuses []mergewindow.CommitStatus
+	}
 	for _, row := range []struct {
 		name   string
-		plant  func(runs []mergewindow.CheckRun) []mergewindow.CheckRun
+		plant  func(c *commit)
 		failed string
 	}{
 		{name: "every_required_check_passed"},
-		{name: "a_required_check_missing", failed: "pr-title", plant: func(runs []mergewindow.CheckRun) []mergewindow.CheckRun {
-			return slices.DeleteFunc(runs, func(run mergewindow.CheckRun) bool { return run.Name == "pr-title" })
+		{name: "a_required_check_skipped_or_neutral", plant: func(c *commit) {
+			c.runs[1].Conclusion = "skipped"
+			c.runs = append(c.runs, mergewindow.CheckRun{Name: "legion-verdict", App: otherApp, Conclusion: "neutral"})
 		}},
-		{name: "a_required_check_failed", failed: mergebot.CIOKCheck, plant: func(runs []mergewindow.CheckRun) []mergewindow.CheckRun {
-			runs[0].Conclusion, runs[0].Failed = "failure", true
-			return runs
+		{name: "a_required_check_missing", failed: "pr-title", plant: func(c *commit) {
+			c.runs = slices.DeleteFunc(c.runs, func(run mergewindow.CheckRun) bool { return run.Name == "pr-title" })
 		}},
-		{name: "a_pass_from_another_app", failed: mergebot.CIOKCheck, plant: func(runs []mergewindow.CheckRun) []mergewindow.CheckRun {
-			runs[0].App = otherApp
-			return runs
+		{name: "a_required_check_failed", failed: mergebot.CIOKCheck, plant: func(c *commit) {
+			c.runs[0].Conclusion, c.runs[0].Failed = "failure", true
+		}},
+		{name: "a_required_check_running", failed: "pr-title", plant: func(c *commit) {
+			c.runs[1].Conclusion, c.runs[1].Running = "", true
+		}},
+		{name: "a_pass_from_another_app", failed: mergebot.CIOKCheck, plant: func(c *commit) {
+			c.runs[0].App = otherApp
+		}},
+		{name: "a_status_pending", failed: "legion-verdict", plant: func(c *commit) {
+			c.statuses[0].State = "pending"
+		}},
+		{name: "no_required_check_ended_with_success", failed: "success", plant: func(c *commit) {
+			c.runs[0].Conclusion, c.runs[1].Conclusion = "skipped", "neutral"
+			c.runs = append(c.runs, mergewindow.CheckRun{Name: "legion-verdict", App: otherApp, Conclusion: "neutral"})
+			c.statuses = nil
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -48,12 +67,13 @@ func TestMergeBotLandsAGroupTheGitHubTesterPassed(t *testing.T) {
 			g := wireLandingGitHub(r)
 			r.b.Modes[stagingRepo] = mergebot.ModeLand
 			r.b.NewStagingTester = mergebot.TesterGitHub
-			runs, statuses := passedStagingCommit()
+			var at commit
+			at.runs, at.statuses = passedStagingCommit()
 			if row.plant != nil {
-				runs = row.plant(runs)
+				row.plant(&at)
 			}
-			g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": runs}
-			g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
+			g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": at.runs}
+			g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": at.statuses}
 			for range 3 {
 				r.step(t)
 			}
