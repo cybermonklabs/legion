@@ -30,10 +30,12 @@ It refuses a run when either `/healthz` read names another commit, when an answe
 `--mark` is repeatable.
 The gate refuses when no query of the change's side shows a mark at work, or when a query of the main side does.
 A mode without a mark needs `--no-mark REASON`, which the gate prints and its record keeps.
-Where no header turns the change on, build two servers, one without and one with the change, each stamped with its own commit (`-ldflags "-X main.buildCommit=<commit>"`; without it `/healthz` names no commit), over one copy of production's database.
+Where no header turns the change on, build two servers, one without and one with the change, each stamped with its own commit (`-ldflags "-X main.buildCommit=<commit>"`; without it `/healthz` names no commit).
+Run them one at a time over one copy of production's database, the one without the change first: a server migrates the database when it starts, and the change may hold a migration that the other side must not read.
+Start each with production's embedder settings, with `DISPATCH_NATS_DISABLED=1`, and without production's GitHub App key (`DISPATCH_APP_PEM_B64`) and push key (`DISPATCH_PUSH_VAPID_KEY`), so that it writes nothing to GitHub and pushes nothing to people's devices.
 Make one run of each mode on each server with `--commit` and a `--bearer-file` that holds a token of the copy; without it the searches go through `dispatch proxy` to `DISPATCH_URL`.
 `DISPATCH_URL` stays production, because the gate reads the set, the grades and the item texts there, so the copy keeps production's item ids.
-Give the gate a `--mark` for what the change shows in the records, or `--no-mark`; a mode without a mark needs two sides with different `pipeline_version` values, which builds of different commits give.
+Give the gate `--commit` with the commit of the change's build, and a `--mark` for what the change shows in the records, or `--no-mark`; a mode without a mark needs two sides with different `pipeline_version` values, which builds of different commits give.
 
 The gate prints the records found on each side in each mode, and the time between the runs.
 The gate removes from both sides each item created after the first run began and each deleted item (`deleted_at`, or a read that answers 410).
