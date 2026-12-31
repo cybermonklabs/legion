@@ -185,6 +185,7 @@ export function ProjectAccessPanel({
   const transferSection = useRef<HTMLElement>(null);
   const peopleHeading = useRef<HTMLHeadingElement>(null);
   const removing = useRef<HTMLButtonElement>(null);
+  const [askingPublic, setAskingPublic] = useState(false);
   const [newOwner, setNewOwner] = useState<string>();
   const [openList, setOpenList] = useState<"people" | "owner">();
   const [pickedHere, setPickedHere] = useState<readonly string[]>([]);
@@ -309,12 +310,11 @@ export function ProjectAccessPanel({
             <Switch
               aria-disabled={busy || undefined}
               checked={isPrivate}
-              data-acts-at-once=""
               label="Private project"
               onCheckedChange={() => {
-                if (!busy) {
-                  submit({ kind: "visibility", visibility: isPrivate ? "public" : "private" });
-                }
+                if (busy) return;
+                if (isPrivate) setAskingPublic(true);
+                else submit({ kind: "visibility", visibility: "private" });
               }}
             />
           ) : null}
@@ -435,6 +435,19 @@ export function ProjectAccessPanel({
             without={record.owner}
           />
         </section>
+      ) : null}
+      {askingPublic && canEdit ? (
+        <ConfirmDialog
+          body="Everybody can then read it."
+          confirmLabel="Make public"
+          focusFirst="cancel"
+          onCancel={() => setAskingPublic(false)}
+          onConfirm={() => {
+            submit({ kind: "visibility", visibility: "public" });
+            setAskingPublic(false);
+          }}
+          title={`Make ${project} public?`}
+        />
       ) : null}
       {newOwner === undefined || !canEdit ? null : (
         <ConfirmDialog

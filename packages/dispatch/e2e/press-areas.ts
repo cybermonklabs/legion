@@ -29,7 +29,7 @@ export function readPresses(controls: Locator, knownCover?: string): Promise<Pre
       }
       return { bottom, left, right, top };
     };
-    const pressOf = (control: Element): Area => {
+    const wholePress = (control: Element): Area => {
       const face = control.getBoundingClientRect();
       let { bottom, left, right, top } = face;
       for (const side of ["::before", "::after"]) {
@@ -45,8 +45,9 @@ export function readPresses(controls: Locator, knownCover?: string): Promise<Pre
         top = Math.min(top, y - down / 2);
         bottom = Math.max(bottom, y + down / 2);
       }
-      return shown({ bottom, left, right, top }, control);
+      return { bottom, left, right, top };
     };
+    const pressOf = (control: Element) => shown(wholePress(control), control);
     const over = (one: Area, other: Area): Area | null => {
       const onlyRead = other.right - other.left <= 1 || other.bottom - other.top <= 1;
       const both = {
@@ -79,7 +80,8 @@ export function readPresses(controls: Locator, knownCover?: string): Promise<Pre
       (element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 40);
 
     return all.filter(drawn).map((control) => {
-      control.style.scrollMarginInline = "2px";
+      const beside = control.getBoundingClientRect().left - wholePress(control).left;
+      control.style.scrollMarginInline = `${beside + 2}px`;
       control.scrollIntoView({ behavior: "instant", block: "center", inline: "end" });
       control.style.scrollMarginInline = "";
       const area = pressOf(control);
