@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // beside answers another listener on c's bus, with its own stores and locks, that takes c's tokens.
@@ -512,6 +514,68 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 				requireFrames(t, c.standIn.receive(t, 1), stored)
 			}
 		})
+	}
+}
+
+// TestARegistrationHeldBehindAnEdgesPassIsSentAgain: acme/two leaves PRIV and is INFRA's now. An edge
+// listener's pass has removed the topic from a session of PRIV. The session registers with INFRA as well
+// and does not ask for the topic, so it stores its row without it, and is about to write its record. The
+// pass stores the topic again. The registration then answers a 503 that it may retry, since its record
+// is of a row that has changed since, and its retry records the topic.
+func TestARegistrationHeldBehindAnEdgesPassIsSentAgain(t *testing.T) {
+	t.Parallel()
+	c, _ := newClaimCase(t, true)
+	c.rig.repositories.serve("INFRA", "PRIV")
+	var armed, started, reached atomic.Bool
+	atRecord, held := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	ended := make(chan *httptest.ResponseRecorder, 1)
+	register := func() *httptest.ResponseRecorder {
+		return c.rig.subscribe(t, c.token("INFRA", "PRIV"), accessSession, c.topics("INFRA", "PRIV")...)
+	}
+	records := &bucketWriteProbe{beforeSend: func(_, key string) error {
+		if key == accessSession && started.Load() && reached.CompareAndSwap(false, true) {
+			close(atRecord)
+			<-held
+		}
+		return nil
+	}}
+	rows := &bucketWriteProbe{after: func(write observedBucketWrite) {
+		if write.key != accessSession || !armed.Load() || !started.CompareAndSwap(false, true) {
+			return
+		}
+		go func() { ended <- register() }()
+		testwait.Receive(t, "the registration with INFRA to reach the write of its record", atRecord)
+	}}
+	c.openBuckets(t, rows.wrap, func(kv bus.KeyValue) bus.KeyValue { return kv }, records.wrap)
+	waitForRegistry(t, c.rig.deps.registry)
+	waitForSessions(t, c.rig.deps.sessions)
+	c.rig.tick(t)
+	c.register(t, http.StatusOK, c.token("PRIV"), append(c.topics("PRIV"), edgeRowTwo)...)
+	c.rig.repositories.answer("PRIV", "acme/pub")
+	c.rig.repositories.answer("INFRA", "acme/priv", "acme/two")
+	c.rig.tick(t)
+
+	armed.Store(true)
+	c.rig.tick(t)
+	if !reached.Load() {
+		t.Fatal("UNKNOWN: the registration with INFRA did not reach the write of its record during the pass")
+	}
+	if topics := bucketInterestRow(t, c.rig.harness.client, accessSession).Topics; !slices.Contains(topics, edgeRowTwo) {
+		t.Fatalf("the session follows %v after the pass, want %s among them", topics, edgeRowTwo)
+	}
+
+	release()
+	first := testwait.Receive(t, "the registration with INFRA to end", ended)
+	requireStatus(t, first, http.StatusServiceUnavailable, "the registration with INFRA")
+	if after := first.Header().Get("Retry-After"); after != "1" || !strings.Contains(first.Body.String(), listenerwire.CodeAnswerUnrecorded) {
+		t.Errorf("the registration with INFRA is answered %s with Retry-After %q, want %s with Retry-After 1", first.Body.String(), after, listenerwire.CodeAnswerUnrecorded)
+	}
+	requireStatus(t, register(), http.StatusOK, "the retry of the registration with INFRA")
+	record, found, err := c.rig.deps.known.Read(testwait.Context(t), accessSession)
+	if err != nil || !found || !slices.Contains(record.Topics, edgeRowTwo) {
+		t.Errorf("the known-session record holds topics %v after the retry (found %t, %v), want %s among them", record.Topics, found, err, edgeRowTwo)
 	}
 }
 
