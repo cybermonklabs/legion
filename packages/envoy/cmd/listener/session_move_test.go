@@ -464,8 +464,9 @@ func TestADeliveryGoesOnOverANewConnectionWhileTheSideIsNotKnown(t *testing.T) {
 	t.Parallel()
 	const session = "ses_connection_made_again"
 	whileTheSideIsNotKnown(t, func(t *testing.T, begin func(*moveRecords, string)) {
-		calls := testnats.StartProxy(t, testnats.URL(t))
-		rig := newRelayRigUnownedOn(t, relayRigClient(t, testnats.URL(t)), calls.URL(), relayPauseFirst, relayPauseMax)
+		straight := testnats.URL(t)
+		calls := testnats.StartProxy(t, straight)
+		rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, straight), straight, calls.URL(), nil, nil), calls.URL(), relayPauseFirst, relayPauseMax, nil)
 		records := followMoves(t, rig.sessionConsumerRig)
 		rig.relays.setOwned(true)
 		standIn := startSessionStandIn(t, testnats.URL(t), session, answerDone)
