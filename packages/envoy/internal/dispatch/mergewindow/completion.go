@@ -979,6 +979,13 @@ func (w *window) mayHoldOnceUndrafted(q int) bool {
 	return p.Draft && p.stateUnread() && w.unreadLayer[q].Unread != "" && w.mayLandOnDefault(q)
 }
 
+func (w *window) ownQueueFact(i int, inputs []replayFact) int {
+	if !w.onItsWayIn(i) {
+		return -1
+	}
+	return slices.IndexFunc(inputs, func(f replayFact) bool { return f.key.kind == replayQueue && slices.Contains(f.members, i) })
+}
+
 func (w *window) ownFact(x completionIndex, i int, f replayFact) bool {
 	if f.key.kind == replayConflict {
 		return true
@@ -1095,6 +1102,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				subjectFacts.add(fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack], p.Number)
 			}
 			n := w.prs[i].Number
+			own := w.ownQueueFact(i, inputs)
 			verdictIn := func(world replayWorld) (judgement, bool) {
 				pos := slices.IndexFunc(world.heads, func(j headJudgement) bool { return j.head == h.head })
 				if pos < 0 {
@@ -1106,12 +1114,18 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 					return judgement{}, false
 				}
 				verdict := wh.judged[j]
+				if own >= 0 && verdict.kind == WaitsForCap {
+					verdict = judgement{kind: Free}
+				}
 				if len(subjectFacts.names) > 0 && (verdict.kind == Free || verdict.kind == ConflictsWithBase) {
 					verdict = judgement{kind: NotJudged, unread: subjectFacts, subjectUnread: true}
 				}
 				return verdict, true
 			}
 			worlds := w.staleStackWorlds(i, inputs, stale, worlds, verdictIn)
+			if own >= 0 {
+				worlds = slices.DeleteFunc(slices.Clone(worlds), func(world replayWorld) bool { return world.choices[own] != 0 })
+			}
 			var classes [maxCompletionWorlds]VerdictKind
 			var held, named [maxCompletionWorlds][]int
 			var first judgement

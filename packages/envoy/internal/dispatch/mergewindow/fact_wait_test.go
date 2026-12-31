@@ -973,6 +973,7 @@ func newUnreadStackRig(t *testing.T) *unreadStackRig {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Clock = clocktest.New(h.Clock.Now().UTC().Truncate(time.Microsecond))
 	h.Evaluator.Clock = h.Clock
+	h.ReadOnClock()
 	h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
 	h.Evaluator.QueueCaps = mergewindow.QueueCaps{mergewindowtest.Repo: 2}
 	base := h.Origin.SHA("main")
