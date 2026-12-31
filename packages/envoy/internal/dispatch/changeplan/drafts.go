@@ -69,7 +69,7 @@ func (p *planner) readTexts() error {
 func (p *planner) noteUnplanned(asked intent) error {
 	var missing []string
 	for _, operation := range operations {
-		if !asked.strongly[operation.id] || slices.ContainsFunc(operation.rows, func(row string) bool { return p.planned[row] }) || operation.change == "" {
+		if !asked.strongly[operation.id] && !p.heard[operation.id] || slices.ContainsFunc(operation.rows, func(row string) bool { return p.planned[row] }) || operation.change == "" {
 			continue
 		}
 		if operation.id == "status" && len(p.created) != 0 {

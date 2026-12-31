@@ -237,6 +237,7 @@ func TestAPlanNamesEachRequestedChangeItHasNoRowFor(t *testing.T) {
 		titles  string
 		scores  map[string]float64
 		choices map[string]string
+		shares  map[string]float64
 		want    string
 	}{
 		"a block it is not sure of": {
@@ -249,6 +250,14 @@ func TestAPlanNamesEachRequestedChangeItHasNoRowFor(t *testing.T) {
 		},
 		"a change it hardly heard": {
 			scores: map[string]float64{"op:block": 1, "wait:DEMO-1:DEMO-2": 0.95, "op:priority": 0.6},
+		},
+		"a change it heard and found no value for": {
+			scores:  map[string]float64{"op:block": 1, "wait:DEMO-1:DEMO-2": 0.95, "op:priority": 0.6, "itself:DEMO-1": 1},
+			choices: map[string]string{"priority:DEMO-1": "1"}, shares: map[string]float64{"priority:DEMO-1": 0.4},
+			want: "Left out: I found nothing to change for the priority",
+		},
+		"a change it heard and was sure to keep as it is": {
+			scores: map[string]float64{"op:block": 1, "wait:DEMO-1:DEMO-2": 0.95, "op:priority": 0.6, "itself:DEMO-1": 1},
 		},
 		"the status of a new issue": {
 			words:  "DEMO-1, DEMO-2 and DEMO-3, and file a new one that is in progress",
@@ -263,7 +272,7 @@ func TestAPlanNamesEachRequestedChangeItHasNoRowFor(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var notes, left []string
-			source := scripted{issues: issues, titles: tc.titles, scores: tc.scores, choices: tc.choices, notes: &notes}
+			source := scripted{issues: issues, titles: tc.titles, scores: tc.scores, choices: tc.choices, shares: tc.shares, notes: &notes}
 			words := tc.words
 			if words == "" {
 				words = "DEMO-1, DEMO-2 and DEMO-3"

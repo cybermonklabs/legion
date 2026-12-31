@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -168,6 +169,7 @@ func (p *planner) fieldValues(asked intent) error {
 			return err
 		}
 	}
+	p.heard = leanings(found)
 	written := p.inWritingOrder(found)
 	if err := p.statusRows(found, written, func(from, _ string) bool { return from == "done" }); err != nil {
 		return err
@@ -188,6 +190,28 @@ func (p *planner) fieldValues(asked intent) error {
 		}
 	}
 	return p.statusRows(found, written, func(_, to string) bool { return to == "done" })
+}
+
+var valueFields = map[string]string{"status": "status", "priority": "priority", "assignee": "assignee", "due": "due", "parent": "parent",
+	"title": "title", "add": "label_add", "remove": "label_remove", "release": "release", "claim": "claim"}
+
+func leanings(found answers) map[string]bool {
+	heard := map[string]bool{}
+	for id, answer := range found {
+		field, rest, _ := strings.Cut(id, ":")
+		key, _, _ := strings.Cut(rest, ":")
+		operation, valued := valueFields[field]
+		if !valued || onlyNamed(found, key) {
+			continue
+		}
+		switch field {
+		case "add", "remove", "release", "claim":
+			heard[operation] = heard[operation] || answer.Noul > perhaps
+		default:
+			heard[operation] = heard[operation] || answer.Choice != unchanged || answer.Confidence <= likely
+		}
+	}
+	return heard
 }
 
 func (p *planner) rolesDiffer(asked intent) bool {

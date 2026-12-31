@@ -226,6 +226,7 @@ type planner struct {
 	said      string
 	beside    bool
 	planned   map[string]bool
+	heard     map[string]bool
 	waits     map[string][]string
 	freed     map[string][]string
 	latest    []string
