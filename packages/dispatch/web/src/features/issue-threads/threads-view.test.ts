@@ -1,13 +1,20 @@
 import { expect, test } from "bun:test";
 import type { AskThreadPage } from "@legion/contracts";
 
-import type { MyReplyThreadRow } from "../../api/types";
+import type { HandoffSummary, MyReplyThreadRow } from "../../api/types";
 import { rowId, rowLastActivityAt } from "../inbox/list-row";
 import asksThreadBody from "../issue-page/threads/fixtures/asks-thread.json";
+import { type HandoffRow, type ThreadsRow, threadsRowId } from "./handoff-rows";
 import { issueAskRow } from "./issue-thread-rows";
 import { shownThreads, type ThreadsView, threadsSearch, threadsViewOf } from "./threads-view";
 
-const ISSUE = { key: "CORE-1", title: "Threads of one issue" };
+const ISSUE = {
+  key: "CORE-1",
+  priority: null,
+  priority_from: null,
+  resolved_priority: null,
+  title: "Threads of one issue",
+};
 const ASKS = (asksThreadBody as unknown as AskThreadPage).threads ?? [];
 const VIEW: ThreadsView = { filters: {}, q: "", section: "all", sort: "newest" };
 
@@ -50,10 +57,14 @@ const ROWS = [
 
 const CLOSED = new Set([rowId(ROWS[1]), rowId(ROWS[3])]);
 
-function ids(view: ThreadsView): string[] {
-  return shownThreads(ROWS, view, "alice", (row) => CLOSED.has(rowId(row)), rowLastActivityAt).map(
-    rowId
-  );
+function ids(view: ThreadsView, rows: readonly ThreadsRow[] = ROWS): string[] {
+  return shownThreads(
+    rows,
+    view,
+    "alice",
+    (row) => row.kind === "handoff" || CLOSED.has(rowId(row)),
+    rowLastActivityAt
+  ).map(threadsRowId);
 }
 
 test("the address holds the search, the section, the order and each filter, and the defaults leave it", () => {
@@ -131,7 +142,7 @@ test("Urgency sort puts the thread written in last first among asks of one urgen
     "alice",
     () => false,
     (row) => at.get(rowId(row)) ?? ""
-  ).map(rowId);
+  ).map(threadsRowId);
 
   expect(sorted).toEqual([rowId(rows[1]), rowId(rows[0])]);
 });
@@ -151,9 +162,56 @@ test("a row whose own record is known is filtered, counted as closed and sorted 
       (one) => one.kind === "ask" && one.ask.state !== "open",
       rowLastActivityAt,
       (one) => facts.get(rowId(one)) ?? one
-    ).map(rowId);
+    ).map(threadsRowId);
 
   expect(shown({ ...VIEW, filters: { urgency: ["blocking"] } })).toEqual([rowId(row)]);
   expect(shown({ ...VIEW, filters: { state: ["closed"] } })).toEqual([rowId(row)]);
   expect(shown({ ...VIEW, sort: "urgency" })).toEqual([rowId(row), rowId(ROWS[0])]);
+});
+
+test("a handoff shows under no Type or Urgency filter, counts as Closed, is found by its words, and follows the posts in a sort", () => {
+  const handoff: HandoffSummary = {
+    author: { id: "e2e-implementer", kind: "session", origin: { session_title: "Implementer" } },
+    created_at: "2026-11-26T12:00:00Z",
+    id: "handoff-1",
+    issue_key: ISSUE.key,
+    phase: "implement",
+    version: 2,
+  };
+  const row: HandoffRow = { handoff, kind: "handoff" };
+  const rows: readonly ThreadsRow[] = [row, ...ROWS];
+  const id = threadsRowId(row);
+
+  expect(ids(VIEW, rows)).toEqual([id, ...ROWS.map(rowId)]);
+  expect(ids({ ...VIEW, filters: { type: ["reply"] } }, rows)).not.toContain(id);
+  expect(ids({ ...VIEW, filters: { urgency: ["high"] } }, rows)).not.toContain(id);
+  expect(ids({ ...VIEW, filters: { state: ["closed"] } }, rows)).toContain(id);
+  expect(ids({ ...VIEW, filters: { state: ["open"] } }, rows)).not.toContain(id);
+  expect(ids({ ...VIEW, q: "implementer HANDOFF version" }, rows)).toEqual([id]);
+  expect(ids({ ...VIEW, sort: "urgency" }, rows).at(-1)).toBe(id);
+  expect(ids({ ...VIEW, sort: "type" }, rows).at(-1)).toBe(id);
+});
+
+test("search finds a handoff by its phase as written, its author's id, its session's title and its owner, each alone", () => {
+  const handoff: HandoffSummary = {
+    author: {
+      id: "e2e-builder",
+      kind: "session",
+      origin: { session_title: "Night shift" },
+      owner: "fleet-owner",
+    },
+    created_at: "2026-11-26T12:00:00Z",
+    id: "handoff-2",
+    issue_key: ISSUE.key,
+    phase: "plan-review",
+    version: 3,
+  };
+  const row: HandoffRow = { handoff, kind: "handoff" };
+  const rows: readonly ThreadsRow[] = [row, ...ROWS];
+  const id = threadsRowId(row);
+
+  for (const q of ["plan-review", "e2e-builder", "night shift", "fleet-owner"]) {
+    expect(ids({ ...VIEW, q }, rows), q).toEqual([id]);
+  }
+  expect(ids({ ...VIEW, q: "day shift" }, rows)).toEqual([]);
 });

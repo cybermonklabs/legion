@@ -1,0 +1,18 @@
+# nats-visible-token-opens-a-lost-project: a session gets the messages of a private project that it has lost, since its token still names it.
+# package: ./internal/visible/
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/event-of-a-private-project-that-only-the-token-names
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/mention-of-a-private-project-that-only-the-token-names
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/check-decided-by-a-private-project-that-only-the-token-names
+# package: ./cmd/listener/
+# must fail: TestThePrivateFrameVerdict
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -400,7 +400,7 @@
+ }
+ 
+ func (r Reader) names(project string) bool {
+-	return project != "" && r.RightsKnown && slices.Contains(r.Projects, project)
++	return project != "" && r.RightsKnown && (slices.Contains(r.Projects, project) || slices.Contains(r.TokenProjects, project))
+ }
+ 
+ func (r Reader) seesBeyondRights() sight {

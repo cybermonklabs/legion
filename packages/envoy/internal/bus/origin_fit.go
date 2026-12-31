@@ -26,7 +26,7 @@ func (e *OriginTooLargeError) Error() string {
 
 func (e *OriginTooLargeError) Unwrap() error { return &e.MessageTooLargeError }
 
-func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPayload int64) (fitted nats.Header, originDropped bool, err error) {
+func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPayload int64, sourceCheck bool) (fitted nats.Header, originDropped bool, err error) {
 	size := func(header nats.Header) int64 { return data + int64(MessageBytes(&nats.Msg{Header: header})) }
 	tooLarge := payloadTooLarge(size(header), maxPayload)
 	origin := header.Get(native.HeaderOriginSubject)
@@ -38,14 +38,14 @@ func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPaylo
 	if tooLarge := payloadTooLarge(size(without), maxPayload); tooLarge != nil {
 		return header, false, tooLarge
 	}
-	if OriginNamesMore(origin, item) {
+	if OriginNamesMore(origin, item) || sourceCheck && item.Source != "" && item.Source != "agent" {
 		return header, false, &OriginTooLargeError{MessageTooLargeError: MessageTooLargeError{Size: size(header), MaxPayload: maxPayload}, Origin: origin}
 	}
 	return without, true, nil
 }
 
 func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDropped func(contracts.Envelope)) error {
-	header, dropped, err := fitHeader(int64(len(msg.Data)), msg.Header, item, c.payloadLimit())
+	header, dropped, err := fitHeader(int64(len(msg.Data)), msg.Header, item, c.payloadLimit(), c.SourceCheckEnabled())
 	if err != nil {
 		return err
 	}
@@ -58,8 +58,9 @@ func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDroppe
 
 // OriginNamesMore reports whether a reader could withhold a copy or a relay frame of item for origin and
 // show it without. That is so where origin
+//   - is private, which holds the copy to the rule of a private record whatever item names,
 //   - names a project or a repository that item's own topic and role do not,
-//   - is of GitHub's events, or of a Slack channel's, a team's or a meeting's, and item's topic is not,
+//   - is of GitHub's events, of a Slack channel's, or of a team's or a meeting's, and item's topic is not of the same,
 //   - is the daemon's input to one session, which no topic shows, since any sender can write one, or
 //   - is on the merge-state form, whose repository the edge rule reads from the payload.
 //
@@ -67,6 +68,9 @@ func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDroppe
 // by its claim, and its agent topic not at all, since the first of them reads no more than that in a copy on
 // an agent subject.
 func OriginNamesMore(origin string, item contracts.Envelope) bool {
+	if strings.HasPrefix(origin, contracts.PrivatePrefix) {
+		return true
+	}
 	if form, ok := contracts.PerSessionFormOf(origin); ok && form.Kind == contracts.PerSessionFormMergeState {
 		return true
 	}

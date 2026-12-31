@@ -64,13 +64,14 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 		{"a copy whose origin alone shows that it is a Slack channel's", slack, onAgent, stored(slack) + 1, refuses},
 		{"a copy whose origin alone shows that it is a team's", team, onAgent, stored(team) + 1, refuses},
 		{"a copy whose origin alone shows that it is a meeting's", meeting, onAgent, stored(meeting) + 1, refuses},
-		{"a copy of a Slack channel's whose topic is a team's, which a reader judges alike", slack, marked(team, ""), stored(slack) + 1, loses},
+		{"a copy of a Slack channel's whose topic is a team's", slack, marked(team, ""), stored(slack) + 1, refuses},
+		{"a copy of a team's whose topic is a meeting's, which a reader judges alike", team, marked(meeting, ""), stored(team) + 1, loses},
 		{"a copy of the daemon's input to a session, whose topic says so too", instruction, marked(instruction, ""), stored(instruction) + 1, refuses},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			header := nats.Header{nats.MsgIdHdr: {msgID}, native.HeaderOriginSubject: {row.origin}}
-			fitted, dropped, err := fitHeader(row.data, header, row.item, maxPayload)
+			fitted, dropped, err := fitHeader(row.data, header, row.item, maxPayload, false)
 			var refused *OriginTooLargeError
 			got := keeps
 			switch {
@@ -97,5 +98,32 @@ func TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge(t *testing.T) {
 				t.Errorf("the refusal gives %d bytes, want the %d of the copy with no origin, which is what has to fit", tooLarge.Size, row.data+without)
 			}
 		})
+	}
+}
+
+func TestPublisherOriginSurvivesTheEnabledSourceRule(t *testing.T) {
+	t.Parallel()
+	const limit = 4096
+	const origin = "envoy.roles.v1.send.dispatch.caller"
+	header := nats.Header{nats.MsgIdHdr: {"source-rule-fit"}, native.HeaderOriginSubject: {origin}}
+	data := int64(limit - MessageBytes(&nats.Msg{Header: header}) + 1)
+	for _, on := range []bool{false, true} {
+		for _, source := range []string{"agent", "dispatch", "github", "envoy"} {
+			t.Run(source+map[bool]string{false: "-off", true: "-on"}[on], func(t *testing.T) {
+				t.Parallel()
+				item := contracts.Envelope{Topic: "notifications.role.fit", Source: source}
+				fitted, dropped, err := fitHeader(data, header, item, limit, on)
+				wantRefusal := on && source != "agent"
+				if got := errors.Is(err, ErrTooLarge); got != wantRefusal {
+					t.Fatalf("rule %t source %s: %v, want too-large refusal %t", on, source, err, wantRefusal)
+				}
+				if dropped == wantRefusal || fitted.Get(native.HeaderOriginSubject) == "" && wantRefusal {
+					t.Errorf("rule %t source %s dropped %t, origin %q", on, source, dropped, fitted.Get(native.HeaderOriginSubject))
+				}
+				if header.Get(native.HeaderOriginSubject) != origin {
+					t.Error("fitting changed the caller's header")
+				}
+			})
+		}
 	}
 }

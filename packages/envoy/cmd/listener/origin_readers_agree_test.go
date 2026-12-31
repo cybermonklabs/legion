@@ -29,7 +29,10 @@ func agreementOrigins(previous string) []string {
 	for _, repository := range []string{"acme.pub", "acme.secret", "_._", "_.secret", "acme._"} {
 		rests = append(rests, repository, repository+".pr.7.opened", previous+"."+repository+".7", contracts.GithubTopicPrefix+repository+".push")
 	}
-	var origins []string
+	origins := []string{contracts.PrivatePrefix + "OPEN"}
+	for _, project := range []string{"PRIV", "ACME", "OPEN"} {
+		origins = append(origins, contracts.PrivateSubject(project, contracts.DispatchRecordTopicPrefix+project+"."+project+"-1.plan.recorded"))
+	}
 	for _, family := range contracts.SubjectProjectFamilies() {
 		prefix, open := strings.CutSuffix(family, ">")
 		if !open {
@@ -46,8 +49,9 @@ func agreementOrigins(previous string) []string {
 func subjectReading(subject string) string {
 	form, isForm := contracts.PerSessionFormOf(subject)
 	project, repository, named := contracts.SubjectProject(subject)
+	private := strings.HasPrefix(subject, contracts.PrivatePrefix)
 	family, _, _ := strings.Cut(strings.TrimPrefix(subject, "notifications."), ".")
-	return fmt.Sprintf("%t %+v %q %q %t %q %q %q %+v", isForm, form, project, repository, named, contracts.SubjectProjects(subject), visible.SessionOf(subject),
+	return fmt.Sprintf("%t %t %+v %q %q %t %q %q %q %+v", private, isForm, form, project, repository, named, contracts.SubjectProjects(subject), contracts.SubjectSession(subject),
 		family, native.ParseAgentInputSubject(subject))
 }
 
@@ -93,8 +97,7 @@ func agreementItems(t *testing.T, reader, previous string, bodies []agreementBod
 		}
 	}
 	for _, project := range []string{"PRIV", "ACME", "OPEN"} {
-		event := routed(t, issueEvent(project, "comment.created", comment(project+"-1", "an event for the role")), contracts.RoleTopicPrefix+"reviewer", "")
-		items = append(items, formsEnvelope(t, event))
+		items = append(items, formsEnvelope(t, dispatchComment(t, project, "an event for the role", contracts.RoleTopicPrefix+"reviewer", "")))
 	}
 	return append(items, personsMessage(t, previous, "", topics[0]), personsMessage(t, reader, "", topics[0]))
 }
@@ -111,7 +114,7 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 	successor := visible.Reader{Session: reader, Replaced: []string{previous}, Projects: projects, RightsKnown: true, Member: visible.LimitedMember, ScopeOpensMail: true}
 	limited := func(channel []string) func(copyScope) bool {
 		return func(scope copyScope) bool {
-			copied := scope.copied()
+			copied := scope.copied
 			copied.Projects = channel
 			answer := visible.Judge(successor, private, copied).Answer
 			return answer != visible.Whole && answer != visible.Cut
@@ -125,7 +128,7 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 		withholds func(copyScope) bool
 	}{
 		{"the private-project rule", []agreementBody{text}, func(scope copyScope) bool {
-			return privateFrameVerdict(sessionScope{projects: projects, known: true}, private, scope).action != framePass
+			return privateFrameVerdict(mailAccess{receives: projects, known: true}, private, scope).action != framePass
 		}},
 		{"a limited member that replaced a session", []agreementBody{text}, limited(nil)},
 		{"a limited member that replaced a session, with a channel of its own project", []agreementBody{text}, limited(projects)},
@@ -215,14 +218,16 @@ func TestEventFamiliesKeepTheOriginsThatDecideVisibility(t *testing.T) {
 	t.Parallel()
 	const reader = "ses_event_families"
 	own := contracts.LegacyAgentSubject(reader)
-	private := visible.PrivateList{State: visible.ListWhole}
+	private, absent := visible.PrivateList{State: visible.ListWhole}, visible.PrivateList{State: visible.ListAbsent}
 	limited := visible.Reader{Session: reader, Projects: []string{"ACME"}, RightsKnown: true, Member: visible.LimitedMember, ScopeOpensMail: true}
+	full := visible.Reader{Session: reader, Projects: []string{"ACME"}, RightsKnown: true, Member: visible.FullMember, ScopeOpensMail: true}
+	waiting := map[bool]visible.Answer{true: visible.NotNow, false: visible.Whole}
 	families := []struct {
 		name, subject string
 		kind          int
 	}{
 		{"github", "notifications.github._._.push", 1},
-		{"slack", "notifications.slack.t1.c1.message", 2},
+		{"slack", "notifications.slack.t1.c1.message", 3},
 		{"team", "notifications.team.standup", 2},
 		{"meeting", "notifications.ghostwispr.m1.ready", 2},
 		{"whatsapp", "notifications.whatsapp.p1.j1.message", 0},
@@ -239,16 +244,16 @@ func TestEventFamiliesKeepTheOriginsThatDecideVisibility(t *testing.T) {
 					t.Errorf("origin kept %t, want %t", kept, wantKeep)
 				}
 				for _, named := range []bool{false, true} {
-					withOrigin := copyScopeOf(reader, own, origin.subject, marshalListenerEnvelope(t, item)).copied()
-					withoutOrigin := copyScopeOf(reader, own, own, marshalListenerEnvelope(t, item)).copied()
+					withOrigin := copyScopeOf(reader, own, origin.subject, marshalListenerEnvelope(t, item)).copied
+					withoutOrigin := copyScopeOf(reader, own, own, marshalListenerEnvelope(t, item)).copied
 					if named {
 						withOrigin.Projects, withoutOrigin.Projects = []string{"ACME"}, []string{"ACME"}
 					}
 					wantWith, wantWithout := visible.Whole, visible.Whole
-					if origin.kind == 1 || topic.kind == 1 || !named && (origin.kind == 2 || topic.kind == 2) {
+					if origin.kind == 1 || topic.kind == 1 || !named && (origin.kind >= 2 || topic.kind >= 2) {
 						wantWith = visible.Withheld
 					}
-					if topic.kind == 1 || !named && topic.kind == 2 {
+					if topic.kind == 1 || !named && topic.kind >= 2 {
 						wantWithout = visible.Withheld
 					}
 					with := visible.Judge(limited, private, withOrigin).Answer
@@ -258,6 +263,13 @@ func TestEventFamiliesKeepTheOriginsThatDecideVisibility(t *testing.T) {
 					}
 					if without == visible.Whole && with != visible.Whole && !bus.OriginNamesMore(origin.subject, item) {
 						t.Errorf("named project %t: dropping the origin changes visibility from %d to %d", named, with, without)
+					}
+					with, without = visible.Judge(full, absent, withOrigin).Answer, visible.Judge(full, absent, withoutOrigin).Answer
+					if want, wantDropped := waiting[origin.kind == 3 || topic.kind == 3], waiting[topic.kind == 3]; with != want || without != wantDropped {
+						t.Errorf("no list written: the answer with origin is %d, without %d, want %d and %d", with, without, want, wantDropped)
+					}
+					if with != without && !bus.OriginNamesMore(origin.subject, item) {
+						t.Errorf("no list written: dropping the origin changes the answer from %d to %d", with, without)
 					}
 				}
 			})

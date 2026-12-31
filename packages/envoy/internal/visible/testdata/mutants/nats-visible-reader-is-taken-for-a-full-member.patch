@@ -4,7 +4,7 @@
 # must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/all
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -88,7 +88,7 @@
+@@ -92,7 +92,7 @@
  // The member is the word of the sign-in, and a LimitedMember where the rights have no such word.
  func ReaderOf(session string, rights native.CanonicalScope, member Member) Reader {
  	return Reader{

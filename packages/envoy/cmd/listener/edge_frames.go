@@ -5,13 +5,17 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 const withheldProjectNotHeld = "project_not_held"
@@ -29,6 +33,12 @@ const withheldSessionList = "session_list"
 const withheldShownFormSubject = "shown_form_subject"
 
 func frameUnread(err error) frameVerdict {
+	if failure, failed := errors.AsType[*frameprojects.Failure](err); failed {
+		return frameVerdict{action: frameDrop, reason: withheldFrameUnread, failure: failure}
+	}
+	if refusal, refused := errors.AsType[visible.Refusal](err); refused {
+		return frameDrops(string(refusal))
+	}
 	switch {
 	case errors.Is(err, roleframe.ErrPrototypeKey):
 		return frameDrops(withheldPrototypeKey)
@@ -36,6 +46,8 @@ func frameUnread(err error) frameVerdict {
 		return frameDrops(withheldAmbiguousKey)
 	case errors.Is(err, frameprojects.ErrDispatchProjectUnread):
 		return frameDrops(withheldDispatchProjectUnread)
+	case errors.Is(err, visible.ErrPrivateName):
+		return frameDrops(withheldProjectNotHeld)
 	}
 	return frameDrops(withheldFrameUnread)
 }
@@ -59,6 +71,9 @@ type frameVerdict struct {
 	answered      bool
 	storedSubject string
 	projected     *json.RawMessage
+	judgedBy      string
+	failure       *frameprojects.Failure
+	source        *sourceJudgment
 }
 
 func (verdict frameVerdict) data(data []byte) []byte {
@@ -66,6 +81,25 @@ func (verdict frameVerdict) data(data []byte) []byte {
 		return *verdict.projected
 	}
 	return data
+}
+
+func lastFrameStep(verdict frameVerdict, data []byte, toSession bool, sessionID string, logger *logging.Logger) frameVerdict {
+	if verdict.action == framePass && toSession {
+		passed := verdict.data(data)
+		shown, err := frameprojects.WithoutListenerFields(passed)
+		if err != nil {
+			verdict = frameUnread(err)
+		} else if !bytes.Equal(shown, passed) {
+			projected := json.RawMessage(shown)
+			verdict.projected = &projected
+		}
+	}
+	if failure := verdict.failure; failure != nil {
+		logger.Error("listener: the code that cuts a Dispatch event for its reader failed, so the session does not get the event",
+			slog.String("session_id", sessionID), slog.String("event_id", failure.EventID), slog.String("event_type", failure.Kind),
+			slog.Any("error", failure), slog.String("stack", string(failure.Stack)))
+	}
+	return verdict
 }
 
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
@@ -76,8 +110,23 @@ func frameAnswerUnknownVerdict() frameVerdict {
 	return frameVerdict{action: frameAnswerUnknown, reason: withheldAnswerUnknown}
 }
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
+func frameFailsSourceRule(judged sourceJudgment) frameVerdict {
+	return frameVerdict{action: frameDrop, reason: judged.reason, source: &judged}
+}
 
 func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
+	if scope.refusal != "" {
+		return frameDrops(scope.refusal)
+	}
+	if name, _ := scope.copied.PrivateName(); name != nil {
+		switch {
+		case name.Err != nil:
+			return frameUnread(name.Err)
+		case !slices.Contains(projects, name.Project):
+			return frameDrops(withheldProjectNotHeld)
+		}
+		return cutForProjects(scope, projects)
+	}
 	canonical := func(subject string) string { return subject }
 	if repositories != nil {
 		canonical = repositories.renames.CanonicalTopic
@@ -86,16 +135,23 @@ func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope c
 	if verdict := edgeRulesVerdict(repositories, projects, event); verdict.action != framePass {
 		return verdict
 	}
-	cut := framePasses()
-	if scope.text.Owner != "" {
-		cut = cutFrame(scope.text, func(project string) bool { return slices.Contains(projects, project) })
-	}
+	cut := cutForProjects(scope, projects)
 	if cut.action != framePass {
 		return cut
 	}
 	verdict := edgeRulesVerdict(repositories, projects, place)
 	verdict.projected = cut.projected
 	return verdict
+}
+
+func cutForProjects(scope copyScope, projects []string) frameVerdict {
+	text := scope.copied.TextFor(visible.Reader{Session: scope.reader})
+	if text.Event == nil {
+		return framePasses()
+	}
+	return cutFrame(text, frameprojects.Reader{Session: scope.reader, Sees: func(project string) bool {
+		return project != "" && slices.Contains(projects, project)
+	}})
 }
 
 func edgeRulesVerdict(repositories *edgeRepositories, projects []string, rules []session.ExpiryAccessRule) frameVerdict {
@@ -121,44 +177,90 @@ func frameIsJSON(data []byte) bool {
 	return json.Valid(roleframe.TrimBOM(data))
 }
 
-func cutFrame(text frameprojects.Text, sees func(string) bool) frameVerdict {
-	shown, err := text.Cut(sees, nil)
-	if err != nil {
+func cutFrame(text frameprojects.Text, reader frameprojects.Reader) frameVerdict {
+	projected, err := copyrules.Cut(text, reader)
+	switch {
+	case err != nil:
 		return frameUnread(err)
-	}
-	if bytes.Equal(shown, text.Data) {
+	case projected == nil:
 		return framePasses()
 	}
-	projected := json.RawMessage(shown)
 	return frameVerdict{action: framePass, projected: &projected}
 }
 
 type edgeAdmissions struct {
 	mu       sync.Mutex
-	admitted map[string]edgeAdmission
+	admitted map[string]*edgeAdmission
 }
 
 type edgeAdmission struct {
 	projects []string
 	at       time.Time
+	unstored bool
 }
 
 const edgeAdmissionGrace = relayPruneInterval
 
 func (a *edgeAdmissions) admit(sessionID string, projects []string) {
+	a.put(sessionID, &edgeAdmission{projects: slices.Clone(projects), at: time.Now()})
+}
+
+func (a *edgeAdmissions) admitUnstored(sessionID string, projects []string) (stored func()) {
+	admission := &edgeAdmission{projects: slices.Clone(projects), at: time.Now(), unstored: true}
+	a.put(sessionID, admission)
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		admission.unstored = false
+	}
+}
+
+func (a *edgeAdmissions) put(sessionID string, admission *edgeAdmission) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.admitted == nil {
-		a.admitted = map[string]edgeAdmission{}
+		a.admitted = map[string]*edgeAdmission{}
 	}
-	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now()}
+	a.admitted[sessionID] = admission
+}
+
+func (a *edgeAdmissions) held(sessionID string) *edgeAdmission {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.admitted[sessionID]
+}
+
+func (a *edgeAdmissions) stands(sessionID string, held *edgeAdmission) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.standsLocked(sessionID, held)
+}
+
+func (a *edgeAdmissions) standsLocked(sessionID string, held *edgeAdmission) bool {
+	admission, admitted := a.admitted[sessionID]
+	return !admitted || admission == held && !admission.unstored
+}
+
+func (a *edgeAdmissions) narrow(sessionID string, held *edgeAdmission, named []string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.standsLocked(sessionID, held) {
+		return false
+	}
+	if admission, admitted := a.admitted[sessionID]; admitted {
+		admission.projects = session.KeptProjects(admission.projects, named)
+	}
+	return true
 }
 
 func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	admission, admitted := a.admitted[sessionID]
-	return admission.projects, admitted
+	if !admitted {
+		return nil, false
+	}
+	return admission.projects, true
 }
 
 func (a *edgeAdmissions) prune(cutoff time.Time, gone func(sessionID string) bool) {

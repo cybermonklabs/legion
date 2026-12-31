@@ -3,10 +3,13 @@
 # must fail: TestJudge/private-project
 # must fail: TestJudge/event-of-a-private-child
 # must fail: TestJudge/inherited-private-event
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/result-of-a-hidden-project
+# must fail: TestASuccessorSeesWhomItReplacedAndNoMoreProjects/read-service
+# must fail: TestASuccessorSeesWhomItReplacedAndNoMoreProjects/fan-out
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -248,7 +248,7 @@
- 	case !slices.Contains(private.Projects, project):
+@@ -429,7 +429,7 @@
+ 	case !slices.Contains(projects, project):
  		return public
  	case r.RightsKnown:
 -		return hidden

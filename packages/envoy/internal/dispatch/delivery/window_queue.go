@@ -98,7 +98,7 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 			} `json:"repository"`
 		}
 		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner isPrivate defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} position state pullRequest{number headRefOid}}}}}rateLimit{cost}}`,
-			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
+			windowPageVariables{Owner: repo.owner, Name: repo.name, Cursor: cursor}, &data, cost)
 		if err != nil {
 			return read, err
 		}
@@ -277,7 +277,9 @@ func recordWindowQueue(ctx context.Context, tx pgx.Tx, repo string, started time
 	if len(found) > 0 {
 		rows, err := tx.Query(ctx, `
 			select head_sha from merge_window_verdicts
-			where repo = $1 and conclusion = 'failure' and head_sha = any($2::text[])`, repo, heads)
+			where repo = $1 and conclusion = 'failure' and head_sha = any($2::text[])
+				and not starts_with(title, 'Not judged:')
+				and not starts_with(title, 'Could not judge')`, repo, heads)
 		if err != nil {
 			return err
 		}

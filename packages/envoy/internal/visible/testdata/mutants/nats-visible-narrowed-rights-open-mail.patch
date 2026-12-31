@@ -4,7 +4,7 @@
 # must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/approve-only
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -89,7 +89,7 @@
+@@ -93,7 +93,7 @@
  func ReaderOf(session string, rights native.CanonicalScope, member Member) Reader {
  	return Reader{
  		Session: session, Projects: rights.Projects, RightsKnown: true, Member: member,

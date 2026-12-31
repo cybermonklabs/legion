@@ -3,20 +3,12 @@
 # must fail: TestJudge/limited-other-topic-of-no-project
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -13,7 +13,6 @@
- import (
- 	"bytes"
- 	"slices"
--	"strings"
- 
- 	"github.com/sjawhar/envoy/internal/contracts"
- 	"github.com/sjawhar/envoy/internal/frameprojects"
-@@ -340,7 +339,7 @@
- }
- 
- func (r Reader) isAddressedBy(subject string) bool {
--	return r.is(SessionOf(subject)) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
-+	return true
+@@ -421,7 +421,7 @@
+ 	if owner, ofSubagent := contracts.TaskSubagentTopicOwner(subject); ofSubagent {
+ 		session = owner
+ 	}
+-	return r.is(session) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
++	return r.is(session) || strings.HasPrefix(subject, "")
  }
  
  func (r Reader) is(session string) bool {

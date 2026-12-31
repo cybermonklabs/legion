@@ -303,8 +303,8 @@ func unfinishedString(rest []byte) []byte {
 // answers a REST call with one.
 //
 // Every one of them is read here, at either status, and the wait is Retry-After's when GitHub
-// gives one, else the time until x-ratelimit-reset when no requests remain, else the minute GitHub
-// asks for when it gives neither (githubrate.LimitWait).
+// gives one, else the time from now until x-ratelimit-reset when no requests remain, else the
+// minute GitHub asks for when it gives neither (githubrate.LimitWait).
 //
 // githubrate.ClassifyLimit reads the answer first: it covers the two statuses GitHub answers a
 // REST-style limit with, 403 and 429, and reads no limit at every other status, 200 among them.
@@ -333,11 +333,7 @@ func unfinishedString(rest []byte) []byte {
 // budget is spent, which the classifier cannot read. For an answer it does not read, the two
 // statements that the primary budget is spent, the RATE_LIMITED entry and no requests remaining,
 // make it primary, and a `retry-after` at 200 makes it secondary.
-func GraphQLRateLimit(status int, header http.Header, body []byte) (limited *RateLimitError, secondary bool) {
-	return graphQLRateLimitAt(status, header, body, time.Now())
-}
-
-func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Time) (*RateLimitError, bool) {
+func GraphQLRateLimit(status int, header http.Header, body []byte, now time.Time) (limited *RateLimitError, secondary bool) {
 	return readGraphQLLimitEvidence(status, body).pacingLimit(status, header, body, now)
 }
 
@@ -509,7 +505,7 @@ func (e graphQLLimitEvidence) limitWording(header http.Header) string {
 var limitHeaders = []string{"X-RateLimit-Remaining", "X-RateLimit-Reset", "Retry-After"}
 
 func (c *Client) limitNow() time.Time {
-	return c.limitClock.Now()
+	return c.RateLimitClock.Now()
 }
 
 // StatusError is GitHub answering a request with a status other than 200 that is no rate limit
@@ -548,7 +544,7 @@ const shownBodyRunes = 512
 //
 //   - A refusal's body is cut alone, with the body's size. Every error of this package whose text
 //     holds a body GitHub answered holds it as this shows it (withBody). A reader that finds the
-//     body at the end of such a text (api's gitHubErrorText) finds it as this shows it.
+//     body at the end of such a text (ErrorText) finds it as this shows it.
 //   - A value an answer could not decode, in a time parse error or a JSON type error, is cut
 //     alone, with the value's size. The error still names the layout, or the field and the type
 //     (ShownErr). The reason of a time parse error quotes the text after a valid time, and it is

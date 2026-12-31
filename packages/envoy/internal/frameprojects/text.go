@@ -16,43 +16,69 @@ import (
 // ErrDispatchProjectUnread identifies a Dispatch message whose text places it in no project.
 var ErrDispatchProjectUnread = errors.New("the project of the Dispatch message cannot be read")
 
-// Text is one reading of a message's text. A field that two readers can read differently is empty,
-// and its error is roleframe.ErrAmbiguousKey or roleframe.ErrPrototypeKey.
+// The two events that say which projects they are of in a member for the listener alone
+// (contracts.ListenerFields).
+const (
+	UndeliveredEventType = "role.undelivered"
+	CheckStateEventType  = "check.state_changed"
+)
+
+// Text is one reading of a message's text. A field that two readers can read differently is empty, and its
+// error is roleframe.ErrAmbiguousKey or roleframe.ErrPrototypeKey. Only Role is set beside a TopicErr or a
+// RoleErr, since it is the role that the relay reads, which takes the last of two equal keys.
+//
+// Event and Delivery are nil for a message that is not Dispatch's. Owner is the project of the event, and
+// Second the other project of an event that is of two. Undelivered are the projects of the event that a
+// role.undelivered tells of, and it is empty where the event does not say them.
 type Text struct {
 	Data []byte
 
-	Topic     string
-	TopicErr  error
-	RoleMark  string
-	RoleErr   error
-	Source    string
-	SourceErr error
-	// Frame is the text as the relay reads a role message. It is empty where the role cannot be read.
-	Frame    roleframe.Frame
-	frameErr error
+	Topic      string
+	TopicErr   error
+	RoleMark   string
+	RoleErr    error
+	Source     string
+	SourceErr  error
+	Role       string
+	roleUnread error
 
-	// Event is the event of a message whose source is Dispatch, and Delivery how it is delivered to
-	// one session. Both are nil for every other message.
-	Event    map[string]json.RawMessage
-	Delivery json.RawMessage
-	// Owner is the project of the event. Child is that of the issue that a child event tells its
-	// parent of, where it is another one: such an event is of both.
-	Owner, Child string
-	// EventErr says why a Dispatch message has no Owner.
-	EventErr error
+	Event         map[string]json.RawMessage
+	Delivery      json.RawMessage
+	Owner, Second string
+	Undelivered   []string
+	EventErr      error
 }
 
 // Read reads the text of a message once.
 func Read(data []byte) Text {
+	frame, err := roleframe.Read(data)
+	return ReadFrame(data, frame, err)
+}
+
+// ReadFrame reads the text of a message whose frame a caller has read: frame and err are the answer of
+// roleframe.Read for data.
+func ReadFrame(data []byte, frame roleframe.Frame, err error) Text {
 	text := Text{Data: data}
 	text.Topic, _, text.TopicErr = roleframe.Field(data, "topic")
 	text.RoleMark, _, text.RoleErr = roleframe.Field(data, "role")
-	text.Frame, text.frameErr = roleframe.Read(data)
+	text.Role, text.roleUnread = roleOf(frame, err)
 	text.Source, _, text.SourceErr = roleframe.Field(data, "source")
 	if text.SourceErr == nil && text.Source == "dispatch" {
 		text.readEvent()
 	}
 	return text
+}
+
+func roleOf(frame roleframe.Frame, err error) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	_, topicErr := roleframe.FieldText("topic", frame.Topic)
+	_, markErr := roleframe.FieldText("role", frame.Mark)
+	if topicErr != nil || markErr != nil {
+		return frame.Role, roleframe.ErrUnreadable
+	}
+	return frame.Role, nil
 }
 
 func (t *Text) readEvent() {
@@ -61,7 +87,7 @@ func (t *Text) readEvent() {
 		return
 	}
 	if t.Event != nil {
-		t.Owner, t.Child, t.EventErr = dispatchEventProjects(t.Event)
+		t.Owner, t.Second, t.Undelivered, t.EventErr = dispatchEventProjects(t.Event)
 	}
 	if t.EventErr == nil && t.Owner == "" {
 		t.EventErr = ErrDispatchProjectUnread
@@ -93,29 +119,51 @@ func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery
 	return event, delivery, nil
 }
 
-func dispatchEventProjects(event map[string]json.RawMessage) (owner, child string, err error) {
+func dispatchEventProjects(event map[string]json.RawMessage) (owner, second string, undelivered []string, err error) {
 	owner, issueKey := roleframe.JSONText(event["project"]), roleframe.JSONText(event["issue_key"])
 	if issueKey != "" {
 		issueProject, ok := contracts.IssueProject(issueKey)
 		if !ok || (owner != "" && owner != issueProject) {
-			return "", "", ErrDispatchProjectUnread
+			return "", "", nil, ErrDispatchProjectUnread
 		}
 		owner = issueProject
 	}
-	if contracts.IsDispatchChildEvent(roleframe.JSONText(event["type"])) {
-		fields, err := roleframe.JSONObject(event["payload"])
-		if err != nil {
-			return "", "", err
-		}
-		childProject, ok := contracts.IssueProject(roleframe.JSONText(fields[contracts.DispatchChildKeyField]))
-		if !ok || issueKey == "" {
-			return "", "", ErrDispatchProjectUnread
-		}
-		if childProject != owner {
-			child = childProject
-		}
+	kind := roleframe.JSONText(event["type"])
+	field := contracts.DispatchSecondIssueField(kind)
+	if field == "" && kind != UndeliveredEventType {
+		return owner, "", nil, nil
 	}
-	return owner, child, nil
+	fields, err := roleframe.JSONObject(event["payload"])
+	if err != nil {
+		return "", "", nil, err
+	}
+	if kind == UndeliveredEventType {
+		if raw := fields[contracts.UndeliveredProjectsField]; raw != nil && json.Unmarshal(raw, &undelivered) != nil {
+			return "", "", nil, ErrDispatchProjectUnread
+		}
+		return owner, "", undelivered, nil
+	}
+	project, ok := contracts.IssueProject(roleframe.JSONText(fields[field]))
+	if !ok || issueKey == "" {
+		return "", "", nil, ErrDispatchProjectUnread
+	}
+	if project != owner {
+		second = project
+	}
+	return owner, second, nil, nil
+}
+
+// UndeliveredProjects returns the projects of the event that a notice says reached no session
+// (UndeliveredEventType), with "" for one that the notice does not tell. A session that may not see each of
+// them does not get the notice. It returns nil for every other message.
+func (t Text) UndeliveredProjects() []string {
+	if roleframe.JSONText(t.Event["type"]) != UndeliveredEventType {
+		return nil
+	}
+	if len(t.Undelivered) == 0 {
+		return []string{""}
+	}
+	return t.Undelivered
 }
 
 // EventProjects returns the projects of the message's Dispatch event, and none for a message of
@@ -131,8 +179,8 @@ func (t Text) EventProjects() ([]string, error) {
 	if t.Owner != "" && t.Owner != contracts.NoProject {
 		named = append(named, t.Owner)
 	}
-	if t.Child != "" {
-		named = append(named, t.Child)
+	if t.Second != "" {
+		named = append(named, t.Second)
 	}
 	return named, nil
 }
@@ -144,28 +192,26 @@ func (t Text) EventProjects() ([]string, error) {
 // read (roleframe.ErrUnreadable), and by default for a person's direct message to a session, for a
 // post to one session that a later Dispatch build writes as a comment with no issue and no
 // document, and for Dispatch's announcement of its start (ErrDispatchProjectUnread): those three
-// are of no project, but only the subject and the reader show it, which the text does not name.
+// are of no project, but only the subject and the reader show it, which the text does not name. A
+// Dispatch record whose project and issue key disagree is of the project of the private subject it
+// is stored on, where it has one, and the text does not show where it is stored
+// (ErrDispatchProjectUnread).
 func (t Text) Projects() ([]string, error) {
 	switch {
 	case t.TopicErr != nil:
 		return nil, t.TopicErr
 	case t.RoleErr != nil:
 		return nil, t.RoleErr
-	case t.frameErr != nil:
-		return nil, t.frameErr
-	}
-	topic, topicErr := roleframe.FieldText("topic", t.Frame.Topic)
-	mark, markErr := roleframe.FieldText("role", t.Frame.Mark)
-	if topicErr != nil || markErr != nil {
-		return nil, roleframe.ErrUnreadable
+	case t.roleUnread != nil:
+		return nil, t.roleUnread
 	}
 	var named []string
-	if !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
-		named = contracts.SubjectProjects(topic)
+	if !strings.HasPrefix(t.Topic, contracts.AgentTopicPrefix) {
+		named = contracts.SubjectProjects(t.Topic)
 	}
-	roles := []string{t.Frame.Role}
-	if mark != "" {
-		claim, _ := contracts.RoleClaimOf(mark)
+	roles := []string{t.Role}
+	if t.RoleMark != "" {
+		claim, _ := contracts.RoleClaimOf(t.RoleMark)
 		roles = append(roles, claim.Key)
 	}
 	for _, role := range roles {

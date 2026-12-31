@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package legion
 
 import (
@@ -23,12 +22,12 @@ import (
 )
 
 // intakeConnectionName is the name StartIntake asks connect for, so the NATS server's connection
-// listings tell the intake's connection from the delivery intakes' and from Dispatch's publisher.
+// listings tell the intake's connection from the delivery intake's and from Dispatch's publisher.
 const intakeConnectionName = "dispatch-legion-intake"
 
 // stateSubject is the durable's one filter subject: every Legion deployment's state lane, from
 // the generated contract the daemon's publish names too (contracts.LegionStateSubject).
-const stateSubject = contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix
+var stateSubject = contracts.LegionStateSubject("*")
 
 // The durable's flow control. A message is applied in one short transaction, and a message whose
 // apply waits on the database says so every applyLastRetry at the most (InProgress), so
@@ -486,9 +485,7 @@ func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 		return msg.Subject, nil, true
 	}
-	var head struct {
-		Project string `json:"project"`
-	}
+	var head StateMessageHead
 	if err := json.Unmarshal([]byte(envelope.Payload), &head); err != nil || head.Project == "" {
 		return msg.Subject, &envelope, true
 	}
@@ -588,12 +585,14 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 		}
 		return
 	}
-	if attempt.released {
+	if attempt.released || attempt.lost {
 		m.GiveUp()
-		in.logger().Warn(releasedLine, append([]any{"project", message.Project, "streamSeq", attempt.seq, "delivery", attempt.delivered,
-			"handBacks", attempt.holds}, sequences...)...)
 	} else {
 		m.Ack()
+	}
+	if attempt.released {
+		in.logger().Warn(releasedLine, append([]any{"project", message.Project, "streamSeq", attempt.seq, "delivery", attempt.delivered,
+			"handBacks", attempt.holds}, sequences...)...)
 	}
 	if refusal := attempt.refusal; refusal != nil {
 		in.logger().Warn(refusedLine, append([]any{"project", message.Project, "sqlstate", refusal.Code, "error", refusal.Message},

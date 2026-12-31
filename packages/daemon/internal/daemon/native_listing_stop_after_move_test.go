@@ -39,6 +39,10 @@ func (r listedProofRig) starts() int {
 	return n
 }
 
+func listedProofComment(seq int64) json.RawMessage {
+	return issueEvent(writeChild, seq, "message.created", listedProofPerson, map[string]any{"body": "a note"})
+}
+
 type listedProofGate struct {
 	dispatch.Client
 	event   int64
@@ -65,26 +69,6 @@ func (g *listedProofGate) IssueEvent(ctx context.Context, key string, id int64) 
 	return nil, false, errors.New("dispatch: the read of the event timed out")
 }
 
-func (g *listedProofGate) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
-	events, err := g.Client.EventsAfter(ctx, key, after)
-	if err != nil {
-		return dispatch.EventPage{}, err
-	}
-	page := dispatch.EventPage{Last: after}
-	for _, raw := range events {
-		var head struct {
-			Seq int64 `json:"seq"`
-		}
-		if err := json.Unmarshal(raw, &head); err != nil {
-			return dispatch.EventPage{}, err
-		}
-		if head.Seq > after {
-			page.Events, page.Last = append(page.Events, raw), head.Seq
-		}
-	}
-	return page, nil
-}
-
 const (
 	listedRetrySecondListing = "a second listing at 7"
 	listedRetryQueueFull     = "both slots held"
@@ -109,18 +93,7 @@ func owedListedReplay(q *taskIssueQueue, issue string) ([]int64, int) {
 
 func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Issue, arm string) {
 	t.Helper()
-	barrier := make(chan struct{})
-	apply := r.queue.apply
-	r.queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-		if hint.Kind == listedProofBarrier {
-			select {
-			case <-barrier:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		return apply(ctx, snapshot, hint)
-	}
+	r.listing(5, false)
 	gate := &listedProofGate{Client: r.w.dispatch, event: 1006, reached: make(chan struct{}), release: make(chan struct{}), failed: make(chan struct{})}
 	r.w.dispatch = gate
 	r.listOnly(7, false, writeChild)
@@ -128,7 +101,7 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 	select {
 	case <-gate.reached:
 	case <-time.After(30 * time.Second):
-		t.Fatalf("the issue worker read no notice at 6 within 30s of the listing at 7 that proved the move at 5")
+		t.Fatalf("the issue worker read no notice at 6 within 30s of the listing at 7 after readmission at 5")
 	}
 	moved := r.child()
 	if moved.ReadmittedSeq != 5 || moved.LastDispatchSeq != 5 || moved.StoppedBy != "" || moved.Generation <= child.Generation {
@@ -163,6 +136,15 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 		if arm == listedRetryOneSlotFree {
 			held = 1
 		}
+		barrier := make(chan struct{})
+		r.queue.prepare = func(ctx context.Context, _ string) error {
+			select {
+			case <-barrier:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 		for range held {
 			if !r.queue.offer(t.Context(), intake.IssueHint{Issue: writeChild, Kind: listedProofBarrier, Event: 1007, Revision: 7}, nil) {
 				t.Fatalf("the issue worker took no hint to hold one of the slots of %s", writeChild)
@@ -173,6 +155,15 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 		if want := map[string][]int64{listedRetryQueueFull: {1006}, listedRetryOneSlotFree: nil}[arm]; !slices.Equal(events, want) || reads != 0 {
 			t.Fatalf("%s after the retry with %d of its 2 slots held = events %v owed, %d reads owed; want events %v owed and no read from the cursor",
 				writeChild, held, events, reads, want)
+		}
+		r.queue.mu.Lock()
+		queued := 0
+		if pending := r.queue.issues[writeChild]; pending != nil {
+			queued = pending.count
+		}
+		r.queue.mu.Unlock()
+		if queued != 2 {
+			t.Fatalf("%s has %d queued reads after retrying with %d of its slots held, want both slots occupied", writeChild, queued, held)
 		}
 		close(barrier)
 		testwait.Eventually(t, "the issue worker runs the hints that held its slots", idle)
@@ -190,8 +181,14 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 		if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, true); err != nil {
 			t.Fatalf("the boot listing of %s at 7: %v", writeChild, err)
 		}
-		r.settle()
 		testwait.Eventually(t, "the issue worker runs what the boot listing hands it", idle)
+		if root := readIssue(t, r.w.pool, writeRoot); root == nil || root.Phase != phase.AwaitingChildren {
+			t.Fatalf("the retained root before paying the owed pass = %+v, want it awaiting children", root)
+		}
+		r.settle()
+		if root := readIssue(t, r.w.pool, writeRoot); root == nil || root.Phase != phase.Implementing {
+			t.Fatalf("the retained root after paying the owed pass = %+v, want it back at implementing", root)
+		}
 	}
 	r.queue.retry(t.Context())
 	testwait.Eventually(t, "the issue worker runs the retry", idle)
@@ -243,14 +240,12 @@ func TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker(t *testing.T) {
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 			log := []json.RawMessage{
 				listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+				listedProofComment(4),
 				listedProofMove(5, listedProofPerson, "todo", false),
+				listedProofComment(6),
 				listedProofMove(7, listedProofPerson, "todo", false, "title"),
 			}
-			at := 2
-			if tc.notice < 5 {
-				at = 1
-			}
-			log = slices.Insert(log, at, listedProofNotice(tc.notice, 9))
+			log[tc.notice-3] = listedProofNotice(tc.notice, 9)
 			var roots []record.Issue
 			if tc.failRead {
 				roots = append(roots, liveProofRoot())
@@ -263,6 +258,14 @@ func TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker(t *testing.T) {
 
 			if tc.workerFirst {
 				r.edit(7)
+				applied, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{intake.DispatchEventID(1006)})
+				if err != nil {
+					t.Fatalf("read whether the issue worker took the notice at 6: %v", err)
+				}
+				if got := r.child(); applied[intake.DispatchEventID(1006)] || got.Generation != child.Generation || got.StoppedBy != "" {
+					t.Fatalf("%s after the edit at 7 and before the listing = notice at 6 taken %t, generation %d, stopped by %q; want the closed run at generation %d and the notice left for the run the move at 5 opens",
+						writeChild, applied[intake.DispatchEventID(1006)], got.Generation, got.StoppedBy, child.Generation)
+				}
 			}
 			r.listing(7, false)
 			if tc.notice > 5 {

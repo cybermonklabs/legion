@@ -4,6 +4,7 @@ go_library(
     name = "visible",
     srcs = [
         "direct.go",
+        "private.go",
         "projects.go",
         "visible.go",
     ],
@@ -11,6 +12,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/roleframe",
         "//packages/envoy/listenerwire/native",
@@ -20,11 +22,16 @@ go_library(
 go_test(
     name = "visible_test",
     size = "small",
-    srcs = ["visible_test.go"],
+    srcs = [
+        "event_test.go",
+        "private_test.go",
+        "visible_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":visible"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/roleframe",

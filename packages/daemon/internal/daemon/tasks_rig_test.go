@@ -202,7 +202,6 @@ type tasksPod struct {
 	launches       []tasksPodLaunch
 	copies         map[string]podCopy
 	runs           []string
-	dropsBranch    bool
 	refusedResumes []string
 }
 
@@ -281,9 +280,6 @@ func (p *tasksPod) provision(spec runtime.SpawnSpec) error {
 func (p *tasksPod) runWorkingCopy(token claim.Token, branch string, checkoutOnly bool) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.dropsBranch {
-		branch = ""
-	}
 	dir, err := p.copyDir(token, branch)
 	if err != nil {
 		p.runs = append(p.runs, fmt.Sprintf("%s %q -> error: %v", token, branch, err))
@@ -753,7 +749,7 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 }
 
 func workingCopyStart(task string) (branch, from string, ok bool) {
-	_, rest, found := strings.Cut(task, "`legion working-copy --branch ")
+	_, rest, found := strings.Cut(task, "`\"$(which legion)\" working-copy --branch ")
 	if !found {
 		return "", "", false
 	}
@@ -816,28 +812,6 @@ func (r *tasksRig) passOver(c *stepClaimant, prompt shimwire.Prompt) {
 	}
 	c.waitState(supervise.StateWorking)
 	c.endTurn()
-}
-
-func (r *tasksRig) takeStarts(tasks ...string) map[string]takenPrompt {
-	r.t.Helper()
-	taken := map[string]takenPrompt{}
-	var held []takenPrompt
-	for len(taken) < len(tasks) {
-		c, prompt := r.nextPrompt("the first steps of tasks " + strings.Join(tasks, ", "))
-		step, ok := taskStepOf(prompt)
-		if _, dup := taken[step.task]; !ok || step.place != 1 || !slices.Contains(tasks, step.task) || dup {
-			held = append(held, takenPrompt{agent: c, prompt: prompt})
-			continue
-		}
-		taken[step.task] = takenPrompt{agent: c, prompt: prompt}
-	}
-	r.queue = append(held, r.queue...)
-	for _, task := range tasks {
-		step, _ := taskStepOf(taken[task].prompt)
-		r.take(taken[task].agent, taken[task].prompt, step)
-	}
-	r.together = r.taskStates()
-	return taken
 }
 
 func (r *tasksRig) nextStep(what string) (*stepClaimant, taskStep) {
@@ -1059,8 +1033,8 @@ func (r *tasksRig) diagnose() string {
 	return out.String()
 }
 
-// newTasksRig boots the tasks rig over scratch Dispatch with its architect walking steps, as
-// newLiveTasksRun does for one issue. The tasks rig's GitHub stand-in serves the repository alone.
+// newTasksRig boots the tasks rig over scratch Dispatch with its architect walking steps.
+// The GitHub stand-in serves the repository alone.
 func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))

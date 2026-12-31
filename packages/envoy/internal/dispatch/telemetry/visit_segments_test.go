@@ -243,7 +243,7 @@ FROM numbers(8000)`
 	const query = "SELECT segment, seconds, visit_seconds, length(spans) FROM events.stage_visit_segments(project = 'TL', issue_key = 'TL-87') " +
 		"ORDER BY indexOf(['ci', 'merge_queue', 'spec_lock', 'other'], segment)"
 	want := "ci\t16000\t18000\t1\nmerge_queue\t0\t18000\t0\nspec_lock\t0\t18000\t0\nother\t2000\t18000\t1"
-	if got := timelineRows(t, store, query); got != want {
+	if got := store.Query(t, telemetrytest.DispatchReader, query); got != want {
 		t.Errorf("TL-87's segments under the reader's limits:\ngot  %q\nwant %q", got, want)
 	}
 }

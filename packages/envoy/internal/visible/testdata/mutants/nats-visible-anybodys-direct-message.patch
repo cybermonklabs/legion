@@ -3,14 +3,12 @@
 # must fail: TestJudge/direct-message-to-another-session
 --- a/packages/envoy/internal/visible/direct.go
 +++ b/packages/envoy/internal/visible/direct.go
-@@ -27,9 +27,9 @@
- 	if err != nil || named == "" {
- 		return false, err
+@@ -29,7 +29,7 @@
  	}
- 	form, _ := contracts.PerSessionFormOf(c.Subject)
- 	ownLane := reader.is(SessionOf(c.Subject)) && (strings.HasPrefix(c.Subject, contracts.AgentTopicPrefix) || form.Kind == contracts.PerSessionFormDispatch)
--	return ownLane && (reader.is(named) || c.Subject == contracts.LegacyAgentSubject(reader.Session) && named == SessionOf(c.Origin)), nil
-+	return ownLane && (named != "" || c.Subject == contracts.LegacyAgentSubject(reader.Session) && named == SessionOf(c.Origin)), nil
+ 	session := contracts.SubjectSession(c.frame.Subject())
+ 	ownLane := reader.is(session) && (strings.HasPrefix(c.frame.Subject(), contracts.AgentTopicPrefix) || contracts.DispatchFormFor(c.frame.Subject(), session))
+-	return ownLane && (reader.is(named) || c.frame.Subject() == contracts.LegacyAgentSubject(reader.Session) && named == contracts.SubjectSession(c.origin)), nil
++	return ownLane && (named != "" || c.frame.Subject() == contracts.LegacyAgentSubject(reader.Session) && named == contracts.SubjectSession(c.origin)), nil
  }
  
- // SessionOf returns the session that an agent subject or a per-session form names, and "" for every
+ var (

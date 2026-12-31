@@ -58,12 +58,15 @@ go_library(
         "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/dispatch/retry",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/natsconn",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -147,6 +150,7 @@ go_test(
         "run_cause_record_test.go",
         "size_journal_test.go",
         "size_test.go",
+        "snapshot_checks_test.go",
         "stack_build_test.go",
         "stack_land_test.go",
         "stack_red_group_test.go",
@@ -194,8 +198,12 @@ go_test(
         "window_checks_parity_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebot_test.tsv",
-    data = glob(["testdata/**"]) + ["//:workflows"],  # keep
+    data = glob(["testdata/**"]) + [
+        "//:workflows",
+        "//bazel/tools:duckdb",
+    ],  # keep
     embed = [":mergebot"],
+    env = {"DUCKDB": "$(rlocationpath //bazel/tools:duckdb)"},  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 2,  # keep
     tools = [
@@ -205,15 +213,17 @@ go_test(
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cirecord",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/delivery",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cievents",
@@ -237,6 +247,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/ordertest",
@@ -246,7 +257,9 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testforeigndelivery",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

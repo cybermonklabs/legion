@@ -11,8 +11,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -29,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -541,8 +544,8 @@ func TestSignInRefusesSomeoneOutsideTheGroupWithPageAndLog(t *testing.T) {
 	if _, found := rig.people.get(rigEmail); found {
 		t.Error("someone outside the group was recorded as signed in")
 	}
-	if logged := logs.String(); !strings.Contains(logged, "sign-in refused") || !strings.Contains(logged, rigEmail) {
-		t.Errorf("refusal was not logged with the person: %q", logged)
+	if logged := logs.String(); !strings.Contains(logged, "sign-in refused") || !strings.Contains(logged, rigEmail) || !strings.Contains(logged, "reason=not-member") {
+		t.Errorf("refusal was not logged with the person and its reason: %q", logged)
 	}
 
 	rig.issuer.SignInAs(personClaims(rigGroup))
@@ -636,6 +639,120 @@ func TestSignInCallbackAnswersATokenEndpointThatCannotAnswer503(t *testing.T) {
 				t.Fatalf("a callback whose token endpoint answers %s: %d %s, want %d, SIGNIN_UNAVAILABLE %t, and no session",
 					c.name, response.Code, response.Body.String(), c.status, c.status == http.StatusServiceUnavailable)
 			}
+		})
+	}
+}
+
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestSignInCallbackPrintsNoCredentialOfTheIssuersRefusal(t *testing.T) {
+	const (
+		user     = "demouser7q"
+		password = "demopass9z-not-a-secret"
+		token    = "demotoken4k-not-a-secret"
+		leaky    = "no answer from https://" + user + ":" + password + "@directory.example.test/people?access_token=" + token
+		withheld = "(description not printed: it may hold a credential)"
+	)
+	requireNoSecret := func(t *testing.T, what, text string) {
+		t.Helper()
+		for _, secret := range []string{user, password, token} {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s = %s, which holds %q", what, text, secret)
+			}
+		}
+	}
+	requireWithheld := func(t *testing.T, what, text, code string) {
+		t.Helper()
+		if !strings.Contains(text, code) || !strings.Contains(text, withheld) {
+			t.Errorf("%s = %s, want the code %s and %q", what, text, code, withheld)
+		}
+		requireNoSecret(t, what, text)
+	}
+	for _, c := range []struct {
+		name, code string
+		status     int
+		answer     int
+		want       string
+	}{
+		{"a refused code", "invalid_client", http.StatusBadRequest, http.StatusBadGateway, "sign-in failed: the sign-in issuer's answer could not be used"},
+		{"an issuer that cannot answer", "temporarily_unavailable", http.StatusServiceUnavailable, http.StatusServiceUnavailable, "the sign-in issuer cannot be reached; try again in a minute"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := newSignInRig(t, "")
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+			rig.issuer.RefuseToken(c.status, map[string]string{"error": c.code, "error_description": leaky})
+			response := rig.signIn(t, personClaims(rigGroup))
+			if response.Code != c.answer || !strings.Contains(response.Body.String(), `"error":"`+c.want+`"`) {
+				t.Fatalf("the callback answered %d %s, want %d and the error %q", response.Code, response.Body.String(), c.answer, c.want)
+			}
+			requireWithheld(t, "the log", logged.String(), c.code)
+			requireNoSecret(t, "the answer", response.Body.String())
+
+			const words = "the client is not registered"
+			for _, answer := range []struct {
+				uri  string
+				want bool
+			}{{"", true}, {"https://issuer.example.test/errors", false}} {
+				from := len(logged.String())
+				refusal := map[string]string{"error": c.code, "error_description": words}
+				if answer.uri != "" {
+					refusal["error_uri"] = answer.uri
+				}
+				rig.issuer.RefuseToken(c.status, refusal)
+				rig.signIn(t, personClaims(rigGroup))
+				line := logged.String()[from:]
+				if !strings.Contains(line, "oauth_error="+c.code) || strings.Contains(line, words) != answer.want || strings.Contains(line, "issuer.example.test") {
+					t.Errorf("the log of a refusal with error_uri %q = %s, want its code, its description %t and never the address", answer.uri, line, answer.want)
+				}
+			}
+		})
+	}
+	t.Run("a token endpoint that holds a credential", func(t *testing.T) {
+		const key = "DemoSecret"
+		rig := newSignInRig(t, "")
+		var logged logtest.Buffer
+		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+		rig.issuer.QueryTokenEndpoint("?key=" + key)
+		rig.issuer.RefuseToken(http.StatusBadRequest, map[string]string{"error": "invalid_client", "error_description": "rejected key " + key})
+		response := rig.signIn(t, personClaims(rigGroup))
+		if response.Code != http.StatusBadGateway || !strings.Contains(logged.String(), "code="+apicode.SigninFailed.ServerName()) {
+			t.Fatalf("the callback answered %d and logged %s, want 502 and its code", response.Code, logged.String())
+		}
+		for what, text := range map[string]string{"the log": logged.String(), "the answer": response.Body.String()} {
+			if strings.Contains(text, key) || strings.Contains(text, "oauth_") {
+				t.Errorf("%s = %s, want neither the endpoint's key nor a field of the refusal that repeats it", what, text)
+			}
+		}
+	})
+	const refused = "sign-in callback was refused by the sign-in issuer"
+	for _, c := range []struct{ name, code, description, uri, logged string }{
+		{"a refusal in the callback's address", "access_denied", leaky, "", `oauth_error=access_denied oauth_description="` + withheld + `"`},
+		{"a code in the callback's address that is a URL", leaky, "the person closed the page", "", "the sign-in issuer refused the sign-in"},
+		{"a harmless description in the callback's address", "access_denied", "the person closed the page", "", `oauth_error=access_denied oauth_description="the person closed the page"`},
+		{"a description in the callback's address beside an error_uri", "access_denied", "the person closed the page", "https://issuer.example.test/errors", "oauth_error=access_denied"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := newSignInRig(t, "")
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/callback?"+
+				url.Values{"error": {c.code}, "error_description": {c.description}, "error_uri": {c.uri}}.Encode(), nil))
+			requireCodedRefusal(t, "a refused sign-in", response, http.StatusBadRequest, apicode.AuthParamsInvalid.ServerName())
+			if !strings.Contains(response.Body.String(), `"error":"`+refused+`"`) {
+				t.Errorf("the answer = %s, want the error %q", response.Body.String(), refused)
+			}
+			if !strings.Contains(logged.String(), c.logged) || !strings.Contains(logged.String(), `code=AUTH_PARAMS_INVALID operation="GET /auth/callback"`) {
+				t.Errorf("the log = %s, want %s with the refusal's code and operation", logged.String(), c.logged)
+			}
+			if c.code == leaky && strings.Contains(logged.String(), "oauth_") {
+				t.Errorf("the log = %s, want no field of a refusal whose code is not printed", logged.String())
+			}
+			if c.uri != "" && (strings.Contains(logged.String(), "oauth_description") || strings.Contains(logged.String(), "issuer.example.test")) {
+				t.Errorf("the log = %s, want neither the description nor the address of a refusal with an error_uri", logged.String())
+			}
+			requireNoSecret(t, "the log", logged.String())
+			requireNoSecret(t, "the answer", response.Body.String())
 		})
 	}
 }
@@ -775,13 +892,13 @@ func TestDomainSignInRefusesWithItsReasonOnThePageAndInTheLog(t *testing.T) {
 		logged []string
 	}{
 		{"an account of another domain", func(claims map[string]any) { claims["hd"] = "other.example" },
-			rigGoogleEmail + " is not in the domain that may use Dispatch", []string{"email=A.Person@example.com", "hd=other.example"}},
+			rigGoogleEmail + " is not in the domain that may use Dispatch", []string{"email=A.Person@example.com", "hd=other.example", "reason=not-in-domain"}},
 		{"an account outside any Workspace", func(claims map[string]any) { delete(claims, "hd") },
-			rigGoogleEmail + " is not in the domain that may use Dispatch", []string{"email=A.Person@example.com", `hd=""`}},
+			rigGoogleEmail + " is not in the domain that may use Dispatch", []string{"email=A.Person@example.com", `hd=""`, "reason=not-in-domain"}},
 		{"an email Google has not verified", func(claims map[string]any) { claims["email_verified"] = false },
-			rigGoogleEmail + ": email not verified", []string{"email=A.Person@example.com", "hd=" + rigDomain}},
+			rigGoogleEmail + ": email not verified", []string{"email=A.Person@example.com", "hd=" + rigDomain, "reason=email-not-verified"}},
 		{"no email", func(claims map[string]any) { delete(claims, "email") },
-			"No email: this sign-in carries no email address", []string{`email=""`, "hd=" + rigDomain}},
+			"No email: this sign-in carries no email address", []string{`email=""`, "hd=" + rigDomain, "reason=no-email"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureRouterLogs(t)
@@ -1466,7 +1583,7 @@ func TestStaticHandlerRoutingRules(t *testing.T) {
 
 	for _, tc := range []struct {
 		path string
-		want string // "404" | "shell"
+		want string // "404" | "410" | "shell"
 	}{
 		// Exact reserved roots: no static asset or SPA route lives here.
 		{path: "/api", want: "404"},
@@ -1474,7 +1591,7 @@ func TestStaticHandlerRoutingRules(t *testing.T) {
 		{path: "/ws", want: "404"},
 		{path: "/assets", want: "404"},
 		// Reserved subpaths.
-		{path: "/api/v1/does-not-exist", want: "404"},
+		{path: "/api/v1/does-not-exist", want: "410"},
 		{path: "/auth/does-not-exist", want: "404"},
 		{path: "/ws/does-not-exist", want: "404"},
 		{path: "/assets/missing.js", want: "404"},
@@ -1500,6 +1617,10 @@ func TestStaticHandlerRoutingRules(t *testing.T) {
 			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, tc.path, nil))
 
 			switch tc.want {
+			case "410":
+				if response.Code != http.StatusGone {
+					t.Fatalf("status for %s: got %d, want %d; body=%s", tc.path, response.Code, http.StatusGone, response.Body.String())
+				}
 			case "404":
 				if response.Code != http.StatusNotFound {
 					t.Fatalf("status for %s: got %d, want %d; body=%s", tc.path, response.Code, http.StatusNotFound, response.Body.String())
@@ -1878,9 +1999,6 @@ func TestStaticHandlerRevalidatesPagesByContent(t *testing.T) {
 	}
 }
 
-// scriptSources is the script-src hash source of each of scripts, an inline script's text as the
-// test wrote it, each after a space as the policy writes them: computed here from the bytes the
-// test wrote, not read back from the server.
 func scriptSources(scripts ...string) string {
 	var sources strings.Builder
 	for _, script := range scripts {
@@ -1890,18 +2008,156 @@ func scriptSources(scripts ...string) string {
 	return sources.String()
 }
 
-// pagePolicy is the report-only policy of a page whose inline scripts are scripts, as the spec
-// writes it: the report route named by report-uri alone.
-func pagePolicy(scripts ...string) string {
-	return "default-src 'self'; script-src 'self'" + scriptSources(scripts...) +
-		"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'" +
-		"; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; report-uri /api/csp-reports"
+type pageResourcePaths struct{ script, worker []string }
+
+func requirePagePolicy(t *testing.T, what, host, scripts, frame string, fallback bool, headers http.Header) pageResourcePaths {
+	t.Helper()
+	return requirePolicy(t, what, host, scripts, frame, fallback, false, headers)
 }
 
-// policyDirective is the directive of policy named name, with its sources, or "" where the policy
-// names none.
+func requirePolicy(t *testing.T, what, host, scripts, frame string, fallback, assetWorker bool, headers http.Header) pageResourcePaths {
+	t.Helper()
+	policies := headers.Values("Content-Security-Policy")
+	wantCount := 1
+	if fallback {
+		wantCount++
+	}
+	if len(policies) != wantCount {
+		t.Errorf("%s: sent %d enforced policies, want %d (%q)", what, len(policies), wantCount, policies)
+		return pageResourcePaths{}
+	}
+	for index, policy := range policies {
+		seen := map[string]bool{}
+		for directive := range strings.SplitSeq(policy, ";") {
+			fields := strings.Fields(directive)
+			if len(fields) == 0 {
+				continue
+			}
+			name := fields[0]
+			if index == 1 && name != "script-src" && name != "worker-src" && name != "report-uri" {
+				t.Errorf("%s: fallback script and worker policy adds %s", what, name)
+			}
+			if seen[name] {
+				t.Errorf("%s: duplicate %s directive in %q", what, name, policy)
+			}
+			seen[name] = true
+		}
+	}
+	ordinary := policySources(policies[0], "default-src")
+	if len(ordinary) == 0 {
+		t.Errorf("%s: the page lacks a default source policy", what)
+	}
+	for _, directive := range []string{"connect-src", "font-src"} {
+		if sources := policySources(policies[0], directive); !slices.Equal(sources, ordinary) {
+			t.Errorf("%s: %s is %q, want the default sources %q", what, directive, sources, ordinary)
+		}
+	}
+	expectedScriptCode := strings.Fields(scripts)
+	scriptResources := func(policy string) []string {
+		t.Helper()
+		actual := policySources(policy, "script-src")
+		if assetWorker {
+			count := 0
+			actual = slices.DeleteFunc(actual, func(source string) bool {
+				if strings.HasPrefix(source, "'") && !slices.Contains(ordinary, source) {
+					count++
+					return true
+				}
+				return false
+			})
+			if count != 1 {
+				t.Errorf("%s: want one script capability in the asset worker policy, got %d", what, count)
+			}
+		}
+		for _, code := range expectedScriptCode {
+			if !slices.Contains(actual, code) {
+				t.Errorf("%s: script policy does not authorize %q", what, code)
+			}
+		}
+		return slices.DeleteFunc(actual, func(source string) bool {
+			return slices.Contains(expectedScriptCode, source)
+		})
+	}
+	resourcePolicy := policies[0]
+	if fallback {
+		scripts := slices.Compact(scriptResources(policies[0]))
+		workers := slices.Compact(policySources(policies[0], "worker-src"))
+		if !slices.Equal(scripts, ordinary) || !slices.Equal(workers, ordinary) {
+			t.Errorf("%s: the first fallback policy must restrict scripts and workers to the document's default sources, got scripts %q, workers %q, default %q", what, scripts, workers, ordinary)
+		}
+		resourcePolicy, host = policies[1], ""
+	}
+	if got := policyDirective(policies[0], "frame-ancestors"); got != frame {
+		t.Errorf("%s: frame policy is %q, want %q", what, got, frame)
+	}
+	return pageResourcePaths{
+		script: requireResourcePaths(t, what, "script-src", scriptResources(resourcePolicy), host),
+		worker: requireResourcePaths(t, what, "worker-src", policySources(resourcePolicy, "worker-src"), host),
+	}
+}
+
+func requireResourcePaths(t *testing.T, what, directive string, sources []string, host string) []string {
+	t.Helper()
+	if len(sources) == 0 {
+		t.Errorf("%s: %s has no resource paths", what, directive)
+	}
+	type resource struct{ protocol, path string }
+	seen := make(map[resource]bool)
+	var paths []string
+	for _, source := range sources {
+		protocol, address, explicit := strings.Cut(source, "://")
+		if !explicit {
+			protocol, address = "", source
+		}
+		authority, path, hasPath := strings.Cut(address, "/")
+		path = "/" + path
+		matchesHost := !explicit && authority == host
+		if host == "" {
+			name, port, err := net.SplitHostPort(authority)
+			matchesHost = err == nil && name == "*" && port == "*" && (protocol == "http" || protocol == "https")
+		}
+		key := resource{protocol, path}
+		if !matchesHost || !hasPath || path == "/" || strings.ContainsAny(path, "*?#") || seen[key] {
+			t.Errorf("%s: unexpected resource in %s: %q", what, directive, source)
+			continue
+		}
+		seen[key] = true
+		paths = append(paths, path)
+	}
+	if host == "" {
+		for key := range seen {
+			other := "https"
+			if key.protocol == other {
+				other = "http"
+			}
+			if !seen[resource{other, key.path}] {
+				t.Errorf("%s: %s has %q for %s and omits its %s counterpart", what, directive, key.path, key.protocol, other)
+			}
+		}
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths)
+}
+
+func pagePolicyOutsideScriptsAndWorkers(policy string) []string {
+	var directives []string
+	for text := range strings.SplitSeq(policy, ";") {
+		fields := strings.Fields(text)
+		if len(fields) != 0 && fields[0] != "script-src" && fields[0] != "worker-src" {
+			directives = append(directives, strings.Join(fields, " "))
+		}
+	}
+	slices.Sort(directives)
+	return directives
+}
+
+func policySources(policy, name string) []string {
+	return strings.Fields(strings.TrimPrefix(policyDirective(policy, name), name))
+}
+
 func policyDirective(policy, name string) string {
-	for directive := range strings.SplitSeq(policy, "; ") {
+	for text := range strings.SplitSeq(policy, ";") {
+		directive := strings.TrimSpace(text)
 		if directive == name || strings.HasPrefix(directive, name+" ") {
 			return directive
 		}
@@ -1909,43 +2165,29 @@ func policyDirective(policy, name string) string {
 	return ""
 }
 
-// pageFrame is the enforced frame protection a page carries: its Content-Security-Policy and its
-// X-Frame-Options, "" for a header it carries none of.
 type pageFrame struct{ policy, options string }
 
-// framedByNoSite is the frame protection of every page but an issue's conversation page.
 var framedByNoSite = pageFrame{policy: "frame-ancestors 'none'", options: "DENY"}
 
-// requireFrame fails unless response, the page what names, carries exactly frame: each header
-// frame names once with that value, and none of a header frame leaves "".
 func requireFrame(t *testing.T, what string, response *httptest.ResponseRecorder, frame pageFrame) {
 	t.Helper()
-	for _, header := range []struct{ name, want string }{
-		{"Content-Security-Policy", frame.policy},
-		{"X-Frame-Options", frame.options},
-	} {
-		got := response.Header().Values(header.name)
-		switch {
-		case header.want == "" && len(got) != 0:
-			t.Errorf("%s: %s is %q, want none", what, header.name, got)
-		case header.want != "" && (len(got) != 1 || got[0] != header.want):
-			t.Errorf("%s: %s is %q, want exactly %q", what, header.name, got, header.want)
-		}
+	policies := response.Header().Values("Content-Security-Policy")
+	if len(policies) != 1 || policyDirective(policies[0], "frame-ancestors") != frame.policy {
+		t.Errorf("%s: Content-Security-Policy is %q, want one policy with %q", what, policies, frame.policy)
+	}
+	var options []string
+	if frame.options != "" {
+		options = []string{frame.options}
+	}
+	if got := response.Header().Values("X-Frame-Options"); !slices.Equal(got, options) {
+		t.Errorf("%s: X-Frame-Options is %q, want %q", what, got, options)
 	}
 }
 
-// requirePageHeaders fails unless response, the page what names, carries the headers of every
-// page exactly once and exactly - its report-only policy, pagePolicy's for scripts, whose
-// script-src names 'self' and the hash of each of scripts and nothing else, HSTS and nosniff -
-// no Reporting-Endpoints, and frame (requireFrame).
-func requirePageHeaders(t *testing.T, what string, response *httptest.ResponseRecorder, frame pageFrame, scripts ...string) {
+func requirePageHeaders(t *testing.T, what, host string, response *httptest.ResponseRecorder, frame pageFrame, scripts ...string) pageResourcePaths {
 	t.Helper()
-	policy := response.Header().Get("Content-Security-Policy-Report-Only")
-	if got, want := policyDirective(policy, "script-src"), "script-src 'self'"+scriptSources(scripts...); got != want {
-		t.Errorf("%s: the report-only policy's script-src is %q, want %q", what, got, want)
-	}
+	paths := requirePagePolicy(t, what, host, scriptSources(scripts...), frame.policy, false, response.Header())
 	for _, header := range []struct{ name, want string }{
-		{"Content-Security-Policy-Report-Only", pagePolicy(scripts...)},
 		{"Strict-Transport-Security", "max-age=31536000; includeSubDomains"},
 		{"X-Content-Type-Options", "nosniff"},
 	} {
@@ -1953,21 +2195,15 @@ func requirePageHeaders(t *testing.T, what string, response *httptest.ResponseRe
 			t.Errorf("%s: %s is %q, want exactly %q", what, header.name, got, header.want)
 		}
 	}
-	if got := response.Header().Values("Reporting-Endpoints"); len(got) != 0 {
-		t.Errorf("%s: Reporting-Endpoints is %q, want none", what, got)
+	for _, name := range []string{"Content-Security-Policy-Report-Only", "Reporting-Endpoints"} {
+		if got := response.Header().Values(name); len(got) != 0 {
+			t.Errorf("%s: %s is %q, want none", what, name, got)
+		}
 	}
 	requireFrame(t, what, response, frame)
+	return paths
 }
 
-// Every HTML page the router serves carries the page headers: a report-only policy whose
-// script-src names the hash of each inline script of that page, read from the page served, and
-// whose report-uri alone names the report route, with no Reporting-Endpoints; HSTS; nosniff; and
-// the enforced frame protection, frame-ancestors 'none' and X-Frame-Options: DENY on every page
-// but an issue's conversation page, which carries none on a server that names no site that may
-// frame it. Each page route carries them - the root, the page by its file name, a browser route's
-// shell, an issue's conversation page, a second page, a HEAD and a 304 revalidation - and so does
-// the sign-in callback's refusal page, which has no script. Every file the dashboard serves
-// carries nosniff, its 404 included.
 func TestEveryPageAndFileCarriesItsSecurityHeaders(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2016,7 +2252,7 @@ func TestEveryPageAndFileCarriesItsSecurityHeaders(t *testing.T) {
 		{"GET /", root, http.StatusOK, framedByNoSite, []string{indexScript}},
 		{"GET /index.html", serve(http.MethodGet, "/index.html", nil), http.StatusOK, framedByNoSite, []string{indexScript}},
 		{"GET /issues/ACME-1/artifact/spec.md", serve(http.MethodGet, "/issues/ACME-1/artifact/spec.md", nil), http.StatusOK, framedByNoSite, []string{indexScript}},
-		{"GET /issues/ACME-1/conversation", serve(http.MethodGet, "/issues/ACME-1/conversation", nil), http.StatusOK, pageFrame{}, []string{indexScript}},
+		{"GET /issues/ACME-1/conversation", serve(http.MethodGet, "/issues/ACME-1/conversation", nil), http.StatusOK, framedByNoSite, []string{indexScript}},
 		{"GET /other.html", serve(http.MethodGet, "/other.html", nil), http.StatusOK, framedByNoSite, []string{firstScript, otherScript}},
 		{"HEAD /", serve(http.MethodHead, "/", nil), http.StatusOK, framedByNoSite, []string{indexScript}},
 		{"GET / revalidated", serve(http.MethodGet, "/", http.Header{"If-None-Match": {root.Header().Get("ETag")}}), http.StatusNotModified, framedByNoSite, []string{indexScript}},
@@ -2024,7 +2260,7 @@ func TestEveryPageAndFileCarriesItsSecurityHeaders(t *testing.T) {
 		if page.response.Code != page.status {
 			t.Errorf("%s: status %d, want %d", page.what, page.response.Code, page.status)
 		}
-		requirePageHeaders(t, page.what, page.response, page.frame, page.scripts...)
+		requirePageHeaders(t, page.what, "dispatch.test", page.response, page.frame, page.scripts...)
 	}
 
 	rig := newSignInRig(t, "")
@@ -2032,7 +2268,14 @@ func TestEveryPageAndFileCarriesItsSecurityHeaders(t *testing.T) {
 	if refused.Code != http.StatusForbidden || !strings.HasPrefix(refused.Header().Get("Content-Type"), "text/html") {
 		t.Errorf("the sign-in refusal page: status %d Content-Type %q, want 403 text/html", refused.Code, refused.Header().Get("Content-Type"))
 	}
-	requirePageHeaders(t, "the sign-in refusal page", refused, framedByNoSite)
+	requirePageHeaders(t, "the sign-in refusal page", "dispatch.test", refused, framedByNoSite)
+
+	fallbackRefused := httptest.NewRecorder()
+	writeSignInRefusedPage(fallbackRefused, "dispatch_dev.example", "person@example.com", "/", identity.ErrNotMember)
+	if fallbackRefused.Code != http.StatusForbidden || !strings.HasPrefix(fallbackRefused.Header().Get("Content-Type"), "text/html") {
+		t.Errorf("the fallback-host sign-in refusal page: status %d Content-Type %q, want 403 text/html", fallbackRefused.Code, fallbackRefused.Header().Get("Content-Type"))
+	}
+	requirePagePolicy(t, "fallback-host sign-in refusal", "dispatch_dev.example", "", framedByNoSite.policy, true, fallbackRefused.Header())
 
 	for path, status := range map[string]int{
 		"/assets/app.js":     http.StatusOK,
@@ -2044,6 +2287,156 @@ func TestEveryPageAndFileCarriesItsSecurityHeaders(t *testing.T) {
 		response := serve(http.MethodGet, path, nil)
 		if got := response.Header().Values("X-Content-Type-Options"); response.Code != status || len(got) != 1 || got[0] != "nosniff" {
 			t.Errorf("GET %s: status %d X-Content-Type-Options %q, want %d and exactly nosniff", path, response.Code, got, status)
+		}
+	}
+}
+
+func TestAPolicyNamesTheAddressItsPageWasAskedAt(t *testing.T) {
+	t.Parallel()
+	const script = `window.dispatchAddress = "fallback";`
+	const page = "<!doctype html><title>Dispatch</title><script>" + script + "</script>"
+	webDist := t.TempDir()
+	if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte(page), 0o600); err != nil {
+		t.Fatalf("write dashboard index: %v", err)
+	}
+	handler, context := newTestRouter(t)
+	context.WebDistDir = webDist
+	served := func(host, validator string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/", nil)
+		request.Host = host
+		if validator != "" {
+			request.Header.Set("If-None-Match", validator)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	var namedPolicy []string
+	var namedPaths pageResourcePaths
+	for _, host := range []string{
+		"dispatch.example", "dispatch.example:8443", "dispatch", "localhost:8766", "old-name.dispatch.example", "127.0.0.1", "127.0.0.1:8766",
+	} {
+		response := served(host, "")
+		if response.Code != http.StatusOK || response.Body.String() != page {
+			t.Fatalf("GET / at %q: status %d body %q, want 200 and %q", host, response.Code, response.Body.String(), page)
+		}
+		paths := requirePageHeaders(t, "GET / at "+strconv.Quote(host), host, response, framedByNoSite, script)
+		if host == "dispatch.example" {
+			namedPolicy = pagePolicyOutsideScriptsAndWorkers(response.Header().Get("Content-Security-Policy"))
+			namedPaths = paths
+		}
+	}
+	for _, host := range []string{
+		"100.64.0.1", "10.1.2.3:8766", "[::1]:8766", "[fd7a:115c:a1e0::1]", "dispatch_dev.example", "dispatch.example.", "dispatch.example:port",
+		"a.example; script-src *", "a.example,b.example", "*.example", "'unsafe-inline'", "a.example/uploads", "",
+	} {
+		response := served(host, "")
+		if response.Code != http.StatusOK || response.Body.String() != page {
+			t.Fatalf("GET / at %q: status %d body %q, want 200 and %q", host, response.Code, response.Body.String(), page)
+		}
+		validator := response.Header().Get("ETag")
+		if validator == "" {
+			t.Fatalf("GET / at %q has no ETag for revalidation", host)
+		}
+		revalidated := served(host, validator)
+		if revalidated.Code != http.StatusNotModified || revalidated.Body.Len() != 0 {
+			t.Errorf("GET / revalidated at %q: status %d body %q, want 304 and no body", host, revalidated.Code, revalidated.Body.String())
+		}
+		for _, answer := range []struct {
+			what     string
+			response *httptest.ResponseRecorder
+		}{
+			{"GET /", response},
+			{"GET / revalidated", revalidated},
+		} {
+			paths := requirePagePolicy(t, fmt.Sprintf("%s at %q", answer.what, host), host, scriptSources(script), framedByNoSite.policy, true, answer.response.Header())
+			if !slices.Equal(paths.script, namedPaths.script) || !slices.Equal(paths.worker, namedPaths.worker) {
+				t.Errorf("%s at %q: script and worker paths %v differ from the named host's %v", answer.what, host, paths, namedPaths)
+			}
+			if got := pagePolicyOutsideScriptsAndWorkers(answer.response.Header().Get("Content-Security-Policy")); !slices.Equal(got, namedPolicy) {
+				t.Errorf("%s at %q: policy outside script and worker sources is %q, want the named-host policy %q", answer.what, host, got, namedPolicy)
+			}
+			for _, header := range []struct{ name, want string }{
+				{"Strict-Transport-Security", "max-age=31536000; includeSubDomains"},
+				{"X-Content-Type-Options", "nosniff"},
+				{"X-Frame-Options", "DENY"},
+			} {
+				if got := answer.response.Header().Values(header.name); len(got) != 1 || got[0] != header.want {
+					t.Errorf("%s at %q: %s is %q, want exactly %q", answer.what, host, header.name, got, header.want)
+				}
+			}
+			for _, name := range []string{"Content-Security-Policy-Report-Only", "Reporting-Endpoints"} {
+				if got := answer.response.Header().Values(name); len(got) != 0 {
+					t.Errorf("%s at %q: %s is %q, want none", answer.what, host, name, got)
+				}
+			}
+		}
+	}
+}
+
+func TestTheFilesAWorkerStartsFromCarryThePolicy(t *testing.T) {
+	t.Parallel()
+	const (
+		worker     = "self.onmessage = null;\n"
+		compressed = "the compressed worker"
+		retained   = "self.onmessage = () => postMessage('retained');\n"
+		script     = `window.dispatchWorkerPage = true;`
+		page       = "<!doctype html><script>" + script + "</script>"
+	)
+	webDist := t.TempDir()
+	if err := os.Mkdir(filepath.Join(webDist, "assets"), 0o700); err != nil {
+		t.Fatalf("make the assets directory: %v", err)
+	}
+	for name, body := range map[string]string{
+		"assets/app.worker.js":    worker,
+		"assets/app.worker.js.br": compressed,
+		"assets/worker.html":      page,
+		"sw.js":                   worker,
+	} {
+		if err := os.WriteFile(filepath.Join(webDist, name), []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	handler, context := newTestRouter(t)
+	context.WebDistDir = webDist
+	context.AssetStore = &fakeAssetStore{assets: map[string]string{"assets/previous-build.worker.js": retained}}
+	for _, address := range []struct {
+		host     string
+		fallback bool
+	}{
+		{"dispatch.example:8443", false},
+		{"127.0.0.1:8766", false},
+		{"100.64.0.1", true},
+		{"10.1.2.3:8766", true},
+		{"[::1]:8766", true},
+		{"[fd7a:115c:a1e0::1]", true},
+		{"dispatch_dev.example", true},
+		{"dispatch.example.", true},
+		{"a.example; script-src *", true},
+	} {
+		for _, file := range []struct {
+			path, encoding, body, scripts string
+			assetWorker                   bool
+		}{
+			{"/assets/app.worker.js", "", worker, "", true},
+			{"/assets/app.worker.js", "br", compressed, "", true},
+			{"/assets/previous-build.worker.js", "", retained, "", true},
+			{"/sw.js", "", worker, "", false},
+			{"/assets/worker.html", "", page, scriptSources(script), false},
+		} {
+			request := httptest.NewRequest(http.MethodGet, "https://dispatch.test"+file.path, nil)
+			request.Host = address.host
+			request.Header.Set("Accept-Encoding", file.encoding)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != http.StatusOK || response.Body.String() != file.body {
+				t.Errorf("GET %s (%q) at %q: status %d body %q, want 200 and %q", file.path, file.encoding, address.host, response.Code, response.Body.String(), file.body)
+			}
+			if got := response.Header().Get("Content-Encoding"); got != file.encoding {
+				t.Errorf("GET %s (%q) at %q: Content-Encoding %q, want %q", file.path, file.encoding, address.host, got, file.encoding)
+			}
+			what := fmt.Sprintf("GET %s (%q) at %q", file.path, file.encoding, address.host)
+			requirePolicy(t, what, address.host, file.scripts, framedByNoSite.policy, address.fallback, file.assetWorker, response.Header())
 		}
 	}
 }
@@ -2073,16 +2466,16 @@ func TestThePagePolicyFollowsTheBuildItServes(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /: status %d, want 200", response.Code)
 		}
-		return policyDirective(response.Header().Get("Content-Security-Policy-Report-Only"), "script-src")
+		return policyDirective(response.Header().Get("Content-Security-Policy"), "script-src")
 	}
 
 	write(before)
-	if got, want := scriptSrc(), "script-src 'self'"+scriptSources(before); got != want {
+	if got, want := scriptSrc(), "script-src"+scriptSources(before)+" dispatch.test/assets/ dispatch.test/push-label.js"; got != want {
 		t.Fatalf("the first build's page: script-src %q, want %q", got, want)
 	}
 	write(after)
 	got := scriptSrc()
-	if want := "script-src 'self'" + scriptSources(after); got != want {
+	if want := "script-src" + scriptSources(after) + " dispatch.test/assets/ dispatch.test/push-label.js"; got != want {
 		t.Errorf("the rewritten page: script-src %q, want %q", got, want)
 	}
 	if strings.Contains(got, scriptSources(before)) {
@@ -2099,9 +2492,8 @@ func TestThePagePolicyFollowsTheBuildItServes(t *testing.T) {
 // with a trailing slash, an encoded slash, or dot segments behind encoded slashes, which the mux
 // leaves alone. The web app routes on the path the browser keeps and draws another page there
 // (the inbox under /credentials/, a person's page under /people/), so the rule reads the path as
-// sent. A server that names no such site leaves the conversation page with no frame protection,
-// and every other page still refuses every frame. BuildAppContext refuses a site that is no https
-// origin, naming its place in the list.
+// sent. On a server that names no such site the conversation page refuses every frame too.
+// BuildAppContext refuses a site that is no https origin, naming its place in the list.
 func TestOnlyAnIssuesConversationPageNamesFramingSites(t *testing.T) {
 	t.Parallel()
 	webDist := t.TempDir()
@@ -2115,7 +2507,7 @@ func TestOnlyAnIssuesConversationPageNamesFramingSites(t *testing.T) {
 	}{
 		{"two framing sites", []string{"https://evals.example", "https://dashboards.example"},
 			pageFrame{policy: "frame-ancestors https://evals.example https://dashboards.example"}},
-		{"no framing site", nil, pageFrame{}},
+		{"no framing site", nil, framedByNoSite},
 	} {
 		t.Run(configured.name, func(t *testing.T) {
 			t.Parallel()
@@ -2313,7 +2705,7 @@ func TestUnknownReservedPathIsJSONNotFoundWithHint(t *testing.T) {
 			handler, context := newTestRouter(t)
 			context.WebDistDir = webDist
 
-			for _, path := range []string{"/api/v1/does-not-exist", "/v1/issues"} {
+			for _, path := range []string{"/api/does-not-exist", "/v1/issues"} {
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 				if response.Code != http.StatusNotFound {
@@ -2329,7 +2721,7 @@ func TestUnknownReservedPathIsJSONNotFoundWithHint(t *testing.T) {
 				want := map[string]string{
 					"code":  "NOT_FOUND",
 					"error": "no route for GET " + path,
-					"hint":  "GET /api/v1 lists every route",
+					"hint":  "GET /api/v2 lists every route",
 				}
 				if !reflect.DeepEqual(body, want) {
 					t.Fatalf("%s body = %v, want %v", path, body, want)
@@ -2348,7 +2740,7 @@ func TestUnknownReservedPathIsJSONNotFoundWithHint(t *testing.T) {
 	}
 }
 
-// A method a known /api path does not serve gets the same JSON 404 as an unknown path. While a
+// A method a known /api/v2 path does not serve gets the same JSON 404 as an unknown path. While a
 // release rolls out, an older process answers a route a newer one added this way, whether the path
 // is new or only the method is, and the page and the CLI detect this answer to retry on another
 // process.
@@ -2356,7 +2748,7 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
 	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodDelete} {
-		path := "/api/v1/projects/ACME/legion/board"
+		path := "/api/v2/projects/ACME/legion/board"
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(method, path, strings.NewReader(`{}`)))
 		if response.Code != http.StatusNotFound {
@@ -2370,9 +2762,9 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 			t.Fatalf("%s %s body %q: %v", method, path, response.Body.String(), err)
 		}
 		want := map[string]string{
-			"code":  "NOT_FOUND",
+			"code":  "NO_ROUTE",
 			"error": "no route for " + method + " " + path,
-			"hint":  "GET /api/v1 lists every route",
+			"hint":  "GET /api/v2 lists every route",
 		}
 		if !reflect.DeepEqual(body, want) {
 			t.Fatalf("%s %s body = %v, want %v", method, path, body, want)
@@ -2380,12 +2772,11 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 	}
 }
 
-// The 404 of a path no route serves, and of a method a known /api path does not serve, closes its
-// connection, under /api/v1 and /api/v2 alike, with its status, code and body as they were, under
-// Connection: close: the client's next request opens a new connection. While a release rolls out,
-// a client that meets a process of the older build sends again on its schedule, and on a new
-// connection, which a load balancer can hand to a process of the newer build. A route the process
-// serves keeps its connection, so the next request reuses it.
+// The answer to a path no route serves, and to a method a known /api path does not serve, closes its
+// connection, a 410 or 404 under /api/v1 and a 404 under /api/v2: the client's next request opens a new
+// connection. While a release rolls out, a client that meets a process of the older build sends again
+// on its schedule, and on a new connection, which a load balancer can hand to a process of the newer
+// build. A route the process serves keeps its connection, so the next request reuses it.
 func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
@@ -2411,36 +2802,42 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 		}
 		return response, string(body), connection.Reused
 	}
-	type noRoute struct{ method, path, code, hint string }
-	v1Hint, v2Hint := "GET /api/v1 lists every route", "GET /api/v2 lists every route"
+	type noRoute struct {
+		method, path string
+		status       int
+		code         string
+	}
 	cases := []noRoute{
-		{http.MethodGet, "/api/v1/does-not-exist", "NOT_FOUND", v1Hint},
-		{http.MethodGet, "/api/v2/does-not-exist", "NO_ROUTE", v2Hint},
-		{http.MethodPost, "/api/v1/delivery/runs/7", "NOT_FOUND", v1Hint},
+		{http.MethodGet, "/api/v1/does-not-exist", http.StatusGone, "API_V1_ENDED"},
+		{http.MethodGet, "/api/v2/does-not-exist", http.StatusNotFound, "NO_ROUTE"},
+		{http.MethodPost, "/api/v1/delivery/runs/7", http.StatusGone, "API_V1_ENDED"},
 	}
 	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
+	cases = append(cases,
+		noRoute{http.MethodGet, "/api/v1/comments/" + post + "/direct-replies", http.StatusGone, "API_V1_ENDED"},
+		noRoute{http.MethodPost, "/api/v1/comments/" + post + "/direct-replies", http.StatusNotFound, "NOT_FOUND"},
+	)
 	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-		cases = append(cases,
-			noRoute{method, "/api/v1/comments/" + post + "/direct-replies", "NOT_FOUND", v1Hint},
-			noRoute{method, "/api/v2/comments/" + post + "/direct-replies", "NO_ROUTE", v2Hint})
+		cases = append(cases, noRoute{method, "/api/v2/comments/" + post + "/direct-replies", http.StatusNotFound, "NO_ROUTE"})
 	}
 	for _, test := range cases {
 		response, body, _ := send(test.method, test.path)
-		var answer map[string]any
-		want := map[string]any{"code": test.code, "error": "no route for " + test.method + " " + test.path, "hint": test.hint}
-		if response.StatusCode != http.StatusNotFound || json.Unmarshal([]byte(body), &answer) != nil || !reflect.DeepEqual(answer, want) {
-			t.Errorf("%s %s: status %d, body %s; want 404 %v", test.method, test.path, response.StatusCode, body, want)
+		var answer struct {
+			Code string `json:"code"`
+		}
+		if response.StatusCode != test.status || json.Unmarshal([]byte(body), &answer) != nil || answer.Code != test.code {
+			t.Errorf("%s %s: status %d, body %s; want %d %s", test.method, test.path, response.StatusCode, body, test.status, test.code)
 		}
 		if !response.Close {
 			t.Errorf("%s %s: the answer carried no Connection: close (header %v)", test.method, test.path, response.Header)
 		}
-		if _, _, reused := send(http.MethodGet, "/api/v1"); reused {
+		if _, _, reused := send(http.MethodGet, "/api/v2"); reused {
 			t.Errorf("the request after %s %s went on the connection that answered it", test.method, test.path)
 		}
 	}
-	send(http.MethodGet, "/api/v1")
-	if response, body, reused := send(http.MethodGet, "/api/v1"); response.StatusCode != http.StatusOK || !reused {
-		t.Errorf("GET /api/v1 after GET /api/v1: status %d, reused its connection %v, body %.200s; want 200 on the same connection", response.StatusCode, reused, body)
+	send(http.MethodGet, "/api/v2")
+	if response, body, reused := send(http.MethodGet, "/api/v2"); response.StatusCode != http.StatusOK || !reused {
+		t.Errorf("GET /api/v2 after GET /api/v2: status %d, reused its connection %v, body %.200s; want 200 on the same connection", response.StatusCode, reused, body)
 	}
 }
 
@@ -2611,6 +3008,9 @@ func TestLogoutRevokesCopiedSessionCookieAndForgetsTheRefreshToken(t *testing.T)
 	handler.ServeHTTP(logoutResponse, logout)
 	if logoutResponse.Code != http.StatusOK {
 		t.Fatalf("logout status = %d body=%s, want %d", logoutResponse.Code, logoutResponse.Body.String(), http.StatusOK)
+	}
+	if got := logoutResponse.Body.String(); got != "{\"ok\":true}\n" {
+		t.Fatalf("logout answer = %q, want the recorded success object", got)
 	}
 	if membership, _ := people.get("sami@d.example"); membership.RefreshToken != "" {
 		t.Fatalf("logout kept the refresh token: %#v", membership)

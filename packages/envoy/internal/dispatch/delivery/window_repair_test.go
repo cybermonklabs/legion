@@ -1,12 +1,17 @@
 package delivery
 
 import (
+	"fmt"
+	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 type windowGitHubReads struct{ lists, queues, direct int }
@@ -36,17 +41,17 @@ func TestARepositorysFullReadsAnHourFallToTheRepairPassBound(t *testing.T) {
 	r.WithEventFeed(caughtUpFeed())
 	run := startWindowRun(t, r, nil)
 	hour := windowTestStart.Add(time.Hour)
-	passes := 1
+	attempts := 1
 	for {
-		at := run.next(t, "the loop's wait for its next period")
+		at := run.next(t, "the loop's wait for its next attempt")
 		if at.After(hour) {
 			break
 		}
 		run.clock.Set(at)
-		passes++
+		attempts++
 	}
-	if passes != 13 {
-		t.Fatalf("control: Run made %d attempts in the hour, want its first and one each of the twelve periods", passes)
+	if attempts != 24 {
+		t.Fatalf("Run made %d attempts in the hour, want 13 scheduled passes and 11 refreshes", attempts)
 	}
 	if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: 2, queues: 13}); got != want {
 		t.Errorf("over the hour the window read %+v of GitHub, want %+v: the cold start's complete read and the slow reconcile's an hour later, one queue read a period, and no named read since nothing owes one", got, want)
@@ -120,7 +125,7 @@ func TestALostEventIsCaughtByTheRepairPassWithinItsBound(t *testing.T) {
 			before := windowGitHubReadsOf(fake)
 
 			run.clock.Set(second)
-			third := run.next(t, "the loop's wait after the repair pass")
+			refresh := run.next(t, "the loop's wait after the repair pass")
 			if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: before.lists, queues: before.queues + 1, direct: before.direct + 1}); got != want {
 				t.Errorf("the repair pass read %+v of GitHub in all, want %+v: its one read of the merge queue, one direct read of #7 and no list", got, want)
 			}
@@ -129,6 +134,11 @@ func TestALostEventIsCaughtByTheRepairPassWithinItsBound(t *testing.T) {
 			}
 
 			repaired := windowGitHubReadsOf(fake)
+			run.clock.Set(refresh)
+			third := run.next(t, "the loop's wait after the refresh")
+			if got := windowGitHubReadsOf(fake); got != repaired {
+				t.Fatalf("the refresh after the repair changed GitHub reads from %+v to %+v with nothing owed", repaired, got)
+			}
 			run.clock.Set(third)
 			run.next(t, "the loop's wait after the period after the repair")
 			if got, want := windowGitHubReadsOf(fake), (windowGitHubReads{lists: repaired.lists, queues: repaired.queues + 1, direct: repaired.direct}); got != want {
@@ -215,6 +225,125 @@ func TestAPushToAPullRequestHasItsMergeableReadAtTheNextRepairPass(t *testing.T)
 		t.Errorf("#7's mergeable answer after the repair read = %s, want head-7b", got)
 	}
 	pass("the pass after the answer", 0)
+}
+
+func TestAnOverdueHeadCannotEraseAnUnansweredMergeabilityRepair(t *testing.T) {
+	t.Parallel()
+	r, fake, in := windowRepairTestRig(t)
+	ctx := t.Context()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("read the repository before the overlapping events: %v", err)
+	}
+	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 7, windowRepairMergeable); err != nil {
+		t.Fatal(err)
+	}
+	var originalGeneration, generation time.Time
+	readGeneration := func(out *time.Time) {
+		t.Helper()
+		if err := r.pool.QueryRow(ctx, `
+			select owed_at from merge_window_repairs where repo = 'acme/widgets' and number = 7`).Scan(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readGeneration(&originalGeneration)
+	event := &contracts.Envelope{
+		EventID: "settlement-7b", Source: "github", SourceEventID: "settlement-7b",
+		Topic:   contracts.GithubTopicPrefix + "acme.widgets.pr.7.checks",
+		Payload: `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"head-7b","failed":{"checks":["ci-ok"]}}`,
+	}
+	if _, err := in.route(ctx, nil, event); err != nil {
+		t.Fatalf("route checks at the new head before its synchronize: %v", err)
+	}
+	readGeneration(&generation)
+	if !generation.After(originalGeneration) {
+		t.Fatalf("the check at the new head did not renew the debt: before %s, after %s", originalGeneration, generation)
+	}
+	var oldHead, oldFacts string
+	if err := r.pool.QueryRow(ctx, `
+		select h.head_sha, f.head_sha
+		from pull_request_heads h join pull_request_window_facts f using (repo, number)
+		where h.repo = 'acme/widgets' and h.number = 7`).Scan(&oldHead, &oldFacts); err != nil || oldHead != "head-7" || oldFacts != "head-7" {
+		t.Fatalf("the new-head check changed the stored heads before the direct read: head=%q facts=%q err=%v", oldHead, oldFacts, err)
+	}
+	fake.mu.Lock()
+	fake.direct[7] = windowTestPullAt(7, "main", "head-7b")
+	fake.direct[7]["mergeable"] = "UNKNOWN"
+	fake.rest[7] = windowRESTPullAt(7, "a change", "main", "head-7b")
+	fake.mu.Unlock()
+	before := windowGitHubReadsOf(fake)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("bounded read of the new head: %v", err)
+	}
+	if reads := windowGitHubReadsOf(fake); reads.direct != before.direct+1 || reads.lists != before.lists {
+		t.Fatalf("the UNKNOWN answer did not come from a bounded read: before %+v, after %+v", before, reads)
+	}
+	if head := windowHeadAndDraft(t, ctx, r.pool, 7); head != "head=head-7b draft=false" {
+		t.Fatalf("the bounded read did not record the new head: %s", head)
+	}
+	var factsHead, stackHead, base string
+	var unreadStackOrReviews bool
+	var readAt time.Time
+	if err := r.pool.QueryRow(ctx, `
+		select head_sha, stack_head, stack_base, unread && $1::text[], mergeable_read_at
+		from pull_request_window_facts where repo = 'acme/widgets' and number = 7`,
+		[]string{mergewindow.UnreadStack, mergewindow.UnreadReviews}).
+		Scan(&factsHead, &stackHead, &base, &unreadStackOrReviews, &readAt); err != nil ||
+		factsHead != "head-7b" || stackHead != "head-7b" || base != "main" || unreadStackOrReviews || !readAt.After(generation) {
+		t.Fatalf("the direct read did not store all facts around the UNKNOWN answer: head=%q stack=%q base=%q unread=%t at=%v err=%v",
+			factsHead, stackHead, base, unreadStackOrReviews, readAt, err)
+	}
+	if got := windowRepairNumbers(t, r); !slices.Equal(got, []int{7}) {
+		t.Fatalf("after the UNKNOWN answer the owed repairs = %v, want #7's mergeability still owed", got)
+	}
+	var afterUnknown time.Time
+	readGeneration(&afterUnknown)
+	if !afterUnknown.Equal(generation) || windowMergeableOf(t, r, 7) == "head-7b" {
+		t.Fatalf("the incomplete answer changed the repair generation or supplied mergeability: want %s and no answer for head-7b", generation)
+	}
+	fake.mu.Lock()
+	fake.direct[7]["mergeable"] = "MERGEABLE"
+	fake.reply = func(w http.ResponseWriter, _, query string) bool {
+		if !strings.Contains(query, "pullRequest(number:$n0)") {
+			return false
+		}
+		mustEncode(t, w, map[string]any{
+			"data": map[string]any{
+				"repository": map[string]any{"nameWithOwner": "acme/widgets", "p0": fake.direct[7]},
+				"rateLimit":  map[string]any{"cost": 1},
+			},
+			"errors": []any{fake.refusal("repository", "p0", "stack")},
+		})
+		return true
+	}
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("bounded read with a definite mergeability answer and a refused stack: %v", err)
+	}
+	if err := r.pool.QueryRow(ctx, `
+		select $1 = any(unread) from pull_request_window_facts where repo = 'acme/widgets' and number = 7`,
+		mergewindow.UnreadStack).Scan(&unreadStackOrReviews); err != nil || !unreadStackOrReviews || windowMergeableOf(t, r, 7) != "head-7b" {
+		t.Fatalf("the direct read did not record both mergeability and the stack refusal: stack unread=%t err=%v", unreadStackOrReviews, err)
+	}
+	var afterRefusal time.Time
+	readGeneration(&afterRefusal)
+	if !afterRefusal.Equal(generation) {
+		t.Fatalf("the refused stack changed the mixed repair generation: got %s, want %s", afterRefusal, generation)
+	}
+	fake.mu.Lock()
+	fake.reply = nil
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("bounded read with a definite answer: %v", err)
+	}
+	if reads := windowGitHubReadsOf(fake); reads.direct != before.direct+2 || reads.lists != before.lists {
+		t.Fatalf("the definite answer did not come from the next bounded read: before both passes %+v, after %+v", before, reads)
+	}
+	if got := windowMergeableOf(t, r, 7); got != "head-7b" {
+		t.Fatalf("the definite read stored mergeability for %q, want head-7b", got)
+	}
+	if got := windowRepairNumbers(t, r); len(got) != 0 {
+		t.Fatalf("after the definite answer the owed repairs = %v, want none", got)
+	}
 }
 
 // A push to the base has every open pull request's mergeable read at the new base by the next
@@ -338,6 +467,51 @@ func TestARepairReadAnEventFencedOffKeepsItsDebt(t *testing.T) {
 	if got := owed(); got != 0 {
 		t.Errorf("after an unfenced read, #7 owes %d reads, want none", got)
 	}
+}
+
+// An event that only owes a read fences nothing off, so a repair read already under way can hold
+// an answer older than the event. That debt outlasts the read, and a debt made again keeps its
+// place in the line, or a busy pull request would never have its turn.
+func TestARepairOwedAgainDuringItsReadIsStillOwed(t *testing.T) {
+	t.Parallel()
+	r, fake, in := windowRepairTestRig(t)
+	ctx := t.Context()
+	seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
+	owe := func(delivery string, number int) {
+		if _, err := in.route(ctx, nil, &contracts.Envelope{EventID: delivery, Source: "github", SourceEventID: delivery,
+			Topic: fmt.Sprintf("%sacme.widgets.pr.%d", contracts.GithubTopicPrefix, number), GithubEvent: "pull_request",
+			GithubBodyOmitted: &contracts.EnvelopeGithubBodyOmitted{BodyOmitted: "past max_payload", BodyBytes: 2 << 20, Event: "pull_request",
+				Action: "synchronize", Delivery: delivery, Repository: "acme/widgets", Number: strconv.Itoa(number)}}); err != nil {
+			t.Errorf("route %s: %v", delivery, err)
+		}
+	}
+	requireOwed := func(when string, want ...int) {
+		t.Helper()
+		var owed []int
+		if err := r.pool.QueryRow(ctx, `select coalesce(array_agg(number order by owed_at), '{}') from merge_window_repairs where repo = 'acme/widgets'`).Scan(&owed); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(owed, want) {
+			t.Fatalf("%s the reads owed, longest first, are of %v, want %v", when, owed, want)
+		}
+	}
+	owe("delivery-7", 7)
+	owe("delivery-8", 8)
+	owe("delivery-7-again", 7)
+	requireOwed("after a second event of #7", 7, 8)
+
+	fake.mu.Lock()
+	fake.direct[7], fake.direct[8] = windowTestPull(7, "main"), windowTestPull(8, "main")
+	fake.beforeDirect = sync.OnceFunc(func() { owe("delivery-7-during", 7) })
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the repair pass with an event of #7 during its read: %v", err)
+	}
+	requireOwed("after a read of #7 and #8 with an event of #7 during it", 7)
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass after: %v", err)
+	}
+	requireOwed("after a read of #7 with no event during it")
 }
 
 func codeOwnersRepairRig(t *testing.T) (*WindowReconcile, *codeOwnersGitHub) {

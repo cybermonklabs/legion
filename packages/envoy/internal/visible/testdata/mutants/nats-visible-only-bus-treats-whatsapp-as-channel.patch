@@ -3,7 +3,7 @@
 # must fail: TestEventFamiliesKeepTheOriginsThatDecideVisibility
 --- a/packages/envoy/internal/bus/origin_fit.go
 +++ b/packages/envoy/internal/bus/origin_fit.go
-@@ -73,9 +73,9 @@
+@@ -73,7 +73,7 @@
  	if native.ParseAgentInputSubject(origin).Class == native.AgentInputInFamily {
  		return true
  	}
@@ -12,5 +12,3 @@
  		return true
  	}
  	_, repository, _ := contracts.SubjectProject(origin)
- 	if _, named, _ := contracts.SubjectProject(item.Topic); repository != "" && repository != named {
- 		return true

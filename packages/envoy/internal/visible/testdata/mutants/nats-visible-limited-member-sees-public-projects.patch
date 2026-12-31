@@ -6,7 +6,7 @@
 # must fail: TestJudge/limited-ambiguous-text
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -262,7 +262,7 @@
+@@ -369,7 +369,7 @@
  		return seen
  	}
  	if r.RightsKnown {

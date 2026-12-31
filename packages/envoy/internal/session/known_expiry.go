@@ -51,19 +51,48 @@ type ExpiryAccessRule struct {
 }
 
 // ExpiryAccessFacts is what the frame rules read of a message itself. It holds no decision, since a
-// session's access can change between the walk and its return, and no content of the message.
+// session's access can change between the walk and its return, and no content of the message. Asks is
+// nil where the build that wrote the facts recorded none, so a reader of them cannot know what the
+// message asks. With PrivateRecord the first of Projects is the project of the message's private name, which
+// alone decides who may see it, so the list must keep its order.
 type ExpiryAccessFacts struct {
 	Projects         []string           `json:"projects,omitempty"`
 	Unread           string             `json:"unread,omitempty"`
 	EdgeRules        []ExpiryAccessRule `json:"edge_rules,omitempty"`
 	Referenced       []string           `json:"referenced,omitempty"`
 	ReferencesUnread string             `json:"references_unread,omitempty"`
+	OriginFamily     string             `json:"origin_family,omitempty"`
+	PrivateRecord    bool               `json:"private_record,omitempty"`
+	Asks             *ExpiryAsks        `json:"asks,omitempty"`
+}
+
+// ExpiryAsks is what a Dispatch event asks of its reader beside the projects it is of and refers to. Unplaced says that
+// it names another session, or an item whose project it does not tell, and Quote that such an item is a quote. Results are the projects that its results were
+// recorded in, and Undelivered those of the event that reached no session. Neither names the event's own project, and
+// "" stands for one that the event does not tell. ResultsUnread is why the event cannot be shown without one of its
+// results, so that only a reader from whom one is hidden does not get it.
+type ExpiryAsks struct {
+	Unplaced      bool     `json:"unplaced,omitempty"`
+	Quote         bool     `json:"quote,omitempty"`
+	Results       []string `json:"results,omitempty"`
+	ResultsUnread string   `json:"results_unread,omitempty"`
+	Undelivered   []string `json:"undelivered,omitempty"`
 }
 
 func (f ExpiryAccessFacts) Equal(other ExpiryAccessFacts) bool {
-	return slices.Equal(f.Projects, other.Projects) && f.Unread == other.Unread &&
+	return slices.Equal(f.Projects, other.Projects) && f.Unread == other.Unread && f.PrivateRecord == other.PrivateRecord &&
 		slices.Equal(f.EdgeRules, other.EdgeRules) &&
-		slices.Equal(f.Referenced, other.Referenced) && f.ReferencesUnread == other.ReferencesUnread
+		slices.Equal(f.Referenced, other.Referenced) && f.ReferencesUnread == other.ReferencesUnread &&
+		f.OriginFamily == other.OriginFamily &&
+		f.Asks.equal(other.Asks)
+}
+
+func (a *ExpiryAsks) equal(other *ExpiryAsks) bool {
+	if a == nil || other == nil {
+		return a == other
+	}
+	return a.Unplaced == other.Unplaced && a.Quote == other.Quote && slices.Equal(a.Results, other.Results) && a.ResultsUnread == other.ResultsUnread &&
+		slices.Equal(a.Undelivered, other.Undelivered)
 }
 
 type ExpiryCandidate struct {
@@ -128,11 +157,12 @@ func ExpiryReportKey(revision uint64) ExpiryKey {
 // access facts, and Open the sets of which more can wait. Settled are saved positions, which settle the messages they
 // span. Confirmed is, for each key stream, the last confirmed notice that no message stood behind. One of the stream's
 // front counts as the session's position against the stream's first sequence, and settles nothing. Notices are those
-// still to be confirmed. Told says that the session was told of a loss and has answered no message since, and Stopped
-// that it has stopped since its last notice and its last answer. Judged is the last sequence that had left the stream
-// when a loss was last recorded: each loss through it is on the record, so a message of it that a server hands out all
-// the same is not lost again. Confirming and Returning are only for a registration's
-// request: the notice that it confirms, and that the session is back after a stop.
+// still to be confirmed. ToldUnder is the consumer that the session had when it was last told of a new notice, by the
+// time at which that consumer was made. Told says that the session was told of a loss and has answered no message
+// since, and Stopped that it has stopped since its last notice and its last answer. Judged is the last sequence that
+// had left the stream when a loss was last recorded: each loss through it is on the record, so a message of it that a
+// server hands out all the same is not lost again. Confirming and Returning are only for a registration's request: the
+// notice that it confirms, and that the session is back after a stop.
 type KnownExpiry struct {
 	StreamID        string            `json:"stream_id"`
 	RegisteredAfter uint64            `json:"registered_after,omitempty"`
@@ -145,6 +175,7 @@ type KnownExpiry struct {
 	Notices         []ExpiryKey       `json:"notices,omitempty"`
 	Reports         []ExpiryReport    `json:"reports,omitempty"`
 	Told            bool              `json:"told,omitempty"`
+	ToldUnder       time.Time         `json:"told_under,omitzero"`
 	Stopped         bool              `json:"stopped,omitempty"`
 	Judged          ExpiryKey         `json:"judged,omitzero"`
 	Confirming      *ExpiryKey        `json:"-"`

@@ -2,17 +2,15 @@
 # package: ./internal/visible/
 # must fail: TestRecordedVisibility/limited-uncuttable-no-project-private
 # must fail: TestRecordedUncuttableTextAgreesWithRelay/limited
-# package: ./cmd/listener/
-# must fail: TestRecordedPrivateVisibilityUsesTheStoredProjectionError/limited-unconditional
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -189,6 +189,9 @@
+@@ -314,6 +314,9 @@
+ // A record of no project that asks nothing is Whole even for a limited member where Judge withholds a
+ // GitHub or Slack event. Like the copy, a record of Slack waits until the list of private projects is whole.
  func JudgeRecorded(reader Reader, private PrivateList, facts RecordedFacts) (Answer, error) {
 +	if private.State == ListWhole && len(private.Projects) == 0 {
 +		return Whole, nil
 +	}
- 	var mentions readMentions
- 	if len(facts.Projects) != 0 {
- 		mentions = func(sees func(string) bool, _ func() bool) ([]byte, bool, error) {
- 			hides := false
- 			for _, project := range facts.MentionedProjects {
+ 	worst := private.sightOf(facts.OriginFamily)
+ 	if name := facts.Private; name != nil {
+ 		if name.Err != nil {

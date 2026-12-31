@@ -50,6 +50,8 @@ type liveDispatch struct {
 	events            map[string]map[int64]json.RawMessage
 	idReads           []liveDispatchIDRead
 	numbered          int64
+	filled            map[string]map[int64]liveFilledEvent
+	unlogged          map[string]map[int64]string
 	logHorizon        *int64
 	logReads          []liveDispatchLogRead
 	rankInputs        dispatch.RankReadSet
@@ -63,6 +65,8 @@ type liveDispatch struct {
 	listingArrived    chan struct{}
 	parkedListing     bool
 	fed               map[string]int64
+	keptLogs          map[string]bool
+	numberedHistory   bool
 	reviewLists       map[string]string
 	blocks            []dispatch.DocumentBlock
 	documentBlocks    map[string][]dispatch.DocumentBlock
@@ -82,6 +86,8 @@ type liveDispatch struct {
 	taskPlans         map[string][]dispatch.TaskPlanWrite
 	runLaunches       map[string]map[string][]liveRunLaunch
 	refusesWorkflow   map[string]bool
+	storedPlansOnly   bool
+	selectedPlans     map[string]dispatch.WorkflowPlan
 }
 
 func (b *liveDispatch) refuseNextStatusWrite(key string) {
@@ -118,6 +124,11 @@ func (b *liveDispatch) showsWorkflow(key string) bool {
 
 func (b *liveDispatch) serveWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
+	if b.refusesWorkflow[key] {
+		b.mu.Unlock()
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	snapshot, shown := b.workflows[key]
 	if !shown {
 		snapshot = b.rootWorkflow(key)
@@ -138,6 +149,14 @@ func (b *liveDispatch) rootWorkflow(key string) dispatch.WorkflowSnapshot {
 }
 
 func (b *liveDispatch) takeTaskPlan(key, id string, req *http.Request, w http.ResponseWriter) {
+	b.mu.Lock()
+	_, held := b.issues[key]
+	_, shown := b.workflows[key]
+	b.mu.Unlock()
+	if !held && !shown {
+		answerRefusal(w, http.StatusNotFound, dispatch.IssueNotFound, "issue not found")
+		return
+	}
 	var write dispatch.TaskPlanWrite
 	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
 		b.t.Errorf("decode the task plan write %s of %s: %v", id, key, err)
@@ -149,8 +168,14 @@ func (b *liveDispatch) takeTaskPlan(key, id string, req *http.Request, w http.Re
 		b.taskPlans = map[string][]dispatch.TaskPlanWrite{}
 	}
 	b.taskPlans[key] = append(b.taskPlans[key], write)
-	b.mu.Unlock()
 	selected := dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, Tasks: write.Tasks}
+	if held, kept := b.selectedPlans[key]; !kept || held.Generation <= selected.Generation {
+		if b.selectedPlans == nil {
+			b.selectedPlans = map[string]dispatch.WorkflowPlan{}
+		}
+		b.selectedPlans[key] = selected
+	}
+	b.mu.Unlock()
 	if err := json.NewEncoder(w).Encode(selected); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the task plan %s of %s: %v", id, key, err)
 	}
@@ -160,6 +185,13 @@ func (b *liveDispatch) taskPlansOf(key string) []dispatch.TaskPlanWrite {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.taskPlans[key])
+}
+
+func (b *liveDispatch) selectedPlanOf(key string) (dispatch.WorkflowPlan, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	plan, kept := b.selectedPlans[key]
+	return plan, kept
 }
 
 type liveVerification struct {
@@ -245,6 +277,8 @@ type liveDispatchWrite struct {
 	Issue  string
 	Status string
 	Body   string
+	// CheckAdmission marks a status write that asked Dispatch to check the issue's admission (check_admission).
+	CheckAdmission bool
 }
 
 func newLiveDispatch(t *testing.T, project string) *liveDispatch {
@@ -252,7 +286,7 @@ func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
 		reportReceipts: map[string]report.Receipt{}, latestReports: map[string]string{}, reportKeys: map[string]report.Receipt{},
-		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{},
+		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{}, keptLogs: map[string]bool{},
 		results: map[string]dispatch.IssueResults{}, replyHolds: map[string]*liveStatusReplyHold{},
 		closeAsks: map[string][]dispatch.CloseRequest{}, closeRecords: map[string]dispatch.CloseRecord{},
 		closeRefusals: map[string][]liveCloseRefusal{}}
@@ -435,8 +469,8 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
-		req.URL.Query().Has("after") {
-		if b.feeds(key) {
+		req.URL.Query().Has("after") && !req.URL.Query().Has("ids") {
+		if b.servesNumberedIssueHistory(key) {
 			w.Header().Set("Content-Type", "application/json")
 			b.logAfter(key, req, w)
 			return
@@ -450,6 +484,11 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		b.serveLog(key, req, w)
+		return
+	}
+	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
+		req.URL.Query().Has("ids") {
+		b.readEvent(key, req, w)
 		return
 	}
 	if b.approvals.serve(w, req) {
@@ -483,7 +522,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.readLog(req, w)
 	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && req.URL.Query().Has("ids"):
 		b.readEvent(key, req, w)
-	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && b.feeds(key):
+	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && b.servesNumberedIssueHistory(key):
 		b.logAfter(key, req, w)
 	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events"):
 		b.serveEvents(key, req, w)
@@ -575,8 +614,6 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.putPlan(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/plans/"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/attestations/"):
 		b.putAttestation(key, req, w)
-	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow" && b.refusingWorkflow(key):
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow" && b.showsWorkflow(key):
 		b.serveWorkflow(key, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow":
@@ -585,7 +622,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.bindRunLaunch(key, path, req, w)
 	case req.Method == http.MethodDelete && key != "" && isRunLaunchPath(path, key):
 		b.retireRunLaunch(key, path, req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/plans/") && b.showsWorkflow(key):
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/plans/") && (b.showsWorkflow(key) || b.storedPlansOnly):
 		b.takeTaskPlan(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/plans/"), req, w)
 	case req.Method == http.MethodGet && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.HasSuffix(path, "/report"):
 		b.showRunReport(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/runs/"), "/report"), req, w)
@@ -977,7 +1014,11 @@ func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() m
 	b.issues[key] = issue
 	retained := len(b.retained[key]) > 0 || b.retainedWrites[key]
 	_, fed := b.fed[key]
-	if !retained && !fed {
+	stored := fed || b.keptLogs[key]
+	if !stored {
+		b.unloggedLocked(key, issue.listedSeq, "the board's "+kind+" write")
+	}
+	if !retained && !stored {
 		return liveDispatchEvent{}
 	}
 	body := payload()
@@ -985,7 +1026,7 @@ func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() m
 	if retained {
 		kept = b.keepEvent(key, issue.listedSeq, kind, actor, body)
 	}
-	if fed {
+	if stored {
 		id := b.nextEventIDLocked()
 		raw, err := json.Marshal(map[string]any{
 			"id": id, "issue_key": key, "project": b.project, "seq": issue.listedSeq, "type": kind,
@@ -997,6 +1038,16 @@ func (b *liveDispatch) appendEvent(key, kind string, actor any, payload func() m
 		b.putEvent(key, id, raw)
 	}
 	return kept
+}
+
+func (b *liveDispatch) unloggedLocked(key string, seq int64, write string) {
+	if b.unlogged == nil {
+		b.unlogged = map[string]map[int64]string{}
+	}
+	if b.unlogged[key] == nil {
+		b.unlogged[key] = map[int64]string{}
+	}
+	b.unlogged[key][seq] = write
 }
 
 func (b *liveDispatch) storeAtNext(key string, build func(seq int64) (int64, json.RawMessage)) int64 {
@@ -1239,6 +1290,14 @@ func (b *liveDispatch) statusOf(key string) string {
 	return b.issues[key].status
 }
 
+func (b *liveDispatch) issueFacts(key string) (liveDispatchIssue, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue, held := b.issues[key]
+	issue.blockedBy = slices.Clone(issue.blockedBy)
+	return issue, held
+}
+
 func issueOfDispatchPath(path string) string {
 	rest, ok := strings.CutPrefix(path, "/api/v1/issues/")
 	if !ok {
@@ -1274,13 +1333,22 @@ func (b *liveDispatch) putEvent(key string, id int64, event json.RawMessage) {
 	if b.events[key] == nil {
 		b.events[key] = map[int64]json.RawMessage{}
 	}
-	if _, fed := b.fed[key]; fed {
+	if b.numberedIssueHistoryLocked(key) {
 		seq := liveEventSeq(b.t, key, event)
 		for held, stored := range b.events[key] {
 			if held != id && liveEventSeq(b.t, key, stored) == seq {
-				b.t.Errorf("the fed log of %s would hold events %d and %d at sequence %d: Dispatch numbers each event of an issue once", key, held, id, seq)
+				b.t.Errorf("the numbered log of %s would hold events %d and %d at sequence %d: Dispatch numbers each event of an issue once", key, held, id, seq)
 			}
 		}
+	}
+	if filled := b.filled[key]; len(filled) != 0 {
+		seq := liveEventSeq(b.t, key, event)
+		if kept, ok := filled[seq]; ok {
+			b.t.Errorf("the board would store event %d of %s at sequence %d, where the idle rig's fake already gave the filled event %d: Dispatch numbers each event of an issue once", id, key, seq, kept.id)
+		}
+	}
+	if b.filledIDLocked(id) {
+		b.t.Errorf("the board would give event %d of %s the id of a filled event: Dispatch numbers each event once", id, key)
 	}
 	b.events[key][id] = event
 }
@@ -1299,12 +1367,18 @@ const liveEventIDs = 1_000_001
 
 func (b *liveDispatch) storeNext(event map[string]any) (stored json.RawMessage, eventID string) {
 	b.t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	stored, id := b.storeNextLocked(event)
+	return stored, fmt.Sprintf("dispatch-%d", id)
+}
+
+func (b *liveDispatch) storeNextLocked(event map[string]any) (json.RawMessage, int64) {
+	b.t.Helper()
 	key, _ := event["issue_key"].(string)
 	if project, _ := event["project"].(string); key == "" && project == "" {
 		b.t.Fatalf("store a Dispatch event that names neither an issue nor a project: %v", event)
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	id := b.nextEventIDLocked()
 	numbered := maps.Clone(event)
 	numbered["id"] = id
@@ -1313,7 +1387,32 @@ func (b *liveDispatch) storeNext(event map[string]any) (stored json.RawMessage, 
 		b.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
 	}
 	b.putEvent(key, id, stored)
-	return stored, fmt.Sprintf("dispatch-%d", id)
+	return stored, id
+}
+
+func (b *liveDispatch) standingReport(issue, run string) (report.Receipt, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	receipt := b.reportReceipts[b.latestReports["/api/v2/issues/"+issue+"/runs/"+run]]
+	return receipt, receipt.ID != "" && (receipt.Status == report.Accepted || receipt.Status == report.Applied)
+}
+
+func (b *liveDispatch) storeNextOf(key string, build func(seq int64) map[string]any) (seq int64, stored json.RawMessage, eventID string) {
+	b.t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue := b.issues[key]
+	issue.listedSeq = b.lastSeq(key) + 1
+	b.issues[key] = issue
+	id := b.nextEventIDLocked()
+	numbered := maps.Clone(build(issue.listedSeq))
+	numbered["id"] = id
+	stored, err := json.Marshal(numbered)
+	if err != nil {
+		b.t.Fatalf("encode the Dispatch event of %s at %d: %v", key, issue.listedSeq, err)
+	}
+	b.putEvent(key, id, stored)
+	return issue.listedSeq, stored, fmt.Sprintf("dispatch-%d", id)
 }
 
 func (b *liveDispatch) skipEventID() int64 {
@@ -1435,6 +1534,51 @@ func (b *liveDispatch) holdsEventID(id int64) bool {
 			return true
 		}
 	}
+	return b.filledIDLocked(id)
+}
+
+type liveFilledEvent struct {
+	id  int64
+	raw json.RawMessage
+}
+
+func (b *liveDispatch) fillLocked(key string, seq int64, build func(id int64) (json.RawMessage, error)) (json.RawMessage, error) {
+	if kept, ok := b.filled[key][seq]; ok {
+		return kept.raw, nil
+	}
+	if write, took := b.unlogged[key][seq]; took {
+		b.t.Errorf("the idle rig's fake would fill sequence %d of %s, which %s took without logging an event there: Dispatch answers that write's event at its sequence", seq, key, write)
+	}
+	id := b.nextEventIDLocked()
+	raw, err := build(id)
+	if err != nil {
+		return nil, err
+	}
+	if b.filled == nil {
+		b.filled = map[string]map[int64]liveFilledEvent{}
+	}
+	if b.filled[key] == nil {
+		b.filled[key] = map[int64]liveFilledEvent{}
+	}
+	b.filled[key][seq] = liveFilledEvent{id: id, raw: raw}
+	return raw, nil
+}
+
+func (b *liveDispatch) filledEventLocked(key string, id int64) (json.RawMessage, bool) {
+	for _, kept := range b.filled[key] {
+		if kept.id == id {
+			return kept.raw, true
+		}
+	}
+	return nil, false
+}
+
+func (b *liveDispatch) filledIDLocked(id int64) bool {
+	for key := range b.filled {
+		if _, ok := b.filledEventLocked(key, id); ok {
+			return true
+		}
+	}
 	return false
 }
 
@@ -1448,6 +1592,9 @@ func (b *liveDispatch) readEvent(key string, req *http.Request, w http.ResponseW
 	b.mu.Lock()
 	b.idReads = append(b.idReads, liveDispatchIDRead{Issue: key, ID: id})
 	stored, ok := b.events[key][id]
+	if !ok {
+		stored, ok = b.filledEventLocked(key, id)
+	}
 	b.mu.Unlock()
 	if !ok {
 		_, _ = io.WriteString(w, `[]`)
@@ -1497,6 +1644,23 @@ func (b *liveDispatch) feeds(key string) bool {
 	defer b.mu.Unlock()
 	_, fed := b.fed[key]
 	return fed
+}
+
+func (b *liveDispatch) keepLogOf(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.keptLogs[key] = true
+}
+
+func (b *liveDispatch) servesNumberedIssueHistory(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.numberedIssueHistoryLocked(key)
+}
+
+func (b *liveDispatch) numberedIssueHistoryLocked(key string) bool {
+	_, fed := b.fed[key]
+	return key != "" && (fed || b.numberedHistory)
 }
 
 func (b *liveDispatch) logAfter(key string, req *http.Request, w http.ResponseWriter) {
@@ -1663,12 +1827,6 @@ func (b *liveDispatch) refuseWorkflowReads(key string, refuse bool) {
 		b.refusesWorkflow = map[string]bool{}
 	}
 	b.refusesWorkflow[key] = refuse
-}
-
-func (b *liveDispatch) refusingWorkflow(key string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.refusesWorkflow[key]
 }
 
 // liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT
@@ -1859,6 +2017,11 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //     holds that event; no approvals, asks, waits or notices, which the board holds none of. asks likewise.
 func (b *liveDispatch) answerWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
+	if b.refusesWorkflow[key] {
+		b.mu.Unlock()
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	snapshot, held := b.workflowLocked(key)
 	b.mu.Unlock()
 	if !held {
@@ -1877,7 +2040,8 @@ type liveEventHeader struct {
 	Actor     map[string]any `json:"actor"`
 	CreatedAt string         `json:"created_at"`
 	Payload   struct {
-		Status *string `json:"status"`
+		Status  *string  `json:"status"`
+		Changed []string `json:"changed"`
 	} `json:"payload"`
 }
 
@@ -1908,7 +2072,10 @@ func statusSourceOf(events []liveEventHeader, status string) any {
 		kind, _ := event.Actor["kind"].(string)
 		id, _ := event.Actor["id"].(string)
 		if event.Payload.Status == nil || *event.Payload.Status != status || event.ID <= 0 || event.Seq <= 0 ||
-			event.Type != "issue.updated" && event.Type != "issue.created" || kind == "" || id == "" {
+			event.Type != "issue.updated" && event.Type != "issue.created" && event.Type != "issue.closed" || kind == "" || id == "" {
+			continue
+		}
+		if event.Type == "issue.updated" && event.Payload.Changed != nil && !slices.Contains(event.Payload.Changed, "status") {
 			continue
 		}
 		if _, err := time.Parse(time.RFC3339Nano, event.CreatedAt); err != nil {
@@ -1989,7 +2156,7 @@ var livePlanTaskFields = []string{"block_id", "steps", "role", "type", "agent", 
 // workflowPlanLocked answers the issue's plan as planRecord shapes it, or the derived positional default plan.
 func (b *liveDispatch) workflowPlanLocked(key string, issue liveDispatchIssue) map[string]any {
 	stored := b.newestPlanLocked(key)
-	if stored == nil && issue.handed && slices.Contains(liveInFlight, issue.status) {
+	if stored == nil && !b.storedPlansOnly && issue.handed && slices.Contains(liveInFlight, issue.status) {
 		generation := int64(1)
 		for _, step := range b.steps {
 			if step["issue"] == key {
@@ -2141,7 +2308,9 @@ func (b *liveDispatch) workflowLocked(key string) (map[string]any, bool) {
 	}
 	eligible := open && issue.handed && len(blockedBy) == 0 && (issue.status == "todo" || slices.Contains(liveInFlight, issue.status))
 	var plan any
-	if answered := b.workflowPlanLocked(key, issue); answered != nil {
+	if selected, kept := b.selectedPlans[key]; kept && b.storedPlansOnly {
+		plan = selected
+	} else if answered := b.workflowPlanLocked(key, issue); answered != nil {
 		plan = answered
 	}
 	return map[string]any{

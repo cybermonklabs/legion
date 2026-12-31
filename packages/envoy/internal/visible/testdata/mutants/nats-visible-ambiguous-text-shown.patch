@@ -2,11 +2,10 @@
 # package: ./internal/visible/
 # must fail: TestJudge/ambiguous-text
 # must fail: TestJudge/direct-message-to-another-session
-# must fail: TestJudge/ambiguous-text-list-unread
+# must fail: TestJudge/direct-message-to-another-session-list-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -185,10 +185,7 @@
- 	worst := seen
+@@ -294,9 +294,6 @@
  	for _, project := range named {
  		worst = max(worst, r.sees(project, private))
  	}

@@ -1,12 +1,13 @@
 package main
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/visible"
 )
 
@@ -19,38 +20,33 @@ type copyScope struct {
 	form   contracts.PerSessionForm
 	isForm bool
 
-	text frameprojects.Text
+	copied  visible.Copy
+	text    frameprojects.Text
+	refusal string
 }
 
-func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
-	scope := copyScope{reader: reader, session: visible.SessionOf(subject), subject: subject, origin: origin, text: frameprojects.Read(data)}
+func checkedCopyScope(reader, origin string, frame copyrules.StoredFrame) copyScope {
+	copied := visible.CopyOf(frame, origin)
+	copied.ProjectsKnown = true
+	if refusal := frame.Refusal(); refusal != "" {
+		return copyScope{reader: reader, origin: origin, copied: copied, refusal: refusal}
+	}
+	subject := frame.Subject()
+	scope := copyScope{reader: reader, session: contracts.SubjectSession(subject), subject: subject, origin: origin, copied: copied, text: copied.Text()}
 	scope.form, scope.isForm = contracts.PerSessionFormOf(subject)
 	return scope
 }
 
-func (s copyScope) copied() visible.Copy {
-	return visible.Copy{Subject: s.subject, Origin: s.origin, Text: s.text, ProjectsKnown: true}
-}
-
-func messageScope(reader string, msg bus.SessionMessage) copyScope {
-	return copyScopeOf(reader, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data)
-}
-
 func scopeDecides(stored bus.SessionMessage, scope string) bool {
-	var item contracts.Envelope
-	return scope == stored.Subject || json.Unmarshal(stored.Data, &item) != nil || bus.OriginNamesMore(scope, item)
+	if scope == stored.Subject {
+		return true
+	}
+	item, err := roleframe.DecodeEnvelope(stored.Data)
+	return err != nil || bus.OriginNamesMore(scope, item)
 }
 
 func (s copyScope) ownForm() bool {
 	return s.isForm && s.session == s.reader
-}
-
-func (s copyScope) ownDispatchForm() bool {
-	return s.ownForm() && s.form.Kind == contracts.PerSessionFormDispatch
-}
-
-func (s copyScope) ownSubject() bool {
-	return (s.session == s.reader && strings.HasPrefix(s.subject, contracts.AgentTopicPrefix)) || s.ownDispatchForm()
 }
 
 func (s copyScope) agentSubjectProject() (project string, scoped bool) {

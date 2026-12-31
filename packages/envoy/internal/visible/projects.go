@@ -10,21 +10,43 @@ import (
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
-// ProjectFacts returns the projects of the copy's subjects and text for reader. An error means that
-// those facts cannot place the copy in a project, so any project can decide whether it may be shown.
-func (c Copy) ProjectFacts(reader Reader) ([]string, error) {
-	text := c.Text
-	_, isForm := contracts.PerSessionFormOf(c.Subject)
-	agent := strings.HasPrefix(c.Subject, contracts.AgentTopicPrefix)
+// TextFor returns the copy's text as it counts for reader. A message that a person wrote to the reader's
+// session alone and Dispatch's announcement of its start are of no project, so they have no EventErr. The
+// text of a private name is the one that PrivateName returns.
+func (c Copy) TextFor(reader Reader) frameprojects.Text {
+	private, text := c.PrivateName()
+	if private != nil {
+		return text
+	}
+	return c.publicTextFor(reader)
+}
+
+func (c Copy) publicTextFor(reader Reader) frameprojects.Text {
+	text := c.text
 	if errors.Is(text.EventErr, frameprojects.ErrDispatchProjectUnread) {
 		direct, err := c.DirectTo(reader)
 		switch {
 		case err != nil:
 			text.EventErr = err
-		case direct, text.Event == nil && dispatchAnnouncement(c.Subject, text.Topic, text.Data):
+		case direct, text.Event == nil && dispatchAnnouncement(c.frame.Subject(), text.Topic, text.Data):
 			text.EventErr = nil
 		}
 	}
+	return text
+}
+
+// ProjectFacts returns the projects of the copy's subjects and text for reader. An error means that
+// those facts cannot place the copy in a project, so any project can decide whether it may be shown.
+func (c Copy) ProjectFacts(reader Reader) ([]string, error) {
+	if err := c.refusal(); err != nil {
+		return nil, err
+	}
+	return c.projectsOf(c.TextFor(reader))
+}
+
+func (c Copy) projectsOf(text frameprojects.Text) ([]string, error) {
+	_, isForm := contracts.PerSessionFormOf(c.frame.Subject())
+	agent := strings.HasPrefix(c.frame.Subject(), contracts.AgentTopicPrefix)
 	read := unmarkedProjects
 	if agent || isForm {
 		read = frameprojects.Text.Projects
@@ -37,10 +59,10 @@ func (c Copy) ProjectFacts(reader Reader) ([]string, error) {
 		named = append(named, contracts.SubjectProjects(text.Topic)...)
 	}
 	if !agent {
-		named = append(named, contracts.SubjectProjects(c.Subject)...)
+		named = append(named, contracts.SubjectProjects(c.frame.Subject())...)
 	}
-	if c.Origin != c.Subject {
-		named = append(named, contracts.SubjectProjects(c.Origin)...)
+	if c.origin != c.frame.Subject() {
+		named = append(named, contracts.SubjectProjects(c.origin)...)
 	}
 	return named, nil
 }
@@ -56,10 +78,8 @@ func unmarkedProjects(text frameprojects.Text) ([]string, error) {
 	return append(contracts.SubjectProjects(text.Topic), event...), nil
 }
 
-const dispatchStartedSubject = "notifications.dispatch.server.started"
-
 func dispatchAnnouncement(subject, topic string, data []byte) bool {
-	if subject != dispatchStartedSubject || topic != dispatchStartedSubject {
+	if subject != contracts.DispatchServerStartedSubject || topic != contracts.DispatchServerStartedSubject {
 		return false
 	}
 	raw, present, err := roleframe.Field(data, "payload")

@@ -17,41 +17,26 @@ import (
 // message whose Dispatch event names a project. An error means that two readers can read the message
 // differently.
 func (c Copy) DirectTo(reader Reader) (bool, error) {
-	if c.Text.Delivery == nil || !errors.Is(c.Text.EventErr, frameprojects.ErrDispatchProjectUnread) {
+	if c.text.Delivery == nil || !errors.Is(c.text.EventErr, frameprojects.ErrDispatchProjectUnread) {
 		return false, nil
 	}
-	named, err := directMessageSession(c.Text.Event, c.Text.Delivery)
+	named, err := directMessageSession(c.text.Event, c.text.Delivery)
 	if err == nil && named == "" {
-		named, err = directPostSession(c.Text.Event, c.Text.Delivery)
+		named, err = directPostSession(c.text.Event, c.text.Delivery)
 	}
 	if err != nil || named == "" {
 		return false, err
 	}
-	form, _ := contracts.PerSessionFormOf(c.Subject)
-	ownLane := reader.is(SessionOf(c.Subject)) && (strings.HasPrefix(c.Subject, contracts.AgentTopicPrefix) || form.Kind == contracts.PerSessionFormDispatch)
-	return ownLane && (reader.is(named) || c.Subject == contracts.LegacyAgentSubject(reader.Session) && named == SessionOf(c.Origin)), nil
-}
-
-// SessionOf returns the session that an agent subject or a per-session form names, and "" for every
-// other subject.
-func SessionOf(subject string) string {
-	if form, ok := contracts.PerSessionFormOf(subject); ok {
-		return form.Session
-	}
-	rest, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
-	if !agent {
-		return ""
-	}
-	if _, target, scoped := strings.Cut(rest, "."); scoped {
-		return target
-	}
-	return rest
+	session := contracts.SubjectSession(c.frame.Subject())
+	ownLane := reader.is(session) && (strings.HasPrefix(c.frame.Subject(), contracts.AgentTopicPrefix) || contracts.DispatchFormFor(c.frame.Subject(), session))
+	return ownLane && (reader.is(named) || c.frame.Subject() == contracts.LegacyAgentSubject(reader.Session) && named == contracts.SubjectSession(c.origin)), nil
 }
 
 var (
 	directMessageEventKeys = []string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "notify", "created_at", "payload"}
 	directMessageKeys      = []string{"id", "issue_key", "author", "body", "target", "in_reply_to", "broadcast_id",
-		"created_at", "edited_at", "deleted_at", "deleted_by", "deliveries", "reply_block", "body_truncated", "reply_body", "thread_target"}
+		"created_at", "edited_at", "deleted_at", "deleted_by", "deliveries", "reply_block", "body_truncated", "reply_body", "thread_target",
+		"payload_omitted"}
 )
 
 func directMessageSession(event map[string]json.RawMessage, delivery json.RawMessage) (string, error) {
@@ -78,7 +63,7 @@ func directMessageSession(event map[string]json.RawMessage, delivery json.RawMes
 
 var directPostKeys = []string{"id", "issue_key", "artifact_id", "artifact_name", "direct_session_id", "broadcast_id",
 	"author", "body", "body_truncated", "reply_to", "answers", "ask_id", "thread_root_id", "created_at", "edited_at",
-	"deleted_at", "deleted_by", "mentions", "deliveries", "reply_block", "reply_with"}
+	"deleted_at", "deleted_by", "mentions", "deliveries", "reply_block", "reply_with", "payload_omitted"}
 
 func directPostSession(event map[string]json.RawMessage, delivery json.RawMessage) (string, error) {
 	if !jsonKeysAmong(event, directMessageEventKeys...) || roleframe.JSONText(event["type"]) != "comment.created" ||

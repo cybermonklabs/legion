@@ -4,12 +4,12 @@
 # must fail: TestJudge/projects-not-stated
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -155,7 +155,7 @@
+@@ -163,7 +163,7 @@
  		worst = max(worst, reader.seesBeyondRights())
  	}
  	if !copied.ProjectsKnown {
 -		worst = max(worst, min(unread, reader.seesEvery(private)))
 +		worst = max(worst, reader.seesEvery(private))
  	}
- 	var mentions readMentions
- 	if !ofNone && copied.Text.Owner != "" {
+ 	var event *eventFacts
+ 	if text.Event != nil {

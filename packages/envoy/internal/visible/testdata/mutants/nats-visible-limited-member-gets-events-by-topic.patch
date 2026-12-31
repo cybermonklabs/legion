@@ -7,10 +7,12 @@
 # must fail: TestJudge/limited-team-topic-on-own-subject
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -327,5 +327,5 @@
- 	source := kind == contracts.GithubEvents && c.Text.Source == "github" ||
- 		kind == contracts.ChannelEvents && (c.Text.Source == "slack" || c.Text.Source == "ghostwispr")
- 	return source || contracts.VisibilityEventFamily(c.Subject) == kind ||
--		contracts.VisibilityEventFamily(c.Origin) == kind || contracts.VisibilityEventFamily(c.Text.Topic) == kind
-+		contracts.VisibilityEventFamily(c.Origin) == kind
+@@ -479,7 +479,7 @@
+ 		kind == contracts.SlackEvents && c.text.Source == "slack" ||
+ 		kind == contracts.ChannelEvents && c.text.Source == "ghostwispr"
+ 	return source || contracts.VisibilityEventFamily(c.frame.Subject()) == kind ||
+-		contracts.VisibilityEventFamily(c.origin) == kind || contracts.VisibilityEventFamily(c.text.Topic) == kind
++		contracts.VisibilityEventFamily(c.origin) == kind
  }
+ 
+ func (c Copy) isInputTo(sessions []string) bool {

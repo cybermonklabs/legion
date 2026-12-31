@@ -4,6 +4,7 @@ import type {
   AskRead,
   AskThread,
   CommentWithTrees,
+  DispatchEvent,
   InboxRow,
   MessageWithTrees,
   MyReplyRow,
@@ -11,9 +12,26 @@ import type {
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isDecisionAsk } from "../inbox/ask-decision";
+import { isViewer } from "../refs/actor";
 import { buildIssuePath } from "../refs/page-routes";
+import { writtenEntry } from "./thread-events";
 
-export type IssueOfThreads = NonNullable<MyReplyRow["issue"]>;
+export type IssuePriorities = Required<
+  Pick<InboxRow, "priority" | "priority_from" | "resolved_priority">
+>;
+
+export interface IssueOfThreads extends IssuePriorities {
+  readonly key: string;
+  readonly title: string;
+}
+
+function prioritiesOf({ priority, priority_from, resolved_priority }: IssuePriorities) {
+  return { priority, priority_from, resolved_priority };
+}
+
+function replyPrioritiesOf(issue: IssuePriorities) {
+  return { ...prioritiesOf(issue), priority: issue.priority ?? undefined };
+}
 
 export type AskSource = Pick<
   AskThreadRow,
@@ -40,8 +58,21 @@ export interface IssueThreadStream {
 }
 
 export interface IssueThreads {
+  readonly boundary: string | undefined;
   readonly next: readonly number[];
+  readonly positions: readonly string[];
   readonly rows: readonly MyReplyRow[];
+  readonly unreached: number;
+}
+
+export function threadPosition(at: string, id: string): string {
+  return `${at},${id}`;
+}
+
+export function comparePositions(one: string, two: string): number {
+  const [oneAt = "", oneId = ""] = one.split(",", 2);
+  const [twoAt = "", twoId = ""] = two.split(",", 2);
+  return compareTimestamps(oneAt, twoAt) || (oneId < twoId ? -1 : oneId > twoId ? 1 : 0);
 }
 
 interface Turn {
@@ -74,6 +105,56 @@ export function sourceAt(source: IssueThreadSource): string {
   return source.row.last_activity_at;
 }
 
+function sourceId(source: IssueThreadSource): string {
+  switch (source.kind) {
+    case "ask":
+      return source.row.id;
+    case "comment":
+      return source.row.comment.id;
+    case "message":
+      return source.row.message.id;
+  }
+}
+
+function sourceEntries(source: IssueThreadSource): string[] {
+  switch (source.kind) {
+    case "ask":
+      return [source.row.id, ...(source.row.thread.replies ?? []).map((reply) => reply.id)];
+    case "comment":
+      return [source.row.comment.id, ...(source.row.replies ?? []).map((reply) => reply.id)];
+    case "message":
+      return [source.row.message.id, ...(source.row.replies ?? []).map((reply) => reply.id)];
+  }
+}
+
+export function issueEventMarks(
+  streams: readonly IssueThreadStream[],
+  events: readonly DispatchEvent[] | undefined,
+  lastRead: number | undefined,
+  reader: string | undefined
+): ReadonlyMap<string, number> {
+  const marks = new Map<string, number>();
+  if (events === undefined || lastRead === undefined || reader === undefined) return marks;
+  const threadOf = new Map<string, string>();
+  for (const stream of streams) {
+    for (const source of stream.sources) {
+      const thread = sourceId(source);
+      for (const entry of sourceEntries(source)) threadOf.set(entry, thread);
+    }
+  }
+  for (const event of events) {
+    const entry = writtenEntry(event);
+    const thread = entry === undefined ? undefined : threadOf.get(entry);
+    if (thread === undefined || event.seq <= lastRead || isViewer(event.actor, reader)) continue;
+    marks.set(thread, (marks.get(thread) ?? 0) + 1);
+  }
+  return marks;
+}
+
+export function sourcePosition(source: IssueThreadSource): string {
+  return threadPosition(sourceAt(source), sourceId(source));
+}
+
 function lastTurn(root: Turn, replies: readonly Turn[] | null, at: string): MyReplyRow["reply"] {
   const last = newest(replies ?? []) ?? root;
   return {
@@ -83,6 +164,10 @@ function lastTurn(root: Turn, replies: readonly Turn[] | null, at: string): MyRe
     id: last.id,
     kind: "reply",
   };
+}
+
+export function withIssuePriority(issue: IssuePriorities, thread: MyReplyRow): MyReplyRow {
+  return { ...thread, ...replyPrioritiesOf(issue) };
 }
 
 function postRow(
@@ -96,13 +181,12 @@ function postRow(
     deleted_at: root.deleted_at ?? undefined,
     deleted_by: root.deleted_by ?? undefined,
     edited_at: root.edited_at ?? undefined,
-    issue,
+    issue: { key: issue.key, title: issue.title },
     kind,
-    priority_from: null,
+    ...replyPrioritiesOf(issue),
     read_through: at,
     ref: buildIssuePath({ id: root.id, key: issue.key, kind }),
     reply: lastTurn(root, replies, at),
-    resolved_priority: null,
     root_author: root.author,
     subject: firstLine(root.body),
     thread_id: root.id,
@@ -123,13 +207,12 @@ function askRow(issue: IssueOfThreads, ask: AskSource): MyReplyThreadRow {
   return {
     ask_type: askType(ask),
     edited_at: ask.edited_at ?? undefined,
-    issue,
+    issue: { key: issue.key, title: issue.title },
     kind: "ask",
-    priority_from: null,
+    ...replyPrioritiesOf(issue),
     read_through: at,
     ref: buildIssuePath({ id: ask.id, key: issue.key, kind: "ask" }),
     reply: lastTurn(root, ask.thread.replies, at),
-    resolved_priority: null,
     root_author: ask.author,
     subject: firstLine(ask.question),
     thread_id: ask.id,
@@ -155,9 +238,7 @@ export function issueAskRow(issue: IssueOfThreads, ask: AskThreadRow): InboxRow 
   return {
     ...ask,
     issue: { assignee: null, key: issue.key, title: issue.title },
-    priority: null,
-    priority_from: null,
-    resolved_priority: null,
+    ...prioritiesOf(issue),
     snoozed_until: null,
     thread: ask.thread ?? NO_THREAD,
   };
@@ -212,32 +293,41 @@ export function mergeIssueThreads(
 ): IssueThreads {
   const limits = streams.flatMap((stream, index) => {
     const last = stream.sources.at(-1);
-    const oldest = stream.reach ?? (last === undefined ? undefined : sourceAt(last));
-    return stream.more && oldest !== undefined ? [{ at: oldest, index }] : [];
+    const reach = stream.reach ?? (last === undefined ? undefined : sourcePosition(last));
+    return stream.more && reach !== undefined ? [{ index, reach }] : [];
   });
   const boundary = limits.reduce<string | undefined>(
-    (latest, { at }) => (latest === undefined || compareTimestamps(at, latest) > 0 ? at : latest),
+    (latest, { reach }) =>
+      latest === undefined || comparePositions(reach, latest) > 0 ? reach : latest,
     undefined
   );
-  const drawn = streams
+  const read = streams
     .flatMap((stream) => stream.sources)
-    .filter(
-      (source) => boundary === undefined || compareTimestamps(sourceAt(source), boundary) >= 0
-    )
-    .map((source) => ({ at: sourceAt(source), row: issueThreadRow(issue, source) }))
-    .sort(
-      (one, two) =>
-        compareTimestamps(two.at, one.at) || one.row.thread_id.localeCompare(two.row.thread_id)
-    );
+    .map((source) => ({ position: sourcePosition(source), source }))
+    .sort((one, two) => comparePositions(two.position, one.position));
   const seen = new Set<string>();
+  const positions: string[] = [];
   const rows: MyReplyRow[] = [];
-  for (const { row } of drawn) {
-    if (seen.has(row.thread_id)) continue;
-    seen.add(row.thread_id);
-    rows.push(marks.get(row.thread_id) ?? row);
+  let unreached = 0;
+  for (const { position, source } of read) {
+    const id = sourceId(source);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (boundary !== undefined && comparePositions(position, boundary) < 0) {
+      unreached += 1;
+      continue;
+    }
+    positions.push(position);
+    const marked = marks.get(id);
+    rows.push(
+      marked === undefined ? issueThreadRow(issue, source) : withIssuePriority(issue, marked)
+    );
   }
   return {
-    next: limits.filter(({ at }) => at === boundary).map(({ index }) => index),
+    boundary,
+    next: limits.filter(({ reach }) => reach === boundary).map(({ index }) => index),
+    positions,
     rows,
+    unreached,
   };
 }

@@ -338,10 +338,11 @@ function rowsAround(element: Element): Element[] {
   return rows;
 }
 
-const MARK = 'input[type="checkbox"]';
+const MARK = 'input[type="checkbox"]:not([aria-hidden="true"]), [role="checkbox"]';
 
-function isRowMark(element: Element): boolean {
-  return element.matches(MARK) && element.closest(ROW_SELECTOR) !== null;
+function rowMarkAt(element: Element): Element | null {
+  const mark = element.closest(MARK);
+  return mark !== null && mark.closest(ROW_SELECTOR) !== null ? mark : null;
 }
 
 const barSelections = new WeakMap<Element, () => readonly Element[]>();
@@ -666,7 +667,7 @@ function inSight(element: Element, boxes: Iterable<Element>): boolean {
   return meets(boxOf(element), sightOf(boxes));
 }
 
-export const CLIPPING_OVERFLOW: Record<string, true> = {
+const CLIPPING_OVERFLOW: Record<string, true> = {
   auto: true,
   clip: true,
   hidden: true,
@@ -786,7 +787,7 @@ export function focusedOutOfSight(): boolean {
   return watched !== null && !watched.seen;
 }
 
-const HELD = '[aria-disabled="true"], :disabled';
+export const HELD = '[aria-disabled="true"], :disabled';
 
 const NATIVE_INTERACTIVE = [
   "a[href]",
@@ -811,6 +812,7 @@ function nativePressTarget(target: Element): Element {
 function isPress(event: Event): event is Event & { readonly target: Element } {
   const { target } = event;
   if (!(target instanceof Element)) return false;
+  if (target.matches('input[type="checkbox"][aria-hidden="true"]')) return false;
   if (event.type === "change" || event.type === "input") return !commitsOnBlur(target);
   if (!(event instanceof KeyboardEvent)) return true;
   if (inputMethodKey(event)) return false;
@@ -860,10 +862,12 @@ interface ArmedPress {
   readonly keepers: Keepers;
   readonly keepRedraw: (target: HTMLElement) => void;
   readonly redraw: HTMLElement | null;
+  readonly renewEnd: () => void;
   readonly resolveHeldLoss: (control: Element) => HeldControlLoss;
   readonly holds: (pressed: Element) => boolean;
   left: Element | null;
   note: { readonly element: Element; readonly region: Element | null } | null;
+  readonly placesAtArm: WeakSet<Element>;
   readonly regionAtArm: Element | null;
   readonly roots: ReadonlyMap<Element, (() => readonly Element[]) | undefined>;
   sight: Sight | null;
@@ -899,6 +903,7 @@ export function armHandOff(
     (before.control === control || before.holds(target) || before.blankInBar(target))
   ) {
     if (root !== undefined) before.addRoot(root, rows);
+    if (before.control === control) before.renewEnd();
     return;
   }
   before?.end();
@@ -959,8 +964,8 @@ export function armPickFrom(trigger: Element): void {
 
 export function armAtRowMarks(accepts: (mark: Element) => boolean): () => void {
   const armOnMark = (event: Event) => {
-    const { target } = event;
-    if (target instanceof Element && isRowMark(target) && accepts(target)) armHandOff(target);
+    const mark = event.target instanceof Element ? rowMarkAt(event.target) : null;
+    if (mark !== null && accepts(mark)) armHandOff(mark);
   };
   document.addEventListener("click", armOnMark, true);
   document.addEventListener("change", armOnMark, true);
@@ -1201,11 +1206,28 @@ export function endPressOnLeaving(): void {
 }
 
 let pressedPath = "";
+const HOLDING_KEYS: readonly string[] = ["Enter", " "];
+const pressedOn = new Map<string, EventTarget | null>();
 
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
     if (window.location.pathname !== pressedPath) armed?.end();
   });
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      const { key, target } = event;
+      if (!HOLDING_KEYS.includes(key)) return;
+      if (!event.repeat) {
+        pressedOn.set(key, target);
+      } else if (pressedOn.get(key) !== target && !inputMethodKey(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    true
+  );
+  window.addEventListener("keyup", ({ key }) => pressedOn.delete(key), true);
 }
 
 function armPress(
@@ -1222,6 +1244,10 @@ function armPress(
 ): ArmedPress {
   const heldBefore = handedOver === undefined && isHeld(control);
   const madeIn = control.closest(PRESS_REGION) ?? control.closest("main");
+  const placesAtArm = new WeakSet<Element>();
+  for (let place = control.parentElement; place !== null; place = place.parentElement) {
+    placesAtArm.add(place);
+  }
   const roots = new Map<Element, (() => readonly Element[]) | undefined>();
   const heldAtArm = new Set<Element>();
   let markedList: Element | null = null;
@@ -1458,10 +1484,17 @@ function armPress(
     get redraw() {
       return redraw.target;
     },
+    renewEnd: () => {
+      if (over || pastBound || ending === null) return;
+      ending();
+      ending = null;
+      changed();
+    },
     resolveHeldLoss: held.resolve,
     holds,
     left: null,
     note: null,
+    placesAtArm,
     regionAtArm: madeIn,
     roots,
     sight: null,
@@ -1534,7 +1567,7 @@ function pressPlaces(element: Element): Element[] {
 }
 
 function madeInPlace(press: ArmedPress, place: Element): boolean {
-  if (place.contains(press.control)) return true;
+  if (place.contains(press.control) || press.placesAtArm.has(place)) return true;
   for (const root of press.roots.keys()) {
     if (place.contains(root)) return true;
   }
@@ -1581,7 +1614,7 @@ export function pressIsArmedOwn(target: EventTarget | null): boolean {
 }
 
 export function pressOnRowMark(): boolean {
-  return armed?.control.isConnected === true && isRowMark(armed.control);
+  return armed?.control.isConnected === true && rowMarkAt(armed.control) !== null;
 }
 
 export function yieldMarkPressTo(landingOwed: () => boolean): void {

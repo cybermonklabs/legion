@@ -14,11 +14,13 @@ import (
 // Of 3,000 pull requests, issues and requests, one in ten is project PRIV's, in repository priv/repo,
 // and the others are project PUB's, in pub/repo. PUB-2's pull request is in priv/repo too, and PUB-3
 // has a second one there, reviewed first.
-var derivedViewsSeed = []string{
-	`INSERT INTO events.pull_request_credit_events (project, event_id, issued_at, repo, number, to_issue, written_at)
+const pullRequestCreditsSeed = `INSERT INTO events.pull_request_credit_events (project, event_id, issued_at, repo, number, to_issue, written_at)
 		SELECT if(number % 10 = 0, 'PRIV', 'PUB') AS p, number + 1, toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), if(number % 10 = 0 OR number = 1, 'priv/repo', 'pub/repo'),
 			number + 1, concat(p, '-', toString(number + 1)), toDateTime64('2026-12-27 12:00:00', 3, 'UTC') FROM numbers(3000)
-		UNION ALL SELECT 'PUB', 9001, toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), 'priv/repo', 9001, 'PUB-3', toDateTime64('2026-12-27 12:00:00', 3, 'UTC')`,
+		UNION ALL SELECT 'PUB', 9001, toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), 'priv/repo', 9001, 'PUB-3', toDateTime64('2026-12-27 12:00:00', 3, 'UTC')`
+
+var derivedViewsSeed = []string{
+	pullRequestCreditsSeed,
 	`INSERT INTO events.pull_request_head_events (repository, number, fact_key, head_sha, received_at)
 		SELECT if(n % 10 = 1 OR n IN (2, 9001), 'priv/repo', 'pub/repo'), n, concat('f', toString(n)), hex(cityHash64(n)), toDateTime64('2026-12-27 12:00:00', 3, 'UTC')
 		FROM (SELECT if(number = 3000, 9001, number + 1) AS n FROM numbers(3001))`,
@@ -61,119 +63,244 @@ var derivedViewsSeed = []string{
 			if(p = '', '', concat(if(number % 10 = 5, 'PRIV', p), '-7')), 1, toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), toDateTime64('2026-12-27 13:00:00', 3, 'UTC') FROM numbers(3001)`,
 }
 
-// Each public view over a derived table or another view returns its source's public rows, equal in each
-// column, and answers a read from those rows alone (migration 20261229030000_public_views_derived). Each
-// condition below fails on rows that the view leaves out and on no other. The reads run with the
-// planner settings that a login may send; the old planner refuses some of the views. Control: the view
-// made again in its form before the migration fails at least one of the reads. A view without a read below
-// is compared with its source alone.
-func TestADerivedPublicViewReturnsItsPublicRowsAlone(t *testing.T) {
+func pubAndPrivStore(t *testing.T, seed ...string) *telemetrytest.Store {
+	t.Helper()
 	store := migratedStore(t)
-	ctx := t.Context()
 	admin := store.Client(telemetrytest.Admin)
-	if err := telemetry.StoreSnapshot(ctx, store.Client(telemetrytest.Schema), []telemetry.Visibility{
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "PUB", Visibility: model.ProjectPublic, EventID: 1, Repositories: []string{"pub/repo"}},
 		{Project: "PRIV", Visibility: model.ProjectPrivate, EventID: 2, Repositories: []string{"priv/repo"}},
 	}); err != nil {
 		t.Fatalf("store the snapshot of PUB and PRIV: %v", err)
 	}
-	for _, statement := range derivedViewsSeed {
+	for _, statement := range seed {
 		if strings.HasPrefix(statement, "INSERT") {
 			statement += oneInsertedPart
 		}
-		if err := admin.Exec(ctx, statement); err != nil {
+		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("seed: %v\n%s", err, statement)
 		}
 	}
-	const (
-		issue      = "(project = '%s', issue_key = '%s')"
-		repository = "(repository = '%s', since = '2026-12-27 00:00:00', until = '2026-12-28 00:00:00')"
-		required   = "(repository = '%s', since = '2026-12-27 00:00:00', until = '2026-12-28 00:00:00', required = ['job'])"
-		project    = "(project = 'PUB', since = '2026-12-27 00:00:00', until = '2026-12-28 00:00:00')"
-		issues     = "(issues = 'PUB-%')"
-		roots      = "(issues = 'PUB-%', at = '2026-12-27 13:00:00')"
-		noLimit    = "\nLIMIT 18446744073709551615"
-	)
-	type read struct{ parameters, fails string }
-	throws := func(parameters string, conditions ...string) (reads []read) {
-		for _, condition := range conditions {
-			reads = append(reads, read{parameters, condition})
-		}
-		return reads
+	return store
+}
+
+func comparePublicRows(t *testing.T, store *telemetrytest.Store, view, shown, columns, rule string) {
+	t.Helper()
+	got := store.Query(t, telemetrytest.Reader, fmt.Sprintf("SELECT * FROM events.%s_public%s ORDER BY ALL", view, shown))
+	want := store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT %s FROM events.%s%s WHERE %s ORDER BY ALL", columns, view, shown, rule))
+	if got != want || want == "" {
+		t.Errorf("events.%s_public shows %d rows, want the %d public rows of events.%s, equal in each column", view, strings.Count(got, "\n")+1, strings.Count(want, "\n")+1, view)
 	}
-	issueReads := slices.Concat(throws(fmt.Sprintf(issue, "PRIV", "PRIV-1"), "repo != ''"), throws(fmt.Sprintf(issue, "PUB", "PUB-2"), "repo != ''"),
-		throws(fmt.Sprintf(issue, "PUB", "PUB-3"), "repo = 'priv/repo'"))
-	shownIssue, shownRepository, shownRequired := fmt.Sprintf(issue, "PUB", "PUB-3"), fmt.Sprintf(repository, "pub/repo"), fmt.Sprintf(required, "pub/repo")
-	leftOutRepository := fmt.Sprintf(repository, "priv/repo")
-	apart := []string{",\n    rowNumberInAllBlocks() AS apart", "", "PREWHERE ", "WHERE "}
-	for _, view := range []struct {
-		name, shown, columns, rule string
-		reads                      []read
-		open                       []string
-	}{
-		{"first_starts", "", "*", "project = 'PUB'", throws("", "project = 'PRIV'", "startsWith(issue_key, 'PRIV')"), apart},
-		{"issue_blocked_by_edges", "", "*", "project = 'PUB' AND blocker_project = 'PUB'",
-			throws("", "project = 'PRIV'", "startsWith(blocker_key, 'PRIV')"), apart},
-		{"ci_run_requests", "", "repository, run_id, run_attempt, requested_at", "repository = 'pub/repo'", throws("", "repository = 'priv/repo'"),
-			[]string{"WITH rowNumberInAllBlocks() AS apart\n", "", "PREWHERE ", "WHERE "}},
-		{"review_rounds", "", "* REPLACE (toUInt32(row_number() OVER (PARTITION BY project, issue_key ORDER BY submitted_at, review_id)) AS round)",
-			"project = 'PUB' AND repo = 'pub/repo'",
-			throws("", "project = 'PRIV'", "startsWith(issue_key, 'PRIV')", "issue_key = 'PUB-2'", "repo = 'priv/repo'"), []string{"PREWHERE ", "WHERE "}},
-		{"pull_request_heads", shownIssue, "*", "repo = 'pub/repo'", issueReads, []string{noLimit, ""}},
-		{"issue_ci_jobs", shownIssue, "*", "repo = 'pub/repo'", issueReads, []string{noLimit, ""}},
-		{"issue_ci_runs", shownIssue, "*", "repo = 'pub/repo'", issueReads, []string{noLimit, ""}},
-		{"issue_blocker_waits", issues, "*", "project = 'PUB' AND blocker_project = 'PUB'", throws(issues, "project = 'PRIV'", "startsWith(blocker_key, 'PRIV')"), []string{noLimit, ""}},
-		{"issue_roots", roots, "*", "project = 'PUB'", throws(roots, "project = 'PRIV'", "startsWith(issue_key, 'PRIV')"), []string{noLimit, ""}},
-		{"project_ci_jobs", project, "*", "repository = 'pub/repo'", throws(project, "repository = 'priv/repo'"), []string{noLimit, ""}},
-		{"project_ci_runs", project, "*", "repository = 'pub/repo'", throws(project, "repository = 'priv/repo'"), []string{noLimit, ""}},
-		{"repository_ci_rework", shownRepository, "*", "1", throws(leftOutRepository, "toString(run_id) != ''"), []string{noLimit, ""}},
-		{"repository_ci_queue_removals", shownRepository, "*", "1", throws(leftOutRepository, "pull_request > 0"), []string{noLimit, ""}},
-		{"repository_ci_runs", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_jobs", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_wait_summary", shownRequired, "*", "1", nil, nil},
-		{"repository_ci_merges", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_ceilings", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_completeness", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_job_times", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_queue_times", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_r5_counts", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_rework_summary", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_runner_minutes", shownRepository, "*", "1", nil, nil},
-		{"repository_ci_wait_part_ranks", shownRequired, "*", "1", nil, nil},
-		{"repository_ci_wait_parts", shownRequired, "*", "1", nil, nil},
-		{"repository_ci_waits", shownRequired, "*", "1", nil, nil},
-	} {
-		public := view.name + "_public"
-		got := store.Query(t, telemetrytest.Reader, fmt.Sprintf("SELECT * FROM events.%s%s ORDER BY ALL", public, view.shown))
-		want := store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT %s FROM events.%s%s WHERE %s ORDER BY ALL", view.columns, view.name, view.shown, view.rule))
-		if got != want || want == "" {
-			t.Errorf("events.%s shows %d rows, want the %d public rows of events.%s, equal in each column", public, strings.Count(got, "\n")+1, strings.Count(want, "\n")+1, view.name)
-		}
-		failed := func() (failed []string) {
-			t.Helper()
-			for _, read := range view.reads {
-				for _, settings := range []string{"", " SETTINGS optimize_move_to_prewhere_if_final = 1", " SETTINGS enable_analyzer = 0", " SETTINGS short_circuit_function_evaluation = 'disable'",
-					" SETTINGS enable_analyzer = 0, optimize_move_to_prewhere_if_final = 1, short_circuit_function_evaluation = 'disable'"} {
-					query := fmt.Sprintf("SELECT count() FROM events.%s%s WHERE throwIf(%s) = 0%s", public, read.parameters, read.fails, settings)
-					if _, err := store.Client(telemetrytest.Reader).Query(ctx, query); telemetry.IsCode(err, throwIfNonZero) {
-						failed = append(failed, query)
-					} else if err != nil && settings == "" {
+}
+
+type derivedViewRead struct{ parameters, fails, and string }
+
+type derivedView struct {
+	name, shown, columns, rule string
+	reads                      []derivedViewRead
+	open                       []string
+}
+
+func throws(parameters string, conditions ...string) (reads []derivedViewRead) {
+	for _, condition := range conditions {
+		reads = append(reads, derivedViewRead{parameters: parameters, fails: condition})
+	}
+	return reads
+}
+
+func checkDerivedPublicViews(t *testing.T, store *telemetrytest.Store, views []derivedView) {
+	t.Helper()
+	for _, view := range views {
+		comparePublicRows(t, store, view.name, view.shown, view.columns, view.rule)
+		checkReadsOfPublicRowsAlone(t, store, view.name+"_public", view.reads, view.name+"_public", view.open)
+	}
+}
+
+func checkReadsOfPublicRowsAlone(t *testing.T, store *telemetrytest.Store, public string, reads []derivedViewRead, changed string, open []string) {
+	t.Helper()
+	ctx := t.Context()
+	failed := func(firstOnly bool) (failed []string) {
+		t.Helper()
+		for _, read := range reads {
+			for _, settings := range []string{"", " SETTINGS optimize_move_to_prewhere_if_final = 1", " SETTINGS enable_analyzer = 0", " SETTINGS short_circuit_function_evaluation = 'disable'",
+				" SETTINGS enable_analyzer = 0, optimize_move_to_prewhere_if_final = 1, short_circuit_function_evaluation = 'disable'"} {
+				shown := "SELECT count() FROM events." + public + read.parameters
+				query := fmt.Sprintf("%s WHERE throwIf(%s) = 0%s%s", shown, read.fails, read.and, settings)
+				login := telemetrytest.ReaderPlans
+				if settings == "" {
+					login = telemetrytest.Reader
+				}
+				if _, err := store.Client(login).Query(ctx, query); telemetry.IsCode(err, throwIfNonZero) {
+					failed = append(failed, query)
+					if firstOnly {
+						return failed
+					}
+				} else if err != nil {
+					if _, refused := store.Client(login).Query(ctx, shown+settings); refused == nil || settings == "" {
 						t.Fatalf("%s: %v", query, err)
 					}
 				}
 			}
-			return failed
 		}
-		for _, query := range failed() {
-			t.Errorf("events.%s: a read met a row that the view leaves out: %s", public, query)
+		return failed
+	}
+	for _, query := range failed(false) {
+		t.Errorf("events.%s: a read met a row that the view leaves out: %s", public, query)
+	}
+	restore := changedView(t, store, changed, open...)
+	if len(failed(true)) == 0 {
+		t.Errorf("control: events.%s fails no read with events.%s in its former form, so the reads cannot fail", public, changed)
+	}
+	restore()
+}
+
+const derivedViewNoLimit = "\nLIMIT 18446744073709551615"
+
+// Migration 20261229030000_public_views_derived gives each view here and in the next test a form that
+// answers a read from its public rows alone. Each condition fails on rows that the view leaves out and on
+// no other. The reads run as Reader, and as ReaderPlans with planner settings; the old planner refuses some of
+// the views. Control: the view made again in its form before the migration fails at least one of the reads.
+func TestADerivedPublicViewOfIssuesReturnsItsPublicRowsAlone(t *testing.T) {
+	const (
+		issue  = "(project = '%s', issue_key = '%s')"
+		issues = "(issues = 'PUB-%')"
+		roots  = "(issues = 'PUB-%', at = '2026-12-27 13:00:00')"
+	)
+	shownIssue := fmt.Sprintf(issue, "PUB", "PUB-3")
+	issueReads := slices.Concat(throws(fmt.Sprintf(issue, "PRIV", "PRIV-1"), "repo != ''"), throws(fmt.Sprintf(issue, "PUB", "PUB-2"), "repo != ''"),
+		throws(shownIssue, "repo = 'priv/repo'"))
+	apart := []string{",\n    rowNumberInAllBlocks() AS apart", "", "PREWHERE ", "WHERE "}
+	checkDerivedPublicViews(t, pubAndPrivStore(t, derivedViewsSeed...), []derivedView{
+		{"first_starts", "", "*", "project = 'PUB'", throws("", "project = 'PRIV'", "startsWith(issue_key, 'PRIV')"), apart},
+		{"issue_blocked_by_edges", "", "*", "project = 'PUB' AND blocker_project = 'PUB'",
+			throws("", "project = 'PRIV'", "startsWith(blocker_key, 'PRIV')"), apart},
+		{"review_rounds", "", "* REPLACE (toUInt32(row_number() OVER (PARTITION BY project, issue_key ORDER BY submitted_at, review_id)) AS round)",
+			"project = 'PUB' AND repo = 'pub/repo'",
+			throws("", "project = 'PRIV'", "startsWith(issue_key, 'PRIV')", "issue_key = 'PUB-2'", "repo = 'priv/repo'"), []string{"PREWHERE ", "WHERE "}},
+		{"pull_request_heads", shownIssue, "*", "repo = 'pub/repo'", issueReads, []string{derivedViewNoLimit, ""}},
+		{"issue_ci_jobs", shownIssue, "*", "repo = 'pub/repo'", issueReads, []string{derivedViewNoLimit, ""}},
+		{"issue_ci_runs", shownIssue, "*", "repo = 'pub/repo'", issueReads, []string{derivedViewNoLimit, ""}},
+		{"issue_blocker_waits", issues, "*", "project = 'PUB' AND blocker_project = 'PUB'", throws(issues, "project = 'PRIV'", "startsWith(blocker_key, 'PRIV')"), []string{derivedViewNoLimit, ""}},
+		{"issue_roots", roots, "*", "project = 'PUB'", throws(roots, "project = 'PRIV'", "startsWith(issue_key, 'PRIV')"), []string{derivedViewNoLimit, ""}},
+	})
+}
+
+func TestADerivedPublicViewOfCIReturnsItsPublicRowsAlone(t *testing.T) {
+	const (
+		repository = "(repository = '%s', since = '2026-12-27 00:00:00', until = '2026-12-28 00:00:00')"
+		project    = "(project = 'PUB', since = '2026-12-27 00:00:00', until = '2026-12-28 00:00:00')"
+	)
+	shownRepository, leftOutRepository := fmt.Sprintf(repository, "pub/repo"), fmt.Sprintf(repository, "priv/repo")
+	checkDerivedPublicViews(t, pubAndPrivStore(t, derivedViewsSeed...), []derivedView{
+		{"ci_run_requests", "", "repository, run_id, run_attempt, requested_at", "repository = 'pub/repo'", throws("", "repository = 'priv/repo'"),
+			[]string{"WITH rowNumberInAllBlocks() AS apart\n", "", "PREWHERE ", "WHERE "}},
+		{"project_ci_jobs", project, "*", "repository = 'pub/repo'", throws(project, "repository = 'priv/repo'"), []string{derivedViewNoLimit, ""}},
+		{"project_ci_runs", project, "*", "repository = 'pub/repo'", throws(project, "repository = 'priv/repo'"), []string{derivedViewNoLimit, ""}},
+		{"repository_ci_rework", shownRepository, "*", "1", throws(leftOutRepository, "toString(run_id) != ''"), []string{derivedViewNoLimit, ""}},
+		{"repository_ci_queue_removals", shownRepository, "*", "1", throws(leftOutRepository, "pull_request > 0"), []string{derivedViewNoLimit, ""}},
+	})
+}
+
+const githubUseViewsSeed = `INSERT INTO events.github_rate (message_id, scope_kind, scope_id, deployment, project, program, process, process_started_at, seq, read_at, leaving,
+		windows, callers, holds_set, source, project_key, written_at)
+	SELECT scope_id, 'installation', concat(p, '-', toString(number)) AS scope_id, p, if(number % 10 = 0, 'PRIV', 'PUB') AS p, 'legion-daemon', concat(p, '/1'),
+		toDateTime64('2026-12-27 12:00:00', 9, 'UTC') AS at, 1, at + INTERVAL 1 MINUTE, 1, [('core', 5000, 4000, 1000, at + INTERVAL 1 HOUR)], [('caller', [('core', '2xx', 2), ('core', 'refused', 1)])],
+		[(scope_id, 'installation', scope_id, 'all', '', at, at + INTERVAL 1 MINUTE, 'own_backoff', p)], 'legion-daemon', p, toDateTime64('2026-12-27 12:01:00', 3, 'UTC') FROM numbers(3000)`
+
+func TestAGithubUseViewReturnsItsPublicRowsAlone(t *testing.T) {
+	store := pubAndPrivStore(t, githubUseViewsSeed)
+	apart, former := []string{"WITH rowNumberInAllBlocks() AS apart\n", ""}, []string{"PREWHERE ", "WHERE "}
+	for _, view := range []struct {
+		name, key, changed string
+		open               []string
+	}{
+		{"github_holds", "hold_id", "github_holds", slices.Concat(apart, former)},
+		{"github_quota", "scope_id", "github_quota", slices.Concat(apart, former)},
+		{"github_use_hourly", "scope_id", "github_use_hourly_at", former},
+		{"github_refused_hourly", "scope_id", "github_use_hourly_at", former},
+		{"github_refused_hourly", "scope_id", "github_refused_hourly", former},
+	} {
+		if got := store.Query(t, telemetrytest.Reader, fmt.Sprintf("SELECT count(), countIf(startsWith(%s, 'PUB')) FROM events.%s", view.key, view.name)); got != "2700\t2700" {
+			t.Errorf("events.%s shows (rows, rows of PUB) %q, want PUB's 2700 alone", view.name, got)
 		}
-		if view.reads == nil {
-			continue
-		}
-		restore := changedView(t, store, public, view.open...)
-		if len(failed()) == 0 {
-			t.Errorf("control: events.%s in its former form fails no read, so the reads cannot fail", public)
-		}
-		restore()
+		checkReadsOfPublicRowsAlone(t, store, view.name, throws("", fmt.Sprintf("startsWith(%s, 'PRIV')", view.key)), view.changed, view.open)
+	}
+}
+
+// Of 3,000 events in each source, one in ten is project PRIV's. The rows hold each kind, actor and payload that
+// events.issue_events tells apart, events of no issue, and later versions of an event, so that a change to an expression of
+// that view shows in a row. One in ten of Dispatch's is a result that no public issue records, and one in ten is a result
+// that PUB records on its own. The second insert of credits moves a pull request, by time and then by event id, deletes a
+// move and a credit, credits an issue of another project, and gives PRIV credits in PUB's repository.
+var issueEventsSeed = []string{
+	pullRequestCreditsSeed,
+	`INSERT INTO events.pull_request_credit_events (project, event_id, issued_at, repo, number, to_issue, source_rank, is_deleted, written_at)
+		SELECT c.2, c.3 + number, toDateTime64('2026-12-27 12:00:00', 3, 'UTC') + toIntervalHour(c.4), 'pub/repo', number, c.5, c.6, c.7, toDateTime64('2026-12-27 12:00:00', 3, 'UTC')
+		FROM numbers(3000) ARRAY JOIN [(3, 'PUB', 10000, 1, 'PUB-1', 1, 0), (4, 'PUB', 10000, 0, 'PUB-2', 1, 0), (5, 'PUB', 10000, 1, 'PUB-9', 1, 1),
+			(6, 'PUB', 0, 0, 'PUB-9', 2, 1), (7, 'PUB', 10000, 1, 'ZED-1', 1, 0), (8, 'PRIV', 10000, 1, 'PRIV-8', 1, 0)] AS c WHERE number % 100 = c.1`,
+	`INSERT INTO events.pull_request_facts (fact_key, repository, number, kind, action, received_at, payload)
+		SELECT concat(arrayJoin(if(n % 10 = 3, ['f', 'g'], ['f'])), toString(n)), if(n % 10 = 1 OR n IN (2, 9001), 'priv/repo', 'pub/repo'), n, if(n % 3 = 0, 'review', 'pr'),
+			if(n % 3 = 0, 'submitted', 'opened'), toDateTime64('2026-12-27 12:00:00', 3, 'UTC') + toIntervalHour(arrayJoin([0, 1])), if(n % 4 = 0, '{}', '{"state":"open"}')
+		FROM (SELECT if(number = 3000, 9001, number + 1) AS n FROM numbers(3001))`,
+	`INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, result_issue, body, status, phase, ask_state, written_at)
+		SELECT number, ['issue.updated', 'comment.created', 'issue.updated', 'handoff.recorded', 'ask.created', if(number % 4 = 1, 'result.recorded', 'result.retracted'),
+				'result.recorded', 'issue.updated', 'issue.claimed', 'comment.created'][1 + number % 10],
+			if(number % 10 = 0, 'PRIV', 'PUB') AS p, if(number % 10 = 7, '', concat(p, '-', toString(number))), if(number % 3 = 0, 'user', 'session'), concat(p, 'actor'), toDateTime64('2026-12-27 12:00:00', 3, 'UTC'),
+			multiIf(number % 10 = 5, if(number % 40 < 20, 'PRIV-1', ''), number % 10 = 6, 'PUB-1', ''), 'first line\nsecond line', if(number % 10 IN (2, 9), 'todo', ''),
+			'review', 'open', toDateTime64('2026-12-27 12:00:00', 3, 'UTC') FROM numbers(3000)`,
+	"INSERT INTO events.issue_facts SELECT * REPLACE (2 AS source_rank, 'done' AS status) FROM events.issue_facts WHERE event_id % 100 = 2",
+	`INSERT INTO events.dispatch_records (event_id, type, project, project_key, issue_key, actor_kind, actor_id, issued_at, payload)
+		SELECT number, 'step.recorded', if(number % 10 = 0, 'PRIV', 'PUB') AS p, p, if(number % 10 = 7, '', concat(p, '-', toString(number))), if(number % 3 = 0, 'user', 'session'),
+			concat(p, 'actor'), toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), ['{"kind":"step","role":"plan","result":"done"}', '{"kind":"step"}', '{"role":"plan","result":"done"}',
+				'{"kind":"step","result":"done"}'][1 + number % 4] FROM numbers(3000)`,
+	"INSERT INTO events.dispatch_records SELECT * REPLACE ('step.ended' AS type) FROM events.dispatch_records WHERE event_id % 100 = 1",
+	`INSERT INTO events.legion_state_events (deployment, project, project_key, state_id, run, seq, at, kind, issue_key, event)
+		SELECT concat(p, 'deployment'), if(number % 10 = 0, 'PRIV', 'PUB') AS p, p, concat('state', toString(number % 7)), concat('run', toString(number % 5)), number, toDateTime64('2026-12-27 12:00:00', 3, 'UTC'),
+			if(number % 3 = 0, 'snapshot', 'change'), if(number % 10 = 7, '', concat(p, '-', toString(number))),
+			'{"changes":[{"field":"status","role":"plan","new":"done"},{"field":"wait","new":2}]}' FROM numbers(3000)`,
+	"INSERT INTO events.legion_state_events SELECT * REPLACE ('gate' AS kind) FROM events.legion_state_events WHERE seq % 100 = 1",
+	`INSERT INTO events.legion_worker_events (deployment, project, project_key, run, outbox_key, event_index, kind, issue_key, role, session, at, event)
+		SELECT concat(p, 'deployment'), if(number % 10 = 0, 'PRIV', 'PUB') AS p, p, concat('run', toString(number % 7)), toString(number), number % 3,
+			['launch', 'prompt', 'prompt_refused', 'prompt_result', 'ended'][1 + number % 5], if(number % 10 = 7, '', concat(p, '-', toString(number))), if(number % 2 = 0, 'implement', 'review'),
+			concat(p, 'session'), toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), if(number % 4 < 2, '{"model":"m","reason":"why","outcome":"sent"}', '{"start":"fresh","model":"m","reason":"why","outcome":"sent"}') FROM numbers(3000)`,
+	"INSERT INTO events.legion_worker_events SELECT * REPLACE ('ended' AS kind) FROM events.legion_worker_events WHERE toUInt64(outbox_key) % 100 = 1",
+}
+
+func TestThePublicViewOfIssueEventsReturnsItsPublicRowsAlone(t *testing.T) {
+	checkDerivedPublicViews(t, pubAndPrivStore(t, issueEventsSeed...), []derivedView{
+		{"issue_events", "", "*", "project = 'PUB' AND repository != 'priv/repo' AND NOT (startsWith(kind, 'result.') AND endsWith(ref, '5'))",
+			slices.Concat(throws("", "project = 'PRIV'", "startsWith(issue_key, 'PRIV')", "repository = 'priv/repo'"),
+				[]derivedViewRead{{fails: "project = 'PRIV'", and: " AND source != ''"}, {fails: "repository = 'priv/repo'", and: " AND source != ''"}}),
+			[]string{"PREWHERE ", "WHERE "}},
+	})
+}
+
+// Each public view of a repository's CI, but the two that
+// TestADerivedPublicViewOfCIReturnsItsPublicRowsAlone reads, returns its source's rows
+// for a public repository, equal in each column.
+func TestAPublicViewOfARepositorysCIReturnsItsSourcesRows(t *testing.T) {
+	store := pubAndPrivStore(t, derivedViewsSeed...)
+	const day = "repository = 'pub/repo', since = '2026-12-27 00:00:00', until = '2026-12-28 00:00:00'"
+	for _, view := range []string{
+		"repository_ci_runs",
+		"repository_ci_jobs",
+		"repository_ci_merges",
+		"repository_ci_ceilings",
+		"repository_ci_completeness",
+		"repository_ci_job_times",
+		"repository_ci_queue_times",
+		"repository_ci_r5_counts",
+		"repository_ci_rework_summary",
+		"repository_ci_runner_minutes",
+	} {
+		comparePublicRows(t, store, view, "("+day+")", "*", "1")
+	}
+	for _, view := range []string{
+		"repository_ci_wait_summary",
+		"repository_ci_wait_part_ranks",
+		"repository_ci_wait_parts",
+		"repository_ci_waits",
+	} {
+		comparePublicRows(t, store, view, "("+day+", required = ['job'])", "*", "1")
 	}
 }

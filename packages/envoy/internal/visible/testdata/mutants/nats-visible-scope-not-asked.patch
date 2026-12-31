@@ -4,12 +4,12 @@
 # must fail: TestOnlyNamedProjectsOpenAPrivateOneWhateverTheScope/none
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -206,7 +206,7 @@
- func judge(reader Reader, private PrivateList, worst sight, named []string, readErr error, mentions readMentions) Verdict {
+@@ -245,7 +245,7 @@
+ }
+ 
+ func judge(reader Reader, private PrivateList, worst sight, named []string, readErr error, event *eventFacts) Verdict {
 -	if !reader.ScopeOpensMail {
 +	if false {
  		return Verdict{Answer: Withheld}
  	}
  	switch max(worst, reader.projectSight(private, named, readErr)) {
- 	case hidden:
- 		return Verdict{Answer: Withheld, Err: readErr}

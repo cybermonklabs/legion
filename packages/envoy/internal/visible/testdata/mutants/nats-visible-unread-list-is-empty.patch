@@ -4,12 +4,12 @@
 # must fail: TestJudge/mention-list-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -243,8 +243,6 @@
- 		return unread
- 	case named:
- 		return seen
--	case private.State != ListWhole:
--		return unread
- 	case !slices.Contains(private.Projects, project):
- 		return public
- 	case r.RightsKnown:
+@@ -130,7 +130,7 @@
+ 	if p.State == ListWhole {
+ 		return p.Projects, true
+ 	}
+-	return nil, p.State == ListAbsent
++	return nil, true
+ }
+ 
+ func (p PrivateList) sightOf(origin OriginFamily) sight {

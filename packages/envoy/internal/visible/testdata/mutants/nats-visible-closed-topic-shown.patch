@@ -3,12 +3,12 @@
 # must fail: TestJudge/closed-topic
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -148,7 +148,7 @@
+@@ -162,7 +162,7 @@
+ 	if copied.isInputTo(reader.Replaced) {
+ 		return Verdict{Answer: AnotherSession}
+ 	}
 -	if copied.TopicClosed {
 +	if false {
  		return Verdict{Answer: Withheld}
  	}
- 	named, err := copied.ProjectFacts(reader)
- 	ofNone := err == nil && len(named)+len(copied.Projects) == 0
- 	worst := reader.seesProjectsOf(copied, private)
- 	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
+ 	if name == nil {

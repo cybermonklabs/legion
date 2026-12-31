@@ -8,7 +8,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -140,7 +139,7 @@ func TestTheRelayNamesEachOriginItJudgesACopyBy(t *testing.T) {
 	}
 	named := 0
 	for _, origin := range origins {
-		judged := len(contracts.SubjectProjects(origin)) > 0 || visible.SessionOf(origin) != ""
+		judged := len(contracts.SubjectProjects(origin)) > 0 || contracts.SubjectSession(origin) != ""
 		shown, scope := bus.RelayFrameSubjects(agent, origin)
 		want := ""
 		if judged {

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -98,7 +99,7 @@ func (r *edgeRules) taskSubagent() {
 
 func (r *edgeRules) dispatch() {
 	scope, text := r.scope, r.scope.text
-	direct, err := scope.copied().DirectTo(visible.Reader{Session: scope.reader})
+	direct, err := scope.copied.DirectTo(visible.Reader{Session: scope.reader})
 	if err != nil {
 		text.EventErr = err
 	}
@@ -114,8 +115,11 @@ func (r *edgeRules) dispatch() {
 		r.refuse(frameUnread(text.EventErr).reason)
 	default:
 		r.need(text.Owner)
-		if text.Child != "" {
-			r.need(text.Child)
+		if text.Second != "" {
+			r.need(text.Second)
+		}
+		for _, project := range text.Undelivered {
+			r.need(project)
 		}
 	}
 }
@@ -138,7 +142,7 @@ func (r *edgeRules) subject() {
 		}
 		r.repository(scope.subject)
 	case strings.HasPrefix(scope.subject, contracts.AgentTopicPrefix):
-		if !scope.ownSubject() {
+		if scope.session != scope.reader {
 			r.refuse(withheldProjectNotHeld)
 			return
 		}
@@ -169,7 +173,7 @@ func (r *edgeRules) ownSubject() {
 		r.refuse(frameUnread(scope.text.RoleErr).reason)
 		return
 	}
-	if scope.text.Frame.Role != "" && r.role(scope.text.Frame) {
+	if scope.text.Role != "" && r.role(scope.text) {
 		return
 	}
 	if scope.text.Topic == "" || !frameIsJSON(scope.text.Data) {
@@ -189,16 +193,15 @@ func (r *edgeRules) ownSubject() {
 	r.projectOf(scope.text.Topic)
 }
 
-func (r *edgeRules) role(frame roleframe.Frame) (judged bool) {
-	if mark, _ := roleframe.FieldText("role", frame.Mark); mark != "" {
-		if role := store.RoleClaimKeyOf(mark); role != "" {
+func (r *edgeRules) role(text frameprojects.Text) (judged bool) {
+	if text.RoleMark != "" {
+		if role := store.RoleClaimKeyOf(text.RoleMark); role != "" {
 			project, _ := contracts.ParseRoleClaimKey(role)
 			r.need(project)
 		}
 	}
-	topic, _ := roleframe.FieldText("topic", frame.Topic)
-	if _, lane := roleframe.RoleOfTopic(topic); !lane && !r.scope.topicIsFormersOwn() {
-		rest, agent := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
+	if _, lane := roleframe.RoleOfTopic(text.Topic); !lane && !r.scope.topicIsFormersOwn() {
+		rest, agent := strings.CutPrefix(text.Topic, contracts.AgentTopicPrefix)
 		project, target, scoped := strings.Cut(rest, ".")
 		if !scoped {
 			target = project
@@ -210,7 +213,7 @@ func (r *edgeRules) role(frame roleframe.Frame) (judged bool) {
 			r.need(project)
 		}
 	}
-	project, _ := contracts.ParseRoleClaimKey(frame.Role)
+	project, _ := contracts.ParseRoleClaimKey(text.Role)
 	r.need(project)
 	return true
 }
