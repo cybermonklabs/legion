@@ -2152,3 +2152,40 @@ test("a move refused on one project's board leaves no refusal above the board th
     window.localStorage.removeItem(viewKey);
   }
 });
+
+test("SCRATCH Finished keeps the page and the focus when a repeat read fails", async () => {
+  let fails = false;
+  let asked = 0;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", () => {
+      asked += 1;
+      return fails
+        ? Response.json({ code: "INTERNAL" }, { status: 500 })
+        : Response.json({ items: [], limit: 50, offset: 0, total: 0 });
+    })
+  );
+  const page = renderPage("/projects/CORE/finished");
+  page.queryClient.setQueryDefaults(["project-plans", "CORE"], { retryDelay: 0 });
+  try {
+    await screen.findByRole("table", { name: "Finished issues" });
+    const tab = screen.getByRole("tab", { name: "Finished" });
+    act(() => tab.focus());
+    expect(tab).toHaveFocus();
+    fails = true;
+    const before = asked;
+    await act(async () => {
+      await page.queryClient.invalidateQueries({ queryKey: ["project-plans"] });
+    });
+    await waitFor(() => expect(asked).toBeGreaterThan(before));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    console.log(
+      `SCRATCH heading=${screen.queryByRole("heading", { name: "Core" }) !== null} table=${screen.queryByRole("table", { name: "Finished issues" }) !== null} focus=${document.activeElement?.tagName} text=${document.querySelector("main")?.textContent}`
+    );
+    expect(screen.getByRole("table", { name: "Finished issues" })).toBeInTheDocument();
+    expect(document.body).not.toHaveFocus();
+  } finally {
+    page.restore();
+  }
+});
