@@ -49,15 +49,30 @@ func managingStopWriters(t *testing.T, rig *testserver.LegionStatusRig) []apites
 	return []apitest.LegionCredential{person, controller}
 }
 
+type managingStopTree struct {
+	root, parent, parked, unstarted string
+}
+
+func fileManagingStopTree(t *testing.T, rig *testserver.LegionStatusRig, architect apitest.LegionCredential) managingStopTree {
+	t.Helper()
+	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
+	parent := rig.Issue(t, []string{"legion"}, root, "in_progress")
+	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
+	parked := rig.Issue(t, nil, parent, "in_progress")
+	apitest.RequireTaken(t, "the architect parks an active child",
+		childStatusRoutes[1].Write(t, rig, architect, parked, "backlog", false), http.StatusOK)
+	unstarted := rig.Issue(t, nil, parent, "backlog")
+	return managingStopTree{root: root, parent: parent, parked: parked, unstarted: unstarted}
+}
+
 func TestManagingArchitectCannotUndoAStopThatReachedItsChild(t *testing.T) {
 	t.Parallel()
 	patch := childStatusRoutes[1]
-	for _, project := range testserver.ManagementProjects {
+	for projectIndex, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
-			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
-			stored := testserver.RuleRig{Database: rig.Database}
-			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-			for _, stopper := range managingStopWriters(t, rig) {
+			fixture := startManagingStopProject(t, projectIndex, project.Serving)
+			row := 0
+			for writer, writerName := range []string{"person", "controller"} {
 				for _, stop := range []struct {
 					cause        string
 					body         map[string]any
@@ -68,21 +83,18 @@ func TestManagingArchitectCannotUndoAStopThatReachedItsChild(t *testing.T) {
 					{contracts.DispatchStopCauseLabelRemoved, map[string]any{"labels": []string{}}, false},
 				} {
 					for _, route := range []childStatusRoute{childStatusRoutes[0], childStatusRoutes[1], childStatusRoutes[4], childStatusRoutes[5]} {
-						name := stopper.Name + "/" + stop.cause + "/" + route.name
+						name := writerName + "/" + stop.cause + "/" + route.name
 						if stop.resumeParent {
-							if stopper.Name != "person" || route != patch {
+							if writerName != "person" || route != patch {
 								continue
 							}
 							name = "after the person resumes the parent"
 						}
+						row++
 						t.Run(name, func(t *testing.T) {
-							root := rig.Issue(t, []string{"legion"}, "", "in_progress")
-							parent := rig.Issue(t, []string{"legion"}, root, "in_progress")
-							rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
-							parked := rig.Issue(t, nil, parent, "in_progress")
-							apitest.RequireTaken(t, "the architect parks an active child",
-								patch.Write(t, rig, architect, parked, "backlog", false), http.StatusOK)
-							unstarted := rig.Issue(t, nil, parent, "backlog")
+							rig, tree, architect, stopper := fixture.next(t, writer, row)
+							stored := testserver.RuleRig{Database: rig.Database}
+							root, parent, parked, unstarted := tree.root, tree.parent, tree.parked, tree.unstarted
 							beforeStop := map[string]int64{parked: rig.LastSeqOf(t, parked), unstarted: rig.LastSeqOf(t, unstarted)}
 							apitest.RequireTaken(t, "the "+stopper.Name+" stops the parent",
 								stopper.Send(t, http.MethodPatch, "/api/v2/issues/"+parent, stop.body), http.StatusOK)

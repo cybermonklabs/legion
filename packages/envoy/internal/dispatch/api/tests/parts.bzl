@@ -145,6 +145,18 @@ _NO_DATABASE = {
 # Each part by its target's name. `limit` is for a package that names the part in long_parts; in every
 # other package the part ends at 60 s.
 _PARTS = {
+    "managing_stop_test": _part(
+        ["managing_stop"],
+        check = _SKIPS_CHECK,
+        data = ["//packages/envoy/internal/dispatch/api/tests/issues:managing_stop_manifest.jsonl"],
+        env = _ENV | {
+            "DISPATCH_MANAGING_STOP_FIXTURE": "read",
+            "DISPATCH_MANAGING_STOP_MANIFEST": "$(rlocationpath //packages/envoy/internal/dispatch/api/tests/issues:managing_stop_manifest.jsonl)",
+        },
+        env_inherit = ["DISPATCH_TEST_WITHOUT_OWABLE_INDEXES", "DISPATCH_VERIFY_MANAGING_STOP_FIXTURE"],
+        services = ["postgres_dispatch_managing_stop"],
+        tags = ["resources:memory:9600"],
+    ),
     "access_cases_test": _part(
         ["access_cases"],
         limit = _limit("medium", "long", 900),
