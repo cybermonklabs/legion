@@ -11,7 +11,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI, RefuseReadOnly: true},
 		Description: "Relay one page of earlier conversation frames from the named session, oldest first. " +
 			"Send the opaque before cursor, or before=probe to check for history support without reading turns. " +

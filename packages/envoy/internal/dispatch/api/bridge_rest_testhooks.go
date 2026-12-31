@@ -52,7 +52,7 @@ var CompressAnswersForTest = compressAnswers
 
 type CompressingWriterForTest = compressingWriter
 
-var ConversationVisibilityForTest = conversationVisibility
+var ConversationViewerForTest = conversationViewer
 
 type CreatedProjectForTest = createdProject
 
