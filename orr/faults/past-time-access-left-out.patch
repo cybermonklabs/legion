@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/core/search_as_of.go
++++ b/packages/envoy/internal/dispatch/api/core/search_as_of.go
+@@ -496,7 +496,7 @@
+ var searchSeesEveryProject = `(select ` + access.EveryProjectClause(searchViewer) + `)`
+ 
+ func searchAsOfReadable(project string) string {
+-	return searchPlanNeutral(`(case when ` + searchSeesEveryProject + ` then true else ` + searchReadable(project) + ` end)`)
++	return searchPlanNeutral(`(case when ` + searchSeesEveryProject + ` then true else (true or ` + searchReadable(project) + `) end)`)
+ }
+ 
+ func searchAsOfOwnedReadable(owned, project, session string) string {

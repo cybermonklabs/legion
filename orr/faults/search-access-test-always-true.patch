@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/core/search.go
++++ b/packages/envoy/internal/dispatch/api/core/search.go
+@@ -402,7 +402,7 @@
+ }
+ 
+ func searchPlanNeutral(test string) string {
+-	return searchAccessTestMarker + `(nullif(` + test + `, false) is not null)`
++	return searchAccessTestMarker + `(true or nullif(` + test + `, false) is not null)`
+ }
+ 
+ const searchAccessTestMarker = "/* access test */ "

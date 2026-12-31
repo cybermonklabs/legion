@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search/search_records_read.go
++++ b/packages/envoy/internal/dispatch/api/search/search_records_read.go
+@@ -57,7 +57,7 @@
+ 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'
+ 		then not exists (select from ` + named + ` as named (key) where not (` + seen("named.key") + `))
+ 		else ` + open + ` end)
+-	and (jsonb_array_length(` + kept + `) > 0 or not ` + access.ViewerFlag(viewerParam, "private") + ` or ` + everyProject + ` or ` + own + `)
++	and (jsonb_array_length(` + kept + `) > 0 or true or not ` + access.ViewerFlag(viewerParam, "private") + ` or ` + everyProject + ` or ` + own + `)
+ 	and (coalesce((` + alias + `.filters->>'project_count')::int, 0) <= jsonb_array_length(` + kept + `) + case when ` + directKey + `
+ 		then (select count(*) from ` + keyProjects + ` as of_key (key) where not ` + kept + ` ? of_key.key) else 0 end or ` + everyProject + `)
+ 	and (not ` + directKey + ` or exists (

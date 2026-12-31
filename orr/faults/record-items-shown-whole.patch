@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search/search_records_read.go
++++ b/packages/envoy/internal/dispatch/api/search/search_records_read.go
+@@ -478,7 +478,7 @@
+ func (reading searchRecordReading) shown(item searchRecordShown) searchRecordShown {
+ 	node, readable := reading.readable(item)
+ 	if !readable || !reading.viewer.Reads(node.Project) {
+-		return searchRecordShown{}
++		return searchRecordShown{Kind: item.Kind, ID: item.ID}
+ 	}
+ 	return searchRecordShown{
+ 		Kind: item.Kind, ID: item.ID, Ref: node.Ref,

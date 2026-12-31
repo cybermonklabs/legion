@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/core/search_request.go
++++ b/packages/envoy/internal/dispatch/api/core/search_request.go
+@@ -273,7 +273,7 @@
+ 	}
+ 	rows, err := q.Query(ctx,
+ 		`select key from issues where number = $1 and ($2 = '' or project_key = $2) and `+
+-			access.ProjectClause("project_key", "$3")+` order by project_key`,
++			`($3::jsonb is not null) order by project_key`,
+ 		number, scope, access.VisibilityArgument(viewer))
+ 	if err != nil {
+ 		return nil, err
