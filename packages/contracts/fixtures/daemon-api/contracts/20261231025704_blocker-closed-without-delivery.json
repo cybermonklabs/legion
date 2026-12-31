@@ -3,7 +3,8 @@
     {
       "answer": "state",
       "addKeyPaths": [
-        "admission.blocked.*.closedWithoutDelivery"
+        "admission.blocked.*.closedWithoutDelivery",
+        "admission.blocked.*.closedWithoutDelivery.*"
       ]
     }
   ],

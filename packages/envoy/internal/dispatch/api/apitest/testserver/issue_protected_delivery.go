@@ -20,6 +20,11 @@ func RequireListedEligibility(t *testing.T, handler http.Handler, what, dependen
 	if got == nil || got.Eligible != eligible || !slices.Equal(got.BlockedBy, unmet) {
 		t.Errorf("%s: workflow admission of %s is %+v, want eligible %t and blocked_by %#v", what, dependent, got, eligible, unmet)
 	}
+	RequireIssueAndListEligibility(t, handler, what, dependent, eligible, unmet)
+}
+
+func RequireIssueAndListEligibility(t *testing.T, handler http.Handler, what, dependent string, eligible bool, unmet []string) {
+	t.Helper()
 	issuePath, listPath := "/api/v2/issues/"+dependent, "/api/v2/issues?key="+dependent
 	items := apitest.DecodeV2IssueListPage(t, apitest.WantStatus(t, "list "+listPath,
 		apitest.DispatchRequest(t, handler, http.MethodGet, listPath, nil, "alice"), http.StatusOK)).Items

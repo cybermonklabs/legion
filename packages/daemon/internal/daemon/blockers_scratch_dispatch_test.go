@@ -82,7 +82,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		fixture.approve(artifact)
 		dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
 			"check": "delivery", "verdict": "pass", "commit": blockersDefaultHead,
-			"observed": "The default branch at the reported revision contains the agreed document.",
+			"observed":         "The default branch at the reported revision contains the agreed document.",
+			"negative_control": "Remove handover.md from the default branch tree. The document check must fail.",
 		}, nil, asPerson)
 		var closed dispatch.CloseRecord
 		testwait.Eventually(t, "Dispatch to verify the close of "+issue, func() bool {
@@ -942,6 +943,12 @@ func blockersGitHubWithDelivery(t *testing.T, delivery bool) string {
 			_, _ = io.WriteString(w, `{"id":1,"permissions":{"contents":"read","metadata":"read","pull_requests":"read"}}`)
 		case delivery && r.Method == http.MethodGet && tail == "branches/main":
 			_, _ = io.WriteString(w, `{"name":"main","commit":{"sha":"`+head+`"}}`)
+		case delivery && r.Method == http.MethodGet && (tail == "commits/"+head || tail == "commits/main"):
+			if strings.Contains(r.Header.Get("Accept"), "vnd.github.sha") {
+				_, _ = io.WriteString(w, head)
+			} else {
+				_, _ = io.WriteString(w, `{"sha":"`+head+`","commit":{"tree":{"sha":"`+head+`"}}}`)
+			}
 		case delivery && r.Method == http.MethodGet && (tail == "compare/main..."+head || tail == "compare/"+head+"..."+head):
 			_, _ = io.WriteString(w, `{"status":"identical","merge_base_commit":{"sha":"`+head+`"}}`)
 		case r.Method == http.MethodGet && tail == "git/ref/heads/main":
