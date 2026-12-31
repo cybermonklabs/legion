@@ -312,7 +312,10 @@ func (e *KnownExpiry) EachOwed() iter.Seq[ExpiryCandidate] {
 // OldestOwed is the first message from sequence from on, of the stream at streamID, that the session is owed, with
 // those behind another one. It is 0 where the record names none.
 func (e *KnownExpiry) OldestOwed(streamID string, from uint64) (oldest uint64) {
-	for owed := range e.EachOwed() {
+	if e == nil {
+		return 0
+	}
+	for _, owed := range e.Owed {
 		if owed.StreamID == streamID && owed.Sequence >= from && (oldest == 0 || owed.Sequence < oldest) {
 			oldest = owed.Sequence
 		}
