@@ -552,9 +552,6 @@ func (w *idleRigTaskWork) eligibility(issue, attempt string, number uint64, task
 	if refused := taskFakeLaunchStale(given, w.slots[issue+"/"+of], attempt, rows, number); refused != "" {
 		return http.StatusConflict, refused
 	}
-	if refused := taskFakeLaunchSessionRefusal(w.teams[issue+"/"+attempt], rows, headers); refused != "" {
-		return http.StatusForbidden, refused
-	}
 	return http.StatusOK, ""
 }
 
