@@ -13,8 +13,8 @@
 -- Rollback discards declarations and their timers, but keeps already queued wake tasks as
 -- ordinary backstop tasks. Workers then use the preceding release's reminder behavior.
 -- Run the way back in this header with every daemon stopped, in its place among the ways back
--- the store's recorded application order determines ("The ways back a rollback runs" in
--- docs/kubernetes/the-ways-back-a-rollback-runs.md). It removes the declared-wait index and column before the step-run
+-- the store's recorded application order determines.
+-- It removes the declared-wait index and column before the step-run
 -- migration's way back folds runs and changes their key. A roll forward adds empty wait storage.
 -- The outbox kind is a Go constant alone; this migration writes no retired SQL kind catalog.
 --

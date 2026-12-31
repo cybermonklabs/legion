@@ -52,10 +52,11 @@ var (
 	// EarlierPageRefusedMessage.
 	ErrEarlierPageRefused = errors.New("an earlier page's text was refused: the document has been deleted since")
 	// ErrDocumentDeletedSinceRead refuses a write of caller content made at a count of deletes
-	// other than the document's, from any caller but an earlier page (ErrEarlierPageRefused): the
+	// below the document's, from any caller but an earlier page (ErrEarlierPageRefused): the
 	// document has been deleted since the caller read the text it wrote against, and maybe
 	// restored, so the write can carry what the delete took away. Nothing is written, and the
-	// caller keeps what it sent. The caller reads DocumentDeletedSinceReadMessage.
+	// caller keeps what it sent. The caller reads DocumentDeletedSinceReadMessage. A count above
+	// the document's is ErrDeleteCountNotRead.
 	ErrDocumentDeletedSinceRead = errors.New("the write was refused: the document has been deleted since its text was read")
 	errRoomReloading            = fmt.Errorf("%w: the document's room is reloading", ErrServiceUnavailable)
 )
@@ -121,7 +122,7 @@ type VersionedStore interface {
 	AppendUpdatesWithCredit(ctx context.Context, room string, updates []BrowserUpdate) (first persistence.Version, err error)
 	AppendParkedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error)
 	AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, [][2]uint64, error)
-	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored int, err error)
+	AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *RoomFlush, updates []BrowserUpdate) (first persistence.Version, stored []BrowserUpdate, err error)
 	AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, update []byte, contentChanged bool) (persistence.Version, error)
 	RebuildSource(ctx context.Context, room string) (RebuildSource, error)
 	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, generation int64, seed []byte, claim roomowner.Claim) (RebuildReport, error)
@@ -224,10 +225,9 @@ type Service struct {
 	storeDelivery       time.Duration
 	compactions         *compactionQueue
 	processID           string
-	roomSyncSender      *roomSyncSender
 	catchUps            *roomCatchUps
 	awarenessRelay      *awarenessRelay
-	roomQueries         *roomQueries
+	roomAnswerWait      func() time.Duration
 	roomBus             *roombus.Bus
 	roomFaults          *roombus.Faults
 	roomReread          *roomReread
@@ -628,13 +628,13 @@ func New(deps Deps) *Service {
 	pg := persist.pgVersioned()
 	pg.processID, pg.owners, pg.roomBus = processID, service.roomOwners, service.roomBus
 	pg.openHere = func(room string) bool { return service.srv.GetDoc(room) != nil }
+	pg.headCommitted = service.headCommitted
 	service.catchUps = newRoomCatchUps(service)
-	service.roomSyncSender = newRoomSyncSender(service)
 	service.awarenessRelay = newAwarenessRelay(service)
-	service.roomQueries = newRoomQueries(service)
+	service.roomAnswerWait = func() time.Duration { return roomQueryWait }
 	service.roomReread = newRoomReread(service)
 	if end := deps.RoomQueryDeadline; !end.IsZero() {
-		service.roomQueries.waitEach = func() time.Duration {
+		service.roomAnswerWait = func() time.Duration {
 			span, bounded := end.Within(clock.Real(), roomQueryWait)
 			if !bounded {
 				return math.MaxInt64
@@ -658,7 +658,6 @@ func New(deps Deps) *Service {
 	}
 	note := service.noteStoredUpdates
 	persist.pgVersioned().noteStored.Store(&note)
-	persist.pgVersioned().roomSyncSends.Store(service.metered.syncSends)
 	adapter := &servicePersistenceAdapter{store: persist, service: service}
 	srv := websocket.NewServerWithPersistence(adapter)
 	srv.HocuspocusFraming = true
@@ -688,7 +687,7 @@ func New(deps Deps) *Service {
 	if err := srv.AttachRelay(service.awarenessRelay); err != nil {
 		panic(fmt.Sprintf("dispatch: attach the document awareness relay: %v", err))
 	}
-	srv.Authorize = service.authorize
+	srv.Authorize = admittedConfig
 	srv.OnTokenAuthContext = service.authorizeSchemaVersion
 	srv.OnInject = service.allowInject
 	srv.OnStateAnswer = service.refuseReplacedHistory
@@ -951,7 +950,6 @@ func (s *Service) giveUpRooms(ctx context.Context) {
 	flushing, cancel := context.WithTimeout(ctx, shutdownFlushLimit)
 	defer cancel()
 	s.roomBus.Flush(flushing)
-	s.roomSyncSender.close()
 }
 
 func (s *Service) roomsOwingSettlement(ctx context.Context, rooms []string) (map[string]bool, error) {
@@ -1732,7 +1730,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		return abandon(err)
 	}
 	ledger.openQueue(tx)
-	if err := s.refreshSettledAnchors(storeCtx, tx, artifactID, stamped, SettlementActor); err != nil {
+	if err := s.endWithoutVersion(storeCtx, tx, artifactID, stamped, SettlementActor, true); err != nil {
 		return abandon(err)
 	}
 	if err := ledger.writes.Send(storeCtx); err != nil {

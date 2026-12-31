@@ -292,8 +292,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var claimed *claimConflict
 	if errors.As(err, &claimed) {
+		holder := s.ClaimHolderInAnswer(r, claimed.claim.Actor, claimed.liveTitle)
 		WriteBody(w, r, apicode.IssueClaimed, 0, func(name string) any {
-			return IssueClaimedError{Claim: &claimed.claim, Code: name, Error: claimed.Error()}
+			return IssueClaimedError{Claim: &claimed.claim, Code: name, Error: claimed.saidOf(holder)}
 		})
 		return
 	}
@@ -531,6 +532,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if errors.Is(err, docs.ErrEarlierPageRefused) {
 		WriteError(w, r, apicode.EarlierPageRefused, docs.EarlierPageRefusedMessage)
+		return
+	}
+	var notRead *docs.DeleteCountNotReadError
+	if errors.As(err, &notRead) {
+		WriteError(w, r, apicode.DeleteCountNotRead, notRead.Message())
 		return
 	}
 	if errors.Is(err, docs.ErrDocumentDeletedSinceRead) {
