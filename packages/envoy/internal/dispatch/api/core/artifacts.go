@@ -2732,8 +2732,7 @@ func artifactKind(mediaType, declared string, content []byte) (kind, storedType 
 	if mediaType == "text/markdown" {
 		return "doc", declared
 	}
-	switch sniffed := http.DetectContentType(content); sniffed {
-	case "image/png", "image/jpeg", "image/gif", "image/webp":
+	if sniffed := http.DetectContentType(content); slices.Contains(model.PictureMediaTypes, sniffed) {
 		return "image", sniffed
 	}
 	return "file", declared
