@@ -225,11 +225,11 @@ function useDocumentAtBlock({
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
 
   const artifact = artifactQuery.data;
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<string | undefined>(undefined);
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
   const refused = unavailable === artifactId;
   const failed =
-    busy ||
+    busy === artifactId ||
     failedUnread(artifactQuery) ||
     failedUnread(textQuery) ||
     (refused && textQuery.isError);
@@ -311,7 +311,7 @@ function useDocumentAtBlock({
       placement.current?.hold.release();
       placement.current = undefined;
       cancelBlockScroll();
-      setBusy(false);
+      setBusy(undefined);
     };
   }, [item, openAt]);
 
@@ -325,7 +325,7 @@ function useDocumentAtBlock({
 
   const queryClient = useQueryClient();
   const retry = () => {
-    setBusy(false);
+    setBusy(undefined);
     setUnavailable(undefined);
     void queryClient.refetchQueries({
       predicate: ({ state }) => state.status === "error",
@@ -345,7 +345,7 @@ function useDocumentAtBlock({
     content,
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
-    onBusy: () => setBusy(true),
+    onBusy: () => setBusy(artifactId),
     onUnavailable: () => setUnavailable(artifactId),
     releasePlacement,
     ready:

@@ -3422,11 +3422,14 @@ test("a document the editor is refused admission to leaves the column on the car
   }
 });
 
-test("a question whose document Dispatch is too busy to open says so in its card, and Retry or the next question opens the document", async () => {
+test("a question whose document Dispatch is too busy to open says so in its card, and Retry, the next question or the question's move to another document opens the document", async () => {
   const user = userEvent.setup();
   const { opened, rerender, runtime, view } = renderPane({
     ask: decisionAsk({ id: "ask-1" }),
-    seed: (client) => seedDocument(client, document()),
+    seed: (client) => {
+      seedDocument(client, document());
+      seedDocument(client, document({ id: "artifact-2", name: "notes.md", slug: "notes" }));
+    },
   });
 
   try {
@@ -3446,6 +3449,19 @@ test("a question whose document Dispatch is too busy to open says so in its card
     expect(screen.getByRole("alert")).toBeDefined();
     rerender(decisionAsk({ id: "ask-2" }));
     await waitFor(() => expect(opened).toEqual(["artifact-1", "artifact-1", "artifact-1"]));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    act(() => runtime.callbacks[2]?.onBusy(true));
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not open spec.md.");
+    rerender(
+      decisionAsk({
+        block_artifact: { id: "artifact-2", primary: false, slug: "notes" },
+        id: "ask-2",
+      })
+    );
+    await waitFor(() =>
+      expect(opened).toEqual(["artifact-1", "artifact-1", "artifact-1", "artifact-2"])
+    );
     expect(screen.queryByRole("alert")).toBeNull();
   } finally {
     view.unmount();

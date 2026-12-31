@@ -29,17 +29,18 @@ func TestAnAgentsWriteThatWaitsForAMissingRowIsChargedOnce(t *testing.T) {
 		t.Fatalf("an agent's write after a paragraph that this process does not hold: %v", err)
 	}
 	least := opened + size*roomHeapPerStoredByte
+	past := least + size*roomHeapPerStoredByte
 	switch charge := waiting.Load(); {
 	case charge == 0:
 		t.Fatal("the write never waited for the other process's row, so nothing here is tested")
-	case charge < least:
-		t.Errorf("the document is charged %d while a write of %d bytes waits in it, want at least %d", charge, size, least)
+	case charge < least || charge >= past:
+		t.Errorf("the document is charged %d while a write of %d bytes waits in it, want from %d to below %d", charge, size, least, past)
 	}
 	if service.srv.GetDoc(id) != live || !strings.Contains(liveMarkdown(t, service, id), text) {
 		t.Fatal("the document does not hold the write once the catch-up brought the missing row")
 	}
-	if charge := chargeOf(service, id); charge < least || charge >= least+size*roomHeapPerStoredByte {
+	if charge := chargeOf(service, id); charge < least || charge >= past {
 		t.Errorf("the document is charged %d once the write has its place, want from %d to below %d, the write counted once",
-			charge, least, least+size*roomHeapPerStoredByte)
+			charge, least, past)
 	}
 }
