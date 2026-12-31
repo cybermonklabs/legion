@@ -26,9 +26,13 @@ import (
 // again. A bm25 index's holds searchBM25ConfigMarker where its text_config goes: the builder writes
 // there the literal of the configuration search_items_bm25_config() names when it builds the index,
 // and compares an index's text_config by the configuration it names (searchIndexCatalogSQL), since
-// pg_get_indexdef writes the option as it was given, english or 'pg_catalog.english'. Statement is
-// the concurrent build of Definition under Name (searchIndexOf), with the marker unreplaced, for a
-// harness that names what the builder builds (storetest's template).
+// pg_get_indexdef writes the option as it was given, english or 'pg_catalog.english'. The comparison
+// passes over one storage parameter, compaction, set or not and whatever its value: it says when a
+// bm25 index's segments are joined and nothing of what the index holds, so it makes no index a
+// stranger. An index that is built again for another difference follows Definition, and loses a
+// compaction that was set on it. Statement is the concurrent build of Definition under Name
+// (searchIndexOf), with the marker unreplaced, for a harness that names what the builder builds
+// (storetest's template).
 type SearchIndex struct {
 	Name       string
 	Definition string
@@ -558,8 +562,13 @@ func (c searchIndexCatalog) leftovers(name string, keepNext bool) []string {
 	return drops
 }
 
+const searchIndexOptionValueSQL = `(''[^'']*''|[^,) ]+)`
+
+const searchIndexCompactionOptionSQL = `, compaction=` + searchIndexOptionValueSQL + `|compaction=` + searchIndexOptionValueSQL + `, `
+
 const searchIndexCatalogSQL = `select c.relname::text, ` + searchIndexReadable + `,
-		regexp_replace(pg_get_indexdef(i.indexrelid), 'text_config=(''[^'']*''|[^,) ]+)', 'text_config=` + searchBM25ConfigMarker + `')
+		regexp_replace(regexp_replace(pg_get_indexdef(i.indexrelid), '` + searchIndexCompactionOptionSQL + `', ''),
+			'text_config=` + searchIndexOptionValueSQL + `', 'text_config=` + searchBM25ConfigMarker + `')
 			= format('CREATE INDEX %I ON public.search_items %s', c.relname, $2::text)
 		and coalesce((select o.option_value::regconfig = search_items_bm25_config()
 			from pg_options_to_table(c.reloptions) o where o.option_name = 'text_config'), true)

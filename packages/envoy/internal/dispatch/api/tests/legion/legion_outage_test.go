@@ -265,6 +265,48 @@ func TestAnOutageEndLocksItsIssueBeforeItsProject(t *testing.T) {
 	}
 }
 
+// The end of an outage takes its project's lock in one sorted step with those of the other projects
+// whose delivery order its close can move. Here a transaction holds the project that comes first, so
+// the end waits for it without the outage's own project, and that transaction can still take that one.
+func TestAnOutageEndLocksItsProjectInOrderWithTheProjectsItReorders(t *testing.T) {
+	t.Parallel()
+	r := testserver.NewOutageRig(t)
+	opened := apitest.DecodeBody[core.LegionOutageRecordForTest](t, apitest.WantStatus(t, "the join",
+		r.Send(t, "project-order-join", apitest.OutageJoin(1, 41, "A/x", "launch refused")), http.StatusOK))
+	var first string
+	if err := r.Database.Pool.QueryRow(t.Context(), `select key from unnest(array['ORDA', 'ORDB', 'ORDC', 'ORDD', 'ORDE', 'ORDF', 'ORDG', 'ORDH']) key
+		order by hashtext('project:' || key) limit 1`).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	reordered := testserver.SeedProject(t, r.BrokerTokenRig, first, "Reordered")
+	apitest.WantStatus(t, "make the outage's issue wait on the other project", r.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+opened.Issue,
+		map[string]any{"status": "todo", "blocked_by": []string{reordered.Issue}}), http.StatusOK)
+	apitest.AwaitNoSettlementOwed(t, r.Database)
+	held, err := r.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the first project: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = held.Rollback(context.Background()) })
+	if err := store.LockOwner(t.Context(), held, store.ProjectOwner(first)); err != nil {
+		t.Fatalf("hold the owner lock of %s: %v", first, err)
+	}
+	ended := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		ended <- r.Send(t, "project-order-end", map[string]any{"action": "end", "item": 1, "effect": 42})
+	}()
+	apitest.WaitForDatabaseLocks(t, held, 1)
+	if _, err := held.Exec(t.Context(), `set local lock_timeout = '2s'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.LockOwner(t.Context(), held, store.ProjectOwner(apitest.BrokerTestProject)); err != nil {
+		t.Errorf("the end holds the owner lock of %s while it waits for %s's: %v", apitest.BrokerTestProject, first, err)
+	}
+	if err := held.Rollback(t.Context()); err != nil {
+		t.Fatalf("let the locks go: %v", err)
+	}
+	apitest.WantStatus(t, "the outage end", apitest.AwaitAnswer(t, ended, "the outage end"), http.StatusOK)
+}
+
 // A join of an open outage takes its issue's owner lock before its project's, as the outage's end
 // does. Here a transaction holds the issue's lock, as an end does before it takes the project's,
 // until the join of a new effect waits for it; that transaction then takes the project's lock,

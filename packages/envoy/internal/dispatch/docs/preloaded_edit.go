@@ -7,6 +7,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,14 +33,17 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner s
 		Owner: owner,
 		Key:   artifactID,
 		Needed: func() bool {
-			return s.srv.GetDoc(artifactID) == nil
+			return s.noteDocumentOpen(ctx, artifactID) == nil
 		},
 		Load: func(ctx context.Context) error {
 			defer s.hooks.parkBeforeLock(s.logger, artifactID)
 			if s.srv.GetDoc(artifactID) != nil {
 				return nil
 			}
-			loaded, err := s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
+			loaded, err := func() (LoadedDocument, error) {
+				defer accesslog.EditOf(ctx).Load()()
+				return s.persistence.LoadForEdit(ctx, artifactID, crdt.NewClientID())
+			}()
 			if err != nil {
 				err = clientEndedLoad(ctx, err)
 				if blamesDocument(err) {
