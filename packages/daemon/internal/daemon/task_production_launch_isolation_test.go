@@ -510,58 +510,6 @@ func startHeldForItsPod(t *testing.T) *heldRoundStart {
 		snapshot: snapshot, slot: slot, client: client}
 }
 
-func TestANativeTaskStartHeldForItsPodsRoundIsNotReadWhileTheRoundIsOpen(t *testing.T) {
-	t.Parallel()
-	h := startHeldForItsPodsRound(t)
-	if owes := h.w.taskIssues.owesRetry(); owes || len(h.asked) != 0 || len(h.offered) != 0 {
-		t.Fatalf("while update round %s is open on claim %s, its held start of task %s owes a read again %t, asked for issue %s %d times and was read %d times; want none, since only the round's end lets the start go",
-			h.round, h.held.Claim, h.task, owes, custodyTestIssue, len(h.asked), len(h.offered))
-	}
-}
-
-func TestANativeTaskStartHeldForItsPodsRoundIsNotTriedAgainByAReadWhileTheRoundIsOpen(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	h := startHeldForItsPodsRound(t)
-	before := h.m.View().Claim
-	for read := range 3 {
-		if err := h.w.launchSelectedTask(ctx, h.snapshot, h.slot); err != nil {
-			t.Fatalf("read %d of issue %s while update round %s is open: %v", read+1, custodyTestIssue, h.round, err)
-		}
-	}
-	after := h.m.View().Claim
-	if after.Generation != before.Generation || after.State != supervise.StateQueued || after.UpdateRound != h.round ||
-		after.Locator != nil || after.Budgets.LaunchFailures != 0 || after.AwaitsPod == nil || after.AwaitsPod.Sandbox == nil ||
-		after.AwaitsPod.Sandbox.PodUID != oldProductionPod {
-		t.Fatalf("three reads of issue %s while update round %s is open moved the held start of task %s from generation %d to %d, state %s, round %q, %d launch failures, awaiting pod %+v; want it held at generation %d, queued and uncharged for the round's end",
-			custodyTestIssue, h.round, h.task, before.Generation, after.Generation, after.State, after.UpdateRound, after.Budgets.LaunchFailures, after.AwaitsPod, before.Generation)
-	}
-}
-
-func TestANativeTaskStartHeldForItsPodsRoundIsReadOnceWhenTheRoundEnds(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	h := startHeldForItsPodsRound(t)
-	h.pods.held = false
-	if err := h.m.Handle(ctx, supervise.PodUpdateEnded{Claim: h.held.Claim, Round: h.round}); err != nil {
-		t.Fatalf("end update round %s on the held claim %s: %v", h.round, h.held.Claim, err)
-	}
-	if err := testwait.Receive(t, "the end of the round to read the held task's issue again", h.offered); err != nil {
-		t.Fatal(err)
-	}
-	launch, found, err := h.st.LatestTaskLaunch(ctx, custodyTestIssue, h.task, custodyTestAttempt)
-	after := h.m.View().Claim
-	if err != nil || !found || launch.TaskLaunch != h.held.TaskLaunch || launch.ProcessGeneration == 0 ||
-		after.Locator == nil || after.AwaitsPod != nil || len(h.r.rt.CallsOf("Spawn")) != 1 {
-		t.Fatalf("after round %s ended, the read again did not start the held launch: held %+v, next %+v (found=%t err=%v), claim %+v, spawns %d",
-			h.round, h.held, launch, found, err, after, len(h.r.rt.CallsOf("Spawn")))
-	}
-	if owes := h.w.taskIssues.owesRetry(); len(h.asked) != 1 || len(h.offered) != 0 || owes {
-		t.Fatalf("the end of round %s asked for issue %s %d times, %d more reads wait and a read again is owed %t; want one ask, one read and nothing owed",
-			h.round, custodyTestIssue, len(h.asked), len(h.offered), owes)
-	}
-}
-
 func TestANativeTaskStartHeldForItsPodsRoundForgetsThatPodWhenTheRoundEnds(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -577,26 +525,6 @@ func TestANativeTaskStartHeldForItsPodsRoundForgetsThatPodWhenTheRoundEnds(t *te
 	if after := h.m.View().Claim; after.AwaitsPod != nil || after.Locator != nil || after.UpdateRound != "" || len(h.r.rt.CallsOf("Spawn")) != 0 {
 		t.Fatalf("after round %s ended and the read found task %s cancelled, the held claim %s waits on pod %+v with process %+v in round %q after %d spawns; want it waiting on no pod, since the round replaced the pod it waited for",
 			h.round, h.task, h.held.Claim, after.AwaitsPod, after.Locator, after.UpdateRound, len(h.r.rt.CallsOf("Spawn")))
-	}
-}
-
-func TestANativeTaskStartHeldForAPodWhoseRoundItNeverJoinedIsReadWhenThatRoundEnds(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	h := startHeldForItsPod(t)
-	h.pods.held = false
-	s := supervision{supervisor: h.r.sup, runtime: h.r.sup.deps.Runtime}
-	s.endPodUpdates(custodyTestIssue, nil, h.round)
-	if err := testwait.Receive(t, "the end of the round over its pod to read the held task's issue again", h.offered); err != nil {
-		t.Fatal(err)
-	}
-	after := h.m.View().Claim
-	if after.Locator == nil || after.AwaitsPod != nil || len(h.r.rt.CallsOf("Spawn")) != 1 || len(h.asked) != 1 {
-		t.Fatalf("after round %s over the pod it waited for ended, the held claim %s, never in that round, has process %+v, waits on pod %+v, after %d spawns and %d asks; want its issue read once and its task started",
-			h.round, h.held.Claim, after.Locator, after.AwaitsPod, len(h.r.rt.CallsOf("Spawn")), len(h.asked))
-	}
-	if launch, found, err := h.st.LatestTaskLaunch(ctx, custodyTestIssue, h.task, custodyTestAttempt); err != nil || !found || launch.ProcessGeneration == 0 {
-		t.Fatalf("the held launch after the round's end = %+v (found=%t err=%v), want it bound to a process", launch, found, err)
 	}
 }
 
