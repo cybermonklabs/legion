@@ -451,6 +451,15 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	releasedRun := map[string]uint64{stalled: state.Issues[stalled].Generation, ready: state.Issues[ready].Generation}
 
+	noPlannerYet := func(when string, issues ...string) {
+		t.Helper()
+		for _, issue := range issues {
+			if got := workerLaunches(issue); slices.Contains(got, claim.RolePlanner) {
+				t.Fatalf("Legion launched the workers %v on %s %s; want no planner before what it waits on clears", got, issue, when)
+			}
+		}
+	}
+	noPlannerYet("before "+blocked+" closed", child, stalled)
 	awaitDispatchStatus(t, baseURL, blocked, "in_progress")
 	verifyClose(blocked)
 	state, body = settled(t, d, "start the held child once its blocker closed", func(s api.State) bool {
@@ -536,6 +545,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	t.Logf("the state once %s, taken off the board, was set back to todo while %s is unfinished:\n%s", returned, late, body)
 	held("once a person set it back to todo", state, body)
 
+	noPlannerYet("before "+late+" closed", returned)
 	verifyClose(late)
 	state, body = settled(t, d, "admit "+returned+" once "+late+" closed", func(s api.State) bool {
 		return plannerStarted(returned, s)
@@ -579,6 +589,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		}
 		return n
 	}
+	noPlannerYet("before "+outside+" closed", awaiting)
 	ticked := ticks()
 	closed := time.Now()
 	verifyClose(outside)
@@ -615,6 +626,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	var unlinking struct {
 		BlockedBy []string `json:"blocked_by"`
 	}
+	noPlannerYet("before its links were taken off", unlinked)
 	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+unlinked, map[string]any{"blocked_by": []string{}}, &unlinking)
 	if len(unlinking.BlockedBy) != 0 {
 		t.Fatalf("Dispatch answered the removal of %s's links with blocked_by %v", unlinked, unlinking.BlockedBy)

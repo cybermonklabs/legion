@@ -285,9 +285,7 @@ At the bound, a P0 issue waits in delivery-rank order.
 The issue takes a slot at admission. Admission and task readiness are separate.
 A task waiting for an input does not serialize the issue's independent tasks.
 
-Each slot reserves capacity for one issue, including during waits: a stop, a close or a refusal of a grant that
-Dispatch has not committed gives it back, and so do the declared waits and the waits on open children that this
-section names.
+Each slot reserves capacity for one issue, including during waits.
 A started issue with an unfinished `blocked_by` dependency keeps the same slot, admitted at the same time, and starts
 no task that the link holds; `legion state` lists it under `admission.active` and not under `admission.blocked`.
 A task that the link holds becomes ready only when every planned merge of the issue it waits on has an outcome, either
@@ -312,16 +310,6 @@ That check decides whether an issue that holds no slot can take a free one, and 
 it found unmet.
 So an issue whose blocker a person closed ordinarily can take a slot while the tasks that its link holds still wait.
 
-A wait on an open child can still give a slot back.
-A parent whose phases started and that an open child holds stops its phase and waits in `awaiting_children`, with no
-slot and in no line, until no child under it is open; its workers stay live in its pod.
-An issue at `admitted` whose tree's design gate has opened gives its slot back when its first phase waits on an open
-child that the daemon released into the tree and runs, and no task agent of the issue runs or waits to launch.
-A wait on an open child that the architect filed and has not released keeps the slot, because releasing that child is
-the tree's own work.
-A root that arrived from another tree carrying the row it held there keeps its slot through such a wait, and the line
-starts it whatever its links say.
-
 An issue holding a slot starts its next phase whatever the cap says.
 A start into `accepting`, `retro` or `merging` for an issue without a live binding need not wait for a slot.
 An issue that holds no slot and is owed a start into a phase that requires one waits in line while the
@@ -334,10 +322,8 @@ session ends, no phase moves, and no Dispatch status is written.
 The worker at work goes on, but every start of a phase worker of the issue into a phase that keeps
 a slot, its next phase's or a restart of its current one, waits until the issue holds a slot again;
 a start of `retro` or `merging` for an issue without a live binding does not wait for a slot.
-`legion state` lists an issue that keeps its slot through a wait under `admission.active`.
-It lists a parent in `awaiting_children` under `admission.blocked`, blocked by its open children, and under neither
-`admission.active` nor `admission.waiting`.
-An issue a person parked is in none of the three.
+`legion state` lists an issue that keeps its slot through a `blocked_by` wait under `admission.active`.
+An issue a person parked is in none of `admission.active`, `admission.waiting` and `admission.blocked`.
 
 Dispatch decides the order of the waiting line.
 Dispatch ranks the issues of every project in one board order: an issue's own rank is its place on the board, then its creation time, then its key, and no priority and no project orders it.
