@@ -202,7 +202,7 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 // The launcher dies after any of the recorded lines between the stop and the next message. Then it starts nothing of what
 // was stopped, but for two times, which the contract names: Claude Code said that it works, and not yet on which message;
 // and it works in a turn of its own that it began after the stop, which is new work, also when the stop cuts it off later.
-// A job that ran at the death is named, with the words that the stopped work stays stopped.
+// The next message brings the word about a job that ran at the death.
 func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 	t.Parallel()
 	directory := filepath.Join("testdata", "claude-code-stops")
@@ -238,10 +238,8 @@ func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 					sent := len(r.prompts())
 					r.dies()
 					pass(time.Hour)
-					for i, said := range r.prompts()[sent:] {
-						if i > 0 || !strings.Contains(said, "background jobs of yours") || !strings.Contains(said, "Do not go on with it.") || strings.Contains(said, "Then go on") {
-							t.Fatalf("after its restart the launcher sent %q", said)
-						}
+					if got := r.prompts()[sent:]; len(got) != 0 {
+						t.Fatalf("after its restart the launcher sent %q", got)
 					}
 					r.worksOn()
 				})
