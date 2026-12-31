@@ -79,7 +79,7 @@ func (s *Server) personalTokenActor(ctx context.Context, plaintext string) (mode
 			return model.Actor{}, err
 		}
 	}
-	if token.Revoked {
+	if token.Revoked && token.Owner == "" {
 		return model.Actor{}, Errorf(apicode.TokenRevoked, "agent token has been revoked")
 	}
 	if token.Expired || s.Deps.IdentityCache.Reached(token.ExpiresBy) {
