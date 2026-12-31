@@ -300,7 +300,9 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	}
 	raw := receipt.RawSequence
 	cutoff := raw + 1
+	purgeStarted := time.Now()
 	out := s.purge(cutoff)
+	purgeEnded := time.Now()
 	t.Logf("envoy-dispatch ci-purge --seq %d:\n%s", cutoff, out)
 	if want := fmt.Sprintf("ci-purge: purged stream messages before sequence %d", cutoff); !strings.Contains(out, want) || !strings.Contains(out, "ci-purge: committed the gap") {
 		t.Fatalf("ci-purge wrote %q, want the gap committed and %q", out, want)
@@ -350,8 +352,18 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	// GitHub time or a later time that a read proved. ci-purge ended the gap on Dispatch's clock,
 	// and this run's GitHub times start bootReadsBaseAhead later (s.base), so ci/gapped and
 	// ci/merge-group, made at s.base before the gap and at s.base+1m in it, would read as made after
-	// it. End the gap after them, as a gap that held those copies ends, once the repair of R2 has
-	// used the row as ci-purge wrote it.
+	// it. Check that ci-purge ended the gap at its own time, before s.base, and then end the gap
+	// after them, as a gap that held those copies ends, once the repair of R2 has used the row as
+	// ci-purge wrote it.
+	var gapTo, closedAt time.Time
+	if err := s.database.Pool.QueryRow(t.Context(), `select gap_to, closed_at from ci_event_gaps where stream_epoch = $1 and last_seq = $2`,
+		epoch, int64(raw)).Scan(&gapTo, &closedAt); err != nil {
+		t.Fatalf("read the end of the lane gap that ci-purge wrote: %v", err)
+	}
+	if !gapTo.Equal(closedAt) || gapTo.Before(purgeStarted.Add(-time.Second)) || gapTo.After(purgeEnded.Add(time.Second)) || !gapTo.Before(s.base) {
+		t.Fatalf("ci-purge ended the lane gap at %s and closed it at %s, want both at the purge's own time, between %s and %s, before the run's GitHub times at %s",
+			gapTo, closedAt, purgeStarted, purgeEnded, s.base)
+	}
 	if tag, err := s.database.Pool.Exec(t.Context(), `update ci_event_gaps set gap_to = $1 where stream_epoch = $2 and last_seq = $3`,
 		s.base.Add(2*time.Minute), epoch, int64(raw)); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("end the lane gap after the statuses it held (%v rows): %v", tag.RowsAffected(), err)
