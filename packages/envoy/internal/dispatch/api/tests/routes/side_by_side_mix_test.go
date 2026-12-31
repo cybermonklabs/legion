@@ -145,6 +145,9 @@ func (w *callerWorld) mixedTarget(t *testing.T, mount callerMount, target string
 		if rank, ranked := ranks[hole]; ranked {
 			items, _ := w.itemsOf(t, mount.pattern, hole, named)
 			named[hole] = items[rank%len(items)]
+			if hole == "key" {
+				named[hole] = "NOSEED-9999"
+			}
 		}
 	}
 	filled := callerFilled(t, mount.pattern, named, nil)
