@@ -468,7 +468,11 @@ func (r *outbox) settleBeforeMove(ctx context.Context, machine *supervise.Machin
 	return why, nil
 }
 
-func (w *workflowRuntime) taskTreeHold(ctx context.Context, issue string, c supervise.Claim) error {
+// taskTreeHold holds the start of a task process in tree c.Tree while the start may not run there. A member's
+// task that the linger does not keep (lingerKeeps: a retro or a production check) also waits while the root of
+// its tree closed as done and lingers: the member's work ended with that close, and the member's slot is
+// released at admission's next pass. The member's next read after a hand-over or a re-admission starts it.
+func (w *workflowRuntime) taskTreeHold(ctx context.Context, issue string, c supervise.Claim, lingerKeeps bool) error {
 	placed, err := w.bootStore.IssueTree(ctx, issue)
 	if err != nil {
 		return err
@@ -482,6 +486,17 @@ func (w *workflowRuntime) taskTreeHold(ctx context.Context, issue string, c supe
 	}
 	if begun {
 		return fmt.Errorf("%w: the cleanup of tree %s, where %s would start, has begun", errTaskLaunchHeld, c.Tree, c.Token)
+	}
+	if lingerKeeps || issue == c.Tree {
+		return nil
+	}
+	rootDone, err := w.bootStore.TreeRootClosedDone(ctx, w.projectID, c.Tree)
+	if err != nil {
+		return err
+	}
+	if rootDone {
+		return fmt.Errorf("%w: the root of tree %s, where %s would start, closed as done and lingers, so the work of %s there ended",
+			errTaskLaunchHeld, c.Tree, c.Token, issue)
 	}
 	return nil
 }
@@ -590,6 +605,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	outsideTask := attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue
 	start := taskStartOf(snapshot, slot, attempt, w.dispatchProject)
 	afterClose := start == supervise.RetroAfterClose
+	// A retro and a production check go on through the linger of a root closed as done; the other task work of
+	// the tree's members ended with that close (taskTreeHold).
+	lingerKeeps := start != supervise.EndsWithIssue || attempt.Definition.Type == "production"
 	var podPlacement runtime.TaskPodPlacement
 	var podSlot claim.Agent
 	if outsideTask {
@@ -1329,7 +1347,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if allowed, err := mayLaunch(ctx); !allowed || err != nil {
 			return err
 		}
-		if err := w.taskTreeHold(ctx, issue, m.View().Claim); err != nil {
+		if err := w.taskTreeHold(ctx, issue, m.View().Claim, lingerKeeps); err != nil {
 			return err
 		}
 		if adopted != "" {
@@ -1375,7 +1393,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if err := w.taskLaunchHold(ctx, issue); err != nil {
 			return err
 		}
-		return w.taskTreeHold(ctx, issue, m.View().Claim)
+		return w.taskTreeHold(ctx, issue, m.View().Claim, lingerKeeps)
 	}
 	confirm := func(ctx context.Context, roleType string) error {
 		actual := binding
