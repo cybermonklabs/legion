@@ -156,8 +156,6 @@ func (b *Bot) endRun(ctx context.Context, s Staging, r GroupResult) (bool, error
 	return b.applyGroupOutcome(ctx, s, r, DecideGroupOutcome(s, r))
 }
 
-// applyGroupOutcome carries out o, the decision of r. A run that runs again first records its
-// cancels, and the decision is made again with s.Cancels as the store counts them then.
 func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, r GroupResult, o GroupOutcome) (bool, error) {
 	push := r.Push
 	if o.Verdict == "" {

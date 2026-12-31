@@ -77,8 +77,6 @@ func (s *buildStagings) StagingWindowInput(context.Context, string) (string, err
 	return buildRigWindowInput, nil
 }
 
-// bot steps the rig's staging in stage mode, after a judged window pass that reads each member
-// ready at its staged head.
 func (r *buildRig) bot() (*Bot, *buildStagings) {
 	stagings := &buildStagings{}
 	b := &Bot{Modes: Modes{r.s.Repo: ModeStage}, Stagings: stagings, BuildTester: r.tester, NewStagingTester: TesterBuild}
@@ -95,7 +93,6 @@ func (r *buildRig) bot() (*Bot, *buildStagings) {
 	return b, stagings
 }
 
-// draftInWindow makes the window's read show member number of the rig's staging as a draft.
 func (r *buildRig) draftInWindow(b *Bot, number int) {
 	r.t.Helper()
 	seen := b.latest[r.s.Repo]

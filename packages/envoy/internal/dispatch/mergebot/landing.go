@@ -848,9 +848,6 @@ func (l *landing) leaveRefused(ctx context.Context, refused []MergeAction) error
 	return nil
 }
 
-// refusedLayer is the layer that leaves for a merge GitHub refused. Where a lower layer merged,
-// GitHub stopped at the first layer that did not; where none merged, the answer names no layer,
-// so the layer the call named leaves, and a refusal of a layer below shows on the next call.
 func refusedLayer(layers []MergeLayer) int {
 	merged := func(layer MergeLayer) bool { return layer.ObservedMerged || layer.Commit != "" }
 	if !slices.ContainsFunc(layers, merged) {

@@ -390,9 +390,6 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	return b.testerOf(s).step(ctx, b, s, push, dbNow, cache)
 }
 
-// notReadyBeforeTheRun reads each member that the latest group records as held, a draft or from a
-// fork while no run tests s, that is before its newest push is sent. Once a run tests the group,
-// such a member leaves at the run's end, and the others take its outcome.
 func (b *Bot) notReadyBeforeTheRun(ctx context.Context, s Staging) ([]StagingLeft, error) {
 	if n := len(s.Pushes); n > 0 && !s.Pushes[n-1].SentAt.IsZero() {
 		return nil, nil

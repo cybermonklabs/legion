@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// notReadyInWindow makes the window's read show member number as held or a draft at its head.
 func notReadyInWindow(r *stagingRig, number int, reason mergebot.LeftOutReason) {
 	if reason == mergebot.LeftOutDraft {
 		r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == number })].Draft = true
