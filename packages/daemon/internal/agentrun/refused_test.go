@@ -336,48 +336,28 @@ func TestTheDaemonHearsOnceOfARefusalThatOnlyTheCommandGot(t *testing.T) {
 	}
 }
 
-func TestARefusalForOtherFactsWaitsForTheAnswerOfTheOtherReportOfItsLaunch(t *testing.T) {
+func TestTheAgentHearsNotToReportAgainWhenDispatchHoldsOtherFactsOfItsLaunch(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		receipt string
-		told    bool
-	}{
-		"which counts":                         {receipt: accepted},
-		"which came after its launch was over": {receipt: receipt, told: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				r := newRig(t)
-				var original string
-				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-					turn.Show()
-					if turn.Text() == "Do it." {
-						original = r.save(report())
-						correction := r.save(report())
-						r.daemon.set(func(d *daemon) { d.noReport, d.refusal, d.unsent = false, lost, correction })
-					}
-					return agentruntest.Outcome{}
-				}
-				r.daemon.noReport = true
-				r.launch()
-				r.turn("m1", "Do it.").next()
-				pass(time.Hour)
-				wantPrompts(t, r, "Do it.")
-				r.daemon.set(func(d *daemon) { d.refusal, d.unsent, d.receipt = "", "", tc.receipt })
-				pass(time.Hour)
-				if tc.told {
-					wantPrompts(t, r, "Do it.", "already holds different report facts")
-				} else {
-					wantPrompts(t, r, "Do it.")
-				}
-				if r.keeps(original) != tc.told {
-					t.Fatalf("the report %s that Dispatch refused for the other facts of its launch is kept: %t; want %t, as the agent hears of it",
-						original, r.keeps(original), tc.told)
-				}
-			})
-		})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		key := r.savesIn("Do it.", nil)
+		r.daemon.refusal = lost
+		r.launch()
+		r.turn("m1", "Do it.").next()
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.", "already holds another report of the same launch")
+		told := r.prompts()[1]
+		for _, want := range []string{"do not send this report again", r.savedPath(*key), "already holds different report facts"} {
+			if !strings.Contains(told, want) {
+				t.Errorf("the agent heard %q, want it to name %q", told, want)
+			}
+		}
+		for _, wrong := range []string{"report again.", "your architect hears"} {
+			if strings.Contains(told, wrong) {
+				t.Errorf("the agent heard %q, which says %q although Dispatch keeps the report of the launch that it holds", told, wrong)
+			}
+		}
+	})
 }
 
 func TestAReportThatNobodyCanReadIsToldAndHoldsNothingBack(t *testing.T) {

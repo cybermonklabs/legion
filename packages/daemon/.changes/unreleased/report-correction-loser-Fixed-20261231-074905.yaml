@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  When Dispatch refuses a saved task report because another report of its launch already holds other facts, the launcher now tells the agent only after that other report has its answer. If the other report counts, the agent hears nothing, as when that answer came first. Before, an agent whose refusal came first was told to report again although its correction counted.
+  When Dispatch refuses a saved task report because it already holds another report of the same launch with other facts, the agent now hears that Dispatch keeps the report that it holds: not to send this report again, to go on if the kept report has the facts that it meant, for example its correction, and else to tell its architect. Before, the agent was told to correct the report and report again, which Dispatch refuses again, and that its architect hears of the refusal.
 time: 2026-12-31T07:49:05Z
 custom:
   Issue: report-correction-loser

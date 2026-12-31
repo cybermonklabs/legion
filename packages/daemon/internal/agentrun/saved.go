@@ -216,11 +216,9 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
 	if err == nil && !first {
 		return r.savedAnswer(request.key)
 	}
-	if !wait {
+	if refused {
 		r.mu.Lock()
-		if refused {
-			r.gotAt[request.key] = answer.At
-		}
+		r.gotAt[request.key] = answer.At
 		r.notify()
 		r.mu.Unlock()
 	}
