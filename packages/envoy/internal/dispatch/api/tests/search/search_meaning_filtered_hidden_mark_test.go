@@ -129,8 +129,18 @@ func (w *filteredWorld) logMarkPlanning(t *testing.T, world string) {
 	const stats = `with statements as (
 		select case
 			when query like 'select /* filtered marks planning control */ %' then 'control'
-			when ltrim(query) like '/* meaning %' then split_part(ltrim(query), ' ', 3)
-			when ltrim(query) like 'with q as not materialized (%p.passage_score is null%' then 'present-result-page'
+			when ltrim(query) like 'with q as not materialized (%' then case
+				when strpos(query, '_pass_gate as materialized (') > 0 then 'pass'
+				when strpos(query, '_code as materialized (') > 0 then 'code'
+				when strpos(query, '_walk as materialized (') > 0 then 'walk'
+				when strpos(query, 'meaning_keyed as (') > 0 then 'candidates'
+				when strpos(query, '_exact as materialized (') > 0 then case
+					when strpos(query, 'counted as materialized (') > 0 then 'short'
+					else 'exact'
+				end
+				when strpos(query, 'p.passage_score is null') > 0 then 'present-result-page'
+				else 'other'
+			end
 			when ltrim(query) like 'with bm25_probe as materialized (%' then 'keyword-bm25'
 			when ltrim(query) like 'with author_issue as materialized (%' then 'keyword-author'
 		else 'other' end as family, calls, plans, total_plan_time, total_exec_time
