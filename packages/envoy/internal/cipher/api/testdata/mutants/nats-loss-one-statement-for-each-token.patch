@@ -1,0 +1,35 @@
+# nats-loss-one-statement-for-each-token: each token that a loss names has a statement of its own, so many tokens take longer than the caller waits.
+# package: ./internal/cipher/api/
+# must fail: TestAThousandTokensOfOneLossEndInTime
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -131,6 +131,20 @@
+ 	}
+ 	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+ 		return fmt.Errorf("end what a loss names: %w", err)
++	}
++	rows, err := tx.Query(ctx, `select unnest(tokens) from access_losses where id = any($1)`, ids)
++	if err != nil {
++		return err
++	}
++	tokens, err := pgx.CollectRows(rows, pgx.RowTo[string])
++	if err != nil {
++		return err
++	}
++	for _, token := range tokens {
++		if _, err := tx.Exec(ctx, `with ended as (update oauth_access_tokens set active = false where request_id = $1)
++			update oauth_narrowed_access_tokens set active = false where request_id = $1`, token); err != nil {
++			return err
++		}
+ 	}
+ 	return tx.Commit(ctx)
+ }
+@@ -211,7 +225,7 @@
+ 			from ` + table + ` where expires_at > now() - interval '1 minute'),
+ 		named as materialized (select distinct on (live.signature) live.signature, live.request_id, loss.id from ` + lossOfEach + ` order by live.signature),
+ 		held as materialized (select t.signature from ` + table + ` t join named using (signature) order by t.signature for no key update of t),
+-		ended as (update ` + table + ` t set active = false from held where t.signature = held.signature and t.active)
++		ended as (select from held)
+ 		update access_losses l set tokens = l.tokens || names.tokens
+ 			from (select id, array_agg(request_id) as tokens from named group by id) names where l.id = names.id`
+ }

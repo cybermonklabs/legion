@@ -1,7 +1,9 @@
 package oauthstore
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -21,4 +23,21 @@ type MintedGrant struct {
 	ExpiresAt time.Time
 
 	EntryDigest string
+}
+
+// HoldGrant locks the counts that grant names (HoldAccess) and then reads whether a table still holds
+// the grant live, since a loss deletes the grant after it has raised the counts.
+func (s *Store) HoldGrant(ctx context.Context, grant MintedGrant) error {
+	if err := s.HoldAccess(ctx, grant.Claims.Person, grant.Claims.Projects); err != nil {
+		return err
+	}
+	var live bool
+	if err := s.db(ctx).QueryRow(ctx, `select exists (select from result_grants where id = $1 and expires_at > now())
+		or exists (select from `+approveGrantsLive+` and a.id = $1)`, grant.ID).Scan(&live); err != nil {
+		return fmt.Errorf("oauthstore: read the grant again: %w", err)
+	}
+	if !live {
+		return ErrMintedGrantNotLive
+	}
+	return nil
 }

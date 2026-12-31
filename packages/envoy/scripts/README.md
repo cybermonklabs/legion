@@ -1343,7 +1343,7 @@ proxy package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-o
 test that passes, skips or ends with no verdict in either run is not a catch, and the `FAIL:` line
 names the test and the run, and for a run with no verdict what ended it: its deadline or a kill,
 or the test binary itself, with its exit status. A `requests-*.patch`, and a
-`nats-session-path-*.patch`, `nats-session-list-*.patch`, `nats-cut-*.patch` or `nats-daemon-projects-*.patch`, need the
+`nats-session-path-*.patch`, `nats-session-list-*.patch`, `nats-cut-*.patch`, `nats-loss-*.patch` or `nats-daemon-projects-*.patch`, need the
 Postgres `BROKER_TEST_DATABASE_URL` names. Without one it is not run: it prints `UNKNOWN:`, the summary
 names it, and the run exits 3, so a check that reads the exit never takes a mutant nobody ran for a
 caught one.

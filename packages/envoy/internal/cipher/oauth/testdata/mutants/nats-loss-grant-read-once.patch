@@ -1,0 +1,14 @@
+# nats-loss-grant-read-once: the mint does not read its grant again once it holds the counts, so a grant that a loss has deleted still gives a token.
+# package: ./internal/cipher/oauth/
+# must fail: TestAMintHoldsTheGrantItReads
+--- a/packages/envoy/internal/cipher/oauth/minted.go
++++ b/packages/envoy/internal/cipher/oauth/minted.go
+@@ -54,7 +54,7 @@
+ 		return "", err
+ 	}
+ 	defer func() { _ = p.store.Rollback(tx) }()
+-	if err := p.store.HoldGrant(tx, grant); err != nil {
++	if err := p.store.HoldAccess(tx, grant.Claims.Person, grant.Claims.Projects); err != nil {
+ 		return "", err
+ 	}
+ 	if err := p.store.CreateAccessTokenSession(tx, signature, request); err != nil {

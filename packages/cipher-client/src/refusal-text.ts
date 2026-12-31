@@ -319,6 +319,8 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   `The subject token was refused: its entry names the project ${PROJECT_SLOT}, which its person ${PERSON_SLOT} cannot see\\.`,
   `The subject token was refused: its entry names no project, and its person ${PERSON_SLOT} is a restricted member, who sees only the projects that name them\\.`,
   "Dispatch could not be asked whether the token's person sees the projects it names; try again\\.",
+  "Access to a project was lost while this request was decided; try again\\.",
+  `The sign-in names no project, and its person ${PERSON_SLOT} is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as 'projects'\\.`,
   "Dispatch has not confirmed this session's new use; try again\\.",
   "The broker's record of session uses did not answer in time; try again\\.",
   "Claim 'iss' from token names no issuer this broker's exchange takes\\.",
