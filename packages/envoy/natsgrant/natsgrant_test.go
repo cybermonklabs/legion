@@ -68,16 +68,17 @@ func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 	}
 }
 
-// The records of moves are read at their stream's leader by the five listener sets and Dispatch's:
-// each names the bucket in the two leader reads and in nothing else. The move tool's set writes the
-// records. No other set that natsgrant builds names the bucket, Host's among them, although it is
-// built on the grant the listeners' sets are built on. No entry of any set's publish, less its
-// denies, reaches a write of a record, a direct get or another call on the stream, with a wildcard
-// either, but for two: the sets that may ask for every stream's info can list the bucket's keys,
-// and the operator that holds the writers can delete the stream.
+// The records of moves are read at their stream's leader by the five listener sets, Dispatch's
+// and the read service's: each names the bucket in the two leader reads and in nothing else. The move
+// tool's set writes the records. No other set that natsgrant builds names the bucket, Host's among
+// them, although it is built on the grant the listeners' sets are built on. No entry of any set's
+// publish, less its denies, reaches a write of a record, a direct get or another call on the stream,
+// with a wildcard either, but for two: the sets that may ask for every stream's info can list the
+// bucket's keys, and the operator that holds the writers can delete the stream.
 // The sets that read them and share the ordinary inbox subscribe to the reads' own reply prefix;
-// the edge listener and the move tool, each with an inbox of its own, and every other set do not.
-func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToolAlone(t *testing.T) {
+// the edge listener, the read service and the move tool, each with an inbox of its own, and every
+// other set do not.
+func TestTheRecordsOfMovesAreReadByWhoGoesByThemAndWrittenByTheMoveToolAlone(t *testing.T) {
 	const records = "$KV.envoy_transfers.>"
 	reads := []string{"$JS.API.STREAM.INFO.KV_envoy_transfers", "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
 	require.Equal(t, reads, natsgrant.TransferReads())
@@ -88,6 +89,7 @@ func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToo
 		"WebhookListenerHost(m)": reads,
 		"Edge(m, PRIV)":          reads,
 		"Dispatch(m)":            reads,
+		"CatchupStore()":         reads,
 		"SessionMove()":          append([]string{records}, reads...),
 	}
 	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"}, storeWords, tableDaemonAccount)

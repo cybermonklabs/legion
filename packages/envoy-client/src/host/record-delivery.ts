@@ -1,3 +1,4 @@
+import type { z } from "zod";
 import type { HandledIdentity, LiveDelivery } from "./identity";
 import { decideDelivery, HandledIdentitySchema, joins } from "./identity";
 import { decideCommand, hasStarted, starterOf, wasTakenBack } from "./legacy-takeover";
@@ -11,7 +12,6 @@ import type {
   DeliveryWork,
   HostRecord,
   HostRecords,
-  HostWrite,
   ImportedOutcome,
   MayWrite,
   RowReference,
@@ -22,6 +22,7 @@ import type {
 import {
   ConfirmedOutcomeSchema,
   hostRecord,
+  InvalidRecordError,
   projectRecords,
   receiptCoversRow,
   sameBinding,
@@ -45,6 +46,10 @@ export class StartRefusedError extends Error {
   }
 }
 
+export type CompletionFacts = Pick<
+  CompletionPayload,
+  "messageId" | "logStoredAt" | "oldestOpenStoredAt" | "listConfirmedAt"
+>;
 export interface CommandStarters {
   own(): Promise<CommandProcess | undefined>;
   refuseAtWork(starter: CommandProcess): Promise<void>;
@@ -65,6 +70,7 @@ export type DeliveryRequest<Outcome> = {
   };
   readonly recoverCommand?: (command: CommandPayload) => DeliveryWork<Outcome>;
   readonly tellHidden?: () => Promise<unknown>;
+  readonly facts?: () => CompletionFacts;
 };
 export type DeliveryCoordinator<Outcome> = {
   deliver(request: DeliveryRequest<Outcome>): DeliveryWork<Outcome | ImportedOutcome>;
@@ -201,7 +207,7 @@ function aborted(signal: AbortSignal): Error {
   return error;
 }
 
-function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return promise;
   if (signal.aborted) {
     void promise.catch(() => undefined);
@@ -221,6 +227,43 @@ function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise
     }
   );
   return waiting;
+}
+
+function fitting<Schema extends z.ZodType>(schema: Schema, value: unknown): z.infer<Schema> {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new InvalidRecordError(parsed.error.message);
+  return parsed.data;
+}
+
+type Saving = { readonly kind: "committed" | "written" | "refused" };
+
+export function savesOnce(
+  store: HostRecords,
+  binding: Binding,
+  records: readonly HostRecord[],
+  may?: MayWrite
+) {
+  let unsaved = records;
+  let mayBeSaved = false;
+  return async (): Promise<Saving | Unavailable> => {
+    if (mayBeSaved) {
+      const held = await store.read(binding);
+      if (held.kind === "unavailable") return held;
+      if (held.kind === "found") {
+        const saved = new Set(held.value.records.map(({ record }) => record?.id));
+        unsaved = unsaved.filter(({ id }) => !saved.has(id));
+      }
+      if (unsaved.length === 0) return { kind: "written" };
+    }
+    mayBeSaved = true;
+    const result =
+      may === undefined
+        ? await store.append(binding, unsaved)
+        : await store.appendIf(binding, unsaved, may);
+    return result.kind === "committed" && !sameBinding(binding, result.receipt.binding)
+      ? { kind: "unavailable", reason: "The append returned no matching durable receipt" }
+      : result;
+  };
 }
 
 export function createDeliveryCoordinator(
@@ -267,7 +310,7 @@ export function createDeliveryCoordinator(
     },
     deliver(request: DeliveryRequest<Outcome>) {
       const binding = { ...request.binding };
-      const identity = HandledIdentitySchema.parse(request.identity);
+      const identity = fitting(HandledIdentitySchema, request.identity);
       if (binding.sessionId !== identity.sessionId)
         throw new Error("Delivery recipient differs from its binding");
       const laneKey = JSON.stringify([binding.sessionId, binding.journalId]);
@@ -337,43 +380,29 @@ export function createDeliveryCoordinator(
             ? { kind: "absent" as const }
             : result;
         });
-      const receipted = (result: HostWrite): HostWrite =>
-        result.kind === "committed" && !sameBinding(binding, result.receipt.binding)
-          ? { kind: "unavailable", reason: "The append returned no matching durable receipt" }
-          : result;
-      const append = async (record: HostRecord) => {
-        await ask<{ readonly kind: "committed" | "written" }>(async () =>
-          records.capability === "confirmed"
-            ? receipted(await records.append(binding, [record]))
-            : await records.append(binding, [record])
-        );
-      };
-      const appendIf = (record: HostRecord, may: MayWrite) =>
-        ask<{ readonly kind: "committed" | "written" | "refused" }>(async () => {
-          if (records.capability !== "confirmed") {
-            return await records.appendIf(binding, [record], may);
-          }
-          const result = await records.appendIf(binding, [record], may);
-          return result.kind === "refused" ? result : receipted(result);
-        });
+      const append = (record: HostRecord, may?: MayWrite) =>
+        ask(savesOnce(records, binding, [record], may));
       let hasBegun = false;
       let beginning: Promise<void> | undefined;
       const persist = async (outcome: Outcome): Promise<Outcome> => {
-        (records.capability === "confirmed"
-          ? ConfirmedOutcomeSchema
-          : UnconfirmedOutcomeSchema
-        ).parse(outcome);
+        const isConfirmed = records.capability === "confirmed";
+        fitting(isConfirmed ? ConfirmedOutcomeSchema : UnconfirmedOutcomeSchema, outcome);
         if (outcome.kind === "conversation") {
           const row = "effect" in outcome ? outcome.effect.row : outcome.row;
           if (!sameBinding(binding, row.binding))
-            throw new Error("Delivery effect belongs to another binding");
+            throw new InvalidRecordError("Delivery effect belongs to another binding");
         }
         await beginning?.catch(() => undefined);
         await append(
           hostRecord(
             binding,
             "completion",
-            { identity, confirmation: records.capability, outcome } as CompletionPayload,
+            {
+              identity,
+              confirmation: records.capability,
+              outcome,
+              ...request.facts?.(),
+            } as CompletionPayload,
             now(),
             recordId()
           )
@@ -405,7 +434,7 @@ export function createDeliveryCoordinator(
             recordId()
           );
           let isTakenBack = false;
-          const saved = await appendIf(start, (view) => {
+          const saved = await append(start, (view) => {
             if (view.records.some(({ record }) => record?.id === start.id)) return true;
             isTakenBack = wasTakenBack(view, takenBack.values(), identity);
             return !isTakenBack && !hasStarted(view, identity);

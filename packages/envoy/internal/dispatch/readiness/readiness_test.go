@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package readiness_test
 
 import (

@@ -251,7 +251,7 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 // A document socket runs one project read at a time: a read held past roomReadInterval starts no
 // second read while it waits, and the read that fell due meanwhile starts once the held one has
 // answered, so the socket's loop never drops the held read's answer for a read started over it.
-// The listed person's socket checks every five seconds, and the server's bound on a read
+// The listed person's socket checks three times each roomReadInterval, and the server's bound on a read
 // (socketCheckBound) is an hour. The artifacts table, which the read reads, is locked
 // (lockArtifacts) before the read due a roomReadInterval after the upgrade, which then waits on the
 // lock (lockWaiters). The row moves the server's clock on a check at a time, through the moment the
@@ -265,7 +265,7 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 // its count of reads started while the first was held.
 func TestADocumentSocketRunsOneProjectReadAtATime(t *testing.T) {
 	t.Parallel()
-	const check = 5 * time.Second
+	const check = api.RoomReadIntervalForTest / 3
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true, Clock: fake, CredentialCheck: check})

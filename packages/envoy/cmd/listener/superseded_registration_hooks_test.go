@@ -9,10 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -24,16 +27,17 @@ import (
 type racePoint int
 
 const (
-	onceJudged racePoint = iota
+	whileJudged racePoint = iota
+	onceJudged
 	beforeEntryWrite
+	insteadOfEntryWrite
+	afterEntryWrite
 	beforeRecordWrite
 	insteadOfRecordWrite
+	beforeRowWrite
+	afterRowWrite
 )
 
-// runAt opens the listener's session stores again so that step runs once after arm, at point of the
-// next registration or role claim of the session: between the read that judges it and its next read
-// of the session's entry, before its first write of that entry, or before the write of the record
-// that follows a new entry, or in place of that write, which the store then refuses.
 func (c *accessCase) runAt(t *testing.T, point racePoint, step func()) (arm func()) {
 	t.Helper()
 	unwrapped := func(kv bus.KeyValue) bus.KeyValue { return kv }
@@ -47,6 +51,12 @@ func (c *accessCase) runAt(t *testing.T, point racePoint, step func()) (arm func
 	}
 	entryReads, recordReads := &knownLeaderReads{}, &knownLeaderReads{}
 	switch point {
+	case whileJudged:
+		onRecords = recordReads.wrap
+		recordReads.arm(accessSession, func(context.Context, int) error {
+			run()
+			return nil
+		}, nil)
 	case onceJudged:
 		onEntries, onRecords = entryReads.wrap, recordReads.wrap
 		recordReads.arm(accessSession, func(context.Context, int) error { return nil }, func(int, error) { judged.Store(armed.Load()) })
@@ -61,6 +71,20 @@ func (c *accessCase) runAt(t *testing.T, point racePoint, step func()) (arm func
 			if key == accessSession {
 				run()
 			}
+		}}).wrap
+	case afterEntryWrite:
+		onEntries = (&bucketWriteProbe{after: func(write observedBucketWrite) {
+			if write.key == accessSession {
+				run()
+			}
+		}}).wrap
+	case insteadOfEntryWrite:
+		onEntries = (&bucketWriteProbe{beforeSend: func(_, key string) error {
+			if key != accessSession || !armed.Load() || ran.Load() {
+				return nil
+			}
+			run()
+			return fmt.Errorf("the entry's write: %w", bus.ErrRefused)
 		}}).wrap
 	case beforeRecordWrite, insteadOfRecordWrite:
 		onRecords = (&bucketWriteProbe{beforeSend: func(_, key string) error {
@@ -80,6 +104,22 @@ func (c *accessCase) runAt(t *testing.T, point racePoint, step func()) (arm func
 			}
 			return nil
 		}}).wrap
+	case beforeRowWrite, afterRowWrite:
+		reach := func(key string) {
+			if key == accessSession {
+				run()
+			}
+		}
+		rows := &bucketWriteProbe{after: func(write observedBucketWrite) { reach(write.key) }}
+		if point == beforeRowWrite {
+			rows = &bucketWriteProbe{beforeUpdate: reach}
+		}
+		registry, err := store.Open(t.Context(), c.rig.harness.client.Conn, store.WithReplicas(1), store.WithBucketWrap(rows.wrap))
+		if err != nil {
+			t.Fatalf("open the listener's interest registry: %v", err)
+		}
+		t.Cleanup(registry.StopWatch)
+		c.rig.deps.registry = registry
 	}
 	conn := c.rig.harness.client.Conn
 	c.rig.deps.known = openKnownSessionsOn(t, conn, time.Now, session.WithKnownSessionBucketWrap(onRecords))
@@ -89,8 +129,10 @@ func (c *accessCase) runAt(t *testing.T, point racePoint, step func()) (arm func
 	}
 	t.Cleanup(sessions.StopWatch)
 	c.rig.deps.sessions = sessions
-	if point == onceJudged {
+	if point == whileJudged || point == onceJudged {
 		recordReads.open(t, c.rig.url)
+	}
+	if point == onceJudged {
 		entryReads.openBucket(t, c.rig.url, bus.SessionBucket)
 	}
 	return func() {
@@ -165,24 +207,35 @@ func TestARefusedRegistrationTakesNothingFromANewerOne(t *testing.T) {
 	roleClaim := func(t *testing.T, c *accessCase, _ string) *httptest.ResponseRecorder {
 		return c.claim(t, c.token(both...))
 	}
+	refusedClaim := func(t *testing.T, c *accessCase, _ string) *httptest.ResponseRecorder {
+		return c.rig.call(t, http.MethodPost, c.token(both...), "/v1/roles/set", `{"session_id":"`+accessSession+`","role":"INFRA.access-reviewer","if_claim_revision":7}`)
+	}
 	for _, row := range []struct {
-		name  string
-		edge  bool
-		point racePoint
-		newer request
+		name    string
+		edge    bool
+		point   racePoint
+		newer   request
+		refused bool
 	}{
-		{"ordinary, another person's, stored once the refused one is judged", false, onceJudged, anotherPerson},
-		{"ordinary, another person's, whose record is not written yet", false, beforeRecordWrite, anotherPerson},
-		{"ordinary, the same person's, stored once the refused one is judged", false, onceJudged, samePerson},
-		{"edge, the same person's, stored once the refused one is judged", true, onceJudged, samePerson},
-		{"edge, the same person's, whose entry is not written yet", true, beforeEntryWrite, samePerson},
-		{"edge, a role claim, whose entry is not written yet", true, beforeEntryWrite, roleClaim},
-		{"control: ordinary, nothing newer", false, onceJudged, nil},
-		{"control: edge, nothing newer", true, onceJudged, nil},
+		{"ordinary, another person's, stored once the refused one is judged", false, onceJudged, anotherPerson, false},
+		{"ordinary, another person's, whose record is not written yet", false, beforeRecordWrite, anotherPerson, false},
+		{"ordinary, the same person's, stored once the refused one is judged", false, onceJudged, samePerson, false},
+		{"ordinary, the same person's, stored once the refused one is about to remove a topic", false, beforeRowWrite, samePerson, false},
+		{"ordinary, a role claim with the same projects, stored once the refused one is judged", false, onceJudged, roleClaim, false},
+		{"ordinary, a role claim with the same projects, stored once the refused one has removed a topic", false, afterRowWrite, roleClaim, false},
+		{"edge, the same person's, stored once the refused one is judged", true, onceJudged, samePerson, false},
+		{"edge, the same person's, whose entry is not written yet", true, beforeEntryWrite, samePerson, false},
+		{"edge, a role claim, whose entry is not written yet", true, beforeEntryWrite, roleClaim, false},
+		{"edge, a role claim, stored once the refused one has narrowed the entry", true, afterEntryWrite, roleClaim, false},
+		{"control: ordinary, nothing newer", false, onceJudged, nil, false},
+		{"control: edge, nothing newer", true, onceJudged, nil, false},
+		{"control: edge, a role claim that is refused, made while the refused registration is judged", true, whileJudged, refusedClaim, true},
+		{"control: edge, a role claim that is refused, made once the refused registration is judged", true, onceJudged, refusedClaim, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const nakDelay = 20 * time.Millisecond
+			moved := store.Interest{SessionID: accessSession, MachineID: "newer-listener", Dir: "/work/newer"}
 			c := &accessCase{}
 			if row.edge {
 				c.rig = newEdgeRigServing(t, both, func(relays *sessionRelays) { relays.nakDelay = nakDelay })
@@ -199,9 +252,14 @@ func TestARefusedRegistrationTakesNothingFromANewerOne(t *testing.T) {
 				if row.newer != nil {
 					newer = row.newer(t, c, proof)
 				}
+				if row.point == beforeRowWrite {
+					if _, err := c.rig.deps.registry.Upsert(moved, nil); err != nil {
+						t.Errorf("move the session's row to the newer registration's listener: %v", err)
+					}
+				}
 			}
 			first, second := refuse, proceed
-			if row.point != onceJudged {
+			if !slices.Contains([]racePoint{whileJudged, onceJudged, afterEntryWrite, beforeRowWrite, afterRowWrite}, row.point) {
 				first, second = proceed, refuse
 			}
 			arm := c.runAt(t, row.point, func() {
@@ -221,20 +279,26 @@ func TestARefusedRegistrationTakesNothingFromANewerOne(t *testing.T) {
 				t.Fatal("the race never reached its point")
 			}
 			requireStatus(t, refused, http.StatusForbidden, "the registration that asks for a project its token does not name")
-			want := own
-			if row.newer != nil {
+			want, keeps := own, row.newer != nil && !row.refused
+			switch {
+			case keeps:
 				requireStatus(t, newer, http.StatusOK, "the newer registration or claim")
 				want = both
+			case row.refused:
+				requireStatus(t, newer, http.StatusConflict, "the claim of the role at a revision it does not have")
 			}
 			c.requireStoredProjects(t, want...)
 			if !row.edge {
 				interest, _, err := c.rig.deps.registry.FromLeader(testwait.Context(t), accessSession)
-				if follows := slices.Contains(interest.Topics, contracts.DispatchRecordTopicPrefix+"PRIV.>"); err != nil || follows != (row.newer != nil) {
-					t.Fatalf("the session follows %v (%v); want PRIV's records among them: %t", interest.Topics, err, row.newer != nil)
+				if follows := slices.Contains(interest.Topics, contracts.DispatchRecordTopicPrefix+"PRIV.>"); err != nil || follows != keeps {
+					t.Fatalf("the session follows %v (%v); want PRIV's records among them: %t", interest.Topics, err, keeps)
+				}
+				if row.point == beforeRowWrite && (interest.MachineID != moved.MachineID || interest.Dir != moved.Dir) {
+					t.Fatalf("the session's row names %s in %q, want the newer registration's %s in %q", interest.MachineID, interest.Dir, moved.MachineID, moved.Dir)
 				}
 			}
 			relayed := []contracts.Envelope{c.record(t, "INFRA", true)}
-			if record := c.record(t, "PRIV", true); row.newer != nil {
+			if record := c.record(t, "PRIV", true); keeps {
 				relayed = append(relayed, record)
 			}
 			requireFrames(t, c.standIn.receive(t, len(relayed)), relayed...)
@@ -243,36 +307,550 @@ func TestARefusedRegistrationTakesNothingFromANewerOne(t *testing.T) {
 	}
 }
 
-// TestARegistrationThatFailedStopsNoLaterNarrowing: another person's registration stores the session's
-// entry with both projects, and the store then refuses its record, so the record names no principal
-// and the entry stays newer than it. Once that registration can no longer be under way, a refused
-// registration with a token for INFRA alone takes PRIV from the session. Control: before that, it
-// takes nothing.
-func TestARegistrationThatFailedStopsNoLaterNarrowing(t *testing.T) {
+// TestATopicStoredAgainIsOneThatTheSessionMayRead: a session follows INFRA's and PRIV's records, and a
+// registration of it with a token for INFRA alone is refused and removes PRIV's topic. The session
+// leaves PRIV with a newer registration before the topic is stored again, or with a role claim right
+// after it was, for a claim whose token named both. It follows PRIV no more, and none of PRIV's
+// records reach it.
+func TestATopicStoredAgainIsOneThatTheSessionMayRead(t *testing.T) {
 	t.Parallel()
 	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
+	private := contracts.DispatchRecordTopicPrefix + "PRIV."
+	type request func(t *testing.T, c *accessCase) *httptest.ResponseRecorder
+	register := func(t *testing.T, c *accessCase) *httptest.ResponseRecorder {
+		return c.rig.subscribe(t, c.token(own...), accessSession, c.topics(own...)...)
+	}
+	claim := func(projects []string) request {
+		return func(t *testing.T, c *accessCase) *httptest.ResponseRecorder { return c.claim(t, c.token(projects...)) }
+	}
 	for _, row := range []struct {
-		name string
-		past time.Duration
-		want []string
+		name  string
+		newer []request
 	}{
-		{"once it can no longer be under way", listenerSendRequestBudget + knownRecordWriteBound(), own},
-		{"control: while it still can", 0, both},
+		{"the session has left the project before the topic is stored again", []request{register}},
+		{"the session leaves the project once the topic is stored again", []request{claim(both), claim(own)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			c := newPrivateAccessCase(t, 20*time.Millisecond)
+			var armed atomic.Bool
+			made := 0
+			rows := &bucketWriteProbe{after: func(write observedBucketWrite) {
+				if !armed.Load() || write.key != accessSession || made == len(row.newer) ||
+					strings.Contains(string(write.value), private) != (made == 1) {
+					return
+				}
+				made++
+				c.rig.harness.sessionClock.Advance(time.Millisecond)
+				requireStatus(t, row.newer[made-1](t, c), http.StatusOK, "the newer registration or claim")
+			}}
+			registry, err := store.Open(t.Context(), c.rig.harness.client.Conn, store.WithReplicas(1), store.WithBucketWrap(rows.wrap))
+			if err != nil {
+				t.Fatalf("open the listener's interest registry: %v", err)
+			}
+			t.Cleanup(registry.StopWatch)
+			c.rig.deps.registry = registry
+			c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+			c.registerForProof(t, both...)
+			c.requireNone(t)
+
+			armed.Store(true)
+			c.rig.harness.sessionClock.Advance(time.Millisecond)
+			refused := c.rig.subscribe(t, c.token(own...), accessSession, c.topics(both...)...)
+
+			requireStatus(t, refused, http.StatusForbidden, "the registration that asks for a project its token does not name")
+			if made != len(row.newer) {
+				t.Fatalf("the session sent %d of its %d newer requests", made, len(row.newer))
+			}
+			c.requireStoredProjects(t, own...)
+			interest, _, err := registry.FromLeader(testwait.Context(t), accessSession)
+			if err != nil || slices.ContainsFunc(interest.Topics, func(topic string) bool { return strings.HasPrefix(topic, private) }) {
+				t.Fatalf("the session follows %v (%v), want none of PRIV's topics", interest.Topics, err)
+			}
+			record := c.record(t, "INFRA", true)
+			c.record(t, "PRIV", true)
+			requireFrames(t, c.standIn.receive(t, 1), record)
+			c.requireNone(t)
+		})
+	}
+}
+
+// TestAClaimThatALaterOneOvertookSaysSo: a session claims its role with a token for INFRA and PRIV, and
+// before that claim records its projects, it claims the role again with a token for INFRA. Both are
+// answered 200, and the session keeps the later claim's projects. The listener logs the role and the
+// times of both claims.
+func TestAClaimThatALaterOneOvertookSaysSo(t *testing.T) {
+	t.Parallel()
+	c := newPrivateAccessCase(t, 20*time.Millisecond)
+	entries := &bucketWriteProbe{}
+	c.reopenSessions(t, entries.wrap)
+	c.register(t, http.StatusOK, c.token("INFRA", "PRIV"), c.topics("INFRA")...)
+	var writes atomic.Int64
+	entries.set(func() {
+		entries.beforeUpdate = func(key string) {
+			if key == accessSession && writes.Add(1) == 2 {
+				requireStatus(t, c.claim(t, c.token("INFRA")), http.StatusOK, "the later claim")
+			}
+		}
+	})
+	requireStatus(t, c.claim(t, c.token("INFRA", "PRIV")), http.StatusOK, "the earlier claim")
+	c.requireStoredProjects(t, "INFRA")
+
+	var said []string
+	for line := range strings.Lines(c.rig.harness.logs.String()) {
+		if strings.Contains(line, "a later claim of the session recorded its credential first") {
+			said = append(said, line)
+		}
+	}
+	var line struct {
+		Role    string    `json:"role"`
+		Session string    `json:"session_id"`
+		Claimed time.Time `json:"claimed_at"`
+		Later   time.Time `json:"later_claimed_at"`
+	}
+	if len(said) != 1 {
+		t.Fatalf("the listener logged %d lines of a claim that a later one overtook, want 1: %q", len(said), said)
+	}
+	if err := json.Unmarshal([]byte(said[0]), &line); err != nil || line.Role != "INFRA.access-reviewer" || line.Session != accessSession || line.Claimed.IsZero() || !line.Later.After(line.Claimed) {
+		t.Fatalf("the listener logged %s (%v), want the role, the session and the two times in order", said[0], err)
+	}
+}
+
+// TestARefusedRegistrationStoresNoTopicThatTheSessionUnsubscribed: a registration refused for PRIV's
+// topic is about to take that topic out of the session's row, or has just taken it. A newer
+// registration with a token for both projects is stored, and the session then unsubscribes from PRIV's
+// topic. The refused one does not store the topic again.
+func TestARefusedRegistrationStoresNoTopicThatTheSessionUnsubscribed(t *testing.T) {
+	t.Parallel()
+	both := []string{"INFRA", "PRIV"}
+	for _, row := range []struct {
+		name  string
+		point racePoint
+	}{
+		{"before the removal", beforeRowWrite},
+		{"after the removal", afterRowWrite},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := newPrivateAccessCase(t, 20*time.Millisecond)
+			var newer, unsubscribed *httptest.ResponseRecorder
+			arm := c.runAt(t, row.point, func() {
+				c.rig.harness.sessionClock.Advance(time.Millisecond)
+				newer = c.rig.subscribe(t, c.token(both...), accessSession, c.topics(both...)...)
+				unsubscribed = c.rig.call(t, http.MethodPost, c.token(both...), "/v1/interests/unsubscribe",
+					fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, accessSession, c.topics("PRIV")[0]))
+			})
+			c.register(t, http.StatusOK, c.token(both...), c.topics(both...)...)
+
+			arm()
+			c.register(t, http.StatusForbidden, c.token("INFRA"), c.topics(both...)...)
+
+			if newer == nil || unsubscribed == nil {
+				t.Fatal("the race never reached its point")
+			}
+			requireStatus(t, newer, http.StatusOK, "the newer registration")
+			requireStatus(t, unsubscribed, http.StatusOK, "the unsubscribe")
+			c.requireStoredProjects(t, both...)
+			interest, _, err := c.rig.deps.registry.FromLeader(testwait.Context(t), accessSession)
+			if err != nil || !slices.Contains(interest.Topics, c.topics("INFRA")[0]) || slices.Contains(interest.Topics, c.topics("PRIV")[0]) {
+				t.Fatalf("the session follows %v (%v), want INFRA's records and not PRIV's, which it unsubscribed from", interest.Topics, err)
+			}
+		})
+	}
+}
+
+// TestARefusedRegistrationFreesOnlyARoleThatNothingNewerHolds: a session holds a role of PRIV and
+// follows its lane. A registration with a token for INFRA alone is refused, and as it is about to free
+// the role, a newer registration or a newer claim of the role with a token for both is stored. The
+// session keeps the claim as the newer one left it, not handed back, and goes on following the lane,
+// also where the refusal frees the role before the newer registration renews it, and where the newer
+// claim has not reached the session's entry.
+func TestARefusedRegistrationFreesOnlyARoleThatNothingNewerHolds(t *testing.T) {
+	t.Parallel()
+	const role, lane = "PRIV.access-reviewer", contracts.RoleTopicPrefix + "PRIV.access-reviewer"
+	followed := func(c *accessCase) []string { return append(c.topics("INFRA", "PRIV"), lane) }
+	claim := func(t *testing.T, c *accessCase) {
+		requireStatus(t, c.rig.call(t, http.MethodPost, c.token("INFRA", "PRIV"), "/v1/roles/set", `{"session_id":"`+accessSession+`","role":"`+role+`"}`), http.StatusOK, "the claim of a private project's role")
+	}
+	registered := func(t *testing.T, c *accessCase) {
+		requireStatus(t, c.rig.subscribe(t, c.token("INFRA", "PRIV"), accessSession, followed(c)...), http.StatusOK, "the newer registration")
+	}
+	claimAlone := func(t *testing.T, c *accessCase) {
+		if _, _, err := c.rig.deps.registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: accessSession, MachineID: "test-machine", Role: role}); err != nil {
+			t.Fatalf("write the newer claim of %s: %v", role, err)
+		}
+	}
+	for _, row := range []struct {
+		name  string
+		newer func(t *testing.T, c *accessCase)
+	}{
+		{"a newer registration is stored and has renewed the claim", registered},
+		{"a newer registration has stored its entry alone", func(t *testing.T, c *accessCase) { c.storeNewerEntry(t, "INFRA", "PRIV") }},
+		{"the session has claimed the role again", claim},
+		{"the session has claimed the role again and its entry does not say so yet", claimAlone},
+		{"control: nothing newer", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := newPrivateAccessCase(t, 20*time.Millisecond)
+			c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+			c.registerForProof(t, "INFRA", "PRIV")
+			claim(t, c)
+			newest := storedRoleClaim(t, c.rig.deps.registry, role)
+			release := &heldRoleDeleteKV{role: role, held: make(chan struct{}), letGo: make(chan struct{})}
+			swapRegistryRoleHandle(t, c.rig.deps.registry, func(base bus.KeyValue) bus.KeyValue {
+				release.KeyValue, release.base = base.Legacy(), base
+				return bus.NewKeyValue(release, watchHandleFor(release, base.WatchHandle()), base.Streams())
+			})
+
+			refused := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				refused <- c.rig.subscribe(t, c.token("INFRA"), accessSession, followed(c)...)
+			}()
+			testwait.Receive(t, "the refusal to free the role", release.held)
+			if row.newer != nil {
+				c.rig.harness.sessionClock.Advance(time.Millisecond)
+				row.newer(t, c)
+				newest = storedRoleClaim(t, c.rig.deps.registry, role)
+			}
+			close(release.letGo)
+			requireStatus(t, testwait.Receive(t, "the refused registration's answer", refused), http.StatusForbidden, "the registration that asks for a project its token does not name")
+
+			after, err := c.rig.deps.registry.RoleClaimFromLeader(testwait.Context(t), role)
+			if err != nil {
+				t.Fatalf("read the role's claim: %v", err)
+			}
+			interest, _, err := c.rig.deps.registry.FromLeader(testwait.Context(t), accessSession)
+			if follows := slices.Contains(interest.Topics, lane); err != nil || follows != (row.newer != nil) {
+				t.Errorf("the session follows %v (%v); want the role's lane among them: %t", interest.Topics, err, row.newer != nil)
+			}
+			if row.newer == nil {
+				if after.HolderSessionID != "" {
+					t.Fatalf("%s still holds the role of a project its token does not name", after.HolderSessionID)
+				}
+				return
+			}
+			if after.HolderSessionID != accessSession || after.GrantID != newest.GrantID || after.HolderEpoch() != newest.HolderEpoch() || after.HandedBack {
+				t.Fatalf("the role's claim is %q's, grant %q, epoch %d, handed back %t; want it kept by %q with grant %q, epoch %d, not handed back",
+					after.HolderSessionID, after.GrantID, after.HolderEpoch(), after.HandedBack, accessSession, newest.GrantID, newest.HolderEpoch())
+			}
+		})
+	}
+}
+
+// TestARefusedRegistrationGivesNothingBackThatTheNextOneTookAway: a refused registration takes a role
+// or a topic of PRIV from the session, and finds that a newer registration with PRIV has stored its
+// entry meanwhile. As it gives back what it took, another refused registration takes PRIV out of that
+// entry, and finds nothing left to take. The session has neither the role nor the topic in the end. In
+// the control the entry keeps PRIV, and so does the session.
+func TestARefusedRegistrationGivesNothingBackThatTheNextOneTookAway(t *testing.T) {
+	t.Parallel()
+	const role = "PRIV.access-reviewer"
+	for _, row := range []struct {
+		name            string
+		claims, refused bool
+	}{
+		{"a role", true, true},
+		{"control: a role, and no other registration is refused", true, false},
+		{"a topic", false, true},
+		{"control: a topic, and no other registration is refused", false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := newPrivateAccessCase(t, 20*time.Millisecond)
+			var taking atomic.Int32
+			step := func(taken bool) {
+				switch {
+				case taken && taking.CompareAndSwap(1, 2):
+					c.storeNewerEntry(t, "INFRA", "PRIV")
+				case !taken && taking.CompareAndSwap(2, 3) && row.refused:
+					narrowStoredProjects(t, c.rig.deps.sessions, accessSession, "INFRA")
+				}
+			}
+			if !row.claims {
+				rows := &bucketWriteProbe{beforeUpdate: func(key string) {
+					if key == accessSession {
+						step(taking.Load() == 1)
+					}
+				}}
+				registry, err := store.Open(t.Context(), c.rig.harness.client.Conn, store.WithReplicas(1), store.WithBucketWrap(rows.wrap))
+				if err != nil {
+					t.Fatalf("open the listener's interest registry: %v", err)
+				}
+				t.Cleanup(registry.StopWatch)
+				c.rig.deps.registry = registry
+			}
+			c.registerForProof(t, "INFRA", "PRIV")
+			if row.claims {
+				requireStatus(t, c.rig.call(t, http.MethodPost, c.token("INFRA", "PRIV"), "/v1/roles/set", `{"session_id":"`+accessSession+`","role":"`+role+`"}`), http.StatusOK, "the claim of a private project's role")
+				swapRegistryRoleHandle(t, c.rig.deps.registry, func(base bus.KeyValue) bus.KeyValue {
+					claims := &roleWriteKV{KeyValue: base.Legacy(), base: base, role: role, before: step}
+					return bus.NewKeyValue(claims, watchHandleFor(claims, base.WatchHandle()), base.Streams())
+				})
+			}
+
+			taking.Store(1)
+			requireStatus(t, c.rig.subscribe(t, c.token("INFRA"), accessSession, c.topics("INFRA", "PRIV")...), http.StatusForbidden, "the registration that asks for a project its token does not name")
+			if taking.Load() != 3 {
+				t.Fatalf("the refused registration reached step %d, want it to take from the session and to give back", taking.Load())
+			}
+
+			interest, _, err := c.rig.deps.registry.FromLeader(testwait.Context(t), accessSession)
+			if err != nil {
+				t.Fatalf("read the session's topics: %v", err)
+			}
+			if follows := slices.Contains(interest.Topics, c.topics("PRIV")[0]); follows != !row.refused {
+				t.Errorf("the session follows %v; want the topic of PRIV among them: %t", interest.Topics, !row.refused)
+			}
+			if !row.claims {
+				return
+			}
+			claim, err := c.rig.deps.registry.RoleClaimFromLeader(testwait.Context(t), role)
+			if err != nil {
+				t.Fatalf("read the role's claim: %v", err)
+			}
+			if holds := claim.HolderSessionID == accessSession; holds != !row.refused {
+				t.Errorf("the role's claim is %q's; want it held by %s: %t", claim.HolderSessionID, accessSession, !row.refused)
+			}
+		})
+	}
+}
+
+type roleWriteKV struct {
+	natsgo.KeyValue
+	base   bus.KeyValue
+	role   string
+	before func(release bool)
+}
+
+func (kv *roleWriteKV) DeleteWithHeader(ctx context.Context, key string, revision uint64, header natsgo.Header) error {
+	if key == kv.role {
+		kv.before(true)
+	}
+	return kv.base.DeleteWithHeader(ctx, key, revision, header)
+}
+
+func (kv *roleWriteKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &roleWriteJS{KeyValue: inner, kv: kv}
+}
+
+type roleWriteJS struct {
+	jetstream.KeyValue
+	kv *roleWriteKV
+}
+
+func (j *roleWriteJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if key == j.kv.role {
+		j.kv.before(false)
+	}
+	return j.KeyValue.Update(ctx, key, value, revision)
+}
+
+func (c *accessCase) storeNewerEntry(t *testing.T, projects ...string) {
+	t.Helper()
+	sessions, ctx := c.rig.deps.sessions, testwait.Context(t)
+	entry, found, err := sessions.StoredByWriter(ctx, accessSession)
+	if err != nil || !found {
+		t.Fatalf("read the session's entry: found %t, %v", found, err)
+	}
+	entry.AdmissionToken, entry.Projects, entry.NarrowedUntil = "newer-admission", projects, 0
+	if _, _, err := sessions.PutWithin(ctx, accessSession, entry, nil); err != nil {
+		t.Fatalf("store the newer registration's entry: %v", err)
+	}
+}
+
+// removesPrivOnAnotherListener returns what a refused registration does on another listener: it takes
+// PRIV from the session's entry, and PRIV's topics from its row.
+func (c *accessCase) removesPrivOnAnotherListener(t *testing.T) func() {
+	t.Helper()
+	conn := c.rig.harness.client.Conn
+	sessions, err := session.OpenSessionRegistry(t.Context(), conn, session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the other listener's session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	registry, err := store.Open(t.Context(), conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open the other listener's interest registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	return func() {
+		narrowStoredProjects(t, sessions, accessSession, "INFRA")
+		if _, err := registry.Remove(testwait.Context(t), accessSession, c.topics("PRIV"), store.RoleReleaseAuthority{}, nil); err != nil {
+			t.Errorf("remove the private project's topic: %v", err)
+		}
+	}
+}
+
+type rowBehind struct {
+	natsgo.KeyValue
+	next *atomic.Pointer[natsgo.KeyValueEntry]
+}
+
+func (r rowBehind) Get(key string) (natsgo.KeyValueEntry, error) {
+	if behind := r.next.Swap(nil); behind != nil {
+		return *behind, nil
+	}
+	return r.KeyValue.Get(key)
+}
+
+// TestARegistrationReadsItsRowFromTheLeaderAfterItsEntry: a refused registration removes a topic
+// between the writes of a newer registration's row and of its entry, and the copy that the newer one's
+// repair reads the row from is one write behind. The newer registration stores the topic again.
+func TestARegistrationReadsItsRowFromTheLeaderAfterItsEntry(t *testing.T) {
+	t.Parallel()
+	c := newPrivateAccessCase(t, 20*time.Millisecond)
+	var next atomic.Pointer[natsgo.KeyValueEntry]
+	var bucket natsgo.KeyValue
+	rows, err := store.Open(t.Context(), c.rig.harness.client.Conn, store.WithReplicas(1), store.WithBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+		bucket = kv.Legacy()
+		return bus.NewKeyValue(rowBehind{KeyValue: bucket, next: &next}, kv.WatchHandle(), kv.Streams())
+	}))
+	if err != nil {
+		t.Fatalf("open the listener's interest registry: %v", err)
+	}
+	t.Cleanup(rows.StopWatch)
+	c.rig.deps.registry = rows
+	refuse := c.removesPrivOnAnotherListener(t)
+	arm := c.runAt(t, beforeEntryWrite, func() {
+		row, err := bucket.Get(accessSession)
+		if err != nil {
+			t.Errorf("read the newer registration's row: %v", err)
+			return
+		}
+		refuse()
+		next.Store(&row)
+	})
+	c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+	c.registerForProof(t, "INFRA", "PRIV")
+
+	arm()
+	c.rig.harness.sessionClock.Advance(time.Millisecond)
+	requireStatus(t, c.rig.call(t, http.MethodPost, c.token("INFRA", "PRIV"), "/v1/interests/subscribe",
+		consumerRegistration(accessSession, "epoch-2", c.topics("INFRA", "PRIV")...)), http.StatusOK, "the newer registration")
+	if next.Load() != nil {
+		t.Fatal("no read of the row was answered by the copy that is one write behind")
+	}
+	row, _, err := rows.FromLeader(testwait.Context(t), accessSession)
+	if err != nil {
+		t.Fatalf("read the session's row: %v", err)
+	}
+	for _, topic := range c.topics("INFRA", "PRIV") {
+		if !slices.Contains(row.Topics, topic) {
+			t.Errorf("the session's row holds %v, want %s among them", row.Topics, topic)
+		}
+	}
+}
+
+// TestARegistrationKeepsATopicThatARefusalRemovedBeforeItsEntry: another listener's refusal of a
+// session's registration takes PRIV and its topic from the session, after a newer registration with a
+// token for both found its row already stored and before it stored its entry. While the row cannot be read
+// after that, the newer one is answered 503. Sent again, it stores the topic again, and the session is
+// relayed both projects' records.
+func TestARegistrationKeepsATopicThatARefusalRemovedBeforeItsEntry(t *testing.T) {
+	t.Parallel()
+	c := newPrivateAccessCase(t, 20*time.Millisecond)
+	conn := c.rig.harness.client.Conn
+	rowReads := &knownLeaderReads{}
+	rows, err := store.Open(t.Context(), conn, store.WithReplicas(1), store.WithBucketWrap(rowReads.wrap))
+	if err != nil {
+		t.Fatalf("open the listener's interest registry: %v", err)
+	}
+	t.Cleanup(rows.StopWatch)
+	rowReads.openBucket(t, c.rig.url, bus.InterestBucket)
+	c.rig.deps.registry = rows
+	reached := false
+	refuse := c.removesPrivOnAnotherListener(t)
+	arm := c.runAt(t, beforeEntryWrite, func() {
+		reached = true
+		refuse()
+		rowReads.arm(accessSession, func(context.Context, int) error { return natsgo.ErrTimeout }, nil)
+	})
+	c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+	c.registerForProof(t, "INFRA", "PRIV")
+	c.requireNone(t)
+
+	arm()
+	c.rig.harness.sessionClock.Advance(time.Millisecond)
+	newer := func() *httptest.ResponseRecorder {
+		return c.rig.call(t, http.MethodPost, c.token("INFRA", "PRIV"), "/v1/interests/subscribe",
+			consumerRegistration(accessSession, "epoch-2", c.topics("INFRA", "PRIV")...))
+	}
+	unread := newer()
+	requireStatus(t, unread, http.StatusServiceUnavailable, "the newer registration while its row cannot be read after its entry")
+	if !strings.Contains(unread.Body.String(), "after its entry was written") {
+		t.Errorf("the answer is %s, want it to name the read of the row after the entry", unread.Body.String())
+	}
+	if !reached {
+		t.Fatal("the race never reached its point")
+	}
+	rowReads.disarm()
+	c.rig.harness.sessionClock.Advance(time.Millisecond)
+	requireStatus(t, newer(), http.StatusOK, "the newer registration, sent again")
+	c.requireStoredProjects(t, "INFRA", "PRIV")
+	relayed := []contracts.Envelope{c.record(t, "INFRA", true), c.record(t, "PRIV", true)}
+	requireFrames(t, c.standIn.receive(t, 2), relayed...)
+	c.requireNone(t)
+}
+
+// TestARegistrationThatFailedStopsNoLaterNarrowing: another person's registration fails and leaves
+// the session's record naming no principal. A registration with the session's earlier key and a token
+// for INFRA alone is then refused for a topic of PRIV, and takes PRIV from the session where the
+// entry is not of the failed registration, or that registration can no longer be under way. An entry
+// that a role claim or a gap mark stored again since the failure is still that of the registration
+// before it. Control: while the failed registration's own entry may still be of one under way, the
+// refused one takes nothing.
+func TestARegistrationThatFailedStopsNoLaterNarrowing(t *testing.T) {
+	t.Parallel()
+	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
+	claimed := func(t *testing.T, c *accessCase) {
+		requireStatus(t, c.claim(t, c.token(both...)), http.StatusOK, "the session's role claim")
+	}
+	refreshed := func(t *testing.T, c *accessCase) {
+		requireStatus(t, c.claim(t, c.token(both...)), http.StatusServiceUnavailable, "the session's role claim, refused once it stored the entry")
+	}
+	marked := func(t *testing.T, c *accessCase) {
+		if err := c.rig.deps.sessions.SetRepositoryGap(testwait.Context(t), accessSession, "gap-of-the-session", nil); err != nil {
+			t.Fatalf("mark a gap on the session's entry: %v", err)
+		}
+	}
+	for _, row := range []struct {
+		name  string
+		edge  bool
+		fails racePoint
+		again func(t *testing.T, c *accessCase)
+		past  time.Duration
+		want  []string
+	}{
+		{"its entry is stored, and it can no longer be under way", false, insteadOfRecordWrite, nil, listenerSendRequestBudget + knownRecordWriteBound(), own},
+		{"its entry is not stored, and a role claim stores the entry again", false, insteadOfEntryWrite, claimed, 0, own},
+		{"its entry is not stored, and a gap mark stores the entry again", false, insteadOfEntryWrite, marked, 0, own},
+		{"edge, its entry is not stored, and a role claim stores the entry again", true, insteadOfEntryWrite, claimed, 0, own},
+		{"control: its entry is stored, and it can still be under way", false, insteadOfRecordWrite, nil, 0, both},
+		{"control: its entry is stored and a role claim stores it again, and it can still be under way", false, insteadOfRecordWrite, refreshed, 0, both},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := &accessCase{}
+			if row.edge {
+				c.rig = newEdgeRigServing(t, both)
+			} else {
+				c = newPrivateAccessCase(t, 20*time.Millisecond)
+			}
 			reached := false
-			arm := c.runAt(t, insteadOfRecordWrite, func() { reached = true })
+			arm := c.runAt(t, row.fails, func() { reached = true })
 			proof := c.registerForProof(t, both...)
 			arm()
 			c.rig.harness.sessionClock.Advance(time.Millisecond)
 
-			requireStatus(t, c.registerAnotherPerson(t, proof, both...), http.StatusBadRequest, "the registration whose record the store refuses")
+			requireStatus(t, c.registerAnotherPerson(t, proof, both...), http.StatusBadRequest, "the registration whose write the store refuses")
 			if !reached {
-				t.Fatal("the registration never came to write its record")
+				t.Fatal("the registration never came to the write that fails")
 			}
 			c.requireStoredProjects(t, both...)
+			if row.again != nil {
+				row.again(t, c)
+			}
 			if row.past != 0 {
 				entry, err := c.rig.deps.sessions.ReadCredential(testwait.Context(t), accessSession)
 				if err != nil {

@@ -47,6 +47,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.AskBlockUnrepresentable, Code: apicode.AskBlockText},
 			apicode.Refusal{Condition: apicode.PersonPodDecision, Code: apicode.PersonPodToken},
 		),
-		RefusalForm: core.RefusalProblem,
 	}
 })

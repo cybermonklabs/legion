@@ -532,7 +532,8 @@ naming up to 50,000 tokens, each answered at its position as the scalar route an
 illustrative example, not a captured one. An active answer carries `valid_for`: the whole seconds
 a reader may act on it, counted from its own send of the introspection, at most 6, and fewer when
 the token's `exp` or the person's `not_held_until` comes sooner.
-`authority` states what the token may do; `docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md` describes it:
+`authority` states what the token may do; `docs/kubernetes/the-dispatch-identity-the-broker-can-issue.md` describes it.
+Its last member is `"member":"full"` or `"member":"limited"` where the token request carried `envoy_member=true`; this one did not:
 
 ```console
 $ printf 'token=%s' "<access token>" | curl -s -H @<(printf 'Authorization: Bearer %s' "$(cat "$DEV_BROKER_DIR/listener-token")") --data @- "$AGENT_SECRETS_URL/v1/oauth/introspect"

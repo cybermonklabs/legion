@@ -84,16 +84,8 @@ func TestAnAnswerOnAStoppedRootIsKeptForTheArchitectThePersonsTodoStarts(t *test
 			settleOwedPasses(t, rig.pool, rig.admission)
 
 			for _, row := range parkedAnswerRows(t, rig.pool, mark) {
-				switch payload := row.payload.(type) {
-				case record.ControllerNotice:
-					// The relay of the person's decision to the project's controller, whose session runs anyway.
-					if payload.Kind != record.ParkedDecisionNotice || payload.Ref != ref {
-						t.Errorf("the answer on stopped %s queued controller notice %+v; want at most the relay of %s", ownerRoot, payload, ref)
-					}
-				default:
-					t.Errorf("the answer on stopped %s queued %s row %d for %s: %+v; want no status write, start, stop or message",
-						ownerRoot, row.kind, row.id, row.issue, payload)
-				}
+				t.Errorf("the answer on stopped %s queued %s row %d for %s: %+v; want no status write, start, stop or message",
+					ownerRoot, row.kind, row.id, row.issue, row.payload)
 			}
 			after := issue(t, rig.pool, ownerRoot)
 			if after.StoppedBy != ownerRoot || after.Phase != stopped.Phase || after.Status != stopped.Status ||

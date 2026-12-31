@@ -418,9 +418,11 @@ type jsonField struct {
 	name      string
 	typ       reflect.Type
 	omitempty bool
+	exported  bool
 }
 
 func jsonFields(t reflect.Type) []jsonField {
+	exported := strings.HasPrefix(t.PkgPath(), envoyModule+"/")
 	var fields, promoted []jsonField
 	for field := range t.Fields() {
 		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
@@ -436,7 +438,7 @@ func jsonFields(t reflect.Type) []jsonField {
 			if name == "" {
 				name = strings.ToLower(field.Name)
 			}
-			fields = append(fields, jsonField{name: name, typ: field.Type, omitempty: strings.Contains(options, "omit")})
+			fields = append(fields, jsonField{name: name, typ: field.Type, omitempty: strings.Contains(options, "omit"), exported: exported})
 		}
 	}
 	for _, field := range promoted {
@@ -459,6 +461,7 @@ type goTypes struct {
 	query    url.Values
 	write    bool
 	actor    bool
+	exported bool
 	fault    func(string, ...any)
 	seen     map[string]bool
 }
@@ -571,7 +574,7 @@ func (g goTypes) compareFields(t reflect.Type, s resolvedSchema) {
 		return
 	}
 	g.seen[visit] = true
-	exported := strings.HasPrefix(t.PkgPath(), envoyModule+"/")
+	exported := strings.HasPrefix(t.PkgPath(), envoyModule+"/") || t.Name() == "" && g.exported
 	if !exported {
 		g.own(t, s, s.name == "Actor" || s.name == "ActorInput" || g.document.holdsActor(s.apiSchema, map[string]bool{}))
 	}
@@ -594,6 +597,7 @@ func (g goTypes) compareFields(t reflect.Type, s resolvedSchema) {
 				g.fault("the document does not require %s: name why it may be absent", at)
 			}
 		}
+		g.exported = field.exported || exported
 		g.compare(field.typ, property, at, field.omitempty)
 	}
 	if !g.write {

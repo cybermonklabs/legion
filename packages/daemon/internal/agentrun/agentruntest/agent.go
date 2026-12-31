@@ -23,12 +23,17 @@ const Model = "claude-scripted-1"
 // Agent is the scripted agent. ConfigDir is the directory that Claude Code keeps its conversations
 // under. Play is what the model does in the turn of a prompt, and nil answers each prompt with OK.
 // Refuse can answer a prompt with an error before the agent takes it, and nil lets it through.
+// The agent takes each message only when the channel that Hang gives is closed. Answer can answer
+// a setting, and the question for the list of the conversations, with an error.
 //
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
 	ConfigDir string
+	Model     string
 	Play      func(*Turn) Outcome
 	Refuse    func(prompt string) *acp.RequestError
+	Hang      func() <-chan struct{}
+	Answer    func() *acp.RequestError
 
 	mu       sync.Mutex
 	requests []Request
@@ -77,6 +82,11 @@ func (a *Agent) Requests() []Request {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return slices.Clone(a.requests)
+}
+
+// Gone is what the adapter answers when it lives on and Claude Code behind it has ended.
+func Gone() *acp.RequestError {
+	return &acp.RequestError{Code: -32603, Message: "Internal error: The Claude Agent session has ended. Please start a new session."}
 }
 
 // Prompts gives the texts of all prompts that the agent got, in all its runs, oldest first.
@@ -186,6 +196,16 @@ func (l *live) raw(message map[string]any) {
 	}})
 }
 
+func (l *live) options() []any {
+	if l.agent.Model == "" {
+		return nil
+	}
+	return []any{map[string]any{
+		"id": "model", "name": "Model", "type": "select", "currentValue": l.agent.Model,
+		"options": []any{map[string]any{"name": l.agent.Model, "value": l.agent.Model}},
+	}}
+}
+
 func (l *live) handle(id json.RawMessage, method string, params json.RawMessage) {
 	var asked struct {
 		Session string             `json:"sessionId"`
@@ -199,6 +219,9 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	if err := json.Unmarshal(params, &asked); err != nil {
 		l.refuse(id, &acp.RequestError{Code: -32602, Message: err.Error()})
 		return
+	}
+	if l.agent.Hang != nil {
+		<-l.agent.Hang()
 	}
 	switch method {
 	case acp.AgentMethodInitialize:
@@ -217,7 +240,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		})
 	case acp.AgentMethodSessionNew:
 		l.store = store{directory: l.agent.ConfigDir, conversation: uuid.NewString()}
-		l.reply(id, map[string]any{"sessionId": l.store.conversation})
+		l.reply(id, map[string]any{"sessionId": l.store.conversation, "configOptions": l.options()})
 	case acp.AgentMethodSessionLoad, acp.AgentMethodSessionResume:
 		kept := store{directory: l.agent.ConfigDir, conversation: asked.Session}
 		rows, err := kept.rows()
@@ -235,8 +258,21 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 				l.replay(row)
 			}
 		}
-		l.reply(id, map[string]any{})
-	case acp.AgentMethodSessionSetConfigOption:
+		l.reply(id, map[string]any{"configOptions": l.options()})
+	case acp.AgentMethodSessionSetConfigOption, acp.AgentMethodSessionList:
+		if answer := l.agent.Answer; answer != nil {
+			if refusal := answer(); refusal != nil {
+				l.refuse(id, refusal)
+				return
+			}
+		}
+		if method == acp.AgentMethodSessionList {
+			l.reply(id, map[string]any{"sessions": []any{}})
+			return
+		}
+		if options := l.options(); options != nil {
+			l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": options})
+		}
 		l.reply(id, map[string]any{"configOptions": []any{}})
 	case acp.AgentMethodSessionPrompt:
 		if refuse := l.agent.Refuse; refuse != nil {

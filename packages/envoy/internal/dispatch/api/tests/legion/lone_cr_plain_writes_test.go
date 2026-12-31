@@ -159,7 +159,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	retractionReason := func(prefix string, status int) func(t *testing.T) {
 		return func(t *testing.T) {
-			result := recorded(t, record(t, "/api/v1", resultIssue(t), nil))
+			result := recorded(t, record(t, "/api/v2", resultIssue(t), nil))
 			answered(t, retract(t, prefix, result.ID), status, "retract the result")
 			retraction, held := apitest.StoredRetraction(t, database, result.ID)
 			if !held {
@@ -170,7 +170,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	retractionRetried := func(t *testing.T) {
 		key := resultIssue(t)
-		result := recorded(t, record(t, "/api/v1", key, nil))
+		result := recorded(t, record(t, "/api/v2", key, nil))
 		answered(t, retract(t, "/api/v2", result.ID), http.StatusOK, "retract the result")
 		apitest.SeedExec(t, database, "the retraction with a raw CR in its reason",
 			`update check_result_retractions set reason = $2 where result_id = $1`, result.ID, sent)

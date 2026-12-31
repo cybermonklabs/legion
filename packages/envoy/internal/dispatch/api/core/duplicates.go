@@ -70,6 +70,8 @@ func duplicateNamesAnotherIssue(newTitle string) string {
 
 const readRollbackBound = 2 * time.Second
 
+const duplicateCutScoreBound = 500 * time.Millisecond
+
 const duplicateKeyLexemesQuery = `select array(select l.lexeme from unnest(to_tsvector('english', search_text($1 || '-0'))) l)`
 
 func duplicateKeyLexemes(ctx context.Context, q Queryer, project string) (map[string]bool, error) {
@@ -380,7 +382,7 @@ func (s *Server) readDuplicateCandidates(
 		return nil, fmt.Errorf("read what the creator may read: %w", err)
 	}
 	stage = NearCopyStageTerms
-	picked, err := s.PickRelatedTerms(ctx, tx, project, duplicateGateText(title, spec), title, relatedExclusion{}, who, viewer, priceUnheldTerms)
+	picked, err := s.PickRelatedTerms(ctx, tx, project, duplicateGateText(title, spec), title, relatedExclusion{}, viewer, priceUnheldTerms)
 	if err != nil {
 		return nil, err
 	}
@@ -395,19 +397,33 @@ func (s *Server) readDuplicateCandidates(
 		ancestors = []string{}
 	}
 	seen, sees := refs.VisibilityArg(who), access.VisibilityArgument(viewer)
-	if len(lexemes) < duplicateMinTerms || picked.TextLexemes <= duplicateMinTerms {
-		rows, err := tx.Query(ctx, duplicateEqualLexemesQuery,
+	scores := len(lexemes) >= duplicateMinTerms && picked.TextLexemes > duplicateMinTerms
+	if picked.Cut || !scores {
+		equal, err := queryDuplicateCandidates(ctx, tx, duplicateEqualLexemesQuery,
 			project, title, storedMarkdown(spec), ancestors, seen, sees)
-		if err != nil {
-			return nil, err
+		if err != nil || !scores || len(equal) > 0 {
+			return equal, err
 		}
-		return scanDuplicateCandidates(rows)
 	}
 	if _, err := tx.Exec(ctx, duplicateScorePlanSetting); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, duplicateScoreQuery,
-		project, lexemes, weights, ancestors, nearCopyDecimal(floor), title, seen, sees)
+	arguments := []any{project, lexemes, weights, ancestors, nearCopyDecimal(floor), title, seen, sees}
+	if !picked.Cut {
+		return queryDuplicateCandidates(ctx, tx, duplicateScoreQuery, arguments...)
+	}
+	_, err = readWithin(ctx, tx, duplicateCutScoreBound, func(tx pgx.Tx) (err error) {
+		candidates, err = queryDuplicateCandidates(ctx, tx, duplicateScoreQuery, arguments...)
+		return err
+	})
+	for index := range candidates {
+		candidates[index].Refused = false
+	}
+	return candidates, err
+}
+
+func queryDuplicateCandidates(ctx context.Context, q Queryer, statement string, arguments ...any) ([]scoredDuplicate, error) {
+	rows, err := q.Query(ctx, statement, arguments...)
 	if err != nil {
 		return nil, err
 	}

@@ -45,6 +45,10 @@
 // ParseStoredHeaderBlock, CheckStoredHeaderBlock, CheckOwnerEndKey and CheckOperatorEndKey a block
 // as a stream stores it (bus.Client.StoredHeaderBlock reads one whole), since nats.go's decoder
 // stops at a block's first empty line, past which nats-server appends a direct get's headers.
+//
+// It also holds GET /v1/sessions's query (SessionsQuery), which a client sends with
+// SessionsQuery.Values and the listener reads with ParseSessionsRawQuery, and reads the total of an
+// answer to a request with a limit from its header (SessionsTotal).
 package listenerwire
 
 import (

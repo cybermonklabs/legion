@@ -240,11 +240,45 @@ type window struct {
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
 // repeated sends under a non-empty id on the same topic store one copy (StoredMsgID).
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
-	return w.answered(w.send(item.Topic, item, StoredMsgID(item), nil))
+	return w.stored(w.send(item.Topic, item, StoredMsgID(item), nil))
 }
 
 func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *KeptCopyIdentity) <-chan error {
-	return w.answered(w.send(subject, item, msgID, identity))
+	sent, refusal := w.send(subject, item, msgID, identity)
+	if refusal != nil || identity == nil {
+		return w.stored(sent, refusal)
+	}
+	return w.answered(func() error { return w.keep(subject, item, *identity, sent) }, nil)
+}
+
+func (w *window) keep(subject string, item contracts.Envelope, identity KeptCopyIdentity, sent sendOutcome) error {
+	_, err := StoreKeptCopy(identity, func(next KeptCopyIdentity) (StoredAck, error) {
+		if next != identity {
+			var refusal error
+			if sent, refusal = w.send(subject, item, next.LogicalID(), &next); refusal != nil {
+				return StoredAck{}, refusal
+			}
+		}
+		return sent()
+	}, func(seq uint64) (bool, error) {
+		ctx, cancel := w.client.windowTime().WithTimeout(context.Background(), publishAcknowledgementTimeout)
+		defer cancel()
+		held, err := w.client.keptCopyStands(ctx, identity.Role, seq)
+		if err != nil {
+			return false, fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)
+		}
+		return held, nil
+	})
+	return err
+}
+
+type sendOutcome func() (StoredAck, error)
+
+func (w *window) stored(sent sendOutcome, refusal error) <-chan error {
+	return w.answered(func() error {
+		_, err := sent()
+		return err
+	}, refusal)
 }
 
 // Stop ends the window: every send asked after it is refused with ErrUnsent wrapping
@@ -307,7 +341,7 @@ func unsentBy(cause error) error {
 	return fmt.Errorf("%w: %w", ErrUnsent, cause)
 }
 
-func (w *window) send(subject string, item contracts.Envelope, msgID string, identity *KeptCopyIdentity) (func() error, error) {
+func (w *window) send(subject string, item contracts.Envelope, msgID string, identity *KeptCopyIdentity) (sendOutcome, error) {
 	msg, err := w.sendMessage(subject, item, msgID, identity)
 	if err != nil {
 		return nil, err
@@ -349,7 +383,7 @@ func (w *window) sendMessage(subject string, item contracts.Envelope, msgID stri
 	return msg, nil
 }
 
-func (w *window) writeMessage(msg *nats.Msg) (func() error, error) {
+func (w *window) writeMessage(msg *nats.Msg) (sendOutcome, error) {
 	written, err := w.admit()
 	if err != nil {
 		return nil, unsentBy(err)
@@ -502,14 +536,18 @@ func windowHeader() nats.Header {
 	return nats.Header{nats.ExpectedStreamHdr: []string{Stream}}
 }
 
-func (w *window) sendJetStream(msg *nats.Msg) (func() error, error) {
+func (w *window) sendJetStream(msg *nats.Msg) (sendOutcome, error) {
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()
 	future, err := w.js.PublishMsgAsync(msg)
 	if err != nil {
-		return w.publishFailed(err, msg)
+		answer, refusal := w.publishFailed(err, msg)
+		if refusal != nil {
+			return nil, refusal
+		}
+		return func() (StoredAck, error) { return StoredAck{}, answer() }, nil
 	}
-	return func() error { return w.acknowledged(future, msg.Subject, sentAt, signal) }, nil
+	return func() (StoredAck, error) { return w.acknowledged(future, msg.Subject, sentAt, signal) }, nil
 }
 
 const requestReplies = 4
@@ -812,7 +850,7 @@ func (w *window) probeFlush(timeout time.Duration) error {
 
 var expectedStreamMismatch = &nats.APIError{ErrorCode: 10060}
 
-func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt time.Time, signal <-chan struct{}) error {
+func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt time.Time, signal <-chan struct{}) (StoredAck, error) {
 	var expired <-chan struct{}
 	if w.client.customAcknowledgementClock() {
 		ctx, cancel := w.client.publishAcknowledgementClock.WithTimeout(context.Background(), publishAcknowledgementTimeout)
@@ -835,27 +873,29 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 		}
 		return streamFull(err)
 	}
+	stored := func(ack *nats.PubAck) (StoredAck, error) {
+		w.client.observeAcknowledgedSend(time.Since(sentAt))
+		return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate}, nil
+	}
 	for {
 		select {
-		case <-ok:
-			w.client.observeAcknowledgedSend(time.Since(sentAt))
-			return nil
+		case ack := <-ok:
+			return stored(ack)
 		case err := <-failed:
-			return failure(err)
+			return StoredAck{}, failure(err)
 		case <-expired:
 			select {
-			case <-ok:
-				w.client.observeAcknowledgedSend(time.Since(sentAt))
-				return nil
+			case ack := <-ok:
+				return stored(ack)
 			case err := <-failed:
-				return failure(err)
+				return StoredAck{}, failure(err)
 			default:
-				return failure(nats.ErrAsyncPublishTimeout)
+				return StoredAck{}, failure(nats.ErrAsyncPublishTimeout)
 			}
 		case <-signal:
 			signal = w.client.refusalSignal()
 			if denied := w.client.deniedPublish(topic, sentAt); denied != nil {
-				return denied
+				return StoredAck{}, denied
 			}
 		}
 	}

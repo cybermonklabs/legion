@@ -435,7 +435,8 @@ Each try logs `listener state bucket missing, and this process makes no store; r
 
 - `503 {"status":"waiting","missing_buckets":[…]}`:
   While the start waits for a required copied bucket that a read found missing (`envoy_interests`, `envoy_roles`, `envoy_sessions`, and `envoy_ci_state` beside the GitHub webhook route; never `envoy_known_sessions`, which no start waits for).
-  No listener creates a bucket it copies, so the pod stays here, up, until the operator creates the bucket (`envoy-infra buckets create`, named in `error`); the same process then continues its start.
+  The pod stays up until the operator creates the missing bucket with `envoy-infra buckets create`, as named in `error`.
+  The same process then continues its start.
   Every `/v1` route answers `503` meanwhile, and so does every webhook route, except while the start waits again because the interest or session registry's open found its bucket deleted after the first wait: the webhook routes are open by then (`openExisting`).
   With `ENVOY_GITHUB_CI_COPIES=on` they open only after the interest copy's warm-up, so a wait again at the interest registry's open keeps them shut.
   A wait again at the CI store's open, which comes before the webhook routes open, keeps them shut.
@@ -460,6 +461,7 @@ Each try logs `listener state bucket missing, and this process makes no store; r
   A running pod, active or standby, whose check found a copied bucket missing while every other check that can answer `503` passes: the checks of a cache whose bucket is missing are skipped, so its stopped watcher answers this and not `503`.
   The body carries `status`, the repair in `error` and the buckets in `missing_buckets`, beside the `oidc` and `google` every answer carries: no `role` and no other report.
   The pod stays in service for the routes that need no missing bucket, and a write to a missing bucket answers `503`, except for `envoy_known_sessions`: its store writes nothing (`session.KnownSessions.RecordWithin`), a registration is answered `200` with a warning that its principal is not recorded or, where its token leaves out a private project of the session's entry, `503` until two hours after the entry's `updated_at`, and every claim is refused its handover while the bucket is missing (`knownBucketNotOpenWarning`).
+  Without that bucket a session's entry alone says who may change the session: a broker token whose principal and key the entry does not name is answered `503` with `Retry-After: 1` for a registration, a role claim, a deletion or an unsubscribe, a registration only until the same two hours have passed (`entryRule`).
 
 - `503 {"status":"unhealthy",…}`:
   A NATS flush failed (`nats unavailable`), the role lane's subscription is not valid (`role lane subscription inactive`), a cache watcher stopped;

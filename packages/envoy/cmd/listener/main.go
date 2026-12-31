@@ -906,7 +906,7 @@ func main() {
 	registerListGauges(met, &v1Deps)
 	brokerTokenAuth.registerGauges(met)
 	missing := &missingBuckets{}
-	met.NewGaugeFunc("envoy_kv_buckets_missing", "Copied KV buckets the listener last found missing; no listener creates one", func() int64 { return int64(missing.count()) })
+	met.NewGaugeFunc("envoy_kv_buckets_missing", "Operator-managed KV buckets the listener last found missing", func() int64 { return int64(missing.count()) })
 
 	mux := http.NewServeMux()
 
@@ -1302,6 +1302,7 @@ func main() {
 		consumerHold:           consumerCopyHold,
 		deferredUnplaceable:    newUnplaceableDeferrals(max(unplaceableRetryWindow, consumerCopyHold)),
 		roleKeepDrains:         newRoleKeepGuards(),
+		privateProjects:        walkedPrivateProjects(cfg, private),
 		followedWakes:          &followedWakeMemo{},
 		undecided:              newUndecidedMessages(copiesRead),
 		reports:                reports,
@@ -1371,7 +1372,7 @@ func main() {
 		repositories = newEdgeRepositories(brokerConfig.BrokerURL, brokerConfig.account(), cfg.EdgeProjects, newEdgeWithheldCounter(met), logger)
 		repositories.renames = renames
 		relays.repositories = repositories
-		sockets.repositories, sockets.laneRefused = repositories, laneRefused
+		sockets.repositories, sockets.entries, sockets.laneRefused = repositories, relays.entries, laneRefused
 		repositories.refresh(context.Background())
 	}
 
@@ -1507,10 +1508,17 @@ func main() {
 		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),
 		func(ctx context.Context) { delivery.recheckHeldRows(ctx, registry, sessions) }))
 	if mergeStateReady != nil {
-		go mergeStateReady.open(passesCtx, mergeState, func(ctx context.Context) error {
-			return mergestate.Open(ctx, client, cfg.NATSReplicas)
-		}, logger.Slog())
-		kvLoopsDone = append(kvLoopsDone, mergeStateReady.opened)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			mergeStateReady.open(passesCtx, mergeState, func(ctx context.Context) error {
+				return mergestate.Open(ctx, client, cfg.NATSReplicas)
+			}, logger.Slog())
+			if mergeStateReady.listener.Load() != nil {
+				mergeState.WatchPushes(passesCtx, client)
+			}
+		}()
+		kvLoopsDone = append(kvLoopsDone, done)
 		loops.mergeState = mergeStateReady
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)

@@ -383,7 +383,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}},
 		{"api", "the delivery settings save and its GitHub access check and workflow reads", "api", func(t *testing.T) {
 			before := workflowReads.Load()
-			call(t, http.MethodPut, "/api/v1/settings/delivery", `{"deploy_repo":"acme/deploy",
+			call(t, http.MethodPut, "/api/v2/settings/delivery", `{"deploy_repo":"acme/deploy",
 				"deploy_workflow_path":".github/workflows/deploy.yaml","pr_checks_workflow_path":".github/workflows/pr.yaml",
 				"production_job_names":["production"],"population_authors":["octocat"]}`, http.StatusOK)
 			if read := workflowReads.Load() - before; read != 2 {
@@ -410,7 +410,18 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if err != nil || loop == nil {
 				t.Fatalf("build the merge-state loop: %v, %v", loop, err)
 			}
-			loop.Pass(t.Context())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			asked := sentTo("/graphql")
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				loop.Run(ctx)
+			}()
+			testwait.Eventually(t, "the merge-state loop to read the record's pull request", func() bool { return sentTo("/graphql") > asked })
+			settle(t)
+			cancel()
+			testwait.Receive(t, "the merge-state loop to stop", ended)
 		}},
 		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Sweep)", "merge_window", func(t *testing.T) {
 			_, _ = window.Sweep(t.Context(), true)
@@ -461,7 +472,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			architectureLeases := leases(t, "architecture import")
 			leasedPass(t, "the architecture import", func(ctx context.Context, record githubreads.Recorder) {
 				importer.GitHubReads = record
-				architecture.Run(ctx, importer, architectureLeases, true, 0)
+				architecture.RunFromStart(ctx, importer, architectureLeases, 0)
 			})
 		}},
 		{"architecture_push", "the architecture import a push of the source's branch starts (architecture.Importer.Pushed)", "architecture_import", func(t *testing.T) {

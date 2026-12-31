@@ -319,8 +319,36 @@ jobs:
     permissions:
       actions: read
       packages: write
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      envoy: ${{ steps.publish.outputs.envoy }}
+      merge_window: ${{ steps.publish.outputs.merge_window }}
     steps:
+      - name: Read the source commit selected by the main workflow
+        id: source
+        shell: bash
+        env:
+          BUILD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          BUILD_TITLE: ${{ github.event.workflow_run.display_title }}
+          BUILD_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          title_pattern='^(Test|Dispatch) images · ([0-9a-f]{40})( · .*)?$'
+          if [[ $BUILD_BRANCH != main || ! $BUILD_TITLE =~ $title_pattern ]]; then
+            echo "::error::The build run does not identify a test image source selected on main."
+            exit 1
+          fi
+          images=all
+          if [[ ${BASH_REMATCH[1]} == Dispatch ]]; then
+            images=dispatch
+          fi
+          printf 'commit=%s\nimages=%s\n' "${BASH_REMATCH[2]}" "$images" >> "$GITHUB_OUTPUT"
+          printf "[Image build](%s) selected \`%s\`.\n\n" "$BUILD_URL" "${BASH_REMATCH[2]}" >> "$GITHUB_STEP_SUMMARY"
+          target_pattern=' · checked against (legion-v[0-9]+\.[0-9]+\.[0-9]+)$'
+          if [[ $images == all && $BUILD_TITLE =~ $target_pattern ]]; then
+            printf "The daemon rollback check ran against \`%s\`, the release that the build's \`rollback_target\` names.\n\n" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Require the build run's daemon rollback check
+        if: steps.source.outputs.images != 'dispatch'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -331,31 +359,17 @@ jobs:
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/attempts/$BUILD_ATTEMPT/jobs" |
             jq -e '[.[].jobs[] | select(.name == "daemon_rollback")] |
                    length == 1 and .[0].conclusion == "success"' >/dev/null
-      - name: Read the source commit selected by the main workflow
-        id: source
-        shell: bash
-        env:
-          BUILD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-          BUILD_TITLE: ${{ github.event.workflow_run.display_title }}
-          BUILD_URL: ${{ github.event.workflow_run.html_url }}
-        run: |
-          title_pattern='^Test images · ([0-9a-f]{40})( · .*)?$'
-          if [[ $BUILD_BRANCH != main || ! $BUILD_TITLE =~ $title_pattern ]]; then
-            echo "::error::The build run does not identify a test image source selected on main."
-            exit 1
-          fi
-          printf 'commit=%s\n' "${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
-          printf "[Image build](%s) selected \`%s\`.\n\n" "$BUILD_URL" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
-          target_pattern=' · checked against (legion-v[0-9]+\.[0-9]+\.[0-9]+)$'
-          if [[ $BUILD_TITLE =~ $target_pattern ]]; then
-            printf "The daemon rollback check ran against \`%s\`, the release that the build's \`rollback_target\` names.\n\n" "${BASH_REMATCH[1]}" >> "$GITHUB_STEP_SUMMARY"
-          fi
       - name: Determine which optional images the selected commit defines
         id: recipes
         shell: bash
         env:
           RELEASE_SHA: ${{ steps.source.outputs.commit }}
+          IMAGES: ${{ steps.source.outputs.images }}
         run: |
+          if [[ $IMAGES == dispatch ]]; then
+            printf 'postgres=false\nloadtest=false\ndist=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # Read only Git object metadata from this public repository, without a token.
           recipe_required() {
             local tree=$RELEASE_SHA component metadata entry kind
@@ -411,9 +425,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Publish only commit-tagged test images
+        id: publish
         shell: bash
         env:
           RELEASE_SHA: ${{ steps.source.outputs.commit }}
+          IMAGES: ${{ steps.source.outputs.images }}
           POSTGRES_REQUIRED: ${{ steps.recipes.outputs.postgres }}
           LOADTEST_REQUIRED: ${{ steps.recipes.outputs.loadtest }}
           DIST_REQUIRED: ${{ steps.recipes.outputs.dist }}
@@ -444,7 +460,7 @@ jobs:
           }
           staging=$(mktemp -d "$RUNNER_TEMP/checked-images.XXXXXXXX")
           trap 'rm -rf -- "$staging"' EXIT
-          declare -A archive_digests=() archive_sources=()
+          declare -A archive_digests=() archive_sources=() index_digests=()
           stage_archive() {
             local archive=$1 index=$2
             shift 2
@@ -493,6 +509,7 @@ jobs:
             sum=$(printf '%s' "$manifest" | sha256sum)
             docker buildx imagetools create --tag "$image:$tag" --annotation "$annotation" "${refs[@]}"
             record "$image" "$tag" "sha256:${sum%% *}"
+            index_digests[$archive]="sha256:${sum%% *}"
           }
 
           worker_archive=worker-oci/worker.oci.tar
@@ -503,16 +520,21 @@ jobs:
             [envoy-merge-window]=merge-window-image-oci
             [envoy-intake-receiver]=intake-receiver-image-oci
           )
-          native_images=(envoy)
+          native_images=(envoy envoy-merge-window)
           case "$LOADTEST_REQUIRED" in
             true) native_images+=(loadtest) ;;
             false) ;;
             *) echo "::error::Loadtest recipe applicability was not determined."; exit 1 ;;
           esac
-          native_images+=(envoy-merge-window envoy-intake-receiver)
-
-          stage_archive "$worker_archive" index.json --dest-oci-accept-uncompressed-layers
-          stage_archive "$nats_archive" ./index.json --dest-oci-accept-uncompressed-layers
+          case "$IMAGES" in
+            all)
+              native_images+=(envoy-intake-receiver)
+              stage_archive "$worker_archive" index.json --dest-oci-accept-uncompressed-layers
+              stage_archive "$nats_archive" ./index.json --dest-oci-accept-uncompressed-layers
+              ;;
+            dispatch) ;;
+            *) echo "::error::The set of images was not determined."; exit 1 ;;
+          esac
 
           postgres_archive=postgres-fixture-oci/postgres-fixture.oci.tar
           case "$POSTGRES_REQUIRED" in
@@ -554,15 +576,54 @@ jobs:
 
           tag="test-$RELEASE_SHA"
           registry="ghcr.io/$GITHUB_REPOSITORY"
-          publish_archive "$registry-worker" "$tag" "$worker_archive"
+          if [[ $IMAGES == all ]]; then
+            publish_archive "$registry-worker" "$tag" "$worker_archive"
+          fi
           if [[ $DIST_REQUIRED == true ]]; then
             publish_archive "$registry-dist" "$tag" "$dist_archive"
           fi
           for image in "${native_images[@]}"; do
             publish_index "$registry/$image" "$tag" "${native_artifacts[$image]}" "$image"
           done
-          publish_archive "$registry/ci" "$tag" "$nats_archive"
+          printf 'envoy=%s\nmerge_window=%s\n' "${index_digests[envoy]}" "${index_digests[envoy-merge-window]}" >> "$GITHUB_OUTPUT"
+          if [[ $IMAGES == all ]]; then
+            publish_archive "$registry/ci" "$tag" "$nats_archive"
+          fi
           # NATS already uses ci:test-<commit>, so the fixture needs its own package.
           if [[ $POSTGRES_REQUIRED == true ]]; then
             publish_archive "$registry/postgres-fixture" "$tag" "$postgres_archive"
           fi
+
+  sign_test_images:
+    needs: publish_test_images
+    if: >-
+      always() && !cancelled() && needs.publish_test_images.result == 'success' &&
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.path == '.github/workflows/release.yaml' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.event == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    cache-mode: none
+    permissions:
+      attestations: write
+      id-token: write
+    env:
+      STATEMENT: >-
+        {"source": {"repository": "${{ github.repository }}", "commit": "${{ needs.publish_test_images.outputs.commit }}"},
+        "build": "${{ github.event.workflow_run.html_url }}"}
+    steps:
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/envoy
+          subject-digest: ${{ needs.publish_test_images.outputs.envoy }}
+          predicate-type: https://github.com/${{ github.repository }}/test-image/v1
+          predicate: ${{ env.STATEMENT }}
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/envoy-merge-window
+          subject-digest: ${{ needs.publish_test_images.outputs.merge_window }}
+          predicate-type: https://github.com/${{ github.repository }}/test-image/v1
+          predicate: ${{ env.STATEMENT }}

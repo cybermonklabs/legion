@@ -18,5 +18,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: (&Server{Server: s}).getIssueWorkflow, Resource: "workflow", Kind: core.KindSingletonForAPI,
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: IssueWorkflowRead{}},
 		NoCommand: "program-only:task-workflow",
+		Refusals:  core.StoredVersionRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal)...),
 	}
 })

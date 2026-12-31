@@ -88,7 +88,7 @@ type RouteDecl struct {
 
 	Successor Successor
 
-	TestHook bool
+	TestHook TestHookMark
 
 	WriteClass writeScope
 

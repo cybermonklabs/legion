@@ -1,0 +1,14 @@
+# nats-session-path-member-without-dispatch-is-full: a person is a full member on a deployment that has no Dispatch to ask.
+# package: ./internal/cipher/oauth/
+# must fail: TestTheRightsSayWhoIsLimited/no-dispatch
+--- a/packages/envoy/internal/cipher/oauth/member_word.go
++++ b/packages/envoy/internal/cipher/oauth/member_word.go
+@@ -28,7 +28,7 @@
+ 	case decided.Person == "":
+ 		return string(rights.MemberFull), nil
+ 	case p.exchange.Member == nil:
+-		return "", nil
++		return string(rights.MemberFull), nil
+ 	}
+ 	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
+ 	member, err := p.exchange.Member(read, decided.Person)

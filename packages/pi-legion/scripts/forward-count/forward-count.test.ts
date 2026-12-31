@@ -272,7 +272,7 @@ describe("collect and resolve with local readers", () => {
             },
           ],
         });
-      case "/api/v1/handoffs/handoff-1":
+      case "/api/v2/handoffs/handoff-1":
         return Response.json({ body: JSON.stringify({ head: SHA1 }) });
     }
     return undefined;

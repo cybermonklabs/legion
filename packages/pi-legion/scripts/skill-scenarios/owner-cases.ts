@@ -19,6 +19,7 @@ import {
 } from "./owner-cases-contracts";
 import { hasJoinedSteps, storedPlanRefusal } from "./plan-refusal";
 import type { StoredText } from "./plan-tasks";
+import { readsPlans } from "./recorded-plans";
 import { OWNER_CASES, runFields } from "./run-names/run-names";
 import {
   APPROVAL_PATHS,
@@ -266,7 +267,7 @@ export function caseRecords(reads: readonly CapturedRead[]): CaseRecords {
       parsed(first(`/api/v1/artifacts/${id}/text`), DocumentText, "document text")?.markdown,
     plansReads: (project) =>
       answered
-        .filter((read) => routeOf(read.path) === `/api/v1/projects/${project}/plans`)
+        .filter((read) => readsPlans(read.path, project))
         .map((read) => ({ path: read.path, body: "body" in read ? read.body : undefined })),
   };
 }
@@ -424,7 +425,9 @@ function planned(evidence: PlannedWrites) {
       continue;
     }
     if (later || write.method !== "POST") continue;
-    const issue = /^\/api\/v1\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)\/artifacts$/.exec(write.path)?.[1];
+    const issue = /^\/api\/v[12]\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)\/artifacts$/.exec(
+      write.path
+    )?.[1];
     if (issue === undefined || !evidence.case.plans.includes(issue)) continue;
     const upload = uploadOf(write.body);
     if (upload !== undefined)

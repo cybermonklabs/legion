@@ -1190,6 +1190,7 @@ func (b editBatch) outcome(applied int) (EditOutcome, pmdoc.ValidDocument, error
 		Unchanged:      b.unchanged,
 		Token:          after,
 		AddedAskBlocks: addedAskBlocks(b.beforeTree, b.tree),
+		reworded:       rewordedAskBlocks(b.beforeTree, b.tree),
 	}, valid, nil
 }
 

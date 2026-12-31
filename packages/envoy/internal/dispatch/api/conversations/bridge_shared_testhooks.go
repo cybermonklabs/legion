@@ -39,7 +39,7 @@ func CommentBodyV2RevisionForTest(v *commentBodyV2) *int { return &v.revision }
 
 const CommentListCacheBytesForTest = CommentListCacheBytes
 
-type CommentThreadFollowerForTest = commentThreadFollower
+type CommentThreadFollowerForTest = CommentThreadFollower
 
 type CommentThreadFollowersForTest = commentThreadFollowers
 

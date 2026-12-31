@@ -222,7 +222,7 @@ func TestRepositoryScopedLiveChecksUseTheirOwnDeploy(t *testing.T) {
 		apitest.CiCheckBlock("live", `ci_repo="acme/legion" when="after_merge" subject="production"`))
 	deploy := func(repo, program, commit string) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/deploys", map[string]any{
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/deploys", map[string]any{
 			"repo": repo, "program": program, "commit": commit,
 		}, "alice")
 		if response.Code != http.StatusCreated {

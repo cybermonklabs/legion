@@ -267,37 +267,61 @@ func TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder(t *testing.T) {
 // it however often the outbox retries: the role's next holder is handed the message once.
 func TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce(t *testing.T) {
 	t.Parallel()
-	rig := newRoleRig(t)
 	const role = "kept-retried"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	publisher := lostKeepAck(rig.client)
-	outbox := holding(t, rig.publisherOn(publisher))
+	for _, row := range []struct {
+		name  string
+		keyed bool
+		held  string
+	}{
+		{name: "nothing holds the copy's id"},
+		{name: "a copy without coordinates holds its keyed id", keyed: true, held: envoybustest.KeptRoleSubject(role)},
+		{name: "a message on another subject holds its id", held: contracts.LegacyAgentSubject("ses_elsewhere")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleRig(t)
+			if row.keyed {
+				rig.client = keyedClient(t, rig.url)
+			}
+			rig.silent(t, contracts.RoleTopicPrefix+role)
+			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+			held := uint64(0)
+			if row.held != "" {
+				held = holdKeptID(t, rig.client, row.held, keptItem(role, fmt.Sprint(event.ID)), row.keyed)
+			}
+			publisher := lostKeepAck(rig.client)
+			outbox := holding(t, rig.publisherOn(publisher))
 
-	outbox.scan(context.Background(), unfenced{})
+			outbox.scan(context.Background(), unfenced{})
 
-	if publishedAt(t, rig.database, event.ID) != nil {
-		t.Fatal("the event whose keep was never acknowledged was published")
-	}
-	attempts, failure, destinations := eventState(t, rig.database, event.ID)
-	if attempts != 1 || failure == nil || !strings.Contains(*failure, `publish route "role:`+role+`"`) ||
-		strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) {
-		t.Fatalf("attempt_count %d, publish_error %v, published_destinations %v: want the keep backed off and unrecorded",
-			attempts, failure, destinations)
-	}
-	dueNow(t, rig.database, event.ID)
+			if publishedAt(t, rig.database, event.ID) != nil {
+				t.Fatal("the event whose keep was never acknowledged was published")
+			}
+			attempts, failure, destinations := eventState(t, rig.database, event.ID)
+			if attempts != 1 || failure == nil || !strings.Contains(*failure, `publish route "role:`+role+`"`) ||
+				strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) {
+				t.Fatalf("attempt_count %d, publish_error %v, published_destinations %v: want the keep backed off and unrecorded",
+					attempts, failure, destinations)
+			}
+			dueNow(t, rig.database, event.ID)
 
-	outbox.scan(context.Background(), unfenced{})
+			outbox.scan(context.Background(), unfenced{})
 
-	if publishedAt(t, rig.database, event.ID) == nil {
-		_, failure, _ := eventState(t, rig.database, event.ID)
-		t.Fatalf("the retry of the kept event did not publish it: publish_error %v", failure)
-	}
-	if got := publisher.keeps.Load(); got != 2 {
-		t.Fatalf("the outbox made %d kept publishes, want the first and its retry", got)
-	}
-	if kept := keptCopies(t, rig.client, role); len(kept) != 1 {
-		t.Fatalf("role %s's kept lane holds %d copies after the retry, want one", role, len(kept))
+			if publishedAt(t, rig.database, event.ID) == nil {
+				_, failure, _ := eventState(t, rig.database, event.ID)
+				t.Fatalf("the retry of the kept event did not publish it: publish_error %v", failure)
+			}
+			if got := publisher.keeps.Load(); got != 2 {
+				t.Fatalf("the outbox made %d kept publishes, want the first and its retry", got)
+			}
+			lane := slices.DeleteFunc(keptLane(t, rig.client, role), func(stored envoybustest.StoredMessage) bool { return stored.Sequence <= held })
+			if len(lane) != 1 {
+				t.Fatalf("role %s's kept lane holds %d copies of the outbox's after the retry, want one", role, len(lane))
+			}
+			if _, after, known := envoybustest.ValidatedKeptAttempt(lane[0], envelopeOf(t, lane[0]), role); !known || after != held {
+				t.Fatalf("the copy at %d follows %d (%t), want it to follow %d", lane[0].Sequence, after, known, held)
+			}
+		})
 	}
 }
 

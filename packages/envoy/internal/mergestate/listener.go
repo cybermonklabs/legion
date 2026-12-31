@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -54,6 +55,7 @@ type Listener struct {
 	Now         func() time.Time
 	scanned     sync.Map
 	retired     map[PullRequest]bool
+	pushes      atomic.Pointer[pushIndex]
 }
 
 const (
@@ -140,7 +142,12 @@ func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 }
 
 func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) error {
-	recs, err := records(ctx, l.Bucket, RepositoryKeys(owner, repo), l.log())
+	filter := RepositoryKeys(owner, repo)
+	index := l.pushes.Load()
+	if pulls, caughtUp := index.pulls(ctx, filter, branch); caughtUp && l.pushes.Load() == index {
+		return l.oweEach(pulls)
+	}
+	recs, err := records(ctx, l.Bucket, filter, l.log())
 	if err != nil {
 		return err
 	}

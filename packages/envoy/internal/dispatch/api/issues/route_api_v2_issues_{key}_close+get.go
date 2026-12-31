@@ -36,8 +36,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: (&Server{Server: s}).readIssueClose, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: issueCloseState{}},
 		NoCommand: "program-only:verified-close",
-		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
-			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged}),
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
+			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged})...),
 	}
 })
 

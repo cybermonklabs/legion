@@ -1,0 +1,18 @@
+# nats-hub-file-after-the-chart: the chart does not wait for the object of the file, so a server can restart before its file exists.
+# package: ./infra/gcp/
+# must fail: TestHubFileWithAccountsStandsInAConfigMapOfItsOwn
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -196,11 +196,9 @@
+ 		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{policy}))
+ 	}
+ 	if s.fileConfigMap != "" {
+-		file, err := newClusteredHubFile(ctx, comp, kubeconfig, s)
+-		if err != nil {
++		if _, err := newClusteredHubFile(ctx, comp, kubeconfig, s); err != nil {
+ 			return err
+ 		}
+-		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{file}))
+ 	}
+ 	chart, err := newClusteredHubChart(ctx, s, clusteredHubChartValues(s), chartOpts...)
+ 	if err != nil {

@@ -52,7 +52,6 @@ type Reconcile struct {
 	branches          *Branches
 	prCloses          PullRequestCloses
 	ciRepair          *cievents.RepairStep
-	atStart           bool
 	interval          time.Duration
 	ciResults         *CIResultsRepair
 	PassTimeout       time.Duration
@@ -131,21 +130,10 @@ func (r *Reconcile) logger() *slog.Logger {
 	return slog.Default()
 }
 
-// FirstPassAtStart makes Run run one pass as it starts, before its jittered ticks, for an
-// end-to-end test that must see a pass inside its window (DISPATCH_TEST_RECONCILE_AT_START, in
-// dispatchd-test). The pass takes the lease for the period its start falls in, as any tick's does:
-// a bucket of duty.LeasePeriod of the tick interval, aligned to the epoch. The first jittered tick
-// comes within one tick interval of the start, so it can land in that bucket and find it served.
-// A deployment never sets it: the jitter is what keeps a restart from stampeding GitHub.
-func (r *Reconcile) FirstPassAtStart() *Reconcile {
-	r.atStart = true
-	return r
-}
-
-// TickEvery makes Run tick on interval rather than ReconcileInterval, for an end-to-end test
-// whose window is seconds rather than minutes (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, in
-// dispatchd-test). A non-positive interval leaves the default in place. A deployment never sets
-// it.
+// TickEvery makes Run tick on interval rather than ReconcileInterval. A non-positive interval
+// leaves the default in place. cmd/dispatch calls it at each start: with zero in a deployment, and
+// in dispatchd-test with DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, for an end-to-end test whose
+// window is seconds rather than minutes.
 func (r *Reconcile) TickEvery(interval time.Duration) *Reconcile {
 	r.interval = interval
 	return r
@@ -181,9 +169,6 @@ func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 		slog.Info("dispatch delivery: no GitHub App key — the reconcile is idle")
 	case !r.HasApp():
 		slog.Info("dispatch delivery: no GitHub App key — the reconcile only does the work of the kept events")
-	}
-	if r.atStart && !idle {
-		r.leasedPass(ctx, leases, r.clock.Now())
 	}
 	duty.RunJittered(ctx, r.tickInterval(), func() bool { return idle }, func(ctx context.Context, due time.Time) { r.leasedPass(ctx, leases, due) })
 }

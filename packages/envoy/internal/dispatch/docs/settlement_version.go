@@ -33,7 +33,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		staged, err = st.stageVersionReadAgain(ctx)
 	}
 	if errors.Is(err, ErrSchemaChangedDuringWrite) && !st.repaired {
-		return settleDone, st.storeWithoutRepairs(ctx, st.overtaken())
+		return settleDone, st.storeWithoutRepairs(ctx, st.overtaken(err))
 	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
@@ -85,7 +85,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	for _, event := range st.published {
 		s.events.Publish(event)
 	}
-	st.reconciliation.logCopiedBlocks(s.logger, room)
+	st.reconciliation.logWritten(s, room)
 	for _, copy := range st.reconciliation.owedCopies {
 		s.scheduleSettle(copy)
 	}

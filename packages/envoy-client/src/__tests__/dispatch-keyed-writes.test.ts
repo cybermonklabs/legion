@@ -178,7 +178,7 @@ const posted = routeAnswer<CommentWriteResponse>("POST /api/v1/issues/{key}/comm
   issue_key: "DSP-1",
   body: "Shipped.",
 });
-const uploaded = routeAnswer("POST /api/v1/issues/{key}/artifacts", {
+const uploaded = routeAnswer("POST /api/v2/issues/{key}/artifacts", {
   artifact: { id: "artifact-1" },
 });
 
@@ -326,9 +326,9 @@ describe("DispatchClient's writes", () => {
       json(posted),
       json(routeAnswer("PATCH /api/v1/issues/{key}", { key: "DSP-1", status: "testing" })),
       json(
-        routeAnswer("POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", {
-          project: "DSP",
-          repo: "acme/infra",
+        routeAnswer("POST /api/v2/projects/{key}/architecture-syncs", {
+          items: [],
+          total: 0,
         })
       ),
       json(
@@ -344,7 +344,7 @@ describe("DispatchClient's writes", () => {
     await dispatch.comment("DSP-1", comment);
     await dispatch.comment("DSP-1", comment);
     await dispatch.updateIssue("DSP-1", { status: "testing", actor });
-    await dispatch.syncArchitectureSource("DSP", "acme/infra");
+    await dispatch.syncArchitectureSources("DSP", "acme/infra");
     await dispatch.writeHandoff("DSP-1", "implement", { actor, body: '{"schemaVersion":1}' });
     await dispatch.getIssue("DSP-1");
     await dispatch.followAsk("ask-1", "session-1", actor);
@@ -370,7 +370,7 @@ describe("DispatchClient's writes", () => {
     const { fetchImpl, sent } = scripted([
       new TypeError("fetch failed"),
       refusal(503, "UNAVAILABLE", "dispatch is restarting"),
-      json(routeAnswer("POST /api/v1/projects/{key}/artifacts", { artifact: { id: "doc-1" } })),
+      json(routeAnswer("POST /api/v2/projects/{key}/artifacts", { artifact: { id: "doc-1" } })),
       json(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 1 })),
       json(posted),
     ]);
@@ -1027,14 +1027,14 @@ describe("DispatchClient's writes", () => {
     for (const [call, url, answer, result] of [
       [
         (dispatch: DispatchClient) => dispatch.markdownRoundTrip("# Notes\n", false),
-        "http://dispatch.test/api/v1/markdown/round-trip",
+        "http://dispatch.test/api/v2/markdown-round-trips",
         { markdown: "# Notes\n" },
         "# Notes\n",
       ],
       [
         (dispatch: DispatchClient) =>
           dispatch.fileRoundTrip(new TextEncoder().encode("# Notes\n"), false),
-        "http://dispatch.test/api/v1/markdown/file-round-trip",
+        "http://dispatch.test/api/v2/markdown-file-round-trips",
         { markdown: "# Notes\n" },
         "# Notes\n",
       ],
@@ -1218,7 +1218,7 @@ describe("DispatchClient's writes", () => {
   test("an unkeyed write that fails in transport, at its deadline or with Dispatch's 5xx is unsettled", async () => {
     const follow = (fetchImpl: typeof fetch, signal?: AbortSignal) =>
       failure(client(fetchImpl, pacing().retry, signal).followAsk("ask-1", "session-1", actor));
-    const put = "PUT http://dispatch.test/api/v1/asks/ask-1/followers/session-1";
+    const put = "PUT http://dispatch.test/api/v2/asks/ask-1/followers/session-1";
 
     const dropped = scripted([new TypeError("fetch failed")]);
     const transport = await follow(dropped.fetchImpl);

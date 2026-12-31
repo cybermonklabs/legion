@@ -38,8 +38,9 @@ func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request,
 		s.WriteAuthenticationError(w, r, err)
 		return false
 	}
-	key := r.PathValue("key")
-	if err := core.RequireTaskPlanSelection(r.Context(), s.Deps.Store.Pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession); err != nil {
+	key, tasks := r.PathValue("key"), input.StoreTasks()
+	_, taskForm := input.PlanForm(tasks)
+	if err := core.RequireTaskPlanVersion(r.Context(), s.Deps.Store.Pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
@@ -51,6 +52,14 @@ func lockedEligibilityNotices(ctx context.Context, tx pgx.Tx, blockers, locked [
 	return slices.DeleteFunc(notices, func(notice model.Event) bool {
 		return !slices.Contains(locked, *notice.IssueKey)
 	}), err
+}
+
+// planVersionTasks answers the tasks of a plan write of tasks, and nil for any other write.
+func planVersionTasks(taskForm bool, tasks []workflowstore.PlanTask) []workflowstore.PlanTask {
+	if !taskForm {
+		return nil
+	}
+	return tasks
 }
 
 func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
@@ -145,7 +154,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			s.WriteAuthenticationError(w, r, err)
 			return
 		}
-		if err := core.RequireTaskPlanSelection(ctx, s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession); err != nil {
+		if err := core.RequireTaskPlanVersion(ctx, s.Deps.Store.Pool, writer, key, project, input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks)); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -249,7 +258,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			}
 		}
 		if err == nil {
-			err = core.RequireTaskPlanSelection(ctx, tx, writer, key, project, input.PlanAttempt, input.ArchitectSession)
+			err = core.RequireTaskPlanVersion(ctx, tx, writer, key, project, input.PlanAttempt, input.ArchitectSession, planVersionTasks(taskForm, tasks))
 		}
 		if err == nil && taskForm {
 			eligibility, err = lockedEligibilityNotices(ctx, tx, []string{key}, waitingOn)

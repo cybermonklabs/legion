@@ -408,6 +408,77 @@ func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *te
 	}
 }
 
+// TestAPersonsTodoOfAStoppedRootStartsItOnceInAnyOrderAroundAListing: the person's todo of a root
+// that the person's backlog stopped runs the root again once, whether a listing past that todo
+// comes before its event or after it, whether the event comes twice under two envelopes, and when
+// the daemon restarts between the listing and the event.
+func TestAPersonsTodoOfAStoppedRootStartsItOnceInAnyOrderAroundAListing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		listingFirst bool
+		twice        bool
+		restart      bool
+	}{
+		{name: "control: the event before the listing"},
+		{name: "the listing before the event", listingFirst: true},
+		{name: "the listing before the event, which comes twice", listingFirst: true, twice: true},
+		{name: "a restart between the listing and the event, which comes twice", listingFirst: true, twice: true, restart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := seedStopTree(t, nil)
+			rig.mirrored = true
+			rig.personMove(ownerRoot, "backlog", true)
+			stopped := issue(t, rig.pool, ownerRoot)
+			if stopped.StoppedBy != ownerRoot || stopped.Phase != phase.Done {
+				t.Fatalf("premise: after the person's backlog, root is at %s stopped by %q; want its run stopped", stopped.Phase, stopped.StoppedBy)
+			}
+			seq := stopped.LastDispatchSeq + 1
+			listed := intake.ListedIssue(dispatch.IssueSummary{Key: ownerRoot, Title: "Retitled", Status: "todo", Rank: stopped.Rank,
+				HandedOver: true, LastSeq: seq + 1, ResolvedRepo: stopped.Repo})
+			listed.StatusMoveSeq, listed.PersonActor = seq, "smoke"
+			list := func() { reconcileListed(t, rig.pool, rig.admission, []intake.DispatchIssue{listed}, 1, 1, true) }
+			todo := intake.DispatchIssue{Key: ownerRoot, Seq: seq, Type: "issue.updated", Status: "todo", Title: stopped.Title, Rank: stopped.Rank,
+				HandedOver: true, ResolvedRepo: stopped.Repo, PersonActor: "smoke", StatusChanged: true}
+			if tc.listingFirst {
+				list()
+			}
+			if tc.restart {
+				rig.restart()
+			}
+			rig.applyEvent("the-persons-todo", todo)
+			once := issue(t, rig.pool, ownerRoot)
+			starts := len(startsOf(t, rig.pool, ownerRoot))
+			if once.StoppedBy != "" || once.Generation != stopped.Generation+1 || once.ReadmittedSeq != seq {
+				t.Fatalf("the person's todo at %d left the root at %s generation %d, re-admitted at %d, stopped by %q; "+
+					"want generation %d re-admitted on that todo with no stop", seq, once.Phase, once.Generation, once.ReadmittedSeq, once.StoppedBy,
+					stopped.Generation+1)
+			}
+			if tc.twice {
+				if tc.restart {
+					rig.restart()
+				}
+				rig.applyEvent("the-persons-todo-under-another-envelope", todo)
+			}
+			if !tc.listingFirst {
+				list()
+			}
+			rig.applyEvent("a-retitle", intake.DispatchIssue{Key: ownerRoot, Seq: seq + 1, Type: "issue.updated", Status: "todo",
+				Title: "Retitled", Rank: stopped.Rank, HandedOver: true, ResolvedRepo: stopped.Repo, PersonActor: "smoke"})
+			got := issue(t, rig.pool, ownerRoot)
+			if got.StoppedBy != "" || got.Generation != once.Generation || got.ReadmittedSeq != seq || len(startsOf(t, rig.pool, ownerRoot)) != starts {
+				t.Fatalf("after the todo the root moved from generation %d with %d starts to generation %d with %d starts, re-admitted at %d, "+
+					"stopped by %q; want it run again once", once.Generation, starts, got.Generation, len(startsOf(t, rig.pool, ownerRoot)),
+					got.ReadmittedSeq, got.StoppedBy)
+			}
+			if got.Title != "Retitled" || got.LastDispatchSeq != seq+1 {
+				t.Errorf("the root shows %q at %d, want the retitle at %d", got.Title, got.LastDispatchSeq, seq+1)
+			}
+		})
+	}
+}
+
 func TestAControllersOwnTodoAtAListedTodosSequenceResumesAStoppedChildOnceAndNoRoot(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{ownerChild, ownerRoot} {

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/tlsalert"
 
 	"github.com/sjawhar/envoy/clock"
@@ -429,10 +430,7 @@ func (c *HTTPClient) HandOver(ctx context.Context, issue Issue, status string) e
 }
 
 func (c *HTTPClient) PostComment(ctx context.Context, key, body, idempotencyKey string) error {
-	return c.requestKeyed(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/comments", idempotencyKey, daemonWrite{
-		Body:  body,
-		Actor: c.actor(key),
-	}, nil)
+	return c.postComment(ctx, key, idempotencyKey, posts.CommentCreate{Body: body}, c.actor(key))
 }
 
 func IssueArtifactsPath(key string) string {

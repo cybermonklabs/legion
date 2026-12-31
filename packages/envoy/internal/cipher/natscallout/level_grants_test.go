@@ -34,7 +34,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSConsumerDrill: "ConsumerDrill", config.NATSCaptureRead: "CaptureRead", config.NATSAuditRead: "AuditRead",
 		config.NATSAuditDrill: "AuditDrill", config.NATSAuditDrillControl: "AuditDrillControl",
 		config.NATSBrokerWake: "kind:" + natsgrant.KindBrokerWake, config.NATSRoleStorage: "kind:" + natsgrant.KindRoleStorage,
-		config.NATSRoleService: "RoleService", config.NATSCatchupStore: "CatchupStore", config.NATSCatchupAnswer: "CatchupAnswer",
+		config.NATSRoleService: "RoleService", config.NATSCatchupStore: "kind:" + natsgrant.KindCatchupStore, config.NATSCatchupAnswer: "CatchupAnswer",
 		config.NATSSessionMove:   "SessionMove",
 		config.NATSConnectionCut: "ConnectionCut",
 	}

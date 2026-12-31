@@ -16,6 +16,12 @@ import (
 
 const MeaningVectorOwnerRepairBatch = 100
 
+const (
+	meaningVectorOwnerRepairTime    = 10 * time.Second
+	meaningVectorOwnerLastBatchTime = 2500 * time.Millisecond
+	meaningVectorOwnerPutLastTime   = 2 * time.Second
+)
+
 const meaningVectorOwnerRepairBounds = `set local lock_timeout = '100ms'; set local statement_timeout = '2s'`
 
 var ErrMeaningVectorOwnerRepairStatisticsUnavailable = errors.New("meaning vector owner repair transaction statistics unavailable")
@@ -24,20 +30,40 @@ func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int,
 	if limit <= 0 {
 		return 0, nil
 	}
-	limit = min(limit, MeaningVectorOwnerRepairBatch)
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	if err := observeMeaningVectorOwnerRepairs(ctx, pool, limit); err != nil {
-		return 0, err
-	}
-	return meaningVectorOwnerRepairs{pool: pool, clock: clock.Real(), hold: 150 * time.Millisecond, turn: time.Second, pass: 7500 * time.Millisecond}.run(ctx, limit)
+	deadline, _ := ctx.Deadline()
+	return meaningVectorOwnerRepairs{pool: pool, clock: clock.Real(), hold: 150 * time.Millisecond, turn: time.Second, pass: 7500 * time.Millisecond}.
+		runBefore(ctx, deadline, min(limit, MeaningVectorOwnerRepairBatch))
 }
 
 type meaningVectorOwnerRepairs struct {
-	pool             *Pool
-	clock            clock.Clock
-	hold, turn, pass time.Duration
+	pool               *Pool
+	clock              clock.Clock
+	hold, turn, pass   time.Duration
+	turnsEnd, deadline time.Time
+}
+
+func (repairs meaningVectorOwnerRepairs) runBefore(ctx context.Context, deadline time.Time, limit int) (int, error) {
+	end := repairs.clock.Now().Add(meaningVectorOwnerRepairTime)
+	if !deadline.IsZero() {
+		end = earlierLimit(end, deadline.Add(-meaningVectorOwnerPutLastTime))
+	}
+	repairs.turnsEnd, repairs.deadline = end.Add(-meaningVectorOwnerLastBatchTime), deadline
+	if !repairs.clock.Now().Before(repairs.turnsEnd) {
+		return 0, nil
+	}
+	ctx, cancel := repairs.clock.WithDeadline(ctx, end)
+	defer cancel()
+	if err := observeMeaningVectorOwnerRepairs(ctx, repairs.pool, limit); err != nil {
+		return 0, err
+	}
+	return repairs.run(ctx, limit)
+}
+
+func earlierLimit(at, limit time.Time) time.Time {
+	if !limit.IsZero() && limit.Before(at) {
+		return limit
+	}
+	return at
 }
 
 type meaningVectorOwnerRepair struct {
@@ -60,7 +86,7 @@ var (
 )
 
 func (repairs meaningVectorOwnerRepairs) run(ctx context.Context, limit int) (repaired int, err error) {
-	until := repairs.clock.Now().Add(repairs.pass)
+	until := earlierLimit(repairs.clock.Now().Add(repairs.pass), repairs.turnsEnd)
 	var leftOut, unfinished []*meaningVectorOwnerRepair
 	var refusals []error
 	for turns := 0; repairs.clock.Now().Before(until); {
@@ -105,7 +131,8 @@ func (repairs meaningVectorOwnerRepairs) run(ctx context.Context, limit int) (re
 }
 
 func (repairs meaningVectorOwnerRepairs) putLast(ctx context.Context, entries []int64) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	until := earlierLimit(repairs.clock.Now().Add(meaningVectorOwnerPutLastTime), repairs.deadline)
+	ctx, cancel := repairs.clock.WithDeadline(context.WithoutCancel(ctx), until)
 	defer cancel()
 	err := pgx.BeginFunc(ctx, repairs.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `set local lock_timeout = '1s'`); err != nil {

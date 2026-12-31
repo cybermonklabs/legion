@@ -24,7 +24,8 @@ func feedPageV2Of(t *testing.T, target string, response *httptest.ResponseRecord
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[pagedEventsV2](t, response)
+	page := apitest.DecodeBody[core.PageForTest[core.ScopedEvent]](t, response)
+	return pagedEventsV2{Items: apitest.PagedEventsOf(page.Items), Total: page.Total, Limit: page.Limit, Offset: page.Offset}
 }
 
 func readFeedV2(t *testing.T, handler http.Handler, target string) pagedEventsV2 {

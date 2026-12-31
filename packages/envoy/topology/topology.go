@@ -273,6 +273,7 @@ func Declared() []Store {
 			Owner:  "dispatch://INFRA-7053",
 			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
 		},
+		SessionRecords(),
 		{
 			Stream: waitingItemsStream(),
 			Owner:  "dispatch://INFRA-10021",

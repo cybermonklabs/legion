@@ -64,7 +64,9 @@ The line of a `POST` to a document's `edits` route also has these fields:
 - `edit_lock_wait_ms`: the time in which it opened its transaction once it had its turn.
   In it the edit gets a database connection, takes the lock that all writes to the document's issue share, or all writes to the document where it has no issue, and makes its first checks under that lock.
   It is long when another Dispatch process has the lock.
-  A try that found the lock busy, after which the edit waited for its turn again, is not in it.
+  A try that found the lock busy at once, after which the edit waited for its turn again, is not in it.
+  A try that waited for the lock is in it, also when it then found a further lock busy, or when the edit's own time limit ended the wait.
+  An edit in an approved command has such a limit.
 
 - `edit_lock_held_ms`: the time from then to the end of its commit or its rollback, with its waits for any further locks.
   The database can release the lock earlier when it aborts the transaction.
@@ -84,10 +86,15 @@ The line of a `POST` to a document's `edits` route also has these fields:
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.
 `edit_history_bytes` is also missing when its read failed or took longer than 250 ms: the edit goes on without it.
+Those 250 ms start with the statement.
+The wait for a database connection comes before them, and so does the preparation of the statement on a connection that has not run it yet, so an edit can wait longer than that.
+A step that an edit takes more than once shows the sum of its times.
 An edit of an open document usually loads nothing.
 A true `edit_document_open` beside an `edit_load_ms` means that a later read needed the stored history: the open copy was behind the database, or it closed in between.
 An edit with operations or a `precondition` loads a document that is not open before it asks for the lock, so that load is not part of `edit_lock_held_ms`.
 A later load and the wait for another process are part of `edit_lock_held_ms` when they happen under the lock, so do not add them to it.
+An edit that waits under the lock while another request loads the same document shows that wait in `edit_lock_held_ms` alone.
+An edit with no operations and no `precondition` can open the document itself: the restore of the document's guarded part after that load is in `edit_lock_held_ms` alone too.
 After its commit, an edit that added text checks that the document kept it, and can load the document again: that time is in `elapsed_ms` alone.
 
 ## Access writer
@@ -113,14 +120,15 @@ A stop first switches the default diagnostic logger to a separate, empty stop-re
 Callers enqueue stop diagnostics; a single reporter goroutine writes them to the pipe.
 Exit joins its writes only after access-line accounting, within the exit budget.
 The stop-report queue can also overflow or abandon lines at that bound, including reports from document shutdown.
+A stop that still runs one second after its exit deadline logs `dispatch: the stop still waits after its exit deadline`: `waits_for` names the step that holds it, `waited` says for how long, and `connections_in_use` counts the connections in use of each pool but the health pool.
 Neither the drain nor the possible metrics response waits for those pipe writes.
 
 ## Upload alignment
 
 Each whole-document Markdown upload that replaces a document's text writes an INFO line once its transaction commits:
 
-```text
-msg="dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided" artifact=<artifact-id> orphans=<count>
+```json
+{"time":"2026-12-31T05:55:15.446Z","severity":"INFO","message":"dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided","artifact":"<artifact-id>","orphans":0}
 ```
 
 `orphans` counts open anchors left orphaned on blocks whose alignment did not finish within its share of the upload's work budget, or that the comparison by words reached after its own budget had ended.
@@ -132,6 +140,7 @@ An upload whose transaction rolls back writes no line, and a document created fr
 ## Handler error lines
 
 A line with an `error.types` field must never hold the error's message, beyond the fixed words of `error.sentinel` and `error.refusal`, or a Postgres error's detail.
+A line about a refusal carries the error's structured fields in its place: `error_types`, `sentinels`, the fields an error of the chain gives of its own, such as a rate limit's status and wait, `pg_code`, `pg_constraint` and `pg_table`, and `site`.
 A line about a document that does not parse or read back must not quote it.
 That text can be private, and a handler that formats an error with `%v` loses the chain that says which refusal it is.
 To find the request of a handler's error line, match its `route`, where it has one, and the time to an access line of the same process; overlapping requests with one route and one status cannot be told apart.

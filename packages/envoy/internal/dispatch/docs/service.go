@@ -104,6 +104,7 @@ type Deps struct {
 	RoomQueryDeadline      clock.Deadline
 	Clock                  clock.Clock
 	BuildCommit            string
+	ProcessID              string
 	RoomIdleTimeout        time.Duration
 	CloseMargin            time.Duration
 	IssueSettleBudget      time.Duration
@@ -171,6 +172,7 @@ type Service struct {
 	eventHorizon        *events.Horizon
 	objectPassFinished  atomic.Int64
 	maxPendingItems     int
+	historySizeLimit    time.Duration
 	roomItemLimit       int
 	rooms               sync.Map
 	shutdownRooms       sync.Map
@@ -566,7 +568,7 @@ func New(deps Deps) *Service {
 		readsBehind = deps.Store.Pool.Sizes().DocumentChecks
 	}
 	readBudget := readBudgetFor(debug.SetMemoryLimit(-1))
-	processID := uuid.NewString()
+	processID := cmp.Or(deps.ProcessID, uuid.NewString())
 	persist := deps.Persistence
 	if persist == nil {
 		pg := NewPgVersioned(deps.Store)
@@ -609,6 +611,7 @@ func New(deps Deps) *Service {
 		safeDeleteHooks:   deps.SafeDeleteHooks,
 		storeDelivery:     cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
 		taskProgressTest:  &taskProgressTest{},
+		historySizeLimit:  historySizeLimit,
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
@@ -1344,7 +1347,7 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 	case settleRefusedInShutdown:
 		s.log().Warn("dispatch: skip shutdown document settlement that has to write into its room", "room", room, "error", outcome.err)
 	case settleOvertaken:
-		s.log().Info("dispatch: a block schema install overtook a document settlement, which stored no version; its next pass settles the document under the installed schema", "room", room)
+		s.log().Info("dispatch: a document settlement was overtaken and stored no version; its next pass settles the document as it is then", "room", room, "error", outcome.err)
 		s.settleAgain(room, outcome.generation)
 	case settleEnded, settleRoomFailed, settleReloaded:
 	}

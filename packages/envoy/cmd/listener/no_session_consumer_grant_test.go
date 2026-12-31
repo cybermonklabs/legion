@@ -129,6 +129,7 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	handler.client, handler.machineID = client, cfg.MachineID
 	handler.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
 	handler.consumerGrant.setRefused(delivery.grantRefused)
+	handler.privateProjects = walkedPrivateProjects(cfg, private)
 	handler = wireTestRoleForwarder(t, handler)
 	deps := holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &handler, privateProjects: private, dispatchPrincipal: listenerListedSubject})
 	mux := http.NewServeMux()

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -468,7 +469,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.serveEvents(key, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key && req.URL.RawQuery == "exclude=artifacts":
 		b.showIssue(key, req, w)
-	case req.Method == http.MethodPost && key != "" && path == "/api/v1/issues/"+key+"/comments":
+	case req.Method == http.MethodPost && key != "" && path == "/api/v2/issues/"+key+"/comments":
 		if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
 			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 		}
@@ -661,13 +662,19 @@ func (b *liveDispatch) submitRunReport(issue, run, runPath string, w http.Respon
 	b.reportKeys[key] = receipt
 	_ = json.NewEncoder(w).Encode(receipt)
 }
+
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	listed := make([]map[string]any, 0, len(b.issues))
-	statuses := req.URL.Query()["status"]
+	query := req.URL.Query()
+	statuses := query["status"]
+	parent := strings.TrimSpace(query.Get("parent"))
 	for _, key := range slices.Sorted(maps.Keys(b.issues)) {
 		issue := b.issues[key]
+		if parent != "" && issue.parent != parent {
+			continue
+		}
 		switch {
 		case b.parkedListing && len(statuses) > 0:
 			if issue.handed && issue.parent == "" && slices.Contains(statuses, issue.status) {
@@ -677,8 +684,58 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 			listed = append(listed, b.issueBody(key))
 		}
 	}
-	if err := json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), listed)); err != nil && !clientGone(req, err) {
+	if err := json.NewEncoder(w).Encode(dispatchtest.Page(query, listed)); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the Dispatch issue list: %v", err)
+	}
+}
+
+// TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames holds the board's listing to the parent filter of
+// Dispatch's GET /api/v2/issues, the route the daemon's client lists through: the handler trims the parent
+// (packages/envoy/internal/dispatch/api/core/v2_issues.go) and keeps an issue when the query names no parent or when
+// the issue's parent_key is that parent's key (issueListParentFilterV2 in core/issue_list_v2.go). So ListChildren
+// answers the parent's direct children, with or without the Legion label, and no grandchild; a listing that names
+// no parent answers every issue as before.
+func TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames(t *testing.T) {
+	t.Parallel()
+	board := newLiveDispatch(t, "ACME")
+	board.place("ACME-1", "in_progress", "", true)
+	board.place("ACME-2", "backlog", "ACME-1", true)
+	board.place("ACME-3", "todo", "ACME-1", false)
+	board.place("ACME-4", "backlog", "ACME-2", true)
+	board.place("ACME-5", "todo", "", true)
+	board.listing()
+	client := dispatch.New(board.url, api.DaemonAPIVersion(), nil)
+	keys := func(issues []dispatch.IssueSummary) []string {
+		listed := []string{}
+		for _, issue := range issues {
+			listed = append(listed, issue.Key)
+		}
+		slices.Sort(listed)
+		return listed
+	}
+
+	for _, c := range []struct {
+		parent string
+		want   []string
+	}{
+		{"ACME-1", []string{"ACME-2", "ACME-3"}},
+		{"ACME-2", []string{"ACME-4"}},
+		{"ACME-5", []string{}},
+	} {
+		children, err := client.ListChildren(t.Context(), c.parent)
+		if err != nil {
+			t.Fatalf("ListChildren(%s): %v", c.parent, err)
+		}
+		if got := keys(children); !slices.Equal(got, c.want) {
+			t.Errorf("ListChildren(%s) = %v, want %v: Dispatch lists only the issues whose parent is %s", c.parent, got, c.want, c.parent)
+		}
+	}
+	all, err := client.ListIssues(t.Context(), "ACME", nil)
+	if err != nil {
+		t.Fatalf("ListIssues(ACME): %v", err)
+	}
+	if got, want := keys(all), []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-5"}; !slices.Equal(got, want) {
+		t.Errorf("ListIssues(ACME) = %v, want %v: a listing that names no parent lists every issue", got, want)
 	}
 }
 

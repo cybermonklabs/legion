@@ -15,6 +15,7 @@ import {
   type ReactNode,
   Suspense,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -62,18 +63,19 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { cutScope } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
+import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
-import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
+import { appKeymap, type KeymapAction } from "../shell/keymap";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { signedInLogin } from "../writes/write-store";
 import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";
-import { NEW_ISSUE_GROUP_ID, useNewIssueOffer } from "./NewIssueOffer";
+import { NEW_ISSUE_GROUP_ID, NewIssueSaid, useNewIssueOffer } from "./NewIssueOffer";
 import { barNoteClassName, type Offer, type OfferRow } from "./offer";
 import { reportOpenedHit } from "./opened-hits";
 import { type RecentItem, readRecents } from "./recents";
 import { SearchOperators } from "./SearchOperators";
-import { SEND_TO_AGENT_GROUP_ID, useSendToAgentOffer } from "./SendToAgentOffer";
+import { SEND_TO_AGENT_GROUP_ID, SendToAgentSaid, useSendToAgentOffer } from "./SendToAgentOffer";
 import {
   type SearchBarFilters,
   type SearchFilterName,
@@ -298,7 +300,11 @@ interface CommandSection {
   options: readonly { label: string; row: CommandRow }[];
 }
 
-function offerSection(id: string, label: string, offer: Offer | undefined): CommandSection {
+function offerSection(
+  id: string,
+  label: string,
+  offer: Offer<unknown> | undefined
+): CommandSection {
   const row = offer?.row;
   return {
     id,
@@ -432,9 +438,11 @@ function useSearchNarrowing({
 }
 
 export function SearchPalette({
+  early,
   onClose,
   open,
 }: {
+  early?: EarlyWords;
   onClose: () => void;
   open: boolean;
 }): ReactNode {
@@ -453,6 +461,7 @@ export function SearchPalette({
   }
   return (
     <PaletteDialog
+      early={early}
       onAction={(run) => {
         pendingAction.current = run;
       }}
@@ -462,13 +471,15 @@ export function SearchPalette({
 }
 
 function PaletteDialog({
+  early,
   onAction,
   onClose,
 }: {
+  early: EarlyWords | undefined;
   onAction: (run: () => void) => void;
   onClose: () => void;
 }): ReactNode {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(early?.text ?? "");
   const [active, setActive] = useState<{ readonly hits: string; readonly id: string | null }>({
     hits: "",
     id: null,
@@ -478,21 +489,12 @@ function PaletteDialog({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [filters, setFilters] = useState<SearchBarFilters>({});
-  const scope = useBarScope(query);
+  const scope = useBarScope(query, early?.openedAt);
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
-  const [actions] = useState(() => appKeymap.actions());
+  const [actions] = useState(() => early?.openedAt?.actions ?? appKeymap.actions());
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
-  useKeymap(DIALOG_SCOPE, [
-    {
-      effect: "moves the reader",
-      id: "search-close",
-      inEditable: true,
-      keys: "$mod+k",
-      label: "Close search",
-      run: onClose,
-    },
-  ]);
+  useTakeCaret(early, inputRef);
   const searchText = query.trim();
   const needle = searchText.toLowerCase();
   const tooShort = searchText.length < 2;
@@ -509,7 +511,7 @@ function PaletteDialog({
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
   const projects = useQuery(projectsQuery());
   const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
-  const results = search.data?.results ?? emptyResults;
+  const results = search.data?.items ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
@@ -690,6 +692,13 @@ function PaletteDialog({
     }
     onClose();
   };
+  const entered = useRef(early?.entered);
+  const openEntered = useEffectEvent(() => {
+    if (entered.current !== true) return;
+    entered.current = false;
+    if (activeRow?.kind === "recent" || activeRow?.kind === "project") selectRow(activeRow);
+  });
+  useEffect(() => openEntered(), []);
   const searchOut = waitingForQuery || (queryEnabled && search.isFetching);
   const firstMore = rows.length - footRows;
   const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
@@ -870,8 +879,8 @@ function PaletteDialog({
               ))}
             </div>
           )}
-          {sendToAgent?.said}
-          {newIssue?.said}
+          {sendToAgent === undefined ? null : <SendToAgentSaid {...sendToAgent.said} />}
+          {newIssue === undefined ? null : <NewIssueSaid {...newIssue.said} />}
           {tooShort ? (
             <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
               Type at least 2 characters

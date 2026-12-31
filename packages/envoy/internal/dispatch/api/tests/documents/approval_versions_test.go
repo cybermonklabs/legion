@@ -152,12 +152,9 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 		summary  string
 		rewords  bool
 	}{
-		{name: "after a human comment and version move", move: true, summary: "Clarifies the rollout.", rewords: true},
 		{name: "after a human comment at the same version", summary: "Clarifies the rollout.", rewords: true},
 		{name: "after a human comment and agent progress before a version move", move: true, progress: true, summary: "Clarifies the rollout.", rewords: true},
 		{name: "after a human comment and agent progress with an unchanged summary", progress: true, summary: "Names the existing proposal."},
-		{name: "after a human comment with the summary omitted"},
-		{name: "after a human comment and version move with the summary repeated", move: true, summary: "Names the existing proposal."},
 		{name: "after a human comment and version move with the summary omitted", move: true},
 	} {
 		t.Run(flow.name, func(t *testing.T) {

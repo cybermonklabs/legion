@@ -635,7 +635,7 @@ func TestANoticeAStatusReasonAndAFenceAreCommentsAgainstScratchDispatch(t *testi
 		}
 	}
 	noticeRoute := http.MethodPost + " /api/v2/issues/" + issue + "/notice-comments"
-	comments := http.MethodPost + " /api/v1/issues/" + issue + "/comments"
+	comments := http.MethodPost + " /api/v2/issues/" + issue + "/comments"
 	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{noticeRoute, noticeRoute, comments}) {
 		t.Errorf("the daemon's client posted %q, want queued notice routes and the ordinary fixed intake fence", posts)
 	}

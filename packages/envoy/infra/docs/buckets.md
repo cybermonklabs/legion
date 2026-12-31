@@ -2,10 +2,10 @@
 
 [Envoy infrastructure](../README.md)
 
-`envoy-infra buckets` creates the key-value buckets a listener copies, and checks that no writer of
-them runs: every envoy-listener of the deployment, and every envoy-dispatch when `envoy_ci_state`
-is among the buckets. `create` takes no such check: it makes only a bucket that is absent, which
-holds no write to lose.
+`envoy-infra buckets` manages the operator-provisioned key-value buckets listed in `bus.CopiedBuckets`.
+For a replacement, the writer hold covers every `envoy-listener` in the deployment and every `envoy-dispatch` when the replacement includes `envoy_ci_state`.
+The `check` command looks for the same writers before a restore.
+`create` can run while writers serve because it makes only absent buckets.
 
 See [first deployment, replacement and restore](#first-deployment-replacement-and-restore) for
 the operator steps and [missing buckets](#missing-buckets-and-replica-counts) for listener symptoms.
@@ -42,7 +42,7 @@ what the command and the restore after `check` send, and nothing more (`buckets.
 
 - publish `$JS.API.INFO` (`create` reads the account's JetStream info before each create),
   `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` (every connection reads it, and `--first-deployment`
-  again), and for each copied bucket `<B>`: `$JS.API.STREAM.INFO.KV_<B>` and
+  again), and for each operator-managed bucket `<B>`: `$JS.API.STREAM.INFO.KV_<B>` and
   `$JS.API.STREAM.CREATE.KV_<B>`, and for the restore after `check`, run as the same user
   (`nats stream restore --inbox-prefix=_INBOX_envoy_buckets`), `$JS.API.STREAM.RESTORE.KV_<B>`
   and `$JS.SNAPSHOT.RESTORE.KV_<B>.*`. No stream update and no stream delete: `create` raises and
@@ -52,7 +52,7 @@ what the command and the restore after `check` send, and nothing more (`buckets.
 
 This static user lasts until the cutover to the auth service's callout, which replaces it.
 
-`create` makes every copied bucket that is absent (or each `--bucket`), at `--replicas` copies or
+`create` makes every absent operator-managed bucket (or each `--bucket`), at `--replicas` copies or
 else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with the bucket's
 own configuration: `bus.CopiedBucketConfig` (`packages/envoy/internal/bus/stream.go`), the
 configuration the listeners' bus declares for it - file storage, one value a key, and the session
@@ -204,11 +204,12 @@ More than 1 needs a clustered NATS: a single server, which is what `aws:NatsServ
 `gcp:NatsHub` deploy, refuses it: the listener stays up, not ready, and logs
 `start refused by the NATS cluster's state; retrying` with `ENVOY_NATS_REPLICAS=<n>` at each try.
 
-A separate provisioning task creates the key-value buckets the listener copies: `envoy_interests`,
-`envoy_roles`, `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state`.
-Deleting one of these buckets loses the writes it acknowledged.
-A listener that finds a required bucket missing fails closed.
-It can serve without `envoy_known_sessions`:
+The operator-managed key-value buckets are `envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, and `envoy_ci_state`.
+Deployments with automatic provisioning run `envoy-infra buckets create` before starting the listener.
+For other deployments, run the command as described under [first deployment](#first-deployment-replacement-and-restore).
+Deleting a bucket loses the writes it acknowledged.
+A listener can serve without `envoy_known_sessions`.
+Missing required buckets affect startup, writes, and health checks.
 
 - a start waits for each missing required bucket with every route answering 503.
   A read the grant refuses waits out the shared backoff before the listener asks again.

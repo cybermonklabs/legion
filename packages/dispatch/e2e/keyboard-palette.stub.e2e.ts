@@ -22,19 +22,19 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger } from "./filters";
 import { selectedRow } from "./inbox-pane";
 import { modKey, openIssue } from "./keyboard-palette";
-import { searchPath } from "./search";
+import { searchable, searchPath, searchTerm } from "./search";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/search/results?keywords_only=true&number_project=CORE&q=operations",
+    request: "GET //stub/api/v2/search-results?keywords_only=true&number_project=CORE&q=operations",
     row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/search/results?number_project=CORE&q=operations",
+    request: "GET //stub/api/v2/search-results?number_project=CORE&q=operations",
     row: "Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself",
   },
   {
@@ -144,17 +144,17 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/search/results?keywords_only=true&q=open+the+row",
+    request: "GET //stub/api/v2/search-results?keywords_only=true&q=open+the+row",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/search?q=open+the+row",
+    request: "GET //stub/api/v2/search-results?q=open+the+row",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/search/results?number_project=CORE&q=astrolabe",
+    request: "GET //stub/api/v2/search-results?number_project=CORE&q=astrolabe",
     row: "a fresh open starts on an empty query, so it lists the new page's actions",
   },
   {
@@ -170,12 +170,12 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/search/results?keywords_only=true&number_project=CORE&q=operations",
+    request: "GET //stub/api/v2/search-results?keywords_only=true&number_project=CORE&q=operations",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/search/results?number_project=CORE&q=operations",
+    request: "GET //stub/api/v2/search-results?number_project=CORE&q=operations",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
   }
 );
@@ -184,7 +184,7 @@ const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   await createProject({ key: "OPS", name: "Operations" });
   const issue = async (title: string) => (await createIssue({ project: "CORE", title })).key;
-  return {
+  const scene = {
     astrolabe: await issue("Astrolabe calibration"),
     compactMargin: await issue("Compact margin"),
     documents: await issue("Documents from an issue"),
@@ -197,6 +197,8 @@ const test = stubbed(async () => {
     shortWindow: await issue("Short window"),
     shrinkingWindow: await issue("Shrinking window"),
   };
+  await searchable(searchTerm, "issue", scene.astrolabe);
+  return scene;
 });
 
 test.use({ abortsUnanswered });

@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -19,7 +20,7 @@ import (
 const defaultKeepInterval = 30 * time.Second
 
 func WithKeepInterval(interval time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.keepInterval = interval })
+	return clientOption(func(o *connectOpts) { o.keepInterval = cmp.Or(interval, defaultKeepInterval) })
 }
 
 func WithKeepClock(c clock.Clock) ConnectOption {

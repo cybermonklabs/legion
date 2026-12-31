@@ -809,11 +809,11 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	}
 	wantStale(register())
 	failed := machine.Claim()
-	if failed.State != supervise.StateFailed {
-		t.Fatalf("after its relaunches ran out the planner is %s, want failed", failed.State)
+	if failed.State != supervise.StateExhausted {
+		t.Fatalf("after its relaunches ran out the planner is %s, want exhausted", failed.State)
 	}
 	if calls := rt.CallsOf("Resume"); len(calls) != 2 {
-		t.Fatalf("Resume calls = %d, want 2: the first stale registration's uncharged relaunch and the second's charged one; the third's charge ends the claim in failed instead", len(calls))
+		t.Fatalf("Resume calls = %d, want 2: the first stale registration's uncharged relaunch and the second's charged one; the third's charge ends the claim in exhausted instead", len(calls))
 	}
 
 	died := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing,

@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/presence"
 )
@@ -90,7 +93,7 @@ func (s *Service) writeRecord(ctx context.Context) (outcome string, err error) {
 	s.countDropped(p)
 	ctx, cancel := clock.WithShownTimeout(s.clock, ctx, storeTimeout)
 	defer cancel()
-	last, err := presence.LastServiceRecord(ctx, p.store.Conn)
+	last, err := s.lastServiceRecord(ctx, p.store.Conn)
 	if err != nil {
 		return recordFailed, err
 	}
@@ -101,7 +104,8 @@ func (s *Service) writeRecord(ctx context.Context) (outcome string, err error) {
 	if err := s.takesHeartbeats(ctx); err != nil {
 		return recordHeldBack, err
 	}
-	switch _, err := presence.WriteServiceRecord(ctx, p.store.Conn, last); {
+	_, err = s.storeServiceRecord(ctx, p.store.Conn, last)
+	switch {
 	case errors.Is(err, jetstream.ErrKeyRevisionMismatch):
 		return recordOtherFaster, nil
 	case err != nil:
@@ -111,6 +115,29 @@ func (s *Service) writeRecord(ctx context.Context) (outcome string, err error) {
 	s.recordedAt = s.clock.Now()
 	s.mu.Unlock()
 	return recordWritten, nil
+}
+
+func (s *Service) lastServiceRecord(ctx context.Context, conn *nats.Conn) (presence.ServiceRecord, error) {
+	return stores.Request(ctx, conn, s.requestPlaces, stores.Readiness, func() (presence.ServiceRecord, error) {
+		write, err := s.requestPlaces.TakeWrite(ctx)
+		if err != nil {
+			return presence.ServiceRecord{}, err
+		}
+		defer write.Release()
+		return presence.LastServiceRecord(ctx, conn)
+	})
+}
+
+func (s *Service) storeServiceRecord(ctx context.Context, conn *nats.Conn, last presence.ServiceRecord) (uint64, error) {
+	revision, _, err := bus.Bounded(ctx, conn, func() (uint64, error) {
+		write, err := s.requestPlaces.TakeWrite(ctx)
+		if err != nil {
+			return 0, err
+		}
+		defer write.Release()
+		return presence.WriteServiceRecord(ctx, conn, last)
+	})
+	return revision, err
 }
 
 func (s *Service) takesHeartbeats(ctx context.Context) error {

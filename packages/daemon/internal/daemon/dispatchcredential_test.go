@@ -281,7 +281,7 @@ func TestTheDaemonsClientNamesTheSessionItsTokenProves(t *testing.T) {
 			}
 			var posted []credentialRequest
 			for _, request := range dispatchServer.received() {
-				if request.method == http.MethodPost && request.target == "/api/v1/issues/OTHER-1/comments" {
+				if request.method == http.MethodPost && request.target == "/api/v2/issues/OTHER-1/comments" {
 					posted = append(posted, request)
 				}
 			}
@@ -327,7 +327,7 @@ func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
 			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
 		}
 	}
-	for _, request := range []string{"GET /api/v2/me", "GET /api/v2/projects/EXAMPLE/legion/daemon", "GET /api/v2/artifacts/doc-1/versions/2?include=blocks", "GET /api/v2/artifacts/doc-1", "POST /api/v1/issues/EXAMPLE-1/comments"} {
+	for _, request := range []string{"GET /api/v2/me", "GET /api/v2/projects/EXAMPLE/legion/daemon", "GET /api/v2/artifacts/doc-1/versions/2?include=blocks", "GET /api/v2/artifacts/doc-1", "POST /api/v2/issues/EXAMPLE-1/comments"} {
 		if !sent[request] {
 			t.Errorf("Dispatch received no %s; it received %v", request, slices.Sorted(maps.Keys(sent)))
 		}

@@ -5,6 +5,8 @@ package store
 import (
 	"context"
 	"fmt"
+	"io/fs"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +25,10 @@ const MeaningVectorsIndexLockKeyForTest = meaningVectorsIndexLockKey
 func (p *Pool) TestHooksListener(ctx context.Context) (*pgx.Conn, error) {
 	return p.Dedicated(ctx, p.applicationName("dispatch-test-hooks"))
 }
+
+// ServerTriggersForTest names the triggers that the key fill knows from a running server alone, by their table, each with the
+// table to which it adds rows.
+func ServerTriggersForTest() map[string]map[string]string { return serverTriggers }
 
 func CountedArgumentBytesForTest(arg any) int {
 	counted, _ := knownArgumentBytes(arg, 0)
@@ -187,7 +193,7 @@ func WithRequestViewerObserverForTest(ctx context.Context, observe func(context.
 const requestViewerStateSQL = `select current_user::text, coalesce(string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ','), '{}'::text[]), coalesce(dispatch_viewer_person(), ''), ` +
 	`coalesce(dispatch_viewer_session(), ''), coalesce(dispatch_viewer_project(), ''), dispatch_viewer_open()`
 
-var observerStatements = []string{requestViewerStateSQL}
+func observerStatements() []string { return []string{requestViewerStateSQL} }
 
 func requestViewerObserverOf(ctx context.Context) func(context.Context, RequestViewerStateForTest) {
 	observe, _ := ctx.Value(requestViewerObserverKey{}).(func(context.Context, RequestViewerStateForTest))
@@ -202,31 +208,33 @@ func scanRequestViewerState(row pgx.Row, sql string) (RequestViewerStateForTest,
 	return state, nil
 }
 
-func observeRequestViewer(ctx context.Context, q Queryer, sql string) error {
+func observeRequestViewer(ctx context.Context, tx pgx.Tx, sql string) (pgx.Tx, error) {
 	observe := requestViewerObserverOf(ctx)
 	if observe == nil {
-		return nil
+		return tx, nil
 	}
-	state, err := scanRequestViewerState(q.QueryRow(ctx, requestViewerStateSQL), sql)
+	state, err := scanRequestViewerState(tx.QueryRow(ctx, requestViewerStateSQL), sql)
 	if err != nil {
-		return err
+		rollbackBounded(ctx, tx)
+		return nil, err
 	}
 	observe(ctx, state)
-	return nil
+	return tx, nil
 }
 
-func observeViewedBatch(ctx context.Context, sql string) ([]*pgx.QueuedQuery, func(pgx.BatchResults) error) {
+func observeViewedBatch(ctx context.Context, sql string) ([]*pgx.QueuedQuery, func(pgx.BatchResults) (pgx.BatchResults, error)) {
 	observe := requestViewerObserverOf(ctx)
 	if observe == nil {
-		return nil, func(pgx.BatchResults) error { return nil }
+		return nil, func(results pgx.BatchResults) (pgx.BatchResults, error) { return results, nil }
 	}
-	return []*pgx.QueuedQuery{{SQL: requestViewerStateSQL}}, func(results pgx.BatchResults) error {
+	return []*pgx.QueuedQuery{{SQL: requestViewerStateSQL}}, func(results pgx.BatchResults) (pgx.BatchResults, error) {
 		state, err := scanRequestViewerState(results.QueryRow(), sql)
 		if err != nil {
-			return err
+			_ = results.Close()
+			return nil, err
 		}
 		observe(ctx, state)
-		return nil
+		return results, nil
 	}
 }
 
@@ -244,4 +252,135 @@ func (p *Pool) AcquireAllIdleForTest(ctx context.Context) []*pgxpool.Conn {
 // transaction, the look for the session and the record. The session is the first argument of the last two.
 func SessionUseStatementsForTest() (limit, known, record string) {
 	return limitSessionUse, sessionKnown, recordSessionUse
+}
+
+type openHooks struct {
+	budget          *int
+	idle            *time.Duration
+	largeTableBytes *int64
+	extraMigrations fs.FS
+	retired         []string
+	scaled          *PoolLimits
+	store           storeHooks
+}
+
+// WithPoolBudget holds each pool to its size in ScaledPoolSizes of budget.
+func WithPoolBudget(budget int) OpenOption {
+	return func(options *openOptions) { options.hooks.budget = &budget }
+}
+
+// WithMaxConnIdleTime closes a connection of the store's pools that sits idle for idle, and looks
+// for one every fifth of it, though no more often than every second.
+func WithMaxConnIdleTime(idle time.Duration) OpenOption {
+	return func(options *openOptions) { options.hooks.idle = &idle }
+}
+
+func (h *openHooks) check(failed error) error {
+	if failed != nil {
+		return failed
+	}
+	if h.budget != nil {
+		scaled, err := ScaledPoolSizes(*h.budget)
+		if err != nil {
+			return err
+		}
+		h.scaled = &scaled
+	}
+	if h.idle != nil && *h.idle <= 0 {
+		return fmt.Errorf("max connection idle time %v (expected a positive Go duration)", *h.idle)
+	}
+	var err error
+	h.store, err = h.loadStoreHooks()
+	return err
+}
+
+func (h *openHooks) sizes(sizes effectivePoolSizes) effectivePoolSizes {
+	if h.scaled == nil {
+		return sizes
+	}
+	return sizes.within(*h.scaled)
+}
+
+func (h *openHooks) configure(config *pgxpool.Config) {
+	if h.idle != nil {
+		config.MaxConnIdleTime = *h.idle
+		config.HealthCheckPeriod = max(*h.idle/5, time.Second)
+	}
+}
+
+var productionPoolSizes = PoolLimits{
+	Shared: workerSharedPoolSize, Rooms: RoomsPoolSize, DocumentChecks: DocumentChecksPoolSize, RoomAppends: roomAppendsPoolSize, Leases: LeasePoolSize,
+	Outbox: outboxPoolSize, Relay: relayPoolSize, Compaction: compactionPoolSize, TextTrees: textTreePoolSize,
+	Horizon:           horizonPoolSize,
+	GitHubGraphQLBulk: githubGraphQLLanePoolSize, GitHubGraphQLTargeted: githubGraphQLLanePoolSize,
+}
+
+var minimumPoolSizes = PoolLimits{Shared: 3, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 3, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
+
+const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + eventWakesPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections + IndexBuildConnections
+
+// MinBudget is the fewest connections a test process can be given (WithPoolBudget): every pool at
+// its minimum (minimumPoolSizes) and the connections no budget scales (unscaledConnections).
+func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
+
+// ScaledPoolSizes is the pool sizes of a test process that may open budget connections to Postgres
+// in all, the test hooks' listener among them. Every pool starts at its minimum
+// (minimumPoolSizes); what the budget leaves beyond the minimums and the connections no budget
+// scales (unscaledConnections) is shared among the pools in proportion to what each gives up from
+// its production size, rounded down, and the connections the rounding leaves go one each to the
+// pools it took most from, so the sizes use the whole budget. A budget that holds production's
+// sizes gets exactly them. A budget below MinBudget is refused. Open holds each pool to the lesser
+// of this size and the one its roles and pool-size settings give (effectivePoolSizes.within), so a
+// budget never opens a pool its roles do not open, and never grows one. A budget can hold a pool
+// below the floor its setting accepts (PoolRow.FloorFor), since minimumPoolSizes is what a test
+// process needs to make progress, not what a deployment needs to serve: the outbox at 1 below its
+// 2, and the lease pool at 3 below the lease callers its roles declare, whose callers take turns
+// (LeaseCallers.Complete). The shared pool's minimum, 3, is the pool its setting's floor opens in
+// every process, and the background index builds' pool is never scaled (unscaledConnections).
+func ScaledPoolSizes(budget int) (PoolLimits, error) {
+	least := MinBudget()
+	if budget < least {
+		return PoolLimits{}, fmt.Errorf("a budget of %d connections is below the %d one Dispatch process opens with every pool at its smallest (store.MinBudget)",
+			budget, least)
+	}
+	givenUp := productionPoolSizes.total() - minimumPoolSizes.total()
+	spare := budget - least
+	if spare >= givenUp {
+		return productionPoolSizes, nil
+	}
+	sizes := minimumPoolSizes
+	scaled, production := sizes.fields(), productionPoolSizes.fields()
+	handed := 0
+	remainders := make([]int, len(scaled))
+	for i, size := range scaled {
+		share := spare * int(*production[i]-*size)
+		*size += int32(share / givenUp)
+		handed += share / givenUp
+		remainders[i] = share % givenUp
+	}
+	order := make([]int, len(scaled))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return remainders[b] - remainders[a] })
+	for _, i := range order[:spare-handed] {
+		*scaled[i]++
+	}
+	return sizes, nil
+}
+
+func (s PoolLimits) total() int {
+	total := 0
+	for _, size := range s.fields() {
+		total += int(*size)
+	}
+	return total
+}
+
+func (s effectivePoolSizes) within(budget PoolLimits) effectivePoolSizes {
+	for i, limit := range budget.fields() {
+		kind := limitKinds[i]
+		s[kind] = min(s[kind], int(*limit))
+	}
+	return s
 }

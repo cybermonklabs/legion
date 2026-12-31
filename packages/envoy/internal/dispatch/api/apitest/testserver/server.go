@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -361,7 +360,6 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Store:                  database,
 		Identity:               people,
 		IdentityCache:          options.IdentityCache,
-		IdentityCacheOff:       options.IdentityCacheOff,
 		AgentTokens:            apitest.SharedAgentTokens(t, "agent-token"),
 		ChecksDepsInput:        checksTestInput(options.checksTestOptions),
 		Telemetry:              options.Telemetry,
@@ -376,7 +374,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Events:                 broker,
 		DeliveryDepsInput:      deliveryTestInput(options.DeliveryTestOptions),
 		GitHubDepsInput:        githubTestInput(options.GithubTestOptions),
-		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks},
+		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ListenerRosterUncached: options.ListenerRosterUncached},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
 		EnvoyTimeout:           options.EnvoyTimeout,
@@ -401,12 +399,14 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Shares:                 options.Shares,
 		DeploysDepsInput:       deploysTestInput(options.DeploysTestOptions),
 		ProjectsDepsInput:      projectsTestInput(options.ProjectsTestOptions),
-		ListenerRosterUncached: options.ListenerRosterUncached,
 		Clock:                  serverClock,
 		Logger:                 cmp.Or(options.Logger, logs),
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
+	}
+	if options.IdentityCacheOff {
+		deps.IdentityCache = nil
 	}
 	deps.LiveSocketAge = options.LiveSocketAge
 	searchTestDeps(options.SearchTestOptions, &deps)
@@ -623,7 +623,7 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 		if apitest.WorkRunning(&(*api.ServerDetachedForTest(served))) {
 			return at + ": detached work is running"
 		}
-		if apitest.WorkRunning((*api.ServerReadWorkersForTest(served))) {
+		if apitest.WorkRunning(api.ServerReadWorkersForTest(served)) {
 			return at + ": a read worker is running"
 		}
 	}
@@ -674,7 +674,6 @@ var quietServers = struct {
 }{byDatabase: map[string][]*QuietServer{}}
 
 func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service, documentClock *clocktest.Fake, handler http.Handler, relaying bool) {
-	(*api.ServerReadWorkersForTest(served)) = &duty.Work{}
 	name := database.Pool.Config().ConnConfig.Database
 	entry := &QuietServer{served: served, documents: documents, documentClock: documentClock, handler: handler}
 	entry.Relaying.Store(relaying)

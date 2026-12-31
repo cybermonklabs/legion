@@ -570,9 +570,6 @@
 ["TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits"]	300
 ["TestTheMarkingTriggersRunWithAnEmptySearchPath"]	300
 ["TestThePersonChangesTheAnswerTheirAgentMadeAndEveryReaderStillSeesThem"]	300
-["TestTheRelaysFirstStartDoesNotReadTheWholeEventLog"]	300
-["TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBootIsOpen"]	300
-["TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen"]	300
 ["TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn"]	300
 ["TestTheSessionsAnswersListCarriesTheActOfAnAnswerMadeForThePerson"]	300
 ["TestTheStopAnswersOnlyAfterTheWithdrawalCommits"]	300
