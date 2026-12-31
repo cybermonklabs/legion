@@ -175,8 +175,8 @@ else
   # An interrupted publish may reserve an npm version without publishing a GitHub
   # release. Leave the notes boundary alone, but never assign that version to new bytes.
   for name in "${npm_packages[@]}"; do
-    if latest=$(npm view --json --prefer-online "$name" version); then
-      latest=$(jq -er 'strings' <<< "$latest")
+    if latest=$(npm view --json --prefer-online "$name" versions); then
+      latest=$(jq -er 'if type == "array" then .[] else . end | strings' <<< "$latest" | sort -V | tail -n 1)
       [[ $latest =~ $semver ]]
       greatest=$(printf '%s\n' "$version" "$latest" | sort -V | tail -n 1)
       if [ "$greatest" = "$latest" ]; then

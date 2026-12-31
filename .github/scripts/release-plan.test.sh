@@ -24,12 +24,12 @@ esac
 SH
 cat > "$work/bin/npm" <<'SH'
 #!/usr/bin/env bash
-[[ "$*" == 'view --json --prefer-online example version' ]] || exit 2
+[[ "$*" == 'view --json --prefer-online example versions' ]] || exit 2
 printf '%s\n' "$*" >> "$NPM_CALLS"
 case "${NPM_LATEST:-}" in
   missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
   unreadable) echo '{"error":{"code":"E503"}}'; exit 1 ;;
-  *) printf '"%s"\n' "$NPM_LATEST" ;;
+  *) jq -cn --arg versions "$NPM_LATEST" '$versions | split(" ") | if length == 1 then .[0] else . end' ;;
 esac
 SH
 chmod +x "$work/bin/gh" "$work/bin/npm"
@@ -305,11 +305,15 @@ npm_orphan_without_tag_bumps_past_published_version() {
   remote "32.0.0:$older:public"
   plan_at "$newer" --npm example
   expect_plugin_release 33.0.1 32.0.0 newer
-  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example version' ] || fail 'the npm orphan was not read'
+  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example versions' ] || fail 'the npm orphan was not read'
   remote
   plan_at "$newer" --npm example
   expect_plugin_release 33.0.1 0.0.0 older newer
-  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example version' ] || fail 'npm was not read without any release tag'
+  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example versions' ] || fail 'npm was not read without any release tag'
+  npm_latest='33.0.0 32.1.0'
+  remote "32.0.0:$older:public"
+  plan_at "$newer" --npm example
+  expect_plugin_release 33.0.1 32.0.0 newer
   npm_latest=1.1.0
 }
 

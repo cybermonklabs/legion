@@ -72,6 +72,20 @@ class ReleasePathsTest(unittest.TestCase):
         self.assertEqual(sorted(package for package in packages
                                 if not covered(package + "/", FAMILIES["legion_cli"]["paths"])), [])
 
+    def test_cli_pull_requests_check_every_release_path(self):
+        text = (SCRIPTS.parent / "workflows/release-legion-cli.yaml").read_text()
+        block = text.split("\n  pull_request:\n", 1)[1].split("\n    paths:\n", 1)[1]
+        patterns = []
+        for line in block.splitlines():
+            if not line.startswith("      - "):
+                break
+            pattern = re.escape(line.removeprefix("      - ")).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+            patterns.append(re.compile(pattern + "$"))
+        self.assertGreater(len(patterns), 0)
+        uncovered = [path for path in FAMILIES["legion_cli"]["paths"]
+                     if not any(pattern.match(path + "x" if path.endswith("/") else path) for pattern in patterns)]
+        self.assertEqual(uncovered, [])
+
     def test_the_go_programs_are_the_ones_the_release_builds(self):
         for family, module, sources in (
             ("legion", "packages/daemon", ("scripts/release-build-legion.sh",)),
