@@ -467,7 +467,12 @@ var callerHandlerChecks = []callerHandlerCheck{
 		admit: func(t *testing.T, v callerVary) callerReply {
 			// The world's report is the tour's: a push of apitest.SpecResultsCommit to the default
 			// branch of the project's default repository, apitest.SpecResultsRepository. Its
-			// publisher job's token is the results token whose claims the report names.
+			// publisher job's token is the results token whose claims the report names, and the
+			// server holds the repository's settings, as the tour's server does.
+			deps := api.ServerDepsForTest(v.w.served)
+			prior := deps.RepositorySettings
+			deps.RepositorySettings = apitest.TestReportSettings()
+			defer func() { deps.RepositorySettings = prior }()
 			publisher := v.kind
 			publisher.present = callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
 				return w.says(apitest.TestReportToken(w.key.Jkt, target.project, apitest.SpecResultsCommit))
