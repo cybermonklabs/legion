@@ -3115,10 +3115,8 @@ func (r *workerAloneRig) openEventGap() {
 	}
 	r.t.Cleanup(func() { rollback(r.lowTx) })
 	appendEvent := func(tx pgx.Tx, issue string) int64 {
-		event, err := events.NewBroker().Append(ctx, tx, model.Event{
-			IssueKey: &issue, Type: "test.concurrent", Actor: model.Actor{Kind: "session", ID: "worker-alone"},
-			Payload: map[string]any{},
-		})
+		event, err := events.NewBroker().Append(ctx, tx, model.PlanRecorded.New(
+			model.Event{IssueKey: &issue}, model.Actor{Kind: "session", ID: "worker-alone"}, model.PlanRecordedEventPayload{}))
 		if err != nil {
 			r.t.Fatalf("append an event on %s: %v", issue, err)
 		}
