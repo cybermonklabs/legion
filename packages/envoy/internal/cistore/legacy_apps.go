@@ -74,7 +74,7 @@ func (s State) summaryAppRuns(primary []CheckRunRef) []CheckRunRef {
 		for app, run := range apps {
 			id, err := strconv.ParseUint(app, 10, 64)
 			if err == nil && id > 0 && run.CheckRunID > 0 {
-				out = append(out, CheckRunRef{Name: name, ID: uint64(run.CheckRunID), Conclusion: run.Conclusion, AppID: id})
+				out = append(out, CheckRunRef{Name: name, ID: uint64(run.CheckRunID), Conclusion: run.Conclusion, Status: openStatus(run.Status), AppID: id})
 			}
 		}
 	}

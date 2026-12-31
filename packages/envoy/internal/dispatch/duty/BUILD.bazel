@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags testhooks
+
 # keep
 ALONE = [
     "TestHoldExpiryMatchesTheDatabaseClock",
@@ -17,6 +19,8 @@ go_library(
         "ticker.go",
         "transaction_lease.go",
         "woken.go",
+        "woken_nohooks.go",
+        "woken_testhooks.go",
         "work.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/duty",
@@ -51,6 +55,7 @@ go_test(
         "session_lock_test.go",
         "ticker_test.go",
         "transaction_lease_test.go",
+        "woken_hooks_test.go",
         "woken_test.go",
         "work_test.go",
     ],

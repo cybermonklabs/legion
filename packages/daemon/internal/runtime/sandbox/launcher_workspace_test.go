@@ -459,3 +459,179 @@ func headsOverTheBound() []string {
 type unexpectedFrame struct{ frame shimwire.Frame }
 
 func (e *unexpectedFrame) Error() string { return "unexpected " + e.frame.FrameType() + " frame" }
+
+func TestFirstLauncherReadRetriesOnlyItsMergedHeadWidthRefusal(t *testing.T) {
+	t.Parallel()
+	short, long := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name, refusal string
+		heads         []string
+		answer        func(int32, shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
+		wantReads     int
+		wantOK        bool
+		wantMerged    []string
+	}{
+		{
+			name:       "current reader",
+			heads:      []string{short, long},
+			wantReads:  1,
+			wantOK:     true,
+			wantMerged: nil,
+			answer: func(_ int32, request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+				return shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: short, Changed: true,
+					Commits: []string{short}, Count: 1, SideHeads: true}
+			},
+		},
+		{
+			name:       "older reader",
+			refusal:    fmt.Sprintf("shimwire: malformed frame: workspace-work mergedHeads 1, %q, is not a commit id", long),
+			heads:      []string{short, long},
+			wantReads:  2,
+			wantOK:     true,
+			wantMerged: []string{short},
+		},
+		{
+			name:       "older reader, only 64-digit heads",
+			refusal:    widthRefusal("workspace-work", 0, long),
+			heads:      []string{long},
+			wantReads:  2,
+			wantOK:     true,
+			wantMerged: []string{},
+		},
+		{
+			name:      "retry refused",
+			heads:     []string{short, long},
+			wantReads: 2,
+			answer: func(_ int32, request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+				return shimwire.WorkspaceWorkResult{ID: request.ID, Error: fmt.Sprintf("shimwire: malformed frame: workspace-work mergedHeads 1, %q, is not a commit id", long)}
+			},
+		},
+		{
+			name:      "malformed answer",
+			heads:     []string{short, long},
+			wantReads: 1,
+			answer: func(_ int32, request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+				return shimwire.WorkspaceWorkResult{ID: request.ID, OK: true}
+			},
+		},
+		{
+			name:      "refusal that reports work",
+			heads:     []string{short, long},
+			wantReads: 1,
+			answer: func(_ int32, request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+				return shimwire.WorkspaceWorkResult{ID: request.ID, Error: widthRefusal("workspace-work", 1, long),
+					Changed: true, Commits: []string{short}, Count: 1}
+			},
+		},
+		{
+			name:      "SHA-1 refusal",
+			refusal:   fmt.Sprintf("shimwire: malformed frame: workspace-work mergedHeads 0, %q, is not a commit id", short),
+			heads:     []string{short},
+			wantReads: 1,
+		},
+		{
+			name:      "unrelated refusal",
+			refusal:   "the workspace is locked",
+			heads:     []string{short, long},
+			wantReads: 1,
+		},
+		{
+			name:      "wrong index",
+			refusal:   fmt.Sprintf("shimwire: malformed frame: workspace-work mergedHeads 0, %q, is not a commit id", long),
+			heads:     []string{short, long},
+			wantReads: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var seen atomic.Int32
+			g := newRig(t, nil, withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+				n := seen.Add(1)
+				if tc.answer != nil {
+					return tc.answer(n, request)
+				}
+				if n == 1 {
+					return shimwire.WorkspaceWorkResult{ID: request.ID, Error: tc.refusal}
+				}
+				return shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: short, Changed: true,
+					Commits: []string{short}, Count: 1, SideHeads: true}
+			}))
+			loc := g.spawn(workerSpec(t))
+			work, err := g.r.PodWorkspaceWork(g.ctx, testTree, tc.heads)
+			if (err == nil) != tc.wantOK {
+				t.Fatalf("read = %+v, %v; want ok=%t", work, err, tc.wantOK)
+			}
+			requests := g.workspaceReadsSent()
+			if len(requests) != tc.wantReads {
+				t.Fatalf("requests = %+v; want %d", requests, tc.wantReads)
+			}
+			if !slices.Equal(requests[0].MergedHeads, tc.heads) {
+				t.Fatalf("first request merged heads = %q; want %q", requests[0].MergedHeads, tc.heads)
+			}
+			if tc.wantReads == 2 {
+				kept := slices.DeleteFunc(slices.Clone(tc.heads), func(head string) bool { return head == long })
+				if !slices.Equal(requests[1].MergedHeads, kept) || requests[0].Issue != requests[1].Issue ||
+					requests[0].TimeoutMs != requests[1].TimeoutMs || requests[0].AllHeads != requests[1].AllHeads {
+					t.Fatalf("requests = %+v; want the same read retried once with only SHA-1 merged heads", requests)
+				}
+			}
+			if tc.wantOK && (!work.Changed || work.Count != 1 || work.PodUID != loc.Sandbox.PodUID || !slices.Equal(work.MergedHeads, tc.wantMerged) ||
+				(work.MergedHeads == nil) != (tc.wantMerged == nil)) {
+				t.Fatalf("answer = %+v; want changed work in pod %s with merged heads %#v", work, loc.Sandbox.PodUID, tc.wantMerged)
+			}
+		})
+	}
+}
+
+func TestFirstLauncherReadRetryPreservesSideHeadAndAllHeadGuards(t *testing.T) {
+	t.Parallel()
+	short, long := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	side := strings.Repeat("c", 64)
+	for _, tc := range []struct {
+		name   string
+		second func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
+	}{
+		{
+			name: "missing side-head affirmation",
+			second: func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+				return shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: short}
+			},
+		},
+		{
+			name: "side-head width refusal",
+			second: func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+				return shimwire.WorkspaceWorkResult{ID: request.ID, Error: fmt.Sprintf("jj answered %q for a side head, not a commit id", side)}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var seen atomic.Int32
+			g := newRig(t, nil, withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+				switch seen.Add(1) {
+				case 1:
+					return shimwire.WorkspaceWorkResult{ID: request.ID, Error: fmt.Sprintf("shimwire: malformed frame: workspace-work mergedHeads 1, %q, is not a commit id", long)}
+				case 2:
+					return tc.second(request)
+				default:
+					return shimwire.WorkspaceWorkResult{ID: request.ID, OK: true, Head: short, Changed: true,
+						Commits: []string{short}, Count: 1, AllHeads: true}
+				}
+			}))
+			loc := g.spawn(workerSpec(t))
+			ctx := runtime.WithWorkspaceReadBudget(g.ctx, 2*testSlowCommandTimeout)
+			work, err := g.r.PodWorkspaceWork(ctx, testTree, []string{short, long})
+			if err != nil || !work.Changed || work.Count != 1 || work.PodUID != loc.Sandbox.PodUID || !slices.Equal(work.MergedHeads, []string{short}) {
+				t.Fatalf("read = %+v, %v; want all-head work in pod %s with SHA-1 merged heads", work, err, loc.Sandbox.PodUID)
+			}
+			requests := g.workspaceReadsSent()
+			wantTimeout := int((2 * testSlowCommandTimeout).Milliseconds())
+			if len(requests) != 3 ||
+				requests[0].AllHeads || !slices.Equal(requests[0].MergedHeads, []string{short, long}) || requests[0].TimeoutMs != wantTimeout ||
+				requests[1].AllHeads || !slices.Equal(requests[1].MergedHeads, []string{short}) || requests[1].TimeoutMs != wantTimeout ||
+				!requests[2].AllHeads || !slices.Equal(requests[2].MergedHeads, []string{short}) || requests[2].TimeoutMs != wantTimeout {
+				t.Fatalf("requests = %+v; want full ordinary read, SHA-1 ordinary retry, then SHA-1 all-head read at %dms", requests, wantTimeout)
+			}
+		})
+	}
+}

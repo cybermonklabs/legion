@@ -428,7 +428,7 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event := core.MessageEvent(message, "message.accepted", actor, model.MessageAcceptedEventPayload{
+	event := core.MessageEvent(message, model.MessageAccepted, actor, model.MessageAcceptedEventPayload{
 		MessageID: message.ID, Attempt: number, SessionID: actor.ID,
 		AcceptedAs: acceptedAsUserTurn, Target: core.MessageTarget(message.Target),
 	})
@@ -597,14 +597,11 @@ func finishPendingMessageDelivery(
 	if err != nil {
 		return err
 	}
-	frame, err := json.Marshal(struct {
-		Event    model.Event `json:"event"`
-		Delivery any         `json:"delivery"`
-	}{
+	frame, err := json.Marshal(model.DeliveryFrame{
 		Event: core.MessageEvent(
-			message, "message.created", message.Author, thread.Payload(message, model.ReferenceChanges{}),
+			message, model.MessageCreated, message.Author, thread.Payload(message, model.ReferenceChanges{}),
 		),
-		Delivery: map[string]any{"attempt": pending.attempt, "mode": pending.resolved.Delivery},
+		Delivery: model.FrameDelivery{Attempt: pending.attempt, Mode: pending.resolved.Delivery},
 	})
 	if err != nil {
 		return fmt.Errorf("encode target delivery frame: %w", err)
@@ -655,7 +652,7 @@ func (s *server) insertMessageDeliveryAttempt(
 func messageDeliveryReceipt(
 	message model.Message, actor model.Actor, attempt model.MessageDelivery, title string,
 ) model.Event {
-	return core.MessageEvent(message, "message.delivery", actor,
+	return core.MessageEvent(message, model.MessageDeliveryEvent, actor,
 		model.MessageDeliveryEventPayload{
 			MessageID: attempt.MessageID, Attempt: attempt.Attempt, Delivery: attempt.Delivery,
 			SessionID: attempt.SessionID, Target: core.MessageTarget(message.Target), Title: title,
@@ -901,10 +898,15 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		response = timed
 	case input.Error != nil:
+		errorAuthor, err := json.Marshal(actor)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		updated, err := core.ScanMessageDelivery(tx.QueryRow(r.Context(), `
-			update message_deliveries set state = 'failed', error = $3 where message_id = $1 and attempt = $2
+			update message_deliveries set state = 'failed', error = $3, error_author = $4 where message_id = $1 and attempt = $2
 			returning `+core.MessageDeliveryColumns,
-			message.ID, input.Attempt, *input.Error,
+			message.ID, input.Attempt, *input.Error, errorAuthor,
 		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -1150,7 +1152,7 @@ func (s *server) insertSessionReply(
 	if err != nil {
 		return model.Message{}, model.Event{}, err
 	}
-	event, err := s.AppendCausingEvent(ctx, tx, core.MessageEvent(reply, "message.answered", actor, payload), plan.node)
+	event, err := s.AppendCausingEvent(ctx, tx, core.MessageEvent(reply, model.MessageAnswered, actor, payload), plan.node)
 	if err != nil {
 		return model.Message{}, model.Event{}, err
 	}

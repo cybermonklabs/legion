@@ -15,10 +15,10 @@ import (
 )
 
 func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, mover model.Actor, bySettlement bool) error {
-	return moveApprovalAsk(ctx, tx, broker, artifactID, version, versions.Stored{Text: markdown}, nil, mover, nil, bySettlement)
+	return moveApprovalAsk(ctx, tx, broker, artifactID, version, versions.Stored{Text: markdown}, nil, false, mover, nil, bySettlement)
 }
 
-func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, stored versions.Stored, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool) error {
+func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, stored versions.Stored, tree *pmdoc.Node, overtaken bool, mover model.Actor, keptEditor *model.Actor, bySettlement bool) error {
 	unsent, lock, err := lockedAsks(ctx, tx, artifactID)
 	if err != nil {
 		return err
@@ -43,13 +43,16 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	}
 	keepsTurn := false
 	if bySettlement && moved.RequestedVersion == moved.Version {
-		if keepsTurn, err = restoresApprovedText(ctx, tx, artifactID, moved.Version, stored.Text); err != nil {
-			return err
-		}
-		if !keepsTurn {
-			if keepsTurn, err = changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, stored, tree); err != nil {
-				return err
+		if keepsTurn, err = underDocumentSchema(ctx, artifactID, func() (bool, error) {
+			ranBefore := overtaken
+			overtaken = true
+			restored, err := restoresApprovedText(ctx, tx, artifactID, moved.Version, stored.Text)
+			if err != nil || restored {
+				return restored, err
 			}
+			return changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, stored, tree, ranBefore)
+		}); err != nil {
+			return err
 		}
 	}
 	documents := slices.Clone(ask.Approval.Documents)
