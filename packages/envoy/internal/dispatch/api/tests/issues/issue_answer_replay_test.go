@@ -391,9 +391,13 @@ func TestAKeptProblemShowsItsStepsAndNoIssueThatItsCallerMayNotSee(t *testing.T)
 		return string(problem)
 	}
 	const named = `{"code":"STATUS_WRITE_NOT_PERMITTED","error":"%s stays todo.","invocation_steps":[{"key":"note"}]}`
+	withoutStatus := func(problem string) string {
+		return strings.TrimSpace(strings.Replace(problem, `"status":409,`, "", 1))
+	}
 	for _, row := range []struct{ name, kept, want string }{
 		{"its text names a hidden issue", fmt.Sprintf(named, hidden), noReason},
 		{"its text names a hidden issue, stored as a whole problem", whole(fmt.Sprintf(named, hidden)), whole(noReason)},
+		{"its text names a hidden issue, stored as a problem with no status", withoutStatus(whole(fmt.Sprintf(named, hidden))), withoutStatus(whole(noReason))},
 		{"the steps of the refused write name a hidden issue", `{"code":"STATUS_WRITE_NOT_PERMITTED","error":"It stays todo.","steps":[{"detail":"` + hidden + ` stays todo."}],"invocation_steps":[{"key":"note"}]}`, noReason},
 		{"the key of a step of its invocation names a hidden issue", fmt.Sprintf(wrote, hidden), fmt.Sprintf(wrote, hidden)},
 	} {
