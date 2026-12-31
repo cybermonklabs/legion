@@ -29,7 +29,7 @@ func TestTheBlockRefBackfillTakesAPublishedRowsCauseFromItsEvent(t *testing.T) {
 			}
 			defer tx.Rollback(ctx)
 			broker := events.NewBroker()
-			version, err := broker.Append(ctx, tx, model.Event{ArtifactID: &document, Type: "artifact.version", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"artifact_id": document, "version": map[string]any{"number": 1}}})
+			version, err := broker.Append(ctx, tx, model.Event{ArtifactID: &document, Type: "artifact.version", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.ArtifactVersionEventPayload{ArtifactID: document, Version: model.Version{Number: 1}}})
 			if err != nil {
 				t.Fatal(err)
 			}

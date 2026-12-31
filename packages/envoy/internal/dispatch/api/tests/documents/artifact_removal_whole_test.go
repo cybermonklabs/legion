@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -142,10 +141,6 @@ func assertOneRemovedRoomStateRow(t *testing.T, database *store.Store, artifactI
 		t.Fatalf("doc_room_state holds %d rows naming the removed document %s, %d of them removed with a removal time; want exactly one removed row",
 			rows, artifactID, removed)
 	}
-}
-
-type removedEvent struct {
-	Artifact model.Artifact `json:"artifact"`
 }
 
 func TestAnUntouchedRetiredDocumentIsRemovedWhole(t *testing.T) {

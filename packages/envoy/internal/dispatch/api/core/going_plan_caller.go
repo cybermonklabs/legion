@@ -331,7 +331,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		landing.Effect = effect
 		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
-	answer, wait := a.S.ServeGoingWrite(ctx, caller, calls[0], mutation)
+	answer, wait := a.S.ServeGoingWrite(WithoutAuthTime(ctx), caller, calls[0], mutation)
 	if wait > 0 {
 		if !a.triesRowOnce {
 			*busy = wait
