@@ -423,8 +423,8 @@ func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
 	`, later.ID, "role:"+laterRole)
 	own := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, ownRole)
 	direct := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, directRole)
-	laterExec(t, rig.database, "the drop of comments_one_owner, as this package's release-1 tests drop it",
-		`alter table comments drop constraint comments_one_owner`)
+	laterExec(t, rig.database, "the drop of comments_one_owner_or_session, as this package's release-1 tests drop it",
+		`alter table comments drop constraint comments_one_owner_or_session`)
 	laterExec(t, rig.database, "the later release's direct post, which names no issue and no artifact",
 		`update comments set issue_key = null, artifact_id = null where id = $1`, direct.ID)
 
