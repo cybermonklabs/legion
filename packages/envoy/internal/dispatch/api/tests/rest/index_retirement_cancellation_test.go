@@ -13,8 +13,10 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -50,11 +52,16 @@ func TestTheRetirementLogsItsOwnBoundButNotAnEarlierCancellation(t *testing.T) {
 			if early {
 				bound = 10 * time.Second
 			}
+			retiring, err := store.Open(ctx, database.Pool.Config().ConnString(), store.WithLocking(pgmigrate.Locking{
+				Clock: clock.Real(), Timeout: 10 * time.Second, StatementTimeout: bound,
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(retiring.Pool.Close)
 			go func() {
 				defer close(done)
-				platform.RunIndexRetirementOnForTest(running, fake, func(ctx context.Context) ([]string, error) {
-					return database.RetireIndexesOn(ctx, clock.Real(), 10*time.Second, bound)
-				}, time.Minute, serving)
+				platform.RunIndexRetirementOnForTest(running, fake, retiring.RetireIndexes, time.Minute, serving)
 			}()
 			t.Cleanup(func() {
 				cancel()
