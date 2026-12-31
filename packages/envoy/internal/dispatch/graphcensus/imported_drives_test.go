@@ -462,8 +462,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A comment of alice's on the issue deleted for a run she asked: the comment's node named
 		// changed by it.
-		Name: "api/comment_delete.go#deleteCommentAs, made for a run", Database: r.database,
-		Sites: []string{"api/comment_delete.go#deleteCommentAs"},
+		Name: "api/comment_delete.go#deleteCommentAttempt, made for a run", Database: r.database,
+		Sites: []string{"api/comment_delete.go#deleteCommentAttempt"},
 		Ready: func(t *testing.T) {
 			deletedComment = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark a run deletes."}, "alice", http.StatusCreated)).ID

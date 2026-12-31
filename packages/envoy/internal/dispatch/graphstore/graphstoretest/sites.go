@@ -102,7 +102,7 @@ func StoreWriteCallSites() map[string]string {
 		// its node as PlanChangedForRun plans it (QueueNodes), its own event, and what the node states
 		// with its changed_by_run under that event (QueueCaused). api's
 		// TestEveryApiStoreWriterTakesTheStoreLockOrder holds it to those steps.
-		"api/comment_delete.go#deleteCommentAs": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+		"api/comment_delete.go#deleteCommentAttempt": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 		// A run of the command bar (api/going.go), which takes no owner lock: its record writes the
 		// interaction node, its author's node and their tuples in one Write before the going_requests
 		// row, and each frame, in a transaction of its own, takes the run's interaction node row
