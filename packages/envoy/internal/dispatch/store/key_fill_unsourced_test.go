@@ -33,7 +33,7 @@ func openOldCatalog(t *testing.T) oldCatalog {
 		t.Fatal(err)
 	}
 	for _, fill := range rowSecurityKeyFills() {
-		if !slices.Contains(stamped, fill.table) || slices.Contains(catalog.tables, fill.table) {
+		if !slices.Contains(stamped, fill.table) || slices.Contains(catalog.tables, fill.table) || RowSecurityClasses[fill.table].Class == RowSecurityServer {
 			continue
 		}
 		catalog.tables = append(catalog.tables, fill.table)
@@ -277,7 +277,10 @@ func TestATableWhoseSourceIsFilledLaterIsCountedAfterIt(t *testing.T) {
 			}
 		}
 	}
-	if want := map[string]string{"artifacts": "artifact_versions", "going_requests": "going_request_sources"}; !maps.Equal(later, want) {
+	if want := map[string]string{
+		"artifacts": "artifact_versions", "going_requests": "going_request_sources",
+		"outbox_role_copy_expiries": "events", "project_access_changes": "events", "word_questions": "events",
+	}; !maps.Equal(later, want) {
 		t.Errorf("the tables that a later step counts are %v, want %v", later, want)
 	}
 	if place["going_events"] < place["going_request_sources"] {

@@ -421,6 +421,7 @@ const (
 	catalogueRoster = `update public.route_roster set sessions = '[{"session_id":"cat-session"}]'`
 	catalogueGoing  = `insert into public.going_requests (id, author, project, words, ends_at)
 		values ('` + catalogueGoingRequestID + `', '{"kind":"user","id":"a"}', 'CAT', 'catalogue', now()) on conflict do nothing`
+	catalogueGoingRun = `insert into public.going_runs (id, author_login, words) values ('` + catalogueGoingRequestID + `', 'a', 'catalogue') on conflict do nothing`
 	catalogueTree     = `insert into public.text_trees (sum, mode, version, tree) values ('\xca7a', 1, -1, '\x00') on conflict do nothing`
 	cataloguePriority = `with node as (
 			insert into public.priority_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
@@ -630,13 +631,13 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_lock_graph_inputs": {
 		Rows: []string{
 			catalogueSession, catalogueIssues, catalogueIssueNode, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages,
-			catalogueComponents, catalogueResult, catalogueHandoff,
+			catalogueComponents, catalogueResult, catalogueHandoff, catalogueGoing, catalogueGoingRun,
 		},
 		Calls: ownerCalls(`select public.dispatch_lock_graph_inputs(
-			array['artifact', 'ask', 'comment', 'component', 'handoff', 'message', 'result'],
+			array['artifact', 'ask', 'comment', 'component', 'handoff', 'interaction', 'message', 'result'],
 			array['` + catalogueArtifactID + `', '` + catalogueAskID + `', '` + catalogueCommentID + `', 'CAT/cat-child',
-				'` + catalogueHandoffID + `', '` + catalogueMessageID + `', '` + catalogueResultID + `'],
-			array_fill(''::text, array[7]),
+				'` + catalogueHandoffID + `', '` + catalogueGoingRequestID + `', '` + catalogueMessageID + `', '` + catalogueResultID + `'],
+			array_fill(''::text, array[8]),
 			array['issue'], array['CAT-1'], array['delivered_to'], array['session'], array['cat-session'],
 			null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null)`),
 	}, "dispatch_read_issue_rank_revision": {

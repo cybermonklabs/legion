@@ -148,7 +148,8 @@ func analyseTrigger(function, table, definition string, transitions []string) (a
 func analysedTriggers(t *testing.T, database *Store) []analysedTrigger {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select p.proname::text, t.tgrelid::regclass::text, pg_get_functiondef(p.oid),
-			array(select distinct name::text from unnest(array_agg(t.tgoldtable) || array_agg(t.tgnewtable)) name where name is not null)
+			array(select distinct name::text from pg_trigger every_use, unnest(array[every_use.tgoldtable, every_use.tgnewtable]) name
+				where every_use.tgfoid = p.oid and name is not null)
 		from pg_trigger t join pg_proc p on p.oid = t.tgfoid join pg_language l on l.oid = p.prolang
 		where not t.tgisinternal and p.pronamespace = 'public'::regnamespace and l.lanname = 'plpgsql' and p.prosrc !~* 'tg_table_name'
 		group by p.oid, p.proname, t.tgrelid order by 1, 2`)

@@ -314,6 +314,9 @@ var fewRows = map[string]string{
 	"going_request_posts to going_requests":   "a post belongs to one request",
 	"going_request_sources to going_requests": "a source belongs to one request",
 	"request_key_steps to request_keys":       "a step belongs to one keyed request",
+	"events to outbox_role_copy_expiries":     "a copy of an event expires once for each role and each time that it is kept",
+	"events to project_access_changes":        "a change of access has one event",
+	"events to word_questions":                "the pass over the events asks one question of an event",
 
 	"agent_sessions to graph_tuples": "a session with more than 200 of them leaves them to its mark",
 
