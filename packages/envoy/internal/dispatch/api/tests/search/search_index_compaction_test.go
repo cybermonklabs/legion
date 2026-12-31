@@ -430,6 +430,27 @@ func TestAPassThatFindsTheLeaseHeldAsksNoFurther(t *testing.T) {
 	}
 }
 
+func TestASearchIndexCompactionThatKeepsFailingWaitsFiveSecondsDoubledUpToAMinute(t *testing.T) {
+	t.Parallel()
+	compactor := &scriptedCompactor{t: t, unread: map[string]error{"first": errors.New("planted fault")}}
+	fake := clocktest.New(time.Unix(0, 0))
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		api.RunSearchIndexCompactionOnForTest(ctx, fake, compactor)
+	}()
+	for i, want := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, time.Minute} {
+		due := fake.AwaitArmed(t, fmt.Sprintf("the wait after failed pass %d", i+1), 1)[0]
+		if wait := due.Sub(fake.Now()); wait <= want || wait >= want+want/10 {
+			t.Errorf("after failed pass %d the job waits %v, want %v and a random part under a tenth of it", i+1, wait, want)
+		}
+		fake.Set(due)
+	}
+	stop()
+	testwait.Receive(t, "the job to end with its context", done)
+}
+
 // Between two passes the job waits, on its clock, so an idle database is read once in each
 // interval: the first pass reads that nothing is owed and arms the wait, and the second comes only
 // when the clock gets there.

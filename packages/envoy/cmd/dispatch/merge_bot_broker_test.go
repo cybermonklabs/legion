@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -685,6 +686,33 @@ func TestMergeBotStartStopsWaitingForTheBrokerWithItsProcess(t *testing.T) {
 	stop()
 	if err := <-ended; !errors.Is(err, context.Canceled) {
 		t.Fatalf("the stopped start = %v; want context.Canceled", err)
+	}
+	for line := range strings.Lines(logged.String()) {
+		var wait struct {
+			Message string        `json:"msg"`
+			RetryIn time.Duration `json:"retry_in"`
+		}
+		if err := json.Unmarshal([]byte(line), &wait); err != nil {
+			t.Fatalf("read the log line %q: %v", line, err)
+		}
+		if wait.Message == brokerWaitLine && (wait.RetryIn <= 900*time.Millisecond || wait.RetryIn >= time.Second) {
+			t.Errorf("the first wait for the broker is %v, want 1s less a random part under a tenth", wait.RetryIn)
+		}
+	}
+}
+
+func TestTheWaitsForTheSecretsBrokerKeepTheirSchedule(t *testing.T) {
+	t.Parallel()
+	want := []time.Duration{
+		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
+	}
+	backoff := brokerWait
+	var got []time.Duration
+	for range want {
+		got = append(got, backoff.Next())
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("a start waits %v for a broker that does not answer, want %v", got, want)
 	}
 }
 

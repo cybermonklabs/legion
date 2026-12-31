@@ -12,14 +12,13 @@ import (
 
 func TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff(t *testing.T) {
 	t.Parallel()
-	const retry = time.Millisecond
 	clk := clocktest.New(time.Time{})
 	ctx, cancel := context.WithCancel(t.Context())
 	attempted := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runBootRepairs(ctx, clk, retry, func(job bootRepairJob) bool {
+		runBootRepairs(ctx, clk, bootRepairRetry, func(job bootRepairJob) bool {
 			if job.name != "retire-plain-refresh-tokens" {
 				return true
 			}
@@ -38,8 +37,8 @@ func TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff(t *testing.T) {
 	testwait.Receive(t, "the first failed repair attempt", attempted)
 	for i, multiplier := range []time.Duration{1, 2, 4, 8, 16, 32, 64, 64, 64} {
 		deadline := clk.AwaitArmed(t, "the next boot repair retry", 1)[0]
-		base := multiplier * retry
-		if got := deadline.Sub(clk.Now()); got < base || got > base+base/10 {
+		base := multiplier * time.Minute
+		if got := deadline.Sub(clk.Now()); got <= base || got > base+base/10 {
 			t.Fatalf("retry %d wait = %v, want between %v and %v", i+1, got, base, base+base/10)
 		}
 		clk.Set(deadline)

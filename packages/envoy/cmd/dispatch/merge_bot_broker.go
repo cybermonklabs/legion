@@ -81,10 +81,12 @@ const (
 	brokerWaitMost  = time.Minute
 )
 
+var brokerWait = duty.Backoff{First: brokerWaitFirst, Max: brokerWaitMost}
+
 var errStartStopped = errors.New("the start stopped while it asked the secrets broker")
 
 func askProfile(ctx context.Context, broker *brokertokens.Client, apiBase string, repos []string, profile string, wait bool, log *slog.Logger) error {
-	backoff := duty.Backoff{First: brokerWaitFirst, Max: brokerWaitMost}
+	backoff := brokerWait
 	for {
 		err := broker.Probe(ctx, apiBase, repos, []string{profile})[profile]
 		if ctx.Err() != nil {

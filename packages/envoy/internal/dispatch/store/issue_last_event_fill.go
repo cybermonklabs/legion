@@ -60,6 +60,14 @@ type issueLastEventIDFill struct {
 	afterEmpty  func(remaining int64)
 }
 
+var issueLastEventIDFillInForce = issueLastEventIDFill{
+	events:      IssueLastEventIDFillEvents,
+	batch:       IssueLastEventIDFillBatch,
+	initialWait: issueLastEventIDFillInitialWait,
+	maxWait:     issueLastEventIDFillMaxWait,
+	waitBound:   issueLastEventIDFillWaitBound,
+}
+
 // FillIssueLastEventIDs writes the row of issue_last_event (migration 20261203094524) of every
 // issue whose events were written before 20261203094525's triggers went live, and returns the
 // number of rows it wrote. The release pass issue-last-event-fill runs it after migrations, in
@@ -85,13 +93,7 @@ type issueLastEventIDFill struct {
 // let go for 5 minutes. A fill that stops halfway keeps the rows it wrote, and the next one starts
 // again from the newest event.
 func (s *Store) FillIssueLastEventIDs(ctx context.Context) (int64, error) {
-	return (issueLastEventIDFill{
-		events:      IssueLastEventIDFillEvents,
-		batch:       IssueLastEventIDFillBatch,
-		initialWait: issueLastEventIDFillInitialWait,
-		maxWait:     issueLastEventIDFillMaxWait,
-		waitBound:   issueLastEventIDFillWaitBound,
-	}).run(ctx, s)
+	return issueLastEventIDFillInForce.run(ctx, s)
 }
 
 func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) {
