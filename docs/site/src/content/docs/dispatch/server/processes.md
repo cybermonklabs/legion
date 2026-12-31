@@ -15,10 +15,10 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Do not roll Dispatch back past `legion-envoy-v56.2.3` (`d9a8040c67e0`), the deployment's rollback floor; fix forward instead.
-A build without cybermonklabs/legion#14683 (`660e5bce`) takes the owner lock of an issue that a write names before it looks for that issue, so beside a release whose create no longer locks the issue it creates, a request answers "not found" where it would wait for that issue's create, and a new issue's child skips the P0 permission check (Owner locks, under [Two builds at once](#two-builds-at-once)).
-A release before `legion-envoy-v51.5.9` also reads tables that migration `20261228100954_drop_finished_fill_tables` drops, so on this schema it does not start or never becomes ready.
-`legion-envoy-v51.5.9` is the first release that runs none of the ten one-time fills.
+Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
+A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
+Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([Preparing the permanent search-upkeep switch](/legion/dispatch/server/search/#preparing-the-permanent-search-upkeep-switch)).
+A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.

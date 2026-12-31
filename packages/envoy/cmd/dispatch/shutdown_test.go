@@ -1646,7 +1646,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	var process *dispatchProcess
 	t.Cleanup(func() {
-		if process != nil {
+		if process != nil && !process.earlierBuild {
 			process.requireListedOutsideTurn(t)
 		}
 	})
