@@ -44,11 +44,13 @@ func documentIDIn(t testing.TB, handler http.Handler, list, slug string) string 
 	found := DecodeBody[struct {
 		Items []addressedDocument `json:"items"`
 	}](t, response).Items
-	if at := slices.IndexFunc(found, func(document addressedDocument) bool { return document.Slug == slug }); at >= 0 {
-		return found[at].ID
-	}
-	if len(found) != 1 {
+	at := slices.IndexFunc(found, func(document addressedDocument) bool { return document.Slug == slug })
+	if at < 0 && len(found) != 1 {
 		t.Fatalf("GET %s names %d documents %v, want one", target, len(found), found)
 	}
-	return found[0].ID
+	id := found[max(at, 0)].ID
+	if id == "" {
+		t.Fatalf("GET %s answers a document with no id: %s", target, response.Body.String())
+	}
+	return id
 }

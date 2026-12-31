@@ -3,7 +3,10 @@
 package issues_test
 
 import (
+	"fmt"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -58,5 +61,45 @@ func TestAListOfIssuesHoldsEveryPage(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("the project lists %d issues %v, want the %d created, in their order", len(got), got, len(want))
+	}
+}
+
+type stoppedTest struct {
+	testing.TB
+	failure string
+}
+
+func (s *stoppedTest) Helper() {}
+
+func (s *stoppedTest) Fatalf(format string, args ...any) {
+	s.failure = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
+func TestAnIssueActRefusesAnAnswerItCannotRead(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	keys := apitest.CreateListedIssues(t, handler, "SHAPES", 1)
+	for _, row := range []struct {
+		what, want string
+		act        func(testing.TB)
+	}{
+		{"a list without a count", "total is null", func(t testing.TB) {
+			apitest.ListIssues(t, handler, "project=SHAPES&changed_after=0", "alice")
+		}},
+		{"a change that answers for several issues", "names no issue", func(t testing.TB) {
+			apitest.ChangeIssue(t, handler, keys[0], map[string]any{"status": "done", "include_children": true}, "alice")
+		}},
+	} {
+		stopped := &stoppedTest{TB: t}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			row.act(stopped)
+		}()
+		<-done
+		if !strings.Contains(stopped.failure, row.want) {
+			t.Errorf("%s: the helper failed the test with %q, want %q", row.what, stopped.failure, row.want)
+		}
 	}
 }
