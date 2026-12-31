@@ -117,6 +117,7 @@ test("pending document labels describe retained, read-only and unretained edits,
 class OpenSocket extends EventTarget {
   static opened: OpenSocket[] = [];
   binaryType = "blob";
+  bufferedAmount = 0;
   readonly readyState: number = 1;
   readonly sent: Uint8Array[] = [];
 
@@ -1591,6 +1592,28 @@ test("a focus that dials at once keeps the longer wait for the document, and the
       expect(OpenSocket.opened).toHaveLength(2);
       await advance(1);
       expect(OpenSocket.opened).toHaveLength(3);
+    });
+  } finally {
+    server.destroy();
+  }
+});
+
+test("focus recovery leaves a silent socket alone while an edit still leaves it", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  try {
+    await withSilenceWatched(artifact, async ({ connection }) => {
+      const socket = await admit(0, artifact);
+      socket.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), artifact));
+      socket.bufferedAmount = 3_000;
+      connection.reconnect();
+      for (const unsent of [2_000, 1_000]) {
+        socket.bufferedAmount = unsent;
+        await tick(2_000);
+        expect(OpenSocket.opened, "bytes left it").toHaveLength(1);
+      }
+      await tick(2_000);
+      expect(OpenSocket.opened, "no byte left it for two seconds").toHaveLength(2);
     });
   } finally {
     server.destroy();
