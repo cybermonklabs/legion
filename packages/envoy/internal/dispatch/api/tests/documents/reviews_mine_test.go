@@ -271,17 +271,21 @@ func TestMyReviewsFindsAPersonsReviewsByTheirIndexes(t *testing.T) {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder})
 	spec := apitest.CreateInteractionIssue(t, handler, "TEST", "Reviewed", "A spec").PrimaryArtifactID
 	apitest.ReviewDocument(t, handler, spec, "alice", "approved", "")
-	for index, version := range []string{"v1", "v2"} {
+	personsReviews := func() []storetest.RecordedStatement {
+		return recorder.Matching("from artifact_reviews review", "user_threads_login")
+	}
+	for _, version := range []string{"v1", "v2"} {
+		before := len(personsReviews())
 		if listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/me/reviews", nil, "alice"); listed.Code != http.StatusOK {
 			t.Fatalf("list alice's reviews at %s: status=%d body=%s", version, listed.Code, listed.Body)
 		}
-		sent := recorder.Matching("from artifact_reviews review", "user_threads_login")
-		if len(sent) != index+1 {
-			t.Fatalf("%s sent %d statements that find a person's reviews, want 1", version, len(sent)-index)
+		sent := personsReviews()[before:]
+		if len(sent) != 1 {
+			t.Fatalf("%s sent %d statements that find a person's reviews, want 1", version, len(sent))
 		}
 		var encoded []byte
 		if err := storetest.Planned(t, database.Pool, storetest.IndexScan).
-			QueryRow(t.Context(), "explain (format json) "+sent[index].SQL, sent[index].Args...).Scan(&encoded); err != nil {
+			QueryRow(t.Context(), "explain (format json) "+sent[0].SQL, sent[0].Args...).Scan(&encoded); err != nil {
 			t.Fatalf("explain the read: %v", err)
 		}
 		var plans []struct {
