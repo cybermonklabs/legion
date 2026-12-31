@@ -1096,7 +1096,7 @@ if [ "$scenario" = relay-control ]; then
   exit 0
 fi
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
-dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
+dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
 
 [ -d "$source_root/node_modules" ] || (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
 pin=$(<"$source_root/.omp-pin")
@@ -1340,7 +1340,7 @@ EOF
 First run: gh api --method POST 'repos/$repo/pulls/$pr/reviews' -f event=COMMENT -f body='$direct' -f commit_id=\"\$LEGION_REVIEW_HEAD\".
 Once GitHub accepts it, call the legion tool with op submit_review, event comment, and exact body '$posted'.
 Give no approval, request no changes, and do not call handoff_complete. Stop after the two writes."
-  dispatch_human POST "v2/issues/$issue/messages" "$(jq -cn --arg body "$message" --arg session "$reviewer" \
+  dispatch_human POST "/api/v2/issues/$issue/messages" "$(jq -cn --arg body "$message" --arg session "$reviewer" \
     '{body:$body,target:("session:" + $session),delivery:"steer"}')" >/dev/null
   until_true 300 "GitHub to show both comment reviews on $repo#$pr" counter_reviews_visible "$pr" "$direct" "$posted"
   until_true 300 "the daemon to record the submitted review ID of $repo#$pr" \

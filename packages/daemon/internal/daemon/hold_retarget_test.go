@@ -182,7 +182,7 @@ func TestADispatchReaderMadeAgainAsksForTheRosterAndTheRelist(t *testing.T) {
 	t.Parallel()
 	r := newRetargetRig(t)
 	r.w.records, r.w.now, r.w.issueReconcileWake = record.NewStore(), time.Now, make(chan struct{}, 1)
-	queue, err := newTaskIssueQueue(r.w, nil, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(r.w, nil, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,13 +15,13 @@ proof_human_body() {
 }
 dispatch_human() {
   local method=$1 path=$2 body=${3:-}
-  [[ $path == v2/* ]] || path=v1/$path
+  [[ $path == /* ]] || path=/api/v1/$path
   if [ -n "$body" ]; then
     body=$(proof_human_body "$body")
     curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" -H 'content-type: application/json' \
-      --data "$body" "$(dispatch_url)/api/$path"
+      --data "$body" "$(dispatch_url)$path"
   else
-    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)/api/$path"
+    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)$path"
   fi
 }
 new_issue() {
@@ -76,7 +76,7 @@ send_agent() {
   if [ "$role" = architect ]; then session=$(architect_session "$issue"); else session=$(issue_worker_session "$issue" "$role"); fi
   assert_claim_endpoints "$issue" "$role"
   body=$(jq -cn --arg body "$message" --arg target "session:$session" '{body:$body,target:$target,delivery:"steer"}')
-  dispatch_human POST "v2/issues/$issue/messages" "$body" >/dev/null
+  dispatch_human POST "/api/v2/issues/$issue/messages" "$body" >/dev/null
   note "sent $role instruction to session $session"
 }
 gate_registered() {
