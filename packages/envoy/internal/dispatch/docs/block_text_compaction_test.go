@@ -38,6 +38,17 @@ func blockTextCompactionDocument(t *testing.T, database *store.Store, blocks int
 	return document, value
 }
 
+func twoBatchCompactionDocument(t *testing.T, database *store.Store) {
+	t.Helper()
+	document, value := blockTextCompactionDocument(t, database, 1)
+	if _, err := database.Pool.Exec(t.Context(), `insert into document_block_text_store (artifact_id, block_id, version, kept_text)
+		select $1, 'block-' || lpad(b::text, 4, '0'), v,
+			case when v = 1 and b = 300 then $2 else 'Short text.' end
+		from generate_series(2, 300) b cross join generate_series(1, 2) v`, document, value); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func compactionMarks(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
@@ -116,16 +127,8 @@ func TestBlockTextCompactionLoopStartsPausedResumesAndRepeats(t *testing.T) {
 func TestBlockTextCompactionLoopPacesAndChecksPauseBetweenBatches(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	document, value := blockTextCompactionDocument(t, database, 1)
-	if _, err := database.Pool.Exec(t.Context(), `insert into document_block_text_store (artifact_id, block_id, version, kept_text)
-		select $1, 'block-' || lpad(b::text, 4, '0'), v,
-			case when v = 1 and b = 300 then $2 else 'Short text.' end
-		from generate_series(2, 300) b cross join generate_series(1, 2) v`, document, value); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `update document_block_text_compaction set paused = false`); err != nil {
-		t.Fatal(err)
-	}
+	twoBatchCompactionDocument(t, database)
+	unpauseCompaction(t, database)
 	service := &Service{store: database}
 	c := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	ctx, cancel := context.WithCancel(t.Context())
@@ -502,6 +505,28 @@ func TestASlowlyFailingListOfChangedDocumentsLeavesTheWholeTablePassRunning(t *t
 	short := loop.until("the short pass", func() bool { return isShortened(t, database, document, "block-0001") })
 	if waited := short - whole; waited > 2*time.Minute {
 		t.Errorf("the short pass ran %s after its list could be read again, want about a minute", waited)
+	}
+}
+
+func TestTheBlockTextCompactionGoesOnBesideABusyLog(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	twoBatchCompactionDocument(t, database)
+	unpauseCompaction(t, database)
+	logs, logger := testLogger(slog.LevelInfo)
+	service, leases := &Service{store: database, logger: logger}, excerptLeases(t, database)
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		service.RunBlockTextCompaction(ctx, leases, duty.Pacing{Duty: 1, WALBytesPerSecond: 1}, time.Minute)
+	}()
+	defer func() { cancel(); testwait.Receive(t, "the block-text loop to stop", stopped) }()
+	testwait.Eventually(t, "the second batch of a pass whose log is far above its rate", func() bool {
+		return strings.Contains(logs.String(), "block text compaction pass finished")
+	})
+	if !strings.Contains(logs.String(), "batches=2 ") {
+		t.Fatalf("the pass had no rest between two batches:\n%s", logs.String())
 	}
 }
 

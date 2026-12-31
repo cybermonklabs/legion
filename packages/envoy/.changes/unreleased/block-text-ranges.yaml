@@ -10,7 +10,8 @@ body: |-
   Start the pass 12 hours or more after the deploy of this release with `UPDATE
   public.document_block_text_compaction SET paused = false WHERE singleton`, and pause it by setting
   `paused = true`. It uses `DISPATCH_MEANING_FILL_DUTY` and
-  `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`. Worker logs name each version or text that the pass
+  `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`, and however much the rest of the database writes,
+  that rate leaves it at least 5% of the time. Worker logs name each version or text that the pass
   leaves whole, and count the versions that ran out of time (`versions_skipped`) and those whose
   stored form is damaged (`versions_damaged`). A short pass reads the documents with a recently
   written version or text every six hours. A pass over the whole table runs every seven days. Each

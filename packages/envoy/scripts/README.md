@@ -51,6 +51,8 @@ After a restart, a pause or a move to another process, each pass goes on from th
 A document before the place of a short pass that changes in the meantime belongs to the next one.
 
 The pass shares `DISPATCH_MEANING_FILL_DUTY` (default `0.25`) and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND` (default `2097152`) with the existing fill workers.
+The second setting counts what the whole database writes to its log, so a busier database slows the pass.
+However busy it is, that rate never makes the pass rest longer than 19 times its last batch, so it leaves the pass at least 5% of the time.
 Dispatch reads these settings at startup.
 Restart Dispatch to apply a setting change.
 

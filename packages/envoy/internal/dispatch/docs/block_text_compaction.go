@@ -16,11 +16,15 @@ const BlockTextCompactionLease = "block-text-compaction"
 
 const wholeTableTurn = time.Hour
 
+const leastCompactionDuty = 0.05
+
 // RunBlockTextCompaction shortens past block texts at pacing's time and WAL bounds, in two kinds of
 // pass. One reads only the documents that changed, and one reads the whole table and gives way to
 // the first between two of its batches. The database holds the operator's pause, when each kind is
 // due and the place of an unfinished pass, so another process goes on where this one stops. The
 // lease records no served period, since a period would hold the next process off work that is due.
+// The WAL bound counts every writer, and more writes also bring more texts to shorten, so that bound
+// leaves the pass leastCompactionDuty of the time.
 // A paused pass gives its lease back until it looks again, retry later: a lease kept for as long as
 // the pause would take one connection of the lease pool from the callers that share it.
 // After a pass over the changed documents ends, the next one waits for wholeTableTurn at least: where
@@ -28,6 +32,7 @@ const wholeTableTurn = time.Hour
 // A list of changed documents that fails is asked for again retry after the pause that follows it, so
 // the pass over the whole table goes on in between, however long the failed list took.
 func (s *Service) RunBlockTextCompaction(ctx context.Context, leases duty.Leases, pacing duty.Pacing, retry time.Duration) {
+	pacing.LeastDuty = leastCompactionDuty
 	s.runBlockTextCompaction(ctx, clock.Real(), leases, pacing, retry)
 }
 
