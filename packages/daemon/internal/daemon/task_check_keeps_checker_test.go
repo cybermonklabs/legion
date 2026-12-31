@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -474,6 +475,37 @@ func TestADoneIssueReleasesEachTaskNoOpenProductionCheckKeeps(t *testing.T) {
 		rig.reconcile()
 		rig.requireReleased(checkerTask.key, "the done issue's reconcile with an open check of another role")
 	})
+}
+
+// An ended launch of an earlier attempt of another task keeps that task nothing, also when the check's worker
+// ran it: only the launch of the slot's current attempt names the process a release of the slot ends. Here a
+// plan revision moved build from the tester to the implementer, so build's earlier attempt ran under the
+// checker's claim and its current attempt runs under the implementer's. The done issue keeps test, which the
+// worker of the open check runs, and releases build.
+func TestAnEarlierAttemptsLaunchByTheCheckerKeepsNoOtherTask(t *testing.T) {
+	t.Parallel()
+	rig := newCheckerRig(t, checkerTask, builderTask)
+	rig.openCheck(checkerTask.role)
+	checker := rig.launched[checkerTask.key].launch
+	built := rig.launched[builderTask.key].launch
+	if built.Claim == checker.Claim {
+		t.Fatalf("premise: build's current launch runs the checker's claim %s", checker.Claim)
+	}
+	earlier := uuid.NewString()
+	if _, err := rig.st.Pool().Exec(t.Context(), `insert into task_agent_launches (issue, task_key, attempt, launch, team_run, claim_token, ended_at)
+		values ($1, $2, $3::uuid, 1, $4::uuid, $5, now())`, custodyTestIssue, builderTask.key, earlier, built.TeamRun, string(checker.Claim)); err != nil {
+		t.Fatalf("record build's ended launch of an earlier attempt by the checker's claim: %v", err)
+	}
+	for _, slot := range rig.snapshot.Tasks {
+		if slot.Key == builderTask.key && slot.Attempt != builderTask.attempt {
+			t.Fatalf("premise: the build slot holds attempt %s, want its current attempt %s", slot.Attempt, builderTask.attempt)
+		}
+	}
+	rig.reconcile()
+	why := "the done issue's reconcile, where only an earlier attempt of build ran the checker's claim"
+	rig.requireLive(checkerTask.key, why)
+	rig.requireReleased(builderTask.key, why)
+	rig.requireReleaseLine(why, map[string]string{builderTask.key: "done"}, map[string]string{checkerTask.key: "open production check"})
 }
 
 func TestTheDoneReleaseLogsWhatItReleasedAndWhatItKept(t *testing.T) {
