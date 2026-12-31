@@ -78,6 +78,22 @@ test("a document row takes no edit, because the server asks for a new proposal",
   expect(kinds(document)).toEqual([]);
 });
 
+test("a field row of the one dispatch tool edits only the body members the server lets a review change", () => {
+  const patched = planRow(7, {
+    arguments: {
+      body: { expected_sequence: 12, priority: 1 },
+      method: "PATCH",
+      path: "/api/v2/issues/DEMO-15",
+    },
+    editable: ["priority"],
+    tool: "dispatch",
+  });
+  expect(kinds(patched)).toEqual(["priority:priority:1"]);
+  expect(editedArguments(patched, { priority: "2" })).toEqual({ priority: 2 });
+  expect(kinds({ ...patched, editable: [] })).toEqual([]);
+  expect(kinds({ ...patched, class: "create_plain" })).toEqual([]);
+});
+
 test("a closing row edits its reason, and a row with no reason cannot be moved to done", () => {
   const closing = planRow(6, {
     arguments: { issue: "DEMO-15", reason: "Shipped in 1.4", status: "done" },

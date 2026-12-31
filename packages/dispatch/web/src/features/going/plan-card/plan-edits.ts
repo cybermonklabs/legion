@@ -39,6 +39,8 @@ export interface Editor {
 
 type Values = Readonly<Record<string, unknown>>;
 
+const CALL_TOOL = "dispatch";
+
 type Parsed = { readonly value: unknown } | { readonly refusal: string };
 
 interface Shape {
@@ -240,8 +242,19 @@ function wordsOf(value: unknown): string | undefined {
   return strings(value)?.join(", ");
 }
 
-function proposed(row: PlanRow, field: string): unknown {
+function argumentsOf(row: PlanRow): Values {
   const args = valuesOf(row.arguments);
+  if (row.tool !== CALL_TOOL) return args;
+  const body = valuesOf(args.body);
+  return Object.fromEntries(
+    Object.keys(body)
+      .filter((field) => row.editable?.includes(field) === true)
+      .map((field) => [field, body[field]])
+  );
+}
+
+function proposed(row: PlanRow, field: string): unknown {
+  const args = argumentsOf(row);
   return field in args ? args[field] : valuesOf(row.after)[field];
 }
 
@@ -250,14 +263,15 @@ function fieldsOf(row: PlanRow): ReadonlySet<string> {
     row.class === "document" ||
     row.class === "claim" ||
     row.class === "link" ||
-    row.class === "call"
+    row.class === "call" ||
+    (row.tool === CALL_TOOL && row.class !== "field")
   ) {
     return new Set();
   }
   if (row.class === "send" || row.class === "text") {
     return typeof valuesOf(row.after).body === "string" ? new Set(["body"]) : new Set();
   }
-  const fields = new Set(Object.keys(valuesOf(row.arguments)));
+  const fields = new Set(Object.keys(argumentsOf(row)));
   if (row.class === "create_plain") fields.add("title");
   if (fields.has("reason")) fields.delete("status");
   return fields;
@@ -492,7 +506,7 @@ function withLinks(was: unknown, added: readonly string[]): readonly unknown[] {
 }
 
 function placeOf(row: PlanRow, edited: Values): Values | undefined {
-  const args = valuesOf(row.arguments);
+  const args = argumentsOf(row);
   if (!("before" in args) && !("after" in args)) return undefined;
   const held = valuesOf(valuesOf(row.after).rank);
   const place: Record<string, unknown> = {};
