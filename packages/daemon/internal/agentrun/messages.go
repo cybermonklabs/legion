@@ -60,6 +60,9 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 		case a.messages[m.ID] != nil:
 			a.mu.Unlock()
 			continue
+		case !a.admits():
+			a.mu.Unlock()
+			return answer, acphub.AdmissionClosed()
 		case a.free():
 			answer = legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}
 			if a.stopHolds(m.ID) {
@@ -126,6 +129,9 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 		case in:
 			a.mu.Unlock()
 			return a.stopReason(a.journal.Message(m.ID).Turn), nil
+		case !a.admits():
+			a.mu.Unlock()
+			return "", acphub.AdmissionClosed()
 		case a.free() && a.stopHolds(m.ID):
 			a.mu.Unlock()
 			return "", acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonStopped})
@@ -139,9 +145,6 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 			if err := a.begin(kind, m.ID, m.Blocks); err != nil {
 				delete(a.messages, m.ID)
 				a.mu.Unlock()
-				if errors.Is(err, ErrAdmissionClosed) {
-					return "", acphub.AdmissionClosed()
-				}
 				return "", internal(err)
 			}
 		case t != nil:

@@ -64,6 +64,7 @@ type Claude struct {
 	over     []turn
 	spent    float64
 	children map[acp.SessionId]bool
+	tasks    int
 
 	reading sync.Mutex
 	kept    conversation
@@ -103,6 +104,14 @@ func (c *Claude) Capabilities() acp.ClientCapabilities {
 // Background gives no job. When Claude Code opens the conversation again, it tells the agent itself which of
 // its background jobs did not end.
 func (c *Claude) Background() []agentrun.Job { return nil }
+
+// Jobs counts the background tasks of Claude Code's last list of them: its commands, monitors and subagents
+// that run in the background.
+func (c *Claude) Jobs() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.tasks
+}
 
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
@@ -189,6 +198,7 @@ func (c *Claude) meta() map[string]any {
 				{"type": "result"},
 				{"type": "system", "subtype": "session_state_changed"},
 				{"type": "system", "subtype": "api_retry"},
+				{"type": "system", "subtype": "background_tasks_changed"},
 			},
 		},
 	}

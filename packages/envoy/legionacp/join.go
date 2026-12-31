@@ -141,9 +141,12 @@ const ReasonWatchOnly = "watch_only"
 
 // CodeAdmissionClosed is the launcher's own error code, with the data {"reason": ReasonAdmissionClosed}:
 // Legion's daemon has closed turn admission before it suspends the agent's actor. The launcher answers it
-// to session/prompt and to MethodSteering, saves nothing of the message, adds no line for it and starts no
-// turn. The client keeps the message, does not confirm it to Envoy, and sends it again later with the same
-// KeyDeliveryID: the daemon opens admission after the resume, or when it calls the suspend off.
+// to a new message of session/prompt or MethodSteering, saves nothing of the message, adds no line for it
+// and starts no turn. A message that went in before the close gets the answer that it would get while
+// admission is open. The client keeps the message, does not confirm it to Envoy, and sends it again later
+// with the same KeyDeliveryID: the daemon opens admission after the resume, or when it calls the suspend
+// off. The code is in the range that JSON-RPC leaves to servers, and other ACP agents use it for errors of
+// their own, so a client knows this error by its reason, not by the code alone.
 const (
 	CodeAdmissionClosed   = -32003
 	ReasonAdmissionClosed = "admission_closed"

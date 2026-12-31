@@ -119,7 +119,7 @@ func (c *Claude) Nested(update acpclient.Update) bool {
 
 // Extension reads Claude Code's own messages, which the adapter passes on. A result that names a
 // prompt answers it, and so does one whose work Claude Code did not start itself: the adapter tells
-// them apart in the same way.
+// them apart in the same way. Each list of background tasks replaces the one before it.
 func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if method != rawMessage {
 		return agentrun.Signal{}
@@ -128,11 +128,12 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		Message json.RawMessage `json:"message"`
 	}
 	var message struct {
-		Type    string `json:"type"`
-		Subtype string `json:"subtype"`
-		State   string `json:"state"`
-		Command string `json:"command_uuid"`
-		Status  int    `json:"error_status"`
+		Type    string            `json:"type"`
+		Subtype string            `json:"subtype"`
+		State   string            `json:"state"`
+		Command string            `json:"command_uuid"`
+		Status  int               `json:"error_status"`
+		Tasks   []json.RawMessage `json:"tasks"`
 	}
 	if json.Unmarshal(params, &raw) != nil || json.Unmarshal(raw.Message, &message) != nil {
 		return agentrun.Signal{}
@@ -149,6 +150,8 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		return agentrun.Signal{Took: message.Command}
 	case message.Subtype == "api_retry":
 		c.turn.status = message.Status
+	case message.Subtype == "background_tasks_changed":
+		c.tasks = len(message.Tasks)
 	case message.Type == "result":
 		var ended result
 		if json.Unmarshal(raw.Message, &ended) != nil {

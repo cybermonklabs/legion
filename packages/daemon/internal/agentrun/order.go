@@ -31,9 +31,7 @@ func (r *runner) heard(signal Signal) {
 		return
 	}
 	if signal.ofJobs() {
-		if signal.Died || len(signal.Ended) > 0 {
-			r.came()
-		}
+		r.came()
 		if signal.Died {
 			r.cut, r.dead = append(r.cut, r.cutOff(running(signal.Lost)...)...), true
 			r.notify()
@@ -72,7 +70,6 @@ func (r *runner) heard(signal Signal) {
 }
 
 func (r *runner) enter() {
-	// While a turn of the runner runs, the program's own work can be that turn's, until took tells.
 	if t := r.turn; t == nil || t.kind == journal.KindProgram {
 		r.came()
 	}

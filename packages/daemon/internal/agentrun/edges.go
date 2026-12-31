@@ -159,7 +159,7 @@ type Daemon interface {
 
 // Program is an agent program: how it starts, and what its messages mean. Nothing else in this
 // package knows a program. One value serves one run of the program, because it can remember what the
-// program said earlier. The runner calls Update, Nested, Extension, Ending and Background one at a time.
+// program said earlier. The runner calls Update, Nested, Extension, Ending, Background and Jobs one at a time.
 //
 // Skills gives the skill installer's name for the program, and the directory from which the program
 // reads the skills of its role. Command gives the command that starts the program.
@@ -196,6 +196,9 @@ type Daemon interface {
 // be missing until that turn ends. A job with Blocks has ended, and no Signal has said so yet. A program that
 // tells the agent itself gives none.
 //
+// Jobs counts the background jobs that run, also those of a program that tells the agent itself which of
+// them did not end, and so gives none in Background.
+//
 // Shows gives each place where the conversation, as the program keeps it on the disk, shows this prompt of
 // the runner, the oldest first. Place says where the model can see a message there, whoever put it there,
 // and gives the zero Place when it cannot. Both can come at any time, also several at once.
@@ -210,6 +213,7 @@ type Program interface {
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
 	Background() []Job
+	Jobs() int
 	Extension(method string, params json.RawMessage) Signal
 	Ending(response acp.PromptResponse, err error) journal.Ending
 	Shows(conversation string, sought Sought) ([]Place, error)

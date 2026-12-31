@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `legionacp` names the error that Legion's agent runner gives a new message while turn admission is closed: `CodeAdmissionClosed` (-32003) with the reason `ReasonAdmissionClosed` (`admission_closed`). A client keeps such a message unconfirmed and sends it again later with the same delivery ID. It knows the error by its reason, because other ACP agents use the code -32003 for errors of their own.
+time: 2026-12-31T07:16:06Z
+custom:
+  Issue: INFRA-9380

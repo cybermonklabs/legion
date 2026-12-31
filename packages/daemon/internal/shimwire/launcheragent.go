@@ -279,9 +279,11 @@ type LauncherCompactAnswer struct {
 
 // LauncherAdmission orders the agent's runner of Generation to close or open its turn admission, or
 // asks for it. Legion's daemon closes it before it suspends the actor, and opens it after the resume or
-// when it calls the suspend off. While it is closed the agent starts no turn and takes no message, and
-// a turn that runs runs on. The order names no session: admission is the runner's, whatever
-// conversation it has open.
+// when it calls the suspend off. While it is closed the agent starts no turn and takes no new message;
+// a turn that runs runs on, and a stop still ends it. The order names no session: admission is the
+// runner's, whatever conversation it has open. The launcher answers the admission orders of a
+// connection one at a time and in the order that they came, beside its other commands, which do not wait
+// for them. An order without an ID gets no answer.
 type LauncherAdmission struct {
 	ID         string      `json:"id"`
 	Generation uint64      `json:"generation"`
@@ -310,16 +312,15 @@ type LauncherAdmissionAnswer struct {
 
 // LauncherAdmissionStatus is the turn admission of the runner, and what runs. TurnRuns is a turn that
 // the launcher started; ProgramTurnRuns one that the program started by itself, which the launcher can
-// stop but not refuse. BackgroundJobs counts the program's jobs that run on after their turn;
-// DeclaredWaits counts the agent's saved waits for a job of its own whose wake has not come.
-// InputSinceClose says that since the close something asked for a turn: a message, the end of a job, a
-// new try, interrupted work, a compaction, or a turn of the program's own.
+// stop but not refuse. BackgroundJobs counts the program's jobs that run on after their turn, Claude
+// Code's background tasks among them. InputSinceClose says that since the close something asked for a
+// turn: a new message, the end of a job, a new try, interrupted work, a compaction, or a turn of the
+// program's own.
 type LauncherAdmissionStatus struct {
 	Closed          bool `json:"closed"`
 	TurnRuns        bool `json:"turnRuns"`
 	ProgramTurnRuns bool `json:"programTurnRuns"`
 	BackgroundJobs  int  `json:"backgroundJobs"`
-	DeclaredWaits   int  `json:"declaredWaits"`
 	InputSinceClose bool `json:"inputSinceClose"`
 }
 
@@ -332,15 +333,18 @@ func (e *LauncherOrderError) Error() string { return e.Message }
 
 type LauncherOrderErrorCode string
 
-// OrderStale says that the generation or the session of the order is not the present one, and that
-// nothing changed. OrderBusy says that a turn runs, and a compaction needs an agent that is idle; a
-// compaction is busy too while turn admission is closed. OrderNotKnown says that the program did not
-// confirm a cancel in time, so the turn may still run, or that the launcher cannot read a part of the
-// status of admission; a close or an open was made all the same.
+// OrderStale says that the generation or the session of the order is not the present one, or that the
+// agent of the generation has ended, and that nothing changed. OrderBusy says that a turn runs, and a
+// compaction needs an agent that is idle; a compaction is busy too while turn admission is closed.
+// OrderNotKnown says that the program did not confirm a cancel in time, so the turn may still run, or
+// that the agent of the generation has not opened its conversation yet, so that it cannot take an
+// admission order and nothing changed. OrderMalformed answers only LauncherAdmission: the order breaks
+// the protocol, and nothing changed.
 const (
-	OrderStale    LauncherOrderErrorCode = "stale"
-	OrderBusy     LauncherOrderErrorCode = "busy"
-	OrderNotKnown LauncherOrderErrorCode = "not-known"
+	OrderStale     LauncherOrderErrorCode = "stale"
+	OrderBusy      LauncherOrderErrorCode = "busy"
+	OrderNotKnown  LauncherOrderErrorCode = "not-known"
+	OrderMalformed LauncherOrderErrorCode = "malformed"
 )
 
 func (LauncherCancelTurn) FrameType() string       { return TypeLauncherCancelTurn }
@@ -588,11 +592,11 @@ func (f LauncherAdmissionAnswer) Validate() error {
 		return fmt.Errorf("%w: launcher_admission_answer carries no id", ErrMalformedFrame)
 	case outcomes != 1:
 		return fmt.Errorf("%w: launcher_admission_answer wants exactly one of status, unsupported and an error", ErrMalformedFrame)
-	case f.Error != nil && f.Error.Code != OrderStale && f.Error.Code != OrderBusy && f.Error.Code != OrderNotKnown:
+	case f.Error != nil && f.Error.Code != OrderStale && f.Error.Code != OrderBusy && f.Error.Code != OrderNotKnown &&
+		f.Error.Code != OrderMalformed:
 		return fmt.Errorf("%w: launcher_admission_answer error code is %q", ErrMalformedFrame, f.Error.Code)
-	case f.Status != nil && (f.Status.BackgroundJobs < 0 || f.Status.DeclaredWaits < 0):
-		return fmt.Errorf("%w: launcher_admission_answer status counts %d backgroundJobs and %d declaredWaits", ErrMalformedFrame,
-			f.Status.BackgroundJobs, f.Status.DeclaredWaits)
+	case f.Status != nil && f.Status.BackgroundJobs < 0:
+		return fmt.Errorf("%w: launcher_admission_answer status counts %d backgroundJobs", ErrMalformedFrame, f.Status.BackgroundJobs)
 	}
 	return nil
 }

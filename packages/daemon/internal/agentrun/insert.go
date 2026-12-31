@@ -50,8 +50,7 @@ type item struct {
 	absent journal.Window
 	// passed is a turn that did not take the item.
 	passed *turn
-	// held is set while turn admission is closed and the item would start a turn or go into one.
-	held bool
+	held   bool
 }
 
 func quietItem(job journal.Held) *item {

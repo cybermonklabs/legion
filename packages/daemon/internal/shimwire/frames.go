@@ -142,8 +142,7 @@ type LauncherHello struct {
 	Pool               bool     `json:"pool,omitempty"`
 	AgentPrograms      []string `json:"agentPrograms,omitempty"`
 	// Orders names the orders of the controller that this launcher takes, such as
-	// LauncherOrderCompact or LauncherOrderAdmission. The daemon sends no other one, because an unknown
-	// frame ends the connection.
+	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
 	Orders []string `json:"orders,omitempty"`
 }
 

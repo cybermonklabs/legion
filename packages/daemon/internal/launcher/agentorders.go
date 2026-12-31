@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -52,7 +53,6 @@ func orderRefusal(err error) *shimwire.LauncherOrderError {
 	return nil
 }
 
-// turnOrders are the orders of the controller that name a conversation.
 type turnOrders interface {
 	CancelTurn(ctx context.Context, conversation, turn string) (bool, error)
 	Compact(ctx context.Context, conversation, instructions string) (agentrun.Compaction, error)
@@ -77,51 +77,111 @@ func (noAgent) Compact(context.Context, string, string) (agentrun.Compaction, er
 	return agentrun.Compaction{}, agentrun.ErrStale
 }
 
-// admission closes, opens or reads the turn admission of the agent of its generation. The loop of
-// commands answers it itself, so that a close, a status and an open keep their order; none of them
-// waits. A child of the old way has no runner that could close admission, so it is unsupported.
+type admissions struct {
+	mu     sync.Mutex
+	more   sync.Cond
+	orders []shimwire.LauncherAdmission
+	ended  bool
+}
+
+func (m *manager) answerAdmissions(writer *shimwire.Writer) *admissions {
+	line := &admissions{}
+	line.more.L = &line.mu
+	go func() {
+		for {
+			order, ok := line.next()
+			if !ok {
+				return
+			}
+			if order.ID == "" {
+				m.logf("launcher: an admission order of generation %d carries no id, so no answer can name it", order.Generation)
+				continue
+			}
+			answer := m.admission(order)
+			if err := writer.WriteFrame(answer); err != nil {
+				m.logf("launcher: answer %T: %v", answer, err)
+			}
+		}
+	}()
+	return line
+}
+
+func (a *admissions) take(order shimwire.LauncherAdmission) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.orders = append(a.orders, order)
+	a.more.Signal()
+}
+
+func (a *admissions) end() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.ended = true
+	a.more.Signal()
+}
+
+func (a *admissions) next() (shimwire.LauncherAdmission, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for len(a.orders) == 0 && !a.ended {
+		a.more.Wait()
+	}
+	if a.ended {
+		return shimwire.LauncherAdmission{}, false
+	}
+	order := a.orders[0]
+	a.orders = a.orders[1:]
+	return order, true
+}
+
 func (m *manager) admission(order shimwire.LauncherAdmission) shimwire.LauncherAdmissionAnswer {
 	gate, refused := m.admissionOf(order)
 	if gate == nil {
 		return refused
 	}
 	var status agentrun.Admission
-	var err error
 	switch order.Op {
 	case shimwire.AdmissionOpClose:
-		status, err = gate.CloseAdmission()
+		status = gate.CloseAdmission()
 	case shimwire.AdmissionOpOpen:
-		status, err = gate.OpenAdmission()
+		status = gate.OpenAdmission()
 	default:
-		status, err = gate.AdmissionStatus()
-	}
-	if err != nil {
-		return shimwire.LauncherAdmissionAnswer{ID: order.ID, Error: &shimwire.LauncherOrderError{Code: shimwire.OrderNotKnown, Message: err.Error()}}
+		status = gate.AdmissionStatus()
 	}
 	return shimwire.LauncherAdmissionAnswer{ID: order.ID, Status: &shimwire.LauncherAdmissionStatus{
 		Closed: status.Closed, TurnRuns: status.TurnRuns, ProgramTurnRuns: status.ProgramTurnRuns,
-		BackgroundJobs: status.BackgroundJobs, DeclaredWaits: status.DeclaredWaits, InputSinceClose: status.InputSinceClose,
+		BackgroundJobs: status.BackgroundJobs, InputSinceClose: status.InputSinceClose,
 	}}
 }
 
-// admissionOf gives the turn admission of the order's agent, or else the answer to the order.
 func (m *manager) admissionOf(order shimwire.LauncherAdmission) (agentrun.TurnAdmission, shimwire.LauncherAdmissionAnswer) {
-	stale := func(message string) shimwire.LauncherAdmissionAnswer {
-		return shimwire.LauncherAdmissionAnswer{ID: order.ID, Error: &shimwire.LauncherOrderError{Code: shimwire.OrderStale, Message: message}}
+	refuse := func(code shimwire.LauncherOrderErrorCode, message string) shimwire.LauncherAdmissionAnswer {
+		return shimwire.LauncherAdmissionAnswer{ID: order.ID, Error: &shimwire.LauncherOrderError{Code: code, Message: message}}
 	}
 	if err := order.Validate(); err != nil {
-		return nil, stale(err.Error())
+		return nil, refuse(shimwire.OrderMalformed, err.Error())
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	switch active := m.child; {
 	case active == nil || active.generation != order.Generation:
-		return nil, stale(fmt.Sprintf("Generation %d does not run.", order.Generation))
+		return nil, refuse(shimwire.OrderStale, fmt.Sprintf("Generation %d does not run.", order.Generation))
 	case active.runEnded == nil:
 		return nil, shimwire.LauncherAdmissionAnswer{ID: order.ID, Unsupported: true}
+	case ended(active.runEnded):
+		return nil, refuse(shimwire.OrderStale, fmt.Sprintf("The agent of generation %d has ended.", order.Generation))
 	case active.orders == nil:
-		return nil, stale(fmt.Sprintf("The agent of generation %d has not opened its conversation.", order.Generation))
+		return nil, refuse(shimwire.OrderNotKnown, fmt.Sprintf("The agent of generation %d has not opened its conversation yet.", order.Generation))
 	default:
 		return active.orders, shimwire.LauncherAdmissionAnswer{}
+	}
+}
+
+func ended(over <-chan struct{}) bool {
+	select {
+	case <-over:
+		return true
+	default:
+		return false
 	}
 }

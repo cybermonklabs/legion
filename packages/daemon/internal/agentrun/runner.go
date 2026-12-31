@@ -405,7 +405,7 @@ func (r *runner) goOn() error {
 	}
 	err := r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
 	if errors.Is(err, ErrAdmissionClosed) {
-		return nil // tryAgain goes on with the work after OpenAdmission, which notifies.
+		return nil
 	}
 	return err
 }

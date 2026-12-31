@@ -24,28 +24,26 @@ type toldOrders struct {
 	err       error
 }
 
-// toldGate is the turn admission of a fake agent: it notes each order and answers its Admission. The
-// launcher answers an order only after the call, so a test that has the answer reads ops safely.
 type toldGate struct {
 	ops    []string
 	status agentrun.Admission
 }
 
-func (g *toldGate) note(op string, change func(*agentrun.Admission)) (agentrun.Admission, error) {
+func (g *toldGate) note(op string, change func(*agentrun.Admission)) agentrun.Admission {
 	g.ops = append(g.ops, op)
 	change(&g.status)
-	return g.status, nil
+	return g.status
 }
 
-func (g *toldGate) CloseAdmission() (agentrun.Admission, error) {
+func (g *toldGate) CloseAdmission() agentrun.Admission {
 	return g.note("close", func(status *agentrun.Admission) { status.Closed = true })
 }
 
-func (g *toldGate) OpenAdmission() (agentrun.Admission, error) {
+func (g *toldGate) OpenAdmission() agentrun.Admission {
 	return g.note("open", func(status *agentrun.Admission) { status.Closed, status.InputSinceClose = false, false })
 }
 
-func (g *toldGate) AdmissionStatus() (agentrun.Admission, error) {
+func (g *toldGate) AdmissionStatus() agentrun.Admission {
 	return g.note("status", func(*agentrun.Admission) {})
 }
 
@@ -64,6 +62,17 @@ func (o *toldOrders) CancelTurn(_ context.Context, conversation, turn string) (b
 func (o *toldOrders) Compact(_ context.Context, conversation, instructions string) (agentrun.Compaction, error) {
 	o.told = append(o.told, "compact "+conversation+" "+instructions)
 	return o.compacted, o.err
+}
+
+type slowStatus struct {
+	toldOrders
+	asked, answer chan struct{}
+}
+
+func (o *slowStatus) AdmissionStatus() agentrun.Admission {
+	close(o.asked)
+	<-o.answer
+	return o.toldOrders.AdmissionStatus()
 }
 
 func TestAnOrderReachesTheAgentThatRunsAndNoOther(t *testing.T) {
@@ -198,13 +207,14 @@ func (o heldOrders) Compact(context.Context, string, string) (agentrun.Compactio
 }
 
 // TestAnAdmissionOrderReachesTheRunnerAndAnswersItsStatus sends a close, a status and an open on the
-// connection, behind a compaction that has not ended: the launcher answers each in its order, with the
-// runner's Admission, and says in its hello that it takes them.
+// connection, behind a compaction that has not ended and an order without an ID: the launcher answers
+// each order with an ID in its order, with the runner's Admission, gives the order without an ID no
+// answer, and says in its hello that it takes them.
 func TestAnAdmissionOrderReachesTheRunnerAndAnswersItsStatus(t *testing.T) {
 	t.Parallel()
 	m := agentManager(t)
 	m.acknowledged = make(chan struct{})
-	gate := &toldGate{status: agentrun.Admission{TurnRuns: true, ProgramTurnRuns: true, BackgroundJobs: 2, DeclaredWaits: 1, InputSinceClose: true}}
+	gate := &toldGate{status: agentrun.Admission{TurnRuns: true, BackgroundJobs: 2}}
 	compacting := heldOrders{toldGate: gate, began: make(chan struct{}), finish: make(chan struct{})}
 	m.child = &child{generation: 7, runEnded: make(chan struct{}), orders: compacting}
 	fromLauncher, toLauncher := net.Pipe()
@@ -241,14 +251,23 @@ func TestAnAdmissionOrderReachesTheRunnerAndAnswersItsStatus(t *testing.T) {
 		}
 	}
 	testwait.Receive(t, "the compaction reaching the agent", compacting.began)
+	if err := writer.WriteFrame(shimwire.LauncherAdmission{Generation: 7, Op: shimwire.AdmissionOpStatus}); err != nil {
+		t.Fatal(err)
+	}
 	for i, tc := range []struct {
-		op   shimwire.AdmissionOp
-		want shimwire.LauncherAdmissionStatus
+		op     shimwire.AdmissionOp
+		before func(*agentrun.Admission)
+		want   shimwire.LauncherAdmissionStatus
 	}{
-		{shimwire.AdmissionOpClose, shimwire.LauncherAdmissionStatus{Closed: true, TurnRuns: true, ProgramTurnRuns: true, BackgroundJobs: 2, DeclaredWaits: 1, InputSinceClose: true}},
-		{shimwire.AdmissionOpStatus, shimwire.LauncherAdmissionStatus{Closed: true, TurnRuns: true, ProgramTurnRuns: true, BackgroundJobs: 2, DeclaredWaits: 1, InputSinceClose: true}},
-		{shimwire.AdmissionOpOpen, shimwire.LauncherAdmissionStatus{TurnRuns: true, ProgramTurnRuns: true, BackgroundJobs: 2, DeclaredWaits: 1}},
+		{shimwire.AdmissionOpClose, nil, shimwire.LauncherAdmissionStatus{Closed: true, TurnRuns: true, BackgroundJobs: 2}},
+		{shimwire.AdmissionOpStatus, func(status *agentrun.Admission) {
+			status.TurnRuns, status.ProgramTurnRuns, status.BackgroundJobs, status.InputSinceClose = false, true, 3, true
+		}, shimwire.LauncherAdmissionStatus{Closed: true, ProgramTurnRuns: true, BackgroundJobs: 3, InputSinceClose: true}},
+		{shimwire.AdmissionOpOpen, nil, shimwire.LauncherAdmissionStatus{ProgramTurnRuns: true, BackgroundJobs: 3}},
 	} {
+		if tc.before != nil {
+			tc.before(&gate.status)
+		}
 		id := fmt.Sprintf("a-%d", i)
 		if err := writer.WriteFrame(shimwire.LauncherAdmission{ID: id, Generation: 7, Op: tc.op}); err != nil {
 			t.Fatal(err)
@@ -266,7 +285,8 @@ func TestAnAdmissionOrderReachesTheRunnerAndAnswersItsStatus(t *testing.T) {
 
 func TestAnAdmissionOrderThatNoRunnerTakesSaysWhy(t *testing.T) {
 	t.Parallel()
-	opened := &toldOrders{}
+	opened, over := &toldOrders{}, make(chan struct{})
+	close(over)
 	for name, tc := range map[string]struct {
 		active *child
 		order  shimwire.LauncherAdmission
@@ -276,8 +296,10 @@ func TestAnAdmissionOrderThatNoRunnerTakesSaysWhy(t *testing.T) {
 		"a child of the old way, asked":   {active: &child{generation: 7}, order: shimwire.LauncherAdmission{ID: "a-1", Generation: 7, Op: shimwire.AdmissionOpStatus}, says: `"unsupported":true`},
 		"no child":                        {order: shimwire.LauncherAdmission{ID: "a-1", Generation: 7, Op: shimwire.AdmissionOpClose}, says: `"code":"stale"`},
 		"an older generation":             {active: &child{generation: 8, runEnded: make(chan struct{}), orders: opened}, order: shimwire.LauncherAdmission{ID: "a-1", Generation: 7, Op: shimwire.AdmissionOpClose}, says: `"code":"stale"`},
-		"a run that has not opened":       {active: &child{generation: 7, runEnded: make(chan struct{})}, order: shimwire.LauncherAdmission{ID: "a-1", Generation: 7, Op: shimwire.AdmissionOpClose}, says: `"code":"stale"`},
-		"an order of an unknown op":       {active: &child{generation: 7, runEnded: make(chan struct{}), orders: opened}, order: shimwire.LauncherAdmission{ID: "a-1", Generation: 7, Op: "pause"}, says: `"code":"stale"`},
+		"a run that has not opened":       {active: &child{generation: 7, runEnded: make(chan struct{})}, order: shimwire.LauncherAdmission{ID: "a-1", Generation: 7, Op: shimwire.AdmissionOpClose}, says: `"code":"not-known"`},
+		"a run that has ended":            {active: &child{generation: 7, runEnded: over, orders: opened}, order: shimwire.LauncherAdmission{ID: "a-1", Generation: 7, Op: shimwire.AdmissionOpClose}, says: `"code":"stale"`},
+		"an order of an unknown op":       {active: &child{generation: 7, runEnded: make(chan struct{}), orders: opened}, order: shimwire.LauncherAdmission{ID: "a-1", Generation: 7, Op: "pause"}, says: `"code":"malformed"`},
+		"an order without a generation":   {active: &child{generation: 7, runEnded: make(chan struct{}), orders: opened}, order: shimwire.LauncherAdmission{ID: "a-1", Op: shimwire.AdmissionOpClose}, says: `"code":"malformed"`},
 		"an order of a run that is known": {active: &child{generation: 7, runEnded: make(chan struct{}), orders: opened}, order: shimwire.LauncherAdmission{ID: "a-1", Generation: 7, Op: shimwire.AdmissionOpStatus}, says: `"status":{"closed":false`},
 	} {
 		m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}, child: tc.active}
@@ -292,5 +314,53 @@ func TestAnAdmissionOrderThatNoRunnerTakesSaysWhy(t *testing.T) {
 	}
 	if got := opened.ops; !slices.Equal(got, []string{"status"}) {
 		t.Errorf("the runner was told %q, want only the status of its own generation", got)
+	}
+}
+
+// TestAStopIsNotHeldBackByAnAdmissionOrderThatWaits sends a stop behind a status that waits for the runner:
+// the launcher answers the stop at once, and the status once the runner has answered it.
+func TestAStopIsNotHeldBackByAnAdmissionOrderThatWaits(t *testing.T) {
+	t.Parallel()
+	m := agentManager(t)
+	m.acknowledged = make(chan struct{})
+	slow := &slowStatus{asked: make(chan struct{}), answer: make(chan struct{})}
+	m.child = &child{generation: 7, runEnded: make(chan struct{}), orders: slow}
+	fromLauncher, toLauncher := net.Pipe()
+	defer func() { _, _ = fromLauncher.Close(), toLauncher.Close() }()
+	go func() {
+		_, _ = m.serve(t.Context(), "test", func(context.Context, string) (net.Conn, error) { return toLauncher, nil })
+	}()
+	reader, writer := shimwire.NewReader(fromLauncher), shimwire.NewWriter(fromLauncher)
+	answers := make(chan shimwire.Frame, 8)
+	go func() {
+		for {
+			frame, err := readFrame(reader)
+			if err != nil {
+				return
+			}
+			switch frame.(type) {
+			case shimwire.LauncherStopResult, shimwire.LauncherAdmissionAnswer:
+				answers <- frame
+			}
+		}
+	}()
+	for _, frame := range []shimwire.Frame{
+		shimwire.LauncherHelloAck{AgentRuns: true},
+		shimwire.LauncherAdmission{ID: "a-1", Generation: 7, Op: shimwire.AdmissionOpStatus},
+	} {
+		if err := writer.WriteFrame(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testwait.Receive(t, "the status reaching the runner", slow.asked)
+	if err := writer.WriteFrame(shimwire.LauncherStop{ID: "s-1", Generation: 8, GraceMs: 1000}); err != nil {
+		t.Fatal(err)
+	}
+	if stop, ok := testwait.Receive(t, "the answer to the stop", answers).(shimwire.LauncherStopResult); !ok || stop.ID != "s-1" {
+		t.Fatalf("the launcher sent %#v, want the answer to the stop while the status waits for the runner", stop)
+	}
+	close(slow.answer)
+	if status, ok := testwait.Receive(t, "the answer to the status", answers).(shimwire.LauncherAdmissionAnswer); !ok || status.ID != "a-1" || status.Status == nil {
+		t.Fatalf("the launcher sent %#v, want the status once the runner answered it", status)
 	}
 }

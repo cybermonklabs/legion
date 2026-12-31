@@ -128,7 +128,7 @@ func (r *runner) tryAgain(ctx context.Context) {
 				r.mu.Unlock()
 				switch {
 				case errors.Is(err, ErrAdmissionClosed):
-					held = true // OpenAdmission notifies.
+					held = true
 				case err != nil:
 					r.log.Error("the new try did not start", "error", err)
 				}
@@ -203,7 +203,6 @@ func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcher
 				r.mu.Unlock()
 				continue
 			case errors.Is(err, ErrAdmissionClosed):
-				// The request waits for OpenAdmission, which notifies, or else gets no answer and comes again.
 			default:
 				r.mu.Unlock()
 				r.log.Error("the turn did not start", "message", q.Message, "error", err)
@@ -245,7 +244,6 @@ func (r *runner) answer(q launcherwire.TurnRequest, known bool) (answer launcher
 	case message.State == journal.MessageStopped:
 		return refused(launcherwire.RefusalStopped)
 	case !r.admits():
-		// Neither a turn nor busy, which would let the agent's plugin put the message in itself.
 		return nil, false
 	case !known:
 		return nil, false
