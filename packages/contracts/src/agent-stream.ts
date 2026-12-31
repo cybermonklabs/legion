@@ -375,6 +375,7 @@ export interface AgentStreamSubagent {
   readonly endedAt?: number;
   readonly toolCount?: number;
   readonly transcriptCursor?: string;
+  readonly toolCallId?: string;
 }
 
 export interface AgentStreamSubagentsFrame {
@@ -724,8 +725,18 @@ export function isAgentStreamPlanFrame(value: unknown): value is AgentStreamPlan
 
 function isSubagent(value: unknown): value is AgentStreamSubagent {
   if (!isWireObject(value)) return false;
-  const { id, title, state, agent, activity, startedAt, endedAt, toolCount, transcriptCursor } =
-    value;
+  const {
+    id,
+    title,
+    state,
+    agent,
+    activity,
+    startedAt,
+    endedAt,
+    toolCount,
+    transcriptCursor,
+    toolCallId,
+  } = value;
   return (
     isWorkText(id) &&
     isWorkText(title) &&
@@ -735,7 +746,8 @@ function isSubagent(value: unknown): value is AgentStreamSubagent {
     (startedAt === undefined || Number.isFinite(startedAt)) &&
     (endedAt === undefined || Number.isFinite(endedAt)) &&
     (toolCount === undefined || isWorkCount(toolCount)) &&
-    (transcriptCursor === undefined || isAgentStreamHistoryCursor(transcriptCursor))
+    (transcriptCursor === undefined || isAgentStreamHistoryCursor(transcriptCursor)) &&
+    (toolCallId === undefined || (toolCallId !== "" && isWorkText(toolCallId)))
   );
 }
 

@@ -419,13 +419,15 @@ func TestAnAnswerADeclaredWaitOwnsWakesNoOtherWait(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		waiting string
-		owned   int64
+		owned   *DeclaredAnswer
 		want    string
 	}{
-		{"the root's wait on the same ask", "ask-q", 8, "ended"},
-		{"the root's wait on another ask", "ask-other", 8, "kept"},
-		{"an answer no declared wait owns", "ask-q", 0, "answered"},
-		{"another answer than the declared wait's", "ask-q", 9, "answered"},
+		{"the root's wait on the same ask", "ask-q", &DeclaredAnswer{Revision: 4, Answered: 8}, "ended"},
+		{"the root's wait on another ask", "ask-other", &DeclaredAnswer{Revision: 4, Answered: 8}, "kept"},
+		{"an earlier act the declared wait's newest answer covers", "ask-q", &DeclaredAnswer{Revision: 4, Answered: 9}, "ended"},
+		{"an answer no declared wait owns", "ask-q", nil, "answered"},
+		{"an answer after the declared wait's answer", "ask-q", &DeclaredAnswer{Revision: 4, Answered: 7}, "answered"},
+		{"an answer before the revision the wait was declared on", "ask-q", &DeclaredAnswer{Revision: 8, Answered: 9}, "answered"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -438,7 +440,10 @@ func TestAnAnswerADeclaredWaitOwnsWakesNoOtherWait(t *testing.T) {
 			seedQuestion(t, pool, "ask-q", 4)
 			seedQuestion(t, pool, "ask-other", 4)
 			bootBefore(t, pool, engine)
-			ctx := WithDeclaredAnswers(context.Background(), "LEGION-208", map[string]int64{"ask-q": tc.owned})
+			ctx := context.Background()
+			if tc.owned != nil {
+				ctx = WithDeclaredAnswers(ctx, "LEGION-208", map[string]DeclaredAnswer{"ask-q": *tc.owned})
+			}
 			fact := intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "answered", Actor: askPerson, Mark: askSeq(8)}
 			if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "answered", fact,
 				custodyResume{engine.store}, historicalPlanWriter{engine}, admissionStub{}, custodyStopNotice{engine.store}); err != nil {
@@ -459,6 +464,14 @@ func TestAnAnswerADeclaredWaitOwnsWakesNoOtherWait(t *testing.T) {
 				if got.Awaiting == nil || got.Awaiting.AnsweredAt == nil || got.Awaiting.AnsweredBy != record.AnsweredByAsk {
 					t.Fatalf("root awaiting %+v, want its wait answered by the ask", got.Awaiting)
 				}
+			}
+			ask := mirroredAsk(t, pool, "ask-q")
+			recorded := int64(8)
+			if tc.want != "answered" {
+				recorded = 0
+			}
+			if ask == nil || ask.PersonActSeq() != recorded {
+				t.Fatalf("ask-q mirrored as %+v, want its person act recorded at %d: an act a declared wait owns is no act a later reconcile reads", ask, recorded)
 			}
 		})
 	}

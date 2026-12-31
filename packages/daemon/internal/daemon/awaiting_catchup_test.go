@@ -495,11 +495,11 @@ type refusingEvents struct {
 }
 
 func (d *refusingEvents) EventsAfter(_ context.Context, key string, _ int64) ([]json.RawMessage, error) {
-	return nil, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events: %w", key, d.refusal)
+	return nil, fmt.Errorf("call Dispatch GET /api/v2/issues/%s/events: %w", key, d.refusal)
 }
 
 func (d *refusingEvents) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
-	return nil, false, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events?ids=%d: %w", key, id, d.refusal)
+	return nil, false, fmt.Errorf("call Dispatch GET /api/v2/issues/%s/events?ids=%d: %w", key, id, d.refusal)
 }
 
 func (d *refusingEvents) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
@@ -526,9 +526,9 @@ func TestCatchUpAwaitingStopsTheStartOnATLSFailureOfDispatch(t *testing.T) {
 		{name: "an https URL on a plain-HTTP port", refusal: http.ErrSchemeMismatch},
 		{name: "an https URL on a port that answers in neither TLS nor HTTP", refusal: tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}},
 		{name: "a TLS alert joined with an approval read Dispatch never answered", refusal: alert,
-			approval: fmt.Errorf("call Dispatch GET /api/v1/artifacts/artifact-root: %w", &dispatch.TransientError{Err: context.DeadlineExceeded})},
+			approval: fmt.Errorf("call Dispatch GET /api/v2/artifacts/artifact-root: %w", &dispatch.TransientError{Err: context.DeadlineExceeded})},
 		{name: "a TLS alert joined with an approval read Dispatch refused with a 503", refusal: alert,
-			approval: fmt.Errorf("call Dispatch GET /api/v1/artifacts/artifact-root: %w", &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "unavailable"})},
+			approval: fmt.Errorf("call Dispatch GET /api/v2/artifacts/artifact-root: %w", &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "unavailable"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &refusingEvents{awaitingDispatch: awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-2", LastSeq: 9}}, refusal: tc.refusal, approval: tc.approval}
@@ -577,7 +577,7 @@ func (d *boundedCatchUpEvents) EventsAfter(ctx context.Context, key string, afte
 	}
 	<-ctx.Done()
 	if d.wrapHeldError {
-		return nil, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events: %w", key, &dispatch.TransientError{Err: ctx.Err()})
+		return nil, fmt.Errorf("call Dispatch GET /api/v2/issues/%s/events: %w", key, &dispatch.TransientError{Err: ctx.Err()})
 	}
 	return nil, ctx.Err()
 }
@@ -589,7 +589,7 @@ func (d *boundedCatchUpEvents) EventsPage(ctx context.Context, key string, _ int
 	}
 	<-ctx.Done()
 	if d.refusal != nil {
-		return dispatch.EventPage{}, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events: %w", key, d.refusal)
+		return dispatch.EventPage{}, fmt.Errorf("call Dispatch GET /api/v2/issues/%s/events: %w", key, d.refusal)
 	}
 	return dispatch.EventPage{}, ctx.Err()
 }
@@ -746,7 +746,7 @@ func TestCatchUpAttemptRetriesAnAnsweredRefusalJoinedWithItsOwnBound(t *testing.
 						t.Fatalf("the coded refusal %v is not permanent", refusal)
 					}
 				}
-				approval := fmt.Errorf("call Dispatch GET /api/v1/artifacts/artifact-root: %w", refusal)
+				approval := fmt.Errorf("call Dispatch GET /api/v2/artifacts/artifact-root: %w", refusal)
 				var logs syncBuffer
 				w, client := boundedCatchUpRig(t, approval, slog.New(slog.NewJSONHandler(&logs, nil)))
 				client.holdCalls, client.wrapHeldError = 1, shape.wrapped
@@ -813,7 +813,7 @@ func TestCatchUpAttemptRetriesAnAnsweredRefusalJoinedWithItsOwnBound(t *testing.
 	}
 
 	t.Run("base per-root deadline", func(t *testing.T) {
-		approval := fmt.Errorf("call Dispatch GET /api/v1/artifacts/artifact-root: %w",
+		approval := fmt.Errorf("call Dispatch GET /api/v2/artifacts/artifact-root: %w",
 			&dispatch.Error{Status: http.StatusUnauthorized, Message: http.StatusText(http.StatusUnauthorized)})
 		var logs syncBuffer
 		w, client := boundedCatchUpRig(t, approval, slog.New(slog.NewJSONHandler(&logs, nil)))
@@ -977,6 +977,64 @@ func TestCatchUpAnswersWithAPersonsActOnAnyAskOfTheRoot(t *testing.T) {
 			got := catchUpAwaitingRoot(t, record.Awaiting{GateVersion: 3, Artifact: "artifact-root"}, gate, &awaitingDispatch{events: tc.events})
 			if got == nil || !got.Answered() {
 				t.Fatalf("root after the catch-up = %#v, want a person's act to have answered its gate wait", got)
+			}
+		})
+	}
+}
+
+type declaringDispatch struct {
+	*awaitingDispatch
+	snapshot dispatch.WorkflowSnapshot
+}
+
+func (d *declaringDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	return d.snapshot, nil
+}
+
+func declaredWaitOn(ask string, revision, answered int64) dispatch.WorkflowSnapshot {
+	link := "dispatch://CAPTURE-100/ask/" + ask
+	at := time.Date(2026, 10, 23, 17, 0, 0, 0, time.UTC)
+	return dispatch.WorkflowSnapshot{Issue: "CAPTURE-100", Project: "CAPTURE", Open: true, Status: "in_progress", People: &dispatch.WorkflowPeople{
+		Asks: []dispatch.WorkflowAsk{{ID: ask, Link: link, Kind: record.AskQuestion, State: "open", Revision: revision, Author: architectSession, WaitingOn: "agent"}},
+		Waits: []dispatch.WorkflowWait{{ID: "wait-1", AskID: ask, AskRevision: revision, Link: link, Current: true,
+			Declared: &dispatch.WorkflowPeopleSource{EventID: 1000 + revision, Sequence: revision, At: at.Add(time.Duration(revision) * time.Second), Actor: architectSession},
+			Answered: &dispatch.WorkflowPeopleSource{EventID: 1000 + answered, Sequence: answered, At: at.Add(time.Duration(answered) * time.Second), Actor: alice}}},
+	}}
+}
+
+func TestCatchUpLeavesAPersonsActADeclaredWaitOwnsToThatWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		events   []json.RawMessage
+		answered int64
+	}{
+		{name: "a person's reply hands the ask back", events: []json.RawMessage{askReplied(9, "ask-q1", "agent", alice)}, answered: 9},
+		{name: "an earlier reply the wait's newest reply covers",
+			events: []json.RawMessage{askReplied(9, "ask-q1", "agent", alice), askReplied(10, "ask-q1", "agent", alice)}, answered: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &declaringDispatch{awaitingDispatch: &awaitingDispatch{events: tc.events}, snapshot: declaredWaitOn("ask-q1", 7, tc.answered)}
+			pool, w := catchUpRig(t, client, 0)
+			root := captureRoot(phase.AwaitingPerson, &record.Awaiting{Ask: "ask-q1", Since: record.EventMark{Seq: 7}})
+			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
+					return err
+				}
+				if err := records.PutRootAsk(ctx, tx, record.RootAsk{Issue: root.Key, Ask: "ask-q1", Kind: record.AskQuestion, Open: true, Seq: 7,
+					WaitingOn: "human", WaitingOnSeq: 7, ByTree: true}); err != nil {
+					return err
+				}
+				return records.StartHandout(ctx, tx, root.Key)
+			})
+			client.issue = dispatch.Issue{Key: root.Key, LastSeq: 20}
+			if err := bootCatchUp(t, w); err != nil {
+				t.Fatalf("catch up: %v", err)
+			}
+			got := readIssue(t, pool, root.Key)
+			if got == nil || got.Awaiting != nil || got.Phase == phase.AwaitingPerson || got.HandoutSeq < 9 {
+				t.Fatalf("root after the catch-up = %#v, want its pre-upgrade wait ended without an answer: wait-1 owns the replies through %d and alone tells the architect",
+					got, tc.answered)
 			}
 		})
 	}
@@ -1262,12 +1320,20 @@ func TestAnOutageWindowIsDecidedOnceAfterItsCatchUp(t *testing.T) {
 		if err := bootCatchUp(t, w); err != nil {
 			t.Fatalf("catch up: %v", err)
 		}
-		got := readIssue(t, pool, "CAPTURE-100")
-		if got == nil || !got.AwaitingPerson() || got.Awaiting.Ask != "ask-q2" || got.Awaiting.Since.Seq != 11 || got.Answered() {
-			t.Fatalf("root after the catch-up = %#v, want it waiting on ask-q2 from 11, unanswered", got)
+		if got := assertCaptureKeptItsSlot(t, pool); got.DeclaredSeq != 0 {
+			t.Fatalf("declared_seq = %d, want nothing declared: a question starts no wait by itself", got.DeclaredSeq)
+		}
+		var ask *record.RootAsk
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			var err error
+			ask, err = records.RootAsk(ctx, tx, "CAPTURE-100", "ask-q2")
+			return err
+		})
+		if ask == nil || !ask.WithHuman() || !ask.ByTree || ask.Seq != 11 {
+			t.Fatalf("ask-q2 after the catch-up = %#v, want it mirrored with the person at 11", ask)
 		}
 		if ops := captureArchitectOps(t, pool); len(ops) != 0 {
-			t.Fatalf("architect operations = %v, want none while the root waits", ops)
+			t.Fatalf("architect operations = %v, want none: the root's architect keeps its work", ops)
 		}
 	})
 }
