@@ -2360,8 +2360,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So can the role service's storage login, with the deliveries of a consumer that it creates on the role leases, which share `JETSTREAM` with the records until the containment cut.
 
 - The records of moves sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of them only the listeners' and Dispatch's two leader reads (`natsgrant.TransferReads`).
-  `Host` holds no subject of them, since a host's sessions share its user, so a grant takes the two reads from `Listener` or `Dispatch` and never from `listenerGrant`.
-  Those two ask on addresses under a reply prefix that `Host` cannot subscribe to, `bus.TransferReplyPrefix`, since a host hears each answer on the ordinary inbox; an edge listener asks on its own machine's inbox.
+  `Host` holds no subject of them, since a host's sessions share its user, so a grant takes the two reads from `Listener`, `DispatchListener` or `Dispatch` and never from `listenerGrant`.
+  Those three ask on addresses under a reply prefix that `Host` cannot subscribe to, `bus.TransferReplyPrefix`, since a host hears each answer on the ordinary inbox; an edge listener asks on its own machine's inbox.
   Catch-up may read them: the declaration refuses every other storage call of its input on them.
   NATS checks no client's right to the reply address of its request, so in one account an answer can be aimed at a record's key; from the first hold on it comes back into the client's own account, which holds no records.
 

@@ -611,7 +611,11 @@ func TestAClaimThroughAnEdgeListenerWritesNoSuccessionRecord(t *testing.T) {
 			require.Equal(t, epoch, row.first(before, row.scope).takes(t, role), "a second claim of the holder")
 			require.Equal(t, row.scope.OnBehalfOf == native.RoleUnverified, s.holderOf(t, role).Principal == "", "the lease names a principal")
 			answer := row.second(after, row.scope).claim(t, role, row.mode, before)
-			require.Equal(t, row.wins, answer.Result == native.RoleClaimResultHeld, "%+v", answer)
+			if row.wins {
+				require.Equal(t, native.RoleClaimResultHeld, answer.Result, "%+v", answer)
+			} else {
+				require.Equal(t, []string{native.RoleClaimResultRefused, native.RoleClaimRefusalHeldByOther}, []string{answer.Result, answer.Reason}, "%+v", answer)
+			}
 			require.Equal(t, row.linked, s.linked(t, after, before), "a record that %s took the place of %s", after, before)
 		})
 	}

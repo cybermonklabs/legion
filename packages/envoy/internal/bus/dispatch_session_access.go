@@ -151,7 +151,7 @@ func dispatchSessionAccessAsker(msg *nats.Msg) (atEdge, own bool) {
 type sessionAccessPool struct{ atEdge, item bool }
 
 // ServeDispatchSessionAccess answers requests with handle until ctx ends or the returned stop is
-// called. It takes client's one core subscription. A request whose subject is no asker's, or whose
+// called. It takes client's core subscription for these requests. A request whose subject is no asker's, or whose
 // reply address is not that asker's own, is neither judged nor answered. Both are read from the
 // message: a push consumer has the server deliver a stored message on any subject, under its stream
 // subject and with an acknowledgement for a reply. The edges have slots of their own, so a

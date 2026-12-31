@@ -578,8 +578,8 @@ func DispatchControlReads() []string {
 // TransferReads are the two reads of the records of session moves (native.TransfersBucket), each
 // answered by the stream's leader: its info, whose subjects are the keys, and its stored-message get.
 // A direct get is no part of them: a replica answers one, and its answer to a missing key can be
-// older than a record that the leader holds. Listener and Dispatch ask on addresses under
-// bus.TransferReplyPrefix, since Host hears the ordinary inbox.
+// older than a record that the leader holds. Listener, DispatchListener and Dispatch ask on addresses
+// under bus.TransferReplyPrefix, since Host hears the ordinary inbox.
 func TransferReads() []string { return KVRead(native.TransfersBucket) }
 
 func DispatchReservedDurables() []string {

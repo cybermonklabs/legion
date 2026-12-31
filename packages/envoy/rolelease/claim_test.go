@@ -271,8 +271,8 @@ func TestAClaimThroughAListenerOfSomeProjectsCountsThereAlone(t *testing.T) {
 			t.Errorf("%s: the holder's second claim writes %+v over %+v", row.what, again.Next.Holder, first.Holder)
 		}
 		d := claim(facts(*first, seen(0)), row.next, "p1", soft, replacing("s1"))
-		if (d.Answer.Result == native.RoleClaimResultHeld) != row.won || (d.Link != nil) != row.link {
-			t.Errorf("%s, a new session of the live holder's process: %+v with link %+v", row.what, d.Answer, d.Link)
+		if won, lost := d.Answer.Result == native.RoleClaimResultHeld, d.Answer.Reason == native.RoleClaimRefusalHeldByOther; won != row.won || lost == row.won || (d.Link != nil) != row.link {
+			t.Errorf("%s, a new session of the live holder's process: %+v with link %+v, want it won %t, or refused for the holder", row.what, d.Answer, d.Link, row.won)
 		}
 		taken := claim(facts(*first, seen(0)), row.next, "p2", hard, replacing("s1"))
 		if taken.Answer.Result != native.RoleClaimResultHeld || (taken.Link != nil) != row.link {

@@ -1101,8 +1101,7 @@ func (p *programs) besideDispatch(t *testing.T) {
 		p.receivesOnce(t, holder, post.PayloadSummary)
 	})
 	t.Run("each-request-of-dispatch", func(t *testing.T) {
-		agent, role, topic := p.register(t, receipts), p.role(openProject), "notifications.team."+id.New()
-		p.claim(t, nil, agent.identity, role)
+		agent, topic := p.register(t, receipts), "notifications.team.deploy"
 		direct := contracts.AgentSendEnvelope(agent.identity, "", contracts.Message{Source: "dispatch", Text: "the words of this message"})
 		conn, err := nats.Connect(p.hub, p.serviceCredential(t, dispatchAccount), nats.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(dispatchIdentity)), nats.NoReconnect())
 		require.NoError(t, err)
