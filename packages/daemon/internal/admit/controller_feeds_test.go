@@ -165,8 +165,8 @@ func TestNoFactOfTheDaemonsOwnWorkQueuesAControllerNotice(t *testing.T) {
 		}},
 		{"intake-gave-up: a give-up of a GitHub event", func(t *testing.T, pool *pgxpool.Pool) {
 			id := giveUpMessageOf(t, pool, "legion-go-"+testProject+"-github", "notifications.github.acme.widgets.pull_request.7", 43)
-			if n := countOf(t, pool, `select count(*) from intake_failures where id = $1`, id); n != 0 {
-				t.Errorf("the give-up %d of a GitHub event kept its record, want none: it names no recorded Legion issue", id)
+			if n := countOf(t, pool, `select count(*) from intake_failures where id = $1 and notice_id is null`, id); n != 1 {
+				t.Errorf("the give-up %d of a GitHub event kept %d records told to no architect, want one: its subject names no Legion issue, and a Legion issue may still own it, so it stays for an operator", id, n)
 			}
 		}},
 	} {
