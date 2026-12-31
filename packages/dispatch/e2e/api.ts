@@ -10,7 +10,7 @@ import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hoo
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Cookie } from "@playwright/test";
 import { everyComment } from "../web/src/api/comment-pages";
-import { everyRow } from "../web/src/api/every-row";
+import { everyRow, pageSlots } from "../web/src/api/every-row";
 import {
   type Answer,
   type Body,
@@ -1390,12 +1390,14 @@ export function putProjectDefaultAssignee(
 }
 
 export async function listProjectDefaultAssignees(options: ApiOptions = {}) {
-  const rows = await everyRow((offset) =>
-    get(
-      "/api/v2/projects",
-      { query: { include: ["default_assignee"], limit: 200, offset } },
-      options
-    )
+  const rows = await everyRow(
+    (offset) =>
+      get(
+        "/api/v2/projects",
+        { query: { include: ["default_assignee"], limit: 200, offset } },
+        options
+      ),
+    { ifItKeepsMoving: "rows", keyOf: ({ key }) => key, slot: pageSlots() }
   );
   return rows.map((row) => ({ assignee: row.default_assignee, project: row.key }));
 }
