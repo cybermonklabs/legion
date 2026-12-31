@@ -7,6 +7,12 @@
       },
       "type": "array"
     },
+    "closed_without_delivery": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "eligible": {
       "type": "boolean"
     },
