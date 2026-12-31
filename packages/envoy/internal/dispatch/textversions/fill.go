@@ -56,7 +56,7 @@ const (
 	batchStatementPerMB = time.Second
 	// maxGaveWay is how many batches in a row give way before the pass fails: with the server's
 	// default deadlock_timeout they wait 5 s in all, as long as a batch waits for its cursor row.
-	maxGaveWay = 20
+	maxGaveWay = 0
 	// rereadFirst and rereadMax pace the reads of the horizon a fill makes while the horizon
 	// stands below an id an observation saw: 1 s, doubling to 8 s (rereadBackoff). rereadFirst,
 	// the base, is how soon the fill reads again a horizon whose writer ends at once, so such a
