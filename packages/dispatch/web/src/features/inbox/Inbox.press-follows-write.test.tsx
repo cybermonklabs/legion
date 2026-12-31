@@ -614,7 +614,6 @@ test("a Priority pick keeps the focus, and the page, when the read after it gets
     getInbox.mockRejectedValue(noAnswer());
     await user.keyboard("{Enter}");
     await user.keyboard("P2");
-    await user.keyboard("{Enter}");
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
     await screen.findByText("Could not refresh your inbox. Showing what was last loaded.");
     await afterFrameAndTasks();
@@ -660,7 +659,6 @@ for (const [width, widen] of [
         getInbox.mockRejectedValue(refusal());
         await user.keyboard("{Enter}");
         await user.keyboard("P2");
-        await user.keyboard("{Enter}");
         await screen.findByText("Could not load your inbox.");
         await afterFrameAndTasks();
         expectReplaced("Could not load your inbox.");
@@ -790,7 +788,6 @@ for (const [turn, from, to] of [
         getInbox.mockReturnValue(read.promise);
         await user.keyboard("{Enter}");
         await user.keyboard("P2");
-        await user.keyboard("{Enter}");
         await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
         await turnAt("before the refusal");
         await act(async () => read.reject(refusal()));
@@ -842,7 +839,6 @@ test("a Priority pick hands the focus to the Inbox error's Retry when Dispatch r
     getInbox.mockRejectedValue(refusal());
     await user.keyboard("{Enter}");
     await user.keyboard("P2");
-    await user.keyboard("{Enter}");
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
     await screen.findByText("Could not load your inbox.");
     await afterFrameAndTasks();

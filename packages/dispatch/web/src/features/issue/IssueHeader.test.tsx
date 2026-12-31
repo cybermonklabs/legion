@@ -1998,7 +1998,14 @@ for (const { field, ...box } of SAVING_BOXES) {
   test.each([
     ...SECOND_SAVES.map((second) => ["pressed", second] as const),
     ["pressed", "is refused for good"] as const,
-    ...(field === "due_date" ? [["reached by Tab", "lands"] as const] : []),
+    ["reached by Tab", "lands"] as const,
+    ...(field === "title"
+      ? [
+          ["held with the mouse", "lands"] as const,
+          ["reached by Tab", "is refused for good"] as const,
+          ["reached by Tab", "meets an issue closed since"] as const,
+        ]
+      : []),
   ])(
     `Retry of a refused ${field}, %s with another value in the box, keeps the focus while the box's save is out, and that save %s`,
     async (reached, second) => {
@@ -2006,13 +2013,14 @@ for (const { field, ...box } of SAVING_BOXES) {
         defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
       });
       const patch = answerIssuePatches();
-      const view = renderHeader(
-        client,
+      const people = spyOn(api, "listUsers").mockResolvedValue([]);
+      const page = (shown: IssueDetails) => (
         <main>
           <PendingWritesIndicator />
-          <Header state={unpinnedState} />
+          <Header shown={shown} state={unpinnedState} />
         </main>
       );
+      const view = renderHeader(client, page(issue));
       const stopFixup = emulateChromiumFocusFixup();
       try {
         await pressRetryBesideSavingBox(
@@ -2020,17 +2028,27 @@ for (const { field, ...box } of SAVING_BOXES) {
             ...box,
             answer: (input) => patchAnswer(issue, input),
             client,
+            close: () => view.rerender(page({ ...issue, closed_at: "2026-12-10T00:00:00Z" })),
             field,
             line: () => view.q.getByRole("alert"),
             patch,
           },
           second,
-          reached === "pressed" ? undefined : (user) => user.tab()
+          {
+            "held with the mouse": (user: UserEvent, retry: HTMLElement) =>
+              user.pointer({ keys: "[MouseLeft>]", target: retry }),
+            pressed: undefined,
+            "reached by Tab": async (user: UserEvent, retry: HTMLElement) => {
+              do await user.tab();
+              while (document.activeElement !== retry && document.activeElement !== document.body);
+            },
+          }[reached]
         );
       } finally {
         stopFixup();
         view.unmount();
         patch.mockRestore();
+        people.mockRestore();
       }
     }
   );

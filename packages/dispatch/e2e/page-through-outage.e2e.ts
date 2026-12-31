@@ -117,10 +117,9 @@ test("the issue page stays drawn, with the focus on the Priority picked, while t
   const picker = pagePicker(page, name);
   await picker.focus();
   await page.keyboard.press("Enter");
-  await page.keyboard.type("P1");
   await expect(listOf(picker).getByRole("option", { exact: true, name: "P1" })).toBeVisible();
   reads.begin();
-  await page.keyboard.press("Enter");
+  await page.keyboard.press("1");
 
   const line = lineOf(page, "this issue");
   await expect(line).toBeVisible();

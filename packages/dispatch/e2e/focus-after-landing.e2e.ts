@@ -352,8 +352,7 @@ async function pickP3OnTheBoard(page: Page, others: number) {
       await picked.focus();
       await page.keyboard.press("Enter");
       await expect(listOf(picked)).toBeVisible();
-      await page.keyboard.type("P3");
-      await page.keyboard.press("Enter");
+      await page.keyboard.press("3");
     },
     picked,
     priority: priorityIn("P3"),

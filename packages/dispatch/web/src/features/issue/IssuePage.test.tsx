@@ -4526,7 +4526,7 @@ test("Priority keeps the focus, and the page, when the read after it gets no ans
     api.getIssue = () => Promise.reject(noAnswer());
     act(() => priority.focus());
     await user.keyboard("{Enter}");
-    await user.keyboard("P1{Enter}");
+    await user.keyboard("P1");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: 1 }, keyedAttempt)
     );

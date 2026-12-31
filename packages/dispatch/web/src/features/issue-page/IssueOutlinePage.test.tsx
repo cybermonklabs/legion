@@ -365,7 +365,7 @@ test("Priority keeps the focus, and the page, when the read after it gets no ans
     page.getIssue.mockRejectedValue(noAnswer());
     act(() => priority.focus());
     await user.keyboard("{Enter}");
-    await user.keyboard("P1{Enter}");
+    await user.keyboard("P1");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: 1 }, keyedAttempt)
     );
@@ -397,7 +397,7 @@ test.each([404, 403])(
       const priority = await screen.findByRole("button", { name: pickNamed("Priority of CORE-1") });
       act(() => priority.focus());
       await user.keyboard("{Enter}");
-      await user.keyboard("P1{Enter}");
+      await user.keyboard("P1");
       const landing = await screen.findByRole("link", { name: "Back to inbox" });
       await afterFrameAndTasks();
       expect(priority).not.toBeInTheDocument();

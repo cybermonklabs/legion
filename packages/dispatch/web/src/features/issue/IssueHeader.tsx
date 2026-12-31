@@ -1,7 +1,7 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { Button } from "@legion/design/ui";
 import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import {
   AGENT_LIST_REFILLING,
@@ -23,7 +23,12 @@ import type {
   UserState,
 } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { ARM_ON_PRESS, armAcceptedPress, useFocusPlace } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  armAcceptedPress,
+  ownStopOf,
+  useFocusPlace,
+} from "../../components/focus-place";
 import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
 import { armHeldClick } from "../../components/held-press";
 import { ClaimChip } from "../../components/list/holder";
@@ -39,6 +44,7 @@ import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { SectionError } from "../../components/SectionError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { badgePrimary, borderStrongHover, pageWaitingChip } from "../../theme/classes";
 import {
@@ -353,6 +359,16 @@ export function IssueHeader({
     pending: updateIssue.isPending,
     retry: drafts.retry,
   });
+  const header = useRef<HTMLElement>(null);
+  const titleButton = useRef<HTMLButtonElement>(null);
+  const handsOn = useRef(false);
+  useEffect(() => {
+    handsOn.current = issueFailure.saving;
+  }, [issueFailure.saving]);
+  const issueRetryRef = useFocusHandOff(
+    () => titleButton.current ?? (header.current && ownStopOf(header.current)),
+    handsOn
+  );
   const issueReference = buildDispatchReference({ key: issue.key, kind: "issue" });
   const referencesPanelId = useId();
   const referencesListed = useReferencedByMargin(issueReference, "header");
@@ -371,6 +387,7 @@ export function IssueHeader({
     <header
       className={`mb-3 min-w-0 rounded-xl border p-3 ${card}`}
       data-issue-header=""
+      ref={header}
       data-testid="issue-header"
     >
       {isClosed ? (
@@ -456,6 +473,7 @@ export function IssueHeader({
                     className={`absolute inset-0 cursor-text rounded-lg border outline-none focus-visible:ring-2 ${borderTransparent} ${borderStrongHover} ${focusVisibleRing}`}
                     onClick={() => setEditingTitle(true)}
                     ref={(node) => {
+                      titleButton.current = node;
                       if (node === null || !returningTitleFocus.current) return;
                       node.focus();
                       returningTitleFocus.current = false;
@@ -807,6 +825,7 @@ export function IssueHeader({
                 : "Could not update this issue."
           }
           onRetry={issueFailure.retry}
+          retryRef={issueRetryRef}
           retrying={updateIssue.isPending}
         />
       ) : parentSaveFailed ? (

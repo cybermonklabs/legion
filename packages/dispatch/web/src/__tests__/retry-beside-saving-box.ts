@@ -12,7 +12,10 @@ import { userOnFakeClock } from "./user";
 
 export const SECOND_SAVES = ["lands", "is refused", "gets no answer"] as const;
 
-export type SecondSave = (typeof SECOND_SAVES)[number] | "is refused for good";
+export type SecondSave =
+  | (typeof SECOND_SAVES)[number]
+  | "is refused for good"
+  | "meets an issue closed since";
 
 const FINAL_CODES: Partial<Record<SavingBox["field"], string>> = {
   due_date: "DUE_DATE_INPUT",
@@ -22,6 +25,7 @@ const FINAL_CODES: Partial<Record<SavingBox["field"], string>> = {
 export interface SavingBox {
   readonly answer: (input: UpdateIssueInput) => Issue;
   readonly client: QueryClient;
+  readonly close?: () => void;
   readonly field: "due_date" | "repo" | "title";
   readonly line: () => HTMLElement;
   readonly patch: ReturnType<typeof answerIssuePatches>;
@@ -34,7 +38,7 @@ function refusal(code = "REVISION_CONFLICT"): ApiError {
 }
 
 export async function pressRetryBesideSavingBox(
-  { answer, client, field, line, patch, type, values: [refused, typed] }: SavingBox,
+  { answer, client, close, field, line, patch, type, values: [refused, typed] }: SavingBox,
   second: SecondSave,
   reach: (user: UserEvent, retry: HTMLElement) => Promise<void> = (user, retry) => user.click(retry)
 ): Promise<void> {
@@ -75,8 +79,12 @@ export async function pressRetryBesideSavingBox(
       await stopTheLateWrite(client);
     } else if (second === "is refused") {
       await act(async () => save.reject(refusal()));
-    } else if (second === "is refused for good") {
-      await act(async () => save.reject(refusal(FINAL_CODES[field])));
+    } else if (second === "is refused for good" || second === "meets an issue closed since") {
+      await act(async () => {
+        if (second === "is refused for good") return save.reject(refusal(FINAL_CODES[field]));
+        close?.();
+        save.reject(refusal("ISSUE_CLOSED"));
+      });
       await waitFor(() => expect(retry).not.toBeInTheDocument());
       await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     } else {
@@ -84,7 +92,7 @@ export async function pressRetryBesideSavingBox(
       await waitFor(() => expect(retry).not.toBeInTheDocument());
       await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
     }
-    if (second === "lands" || second === "is refused for good") {
+    if (second !== "is refused" && second !== "gets no answer") {
       expect(document.activeElement, "Retry went and the focus fell to the page").not.toBe(
         document.body
       );
