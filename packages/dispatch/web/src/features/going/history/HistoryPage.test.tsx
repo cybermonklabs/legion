@@ -11,6 +11,7 @@ import { ApiError, api, type WriteRequest } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../../api/query-client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { panelState, resetPanel } from "../panel/panel-store";
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
 import type { ChangeRun } from "../plan-card/run-api";
 import { PLAN_READ_MS } from "../plan-card/useRun";
@@ -132,6 +133,7 @@ function open(
       held.readStream.mockRestore();
       view.unmount();
       queryClient.clear();
+      resetPanel();
     },
     sent,
   };
@@ -335,6 +337,38 @@ test("the newest turn of a conversation that waits can be approved from History"
     const now = screen.getByTestId("plan-run");
     expect(within(now).getByRole("region", { name: "Plan" })).toBeTruthy();
     expect(within(now).getByRole("button", { name: /^Approve/u })).toBeTruthy();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a conversation continues in the side panel from its newest turn, with the earlier turns above", async () => {
+  const read = readOf();
+  const page = open({ read }, "/command-bar/run-1");
+  const user = userOnFakeClock();
+  try {
+    await flush();
+    await user.click(screen.getByRole("button", { name: "Continue in the panel" }));
+    expect(panelState().open).toBe(true);
+    const taking = panelState().taking;
+    expect(taking?.kind === "run" ? taking.run : taking).toEqual({
+      draft: "",
+      earlier: ["run-1"],
+      id: "run-2",
+      login: "ana@example.com",
+      place: {
+        context: {
+          block: "",
+          issue: "DEMO-15",
+          issues: [],
+          path: "/issues/DEMO-15",
+          project: "DEMO",
+          session: "",
+        },
+        scope: undefined,
+      },
+      typed: "Now assign it to me",
+    });
   } finally {
     page.restore();
   }

@@ -1,11 +1,22 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { act, screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { changePlan, planRow } from "../plan-card/plan-fixture";
-import { answered, flush, openShell, panel, panelBox, planned, runsStarted } from "./panel-fixture";
-import { askInPanel, panelState } from "./panel-store";
+import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
+import type { RunLevel } from "../RunControls";
+import {
+  ASKER,
+  answered,
+  flush,
+  give,
+  openShell,
+  panel,
+  panelBox,
+  planned,
+  runsStarted,
+} from "./panel-fixture";
+import { askInPanel, keepAtSide, panelState } from "./panel-store";
 
 const CONTEXT = {
   block: "",
@@ -30,9 +41,41 @@ afterEach(() => {
   realClock();
 });
 
-async function askAtTheSide(words = ASKED): Promise<void> {
+function rect(top: number, height: number): DOMRect {
+  return {
+    bottom: top + height,
+    height,
+    left: 0,
+    right: 400,
+    toJSON: () => ({}),
+    top,
+    width: 400,
+    x: 0,
+    y: top,
+  };
+}
+
+async function followUp(shell: ReturnType<typeof openShell>, words: string): Promise<void> {
+  await shell.user.click(panelBox());
+  await shell.user.paste(words);
+  await shell.user.keyboard("{Enter}");
   await flush();
-  act(() => askInPanel({ line: "ask", place: { context: CONTEXT, scope: undefined }, words }));
+}
+
+function storedTab(): ReadonlyMap<string, string> {
+  const stored = new Map<string, string>();
+  for (let at = 0; at < window.sessionStorage.length; at += 1) {
+    const key = window.sessionStorage.key(at);
+    if (key !== null) stored.set(key, window.sessionStorage.getItem(key) ?? "");
+  }
+  return stored;
+}
+
+async function askAtTheSide(words = ASKED, level?: RunLevel): Promise<void> {
+  await flush();
+  act(() =>
+    askInPanel({ level, line: "ask", place: { context: CONTEXT, scope: undefined }, words })
+  );
   await flush();
 }
 
@@ -40,7 +83,9 @@ test("a question given to the panel runs once as an Ask and shows the conversati
   const shell = openShell();
   try {
     await askAtTheSide();
-    expect(runsStarted(shell)).toEqual([{ context: CONTEXT, line: "ask", words: ASKED }]);
+    expect(runsStarted(shell)).toEqual([
+      { context: CONTEXT, level: "standard", line: "ask", words: ASKED },
+    ]);
     expect(within(panel()).getByTestId("plan-run")).toBeTruthy();
     expect(panel().textContent).toContain(ASKED);
   } finally {
@@ -55,8 +100,8 @@ test("a second question given to the panel while it shows the first opens the se
     await answered(shell, "run-1", "Two are open.");
     await askAtTheSide("what is open on DEMO-2");
     expect(runsStarted(shell)).toEqual([
-      { context: CONTEXT, line: "ask", words: ASKED },
-      { context: CONTEXT, line: "ask", words: "what is open on DEMO-2" },
+      { context: CONTEXT, level: "standard", line: "ask", words: ASKED },
+      { context: CONTEXT, level: "standard", line: "ask", words: "what is open on DEMO-2" },
     ]);
     expect(panel().querySelector("h2")?.textContent).toBe("what is open on DEMO-2");
     expect(panel().textContent).not.toContain("Two are open.");
@@ -116,6 +161,22 @@ test("the panel shows the plan of a follow-up that asks for a change", async () 
     await planned(shell, "run-2", changePlan([planRow(0)], { run: "run-2" }));
     expect(within(panel()).getByRole("region", { name: "Plan" })).toBeTruthy();
     expect(runsStarted(shell).length).toBe(2);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a question the bar hands over at Deep runs at Deep, and so does its follow-up", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide(ASKED, "deep");
+    await answered(shell, "run-1", "Two are open.");
+    await shell.user.click(panelBox());
+    await shell.user.paste("and which waits longest");
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    const levels = runsStarted(shell).map((one) => (one as { level?: string }).level);
+    expect(levels).toEqual(["deep", "deep"]);
   } finally {
     shell.restore();
   }
@@ -221,12 +282,195 @@ test("New leaves the conversation and asks for the next question", async () => {
   }
 });
 
+test("a new conversation takes a first question typed in the panel's box", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await shell.user.click(screen.getByRole("button", { name: "New conversation" }));
+    expect(panel().textContent).not.toContain("Asking…");
+    await shell.user.click(panelBox());
+    await shell.user.paste("what waits on DEMO-3");
+    expect(panelBox().value).toBe("what waits on DEMO-3");
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    const asked = runsStarted(shell).at(-1) as {
+      context: { issue: string };
+      level: string;
+      line: string;
+      words: string;
+    };
+    expect(runsStarted(shell).length).toBe(2);
+    expect([asked.context.issue, asked.level, asked.line, asked.words]).toEqual([
+      "DEMO-1",
+      "standard",
+      "do",
+      "what waits on DEMO-3",
+    ]);
+    expect(within(panel()).getByTestId("plan-run").textContent).toContain("what waits on DEMO-3");
+    expect(panelBox().value).toBe("");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Shift+Enter in a new conversation's box makes a new line and sends nothing", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await shell.user.click(screen.getByRole("button", { name: "New conversation" }));
+    await shell.user.click(panelBox());
+    await shell.user.keyboard("first line{Shift>}{Enter}{/Shift}second line");
+    await flush();
+    expect(panelBox().value).toBe("first line\nsecond line");
+    expect(runsStarted(shell).length).toBe(1);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a conversation continued from History shows its earlier turns, and a follow-up continues its newest", async () => {
+  const shell = openShell();
+  try {
+    await flush();
+    shell.runs.set(
+      "run-1",
+      changeRun({ id: "run-1", line: "ask", state: "done", words: "what is open on DEMO-1" })
+    );
+    shell.runs.set(
+      "run-2",
+      changeRun({ id: "run-2", line: "ask", state: "done", words: "and which waits longest" })
+    );
+    act(() =>
+      keepAtSide({
+        draft: "",
+        earlier: ["run-1"],
+        id: "run-2",
+        login: ASKER,
+        place: { context: CONTEXT, scope: undefined },
+        typed: "and which waits longest",
+      })
+    );
+    await flush();
+    const earlier = panel().querySelector('[data-plan-earlier="run-1"]');
+    expect(earlier?.textContent).toContain("what is open on DEMO-1");
+    expect(within(panel()).getByTestId("plan-run").textContent).toContain(
+      "and which waits longest"
+    );
+    await shell.user.click(panelBox());
+    await shell.user.paste("who holds it");
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    expect((runsStarted(shell).at(-1) as { continues?: string }).continues).toBe("run-2");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("the panel shows the level beside its box, and a follow-up runs at the level picked there", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    const level = within(within(panel()).getByRole("group", { name: "Level" }));
+    expect(level.getByRole("button", { name: "Standard" }).getAttribute("aria-pressed")).toBe(
+      "true"
+    );
+    await shell.user.click(level.getByRole("button", { name: "Deep" }));
+    await shell.user.click(panelBox());
+    await shell.user.paste("and which waits longest");
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    expect((runsStarted(shell).at(-1) as { level?: string }).level).toBe("deep");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("the panel's box grows with its words where the browser cannot size it to its text", async () => {
+  const shell = openShell();
+  const css = Object.getOwnPropertyDescriptor(globalThis, "CSS");
+  Object.defineProperty(globalThis, "CSS", {
+    configurable: true,
+    value: { supports: () => false },
+    writable: true,
+  });
+  try {
+    await askAtTheSide();
+    const box = panelBox();
+    Object.defineProperty(box, "scrollHeight", { configurable: true, get: () => 96 });
+    await shell.user.click(box);
+    await shell.user.keyboard("one{Shift>}{Enter}{/Shift}two{Shift>}{Enter}{/Shift}three");
+    expect(box.style.height).toBe("98px");
+  } finally {
+    if (css === undefined) Reflect.deleteProperty(globalThis, "CSS");
+    else Object.defineProperty(globalThis, "CSS", css);
+    shell.restore();
+  }
+});
+
 test("the panel's head links to History", async () => {
   const shell = openShell();
   try {
     await askAtTheSide();
     const link = within(panel()).getByRole("link", { name: "History" });
     expect(link.getAttribute("href")).toBe("/command-bar");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a follow-up keeps the earlier question and its answer above it, and brings the new question into view", async () => {
+  const shell = openShell();
+  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const scrolled = this.closest<HTMLElement>("[data-testid='plan-run']")?.scrollTop ?? 0;
+    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
+    if (this.hasAttribute("data-plan-turn")) return rect(800 - scrolled, 40);
+    return rect(0, 0);
+  });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    await give(shell, "run-1", "reply", { text: "Two are open." });
+    const earlier = panel().querySelector<HTMLElement>('[data-plan-earlier="run-1"]');
+    expect(earlier?.querySelector("h2")?.textContent).toBe(ASKED);
+    expect(earlier?.querySelector("[data-plan-answer]")?.textContent).toContain("Two are open.");
+    expect(panel().querySelector("[data-plan-turn] h2")?.textContent).toBe("which waits longest");
+    expect(within(panel()).getByTestId("plan-run").scrollTop).toBe(800);
+  } finally {
+    place.mockRestore();
+    shell.restore();
+  }
+});
+
+test("after a reload the panel opens again with every turn of its conversation", async () => {
+  const first = openShell();
+  let stored: ReadonlyMap<string, string> = new Map();
+  try {
+    await askAtTheSide();
+    await answered(first, "run-1", "Two are open.");
+    await followUp(first, "which waits longest");
+    await answered(first, "run-2", "DEMO-7 waits longest.");
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  const shell = openShell({
+    saved: [
+      changeRun({ id: "run-1", line: "ask", state: "done", words: ASKED }),
+      changeRun({ id: "run-2", line: "do", state: "done", words: "which waits longest" }),
+    ],
+    tab: stored,
+  });
+  try {
+    await flush();
+    expect(panel().querySelector('[data-plan-earlier="run-1"] h2')?.textContent).toBe(ASKED);
+    expect(panel().querySelector("[data-plan-turn] h2")?.textContent).toBe("which waits longest");
+    await followUp(shell, "who holds it");
+    expect((runsStarted(shell).at(-1) as { continues?: string }).continues).toBe("run-2");
   } finally {
     shell.restore();
   }

@@ -4,6 +4,7 @@ import type { RunPlace } from "./run-api";
 
 export interface KeptRun {
   readonly draft?: string;
+  readonly earlier?: readonly string[];
   readonly facts?: TurnFacts;
   readonly id: string;
   readonly login: string;
@@ -59,6 +60,19 @@ export function keepDraft(id: string, draft: string): void {
   changed(id, (run) => ({ ...run, draft }));
 }
 
+let barDraft: { readonly login: string | undefined; readonly words: string } | undefined;
+
+export function keepBarDraft(login: string | undefined, words: string): void {
+  barDraft = words.trim() === "" ? undefined : { login, words };
+}
+
+export function takeBarDraft(login: string | undefined): string | undefined {
+  if (barDraft === undefined || barDraft.login !== login) return undefined;
+  const { words } = barDraft;
+  barDraft = undefined;
+  return words;
+}
+
 export function forgetRun(id: string): void {
   if (kept.some((run) => run.id === id)) told(kept.filter((run) => run.id !== id));
 }
@@ -93,6 +107,7 @@ export function markGone(id: string): void {
 export function resetKeptRun(): void {
   choices = new Map();
   stopsOwed.clear();
+  barDraft = undefined;
   runsGone.clear();
   told(NONE);
 }

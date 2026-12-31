@@ -15,6 +15,7 @@ import {
   comment,
   DO_ROW,
   flush,
+  focusOn,
   give,
   message,
   openBar,
@@ -65,7 +66,12 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
     await flush();
 
     expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([
-      { context: expect.objectContaining({ path: PAGE }), line: "do", words: ASKED },
+      {
+        context: expect.objectContaining({ path: PAGE }),
+        level: "standard",
+        line: "do",
+        words: ASKED,
+      },
     ]);
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(runView().textContent).toContain(ASKED);
@@ -264,7 +270,7 @@ test("a question never gets a Do row: with answers it gets Ask on top, without t
   }
 });
 
-test("the card has a head with the request and its issue, a You bubble, open steps and a Close", async () => {
+test("the card has a head with the request and its issue, a You bubble, folded steps and a Close", async () => {
   const bar = openBar();
   try {
     await startRun(bar);
@@ -279,9 +285,13 @@ test("the card has a head with the request and its issue, a You bubble, open ste
     const turn = runView().querySelector<HTMLElement>("[data-plan-turn]");
     expect(turn?.textContent).toContain(`You${ASKED}`);
     const steps = runView().querySelector<HTMLElement>("[data-plan-steps]");
-    expect(steps?.querySelector("ul")).not.toBeNull();
-    expect(steps?.textContent).toContain("Read DEMO-15");
-    expect(steps?.querySelector("details")).toBeNull();
+    if (steps === null) throw new Error("the card shows no steps");
+    const fold = within(steps).getByRole("button", { name: "1 step" });
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(steps.querySelector("ul")).toBeNull();
+    await bar.user.click(fold);
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(steps.querySelector("ul")?.textContent).toContain("Read DEMO-15");
     await bar.user.click(within(head as HTMLElement).getByRole("button", { name: "Close" }));
     await flush();
     expect(bar.onClose).toHaveBeenCalled();
@@ -807,7 +817,7 @@ test("↑ from the empty box walks into the ticks, Space ticks, and Escape retur
   }
 });
 
-test("every way to approve waits 600 ms after a plan or a new version of it shows: the box, Approve, a tick and a title box", async () => {
+test("every way to approve waits 600 ms after a plan or a new version of it shows: the box, Approve and a tick", async () => {
   const bar = openBar();
   const moved = [
     planRow(0, { before: { priority: 2, priority_from: null, resolved_priority: 2 } }),
@@ -824,11 +834,9 @@ test("every way to approve waits 600 ms after a plan or a new version of it show
     );
   const everyWay = async () => {
     await bar.user.click(screen.getByRole("button", { name: "Approve 3 changes" }));
-    ticks()[0]?.focus();
+    await focusOn(ticks()[0]);
     await bar.user.keyboard("{Enter}");
-    within(runView()).getByRole("textbox", { name: "Title of the new issue in row 2" }).focus();
-    await bar.user.keyboard("{Enter}");
-    box().focus();
+    await focusOn(box());
     await bar.user.keyboard("{Enter}");
     await flush();
   };
@@ -845,7 +853,7 @@ test("every way to approve waits 600 ms after a plan or a new version of it show
     await everyWay();
     expect(versions()).toEqual(["v1"]);
     await tick(600, 100);
-    ticks()[0]?.focus();
+    await focusOn(ticks()[0]);
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(versions()).toEqual(["v1", "v2"]);
@@ -972,8 +980,45 @@ test("the request is the run's heading in its own words, and a moving mark shows
     expect(working()?.textContent).toBe("Working…");
     await showPlan(bar, changePlan(threeRows));
     expect(working()).toBeNull();
-    expect(runView().querySelector("[data-plan-steps] p")?.textContent).toBe("Steps1 step");
+    expect(runView().querySelector("[data-plan-steps] button")?.textContent).toBe("1 step");
     expect(within(runView()).getByRole("heading").textContent).toBe(ASKED);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a step shows while it runs, with its seconds, and joins the done steps when it ends", async () => {
+  const bar = openBar();
+  const running = () => runView().querySelector<HTMLElement>("[data-plan-step-running]");
+  const working = () => runView().querySelector<HTMLElement>("[data-plan-working]");
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-15", state: "running", step: 1 });
+    expect(running()?.textContent).toBe("Read DEMO-15…");
+    expect(running()?.querySelector("[data-plan-spinner]")).not.toBeNull();
+    expect(working()).toBeNull();
+    await tick(5_000, 500);
+    expect(running()?.textContent).toMatch(/^Read DEMO-15… [45] s$/u);
+    await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-15", state: "done", step: 1 });
+    expect(running()).toBeNull();
+    expect(runView().querySelector("[data-plan-steps] ul")?.textContent).toContain("Read DEMO-15");
+    expect(working()).not.toBeNull();
+    await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-7", state: "later", step: 2 });
+    expect(running()).toBeNull();
+    expect(runView().querySelector("[data-plan-steps] ul")?.textContent).toContain("Read DEMO-7");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the working line counts the seconds the run has worked", async () => {
+  const bar = openBar();
+  const working = () => runView().querySelector<HTMLElement>("[data-plan-working]");
+  try {
+    await startRun(bar);
+    expect(working()?.textContent).toBe("Working…");
+    await tick(3_000, 500);
+    expect(working()?.textContent).toBe("Working… 3 s");
   } finally {
     bar.restore();
   }

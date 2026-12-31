@@ -1,5 +1,5 @@
 import { afterEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -128,6 +128,28 @@ test("a run that is still working shows a chip that says so", async () => {
   expect(screen.getByTestId("going-chip-text")).toHaveTextContent("Working · set DEMO-15 to P1");
 });
 
+test("with no run kept, the page takes no update when the network drops", () => {
+  const online = onlineManager.isOnline();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
+  queryClient.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: LOGIN });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <GoingOnPage barOpen={false} onOpen={() => {}} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    onlineManager.setOnline(false);
+    expect(view.container.childElementCount).toBe(0);
+  } finally {
+    act(() => onlineManager.setOnline(online));
+    view.unmount();
+    queryClient.clear();
+  }
+});
+
 test("a plan waiting on a page that draws none of it says it needs approval", async () => {
   open = showPage({ run: changeRun({ plan: waitingPlan() }) });
   expect(await chip()).toHaveAttribute("data-state", "approval");
@@ -237,7 +259,13 @@ test("a run that still works cannot be hidden from the page", async () => {
 test("the page bar counts only the changes the person kept ticked", async () => {
   const plan = changePlan([planRow(0), planRow(1, { issue: "DEMO-1", item: "DEMO-1" })]);
   act(() => {
-    keepChoices("run-1", { edits: {}, notKept: [], on: choicePlan(plan), ticks: { 1: false } });
+    keepChoices("run-1", {
+      edits: {},
+      notKept: [],
+      on: choicePlan(plan),
+      ticks: { 1: false },
+      values: {},
+    });
   });
   open = showPage({ draws: "DEMO-15", run: changeRun({ plan }) });
   await waitFor(() => screen.getByTestId("going-page-bar"));

@@ -324,6 +324,10 @@ export function planRowElement(row: number): HTMLElement {
   return found;
 }
 
+export async function focusOn(target: HTMLElement | undefined): Promise<void> {
+  await act(async () => target?.focus());
+}
+
 export async function pressRepeatedEnter(target: HTMLElement): Promise<void> {
   await act(async () => {
     target.dispatchEvent(
@@ -366,4 +370,5 @@ export const message = planRow(1, {
   class: "send",
   fields: ["message"],
   tool: "dispatch_send_to_agent",
+  undoable: false,
 });

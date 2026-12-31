@@ -7,6 +7,7 @@ import {
   bar,
   box,
   closeBar,
+  hintOf,
   needsStandIns,
   openBar,
   planRow,
@@ -154,6 +155,14 @@ test("from the Inbox the split's plan is in the plan card: an untick takes the r
     "Approve once the plan can be read"
   ).toBeEnabled();
   await box(page).focus();
+  const hint = hintOf(page);
+  await expect(hint, "the hint once the plan can be read").toHaveText(
+    /^Enter to (approve|see the plan|see the rest of the plan)$/u
+  );
+  if ((await hint.filter({ hasText: /to approve$/u }).count()) === 0) {
+    await page.keyboard.press("Enter");
+    await expect(hint, "the hint once every row was in view").toHaveText("Enter to approve");
+  }
   await page.keyboard.press("Enter");
   const foot = bar(page).getByTestId("plan-run").locator("[data-plan-foot]");
   await expect(foot, "the foot once the plan landed").toContainText("Made");

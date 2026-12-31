@@ -75,7 +75,7 @@ func (s *server) goingConversationOf(c goingrun.Conversation) goingConversation 
 }
 
 func (s *server) listGoingConversations(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.ActingPerson(w, r)
+	caller, ok := s.ActingPersonWithCredential(w, r)
 	if !ok {
 		return
 	}

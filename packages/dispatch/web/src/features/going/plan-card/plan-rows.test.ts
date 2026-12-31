@@ -359,6 +359,7 @@ test("a message to an agent names who gets it and how, gives its words, and cann
     class: "send",
     fields: ["message"],
     tool: "dispatch_send_to_agent",
+    undoable: false,
   });
   expect(shown(send)).toMatchObject({
     chips: ["Delivery: Aside"],

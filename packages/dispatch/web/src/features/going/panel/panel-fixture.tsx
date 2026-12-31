@@ -81,12 +81,18 @@ export function openShell({
   asks = true,
   canChange = true,
   path = PAGE,
+  saved = [],
+  tab = new Map(),
 }: {
   readonly asks?: boolean;
   readonly canChange?: boolean;
   readonly path?: string;
+  readonly saved?: readonly ChangeRun[];
+  readonly tab?: ReadonlyMap<string, string>;
 } = {}): Shell {
-  const runs = new Map<string, ChangeRun>();
+  resetPanel();
+  for (const [key, value] of tab) window.sessionStorage.setItem(key, value);
+  const runs = new Map<string, ChangeRun>(saved.map((run) => [run.id, run]));
   const sent: Sent[] = [];
   const answer = (method: string, path: string, body: unknown): unknown => {
     if (method === "POST" && path === "/api/v2/going-runs") {

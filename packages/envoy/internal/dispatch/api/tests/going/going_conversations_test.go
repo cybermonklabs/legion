@@ -180,3 +180,15 @@ func TestASavedConversationLeavesOutWhatItsPersonLost(t *testing.T) {
 		t.Errorf("after bob lost the project, the conversation reads %s; want the sentence that its words are hidden", after)
 	}
 }
+
+func TestTheListOfConversationsHoldsAStoppedRunWithItsReason(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "What is open on the ferry?"})
+	stopped := apitest.DispatchRequest(t, w.Bob, http.MethodPut, apitest.CommandBarRuns+"/"+run+"/state", map[string]string{"state": "stopped"}, "")
+	apitest.RequireCommandStatus(t, "stop the run", stopped, http.StatusOK)
+	listed := testserver.ListGoingConversations(t, w.Bob, "")
+	if len(listed.Items) != 1 || listed.Items[0].State != "stopped" || listed.Items[0].StopReason == nil || *listed.Items[0].StopReason == "" {
+		t.Fatalf("bob's conversations = %+v; want his stopped one with its reason", listed.Items)
+	}
+}

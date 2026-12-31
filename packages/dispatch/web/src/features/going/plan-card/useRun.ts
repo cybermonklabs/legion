@@ -1,7 +1,7 @@
 import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
-import { ApiError } from "../../../api/client";
+import { ApiError, isRefusal } from "../../../api/client";
 import type { GoingBlockData } from "../../../api/types";
 import { useWrites } from "../../writes/write-store";
 import { type EndWords, endWords, failureWords, reasonCode } from "../run-states";
@@ -38,6 +38,22 @@ import {
 } from "./run-api";
 import { keepChoices, keptChoices, subscribeKeptRuns } from "./run-store";
 
+export interface RunningStep {
+  readonly label: string;
+  readonly pair: string | undefined;
+  readonly since: number;
+}
+
+function withoutStep(
+  running: readonly RunningStep[],
+  ended: { readonly label: string; readonly pair: string | undefined }
+): readonly RunningStep[] {
+  const at = running.findIndex((step) =>
+    ended.pair === undefined ? step.label === ended.label : step.pair === ended.pair
+  );
+  return at === -1 ? running : running.filter((_, index) => index !== at);
+}
+
 export interface RunLocal {
   readonly answer: string | undefined;
   readonly approved: ChangePlan | undefined;
@@ -46,9 +62,11 @@ export interface RunLocal {
   readonly id: string | undefined;
   readonly note: string | undefined;
   readonly reply: string | undefined;
+  readonly running: readonly RunningStep[];
   readonly steps: readonly string[];
   readonly stuck: StuckWay | undefined;
   readonly undo: UndoAnswer | undefined;
+  readonly writing: string | undefined;
 }
 
 function freshLocal(id: string | undefined): RunLocal {
@@ -60,9 +78,11 @@ function freshLocal(id: string | undefined): RunLocal {
     id,
     note: undefined,
     reply: undefined,
+    running: [],
     steps: [],
     stuck: undefined,
     undo: undefined,
+    writing: undefined,
   };
 }
 
@@ -73,10 +93,11 @@ export const LANDING_READ_MS = 1000;
 const NEEDS_SIGN_IN = "RUN_NEEDS_PERSON_CREDENTIAL";
 
 export const BOUND_CODES: Readonly<Record<string, true>> = {
+  AGENT_LOST: true,
   CALL_BUDGET: true,
+  MODEL_CALL_TIME: true,
   MODEL_CONTENT_FILTER: true,
   OUTPUT_TOKEN_BUDGET: true,
-  TIME_BUDGET: true,
 };
 
 const NOTHING_CHANGED: ReadonlySet<number> = new Set();
@@ -96,6 +117,17 @@ export function errorWords(error: unknown, whenSilent: string): string {
   if (message === "") return whenSilent;
   const sentence = `${message.charAt(0).toUpperCase()}${message.slice(1)}`;
   return /[.!?]$/u.test(sentence) ? sentence : `${sentence}.`;
+}
+
+const LOST_WORDS = "Lost the connection to Dispatch. Trying again…";
+
+const BUSY_STATUSES: ReadonlySet<number> = new Set([429, 503]);
+
+function readFailedWords(error: unknown): string {
+  if (error instanceof ApiError && BUSY_STATUSES.has(error.status)) {
+    return "Dispatch is busy. Trying again…";
+  }
+  return isRefusal(error) ? "Dispatch refused to show this change. Trying again…" : LOST_WORDS;
 }
 
 export type StuckWay = "leave" | "new";
@@ -152,6 +184,8 @@ const PERSON_STOP = "STOPPED";
 
 export const STOPPED_BEFORE_CHANGES = "Stopped · nothing was changed";
 
+export const STOPPED = "Stopped";
+
 const HIDDEN_PLAN: EndWords = {
   action: "new",
   continueInDeep: false,
@@ -193,12 +227,26 @@ export function phaseOf(run: ChangeRun | undefined): Phase {
             ""
           );
   const failure =
-    own && !made && ending !== undefined ? { ...ending, text: STOPPED_BEFORE_CHANGES } : ending;
+    own && !made && ending !== undefined
+      ? { ...ending, text: plan === undefined ? STOPPED : STOPPED_BEFORE_CHANGES }
+      : ending;
   if (made || (plan !== undefined && (plan.state === "done" || plan.state === "approved"))) {
     return { ended, failure, own, phase: "result" };
   }
   if (state === "done") return { ended, failure: undefined, own: false, phase: "question" };
   return { ended, failure, own, phase: "failure" };
+}
+
+const FAILURE_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+
+export type FailureKept = "expired" | "kept" | undefined;
+
+export function failureKept(run: ChangeRun | undefined): FailureKept {
+  if (run === undefined) return undefined;
+  const { ended, own, phase } = phaseOf(run);
+  if (!ended || own || phase !== "failure") return undefined;
+  const failedAt = Date.parse(run.finished_at ?? run.created_at);
+  return Date.now() - failedAt < FAILURE_KEPT_MS ? "kept" : "expired";
 }
 
 function changedOf(plan: ChangePlan | undefined, approved: ChangePlan | undefined) {
@@ -245,7 +293,7 @@ export interface Run extends Phase {
   readonly gone: boolean;
   readonly holdRead: () => void;
   readonly local: RunLocal;
-  readonly lost: boolean;
+  readonly lost: string | undefined;
   readonly reading: boolean;
   readonly notKept: readonly NotKept[];
   readonly patch: (change: (current: RunLocal) => Partial<RunLocal>) => void;
@@ -271,10 +319,18 @@ function isOnline(): boolean {
   return onlineManager.isOnline();
 }
 
+function subscribeNothing(): () => void {
+  return () => undefined;
+}
+
+function onlineUnasked(): boolean {
+  return true;
+}
+
 export interface RunRead {
   readonly fresh: boolean;
   readonly gone: boolean;
-  readonly lost: boolean;
+  readonly lost: string | undefined;
   readonly reading: boolean;
   readonly run: ChangeRun | undefined;
 }
@@ -294,12 +350,22 @@ export function useRunRead(id: string | undefined): RunRead {
     retry: (_count, error) => !runGone(error),
     retryDelay: reopenDelay,
   });
-  const online = useSyncExternalStore(subscribeOnline, isOnline);
+  const online = useSyncExternalStore(
+    id === undefined ? subscribeNothing : subscribeOnline,
+    id === undefined ? onlineUnasked : isOnline
+  );
   const gone = id !== undefined && read.isError && runGone(read.error);
   return {
     fresh: read.isFetchedAfterMount,
     gone,
-    lost: id !== undefined && !gone && (read.failureCount > 0 || !online),
+    lost:
+      id === undefined || gone
+        ? undefined
+        : read.failureCount > 0
+          ? readFailedWords(read.failureReason)
+          : online
+            ? undefined
+            : LOST_WORDS,
     reading: id !== undefined && read.isFetching,
     run: id === undefined ? undefined : read.data,
   };
@@ -323,7 +389,19 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     if (id === undefined) return;
     const controller = new AbortController();
     const key = ["going-run", id];
-    const reread = () => void queryClient.invalidateQueries({ exact: true, queryKey: key });
+    const invalidate = () => void queryClient.invalidateQueries({ exact: true, queryKey: key });
+    const reread = () => {
+      const joins =
+        queryClient.getQueryData(key) === undefined &&
+        queryClient.isFetching({ exact: true, queryKey: key }) > 0;
+      if (!joins) {
+        invalidate();
+        return;
+      }
+      void queryClient
+        .refetchQueries({ exact: true, queryKey: key }, { cancelRefetch: false })
+        .then(invalidate);
+    };
     const update = (change: (current: RunLocal) => Partial<RunLocal>) =>
       setLocal((current) => (current.id === id ? { ...current, ...change(current) } : current));
     void followChangeRun(
@@ -331,16 +409,38 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       (event) => {
         switch (event.kind) {
           case "call":
-            update((current) => ({ steps: [...current.steps, event.label] }));
+            update((current) =>
+              event.running
+                ? {
+                    running: [
+                      ...current.running,
+                      { label: event.label, pair: event.pair, since: Date.now() },
+                    ],
+                  }
+                : {
+                    running: withoutStep(current.running, event),
+                    steps: [...current.steps, event.label],
+                  }
+            );
             return;
           case "reply":
-            update(() => (event.beforePlan ? { answer: event.text } : { reply: event.text }));
+            update(() => ({
+              ...(event.beforePlan ? { answer: event.text } : { reply: event.text }),
+              writing: undefined,
+            }));
+            return;
+          case "text":
+            update((current) => ({ writing: `${current.writing ?? ""}${event.text}` }));
             return;
           case "block":
             update((current) => ({ blocks: [...current.blocks, event.block] }));
             return;
           case "replace":
-            if (event.blocks) update(() => ({ blocks: [] }));
+            update(() =>
+              event.blocks
+                ? { answer: undefined, blocks: [], reply: undefined, writing: undefined }
+                : { writing: undefined }
+            );
             return;
           case "end":
             reread();
@@ -547,6 +647,8 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     });
   };
 
+  const reply = local.reply ?? (run?.reply === "" ? undefined : run?.reply);
+
   return {
     ...phase,
     approve,
@@ -573,7 +675,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     readable,
     reading,
     reject,
-    reply: local.reply ?? (run?.reply === "" ? undefined : run?.reply),
+    reply: reply === local.answer ? undefined : reply,
     reread,
     run,
     stop,
