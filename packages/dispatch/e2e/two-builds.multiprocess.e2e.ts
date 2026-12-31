@@ -994,7 +994,7 @@ interface VisitReads {
 }
 
 function watchReads(page: Page, dist: Dist) {
-  const releasePage = given.verdict.verdict === "two builds" && dist === given.dists.b;
+  const releasePage = pairVerdict(given.dists.a, dist).verdict === "two builds";
   const visitOf = new WeakMap<Request, VisitReads>();
   const nextVisit = (): VisitReads => ({ ended: [], refused: [], unanswered: new Set() });
   let visit = nextVisit();
@@ -1010,7 +1010,16 @@ function watchReads(page: Page, dist: Dist) {
     visitOf.set(request, visit);
     visit.unanswered.add(request);
   });
-  page.on("requestfailed", (request) => visitOf.get(request)?.unanswered.delete(request));
+  page.on("requestfailed", (request) => {
+    const reads = visitOf.get(request);
+    const failure = request.failure()?.errorText;
+    if (failure !== "net::ERR_ABORTED") {
+      reads?.refused.push(
+        `${request.method()} ${new URL(request.url()).pathname} failed: ${failure}`
+      );
+    }
+    reads?.unanswered.delete(request);
+  });
   page.on("response", async (response) => {
     const request = response.request();
     const reads = visitOf.get(request);
@@ -1063,8 +1072,9 @@ function uncaughtBeside({ ended }: VisitReads, uncaught: readonly Error[]): stri
 
 async function refusedBeside(page: Page, reads: VisitReads): Promise<readonly string[]> {
   if (reads.ended.length === 0) return [];
-  await expect(page.locator("#root")).not.toBeEmpty();
   await expect.poll(() => reads.unanswered.size, "every read of the visit is answered").toBe(0);
+  await expect(page.locator("#root")).not.toBeEmpty();
+  await expect(page.getByTestId("error-boundary")).toHaveCount(0);
   return reads.refused;
 }
 
