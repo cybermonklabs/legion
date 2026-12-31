@@ -13,14 +13,17 @@ const TAKEN_MS = 1_500;
 /** Long enough for a turn that a wake starts by itself. */
 const IDLE_MS = 10_000;
 const LOOKS = process.env.HOST_RECORDS_LOOKS_AT_TURN_ENDS === "1";
-const PARTS = ["no-compaction", "a-compaction"] as const;
+/** A compaction in a turn keeps the last eight messages as they are, so one that drops the card comes six calls later. */
+const CALLS_AFTER = { "no-compaction": 1, "a-compaction": 1, "a-compaction-far-below": 7 } as const;
+const PARTS = ["no-compaction", "a-compaction", "a-compaction-far-below"] as const;
+const ranAs = (mark: string): string => `HOST-RECORDS-SHELL-RAN ${mark}`;
 
 async function orRefuse(what: string, read: () => boolean): Promise<void> {
   for (const end = Date.now() + REACHED_MS; Date.now() < end; await Bun.sleep(20)) if (read()) return;
   if (!read()) throw new Refusal(what);
 }
 
-/** A request carries a card, and the turn goes on. With `a-compaction` its next request is too long, so Claude Code compacts. */
+/** A request carries a card, and the turn goes on. In a part with a compaction a later request is too long, so Claude Code compacts. */
 async function carried(
   { model, relay }: Scenarios,
   host: Host,
@@ -28,7 +31,9 @@ async function carried(
   part: (typeof PARTS)[number]
 ): Promise<Json> {
   const [typed, words] = [tag(`${part}-typed`), tag(`${part}-card`)];
-  const [first, second] = [randomUUID(), randomUUID()];
+  const first = randomUUID();
+  const calls = Array.from({ length: CALLS_AFTER[part] }, () => randomUUID());
+  const isCompacted = part !== "no-compaction";
   const since = model.toldByThePlugin.length;
   const from = model.requests.length;
   const told = (kind: string): Json[] =>
@@ -49,22 +54,28 @@ async function carried(
     );
     await Bun.sleep(TAKEN_MS);
     if (ofTheAgent().some(names)) throw new Refusal("The agent had the card before the shell call ended");
-    model.callsAgain.set(words, second);
-    if (part === "a-compaction") model.overflowsAtResults.add(`HOST-RECORDS-SHELL-RAN ${second}`);
+    calls.forEach((call, i) => model.callsAgain.set(i === 0 ? words : ranAs(calls[i - 1]!), call));
+    if (isCompacted) model.overflowsAtResults.add(ranAs(calls.at(-1)!));
     model.release(first);
-    await orRefuse("The request with the card called no second tool", () => model.ran(second) === 1);
-    if (part === "a-compaction")
+    await orRefuse("The turn did not make its calls after the card", () => model.ran(calls.at(-1)!) === 1);
+    if (isCompacted)
       await orRefuse("Claude Code did not compact in the turn", () => all().some(isSummary));
     await orRefuse("The turn did not end", () => told("turn-complete").length > 0);
     const endedAt = Number(told("turn-complete")[0]!.when);
     await Bun.sleep(IDLE_MS);
     const later = ofTheAgent().filter(({ at }) => at > endedAt);
+    const summedUpAt = Math.max(0, ...all().filter(isSummary).map(({ at }) => at));
+    const next = ofTheAgent().find(({ at }) => at > summedUpAt && at <= endedAt);
+    const isKept = isCompacted && next !== undefined && names(next);
+    if (part === "a-compaction-far-below" && (next === undefined || isKept))
+      throw new Refusal(`The compaction did not drop the card: ${next === undefined ? "no request followed it" : "the next request has it"}`);
     return {
       part,
       reason: told("turn-complete")[0]!.reason,
       requests: ofTheAgent().map((each) => ({ hasTheCard: names(each), sinceTheEndMs: each.at - endedAt })),
       summaries: all().filter(isSummary).length,
       turnsLater: later.length,
+      isKept,
       rows: matching(await host.stored("transcript"), host.id, words).length,
       atTheEnds: told("turn-end-rows").map(({ reason, rows }) => ({
         reason,
@@ -73,7 +84,7 @@ async function carried(
       })),
     };
   } finally {
-    model.callsAgain.delete(words);
+    model.callsAgain.clear();
     model.overflowsAtResults.clear();
     model.release(first);
     record(join(dir, "carried.jsonl"), { at: Date.now(), part, told: model.toldByThePlugin.slice(since) });
