@@ -93,7 +93,7 @@ func TestRowSecurityLockBodyRefusesIncompleteSpecifications(t *testing.T) {
 
 func TestRowSecurityLockBodyUsesNativeNumericKeys(t *testing.T) {
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, sequence := range []int64{10, 2} {
 		plant(t, database, "search_text_versions", map[string]any{
 			"kind": "issue", "id": "LOCKCASE-1", "event_seq": sequence, "project_key": "LOCKPRIVATE", "body_from": "row",
@@ -226,7 +226,7 @@ func TestRowSecurityLockBodySkipsFirstUseLocksForExistingAndNonSessionInputs(t *
 
 func TestRowSecurityLockBodyEmptyInputIsCallableAndClosed(t *testing.T) {
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	body, err := RowSecurityLockBodySQL(lockBodyClasses(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -281,7 +281,7 @@ func TestRowSecurityLockBodyEmptyInputIsCallableAndClosed(t *testing.T) {
 
 func lockBodyStore(t *testing.T) *Store {
 	t.Helper()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for index, id := range []string{lockBodyOlder, lockBodyLater, lockBodyUnused} {
 		plant(t, database, "comments", map[string]any{
 			"id": id, "issue_key": "LOCKPRIVATE-1", "body": "hidden source", "author": map[string]any{"kind": "user", "id": "source-writer"},
@@ -377,7 +377,7 @@ func TestRowSecurityLockBodyRejectsRanksSharedAcrossInputs(t *testing.T) {
 
 func TestRowSecurityLockBodyMergesSessionIDsFromEveryInput(t *testing.T) {
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	body, err := RowSecurityLockBodySQL(lockBodyClasses(), []RowSecurityLockInput{
 		{Table: "graph_nodes", Rows: "select 'session'::text as kind, input.id, null::text as project_key from unnest(later_sessions) input(id)"},
 		{Table: "graph_nodes", Rows: "select 'session'::text as kind, input.id, null::text as project_key from unnest(earlier_sessions) input(id)"},
@@ -419,7 +419,7 @@ func TestRowSecurityLockBodyMergesSessionIDsFromEveryInput(t *testing.T) {
 
 func TestRowSecurityLockBodyUsesTheComposedSessionFallbackCondition(t *testing.T) {
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	classes := lockBodyClasses()
 	const fallback = "t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id)"
 	tuples := classes["graph_tuples"]
@@ -558,7 +558,7 @@ func TestRowSecurityLockBodyLocksCopiedOnlyTargets(t *testing.T) {
 
 func TestRowSecurityLockBodyConsumesExpressionSessionPlans(t *testing.T) {
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	classes := lockBodyClasses()
 	const eventSession = "t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id')"
 	events := classes["events"]

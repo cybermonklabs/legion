@@ -18,7 +18,7 @@ import (
 const keyFillShrinks = 13
 
 func TestAKeyFillBoundsTheWholeBatchAndRetriesFromItsCommittedPlace(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	deadlock := keyFillDeadlockTimeout(t, database)
 	ctx := testwait.Context(t)
 	clock := clocktest.New(time.Unix(0, 0))
@@ -86,7 +86,7 @@ func TestAKeyFillBoundsTheWholeBatchAndRetriesFromItsCommittedPlace(t *testing.T
 }
 
 func TestAKeyFillReportsOneRowThatCannotFit(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	deadlock := keyFillDeadlockTimeout(t, database)
 	ctx := testwait.Context(t)
 	clock := clocktest.New(time.Unix(0, 0))
@@ -113,7 +113,7 @@ func TestAKeyFillReportsOneRowThatCannotFit(t *testing.T) {
 
 func TestAKeyFillGivesWayToARouteAlreadyWaitingForItsRow(t *testing.T) {
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	deadlock := keyFillDeadlockTimeout(t, database)
 	clock := clocktest.New(time.Unix(0, 0))
 	clock.MoveAtEachArm(t)
@@ -271,7 +271,7 @@ func TestAKeyFillEndsWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *testin
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			fillClock(t, database)
 			seedContentProjects(t, database)
 			each.store(t, database)
@@ -288,7 +288,7 @@ func TestAKeyFillEndsWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *testin
 
 func TestAWriterGetsItsTurnAfterEachTryOfARowThatCannotFit(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	deadlock := keyFillDeadlockTimeout(t, database)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	clock := clocktest.New(time.Unix(0, 0))
@@ -357,7 +357,7 @@ func TestAWriterGetsItsTurnAfterEachTryOfARowThatCannotFit(t *testing.T) {
 // a statement, so the preparation alone outlasts the transaction.
 func TestAPreparationOfTheKeyFillThatTakesTooLongKeepsItsConnection(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	changeRow(t, database, `create table slow_to_parse (id int)`)
 	hold, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -393,7 +393,7 @@ func TestAPreparationOfTheKeyFillThatTakesTooLongKeepsItsConnection(t *testing.T
 
 func TestAStatementOfTheKeyFillIsBoundedByWhatItsTransactionHasLeft(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	conn, err := database.Pool.Acquire(t.Context())
 	if err != nil {
 		t.Fatal(err)

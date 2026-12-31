@@ -76,7 +76,7 @@ func TestABlockWalkReadsChildrenOfAnEmptyParent(t *testing.T) {
 			create table block_child () inherits (block_parent)`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			ctx := context.Background()
 			changeRow(t, database, schema)
 			changeRow(t, database, `insert into block_child values (1, false)`)
@@ -208,7 +208,7 @@ func TestAKeyFillTriesABatchThatRanOutOfTimeAgainAtHalfItsSize(t *testing.T) {
 
 func TestTheSessionFillStoresEachSessionThatWroteBeforeItsRow(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	ctx := context.Background()
 	session := func(id, project string) map[string]any {
 		return map[string]any{"kind": "session", "id": id, "project": project}
@@ -247,7 +247,7 @@ func TestTheSessionFillStoresEachSessionThatWroteBeforeItsRow(t *testing.T) {
 
 func TestABlockWalkKeepsItsPlaceWhenCommitFails(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	ctx := context.Background()
 	clock := clocktest.New(time.Unix(0, 0))
 	clock.MoveAtEachArm(t)

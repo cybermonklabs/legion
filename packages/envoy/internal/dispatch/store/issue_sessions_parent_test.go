@@ -56,7 +56,7 @@ func TestIssueSessionsParentMigrationMatchesCanonicalSources(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if string(stored) != rendered {
+			if string(stored) != withoutKeyTriggers(path, rendered) {
 				t.Fatalf("%s differs from the canonical issue-session maintenance builder", path)
 			}
 		})
@@ -64,7 +64,7 @@ func TestIssueSessionsParentMigrationMatchesCanonicalSources(t *testing.T) {
 }
 
 func TestIssueSessionsKnownParentRecomputeKeepsExactFirstTime(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	ctx := t.Context()
 	contentExec(t, database, `insert into events (issue_key, seq, type, actor, payload, notify, created_at) values

@@ -44,7 +44,7 @@ func retainedSearchWaitPID(t *testing.T, database *Store, holder, waiter int32, 
 
 func TestRetainedCoverageRefreshRequiresPresentIssueWithoutPlaceholder(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	changeRow(t, database, `create function reject_absent_coverage_insert() returns trigger language plpgsql as $$
 		begin
 			if not exists (select from issues where key = new.key) then
@@ -76,7 +76,7 @@ func TestRetainedCoverageRefreshRequiresPresentIssueWithoutPlaceholder(t *testin
 
 func TestRetainedCoverageRefreshResnapshotsAfterConcurrentInputCommit(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	retainedSearchIssue(t, database)
 	first := retainedSearchBegin(t, database)
 	second := retainedSearchBegin(t, database)
@@ -114,7 +114,7 @@ func TestRetainedCoverageRefreshResnapshotsAfterConcurrentInputCommit(t *testing
 
 func TestRetainedCoverageRefreshBesideDeleteCleansStateAndCommittedDeltas(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	retainedSearchIssue(t, database)
 	first := retainedSearchBegin(t, database)
 	second := retainedSearchBegin(t, database)

@@ -11,7 +11,7 @@ import (
 // missing project exists too. The control stamps the rows once more without their writer's decision.
 func TestAGoingRowKeepsThePlacementThatItsWriterDecided(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values
 		('SEEN', 'Seen', 'carol', 'public'), ('HIDDEN', 'Hidden', 'dave', 'private')`)
 	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values

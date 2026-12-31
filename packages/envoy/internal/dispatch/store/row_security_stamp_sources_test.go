@@ -18,7 +18,7 @@ const stampGuardCandidateRows = `select row_number() over () as fixture_id, kind
 	cross join (values (true), (false)) source_states(source_present)`
 
 func TestStampSourceGuardsKeepTheirPredicate(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, test := range []struct {
 		name, on, guard string
 	}{

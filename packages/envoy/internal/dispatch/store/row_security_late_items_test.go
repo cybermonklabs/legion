@@ -46,7 +46,7 @@ var wholeTextKinds = []string{"ask", "comment", "document", "message"}
 // stored keys then names the copy beside its item, and one pass of the key fill repairs it.
 func TestACopyTakesTheKeysOfAnItemThatComesAfterIt(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	tables := slices.Sorted(maps.Keys(itemCopies))
 	kinds := kindsOfTables(t, database, tables)
@@ -113,7 +113,7 @@ func TestACopyTakesTheKeysOfAnItemThatComesAfterIt(t *testing.T) {
 // TestNoProjectAndNoViewerNamesAMarker: a viewer whose list held a marker would read the rows that it closes.
 func TestNoProjectAndNoViewerNamesAMarker(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, marker := range reservedTargets {
 		if _, err := Prepare(Viewer{Sees: []string{"SEEDA", marker}}); err == nil || !strings.Contains(err.Error(), "marks a row") {
 			t.Errorf("a viewer that names %q: %v, want a refusal", marker, err)

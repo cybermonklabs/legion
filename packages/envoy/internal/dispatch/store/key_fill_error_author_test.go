@@ -52,7 +52,7 @@ func TestTheKeyFillNamesTheAuthorOfAnOlderErrorText(t *testing.T) {
 	}{{"the fill", true}, {"control: the fill without the authors' steps", false}} {
 		t.Run(fill.name, func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			seedContentProjects(t, database)
 			fillClock(t, database)
 			plant(t, database, "events", map[string]any{"type": "issue.updated", "issue_key": "KEYCASE-2", "seq": 1, "actor": placed("the holder"), "created_at": "2020-01-01T00:00:00Z"})
@@ -145,7 +145,7 @@ func TestAReceiptThatHasItsKeysGetsTheProjectOfItsErrorsAuthor(t *testing.T) {
 	}{{"the fill", "{SEEDB}", true}, {"control: the fill without the receipts' steps", "{}", false}} {
 		t.Run(fill.name, func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			seedContentProjects(t, database)
 			fillClock(t, database)
 			plant(t, database, "agent_sessions", map[string]any{"id": "the writer", "project_key": "SEEDB", "placed_by_broker": true})
@@ -238,7 +238,7 @@ func TestTheStepForErrorAuthorsWritesNoOtherTable(t *testing.T) {
 	}{{"the step", false}, {"control: the earlier function", true}} {
 		t.Run(mark.name, func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			fillClock(t, database)
 			plantErrorTexts(t, database, 3)
 			if mark.earlier {
@@ -276,7 +276,7 @@ func TestTheStepForErrorAuthorsWritesNoOtherTable(t *testing.T) {
 // batch can hold, and it then reads the deliveries whole to update them.
 func TestTheStepForErrorAuthorsReadsNoTableWhole(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	plantErrorTexts(t, database, 600)
 	plantSilentEntries(t, database, "a busy session", 20000)
 	changeRow(t, database, `analyze events, message_deliveries, comment_deliveries`)

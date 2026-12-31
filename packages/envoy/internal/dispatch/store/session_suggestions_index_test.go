@@ -16,7 +16,7 @@ import (
 func TestAFirstSessionUseReadsOnlyTheSuggestionsOfItsSession(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	useSessionIn := func(t *testing.T, q Queryer, session, project string) {
 		t.Helper()

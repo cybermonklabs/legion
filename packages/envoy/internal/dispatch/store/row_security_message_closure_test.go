@@ -82,7 +82,7 @@ func messageClosurePlace(t *testing.T, database *Store) []string {
 
 func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *testing.T) {
 	t.Parallel()
-	database, classes := openTestStore(t), graphPropagationClasses()
+	database, classes := openStampedTestStore(t), graphPropagationClasses()
 	names := []string{
 		"ask_block_refs", "block_refs", "broadcasts", "comment_block_refs", "delivery_intents", "embedding_window_states", "embeddings",
 		"events", "going_events", "going_request_posts", "going_request_sources", "graph_nodes", "graph_tuples", "item_person_mentions",
@@ -301,7 +301,7 @@ func TestRequiredMessageStampsWaitForLateProtectionAndCloseRowsOfMissingSources(
 		t.Run(child.table, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database, classes := openTestStore(t), contentSQLRegistry()
+			database, classes := openStampedTestStore(t), contentSQLRegistry()
 			installPropagation(t, database, classes, "messages", "broadcasts", child.table)
 			seedMessageClosure(t, database, false)
 			changeRow(t, database, `update messages set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`, closureSource)
@@ -350,7 +350,7 @@ func TestLateMessageProtectionTakesRepliesInCreationOrder(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database, classes := openTestStore(t), contentSQLRegistry()
+			database, classes := openStampedTestStore(t), contentSQLRegistry()
 			installPropagation(t, database, classes, "messages", "broadcasts")
 			seedMessageClosure(t, database, reverse)
 			beginKeyFills(t, database)

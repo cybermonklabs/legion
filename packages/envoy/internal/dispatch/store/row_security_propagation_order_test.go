@@ -56,7 +56,7 @@ func TestAnEditUnderAnotherCredentialTakesTheRowsBelowItInTheirKeyOrder(t *testi
 		t.Run(map[bool]string{true: "stored in key order", false: "stored against key order"}[inKeyOrder], func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			installPropagation(t, database, graphPropagationClasses(), graphRowSecurityTables...)
 			seedConversationBlocks(t, database, inKeyOrder)
 
@@ -113,7 +113,7 @@ func TestAPropagationTakesAnItemBeforeTheRowThatTheItemPassesItsKeysTo(t *testin
 		t.Run(shared, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database, classes := openTestStore(t), orderedItemClasses(shared)
+			database, classes := openStampedTestStore(t), orderedItemClasses(shared)
 			changeRow(t, database, `create table order_roots (id text primary key, project_key text, owner text, parties text[]);
 				create table order_items (id text primary key, first_root text, second_root text);
 				create table order_facts (kind text, id text, attributes jsonb, primary key (kind, id))`)

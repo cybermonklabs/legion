@@ -21,7 +21,7 @@ const crowdedRows = 100
 
 func openCrowdedBlock(t *testing.T) (*Store, keyFill) {
 	t.Helper()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	clock := clocktest.New(time.Unix(0, 0))
 	clock.MoveAtEachArm(t)
 	database.locking.Clock = clock
@@ -266,7 +266,7 @@ func TestAKeyFillGrowsAgainAfterAHardBlock(t *testing.T) {
 }
 
 func TestAKeyFillKeepsAStepThatItsLimitHasNoRoomToDouble(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	limit := keyFillDeadlockTimeout(t, database) / 2
 	clock := clocktest.New(time.Unix(0, 0))
 	clock.MoveAtEachArm(t)

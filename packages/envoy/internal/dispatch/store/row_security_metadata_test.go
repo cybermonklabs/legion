@@ -12,7 +12,7 @@ import (
 
 func TestWriterPlacementDistinguishesCredentialRecipientAndUnknownProject(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	ctx := context.Background()
 	for _, key := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": key})
@@ -135,7 +135,7 @@ func TestARowOfAPersonsOwnTokenIsThatPersons(t *testing.T) {
 
 func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
@@ -179,7 +179,7 @@ func TestLaterSurfaceActivationDoesNotRewriteTheContentMigration(t *testing.T) {
 func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 	t.Parallel()
 	classes := contentSQLRegistry()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	ctx := context.Background()
 	for _, parent := range []string{"issues", "graph_nodes", "artifacts"} {
 		statement, err := classes.propagateSQL(parent, contentSQLTables())
@@ -307,7 +307,7 @@ func TestOwnerInferenceEndsAtACycleAndFindsAnOwnerBeyondIt(t *testing.T) {
 
 func TestRetirablePartitionRemainsClassifiedBeforeAndAfterRetention(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	ctx := context.Background()
 	var retirable []string
 	for name, table := range RowSecurityClasses {

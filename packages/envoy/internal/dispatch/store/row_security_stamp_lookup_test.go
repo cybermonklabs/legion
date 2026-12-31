@@ -72,7 +72,7 @@ func TestEveryStampFindsItsSourcesByAnIndex(t *testing.T) {
 		table.Unkeyed = false
 		classes[name] = table
 	}
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	plantRepositoryRows(t, database)
 	planner := newPropagationPlanner(t, database)
 	planned := 0
@@ -96,7 +96,7 @@ func TestEveryStampFindsItsSourcesByAnIndex(t *testing.T) {
 // index on a pull request's head starts with the repository, so a search by that alone reads the whole repository.
 func TestAStampReadThatNoIndexServesIsFound(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	plantRepositoryRows(t, database)
 	planner := newPropagationPlanner(t, database)
 	for _, read := range []struct{ child, source, on string }{
@@ -121,7 +121,7 @@ func TestAStampReadThatNoIndexServesIsFound(t *testing.T) {
 // index for each repository, one for the run and one for the repository after it.
 func TestARunIsSearchedInEachRepositoryHoweverManyRunsItHas(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	const repositories = 20
 	planted := 0
 	for _, runs := range []int{500, 2000} {
@@ -162,7 +162,7 @@ func TestARunIsSearchedInEachRepositoryHoweverManyRunsItHas(t *testing.T) {
 func TestATypedComparisonFindsWhatItsTextFindsAndRefusesNoWord(t *testing.T) {
 	t.Parallel()
 	const id = "0a1b2c3d-0000-4000-8000-00000000abcd"
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	words := []string{id, "0A1B2C3D-0000-4000-8000-00000000ABCD", "{" + id + "}", "0a1b2c3d00004000800000000000abcd", id + " ", id + "\n", "0a1b2c3d",
 		"0", "-0", "+1", "01", "1", " 1", "1\n", "-1", "1.0", "1e0", "2147483647", "-2147483648", "2147483648", "99999999999999999999", "", "null", `{"a":1}`}
 	for _, column := range []struct {

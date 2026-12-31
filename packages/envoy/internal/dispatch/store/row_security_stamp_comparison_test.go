@@ -60,7 +60,7 @@ func openStampComparisonStore(t *testing.T) (*Store, RowSecurityList, []string) 
 		subjects = append(subjects, name)
 	}
 	subjects = append(subjects, stampCompareScalar, stampCompareList, stampCompareCopy, stampCompareCopiedHome, stampCompareWriter)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility)
 		values ('STAMPPUB', 'stamp public', 'carol', 'public'), ('STAMPPRIV', 'stamp private', 'carol', 'private')`)
 	names := make([]string, 0, len(classes))

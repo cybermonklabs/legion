@@ -28,6 +28,11 @@ func TestARelayRetriesItsClaimAfterADeleteWinsAFillStartDeadlock(t *testing.T) {
 	const session = "s-fill-deadlock"
 	listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
 	rig := newRelayRig(t, listener)
+	// The lock that this trigger takes is one half of the deadlock, and no server's database has it.
+	if _, err := rig.database.Pool.Exec(ctx, `create trigger zz_row_security_stamp_unfilled before update on message_deliveries
+		for each row execute function message_deliveries_row_security_stamp()`); err != nil {
+		t.Fatal(err)
+	}
 	message := unfilledRelayReply(t, ctx, rig, session)
 	intent := requireCommittedIntents(t, rig.database, message, 1)[0]
 	if intent.PostKind != model.IntentPostMessage || intent.Attempt != 1 || intent.DedupeID != message+":steer" {

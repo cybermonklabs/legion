@@ -22,7 +22,7 @@ type oldCatalog struct {
 
 func openOldCatalog(t *testing.T) oldCatalog {
 	t.Helper()
-	catalog := oldCatalog{database: openTestStore(t), unkey: map[string]string{}}
+	catalog := oldCatalog{database: openStampedTestStore(t), unkey: map[string]string{}}
 	seedContentProjects(t, catalog.database)
 	stamped := stampedTables()
 	seedContentCatalog(t, catalog.database, stamped)
@@ -200,7 +200,7 @@ func TestTheKeyFillEndsBesideAnAnswerWhoseAgentIsNotNamed(t *testing.T) {
 	for _, held := range []bool{true, false} {
 		t.Run(map[bool]string{true: "an agent holds the issue", false: "control: nobody holds the issue"}[held], func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			plant(t, database, "projects", map[string]any{"key": "HOME"})
 			issue := map[string]any{"key": "HOME-1", "project_key": "HOME", "number": 1}
 			if held {
@@ -439,7 +439,7 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 // are closed and finished, and the fill beside them ends.
 func TestTheKeyFillEndsBesideAVectorOfAKindThatNobodyWrites(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	const document, comment = "9f000000-0000-4000-8000-0000000000d1", "9f000000-0000-4000-8000-0000000000c1"
 	plant(t, database, "artifacts", map[string]any{"id": document, "issue_key": "KEYCASE-1", "project_key": "SEEDA", "slug": "spec", "name": "spec.md", "kind": "doc", "ref_key": "KEYCASE-1/spec"})

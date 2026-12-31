@@ -198,7 +198,7 @@ func fillEntries(t *testing.T, database *Store) {
 // wait, and then each of those entries keeps other keys.
 func TestNoKeyIsDecidedByASessionWithoutItsProject(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 
 	const early = "placed-first"
@@ -272,7 +272,7 @@ func TestNoKeyIsDecidedByASessionWithoutItsProject(t *testing.T) {
 // whose fill has not begun still waits, and the fill itself never does.
 func TestASessionThatNobodyKnowsLeavesAnEntryToItsWriter(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	const waits, carols = "- - - {}", "- person:carol {person:carol} {}"
 	entries := sessionEntries[:3]
@@ -302,7 +302,7 @@ func TestASessionThatNobodyKnowsLeavesAnEntryToItsWriter(t *testing.T) {
 // also where it leaves the reading to the function that computes a writer's keys.
 func TestEachReadOfASessionsRowIsJudged(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	judged := maps.Clone(sessionReadsWithoutAnEntry)
 	for _, entry := range sessionEntries {
 		judged[entry.table+"_row_security_stamp"] = entry.name

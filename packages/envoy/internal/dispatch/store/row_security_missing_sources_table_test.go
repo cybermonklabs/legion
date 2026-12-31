@@ -570,7 +570,7 @@ func (s *sourceTrial) judge(ctx context.Context, database *Store, trial unstored
 // here until it has a row.
 func TestARowWithoutItsSourceIsNotFinished(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	trial := openSourceTrial(t, database)
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		for _, row := range storedBeforehand() {

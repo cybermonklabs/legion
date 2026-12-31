@@ -19,7 +19,7 @@ import (
 
 func openSessionTuplesStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	classes := graphPropagationClasses()
 	installPropagation(t, database, classes, graphRowSecurityTables...)
 	setSessionHistory(t, database, "-infinity")
@@ -304,7 +304,7 @@ func TestSessionTuplesProof11AbsentSessionBelongsToNobody(t *testing.T) {
 }
 
 func TestSessionTuplesProof12KeyFillsWaitForMarks(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	if err := database.FillKeys(t.Context(), discardLog); err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +368,7 @@ func TestSessionTuplesStepRequiresPositiveTestRows(t *testing.T) {
 }
 
 func TestSessionTuplesMarksAreServerOnly(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	changeRow(t, database, `insert into session_tuple_marks(session_id) values('server-only')`)
 	request, err := OpenRequestPool(t.Context(), database.Pool)
 	if err != nil {
@@ -383,7 +383,7 @@ func TestSessionTuplesMarksAreServerOnly(t *testing.T) {
 }
 
 func TestSessionTuplesNoMarkCommitsAndCallsObserver(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	observed := 0
 	ctx := WithSessionStepObserverForTest(t.Context(), func(state SessionTuplesState) error {
 		observed++

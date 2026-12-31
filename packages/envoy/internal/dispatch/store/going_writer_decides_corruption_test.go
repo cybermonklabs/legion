@@ -10,7 +10,7 @@ import (
 
 func TestGoingStoredKeyChecksDoNotProveItsOriginalWriterDecision(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	ctx := t.Context()
 	const id = "97000000-0000-4000-8000-000000000001"
 	const project = "DECIDECHK"

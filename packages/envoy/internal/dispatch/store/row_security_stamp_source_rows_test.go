@@ -3,7 +3,7 @@ package store
 import "testing"
 
 func TestCachedStampKeepsEveryMatchingSourceRow(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	classes := RowSecurityList{
 		"cache_many_sources": {Class: RowSecurityOwned, KeyOrder: []string{"id"}, LockOrder: 100},
 		"cache_many_children": {Class: RowSecurityLink, EachTarget: true, KeyOrder: []string{"id"}, LockOrder: 200,

@@ -21,7 +21,7 @@ func TestAnEventOfATypeThatNobodyJudgedIsForReadersOfEveryProject(t *testing.T) 
 	if gone := slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool { return slices.Contains(contracts.DispatchEventTypes, kind) }); len(gone) != 0 {
 		t.Errorf("judgedEventTypes names %q, which Dispatch does not write", gone)
 	}
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	for kind, want := range map[string]string{
 		"issue.updated":  `{"subject_project":"SEEDA","target_project_keys":[]}`,
@@ -39,7 +39,7 @@ func TestAnEventOfATypeThatNobodyJudgedIsForReadersOfEveryProject(t *testing.T) 
 // can be a result of another project. Neither result alone decides who reads it.
 func TestTheEventOfASupersededResultBelongsToBothResults(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	const later, earlier, neighbour = "31000000-0000-4000-8000-000000000001", "31000000-0000-4000-8000-000000000002", "31000000-0000-4000-8000-000000000003"
 	for id, issue := range map[string]string{later: "KEYCASE-1", earlier: "KEYCASE-2", neighbour: "KEYCASE-1"} {

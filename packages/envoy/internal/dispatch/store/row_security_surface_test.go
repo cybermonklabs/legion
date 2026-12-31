@@ -106,7 +106,7 @@ func waitForTheirFill(tables []string) map[string]bool {
 }
 
 func oldWriterUpdatesUnfilledMessage(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
 	const id, reply = "44444444-4444-4444-8444-444444444444", "44444444-4444-4444-8444-444444444445"
@@ -164,7 +164,7 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 	if len(allocated) == 0 {
 		t.Fatal("no surface owns a keyed relation")
 	}
-	catalog := openTestStore(t)
+	catalog := openStampedTestStore(t)
 	requireInstalledRowSecurity(t, catalog)
 	for _, surface := range slices.Sorted(maps.Keys(allocated)) {
 		provider := rowSecurityKeyCaseProviders[surface]
@@ -178,7 +178,7 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 		for _, declaration := range declared {
 			t.Run(surface+"/"+declaration.Name, func(t *testing.T) {
 				t.Parallel()
-				database := openTestStore(t)
+				database := openStampedTestStore(t)
 				fixtures := provider(t, database)
 				at := slices.IndexFunc(fixtures, func(fixture rowSecurityKeyCase) bool { return fixture.Name == declaration.Name })
 				if at < 0 || !slices.Equal(fixtures[at].Tables, declaration.Tables) {

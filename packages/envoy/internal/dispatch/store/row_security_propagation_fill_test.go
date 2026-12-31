@@ -40,7 +40,7 @@ func propagationFixtureClasses() RowSecurityList {
 
 func openPropagationFixture(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
-	database, classes := openTestStore(t), propagationFixtureClasses()
+	database, classes := openStampedTestStore(t), propagationFixtureClasses()
 	changeRow(t, database, `alter table key_fills add column if not exists started_at timestamptz;
 		create table propagation_home (id int primary key, project_key text, owner text, parties text[]);
 		create table propagation_other (id int primary key, project_key text);
@@ -391,7 +391,7 @@ func TestAChildThatNamesOneSourceTwiceIsWrittenOnce(t *testing.T) {
 func TestASessionsFirstRowReachesOlderAndLaterTiesBeforeTheirFillStarts(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	changeRow(t, database, `alter table key_fills add column if not exists started_at timestamptz`)
 	installPropagation(t, database, contentSQLRegistry())
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
@@ -424,7 +424,7 @@ func TestTheKeyFillCountsNoChangeOfAnotherWriterAsItsOwn(t *testing.T) {
 			t.Run(table+"/"+fill.name, func(t *testing.T) {
 				t.Parallel()
 				ctx := testwait.Context(t)
-				database := openTestStore(t)
+				database := openStampedTestStore(t)
 				changeRow(t, database, `begin; set local session_replication_role = replica;
 					insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'carol');
 					insert into artifacts (id, ref_key, project_key, slug, name, kind, created_by) values ('`+firstKeysOne+`', 'ACME/notes', 'ACME', 'notes', 'notes.md', 'doc', '`+firstKeysCarol+`');

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Saves no longer write the project and the owner of each row into its key columns. No server read those columns to decide who may see a row, and every save paid for them. The columns and the paused key fill stay. A database that already has the triggers loses them with the migration `20261231014500_key_triggers_out`.
+time: 2026-12-31T02:00:00Z
+custom:
+  Issue: INFRA-10022

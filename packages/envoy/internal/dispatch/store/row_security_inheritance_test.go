@@ -10,7 +10,7 @@ import (
 
 func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	ctx := context.Background()
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
@@ -38,7 +38,7 @@ func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
 
 func TestProtectionMaintenancePreservesCommentSequenceGuards(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
@@ -75,7 +75,7 @@ func TestProtectionMaintenancePreservesCommentSequenceGuards(t *testing.T) {
 
 func TestCommentScopeMaintenanceFunctionsRunAsOwnerAndStayPrivate(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	ctx := context.Background()
 	for _, signature := range []string{
 		"public.comment_list_mark_scope(uuid[])",

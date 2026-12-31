@@ -9,7 +9,7 @@ import (
 
 func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	ctx := t.Context()
 	for _, project := range []string{"HOME", "SOURCE", "MOVED", "OTHER"} {
 		plant(t, database, "projects", map[string]any{"key": project})
@@ -74,7 +74,7 @@ func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
 
 func TestGoingEvidenceOldWriterAndUnfilledBackfillKeepAllowedRows(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	plant(t, database, "projects", map[string]any{"key": "LIVE"})
 	plant(t, database, "issues", map[string]any{"key": "LIVE-1", "project_key": "LIVE"})
 	ctx := t.Context()

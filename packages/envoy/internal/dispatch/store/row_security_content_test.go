@@ -12,7 +12,7 @@ import (
 
 func TestMigratedContentStampsOldWritersAndRefusesMissingParents(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
@@ -28,7 +28,7 @@ func TestMigratedContentStampsOldWritersAndRefusesMissingParents(t *testing.T) {
 
 func TestGoingStoredContentRefusesMissingRequestsAndPlanRows(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, statement := range []string{
 		`insert into going_request_sources (request_id, kind, item_id)
 			values ('99000000-0000-4000-8000-000000000001', 'issue', 'MISSING-1')`,
@@ -43,7 +43,7 @@ func TestGoingStoredContentRefusesMissingRequestsAndPlanRows(t *testing.T) {
 
 func TestMigratedQuotesKeepSourceProtectionInEventsAndDeliveries(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	ctx := context.Background()
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
@@ -68,7 +68,7 @@ func TestMigratedQuotesKeepSourceProtectionInEventsAndDeliveries(t *testing.T) {
 
 func TestLiveTargetReplacementDropsOldProjectAndKeepsCopiedSource(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, key := range []string{"HOME", "ALPHA", "BETA", "COPY"} {
 		plant(t, database, "projects", map[string]any{"key": key})
 	}
@@ -87,7 +87,7 @@ func TestLiveTargetReplacementDropsOldProjectAndKeepsCopiedSource(t *testing.T) 
 // project and name an issue of another.
 func TestARunBelongsToItsPageAndToTheIssueThatItNames(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, project := range []string{"SEEN", "SHUT"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project})
@@ -107,7 +107,7 @@ func TestARunBelongsToItsPageAndToTheIssueThatItNames(t *testing.T) {
 // parent stores it with the same keys.
 func TestTheEventOfAChildBelongsToTheParentToo(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, project := range []string{"SEEN", "SHUT"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 		for number, issue := range []string{"-1", "-2"} {
@@ -196,7 +196,7 @@ func TestTheEventOfAChildBelongsToTheParentToo(t *testing.T) {
 // project by the time it answers, and its answer can say what stands there.
 func TestAnAgentsAnswerInADefinitionIsOfTheAgentsProjectToo(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, project := range []string{"SEEN", "SHUT"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}

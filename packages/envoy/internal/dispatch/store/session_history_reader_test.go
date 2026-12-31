@@ -32,7 +32,7 @@ var sessionHistoryControl = flag.String("session-history-control", "",
 
 func openSessionHistoryStore(t *testing.T) (*Store, *Pool) {
 	t.Helper()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	if *sessionHistoryControl != "" {
 		edit, known := sessionHistoryControls[*sessionHistoryControl]
 		if !known {
@@ -269,7 +269,7 @@ func TestNoRequestReadsOrChangesWhenSessionHistoryIsComplete(t *testing.T) {
 
 func TestSessionHistoryIsCompleteFromOneMoment(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	setSessionHistory(t, database, "-infinity")
 	for _, row := range []struct{ statement, state string }{
 		{`insert into session_history_complete (complete_from) values (now())`, "23505"},

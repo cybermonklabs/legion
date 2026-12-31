@@ -18,17 +18,24 @@ var updateContentRowSecurity = flag.Bool("update-content-row-security", false, "
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
+	rendered := map[string]bool{}
+	eachContentMigration(t, func(path, text string) {
+		rendered[path] = true
+		matchContentMigration(t, path, text)
+	})
+	requireNoOtherContentFile(t, rendered)
+}
+
+// eachContentMigration visits the first text of each generated migration, as the registry renders it.
+func eachContentMigration(t *testing.T, visit func(path, rendered string)) {
+	t.Helper()
 	migrations, err := RowSecurityContentMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
-	rendered := map[string]bool{}
 	for _, migration := range migrations {
-		path := "migrations/" + migration.Name + ".up.sql"
-		rendered[path] = true
-		matchContentMigration(t, path, migration.Up)
+		visit("migrations/"+migration.Name+".up.sql", migration.Up)
 	}
-	requireNoOtherContentFile(t, rendered)
 	for _, stage := range []struct {
 		name string
 		up   func() (string, error)
@@ -54,25 +61,26 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			matchContentMigration(t, "migrations/"+stage.name+"."+direction+".sql", sql)
+			visit("migrations/"+stage.name+"."+direction+".sql", sql)
 		}
 	}
 	rooms, err := RowSecurityDocumentRoomsSQL()
 	if err != nil {
 		t.Fatal(err)
 	}
-	matchContentMigration(t, "migrations/20261229080306_doc_room_state_keys.up.sql", rooms)
+	visit("migrations/20261229080306_doc_room_state_keys.up.sql", rooms)
 	revisions, err := RowSecurityRoleHolderRevisionsSQL()
 	if err != nil {
 		t.Fatal(err)
 	}
-	matchContentMigration(t, "migrations/20261229080300_role_holder_revision_keys.up.sql", revisions)
-	matchCoverageStamps(t)
-	matchIssueListStamps(t)
+	visit("migrations/20261229080300_role_holder_revision_keys.up.sql", revisions)
+	visitCoverageStamps(t, visit)
+	visitIssueListStamps(t, visit)
 }
 
 func matchContentMigration(t *testing.T, path, rendered string) {
 	t.Helper()
+	rendered = withoutKeyTriggers(path, rendered)
 	if *updateContentRowSecurity {
 		if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
 			t.Fatal(err)
@@ -121,10 +129,10 @@ func heldMigration(t *testing.T, path string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(held)
+	return strings.TrimPrefix(replacesLines.ReplaceAllString(string(held), ""), keyTriggerNote)
 }
 
-func matchCoverageStamps(t *testing.T) {
+func visitCoverageStamps(t *testing.T, visit func(path, rendered string)) {
 	t.Helper()
 	const path = "migrations/20261229080224_retained_search_maintenance.up.sql"
 	written, _, found := strings.Cut(heldMigration(t, path), "create or replace function public.search_coverage_issues_row_security_stamp()")
@@ -135,10 +143,10 @@ func matchCoverageStamps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	matchContentMigration(t, path, written+stamp)
+	visit(path, written+stamp)
 }
 
-func matchIssueListStamps(t *testing.T) {
+func visitIssueListStamps(t *testing.T, visit func(path, rendered string)) {
 	t.Helper()
 	const path = "migrations/20261229080235_issue_list_and_run_security.up.sql"
 	written, _, found := strings.Cut(heldMigration(t, path), "create or replace function public.issues_never_appended_row_security_stamp()")
@@ -153,7 +161,7 @@ func matchIssueListStamps(t *testing.T) {
 		}
 		written += stamp
 	}
-	matchContentMigration(t, path, triggersAtOnce(written))
+	visit(path, triggersAtOnce(written))
 }
 
 // TestContentMigrationColumnsPrecedeStampers: a stamp reads the columns of other tables too, so each of them has to be there

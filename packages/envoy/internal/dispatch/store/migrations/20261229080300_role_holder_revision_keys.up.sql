@@ -1,3 +1,6 @@
+-- replaces: 20261229080300_role_holder_revision_keys.up.sql sha256:4e802b2d0dd9edf1afe3f529b2eb953ccb2a04969be4a9c8679dd3f47b382c07
+-- This file makes no trigger that writes the keys of rows. Its first text did, and a database that ran that text loses them
+-- with 20261231014500_key_triggers_out.
 -- A row of issue_role_holder_revisions stores its issue's project, as the role holders that it counts do.
 --
 -- The column has no default: an earlier build writes without it. A row from before gets its key from its next write or
@@ -43,5 +46,3 @@ begin
   end if;
 end
 $$;
-create or replace trigger zz_row_security_stamp before insert or update of "issue_key", "project_key" on public.issue_role_holder_revisions for each row execute function public.issue_role_holder_revisions_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.issue_role_holder_revisions for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.issue_role_holder_revisions_row_security_stamp();

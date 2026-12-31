@@ -26,7 +26,7 @@ const (
 
 func openFillStartStore(t *testing.T, lockedFirst bool) (*Store, RowSecurityList) {
 	t.Helper()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	changeRow(t, database, `create table fill_start_source (id int primary key, project_key text);
 		create table fill_start_child (id int primary key, source_id int, project_key text);
 		create table fill_start_earlier (id int primary key, source_id int, project_key text);
@@ -281,7 +281,7 @@ func TestAKeyFillWaitsForNoTransactionOfAnotherDatabase(t *testing.T) {
 			database, classes := openFillStartStore(t, true)
 			neighbour := database
 			if !row.own {
-				neighbour = openTestStore(t)
+				neighbour = openStampedTestStore(t)
 			}
 			holder, pid := beginRowSecurityTransaction(t, ctx, neighbour, pgx.TxOptions{})
 			var older string
@@ -376,7 +376,7 @@ func TestARowWrittenBesideItsSourcesFirstKeyIsFilled(t *testing.T) {
 // until the mark is there. A step with a name of its own marks its table's row and its own, and triggers ask for both.
 func TestEveryStepMarksItsBeginning(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	if err := database.FillKeys(t.Context(), discardLog); err != nil {
 		t.Fatal(err)
 	}

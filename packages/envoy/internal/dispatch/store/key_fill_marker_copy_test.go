@@ -7,7 +7,7 @@ import (
 
 func openMarkerCopyStore(t *testing.T, each bool) (*Store, RowSecurityList) {
 	t.Helper()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	classes := RowSecurityList{
 		"marker_copy_home":   {Class: RowSecurityProject, KeyOrder: []string{"id"}, LockOrder: 100},
 		"marker_copy_source": {Class: RowSecurityOwned, KeyOrder: []string{"id"}, LockOrder: 200},

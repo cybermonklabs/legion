@@ -11,7 +11,7 @@ import (
 // agent that held an issue when the search read it. The answer waits, or is closed, while that agent has no project.
 func TestTheCommandBarsAnswerBelongsToEachOfItsSources(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, project := range []string{"AGENT", "CLAIM", "FOUND", "HOLDER", "HOME", "LATER"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
@@ -103,7 +103,7 @@ func TestTheCommandBarsAnswerBelongsToEachOfItsSources(t *testing.T) {
 // its issue later.
 func TestAnAnswerAboutAHeldIssueWaitsWithoutItsAgent(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	const agent = `{"kind":"session","id":"holder"}`
 	plant(t, database, "projects", map[string]any{"key": "HOME"})
 	for number := 1; number <= 3; number++ {
@@ -170,7 +170,7 @@ func beginFillsOf(t *testing.T, database *Store, tables ...string) {
 // What a run stores says nothing of where it comes from until the server notes that on the run.
 func TestWhatARunStoresWaitsUntilItsSourcesAreNoted(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, project := range []string{"HOME", "READ"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}

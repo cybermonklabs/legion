@@ -137,7 +137,7 @@ func unlikeGenerated(t *testing.T, database *Store, statements []string, change 
 // The controls empty the body of one function of each kind, and the comparison names that function alone.
 func TestTheDatabaseHoldsWhatTheGeneratorRenders(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	statements := generatedStatements(t)
 	for _, name := range unlikeGenerated(t, database, statements, nil) {
 		t.Errorf("the database holds another %s than the generator renders", name)

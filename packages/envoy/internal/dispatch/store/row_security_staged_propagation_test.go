@@ -12,7 +12,7 @@ import (
 func TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 
 	readDefinitions := func(t *testing.T, query func(sql string) (pgx.Rows, error)) map[string]string {
 		t.Helper()

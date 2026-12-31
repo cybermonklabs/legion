@@ -15,7 +15,7 @@ import (
 func TestAKeyFillTriesEveryFirstUseBeforeItsProgressLock(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	for _, session := range []string{"fill-first-a", "fill-first-z"} {
 		plant(t, database, "events", map[string]any{

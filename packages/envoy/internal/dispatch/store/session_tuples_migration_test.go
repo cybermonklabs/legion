@@ -19,7 +19,7 @@ func TestSessionTuplesMigrationSupportsContentAndComposedGraph(t *testing.T) {
 			}
 		}
 		t.Run(name, func(t *testing.T) {
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			before := cloneRowSecurityClasses(classes)
 			for tableName, table := range before {
 				table.sessionTuplesBefore = true
@@ -50,7 +50,7 @@ func TestSessionTuplesMigrationSupportsContentAndComposedGraph(t *testing.T) {
 }
 
 func TestSessionTuplesHistoricalContentStageNeedsNoMarks(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	changeRow(t, database, `drop table session_tuple_marks`)
 	migrations, err := RowSecurityContentMigrations()
 	if err != nil {

@@ -27,7 +27,7 @@ func TestAWindowFollowsItsItemIntoAnotherProject(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			seedContentProjects(t, database)
 			if began {
 				beginKeyFills(t, database)

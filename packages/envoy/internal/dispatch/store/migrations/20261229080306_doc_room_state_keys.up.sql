@@ -1,3 +1,6 @@
+-- replaces: 20261229080306_doc_room_state_keys.up.sql sha256:f3f8f5f17fb1795c4359965124cb415fd18abd40186a189cdf9895d5a48da2eb
+-- This file makes no trigger that writes the keys of rows. Its first text did, and a database that ran that text loses them
+-- with 20261231014500_key_triggers_out.
 -- A row of doc_room_state stores its document's project, its owner and the people it is meant for.
 --
 -- The row says where the document stands now, so its keys follow the document. With older keys, a reader in the document's
@@ -754,5 +757,3 @@ begin
   end if;
 end
 $$;
-create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner_key", "parties", "project_key" on public.doc_room_state for each row execute function public.doc_room_state_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.doc_room_state for each row when ((old.project_key is null and old.owner_key is null) and (new.project_key is null and new.owner_key is null)) execute function public.doc_room_state_row_security_stamp();

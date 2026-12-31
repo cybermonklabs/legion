@@ -48,7 +48,7 @@ type keyWork struct{ ran, written, notified []string }
 // and what is sent. The control plants a trigger that writes and sends.
 func TestAPropagatedKeyDoesNoOtherWork(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	columns := propagatedColumns(t, database)
 	beginKeyFills(t, database)
 	seedContentProjects(t, database)
@@ -84,7 +84,7 @@ create trigger planted_work after update on comments for each row execute functi
 // work that run before an update of the keys alone, in the tables that a propagation updates.
 func TestEveryTriggerThatSeesAKeyAloneIsJudged(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	var seen, judged []string
 	for table, column := range propagatedColumns(t, database) {
 		seen = append(seen, readNames(t, database.Pool, fmt.Sprintf(`select g.tgrelid::regclass || '.' || g.tgname from pg_trigger g

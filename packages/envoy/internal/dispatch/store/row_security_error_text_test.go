@@ -43,7 +43,7 @@ var failedDeliveries = []failedDelivery{
 // the delivery ends with the keys that it has where the agent was placed first. The control drops the unknown copy.
 func TestAnErrorTextLeavesADeliveryWaitingForItsSource(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	plant(t, database, "projects", map[string]any{"key": "SEEDC"})
 	placeSession(t, database, "placed-first", "SEEDB")

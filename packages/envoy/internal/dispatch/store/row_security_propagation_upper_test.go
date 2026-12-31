@@ -51,7 +51,7 @@ func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *te
 		t.Run(map[bool]string{true: "the message first", false: "the request first"}[editFirst], func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			seedPropagationRequest(t, database)
 			changeRow(t, database, `create function propagation_upper_gate() returns trigger language plpgsql as $$
 				begin
@@ -103,7 +103,7 @@ func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *te
 func TestARequestReadsItsPostsWithoutLockingThem(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedPropagationRequest(t, database)
 	for _, postFirst := range []bool{true, false} {
 		t.Run(fmt.Sprintf("post first %t", postFirst), func(t *testing.T) {
@@ -162,7 +162,7 @@ func TestARequestReadsItsPostsWithoutLockingThem(t *testing.T) {
 
 func TestABlockAddressWithAnotherSlashFollowsItsComment(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	installPropagation(t, database, graphPropagationClasses(), graphRowSecurityTables...)
 	markPropagationFill(t, database, "graph_tuples", "done")
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})

@@ -26,7 +26,7 @@ const (
 
 func openSearchingSessionStore(t *testing.T) *Store {
 	t.Helper()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
@@ -84,7 +84,7 @@ func TestASearchRecordKeepsTheProjectItsSessionHadWhenItWasWritten(t *testing.T)
 
 func TestASearchWithoutAProjectFilterSaysSo(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	contentSearchRecordKeyCase().Seed(t, database)
 	const search = "40000000-0000-4000-8000-000000000001"
 	for _, filters := range []struct{ given, want string }{
@@ -168,7 +168,7 @@ func TestASearchOfAnAgentWaitsForItsProject(t *testing.T) {
 	} {
 		t.Run(stamp.name, func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			fillClock(t, database)
 			for _, project := range []string{"ALPHA", "BETA"} {
 				plant(t, database, "projects", map[string]any{"key": project})
@@ -236,7 +236,7 @@ func TestASearchOfAnAgentWaitsForItsProject(t *testing.T) {
 
 func TestTheKeyFillIsNotDoneBeforeBothSearchTables(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	if err := database.FillKeys(t.Context(), discardLog); err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +365,7 @@ func TestASearchStampReadsWhatCommittedWhileItWaited(t *testing.T) {
 
 func TestTheSearchStampsRunAsTheOwnerAndStayPrivate(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, name := range []string{"dispatch_stamp_search_record", "dispatch_stamp_search_opened_hit"} {
 		var definer, volatile, pinned, public, reader, request bool
 		if err := database.Pool.QueryRow(t.Context(), `select p.prosecdef, p.provolatile = 'v',

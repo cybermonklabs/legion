@@ -21,7 +21,7 @@ func TestParentProtectionUpdateAndChildInsertFinishWithCurrentProtection(t *test
 		{name: "parent_acquires_and_commits_first"},
 	} {
 		t.Run(order.name, func(t *testing.T) {
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			t.Cleanup(cancel)
 			seedContentProjects(t, database)

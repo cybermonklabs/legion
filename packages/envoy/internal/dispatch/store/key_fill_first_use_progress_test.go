@@ -20,7 +20,7 @@ func TestAKeyFillRechecksItsPlaceAfterTryingFirstUses(t *testing.T) {
 		{"new pass in same block", `update key_fills set filled=1 where table_name='first_use_progress'`, 0},
 	} {
 		t.Run(advance.name, func(t *testing.T) {
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			ctx := t.Context()
 			changeRow(t, database, `create table first_use_progress(id int); insert into first_use_progress values(1);
 				insert into key_fills(table_name) values('first_use_progress')`)
@@ -56,7 +56,7 @@ func TestAKeyFillRechecksItsPlaceAfterTryingFirstUses(t *testing.T) {
 
 func TestAKeyFillPreparesTheExactLastPart(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	changeRow(t, database, `create table prepared_parts(id int);
 		insert into prepared_parts select generate_series(1, 5)`)
 	var place blockPlace
@@ -99,7 +99,7 @@ func TestAKeyFillPreparesTheExactLastPart(t *testing.T) {
 
 func TestAKeyFillStartsABlockAgainAfterAnotherProcessRestartsIt(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	changeRow(t, database, `create table restarted_block(id int);
 		insert into restarted_block select generate_series(1, 5)`)
 	var place blockPlace

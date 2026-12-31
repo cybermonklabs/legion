@@ -10,7 +10,7 @@ import (
 func TestASessionTieOlderThanItsSessionTakesTheSessionsProject(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	changeRow(t, database, `insert into session_owners (session_id, login) values ('early', 'carol')`)
 	const tie = `select to_jsonb(t) from session_owners t where session_id = 'early'`
@@ -26,7 +26,7 @@ func TestASessionTieOlderThanItsSessionTakesTheSessionsProject(t *testing.T) {
 
 func TestOnlyMeasuredProtectionFunctionsUseGenericPlans(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	var got []string
 	rows, err := database.Pool.Query(t.Context(), `select p.proname::text
 		from pg_proc p join pg_namespace n on n.oid = p.pronamespace

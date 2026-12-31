@@ -27,7 +27,7 @@ var storeMissingSource = map[string]string{
 // issue's insert need not reach the row in this stage, so there the row is stamped once more.
 func TestARowOfAMissingSourceIsClosedUntilTheSourceIsStored(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	const document = "b1000000-0000-4000-8000-000000000001"
 	const otherDocument = "b1000000-0000-4000-8000-000000000002"
@@ -169,7 +169,7 @@ func TestARowOfAMissingSourceIsClosedUntilTheSourceIsStored(t *testing.T) {
 
 func TestContentOptionalIssueParentsMayBeAbsent(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into issue_facts (project_key, issue_key, root_key)
 		values ('ALPHA', 'KEYCASE-1', 'MISSING-ROOT')`)
@@ -196,7 +196,7 @@ func TestContentOptionalIssueParentsMayBeAbsent(t *testing.T) {
 
 func TestRetainedSpecMarksRequireExactIssueHistory(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into search_text_versions
 		(kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search) values

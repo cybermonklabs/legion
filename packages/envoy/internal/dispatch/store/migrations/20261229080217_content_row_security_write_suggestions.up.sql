@@ -1,4 +1,4 @@
--- The stored keys of write_suggestions are stamped from here on. One table alone can wait for its writers.
+-- replaces: 20261229080217_content_row_security_write_suggestions.up.sql sha256:c4e238e50a3e8c5ffe85c293ef4cd3ce139c55e5fe7997b6a20461f37ca87e10
+-- This file makes no trigger that writes the keys of rows. Its first text did, and a database that ran that text loses them
+-- with 20261231014500_key_triggers_out.
 set local lock_timeout = '1500ms';
-create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "owner", "parties", "project_key", "source_artifact_id", "source_ask_id", "source_issue_key", "suggested_id", "suggested_issue_key", "suggested_kind", "suggested_project_key", "target_owner_required", "target_parties", "target_project_keys" on public.write_suggestions for each row execute function public.write_suggestions_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.write_suggestions for each row when (((old.project_key is null and old.owner is null) or old.target_project_keys is null) and ((new.project_key is null and new.owner is null) or new.target_project_keys is null)) execute function public.write_suggestions_row_security_stamp();

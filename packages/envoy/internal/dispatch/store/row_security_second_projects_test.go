@@ -14,7 +14,7 @@ var secondsOfItsOwn = map[string]string{
 // refuseUnstatedSource asks a row for the second projects of a parent only where the registry says that the parent has them.
 func TestTheRegistryKnowsEveryTableThatStoresSecondProjects(t *testing.T) {
 	t.Parallel()
-	relations := readCatalogRelations(t, openTestStore(t))
+	relations := readCatalogRelations(t, openStampedTestStore(t))
 	used := map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(relations)) {
 		relation, class := relations[name], RowSecurityClasses[name]

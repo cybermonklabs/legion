@@ -5,7 +5,7 @@ import (
 )
 
 func TestSessionTuplesUpgradeAndDownOnAlreadyMigratedDatabase(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	down, err := migrationFiles.ReadFile("migrations/20261229080234_session_tuple_marks.down.sql")
 	if err != nil {
 		t.Fatal(err)

@@ -26,7 +26,7 @@ func readSessionRow(t *testing.T, database *Store, session string) string {
 
 func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	ctx := context.Background()
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
@@ -200,7 +200,7 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 // its answer alone.
 func TestALimitedMembersTokenPlacesNoSessionWhoseUseBeforeTheReleaseIsUnknown(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "people", map[string]any{"email": "carol", "member_kind": "restricted"})
 	plant(t, database, "people", map[string]any{"email": "dave", "member_kind": "full"})
@@ -251,7 +251,7 @@ func TestALimitedMembersTokenPlacesNoSessionWhoseUseBeforeTheReleaseIsUnknown(t 
 
 func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, row := range []struct{ name, begin, want string }{
 		{"no limits", `begin`, "5s 4s"},
 		{"longer limits", `begin; set local transaction_timeout = '1min'; set local lock_timeout = '1min'`, "5s 4s"},
@@ -308,7 +308,7 @@ func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
 
 func TestAWaitForAFirstUseEndsBeforeItsTransactionAndKeepsTheConnection(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, row := range []struct{ name, begin string }{
 		{"no limits", `begin`},
 		{"a stricter transaction limit", `begin; set local transaction_timeout = '3s'`},
@@ -350,7 +350,7 @@ func TestAWaitForAFirstUseEndsBeforeItsTransactionAndKeepsTheConnection(t *testi
 // TestASessionOfAPersonOfAnUnknownKindIsHeldToItsOneProject, as a limited person's is. The control is a full member.
 func TestASessionOfAPersonOfAnUnknownKindIsHeldToItsOneProject(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	changeRow(t, database, `alter table people drop constraint people_member_kind_check`)
 	for kind, want := range map[string]string{"guest": "ALPHA", "restricted": "ALPHA", "full": ""} {
@@ -369,7 +369,7 @@ func TestASessionOfAPersonOfAnUnknownKindIsHeldToItsOneProject(t *testing.T) {
 // with a list adds nobody, and leaves a row for which no use is recorded as it is.
 func TestTheRowKeepsWhoUsedTheSessionWithoutAList(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	changeRow(t, database, `insert into agent_sessions (id) values ('from-before')`)
 	listed := []string{"SEEDA", "SEEDB"}

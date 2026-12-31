@@ -1,3 +1,6 @@
+-- replaces: 20261229080224_retained_search_maintenance.up.sql sha256:f6bf6a09fdb456535a47643f04972ccaf51eb4ab5490db052fa0febedece39b1
+-- This file makes no trigger that writes the keys of rows. Its first text did, and a database that ran that text loses them
+-- with 20261231014500_key_triggers_out.
 -- Coverage refreshes of one issue take turns, and leave no row for an issue that is absent.
 set local lock_timeout = '3s';
 
@@ -90,5 +93,3 @@ return new;
 end
 $$;
 revoke all on function public.search_coverage_issues_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update of "key", "project_key" on public.search_coverage_issues for each row execute function public.search_coverage_issues_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.search_coverage_issues for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.search_coverage_issues_row_security_stamp();

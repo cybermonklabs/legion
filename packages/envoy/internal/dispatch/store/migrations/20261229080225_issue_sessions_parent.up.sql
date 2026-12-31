@@ -1,3 +1,6 @@
+-- replaces: 20261229080225_issue_sessions_parent.up.sql sha256:db65f1f462630851f88b2269fddfb045e25d89e457c8c9b954518fce1b899521
+-- This file makes no trigger that writes the keys of rows. Its first text did, and a database that ran that text loses them
+-- with 20261231014500_key_triggers_out.
 -- Deferred event maintenance cannot create a pair after its live issue has disappeared.
 set local lock_timeout = '3s';
 create or replace function public.recompute_issue_session(p_issue_key text, p_session_id text) returns void
@@ -84,5 +87,3 @@ return new;
 end
 $$;
 revoke all on function public.issue_sessions_row_security_stamp() from public;
-create or replace trigger zz_row_security_stamp before insert or update of "issue_key", "project_key" on public.issue_sessions for each row execute function public.issue_sessions_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.issue_sessions for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.issue_sessions_row_security_stamp();

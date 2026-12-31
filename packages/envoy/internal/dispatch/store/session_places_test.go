@@ -75,7 +75,7 @@ func TestTheKeyFillPlacesASessionByItsEarliestNotedEntry(t *testing.T) {
 	} {
 		t.Run(fill.name, func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			seedContentProjects(t, database)
 			fillClock(t, database)
 			plantEntries(t, database, "noted third", "", "", "SEEDB")
@@ -114,7 +114,7 @@ func TestTheKeyFillPlacesASessionByItsEarliestNotedEntry(t *testing.T) {
 // nothing new, and least of all that nobody knows its person.
 func TestTheKeyFillRecordsASessionThatWroteBeforeItsRowAndNoOther(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	fillClock(t, database)
 	if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: "recorded", Person: "carol", Project: "SEEDB", Projects: []string{"SEEDB"}, Broker: true}); err != nil {
@@ -161,7 +161,7 @@ func TestAMessageToAnUnrecordedAgentWaitsForTheFill(t *testing.T) {
 	} {
 		t.Run(stamp.name, func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			seedContentProjects(t, database)
 			fillClock(t, database)
 			if !stamp.waits {
@@ -214,7 +214,7 @@ func TestAnEntryOfAnUnrecordedSessionWaitsForTheFillOfItsTable(t *testing.T) {
 	} {
 		t.Run(stamp.name, func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			seedContentProjects(t, database)
 			fillClock(t, database)
 			if !stamp.waits {
@@ -257,7 +257,7 @@ func TestAnEntryOfAnUnrecordedSessionWaitsForTheFillOfItsTable(t *testing.T) {
 // that notes a project.
 func TestNoNumberOfSilentEntriesStopsTheStepThatPlacesSessions(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	fillClock(t, database)
 	const entries = 3*sessionPageEntries + 1
@@ -293,7 +293,7 @@ func TestNoNumberOfSilentEntriesStopsTheStepThatPlacesSessions(t *testing.T) {
 
 func TestASessionIsPlacedWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	fillClock(t, database)
 	changeRow(t, database, `insert into agent_sessions (id, target_project_keys) values ('cold', '{SEEDB}')`)
@@ -312,7 +312,7 @@ func TestASessionIsPlacedWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *te
 func TestAUseThatPlacesASessionWinsOverItsOldEntries(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	plantEntries(t, database, "used", "SEEDB")
 	changeRow(t, database, `insert into agent_sessions (id, target_project_keys) values ('used', '{SEEDB}')`)
@@ -355,7 +355,7 @@ func TestAUseThatPlacesASessionWinsOverItsOldEntries(t *testing.T) {
 // TestTheKeyFillLogsHowManySessionsStayWithoutAProject reads the line that an operator reads.
 func TestTheKeyFillLogsHowManySessionsStayWithoutAProject(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	fillClock(t, database)
 	plantEntries(t, database, "placed", "SEEDB")
@@ -380,7 +380,7 @@ func TestTheKeyFillLogsHowManySessionsStayWithoutAProject(t *testing.T) {
 // session wrote from gets no row, and a comment that its issue places looks for no session.
 func TestASourceIsFilledAfterTheOldSessionThatItsProjectComesFrom(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	const copied, alone, comment = "9f000000-0000-4000-8000-000000000011", "9f000000-0000-4000-8000-000000000012", "9f000000-0000-4000-8000-000000000013"
 	for _, session := range []string{"old writer", "old commenter"} {

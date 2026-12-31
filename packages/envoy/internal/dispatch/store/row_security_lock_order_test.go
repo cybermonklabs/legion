@@ -101,7 +101,7 @@ func TestFixedKeysEndsPropagationAndTheStampLockThatOrdersIt(t *testing.T) {
 		t.Run(fixed.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database, classes := openTestStore(t), contentSQLRegistry()
+			database, classes := openStampedTestStore(t), contentSQLRegistry()
 			messages := classes["messages"]
 			messages.FixedKeys = fixed.reason
 			classes["messages"] = messages
@@ -198,7 +198,7 @@ func installedSourceLocks(t *testing.T, database *Store, classes RowSecurityList
 
 func openLockOrderStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
-	database, classes := openTestStore(t), graphPropagationClasses()
+	database, classes := openStampedTestStore(t), graphPropagationClasses()
 	installPropagation(t, database, classes, graphRowSecurityTables...)
 	for _, name := range contentSQLTables() {
 		table := classes[name]

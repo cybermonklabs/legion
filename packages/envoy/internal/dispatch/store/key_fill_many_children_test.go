@@ -97,7 +97,7 @@ func TestTheKeyFillFinishesARowThatManyOthersTakeKeysFrom(t *testing.T) {
 		for _, childrenFirst := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/stored first=%t", each.name, childrenFirst), func(t *testing.T) {
 				t.Parallel()
-				database := openTestStore(t)
+				database := openStampedTestStore(t)
 				fillClock(t, database)
 				seedContentProjects(t, database)
 				each.store(t, database, childrenFirst)
@@ -113,7 +113,7 @@ func TestTheKeyFillFinishesARowThatManyOthersTakeKeysFrom(t *testing.T) {
 // Each reply here takes an eighth of the limit, so a page of a fixed size would run out of time and start again.
 func TestTheKeyFillCarriesKeysInPagesThatFitItsLimit(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	limit := keyFillDeadlockTimeout(t, database) / 2
 	fillClock(t, database)
 	seedContentProjects(t, database)
@@ -174,7 +174,7 @@ func TestTheKeyFillWaitsForARowThatAnotherTransactionHolds(t *testing.T) {
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			fillClock(t, database)
 			seedContentProjects(t, database)
 			replies.store(t, database, each.filled)
@@ -227,7 +227,7 @@ func TestTheKeyFillStopsAtAMessageThatCarriesItsReplies(t *testing.T) {
 	for _, childrenFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stored first=%t", childrenFirst), func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			fillClock(t, database)
 			seedContentProjects(t, database)
 			replies.store(t, database, childrenFirst)
@@ -256,7 +256,7 @@ func TestTheKeyFillStopsAtAMessageThatCarriesItsReplies(t *testing.T) {
 func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 	t.Parallel()
 	const refused = "9d000000-0000-4000-8000-000000000002"
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	limit := keyFillDeadlockTimeout(t, database) / 2
 	fillClock(t, database)
 	seedContentProjects(t, database)

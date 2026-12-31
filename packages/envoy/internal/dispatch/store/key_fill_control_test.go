@@ -48,7 +48,7 @@ func TestTheMigrationPausesTheKeyFillWhereADatabaseHoldsRows(t *testing.T) {
 
 func TestANewDatabaseHoldsOnlyRowsThatLeaveTheKeyFillRunning(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	var held, watched bool
 	var nodes int
 	var goOn int
@@ -71,7 +71,7 @@ func TestAnotherMigrateKeepsWhatTheOperatorChose(t *testing.T) {
 	t.Parallel()
 	for name, paused := range map[string]bool{"paused": true, "running": false} {
 		t.Run(name, func(t *testing.T) {
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 			changeRow(t, database, `update key_fill_control set paused = $1, go_on = 7`, paused)
 			if err := database.Migrate(t.Context()); err != nil {
@@ -88,7 +88,7 @@ func TestAnotherMigrateKeepsWhatTheOperatorChose(t *testing.T) {
 
 func TestKeyFillsAreNotDoneWhilePausedOrWithAStepLeftOrWithoutTheirControl(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	if err := database.FillKeys(t.Context(), discardLog); err != nil {
 		t.Fatalf("fill the keys: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestABackgroundBatchIsPacedWhetherOrNotItFailed(t *testing.T) {
 	t.Parallel()
 	for name, failure := range map[string]error{"committed": nil, "failed": errors.New("the batch failed")} {
 		t.Run(name, func(t *testing.T) {
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			changeRow(t, database, `create table paced_batch (body text)`)
 			clock := clocktest.New(time.Unix(0, 0))
 			clock.MoveAtEachArm(t)
@@ -158,7 +158,7 @@ func TestABackgroundBatchIsPacedWhetherOrNotItFailed(t *testing.T) {
 
 func TestNoRequestReadsOrChangesThePauseOfTheKeyFill(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	request, err := OpenRequestPool(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
@@ -197,7 +197,7 @@ func TestNoRequestReadsOrChangesThePauseOfTheKeyFill(t *testing.T) {
 
 func TestTheKeyFillHasOnePause(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, row := range []struct{ statement, state string }{
 		{`insert into key_fill_control (paused) values (true)`, "23505"},
 		{`insert into key_fill_control (singleton, paused) values (false, true)`, "23514"},
@@ -212,7 +212,7 @@ func TestTheKeyFillHasOnePause(t *testing.T) {
 
 func TestTheKeyFillTakesOnlyAPaceInBounds(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, row := range []struct{ pace, state string }{
 		{`duty = 0`, "23514"},
 		{`duty = 0.0009`, "23514"},

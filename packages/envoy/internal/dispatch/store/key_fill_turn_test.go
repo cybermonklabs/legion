@@ -14,7 +14,7 @@ import (
 func TestOneBatchAtATimeLeavesARestAndNoneRunsBesideAMigration(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	try := func(by string) error {
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
@@ -203,7 +203,7 @@ func TestTheMigrationsGetTheirKeyBesideAFillAtFullPace(t *testing.T) {
 
 func TestAPauseIsAtLeastAsLongAsItsBatch(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	start := time.Unix(0, 0)
 	clock := clocktest.New(start)
 	clock.MoveAtEachArm(t)
@@ -222,7 +222,7 @@ func TestAPauseIsAtLeastAsLongAsItsBatch(t *testing.T) {
 func TestASessionTupleStepTakesItsTurnOnlyWhileEverythingIsPublic(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	changeRow(t, database, `insert into agent_sessions (id) values ('turned')`)
 	runner, err := database.Pool.Acquire(ctx)
 	if err != nil {

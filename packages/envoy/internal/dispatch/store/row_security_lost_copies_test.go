@@ -61,7 +61,7 @@ func kindsOfTables(t *testing.T, database *Store, tables []string) map[string][]
 // is not found fall to an owner. So the schema must have that key, checked for every stored row.
 func TestAForeignKeyHoldsTheItemOfEachEntryThatSaysSo(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	named := regexp.MustCompile(`^p\.(?:id|key) = t\.(\w+)`)
 	checked := 0
 	for _, name := range slices.Sorted(maps.Keys(RowSecurityClasses)) {

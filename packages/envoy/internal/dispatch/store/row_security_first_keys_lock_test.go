@@ -187,7 +187,7 @@ func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 			t.Run(pair.name+map[bool]string{false: "", true: ", first keys passed on at once"}[atOnce], func(t *testing.T) {
 				t.Parallel()
 				ctx := testwait.Context(t)
-				database := openTestStore(t)
+				database := openStampedTestStore(t)
 				seedContentProjects(t, database)
 				if atOnce {
 					for _, table := range append([]string{pair.table}, pair.onTheWay...) {
@@ -233,7 +233,7 @@ func TestOnlyTheFirstSecondProjectsOfARowLeaveItFreeForTheRowsThatNameIt(t *test
 	const known = `target_owner_required = false, target_parties = '{}', target_project_keys = `
 	classes := contentFinalRegistry()
 	installed := activePropagationTables(classes)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	asked := 0
 	for _, name := range installed {
@@ -314,7 +314,7 @@ func TestAnEditOfAnOldMessageUnderManyRepliesGoesThrough(t *testing.T) {
 	for _, atOnce := range []bool{false, true} {
 		t.Run(map[bool]string{false: "before the fill", true: "first keys passed on at once"}[atOnce], func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			seedContentProjects(t, database)
 			if atOnce {
 				passFirstKeysOnAtOnce(t, database, "messages")

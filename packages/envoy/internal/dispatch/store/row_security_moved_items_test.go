@@ -16,7 +16,7 @@ func TestNoItemChangesItsProjectUnseen(t *testing.T) {
 		carol = `{"kind":"user","id":"carol"}`
 		item  = "98000000-0000-4000-8000-000000000001"
 	)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('ALPHA', 'Alpha', 'carol'), ('BETA', 'Beta', 'carol'), ('EMPTY', 'Empty', 'carol')`)
 	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values
 		('ALPHA-1', 'ALPHA', 1, 'A public issue', '1', $1), ('BETA-1', 'BETA', 1, 'A private issue', '2', $1)`, carol)

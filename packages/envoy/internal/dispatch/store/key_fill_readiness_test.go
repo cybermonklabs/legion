@@ -21,7 +21,7 @@ func TestADocumentAndItsNewestVersionBothTakeKeys(t *testing.T) {
 	const file = "95000000-0000-4000-8000-000000000002"
 	for _, order := range [][]string{{"artifact_versions", "artifacts"}, {"artifacts", "artifact_versions"}} {
 		t.Run(strings.Join(order, " then "), func(t *testing.T) {
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			seedContentProjects(t, database)
 			installStamps(t, database, order...)
 			plant(t, database, "artifacts", map[string]any{"id": file, "project_key": "SEEDA", "slug": "cycle", "kind": "doc"})
@@ -47,7 +47,7 @@ func TestAGoingRequestAndItsPostBothTakeKeys(t *testing.T) {
 	} {
 		for _, order := range [][]string{{"going_request_posts", "going_requests"}, {"going_requests", "going_request_posts"}} {
 			t.Run(home.name+", "+strings.Join(order, " then "), func(t *testing.T) {
-				database := openTestStore(t)
+				database := openStampedTestStore(t)
 				seedContentProjects(t, database)
 				installStamps(t, database, order...)
 				changeRow(t, database, `insert into comments (id, issue_key, author, body)

@@ -75,7 +75,7 @@ func TestTheKeyFillFinishesAChainOfAnswersInWhateverOrderItIsStored(t *testing.T
 		for _, newestFirst := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/newest first=%t", table, newestFirst), func(t *testing.T) {
 				t.Parallel()
-				database := openTestStore(t)
+				database := openStampedTestStore(t)
 				fillClock(t, database)
 				seedContentProjects(t, database)
 				storeOldChain(t, database, table, chainLength, newestFirst)
@@ -107,7 +107,7 @@ func TestTheKeyFillFinishesAChainOfAnswersInWhateverOrderItIsStored(t *testing.T
 // written, so its own insert cannot give it all of its keys.
 func TestAReplyWrittenWhileTheFillRunsHasItsKeysBeforeTheFillIsDone(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	fillClock(t, database)
 	seedContentProjects(t, database)
 	storeOldChain(t, database, "messages", 5, true)
@@ -153,7 +153,7 @@ func TestAReplyWrittenWhileTheFillRunsHasItsKeysBeforeTheFillIsDone(t *testing.T
 // keys, because its people follow the message above it, and its own update must find nothing left to change there.
 func TestAReplyWhoseSessionGetsItsProjectLaterLeavesTheFillAnEnd(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	fillClock(t, database)
 	seedContentProjects(t, database)
 	const question, reply = "9c000000-0000-4000-8000-000000000003", "9c000000-0000-4000-8000-000000000004"
@@ -186,7 +186,7 @@ func TestAnEditOfAnOldMessageStampsNoneOfItsAnswers(t *testing.T) {
 	for _, guarded := range []bool{true, false} {
 		t.Run(map[bool]string{true: "with the condition", false: "without the condition"}[guarded], func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			seedContentProjects(t, database)
 			storeOldChain(t, database, "messages", length, false)
 			changeRow(t, database, `insert into key_fills (table_name, started_at) values ('messages', now()) on conflict (table_name) do update set started_at = excluded.started_at`)

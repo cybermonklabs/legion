@@ -1,9 +1,9 @@
+-- replaces: 20261229080223_retained_document_revisions.up.sql sha256:0696d438891cf203111f059dc244dceda8ab16af14cd5190cb605bb49426bf9f
+-- This file makes no trigger that writes the keys of rows. Its first text did, and a database that ran that text loses them
+-- with 20261231014500_key_triggers_out.
 -- Actual artifact deletion records the source of deployment-owned document revisions.
 set local lock_timeout = '500ms';
-lock table "public"."artifacts",
-  "public"."question_document_revisions",
-  "public"."question_owner_revisions",
-  "public"."question_version_revisions"
+lock table "public"."artifacts"
   in share row exclusive mode nowait;
 lock table "public"."events" in access share mode nowait;
 
@@ -318,12 +318,6 @@ create constraint trigger artifacts_question_document_removal_proof after delete
   deferrable initially immediate for each row execute function public.question_document_removal_proof();
 create trigger artifacts_question_document_removal_finish after delete on public.artifacts
   for each statement execute function public.question_document_removal_proof();
-create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.question_document_revisions for each row execute function public.question_document_revisions_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.question_document_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_document_revisions_row_security_stamp();
-create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.question_version_revisions for each row execute function public.question_version_revisions_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.question_version_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_version_revisions_row_security_stamp();
-create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "issue_key", "owner", "parties", "project_key" on public.question_owner_revisions for each row execute function public.question_owner_revisions_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.question_owner_revisions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.question_owner_revisions_row_security_stamp();
 -- A document that was removed before this table existed has left its event alone.
 insert into public.question_document_removals (artifact_id)
   select distinct removed.id

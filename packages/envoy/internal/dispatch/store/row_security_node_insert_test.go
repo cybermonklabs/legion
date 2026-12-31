@@ -22,7 +22,7 @@ func TestANodeWrittenBeforeItsItemTakesTheItemsProtection(t *testing.T) {
 		for _, passes := range []bool{true, false} {
 			t.Run(item.name+map[bool]string{true: "/the insert passes its keys", false: "/the insert passes nothing"}[passes], func(t *testing.T) {
 				t.Parallel()
-				database := openTestStore(t)
+				database := openStampedTestStore(t)
 				installPropagation(t, database, graphPropagationClasses(), graphRowSecurityTables...)
 				changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values
 					('LOCK', 'Lock', 'carol', 'public'), ('LATE', 'Late', 'dave', 'private')`)

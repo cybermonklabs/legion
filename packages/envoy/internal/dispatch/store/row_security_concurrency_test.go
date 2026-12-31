@@ -43,7 +43,7 @@ func TestRowSecurityNewChildBeforeParentMove(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := testwait.Context(t)
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			seedRowSecurityFile(t, database)
 			child, childPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 			if _, err := child.Exec(ctx, rowSecurityInsertRetirement, rowSecurityFile); err != nil {
@@ -105,7 +105,7 @@ func TestRowSecurityCopiedProtectionIsFreshAfterParentWait(t *testing.T) {
 func requireRowSecurityChildWaitsForMove(t *testing.T, insert, read, want string) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedRowSecurityFile(t, database)
 	mover, moverPID := beginCredentialTransaction(t, ctx, database, "carol", "BETA")
 	if _, err := mover.Exec(ctx, rowSecurityNewVersion, rowSecurityFile); err != nil {

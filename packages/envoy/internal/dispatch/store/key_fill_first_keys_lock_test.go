@@ -48,7 +48,7 @@ func TestOnceItsFillHasBegunARowsFirstKeysCanCostOneWriterATry(t *testing.T) {
 			t.Run(pair.name+", "+strings.Join(state.begun, " and ")+map[bool]string{false: " begun", true: " and every other fill ended"}[filled], func(t *testing.T) {
 				t.Parallel()
 				ctx := testwait.Context(t)
-				database := openTestStore(t)
+				database := openStampedTestStore(t)
 				seedContentProjects(t, database)
 				pair.plant(t, database)
 				beginFillsOf(t, database, state.begun...)

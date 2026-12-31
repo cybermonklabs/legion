@@ -31,7 +31,7 @@ func openEveryProjectStore(t *testing.T, eachTarget bool) (*Store, RowSecurityLi
 		everyProjectAfter: {Class: RowSecurityLink, EachTarget: eachTarget, KeyOrder: []string{"id"}, LockOrder: 600,
 			Targets: from{secondProjectOf(rowOf(everyProjectCopy, "p.id = t.source_id")), rowOf(everyProjectKeys, "p.id = t.pending_id")}},
 	}
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	changeRow(t, database, `create table every_project_keys (id int primary key, project_key text);
 		create table every_project_source (id int primary key, project_key text default 'HOME', project_id int, every_project boolean default false);
 		create table every_project_middle (id int primary key, project_key text default 'HOME', source_id int);

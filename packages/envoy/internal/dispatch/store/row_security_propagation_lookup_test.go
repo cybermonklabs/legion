@@ -266,7 +266,7 @@ func (p propagationPlanner) unsearched(t *testing.T, plan json.RawMessage, alias
 // on the kind alone costs the planner no more than the index on the owner or the role.
 func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 	t.Parallel()
-	database, classes := openTestStore(t), contentFinalRegistry()
+	database, classes := openStampedTestStore(t), contentFinalRegistry()
 	installPropagation(t, database, classes)
 	changeRow(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash)
 		select kind, prefix || gen_random_uuid() || '#b', 'x', 'x' from generate_series(1, 500),
@@ -298,7 +298,7 @@ func TestAPropagationUpdatesEachChildTableOnce(t *testing.T) {
 	} {
 		t.Run(registry.name, func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			installPropagation(t, database, registry.classes, registry.tables...)
 			for _, repeated := range repeatedPropagationUpdates(installedPropagationLookups(t, database)) {
 				t.Error(repeated)
@@ -424,7 +424,7 @@ func TestAPropagationTakesAnUpperRowOnlyWhereOneOfItsEdgesCanReachIt(t *testing.
 
 func TestTheLookupCheckRefusesAnUpdateThatLosesTheHintOfOneEdge(t *testing.T) {
 	t.Parallel()
-	database, classes := openTestStore(t), graphPropagationClasses()
+	database, classes := openStampedTestStore(t), graphPropagationClasses()
 	changeRow(t, database, graphLookupIndexes)
 	plantTuples(t, database)
 	planner := newPropagationPlanner(t, database)
@@ -478,7 +478,7 @@ func TestTheLookupCheckRefusesAPlanThatDoesNotSearchForTheChangedRow(t *testing.
 		documentRow = blocks + ` and p.ref_key = split_part(t.to_id, '#', 1)`
 		commentRow  = blocks + ` and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)`
 	)
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	changeRow(t, database, `drop index public.graph_tuples_block_owner_key`)
 	changeRow(t, database, `drop index public.user_ask_snooze_ask`)
 	plantTuples(t, database)

@@ -1,4 +1,4 @@
--- The stored keys of doc_updates are stamped from here on. One table alone can wait for its writers.
+-- replaces: 20261229080215_content_row_security_doc_updates.up.sql sha256:d364f77851c1200e1747e9dae0c4374f8d78de313976e38dc83f501072cde8eb
+-- This file makes no trigger that writes the keys of rows. Its first text did, and a database that ran that text loses them
+-- with 20261231014500_key_triggers_out.
 set local lock_timeout = '1500ms';
-create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.doc_updates for each row execute function public.doc_updates_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.doc_updates for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.doc_updates_row_security_stamp();

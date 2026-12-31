@@ -29,6 +29,7 @@ func TestRetainedDocumentRevisionMigrationMatchesCanonicalSources(t *testing.T) 
 				t.Fatal(err)
 			}
 			path := "migrations/20261229080223_retained_document_revisions." + direction + ".sql"
+			rendered = withoutKeyTriggers(path, rendered)
 			var stored []byte
 			if *updateContentRowSecurity {
 				if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
@@ -49,7 +50,7 @@ func TestRetainedDocumentRevisionMigrationMatchesCanonicalSources(t *testing.T) 
 }
 
 func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	const document = "a1000000-0000-4000-8000-000000000008"
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
@@ -101,7 +102,7 @@ func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
 // comment and message at once, so their triggers raise the revision of an issue whose row is gone. The control refuses
 // that.
 func TestAnIssueIsDeletedInOneStatementWithWhatItHolds(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	const author = `{"kind":"user","id":"carol"}`
 	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('SEEDA-7', 'SEEDA', 7, 'A deleted issue', '00000000000000000007', $1)`, author)
@@ -171,7 +172,7 @@ func TestAnIssueIsDeletedInOneStatementWithWhatItHolds(t *testing.T) {
 // TestUnknownDocumentRevisionCannotClaimRemoval: a revision of a document or an issue that nobody stores is taken, and it is
 // closed. An owner that its writer gives does not open it, since no removal of the document is recorded.
 func TestUnknownDocumentRevisionCannotClaimRemoval(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	const unknown = "a1000000-0000-4000-8000-000000000002"
 	for _, statement := range []string{
 		`select question_document_bump($1::uuid)`,
@@ -190,7 +191,7 @@ func TestUnknownDocumentRevisionCannotClaimRemoval(t *testing.T) {
 }
 
 func TestLegacyUnknownDocumentRevisionsRemainIncompleteAndCounted(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	ctx := t.Context()
 	const unknown = "a1000000-0000-4000-8000-000000000003"
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -270,7 +271,7 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 // the last, and it is closed. None may stay without its keys, or the fill has ended and the row is still open.
 func TestTheKeyFillFinishesEveryDocumentRevision(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	const (
 		stored  = "a1000000-0000-4000-8000-000000000011"
@@ -312,7 +313,7 @@ func TestTheKeyFillFinishesEveryDocumentRevision(t *testing.T) {
 }
 
 func TestDocumentRemovalProofIsNotRequestReadableOrWritable(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	const document = "a1000000-0000-4000-8000-000000000004"
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
@@ -401,7 +402,7 @@ func retainedRevisionKeys(t *testing.T, database *Store, document, project, owne
 }
 
 func TestRetainedDocumentRevisionExpectedKeysIgnoreForgedOutputs(t *testing.T) {
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	const document = "a1000000-0000-4000-8000-000000000006"
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
@@ -448,7 +449,7 @@ func TestDocumentRemovalAndInFlightRevisionFoldsBothFinish(t *testing.T) {
 		{first: "delete", primary: true},
 	} {
 		t.Run(fmt.Sprintf("%s-first/primary=%t", scenario.first, scenario.primary), func(t *testing.T) {
-			database := openTestStore(t)
+			database := openStampedTestStore(t)
 			seedContentProjects(t, database)
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()

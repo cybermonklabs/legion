@@ -1,4 +1,4 @@
--- The stored keys of embedding_window_states are stamped from here on. One table alone can wait for its writers.
+-- replaces: 20261229080218_content_row_security_embedding_window_states.up.sql sha256:f1069f14cfb6bd5486e60861b76634de545c3fc85956a261ab9c0830fce26052
+-- This file makes no trigger that writes the keys of rows. Its first text did, and a database that ran that text loses them
+-- with 20261231014500_key_triggers_out.
 set local lock_timeout = '1500ms';
-create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "kind", "owner", "owner_key", "parties", "project_key", "target_owner_required", "target_parties", "target_project_keys" on public.embedding_window_states for each row execute function public.embedding_window_states_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.embedding_window_states for each row when (((old.project_key is null and old.owner is null) or old.target_project_keys is null) and ((new.project_key is null and new.owner is null) or new.target_project_keys is null)) execute function public.embedding_window_states_row_security_stamp();

@@ -154,7 +154,7 @@ func (key foreignKey) holds(child string, edge RowSecurityParent) bool {
 // A parent whose keys are fixed counts too, because its insert gives it its first ones.
 func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	rows, err := database.Pool.Query(t.Context(), `select child.relname::text, parent.relname::text,
 			array(select held.attname::text || ' ' || named.attname::text
 				from unnest(key.conkey, key.confkey) pair(child_column, parent_column)

@@ -9,7 +9,7 @@ import (
 
 func openGuardFixture(t *testing.T, guarded bool) *Store {
 	t.Helper()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	classes := RowSecurityList{
 		"guard_home":     {Class: RowSecurityOwned, KeyOrder: []string{"id"}, LockOrder: 100},
 		"guard_by_id":    {Class: RowSecurityOwned, Parents: from{rowOf("guard_home", "p.id = t.home_id")}},

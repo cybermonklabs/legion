@@ -34,7 +34,7 @@ const (
 
 func openGuardedFill(t *testing.T, judged map[string]string) (*Store, RowSecurityList) {
 	t.Helper()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	changeRow(t, database, `create table guarded_source (id int primary key, project_key text);
 		create table guarded_parent (id int primary key, source_id int, note text not null default 'kept', project_key text);
 		create table guarded_child (id int primary key, parent_id int, note text not null default 'kept', project_key text);
@@ -314,7 +314,7 @@ func TestAKeyFillStopsAtAStepThatFailsAtEveryTry(t *testing.T) {
 // step over an empty table in a test never runs it.
 func TestEveryStatementOfTheKeyFillCanBePlanned(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	planned := 0
 	plan := func(step, statement string) {
 		t.Helper()
@@ -421,7 +421,7 @@ func TestTheKeysThatAFillPassesOnAreCountedInEveryTable(t *testing.T) {
 
 func TestAFillCountsSeveralRowsBelowSeveralSources(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
 		select ('b1000000-0000-4000-8000-00000000000' || n)::uuid, 'KEYCASE-1', 'SEEDA', 'several-' || n, 'Several', 'doc', '{"kind":"user","id":"carol"}' from generate_series(1, 2) n`)
@@ -481,7 +481,7 @@ func TestAStepThatWritesTheSameRowsInEachPassIsNamedInTheLog(t *testing.T) {
 
 func TestAStepThatWritesAColumnOfItsOwnKnowsTheTriggersOnIt(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, fill := range rowSecurityKeyFills() {
 		if len(fill.writes) == 0 {
 			continue
@@ -502,7 +502,7 @@ func TestAStepThatWritesAColumnOfItsOwnKnowsTheTriggersOnIt(t *testing.T) {
 // change that brings it and not by the fill in production.
 func TestEveryStepOfTheKeyFillKnowsTheTriggersThatItRuns(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	met := map[string]bool{}
 	for _, fill := range rowSecurityKeyFills() {
 		guard := RowSecurityClasses.guardKeyFill(fill.table, fill.statement == "" && fill.places == "", fill.writes...)

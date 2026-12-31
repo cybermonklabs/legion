@@ -9,7 +9,7 @@ import (
 
 func TestRetainedRepositoryMappingMetadataKeepsItsStoredProject(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openStampedTestStore(t)
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 		plant(t, database, "repo_projects", map[string]any{"repo": "example/" + project, "project": project})

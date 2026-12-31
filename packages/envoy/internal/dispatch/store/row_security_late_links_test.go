@@ -34,7 +34,7 @@ var lateLinks = []struct{ table, insert string }{
 
 func openLateLinkStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
-	database, classes := openTestStore(t), graphPropagationClasses()
+	database, classes := openStampedTestStore(t), graphPropagationClasses()
 	installPropagation(t, database, classes, graphRowSecurityTables...)
 	const writer = `{"kind":"user","id":"carol"}`
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values
