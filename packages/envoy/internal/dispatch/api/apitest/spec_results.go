@@ -3,6 +3,7 @@
 package apitest
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -159,33 +160,58 @@ type SpecGitHub struct {
 	Files          map[string]map[string]string
 	Workflows      map[string]map[string]string
 	CheckRunStatus int
+	CheckRunAnswer http.HandlerFunc
+	TokenAnswer    http.HandlerFunc
+	TokenExpires   string
 	FilesStatus    int
 	WorkflowStatus int
 	Truncated      bool
 	Padding        int
+	ListedSize     int
 	CheckRunReads  int
 	TreeReads      int
 	BlobReads      int
 	WorkflowsAsked []string
+	GithubWords    string
+}
+
+func NewSpecGitHub() *SpecGitHub {
+	return &SpecGitHub{
+		CheckRuns: map[int64]SpecCheckRunAnswer{SpecResultsCheckRun: {Name: "go-checks", HeadSHA: SpecResultsCommit}},
+		Files:     map[string]map[string]string{SpecResultsCommit: SpecResultsFiles},
+		Workflows: map[string]map[string]string{SpecResultsCommit: {SpecResultsWorkflowPath: SpecResultsWorkflow}},
+	}
 }
 
 func (g *SpecGitHub) Serve(t *testing.T) string {
 	t.Helper()
+	return githubtest.Server(t, githubtest.Spec{Handle: g.Handler().ServeHTTP})
+}
+
+func (g *SpecGitHub) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","checks":"read"}}`)
 	})
-	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+		if g.TokenAnswer != nil {
+			g.TokenAnswer(w, r)
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprint(w, `{"token":"ghs_fake_77","expires_at":"2099-01-01T00:00:00Z"}`)
+		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, cmp.Or(g.TokenExpires, "2099-01-01T00:00:00Z"))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/check-runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		g.Mu.Lock()
 		defer g.Mu.Unlock()
 		g.CheckRunReads++
+		if g.CheckRunAnswer != nil {
+			g.CheckRunAnswer(w, r)
+			return
+		}
 		if g.CheckRunStatus != 0 {
 			w.WriteHeader(g.CheckRunStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, "Server Error"+g.GithubWords)
 			return
 		}
 		var id int64
@@ -204,7 +230,7 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 		g.TreeReads++
 		if g.FilesStatus != 0 {
 			w.WriteHeader(g.FilesStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, "Server Error"+g.GithubWords)
 			return
 		}
 		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
@@ -216,7 +242,7 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 		}
 		var entries []map[string]any
 		for _, name := range slices.Sorted(maps.Keys(files)) {
-			entries = append(entries, map[string]any{"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + commit + "-" + name, "size": len(files[name])})
+			entries = append(entries, map[string]any{"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + commit + "-" + name, "size": cmp.Or(g.ListedSize, len(files[name]))})
 		}
 		for i := range g.Padding {
 			entries = append(entries, map[string]any{"path": fmt.Sprintf("nested-%04d-%s", i, strings.Repeat("d", 200)), "mode": "040000", "type": "tree", "sha": fmt.Sprintf("%040d", i)})
@@ -243,7 +269,7 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 		g.WorkflowsAsked = append(g.WorkflowsAsked, commit+" "+path)
 		if g.WorkflowStatus != 0 {
 			w.WriteHeader(g.WorkflowStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+			fmt.Fprintf(w, `{"message":%q}`, "Server Error"+g.GithubWords)
 			return
 		}
 		content, ok := g.Workflows[commit][path]
@@ -258,7 +284,7 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 		}
 		_ = json.NewEncoder(w).Encode(answer)
 	})
-	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return mux
 }
 
 func PassOf(check string) map[string]any {

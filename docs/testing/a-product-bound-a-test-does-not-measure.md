@@ -56,10 +56,12 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   The process then ends each discovery attempt, key-set read and token request of the OIDC readers it builds (the sign-in flow, the service-account token issuers and Identity-Aware Proxy's key set) at that moment, in place of each one's 10 s bound.
   The same deadline backs `identity.Membership.Clock`, so each refresh of a lapsed sign-in's membership ends at that moment instead of `Membership.Confirm`'s 15 s bound.
   An in-process test that builds those readers from a `bootConfig` calls `giveUpOIDCAt` instead, as `iapBoot` does: only a file with the `testhooks` tag can name the field `OIDCGiveUp`.
+  In a build without the tag `giveUpOIDCAt` does nothing, so a test file without the tag compiles in both builds.
   `appContextFor` gives the membership of the identity it builds `clocktest.TimeoutsAtGiveUp(t, clock.Real())`.
   Unset, every read and refresh in the process keeps its own bound.
 
-- A test that cuts a request knows that Dispatch has had the cut while the route's handler runs from the line a test-hooked Dispatch writes when a request's context ends before its handler returns (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`); only `dispatchd-test`, the build with `-tags testhooks`, writes it.
+- A test that cuts a request knows that Dispatch has had the cut while the route's handler runs from the line that `dispatchd-test`, the build with `-tags testhooks`, writes when a request's context ends before its handler returns (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`).
+  No other build writes it.
   The line names the request's method, path and remote address, and no listener send.
   No request sends a delivery itself: its write commits a delivery intent, and the outbox's relay sends it after the commit on a context of its own, in whichever process holds the publisher hold (`relay_intent.go`), so a cut request cannot end that send.
   The one listener send a request makes on its own context is a definition's side question, whose system frame `sendSideQuestion` sends through `sendSystemFrame` (`definitions.go`); a test that cuts such a request and asks whether that send outlives it records the send itself.
@@ -78,7 +80,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   The loop keeps its polling interval and mode-read retry spacing; production keeps its interval-bound pass.
 
 - A test that publishes the events a process consumes, as the listener publishes them, does not measure the bus's publish bound either.
-  `bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` and `bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` hold each publish's bound (`publishBound`, 5 s on the wall clock) to the give-up: `Publish` and a core publish arm it on the client's clock, and a stored publish on the acknowledgement clock.
+  `bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` and `bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` hold each publish's bound (`PublishBound`, 5 s on the wall clock) to the give-up: `Publish` and a core publish arm it on the client's clock, and a stored publish on the acknowledgement clock.
   `cmd/dispatch`'s `connectEventPublisher` and `cmd/listener`'s `eventPublisherBounds`, which its `connectPublisher` takes, give a client these options; the client of the process under test takes them only in a test that measures none of its bounds.
   A raw nats.go JetStream publish takes `natsgo.Context(testwait.Context(t))`, or its JetStream context `testnats.MaxWait(t)`, in place of the 5 s or 10 s wait it would otherwise have.
 

@@ -2,13 +2,16 @@
 # Tests build-service.sh and its use by ci-build-and-test.sh: the logged skip without the secret or
 # an OIDC token, a sign-in that fails once both are there, the options and credential helper of a
 # sign-in, where Bazel gets those options, how only redacted copies of Bazel's files reach what CI
-# uploads, and the private endpoint and join values that BUILD_SERVICE_TAILNET adds.
+# uploads, that Bazel never gets the OIDC request, the private endpoint and join values that
+# BUILD_SERVICE_TAILNET adds, and which comparison bases ci.yaml lets Build and test sign in from.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script="$script_dir/build-service.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+export HOME=$work/home
+mkdir "$HOME"
 
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
@@ -35,15 +38,18 @@ case $url in
 esac
 SH
 # bazel writes its arguments, the build service's options among them, into each event file and
-# execution log it is given, as Bazel does.
+# execution log it is given, as Bazel does. Like Bazel, it also writes its client's environment into
+# each event file as --client_env options.
 cat > "$work/bin/bazel" << 'SH'
 #!/usr/bin/env bash
 # A client that runs until something stops it (FAKE_BAZEL_RUNS) ignores SIGTERM until its files are written.
 if [[ -n ${FAKE_BAZEL_RUNS-} ]]; then trap '' TERM; fi
 printf '%s\n' "$@" > "$FAKE_BAZEL_ARGS"
+mapfile -d '' client_env < <(env -0)
 for arg; do
   case $arg in
-    --build_event_json_file=*) jq -cn '{optionsParsed: {cmdLine: $ARGS.positional}}' --args -- "$@" > "${arg#*=}" ;;
+    --build_event_json_file=*) jq -cn '{optionsParsed: {cmdLine: $ARGS.positional}}' --args -- "$@" \
+      "${client_env[@]/#/--client_env=}" > "${arg#*=}" ;;
     --execution_log_compact_file=*) printf 'spawn %s\n' "$*" | zstd -qf -o "${arg#*=}" ;;
   esac
   # A server that goes on writing the event file through its descriptor after the client stopped:
@@ -78,6 +84,7 @@ chmod +x "$work/bin/curl" "$work/bin/bazel" "$work/bin/dig" "$work/bin/sudo"
 
 secret='{"provider": "projects/1/providers/p", "account": "ci@private.test", "project": "private-project",
   "image": "docker://registry.private.test/runner@sha256:0123"}'
+tailnet='{"client": "private-client", "audience": "private.test/tailnet", "tag": "tag:ci", "resolver": "10.0.0.53"}'
 oidc=(ACTIONS_ID_TOKEN_REQUEST_URL='https://token.github.test/token?api-version=2.0' ACTIONS_ID_TOKEN_REQUEST_TOKEN=request-token)
 # ci-disk-floor.py stops no command here, except where a case sets a floor.
 export CI_DISK_FLOOR_BYTES=0 CI_DISK_FLOOR_INODES_PERCENT=0
@@ -88,6 +95,10 @@ run() {
   case_number=$((case_number + 1))
   runner="$work/runner-$case_number"
   mkdir "$runner"
+  if [[ -n ${left_resolver:-} ]]; then
+    install -d -m 700 "$runner/build-service"
+    printf '%s\n' "$left_resolver" > "$runner/build-service/resolver"
+  fi
   status=0
   env -u BUILD_SERVICE -u BUILD_SERVICE_TAILNET -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
     PATH="$work/bin:$PATH" RUNNER_TEMP="$runner" FAKE_CURL_LOG="$runner/requests" "$@" \
@@ -155,14 +166,16 @@ bazel_run() {
   cat "$1/args"
 }
 remote=$(printf '%s\n' "$out")
+# Signed in, each command starts with the startup option that gives Bazel's server its 8 GiB heap.
+heap=--host_jvm_args=-Xmx8g
 check "after --jobs in a test" "$(is "$(bazel_run "$work/bazel-1" 'test //:a --jobs=8' BUILD_SERVICE="$secret" "${oidc[@]}" \
-  | sed "s|$work/bazel-1|$signed_in|g")" "$(printf 'test\n//:a\n--jobs=8\n%s' "$remote")")"
+  | sed "s|$work/bazel-1|$signed_in|g")" "$(printf '%s\ntest\n//:a\n--jobs=8\n%s' "$heap" "$remote")")"
 check "before -- in a build" "$(is "$(bazel_run "$work/bazel-2" 'build --jobs=100 -- //:a' BUILD_SERVICE="$secret" "${oidc[@]}" \
-  | sed "s|$work/bazel-2|$signed_in|g")" "$(printf 'build\n--jobs=100\n%s\n--\n//:a' "$remote")")"
+  | sed "s|$work/bazel-2|$signed_in|g")" "$(printf '%s\nbuild\n--jobs=100\n%s\n--\n//:a' "$heap" "$remote")")"
 check "the caller's --keep_going=0 again after them in a build" "$(is "$(bazel_run "$work/bazel-6" 'build --keep_going=0 -- //:a' \
-  BUILD_SERVICE="$secret" "${oidc[@]}" | sed "s|$work/bazel-6|$signed_in|g")" "$(printf 'build\n--keep_going=0\n%s\n--keep_going=0\n--\n//:a' "$remote")")"
+  BUILD_SERVICE="$secret" "${oidc[@]}" | sed "s|$work/bazel-6|$signed_in|g")" "$(printf '%s\nbuild\n--keep_going=0\n%s\n--keep_going=0\n--\n//:a' "$heap" "$remote")")"
 check "the caller's --nokeep_going again after them in a test" "$(is "$(bazel_run "$work/bazel-7" 'test --nokeep_going //:a' \
-  BUILD_SERVICE="$secret" "${oidc[@]}" | sed "s|$work/bazel-7|$signed_in|g")" "$(printf 'test\n--nokeep_going\n//:a\n%s\n--nokeep_going' "$remote")")"
+  BUILD_SERVICE="$secret" "${oidc[@]}" | sed "s|$work/bazel-7|$signed_in|g")" "$(printf '%s\ntest\n--nokeep_going\n//:a\n%s\n--nokeep_going' "$heap" "$remote")")"
 # The keep_going and jobs that Bazel takes last, with --config=remote expanded from .bazelrc's build:remote.
 canonical() {
   python3 -I - "$script_dir/../../.bazelrc" "$@" << 'PY'
@@ -199,7 +212,8 @@ check "a pull request's build stops at its first error, with the service's jobs"
 check "the required tests stop at the first error, with the service's jobs" \
   "$(is "$(canonical_run "$work/bazel-9" 'test --nokeep_going --jobs=8 //:a')" 'keep_going=0 jobs=256')"
 check "main's build goes on after an error" "$(is "$(canonical_run "$work/bazel-10" 'build --keep_going=1 -- //:a')" 'keep_going=1 jobs=256')"
-check "not in another command" "$(is "$(bazel_run "$work/bazel-3" 'info' BUILD_SERVICE="$secret" "${oidc[@]}")" info)"
+check "only the heap in another command, so its server is the same" \
+  "$(is "$(bazel_run "$work/bazel-3" 'info' BUILD_SERVICE="$secret" "${oidc[@]}")" "$(printf '%s\ninfo' "$heap")")"
 check "none without the secret" "$(is "$(bazel_run "$work/bazel-4" 'test //:a --jobs=8')" "$(printf 'test\n//:a\n--jobs=8')")"
 failed=0
 env PATH="$work/bin:$PATH" RUNNER_TEMP="$work/bazel-5" BEP_DIR="$work/bazel-5/bazel-bep" FAKE_CURL_LOG=/dev/null \
@@ -230,9 +244,10 @@ chmod +x "$work/stop/python3" "$work/kill/zstd" "$work/broken/zstd" "$work/marke
 # Runs a test through ci-build-and-test.sh as "Build and test" runs it, signed in when $3 is the
 # secret, with the commands in $2 first on PATH.
 step_test() {
-  mkdir -p "$1"
-  env -u BUILD_SERVICE PATH="$2:$work/bin:$PATH" RUNNER_TEMP="$1" BEP_DIR="$1/bazel-bep" FAKE_CURL_LOG=/dev/null \
-    FAKE_BAZEL_ARGS="$1/args" ${3:+BUILD_SERVICE="$3"} "${oidc[@]}" bash -c 'source "$1"; ci_bazel_prepare 60
+  mkdir -p "$1/home"
+  printf '%s\n' 'startup --host_jvm_args=-Xmx4g' > "$1/home/.bazelrc"
+  env -u BUILD_SERVICE PATH="$2:$work/bin:$PATH" HOME="$1/home" RUNNER_TEMP="$1" BEP_DIR="$1/bazel-bep" FAKE_CURL_LOG=/dev/null \
+    BUILD_SERVICE_TAILNET="$tailnet" FAKE_BAZEL_ARGS="$1/args" ${3:+BUILD_SERVICE="$3"} "${oidc[@]}" bash -c 'source "$1"; ci_bazel_prepare 60
       ci_bazel_run test //:a --build_event_json_file="$BEP_DIR/bep.json" --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst"' \
     step "$script_dir/ci-build-and-test.sh" > "$1/run.out" 2>&1 || :
 }
@@ -269,6 +284,10 @@ check "the upload directory gets both files, and neither names a private value" 
 check "the event file is JSON and keeps the instance" \
   "$(is "$(jq -r '.optionsParsed.cmdLine[] | select(startswith("--remote_instance_name"))' "$run_dir/bazel-bep/bep.json")" --remote_instance_name=rocq/legion-ci)"
 check "nothing stays in the private directory" "$(is "$(find "$run_dir/build-service/raw" -type f | wc -l)" 0)"
+check "Bazel's server gets an 8 GiB heap from the startup option before the command" \
+  "$(is "$(head -n 2 "$run_dir/args")" "$(printf '%s\ntest' "$heap")")"
+check "the home rc keeps its heap, so the inventory's Bazel servers beside the step keep theirs" \
+  "$(is "$(< "$run_dir/home/.bazelrc")" 'startup --host_jvm_args=-Xmx4g')"
 
 echo "A publish stopped before it starts leaves Bazel's files private, and a later one finishes it:"
 run_dir=$work/stopped
@@ -546,10 +565,35 @@ publish_status=0
 RUNNER_TEMP="$run_dir" bash "$script" publish > /dev/null 2>&1 || publish_status=$?
 check "publish exits 0" "$(is "$publish_status" 0)"
 check "the event file is unchanged" "$(is "$(cmp -s "$work/unsigned-bep.json" "$run_dir/bazel-bep/bep.json" && echo same)" same)"
+check "the home rc keeps its heap" "$(is "$(< "$run_dir/home/.bazelrc")" 'startup --host_jvm_args=-Xmx4g')"
 
-echo "With BUILD_SERVICE_TAILNET, a sign-in dials the private endpoint at the private resolver's address:"
-tailnet='{"client": "private-client", "audience": "private.test/tailnet", "tag": "tag:ci", "resolver": "10.0.0.53"}'
-run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-private" "${oidc[@]}"
+echo "Signed in or not, Bazel gets neither the OIDC request nor a secret, so no uploaded event file holds them:"
+mkdir "$work/oidc-control"
+env "${oidc[@]}" BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_BAZEL_ARGS="$work/oidc-control/args" \
+  "$work/bin/bazel" test //:a --build_event_json_file="$work/oidc-control/bep.json"
+check "control: a Bazel run with them writes the token, the URL, BUILD_SERVICE_TAILNET and the private values into the event file" \
+  "$(is "$(grep -c -e '=request-token"' "$work/oidc-control/bep.json" || true):$(
+    grep -c token.github.test "$work/oidc-control/bep.json" || true):$(jq --arg entry "--client_env=BUILD_SERVICE_TAILNET=$tailnet" \
+    '[.optionsParsed.cmdLine[] | select(. == $entry)] | length' "$work/oidc-control/bep.json"):$(named "$work/oidc-control")" 1:1:1:1)"
+run_dir=$work/no-oidc
+mkdir "$run_dir"
+env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN PATH="$work/bin:$PATH" RUNNER_TEMP="$run_dir" \
+  BEP_DIR="$run_dir/bazel-bep" FAKE_CURL_LOG=/dev/null FAKE_BAZEL_ARGS="$run_dir/args" BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" \
+  bash -c 'source "$1"; ci_bazel_prepare 60; ci_bazel_run test //:a --build_event_json_file="$BEP_DIR/bep.json"' \
+  step "$script_dir/ci-build-and-test.sh" > "$run_dir/run.out" 2>&1 || :
+check "no-oidc: with the secret and no OIDC request, the skipped sign-in leaves the event file in the upload directory" \
+  "$(is "$(test -s "$run_dir/bazel-bep/bep.json" && echo written)" written)"
+for run_dir in "$work/signed" "$work/unsigned" "$work/no-oidc"; do
+  check "${run_dir##*/}: the uploaded event file names neither the token, the URL nor a private value" \
+    "$(is "$(grep -c -e request-token -e token.github.test -e private-client "$run_dir/bazel-bep/bep.json" || true):$(
+      named "$run_dir/bazel-bep")" 0:0)"
+  check "${run_dir##*/}: it holds the rest of Bazel's client environment" "$(is "$(jq -r \
+    '.optionsParsed.cmdLine[] | select(startswith("--client_env=RUNNER_TEMP="))' "$run_dir/bazel-bep/bep.json")" "--client_env=RUNNER_TEMP=$run_dir")"
+done
+
+echo "With the resolver that tailnet leaves, a sign-in dials the private endpoint at the private resolver's address:"
+left_resolver=10.0.0.53
+run BUILD_SERVICE="$secret" FAKE_HOSTS="$work/hosts-private" "${oidc[@]}"
 check "exits 0" "$(is "$status" 0)"
 check "dials the private endpoint" "$(contains "$out" '^--remote_executor=grpcs://buildbarn.private.test:443$')"
 check "gives its credential helper the private name" \
@@ -569,31 +613,39 @@ published=$(cat "$runner/published/bep.json" 2> /dev/null || true)
 check "publishes the event file with neither the address nor the resolver" \
   "$(is "$(contains "$published" error):$(contains "$published" 10.9.8.7):$(contains "$published" 10.0.0.53)" true:false:false)"
 
-echo "With BUILD_SERVICE_TAILNET, a resolver that gives no address ends the sign-in with an error:"
-run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-empty" FAKE_DIG_EMPTY=1 "${oidc[@]}"
+echo "With the resolver that tailnet leaves, a resolver that gives no address ends the sign-in with an error:"
+run BUILD_SERVICE="$secret" FAKE_HOSTS="$work/hosts-empty" FAKE_DIG_EMPTY=1 "${oidc[@]}"
 check "exits 1" "$(is "$status" 1)"
 check "prints no option" "$(is "$out" '')"
 check "reports the failure" "$(contains "$err" '::error::Build service: the sign-in failed')"
 check "pins nothing" "$(is "$(cat "$work/hosts-empty" 2> /dev/null || true)" '')"
 
-echo "With BUILD_SERVICE_TAILNET, an answer with no IPv4 address, such as a CNAME to the root, ends the sign-in with an error:"
-run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-root" FAKE_DIG_ROOT=1 "${oidc[@]}"
+echo "With the resolver that tailnet leaves, an answer with no IPv4 address, such as a CNAME to the root, ends the sign-in with an error:"
+run BUILD_SERVICE="$secret" FAKE_HOSTS="$work/hosts-root" FAKE_DIG_ROOT=1 "${oidc[@]}"
 check "exits 1" "$(is "$status" 1)"
 check "prints no option" "$(is "$out" '')"
 check "pins nothing" "$(is "$(cat "$work/hosts-root" 2> /dev/null || true)" '')"
 check "lists nothing for redaction" "$(is "$(cat "$runner/build-service/redact" 2> /dev/null || true)" '')"
 
-echo "With BUILD_SERVICE_TAILNET, a lookup that prints an address and then fails ends the sign-in with an error:"
-run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-fail" FAKE_DIG_FAIL=1 "${oidc[@]}"
+echo "With the resolver that tailnet leaves, a lookup that prints an address and then fails ends the sign-in with an error:"
+run BUILD_SERVICE="$secret" FAKE_HOSTS="$work/hosts-fail" FAKE_DIG_FAIL=1 "${oidc[@]}"
 check "exits 1" "$(is "$status" 1)"
 check "prints no option" "$(is "$out" '')"
 check "reports the failure" "$(contains "$err" '::error::Build service: the sign-in failed')"
 check "pins nothing" "$(is "$(cat "$work/hosts-fail" 2> /dev/null || true)" '')"
+left_resolver=
 
-echo "tailnet prints join=true and masks each value only when the run has BUILD_SERVICE_TAILNET:"
+echo "BUILD_SERVICE_TAILNET in the sign-in's environment, with no resolver that tailnet left, keeps the public endpoint:"
+run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet" FAKE_HOSTS="$work/hosts-env" "${oidc[@]}"
+check "exits 0" "$(is "$status" 0)"
+check "reads the public endpoint, not the private one" \
+  "$(is "$(contains "$requests" build-service-buildbarn-endpoint/):$(contains "$requests" build-service-endpoint/)" false:true)"
+check "pins nothing" "$(is "$(cat "$work/hosts-env" 2> /dev/null || true)" '')"
+
+echo "tailnet prints join=true and masks each value only when the run has BUILD_SERVICE_TAILNET and BUILD_SERVICE:"
 tailnet_run() {
   status=0
-  out=$(env -u BUILD_SERVICE_TAILNET RUNNER_TEMP="$work" "$@" bash "$script" tailnet 2> "$work/tailnet-err") || status=$?
+  out=$(env -u BUILD_SERVICE_TAILNET -u BUILD_SERVICE RUNNER_TEMP="$work" "$@" bash "$script" tailnet 2> "$work/tailnet-err") || status=$?
   err=$(< "$work/tailnet-err")
 }
 tailnet_run
@@ -601,16 +653,51 @@ check "without it, exits 0" "$(is "$status" 0)"
 check "without it, prints nothing" "$(is "$out" '')"
 check "without it, says why" "$(contains "$err" 'no private network, since this run has no BUILD_SERVICE_TAILNET secret')"
 tailnet_run BUILD_SERVICE_TAILNET="$tailnet"
+check "without BUILD_SERVICE, exits 0" "$(is "$status" 0)"
+check "without BUILD_SERVICE, prints nothing" "$(is "$out" '')"
+check "without BUILD_SERVICE, says why" "$(contains "$err" 'no private network, since this run has no BUILD_SERVICE secret to sign in with')"
+check "without BUILD_SERVICE, leaves no resolver" "$(is "$(test -e "$work/build-service/resolver" && echo left)" '')"
+tailnet_run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET="$tailnet"
 check "with it, prints join=true" "$(is "$status:$out" 0:join=true)"
 for value in private-client private.test/tailnet tag:ci 10.0.0.53; do
   check "masks $value" "$(contains "$err" "^::add-mask::$value\$")"
 done
-tailnet_run BUILD_SERVICE_TAILNET='{"client": "private-client", "audience": "private.test/tailnet", "tag": "tag:ci"}'
+check "with it, leaves the resolver for the sign-in" "$(is "$(cat "$work/build-service/resolver" 2> /dev/null)" 10.0.0.53)"
+check "keeps the resolver where only the runner's user reads it" "$(is "$(stat -c %a "$work/build-service")" 700)"
+tailnet_run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET='{"client": "private-client", "audience": "private.test/tailnet", "tag": "tag:ci"}'
 check "without the resolver, fails" "$(is "$(is "$status" 0)" false)"
-tailnet_run BUILD_SERVICE_TAILNET='{"client": "private%25client", "audience": "private.test/tailnet\nsecond-line", "tag": "tag:ci",
+tailnet_run BUILD_SERVICE="$secret" BUILD_SERVICE_TAILNET='{"client": "private%25client", "audience": "private.test/tailnet\nsecond-line", "tag": "tag:ci",
   "resolver": "10.0.0.53"}'
 check "encodes % and a line break in a mask as the runner decodes them" \
   "$(is "$(contains "$err" '^::add-mask::private%2525client$'):$(contains "$err" '^::add-mask::private.test/tailnet%0Asecond-line$')" true:true)"
 check "prints no later line of a value outside its mask" "$(is "$(contains "$err" '^second-line$')" false)"
+
+echo "ci.yaml lets Build and test sign in only from a comparison base whose build-service.sh reads the resolver:"
+base_check=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir/../workflows/ci.yaml" << 'PY'
+import sys
+
+import yaml
+
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["ci"]["steps"]
+print(next(step["run"] for step in steps if step.get("name") == "Check whether the comparison base can sign in"))
+PY
+)
+base_run() {
+  : > "$work/base-env"
+  status=0
+  out=$(GITHUB_WORKSPACE="$1" GITHUB_ENV="$work/base-env" bash -e -c "$base_check" 2>&1) || status=$?
+  base_env=$(< "$work/base-env")
+}
+mkdir -p "$work/new-base/.github/scripts" "$work/old-base/.github/scripts" "$work/no-base"
+cp "$script" "$work/new-base/.github/scripts/build-service.sh"
+grep -vF 'dir/resolver' "$script" > "$work/old-base/.github/scripts/build-service.sh"
+base_run "$work/new-base"
+check "a base with this build-service.sh signs in, with no notice" "$(is "$status:$base_env:$out" 0::)"
+base_run "$work/old-base"
+check "a base whose build-service.sh does not read the resolver builds on the runner" \
+  "$(is "$status:$base_env" 0:LEGION_BASE_SIGNS_IN=false)"
+check "says so in one notice" "$(contains "$out" "^::notice::Build service: the comparison base's build-service.sh cannot sign in")"
+base_run "$work/no-base"
+check "a base without build-service.sh builds on the runner" "$(is "$status:$base_env" 0:LEGION_BASE_SIGNS_IN=false)"
 
 summary "build-service.sh signs in, skips with a reason, and publishes only redacted files"

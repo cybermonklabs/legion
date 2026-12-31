@@ -65,6 +65,7 @@ type Options struct {
 	Conns                   runtime.Conns
 	PaneUser                *paneuser.Deployment
 	LaunchGate              func(ctx context.Context) error
+	ProvisionTask           func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error)
 	TmuxPath                string
 	Environ                 []string
 	Executable              func() (string, error)
@@ -99,6 +100,7 @@ type Runtime struct {
 	environ                 []string
 	pane                    *paneuser.Deployment
 	launchGate              func(ctx context.Context) error
+	provisionTask           func(context.Context, string, ghrepo.Repository, string, runtime.TaskWorktree) (string, error)
 	ownEnviron              []string
 	tmuxPath                string
 	legion                  string
@@ -253,6 +255,7 @@ func New(opts Options) (*Runtime, error) {
 		paneEnv:                 paneEnv,
 		pane:                    opts.PaneUser,
 		launchGate:              opts.LaunchGate,
+		provisionTask:           opts.ProvisionTask,
 		ownEnviron:              environ,
 		tmuxPath:                opts.TmuxPath,
 		legion:                  legion,

@@ -53,13 +53,15 @@ type ExpiryAccessRule struct {
 // ExpiryAccessFacts is what the frame rules read of a message itself. It holds no decision, since a
 // session's access can change between the walk and its return, and no content of the message. Asks is
 // nil where the build that wrote the facts recorded none, so a reader of them cannot know what the
-// message asks.
+// message asks. With PrivateRecord the first of Projects is the project of the message's private name, which
+// alone decides who may see it, so the list must keep its order.
 type ExpiryAccessFacts struct {
 	Projects         []string           `json:"projects,omitempty"`
 	Unread           string             `json:"unread,omitempty"`
 	EdgeRules        []ExpiryAccessRule `json:"edge_rules,omitempty"`
 	Referenced       []string           `json:"referenced,omitempty"`
 	ReferencesUnread string             `json:"references_unread,omitempty"`
+	OriginFamily     string             `json:"origin_family,omitempty"`
 	PrivateRecord    bool               `json:"private_record,omitempty"`
 	Asks             *ExpiryAsks        `json:"asks,omitempty"`
 }
@@ -81,6 +83,7 @@ func (f ExpiryAccessFacts) Equal(other ExpiryAccessFacts) bool {
 	return slices.Equal(f.Projects, other.Projects) && f.Unread == other.Unread && f.PrivateRecord == other.PrivateRecord &&
 		slices.Equal(f.EdgeRules, other.EdgeRules) &&
 		slices.Equal(f.Referenced, other.Referenced) && f.ReferencesUnread == other.ReferencesUnread &&
+		f.OriginFamily == other.OriginFamily &&
 		f.Asks.equal(other.Asks)
 }
 

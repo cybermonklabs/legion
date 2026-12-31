@@ -1076,9 +1076,9 @@ test("an Agents row shows ten roles and a +N for the rest, and the composer ten 
     const recipients = within(screen.getByRole("region", { name: "Broadcast" })).getByRole("list", {
       name: "Selected agents",
     });
-    expect(within(recipients).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(10);
+    expect(within(recipients).getAllByRole("button", { name: /^Crowd \d+$/ })).toHaveLength(10);
     await user.click(within(recipients).getByRole("button", { name: "+2, show all 12 agents" }));
-    expect(within(recipients).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(12);
+    expect(within(recipients).getAllByRole("button", { name: /^Crowd \d+$/ })).toHaveLength(12);
   } finally {
     page.view.unmount();
     page.restore();
@@ -1103,7 +1103,7 @@ test("the composer's opened recipients are still open after an empty agent list 
     const region = await screen.findByRole("region", { name: "Agents" });
     await user.click(within(region).getByRole("checkbox", { name: "Select all matching agents" }));
     await user.click(within(recipients()).getByRole("button", { name: "+2, show all 12 agents" }));
-    expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(12);
+    expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+$/ })).toHaveLength(12);
 
     page.listen([]);
     await refetchAgents(page.queryClient);
@@ -1112,7 +1112,7 @@ test("the composer's opened recipients are still open after an empty agent list 
     page.listen(crowd);
     await refetchAgents(page.queryClient);
     await screen.findByRole("region", { name: "Broadcast" });
-    expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(12);
+    expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+$/ })).toHaveLength(12);
     expect(within(recipients()).getByRole("button", { name: "Show fewer agents" })).toBeTruthy();
   } finally {
     page.view.unmount();
@@ -1260,12 +1260,10 @@ test("Agents pins a card by writing the person's agent state, not a browser pref
 
   try {
     const pin = await screen.findByRole("button", { name: "Pin Planner" });
-    expect(pin).toHaveAttribute("aria-pressed", "false");
     const releaseReads = first.holdAgentStateReads();
     await user.click(pin);
 
     const unpin = await screen.findByRole("button", { name: "Unpin Planner" });
-    expect(unpin).toHaveAttribute("aria-pressed", "true");
     await waitFor(() =>
       expect(storedState(first.queryClient, "planner-session")?.pinned_at).toBe(ANSWERED_PIN_AT)
     );
@@ -1285,8 +1283,7 @@ test("Agents pins a card by writing the person's agent state, not a browser pref
       agentState: { "planner-session": { pinned_at: "2026-09-14T00:00:00Z", unread_replies: 0 } },
     });
     try {
-      const elsewhere = await screen.findByRole("button", { name: "Unpin Planner" });
-      expect(elsewhere).toHaveAttribute("aria-pressed", "true");
+      expect(await screen.findByRole("button", { name: "Unpin Planner" })).toBeInTheDocument();
     } finally {
       second.view.unmount();
       second.restore();
@@ -1604,6 +1601,28 @@ test("the composer's Issue list holds a text box that narrows the issues, and En
     await user.keyboard("{Enter}");
     expect(toggle).toHaveTextContent("Issue: CORE-2");
     expect(within(planner).getByRole("textbox", { name: "Comment" })).toHaveFocus();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("the composer's Issue list takes the focus into its text box each time it opens", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents({ issues: [coreIssue] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    await expand(user, planner, "Planner");
+    const toggle = within(planner).getByRole("button", { name: pickNamed("Choose issue") });
+    for (const time of ["first", "second"]) {
+      await user.click(toggle);
+      const box = within(issueList(planner)).getByRole("combobox", { name: "Issue" });
+      await waitFor(() => expect(box, `the ${time} time`).toHaveFocus());
+      await user.keyboard("{Escape}");
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+    }
   } finally {
     page.view.unmount();
     page.restore();
@@ -3245,7 +3264,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     await user.clear(message());
     expect(restore).toHaveAttribute("aria-disabled", "true");
     await user.click(restore);
-    expect(planner).toHaveProperty("checked", true);
+    expect(planner).toBeChecked();
     expect(message()).toHaveProperty("value", "");
 
     await user.click(planner);
@@ -3253,7 +3272,7 @@ test("Restore draft refuses, and says why on screen, while the composer holds a 
     expect(within(sends).queryByText(reason)).not.toBeInTheDocument();
     expect(await pressArms(() => user.click(restore))).toBe(true);
     expect(message()).toHaveProperty("value", "Keep this.");
-    expect(planner).toHaveProperty("checked", true);
+    expect(planner).toBeChecked();
     expect(screen.queryByRole("region", { name: "Sends" })).not.toBeInTheDocument();
   } finally {
     page.view.unmount();
@@ -3442,7 +3461,7 @@ test("a selected agent that went away does not change what Restore draft re-send
       "Broadcast to 2 of 2 selected"
     );
     const chip = within(composer()).getByTitle("Remove session:reviewer… from this broadcast");
-    expect(chip.textContent).toBe("session:reviewer… ✕");
+    expect(chip.textContent).toBe("session:reviewer…");
     const chipAgent = chip.closest("[data-agent-name]");
     expect(chipAgent?.getAttribute("data-agent-state")).toBe("not-running");
     const chipLive = within(chipAgent as HTMLElement).getByRole("link", {
@@ -3748,8 +3767,8 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
 
     page.listen([reviewer]);
     await refetchAgents(page.queryClient);
-    await waitFor(() => expect(chips()[0]).toBe("session:planner-… ✕"));
-    expect(chips()[1]).toBe("Reviewer ✕");
+    await waitFor(() => expect(chips()[0]).toBe("session:planner-…"));
+    expect(chips()[1]).toBe("Reviewer");
     expect(within(composer()).getByRole("heading", { level: 2 }).textContent).toBe(
       "Broadcast to 2 of 2 selected"
     );
@@ -3758,10 +3777,10 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
     await refetchAgents(page.queryClient);
     await screen.findByTestId("agent-list-refilling");
     expect(chips()[0]).toEndWith(
-      ` · couldn't check whether it is running. ${AGENT_LIST_REFILLING} ✕`
+      ` · couldn't check whether it is running. ${AGENT_LIST_REFILLING}`
     );
     expect(chips()[0]).not.toContain(NO_LIVE_SESSION);
-    expect(chips()[1]).toBe("Reviewer ✕");
+    expect(chips()[1]).toBe("Reviewer");
     const heading = within(composer()).getByRole("heading", { level: 2 });
     expect(heading.textContent).toBe("Broadcast to 2 of 2 selected");
     expect(heading).toHaveAttribute("title", "Broadcast to 2 of 2 selected");
@@ -3874,13 +3893,13 @@ test("a broadcast Dispatch has not confirmed is tried again under its key until 
   const page = renderAgents();
   const region = await screen.findByRole("region", { name: "Agents" });
   page.createBroadcast
-    .mockRejectedValueOnce(new NetworkError("/api/v1/broadcasts", new TypeError("Failed to fetch")))
-    .mockRejectedValueOnce(new RequestTimeoutError("/api/v1/broadcasts", KEYED_SEND_ATTEMPT_MS))
+    .mockRejectedValueOnce(new NetworkError("/api/v2/broadcasts", new TypeError("Failed to fetch")))
+    .mockRejectedValueOnce(new RequestTimeoutError("/api/v2/broadcasts", KEYED_SEND_ATTEMPT_MS))
     .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }))
     .mockRejectedValueOnce(new ApiError(504, { error: "gateway timeout" }))
     .mockRejectedValueOnce(new ApiError(502, { error: "bad gateway" }))
     .mockRejectedValueOnce(
-      new NetworkError("/api/v1/broadcasts", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/broadcasts", new TypeError("Failed to fetch"))
     );
   jest.useFakeTimers();
 
@@ -4158,9 +4177,7 @@ test("the header checkbox follows the filters and its count never hides a select
   try {
     const region = await screen.findByRole("region", { name: "Agents" });
     expect(within(region).queryByRole("button", { name: /^Select all/ })).not.toBeInTheDocument();
-    const header = within(region).getByRole("checkbox", {
-      name: "Select all matching agents",
-    }) as HTMLInputElement;
+    const header = within(region).getByRole("checkbox", { name: "Select all matching agents" });
     const search = within(region).getByRole("searchbox", { name: "Search agents" });
     expect(within(region).getByText("2 matching")).toBeTruthy();
 
@@ -4180,7 +4197,7 @@ test("the header checkbox follows the filters and its count never hides a select
     expect(
       within(region).getByText("1 of 1 matching selected · 1 more selected outside the filter")
     ).toBeTruthy();
-    expect(header.checked).toBe(true);
+    expect(header).toBeChecked();
     const broadcast = within(region).getByRole("region", { name: "Broadcast" });
     expect(
       within(broadcast).getByRole("heading", { name: "Broadcast to 1 of 2 selected" })
@@ -4188,24 +4205,23 @@ test("the header checkbox follows the filters and its count never hides a select
 
     await user.click(header);
     expect(within(region).getByText("1 matching · 1 selected outside the filter")).toBeTruthy();
-    expect(header.checked).toBe(false);
-    expect(header.indeterminate).toBe(false);
+    expect(header).not.toBeChecked();
+    expect(header).not.toBePartiallyChecked();
     const chips = within(broadcast).getByRole("list", { name: "Selected agents" });
     expect(
       within(chips)
         .getAllByRole("button")
         .map((chip) => chip.textContent)
-    ).toEqual(["Reviewer · does not advertise BTW ✕"]);
+    ).toEqual(["Reviewer · does not advertise BTW"]);
 
     await user.clear(search);
     await waitFor(() => expect(within(region).getByText("1 of 2 matching selected")).toBeTruthy());
-    expect(header.checked).toBe(false);
-    expect(header.indeterminate).toBe(true);
+    expect(header).toBePartiallyChecked();
 
     await user.click(within(region).getByRole("button", { name: "Clear selection" }));
     expect(within(region).getByText("2 matching")).toBeTruthy();
-    expect(header.indeterminate).toBe(false);
-    expect(header.checked).toBe(false);
+    expect(header).not.toBeChecked();
+    expect(header).not.toBePartiallyChecked();
     expect(within(region).queryByRole("region", { name: "Broadcast" })).not.toBeInTheDocument();
     expect(
       within(region).queryByRole("button", { name: "Clear selection" })
@@ -4286,7 +4302,7 @@ test("the header checkbox selects a row a collapsed group hides, and the group s
       within(chips)
         .getAllByRole("button")
         .map((chip) => chip.textContent)
-    ).toEqual(["Planner ✕", "Silent ✕"]);
+    ).toEqual(["Planner", "Silent"]);
   } finally {
     page.view.unmount();
     page.restore();
@@ -5958,6 +5974,26 @@ test("j from the bottom of the drawn range reaches the next session and focuses 
     expect(document.activeElement).toBe(landed);
   } finally {
     layout.restore();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("Shift+F opens the Filter panel on its first field, and Escape hands the focus back to the row it was pressed on", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents();
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    act(() => planner.focus());
+    await user.keyboard("{Shift>}F{/Shift}");
+    expect(screen.getByRole("dialog", { name: "Filter" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Filter by group" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+    expect(document.activeElement).toBe(planner);
+  } finally {
     page.view.unmount();
     page.restore();
   }

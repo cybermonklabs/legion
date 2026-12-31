@@ -12,6 +12,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
@@ -139,6 +141,76 @@ func TestTheWebhookListenerHostSeesTheCICopyStreamsAdvisories(t *testing.T) {
 			}
 			t.Logf("matched %d/%d genuine delete advisories from %s to the webhook listener host", matched, ciCopyLifecycles, holder)
 			require.Positive(t, matched, "no genuine delete advisory crossed from %s to the webhook listener host", holder)
+		})
+	}
+}
+
+func TestSessionServingListenersProveCICopyAbsenceThroughAccountImports(t *testing.T) {
+	t.Parallel()
+	for _, step := range layoutSteps {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			in := productionInputs(t, []string{rigEdge})
+			layout := declaredStep(t, step, in)
+			sides, added := storeSides(t, layout, topology.CICopiesStream)
+			r := startStepRig(t, step, &in, "", added...)
+			admin := sides[topology.CICopiesStream]
+			side := static(t, r.s.url, admin.name, admin.seed)
+			holder := natslayout.JetStreamAccount
+			if step == natslayout.StepContainment {
+				holder = natslayout.StoreAccount
+			}
+			require.Equal(t, holder, r.s.account(t, side.Conn))
+			ctx := rigContext(t)
+			stream, err := rigJetStream(t, side.Conn).CreateStream(ctx, jetstream.StreamConfig{
+				Name: topology.CICopiesStream, Subjects: []string{topology.CICopiesSubjects},
+				Storage: jetstream.MemoryStorage,
+			})
+			require.NoError(t, err)
+			subject := "envoy.ci.copies.acme.widgets.workflow_job.completed"
+			storeOn(t, side.Conn, subject, "first")
+			deleted := storeOn(t, side.Conn, subject, "deleted")
+			retained := storeOn(t, side.Conn, subject, "retained")
+			require.NoError(t, stream.DeleteMsg(ctx, deleted))
+			epoch := bus.StreamEpoch(stream.CachedInfo().Created)
+			for _, name := range []string{rigListener, rigListenerHost, "service-listener", "service-edge-listener"} {
+				t.Run(name, func(t *testing.T) {
+					options := []bus.ConnectOption{bus.WithStreamMessageReads(), bus.WithEnvironment(testnats.SeedOnly(""))}
+					switch name {
+					case rigListener, rigListenerHost:
+						options = append(options, bus.WithEnvironment(testnats.SeedOnly(r.hub.seeds[name])))
+					default:
+						kind := natsgrant.KindListener
+						if name == "service-edge-listener" {
+							kind = natsgrant.KindEdgeListener
+							options = append(options, bus.WithInboxPrefix(natsgrant.EdgeInboxPrefix(rigEdge)))
+						}
+						options = append(options, bus.WithCredential(natsgo.UserInfo(rigService(t, kind).user, rigTokenOf(kind)), nil))
+					}
+					client, err := bus.Connect([]string{r.s.url}, options...)
+					require.NoError(t, err)
+					t.Cleanup(client.Close)
+					require.Equal(t, natslayout.ClientsAccount, r.s.account(t, client.Conn))
+					targets := []bus.SequenceTarget{{Sequence: deleted}, {Sequence: retained}, {Sequence: retained + 1}}
+					results := client.ReadSequencePresence(ctx, topology.CICopiesStream, bus.SequenceBinding{Epoch: epoch}, targets)
+					require.Len(t, results, 3)
+					require.Equal(t, bus.SequenceAbsent, results[0].Presence, "%+v", results[0])
+					require.NoError(t, results[0].Err)
+					require.Equal(t, bus.SequencePresent, results[1].Presence, "%+v", results[1])
+					require.NoError(t, results[1].Err)
+					require.Equal(t, bus.SequenceUnknown, results[2].Presence, "%+v", results[2])
+					require.Error(t, results[2].Err)
+					wrongEpoch := client.ReadSequencePresence(ctx, topology.CICopiesStream, bus.SequenceBinding{Epoch: epoch + 1}, targets[:1])
+					require.Equal(t, bus.SequenceUnknown, wrongEpoch[0].Presence, "%+v", wrongEpoch[0])
+					require.Error(t, wrongEpoch[0].Err)
+					body, err := client.JS().GetMsg(topology.CICopiesStream, retained, natsgo.Context(ctx))
+					require.NoError(t, err)
+					require.Equal(t, []byte("retained"), body.Data)
+				})
+			}
+			info, err := stream.Info(ctx)
+			require.NoError(t, err)
+			require.Equal(t, uint64(2), info.State.Msgs)
 		})
 	}
 }

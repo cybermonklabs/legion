@@ -1,0 +1,241 @@
+﻿2026-12-28T07:30:28.7191648Z Current runner version: '2.338.2'
+2026-12-28T07:30:28.7207844Z ##[group]Runner Image Provisioner
+2026-12-28T07:30:28.7208429Z Hosted Compute Agent
+2026-12-28T07:30:28.7208784Z Version: 20261111.635
+2026-12-28T07:30:28.7209215Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-28T07:30:28.7209655Z Build Date: 2026-11-11T01:49:01Z
+2026-12-28T07:30:28.7210071Z Worker ID: {a262507c-b664-4663-85c4-a44ca85e622f}
+2026-12-28T07:30:28.7210520Z Region: centralus
+2026-12-28T07:30:28.7210852Z Cloud: Azure
+2026-12-28T07:30:28.7211230Z ##[endgroup]
+2026-12-28T07:30:28.7211966Z ##[group]Operating System
+2026-12-28T07:30:28.7212326Z Ubuntu
+2026-12-28T07:30:28.7212679Z 24.04.5
+2026-12-28T07:30:28.7212992Z LTS
+2026-12-28T07:30:28.7213325Z ##[endgroup]
+2026-12-28T07:30:28.7213703Z ##[group]Runner Image
+2026-12-28T07:30:28.7214090Z Image: ubuntu-24.04
+2026-12-28T07:30:28.7214456Z Version: 20261129.29.1
+2026-12-28T07:30:28.7215256Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+2026-12-28T07:30:28.7216131Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+2026-12-28T07:30:28.7216919Z ##[endgroup]
+2026-12-28T07:30:28.7217721Z ##[group]GITHUB_TOKEN Permissions
+2026-12-28T07:30:28.7219005Z Actions: read
+2026-12-28T07:30:28.7219398Z Contents: read
+2026-12-28T07:30:28.7219730Z Metadata: read
+2026-12-28T07:30:28.7220057Z PullRequests: read
+2026-12-28T07:30:28.7220439Z Statuses: read
+2026-12-28T07:30:28.7220795Z ##[endgroup]
+2026-12-28T07:30:28.7222029Z Secret source: Actions
+2026-12-28T07:30:28.7222591Z Cache mode: none
+2026-12-28T07:30:28.7223172Z Prepare workflow directory
+2026-12-28T07:30:28.7489400Z Prepare all required actions
+2026-12-28T07:30:28.7531479Z Getting action download info
+2026-12-28T07:30:29.0867554Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+2026-12-28T07:30:29.2148623Z Download action repository 'actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e' (SHA:acaece7d8da19e4b5d04e168913c70a76932682e)
+2026-12-28T07:30:29.6207068Z Complete job name: publish
+2026-12-28T07:30:29.6725310Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+2026-12-28T07:30:29.6725848Z with:
+2026-12-28T07:30:29.6726111Z   persist-credentials: false
+2026-12-28T07:30:29.6726543Z   fetch-depth: 0
+2026-12-28T07:30:29.6726834Z   repository: example/widgets
+2026-12-28T07:30:29.6729001Z   token: ***
+2026-12-28T07:30:29.6729254Z   ssh-strict: true
+2026-12-28T07:30:29.6729514Z   ssh-user: git
+2026-12-28T07:30:29.6729766Z   clean: true
+2026-12-28T07:30:29.6730035Z   sparse-checkout-cone-mode: true
+2026-12-28T07:30:29.6730382Z   fetch-tags: false
+2026-12-28T07:30:29.6730671Z   show-progress: true
+2026-12-28T07:30:29.6730935Z   lfs: false
+2026-12-28T07:30:29.6731189Z   submodules: false
+2026-12-28T07:30:29.6731462Z   set-safe-directory: true
+2026-12-28T07:30:29.6731759Z   allow-unsafe-pr-checkout: false
+2026-12-28T07:30:29.6732162Z env:
+2026-12-28T07:30:29.6732433Z   EXP_APP_CLIENT_ID: Iv23liExampleClient0
+2026-12-28T07:30:29.6733010Z   GITHUB_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleHostKeyExampleHostKeyExample0
+2026-12-28T07:30:29.6733530Z ##[endgroup]
+2026-12-28T07:30:29.9037032Z Syncing repository: example/widgets
+2026-12-28T07:30:29.9038801Z ##[group]Getting Git version info
+2026-12-28T07:30:29.9039510Z Working directory is '/home/runner/work/widgets/widgets'
+2026-12-28T07:30:29.9041363Z [command]/usr/bin/git version
+2026-12-28T07:30:29.9112637Z git version 2.56.1
+2026-12-28T07:30:29.9126467Z ##[endgroup]
+2026-12-28T07:30:29.9133179Z Temporarily overriding HOME='/home/runner/work/_temp/2410c63e-7150-49fa-b7cf-7d1530775021' before making global git config changes
+2026-12-28T07:30:29.9134775Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-28T07:30:29.9139074Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/widgets/widgets
+2026-12-28T07:30:29.9181003Z Deleting the contents of '/home/runner/work/widgets/widgets'
+2026-12-28T07:30:29.9183983Z ##[group]Determining repository object format
+2026-12-28T07:30:29.9184784Z ##[endgroup]
+2026-12-28T07:30:29.9185426Z ##[group]Initializing the repository
+2026-12-28T07:30:29.9187565Z [command]/usr/bin/git init /home/runner/work/widgets/widgets
+2026-12-28T07:30:29.9371002Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-28T07:30:29.9371930Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-28T07:30:29.9372701Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-28T07:30:29.9373308Z hint: call:
+2026-12-28T07:30:29.9373644Z hint:
+2026-12-28T07:30:29.9374086Z hint: 	git config --global init.defaultBranch <name>
+2026-12-28T07:30:29.9374590Z hint:
+2026-12-28T07:30:29.9375090Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-28T07:30:29.9375877Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-28T07:30:29.9376607Z hint:
+2026-12-28T07:30:29.9376961Z hint: 	git branch -m <name>
+2026-12-28T07:30:29.9377357Z hint:
+2026-12-28T07:30:29.9377881Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-28T07:30:29.9378931Z Initialized empty Git repository in /home/runner/work/widgets/widgets/.git/
+2026-12-28T07:30:29.9380439Z [command]/usr/bin/git remote add origin https://github.com/example/widgets
+2026-12-28T07:30:29.9381850Z ##[endgroup]
+2026-12-28T07:30:29.9382461Z ##[group]Disabling automatic garbage collection
+2026-12-28T07:30:29.9383007Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-28T07:30:29.9404001Z ##[endgroup]
+2026-12-28T07:30:29.9404705Z ##[group]Setting up auth
+2026-12-28T07:30:29.9405257Z Removing SSH command configuration
+2026-12-28T07:30:29.9406742Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-28T07:30:29.9437225Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-28T07:30:29.9726805Z Removing HTTP extra header
+2026-12-28T07:30:29.9727876Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-28T07:30:29.9862308Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-28T07:30:29.9969113Z Removing includeIf entries pointing to credentials config files
+2026-12-28T07:30:29.9972051Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-28T07:30:30.0004226Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-28T07:30:30.0182792Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-8c0f2e53-a68b-4614-b48b-0a525971e617.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-28T07:30:30.0211646Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/widgets/widgets/.git.path /home/runner/work/_temp/git-credentials-8c0f2e53-a68b-4614-b48b-0a525971e617.config
+2026-12-28T07:30:30.0238611Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/widgets/widgets/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-8c0f2e53-a68b-4614-b48b-0a525971e617.config
+2026-12-28T07:30:30.0265699Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-8c0f2e53-a68b-4614-b48b-0a525971e617.config
+2026-12-28T07:30:30.0292499Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-8c0f2e53-a68b-4614-b48b-0a525971e617.config
+2026-12-28T07:30:30.0320070Z ##[endgroup]
+2026-12-28T07:30:30.0320725Z ##[group]Fetching the repository
+2026-12-28T07:30:30.0323429Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*
+2026-12-28T07:31:07.3895686Z [command]/usr/bin/git branch --list --remote origin/main
+2026-12-28T07:31:07.3895989Z   origin/main
+2026-12-28T07:31:07.3896647Z [command]/usr/bin/git rev-parse refs/remotes/origin/main
+2026-12-28T07:31:07.3896984Z 1111111111111111111111111111111111111111
+2026-12-28T07:31:07.3897718Z ##[endgroup]
+2026-12-28T07:31:07.3898093Z ##[group]Determining the checkout info
+2026-12-28T07:31:07.3898514Z ##[endgroup]
+2026-12-28T07:31:07.3898752Z [command]/usr/bin/git sparse-checkout disable
+2026-12-28T07:31:07.3899470Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-28T07:31:07.3900265Z ##[group]Checking out the ref
+2026-12-28T07:31:07.3900644Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+2026-12-28T07:31:21.5814521Z Updating files: 100% (139619/139619), done.
+2026-12-28T07:31:21.8757354Z Switched to a new branch 'main'
+2026-12-28T07:31:21.8855361Z branch 'main' set up to track 'origin/main'.
+2026-12-28T07:31:21.9027394Z ##[endgroup]
+2026-12-28T07:31:21.9047313Z [command]/usr/bin/git log -1 --format=%H
+2026-12-28T07:31:21.9068841Z 1111111111111111111111111111111111111111
+2026-12-28T07:31:21.9084720Z ##[group]Removing auth
+2026-12-28T07:31:21.9085129Z Removing SSH command configuration
+2026-12-28T07:31:21.9086474Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-28T07:31:21.9115490Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-28T07:31:21.9475634Z Removing HTTP extra header
+2026-12-28T07:31:21.9496874Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-28T07:31:21.9529342Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-28T07:31:21.9892023Z Removing includeIf entries pointing to credentials config files
+2026-12-28T07:31:21.9894842Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-28T07:31:21.9942704Z includeif.gitdir:/home/runner/work/widgets/widgets/.git.path
+2026-12-28T07:31:21.9945587Z includeif.gitdir:/home/runner/work/widgets/widgets/.git/worktrees/*.path
+2026-12-28T07:31:21.9946132Z includeif.gitdir:/github/workspace/.git.path
+2026-12-28T07:31:21.9946666Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-28T07:31:21.9956093Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/widgets/widgets/.git.path
+2026-12-28T07:31:21.9976820Z /home/runner/work/_temp/git-credentials-8c0f2e53-a68b-4614-b48b-0a525971e617.config
+2026-12-28T07:31:21.9984367Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/widgets/widgets/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-8c0f2e53\-a68b\-4614\-b48b\-0a525971e617\.config
+2026-12-28T07:31:22.0222783Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/widgets/widgets/.git/worktrees/*.path
+2026-12-28T07:31:22.0249172Z /home/runner/work/_temp/git-credentials-8c0f2e53-a68b-4614-b48b-0a525971e617.config
+2026-12-28T07:31:22.0258661Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/widgets/widgets/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-8c0f2e53\-a68b\-4614\-b48b\-0a525971e617\.config
+2026-12-28T07:31:22.0525246Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+2026-12-28T07:31:22.0567426Z /github/runner_temp/git-credentials-8c0f2e53-a68b-4614-b48b-0a525971e617.config
+2026-12-28T07:31:22.0577485Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-8c0f2e53\-a68b\-4614\-b48b\-0a525971e617\.config
+2026-12-28T07:31:22.0859088Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+2026-12-28T07:31:22.0872406Z /github/runner_temp/git-credentials-8c0f2e53-a68b-4614-b48b-0a525971e617.config
+2026-12-28T07:31:22.0878812Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-8c0f2e53\-a68b\-4614\-b48b\-0a525971e617\.config
+2026-12-28T07:31:22.1170802Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-28T07:31:22.1598771Z Removing credentials config '/home/runner/work/_temp/git-credentials-8c0f2e53-a68b-4614-b48b-0a525971e617.config'
+2026-12-28T07:31:22.2021504Z ##[endgroup]
+2026-12-28T07:31:22.2433860Z ##[group]Run actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e
+2026-12-28T07:31:22.2434101Z with:
+2026-12-28T07:31:22.2434221Z   client-id: Iv23liExampleClient0
+2026-12-28T07:31:22.2434364Z   owner: example
+2026-12-28T07:31:22.2434494Z   repositories: widgets
+2026-12-28T07:31:22.2434644Z   permission-administration: write
+2026-12-28T07:31:22.2434795Z   skip-token-revoke: false
+2026-12-28T07:31:22.2434947Z   github-api-url: https://api.github.com
+2026-12-28T07:31:22.2435365Z env:
+2026-12-28T07:31:22.2435559Z   EXP_APP_CLIENT_ID: Iv23liExampleClient0
+2026-12-28T07:31:22.2435997Z   GITHUB_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleHostKeyExampleHostKeyExample0
+2026-12-28T07:31:22.2436515Z ##[endgroup]
+2026-12-28T07:31:22.2968312Z Inputs 'owner' and 'repositories' are set. Creating token for the following repositories:
+2026-12-28T07:31:22.2969013Z - example/widgets
+2026-12-28T07:31:22.2969831Z No 'private-key' provided; authenticating with GitHub Actions OIDC.
+2026-12-28T07:31:23.4777400Z ##[group]Run python3 -E -s -B .github/grade/release_tags.py key-delete
+2026-12-28T07:31:23.4777740Z [36;1mpython3 -E -s -B .github/grade/release_tags.py key-delete[0m
+2026-12-28T07:31:23.4815609Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T07:31:23.4815796Z env:
+2026-12-28T07:31:23.4815936Z   EXP_APP_CLIENT_ID: Iv23liExampleClient0
+2026-12-28T07:31:23.4816374Z   GITHUB_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleHostKeyExampleHostKeyExample0
+2026-12-28T07:31:23.4818157Z   RELEASE_TAGS_TOKEN: ***
+2026-12-28T07:31:23.4818295Z ##[endgroup]
+2026-12-28T07:31:23.7760195Z ##[group]Run python3 -E -s -B .github/grade/release_tags.py prepare "$COMMIT" --name "$NAME" --plan "$RUNNER_TEMP/plan.json"
+2026-12-28T07:31:23.7760927Z [36;1mpython3 -E -s -B .github/grade/release_tags.py prepare "$COMMIT" --name "$NAME" --plan "$RUNNER_TEMP/plan.json"[0m
+2026-12-28T07:31:23.7801484Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T07:31:23.7801763Z env:
+2026-12-28T07:31:23.7801962Z   EXP_APP_CLIENT_ID: Iv23liExampleClient0
+2026-12-28T07:31:23.7802412Z   GITHUB_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleHostKeyExampleHostKeyExample0
+2026-12-28T07:31:23.7802875Z   COMMIT: 1111111111111111111111111111111111111111
+2026-12-28T07:31:23.7803078Z   NAME: widgets
+2026-12-28T07:31:23.7803209Z ##[endgroup]
+2026-12-28T07:31:23.9281664Z ##[group]Run python3 -E -s -B .github/grade/release_tags.py moves "$COMMIT" --name "$NAME" --due "$RUNNER_TEMP/plan.json" --plan "$RUNNER_TEMP/moves.json"
+2026-12-28T07:31:23.9282226Z [36;1mpython3 -E -s -B .github/grade/release_tags.py moves "$COMMIT" --name "$NAME" --due "$RUNNER_TEMP/plan.json" --plan "$RUNNER_TEMP/moves.json"[0m
+2026-12-28T07:31:23.9320021Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T07:31:23.9320210Z env:
+2026-12-28T07:31:23.9320347Z   EXP_APP_CLIENT_ID: Iv23liExampleClient0
+2026-12-28T07:31:23.9320636Z   GITHUB_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleHostKeyExampleHostKeyExample0
+2026-12-28T07:31:23.9320929Z   COMMIT: 1111111111111111111111111111111111111111
+2026-12-28T07:31:23.9321104Z   NAME: widgets
+2026-12-28T07:31:23.9322646Z   READ_TOKEN: ***
+2026-12-28T07:31:23.9322766Z ##[endgroup]
+2026-12-28T07:31:25.0823120Z stopped before 2222222222222222222222222222222222222222: 2222222222222222222222222222222222222222 (#7) changes the grading files ['.github/workflows/grade-check.yaml', '.github/workflows/grade.yaml', 'tools/pyproject.toml', 'tools/uv.lock'], and no approval of its merged head 3333333333333333333333333333333333333333 counts (a user with write access or an App of .github/grade/reviewers.json, other than its author), nor does an approved change of .github/grade/reviewed-merges.json record it
+2026-12-28T07:31:25.2539528Z ##[group]Run python3 -E -s -B .github/grade/release_tags.py key-delete
+2026-12-28T07:31:25.2539823Z [36;1mpython3 -E -s -B .github/grade/release_tags.py key-delete[0m
+2026-12-28T07:31:25.2571711Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T07:31:25.2571896Z env:
+2026-12-28T07:31:25.2572029Z   EXP_APP_CLIENT_ID: Iv23liExampleClient0
+2026-12-28T07:31:25.2572314Z   GITHUB_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleHostKeyExampleHostKeyExample0
+2026-12-28T07:31:25.2573803Z   RELEASE_TAGS_TOKEN: ***
+2026-12-28T07:31:25.2574063Z ##[endgroup]
+2026-12-28T07:31:25.5689802Z ##[group]Run .github/exp-repo/installation-quota
+2026-12-28T07:31:25.5690194Z [36;1m.github/exp-repo/installation-quota[0m
+2026-12-28T07:31:25.5742246Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T07:31:25.5742442Z env:
+2026-12-28T07:31:25.5742584Z   EXP_APP_CLIENT_ID: Iv23liExampleClient0
+2026-12-28T07:31:25.5742872Z   GITHUB_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleHostKeyExampleHostKeyExample0
+2026-12-28T07:31:25.5745455Z   QUOTA_TOKEN: ***
+2026-12-28T07:31:25.5745652Z   QUOTA_INSTALLATION_ID: 4242
+2026-12-28T07:31:25.5745872Z ##[endgroup]
+2026-12-28T07:31:25.7439702Z {"event":"github_rate_reading","app_id":1234,"installation_id":4242,"status":200,"core":{"used":8,"limit":15000,"remaining":14992,"reset":1798445667},"graphql":{"used":0,"limit":12500,"remaining":12500,"reset":1798446685},"sample_present":true}
+2026-12-28T07:31:25.7712676Z ##[group]Run python3 -E -s -B .github/grade/release_tags.py verdict --moves "$RUNNER_TEMP/moves.json"
+2026-12-28T07:31:25.7713300Z [36;1mpython3 -E -s -B .github/grade/release_tags.py verdict --moves "$RUNNER_TEMP/moves.json"[0m
+2026-12-28T07:31:25.7752459Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T07:31:25.7752724Z env:
+2026-12-28T07:31:25.7752915Z   EXP_APP_CLIENT_ID: Iv23liExampleClient0
+2026-12-28T07:31:25.7753326Z   GITHUB_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleHostKeyExampleHostKeyExample0
+2026-12-28T07:31:25.7753717Z ##[endgroup]
+2026-12-28T07:31:25.8407269Z release_tags.py: refused: grade stops before 2222222222222222222222222222222222222222: 2222222222222222222222222222222222222222 (#7) changes the grading files ['.github/workflows/grade-check.yaml', '.github/workflows/grade.yaml', 'tools/pyproject.toml', 'tools/uv.lock'], and no approval of its merged head 3333333333333333333333333333333333333333 counts (a user with write access or an App of .github/grade/reviewers.json, other than its author), nor does an approved change of .github/grade/reviewed-merges.json record it
+2026-12-28T07:31:25.8427495Z ##[notice]grade stops before 2222222222222222222222222222222222222222: 2222222222222222222222222222222222222222 (#7) changes the grading files ['.github/workflows/grade-check.yaml', '.github/workflows/grade.yaml', 'tools/pyproject.toml', 'tools/uv.lock'], and no approval of its merged head 3333333333333333333333333333333333333333 counts (a user with write access or an App of .github/grade/reviewers.json, other than its author), nor does an approved change of .github/grade/reviewed-merges.json record it
+2026-12-28T07:31:25.8475501Z ##[error]Process completed with exit code 1.
+2026-12-28T07:31:25.8930107Z Post job cleanup.
+2026-12-28T07:31:26.1657130Z Token revoked
+2026-12-28T07:31:26.2010340Z Post job cleanup.
+2026-12-28T07:31:26.2627588Z [command]/usr/bin/git version
+2026-12-28T07:31:26.2675311Z git version 2.56.1
+2026-12-28T07:31:26.2731030Z Temporarily overriding HOME='/home/runner/work/_temp/61f38b9d-09b3-49f1-a1fe-c4992faf9465' before making global git config changes
+2026-12-28T07:31:26.2735764Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-28T07:31:26.2744363Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/widgets/widgets
+2026-12-28T07:31:26.2897485Z Removing SSH command configuration
+2026-12-28T07:31:26.2901711Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-28T07:31:26.2932883Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-28T07:31:26.3302551Z Removing HTTP extra header
+2026-12-28T07:31:26.3327908Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-28T07:31:26.3354112Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-28T07:31:26.3711199Z Removing includeIf entries pointing to credentials config files
+2026-12-28T07:31:26.3711672Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-28T07:31:26.3743320Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-28T07:31:26.4242234Z Cleaning up orphan processes

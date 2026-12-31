@@ -11,6 +11,7 @@
     "status": 503,
     "retry_after": "1",
     "body": {
+      "code": "bus_unanswered",
       "error": "envoy: the message bus did not answer"
     }
   }

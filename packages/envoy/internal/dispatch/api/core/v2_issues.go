@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -33,6 +34,7 @@ func IssueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		PriorityInvalidRefusal, LabelsInvalidRefusal, ActingSessionMismatchRefusal,
 		apicode.Refusal{Condition: apicode.AdvancesFilterInvalid, Code: apicode.InvalidAdvances},
 		apicode.Refusal{Condition: apicode.ClosedWindowInverted, Code: apicode.InvalidClosedWindow},
+		apicode.Refusal{Condition: apicode.IssueListTextTooLong, Code: apicode.InvalidQuery},
 	), continuationRefusals, more)...)
 }
 
@@ -142,6 +144,8 @@ const IssueListContinuationText = " continuation=true on a first page keeps the 
 	`Link: <...>; rel="next" with changed_after set to changed_through; continuation=true or page_token beside ` +
 	"changed_after is 400 INVALID_QUERY. A continued list keeps the order its first page's sort names; a later " +
 	"page that sends another sort is 400 PAGE_TOKEN_FILTERS."
+
+var ParentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
 
 var (
 	V2IssueList  = ListBoundsForAPI{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit}
@@ -450,10 +454,14 @@ func PlanHeld(sent PlanRecordInput, stored workflowstore.Plan) PlanRecordInput {
 		held.Version = &document.Version
 	}
 	if sent.Tasks != nil {
-		held.Tasks = make([]planTaskInput, len(stored.Tasks))
+		held.Tasks = make([]report.PlanTaskInput, len(stored.Tasks))
 		for index, task := range stored.Tasks {
 			held.Tasks[index] = planTaskInputOf(task)
 		}
 	}
 	return held
 }
+
+var (
+	GraphMovedRefusal = apicode.Refusal{Condition: apicode.DependencyGraphMoved, Code: apicode.WriteConflict}
+)

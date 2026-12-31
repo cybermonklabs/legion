@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -53,7 +54,7 @@ func TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction(t *testin
 		}](t, response).PrimaryArtifactID)
 	}
 	request := func(artifactID string) int {
-		return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests",
+		return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/approval-requests",
 			map[string]any{"actor": apitest.SessionActor()}).Code
 	}
 	atOnce := func(targets []string) []int {
@@ -101,7 +102,7 @@ func TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction(t *testin
 	}
 }
 
-func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID string) *httptest.ResponseRecorder {
+func countedApprovalRequest(t *testing.T, handler http.Handler, mount, artifactID string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"actor": apitest.SessionActor()})
 	if err != nil {
@@ -109,7 +110,7 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 	}
 	ctx := context.WithValue(context.Background(), apitest.CountedRead{}, true)
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost,
-		"/api/v1/artifacts/"+artifactID+"/approval-requests", bytes.NewReader(body))
+		mount+"/artifacts/"+artifactID+"/approval-requests", bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	response := httptest.NewRecorder()
@@ -122,6 +123,16 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 // includes detached display-tree stores, so it waits for them before reading the counter.
 func TestApprovalRequestsCostAtMostTwentyFourRoundTrips(t *testing.T) {
 	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			approvalRequestsCostAtMostTwentyFourRoundTrips(t, "/api/"+version)
+		})
+	}
+}
+
+func approvalRequestsCostAtMostTwentyFourRoundTrips(t *testing.T, mount string) {
+	t.Helper()
 	database := storetest.Open(t)
 	counter := &testserver.RoundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
@@ -130,21 +141,45 @@ func TestApprovalRequestsCostAtMostTwentyFourRoundTrips(t *testing.T) {
 		Identity: apitest.HeaderIdentity(database),
 		Settle:   time.Hour,
 	})
-	issue := apitest.CreateInteractionIssue(t, handler, "APPRC", "Count the request", "A spec")
+	first := apitest.CreateInteractionIssue(t, handler, "APPRC", "Warm the session record", "A spec")
+	another := func(title string) model.Issue {
+		t.Helper()
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+			"project": "APPRC", "title": title, "spec": "A spec",
+		}, "alice")
+		apitest.RequireTaken(t, "create the issue "+title, created, http.StatusCreated)
+		return apitest.DecodeBody[model.Issue](t, created)
+	}
+	second, third := another("Count the request"), another("Repeat the request")
 	if err := store.EnsureTextTreePartition(context.Background(), traced.Pool, pmdoc.DisplayTreeVersionNow()); err != nil {
 		t.Fatalf("make the partition of display-tree version %d: %v", pmdoc.DisplayTreeVersionNow(), err)
 	}
-	counter.Take()
-
-	response := countedApprovalRequest(t, handler, issue.PrimaryArtifactID)
-	api.ServerDetachedForTest(served).Wait()
-	counted := apitest.WithoutViewerResolve(t, counter.Take())
-	if response.Code != http.StatusCreated {
-		t.Fatalf("request approval: status=%d body=%s", response.Code, response.Body.String())
+	measure := func(label, artifactID string) []string {
+		t.Helper()
+		counter.Take()
+		response := countedApprovalRequest(t, handler, mount, artifactID)
+		api.ServerDetachedForTest(served).Wait()
+		counted := apitest.WithoutViewerResolve(t, counter.Take())
+		if response.Code != http.StatusCreated {
+			t.Fatalf("%s request approval: status=%d body=%s", label, response.Code, response.Body.String())
+		}
+		return counted
 	}
-	const ceiling = 24
-	if len(counted) > ceiling {
-		t.Fatalf("the approval request made %d round trips, want at most %d:\n%s",
-			len(counted), ceiling, strings.Join(apitest.RoundTripLines(counted), "\n"))
+
+	firstTrips := measure("first", first.PrimaryArtifactID)
+	secondTrips := measure("second", second.PrimaryArtifactID)
+	thirdTrips := measure("third", third.PrimaryArtifactID)
+	const ceiling, firstUseBound = 24, 7
+	if len(secondTrips) > ceiling {
+		t.Fatalf("the second approval request made %d round trips, want at most %d:\n%s",
+			len(secondTrips), ceiling, strings.Join(apitest.RoundTripLines(secondTrips), "\n"))
+	}
+	if extra := len(firstTrips) - len(secondTrips); extra > firstUseBound {
+		t.Fatalf("the session's first approval request made %d round trips (%d more than the second's %d), want at most %d more:\n%s",
+			len(firstTrips), extra, len(secondTrips), firstUseBound, strings.Join(apitest.RoundTripLines(firstTrips), "\n"))
+	}
+	if len(thirdTrips) != len(secondTrips) {
+		t.Fatalf("the third approval request made %d round trips and the second %d; want the same once the session is remembered:\n%s",
+			len(thirdTrips), len(secondTrips), strings.Join(apitest.RoundTripLines(thirdTrips), "\n"))
 	}
 }

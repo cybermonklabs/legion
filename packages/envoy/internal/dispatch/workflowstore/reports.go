@@ -360,46 +360,108 @@ type ReportPullIdentity struct {
 
 func (id ReportPullIdentity) Known() bool { return id.RepositoryID > 0 && id.PullID > 0 }
 
-// ErrReportPullObservationsDisagree means Dispatch holds observations of one pull request, under its
-// spellings, that carry different IDs.
+// ErrReportPullObservationsDisagree means complete observations assign different IDs
+// to the same pull number in one repository or the same pull ID to different repositories.
 var ErrReportPullObservationsDisagree = errors.New("Dispatch's observations of the pull request carry different IDs")
 
-// ReadReportPullIdentity reads the IDs Dispatch holds for repo#number. GitHub treats a repository name
-// without regard to case, so every spelling's row counts, and the rows that hold both IDs must agree.
-// A row read through a fork (read_via) is stored under the fork's parent and counts only under its name.
-func ReadReportPullIdentity(ctx context.Context, q store.Queryer, issue, repo string, number int) (ReportPullIdentity, error) {
+// ReadReportPullIdentityInRepository returns complete identity evidence and whether the
+// requested name and number also hold an observation from another repository. A row whose IDs
+// only a result's commit read gave (pull_request_commit_read_heads) gives no identity, but its IDs
+// still count when the observations disagree.
+func ReadReportPullIdentityInRepository(ctx context.Context, q store.Queryer, issue, repo string, number int, repositoryID int64, allowOtherNames bool) (ReportPullIdentity, bool, error) {
 	var id ReportPullIdentity
-	var pairs int
+	var otherRepositoryAtName bool
+	var pulls int
 	err := q.QueryRow(ctx, `
-		select count(distinct (pull_repository_id, pull_request_id)) filter (where pull_repository_id > 0 and pull_request_id > 0),
-		       coalesce(min(pull_repository_id) filter (where pull_repository_id > 0 and pull_request_id > 0), 0),
-		       coalesce(min(pull_request_id) filter (where pull_repository_id > 0 and pull_request_id > 0), 0),
-		       coalesce(bool_and(issue_key = $1 and attribution_complete), false)
-		from pull_request_heads
-		where lower(repo) = lower($2) and number = $3
-	`, issue, repo, number).Scan(&pairs, &id.RepositoryID, &id.PullID, &id.Attributed)
-	switch {
-	case err != nil:
-		return ReportPullIdentity{}, err
-	case pairs == 0:
+		select count(distinct pull_request_id),
+		       coalesce(min(pull_repository_id) filter (where not seen.marked), 0),
+		       coalesce(min(pull_request_id) filter (where not seen.marked), 0),
+		       coalesce(bool_and(issue_key is not distinct from $1 and attribution_complete) filter (where not seen.marked), false),
+		       exists (select from pull_request_heads named
+		               where lower(named.repo) = lower($2) and named.number = $3
+		                 and $4::bigint > 0 and named.pull_repository_id > 0 and named.pull_repository_id <> $4)
+		from pull_request_heads h
+		cross join lateral (select `+commitReadMarked("h")+` as marked) seen
+		where number = $3 and pull_repository_id > 0 and pull_request_id > 0
+		  and ($4 = 0 or pull_repository_id = $4)
+		  and ($5::boolean and $4 > 0 or lower(repo) = lower($2))
+	`, issue, repo, number, repositoryID, allowOtherNames).Scan(&pulls, &id.RepositoryID, &id.PullID, &id.Attributed, &otherRepositoryAtName)
+	if err != nil {
+		return ReportPullIdentity{}, false, err
+	}
+	if pulls > 1 {
+		return ReportPullIdentity{}, otherRepositoryAtName, ErrReportPullObservationsDisagree
+	}
+	return id, otherRepositoryAtName, nil
+}
+
+func ReadProjectRepositoryID(ctx context.Context, q store.Queryer, project, repo string) (int64, error) {
+	var id int64
+	err := q.QueryRow(ctx, `select coalesce((select repository_id from project_repository_ids
+		where project = $1 and repo = lower($2)), 0)`, project, repo).Scan(&id)
+	return id, err
+}
+
+// ReadNamedPullIdentity uses the named pull only if later complete observations
+// do not put the name in another repository. A conflicting observation with no
+// timestamp cannot establish which repository came first.
+func ReadNamedPullIdentity(ctx context.Context, q store.Queryer, issue, repo string, number int) (ReportPullIdentity, error) {
+	var id ReportPullIdentity
+	err := q.QueryRow(ctx, `
+		select named.pull_repository_id, named.pull_request_id,
+		       named.issue_key is not distinct from $1 and named.attribution_complete
+		from pull_request_heads named
+		where lower(named.repo) = lower($2) and named.number = $3
+		  and named.pull_repository_id > 0 and named.pull_request_id > 0
+		  and not `+commitReadMarked("named")+`
+		  and not exists (
+		    select from pull_request_heads newer
+		    where lower(newer.repo) = lower($2)
+		      and newer.pull_repository_id > 0 and newer.pull_request_id > 0
+		      and newer.pull_repository_id <> named.pull_repository_id
+		      and (coalesce(newer.event_at, newer.checked_at) > coalesce(named.event_at, named.checked_at)
+		           or coalesce(newer.event_at, newer.checked_at) is null
+		           or coalesce(named.event_at, named.checked_at) is null)
+		  )
+	`, issue, repo, number).Scan(&id.RepositoryID, &id.PullID, &id.Attributed)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ReportPullIdentity{}, nil
-	case pairs > 1:
-		return ReportPullIdentity{}, ErrReportPullObservationsDisagree
+	}
+	return id, err
+}
+
+func ReadRepositoryIDByPullID(ctx context.Context, q store.Queryer, number int, pullID int64) (int64, error) {
+	var id int64
+	var repositories int
+	err := q.QueryRow(ctx, `
+		select count(distinct pull_repository_id), coalesce(min(pull_repository_id) filter (where not seen.marked), 0)
+		from pull_request_heads h cross join lateral (select `+commitReadMarked("h")+` as marked) seen
+		where number = $1 and pull_request_id = $2 and pull_repository_id > 0
+	`, number, pullID).Scan(&repositories, &id)
+	if err != nil {
+		return 0, err
+	}
+	if repositories > 1 {
+		return 0, ErrReportPullObservationsDisagree
 	}
 	return id, nil
 }
 
-// HeldRepositoryIDs lists the GitHub repository IDs Dispatch already holds for repo in the scope of
-// one task attempt: the IDs its earlier receipts recorded, then those of the issue's own attributed
-// pull requests of repo, under any spelling.
+func commitReadMarked(row string) string {
+	return `exists (select from pull_request_commit_read_heads mark
+		where mark.repo = lower(` + row + `.repo) and mark.number = ` + row + `.number)`
+}
+
+// HeldRepositoryIDs returns IDs from the attempt's earlier receipts and from pull
+// requests attributed to the issue under the given repository name.
 func HeldRepositoryIDs(ctx context.Context, q store.Queryer, issue, run, repo string) ([]int64, error) {
 	rows, err := q.Query(ctx, `
 		select pull_repository_id from workflow_run_reports
 		where issue_key = $1 and run_id = $2 and pull_repository_id > 0
 		union
-		select pull_repository_id from pull_request_heads
-		where issue_key = $1 and attribution_complete and pull_repository_id > 0
-		  and lower(repo) = lower($3)
+		select h.pull_repository_id from pull_request_heads h
+		where h.issue_key = $1 and h.attribution_complete and h.pull_repository_id > 0
+		  and lower(h.repo) = lower($3) and not `+commitReadMarked("h")+`
 		order by 1
 	`, issue, run, repo)
 	if err != nil {

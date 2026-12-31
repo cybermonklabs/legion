@@ -47,6 +47,7 @@ type holdOptions struct {
 	grant      *consumerGrantAnswer
 	unanswered *unansweredConsumer
 	youngTerm  bool
+	subject    string
 }
 
 type unansweredConsumer struct {
@@ -115,6 +116,7 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 			if err != nil {
 				t.Fatalf("open the registering listener's session registry: %v", err)
 			}
+			t.Cleanup(registrar.StopWatch)
 			sessions = registrar
 		}
 		if err := sessions.Put(target, entry); err != nil {
@@ -150,7 +152,11 @@ func startHold(t *testing.T, target string, opts holdOptions) *holdRig {
 	if opts.item != nil {
 		item = *opts.item
 	}
-	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, subject, item, opts.header)
+	stored := subject
+	if opts.subject != "" {
+		stored = opts.subject
+	}
+	rig.unplaceableDeliveryRun = startStoredDeliveryThrough(t, harness, handler, target, stored, item, opts.header)
 	return rig
 }
 

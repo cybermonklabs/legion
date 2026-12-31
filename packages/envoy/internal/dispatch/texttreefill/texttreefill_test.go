@@ -158,7 +158,7 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 			t.Errorf("no stored tree of %q in mode %d", text, mode)
 			continue
 		}
-		if want := pmdoc.DisplayJSON(text, mode); !bytes.Equal(tree, want) {
+		if want := pmdoc.DisplayJSONWithout(text, mode, nil); !bytes.Equal(tree, want) {
 			t.Errorf("the stored tree of %q is\n\t%s\nwant\n\t%s", text, tree, want)
 		}
 	}
@@ -260,7 +260,7 @@ func TestTheFillStoresTheTreeOfEveryNodeModelText(t *testing.T) {
 			t.Errorf("no stored tree of the %s's %s %q", text.kind, text.field, text.text)
 			continue
 		}
-		if want := pmdoc.DisplayJSON(text.text, pmdoc.DisplayLatest); !bytes.Equal(tree, want) {
+		if want := pmdoc.DisplayJSONWithout(text.text, pmdoc.DisplayLatest, nil); !bytes.Equal(tree, want) {
 			t.Errorf("the stored tree of the %s's %s %q is\n\t%s\nwant\n\t%s", text.kind, text.field, text.text, tree, want)
 		}
 	}

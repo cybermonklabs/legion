@@ -3,8 +3,12 @@ title: Dispatch GitHub integration
 parent: dispatch-server
 depends_on:
   clock: build
+  contracts: build
+  dispatch-api: build
   dispatch-auth: build
+  dispatch-issues: build
   dispatch-lib: build
+  dispatch-model: build
   dispatch-platform: build
   dispatch-store: build
   dispatch-text: build

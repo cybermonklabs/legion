@@ -50,7 +50,7 @@ type AskRewriteAnswer struct {
 
 // Rewrite has a model reword an ask.
 func (h *Routes) Rewrite(w http.ResponseWriter, r *http.Request) {
-	h.rewrite(w, r, rewriteRoute, func() (string, error) { return "", refuseBody(r) })
+	h.rewrite(w, r, rewriteRoute, func() (string, error) { return "", h.refuseBody(r) })
 }
 
 // RewriteWithInstructions has a model reword an ask as a person instructs it. body is the body that
@@ -118,10 +118,11 @@ func (h *Routes) projectReader(w http.ResponseWriter, r *http.Request, caller Ca
 	return viewer, err == nil && reads
 }
 
-func refuseBody(r *http.Request) error {
+func (h *Routes) refuseBody(r *http.Request) error {
 	body, err := io.ReadAll(io.LimitReader(r.Body, contracts.JSONRequestMaxBytes))
 	if err != nil {
-		return apicode.Refuse(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one cannot be read: %v", err)
+		h.Kit.LogUnread(r, "the body of a plain rewrite", apicode.InvalidJSON, err)
+		return apicode.Refuse(apicode.InvalidJSON, "POST /asks/{id}/rewrites takes no body, and this one could not be read")
 	}
 	if body = bytes.TrimSpace(body); len(body) == 0 {
 		return nil
@@ -131,12 +132,8 @@ func refuseBody(r *http.Request) error {
 
 func jsonHeld(body []byte) string {
 	kind := jsontext.Value(body).Kind()
-	var members map[string]*any
-	var held any = &members
-	if kind != '{' {
-		held = new(any)
-	}
-	if json.Unmarshal(body, held) != nil {
+	var members map[string]json.RawMessage
+	if json.Unmarshal(body, new(any)) != nil || kind == '{' && json.Unmarshal(body, &members) != nil {
 		return "bytes that are not JSON"
 	}
 	switch kind {
