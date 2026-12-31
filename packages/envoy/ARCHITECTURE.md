@@ -1164,10 +1164,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A member of a stream's several copies whose Raft node does not run yet names itself as the leader, gives no time since when, and can hold less than the stream, so its answer is not the leader's (`answeredByLeader`).
   A server whose copy had a write error stays in the stream's group, knows no leader and answers at once, beside the leader, until it is restarted.
   A client takes the first answer to a request.
-  So a key list, the read of a listed key and the state that a listing of the private projects or a read of the webhook marks starts from are asked again where the first answer is not the leader's, for up to a second.
+  So a key list, the read of a listed key, the state that a listing of the private projects or a read of the webhook marks starts from, the stored header of the private projects' completion marker and each read of session mail's stores (`internal/catchup/stores`) are asked again where the first answer is not the leader's, for up to a second.
   A watcher's catch-up read, the identity of the CI copies stream, that of the known-session stream in a registration's answer and each page of `presence.ReadSession`'s key list follow the same rule.
   Once one read of a caller has used up its second, the caller's later reads take the first answer (`bus.LeaderAsks`).
   That reaches the leader from a client whose server is not nearer to the broken one than to the leader; from there, and from the broken server itself, the broken one answers first each time.
+  All calls of one replica of the read service share the questions for the state of a store, so there the stream remembers it and not the call: its next questions take the first answer until the leader has answered one.
   A shared read filter must not erase a role or session the caller already knows: the caller carries that identity to the single persistent-miss ERROR and count boundary.
   Identity belongs in the ERROR, never in metric labels; listener writer values remain bounded to `listener_session` and `listener_role`, and caller identity cannot change another service's configured writer.
 
@@ -1411,6 +1412,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Every Dispatch process, whatever its roles, writes `envoy_private_projects` with no lease, since a process that serves requests must compare the two stores before it serves them.
   A pass that needs a full comparison reads the keys before the database and writes or deletes each key only over the revision it read, or a first write over no delete that is newer than its list, so a slow pass undoes no newer key, and the next pass writes what another process's write kept it from writing.
   An unread project key can hold a private value or a public project's deletion marker, so an incomplete list stops every project write, restoration and completion-marker write.
+  A key that only another copy of the stream gave is whole, and the pass writes it again over its own revision: a deletion as a deletion, and a key that no switch explains with the bytes that it holds.
+  Otherwise each reader that asks the leader would go on failing there.
+  A key that somebody wrote by hand without a switch stands for the time at which NATS stored it, so it stays as it is until a switch explains it.
   The writer returns the error naming the unread keys and retries without inventing or replacing a privacy decision.
 
 - Three gates decide who gets a private record: an ordinary listener's relay by the session's entry, an edge listener's by its own admission, while that entry, without the projects that Dispatch refused, names the same ones, and a relay socket by the token that opened it.

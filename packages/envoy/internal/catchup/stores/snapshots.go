@@ -22,6 +22,7 @@ type storeSnapshots struct {
 	next     *snapshotFlight
 	running  bool
 	requests chan struct{}
+	asks     bus.LeaderAsks
 }
 
 type snapshotFlight struct {
@@ -185,7 +186,9 @@ const infoRequest = ".STREAM.INFO."
 
 func (s *Store) request(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
 	if !strings.Contains(subject, infoRequest) {
-		return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+		return s.asks.Request(ctx, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
+			return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+		})
 	}
 	return askInfo(ctx, func(question context.Context) (*nats.Msg, error) {
 		return s.requestInfo(question, subject, body)
@@ -213,13 +216,19 @@ func silent(err error, deadline time.Time) bool {
 func (s *Store) requestInfo(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
 	_, stream, _ := strings.Cut(subject, infoRequest)
 	s.places.snapshotMu.Lock()
-	requests := s.places.snapshotsFor(stream).requests
+	state := s.places.snapshotsFor(stream)
 	s.places.snapshotMu.Unlock()
-	select {
-	case requests <- struct{}{}:
-		defer func() { <-requests }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	reply, err := state.asks.Request(ctx, "STREAM.INFO", func(ctx context.Context) (*nats.Msg, error) {
+		select {
+		case state.requests <- struct{}{}:
+			defer func() { <-state.requests }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+	})
+	if err == nil {
+		state.asks.LeaderAnswered()
 	}
-	return bus.RequestConfirmedOnConn(ctx, s.conn, subject, body)
+	return reply, err
 }
