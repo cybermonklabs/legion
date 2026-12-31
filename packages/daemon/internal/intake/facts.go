@@ -1574,7 +1574,7 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		if err := recordStreamPosition(ctx, tx); err != nil {
 			return err
 		}
-		if !factApplies(fact, firstSeen) {
+		if false && !factApplies(fact, firstSeen) {
 			result = Result{Duplicate: true}
 			return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
 		}

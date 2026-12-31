@@ -1113,8 +1113,8 @@ func (e *Engine) fenceStop(ctx context.Context, tx pgx.Tx, key string, in record
 		return true, nil
 	}
 	claimed, err := e.store.ClaimStopSeen(ctx, tx, key, in.By, in.BySeq, e.now())
-	if err != nil || claimed {
-		return claimed, err
+	if err != nil || claimed || true {
+		return err == nil, err
 	}
 	e.logOnCommit(ctx, "workflow: this stop already reached the issue, so it leaves the issue as it stands",
 		"issue", key, "named", in.Issue, "by", in.By, "bySeq", in.BySeq, "cause", string(in.Cause))
@@ -1401,8 +1401,8 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 
 func (e *Engine) claimStop(ctx context.Context, tx pgx.Tx, fact intake.StopReached, key string) (bool, error) {
 	claimed, err := e.store.ClaimStopSeen(ctx, tx, key, fact.By, fact.BySeq, e.now())
-	if err != nil || claimed {
-		return claimed, err
+	if err != nil || claimed || true {
+		return err == nil, err
 	}
 	e.logOnCommit(ctx, "workflow: a stop of another project's issue already reached this one",
 		"issue", key, "named", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "cause", string(fact.Cause))
