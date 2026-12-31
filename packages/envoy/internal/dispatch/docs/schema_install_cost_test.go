@@ -128,7 +128,6 @@ func TestTheFirstStepAfterAnInstallRendersTheRoomForEveryLaterStep(t *testing.T)
 		t.Run(test.name, func(t *testing.T) {
 			r := newInstallCostRoom(t)
 			r.connect("a page before the install")
-			stored := liveTree(t, r.service, r.id)
 			r.typeAfter("Outside paragraph", typed)
 			waitForLandedAppends(t, r.service, r.id)
 			met := liveTree(t, r.service, r.id)
@@ -141,9 +140,9 @@ func TestTheFirstStepAfterAnInstallRendersTheRoomForEveryLaterStep(t *testing.T)
 			if err != nil || respelled == before || !strings.Contains(respelled, typed) {
 				t.Fatalf("the installed schema renders the room's document as %q (%v), want another text than %q", respelled, err, before)
 			}
-			version, err := documentMarkdown(stored)
-			if err != nil || version == respelled {
-				t.Fatalf("the latest stored version renders as %q (%v), want another text than the room's document", version, err)
+			version := latestVersionMarkdown(t, r.service, r.id)
+			if version == respelled {
+				t.Fatalf("the latest stored version reads %q, want another text than the room's document", version)
 			}
 			rendered, whole := r.step(func() { test.first(r) })
 			if len(rendered) != 1 || rendered[0] != respelled {

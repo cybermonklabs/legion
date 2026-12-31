@@ -18,9 +18,6 @@ func narrowedProbes() []narrowedProbe {
 	code := func(value string) *Node {
 		return inline(&Node{Type: "text", Text: value, Marks: []Mark{{Type: "inlineCode"}}})
 	}
-	link := func(value string) *Node {
-		return inline(&Node{Type: "text", Text: "link", Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com"), Title: Some(value)}}}}})
-	}
 	language := func(value string) *Node {
 		return &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Some(value)}}, Children: []*Node{{Type: "text", Text: "x := 1"}}}
 	}
@@ -31,8 +28,6 @@ func narrowedProbes() []narrowedProbe {
 		{"mid-line closed comment", inline(spliceHTML("<!-- c -->")), false},
 		{"multiline HTML attribute", inline(spliceHTML("<span title=\"a\nb\">")), false},
 		{"code span across lines", code("a\nb"), false},
-		{"link title across lines", link("a\nb"), false},
-		{"link title fence character", link("~note"), false},
 		{"code language fence character", language("~x"), false},
 		{"code language contained later fence", language("`\n~~~"), false},
 		{"unclosed inline comment", inline(spliceHTML("<!--")), true},
@@ -44,7 +39,6 @@ func narrowedProbes() []narrowedProbe {
 		{"code span fence opener", code("a\n~~~\nb"), true},
 		{"code span bullet", code("a\n- one"), true},
 		{"code span blank line", code("a\n\nb"), true},
-		{"link title fence opener", link("a\n~~~\nb"), true},
 	}
 }
 
@@ -124,11 +118,9 @@ func TestSpliceDeclinesUnclosedFirstFrontMatterAndFoldedSourceLabels(t *testing.
 			t.Errorf("unclosed first front matter %q spliced", value)
 		}
 	}
-	for _, labels := range [][]string{{"&sect;", "&ſect;"}, {"&ſect;", "&sect;"}} {
-		definition := func(label string) *Node {
-			return &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "[^"}, {Type: "text", Text: label, Marks: []Mark{{Type: "inlineCode"}}}, {Type: "text", Text: "]: note"}}}
-		}
-		doc := blocksAlone([]*Node{{Type: "blockquote", Children: []*Node{definition(labels[0]), definition(labels[1])}}, paragraph("last")})
+	for _, labels := range [][]string{{"sect", "ſect"}, {"ſect", "sect"}} {
+		definitions := []*Node{footnoteDefinition(labels[0], paragraph("note")), footnoteDefinition(labels[1], paragraph("note"))}
+		doc := blocksAlone([]*Node{{Type: "blockquote", Children: definitions}, paragraph("last")})
 		markdown, offsets, layout, err := RenderWithLayout(doc)
 		if err != nil {
 			t.Fatal(err)

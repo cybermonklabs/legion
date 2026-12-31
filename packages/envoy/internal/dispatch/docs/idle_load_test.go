@@ -611,7 +611,7 @@ func TestAWriteThatDropsItsImageLinksSaysThatItStillComputes(t *testing.T) {
 		dropping, steps int
 		run             func(t *testing.T, service *Service, artifactID string) func(ctx context.Context) error
 	}{
-		{"an edit", linked + "Before.\n", 5, 8, func(_ *testing.T, service *Service, artifactID string) func(ctx context.Context) error {
+		{"an edit", linked + "Before.\n", 5, 9, func(_ *testing.T, service *Service, artifactID string) func(ctx context.Context) error {
 			return func(ctx context.Context) error {
 				_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "insert", After: "end", Markdown: prose}}, alice, nil)
 				return err

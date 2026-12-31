@@ -746,9 +746,10 @@ func bridgesMinutes(element Element) bool {
 // element this build's manifest does not declare counts for nothing either, and a nil doc is 0. An
 // attribute that a typed block lacks and the writer gives its default counts, since the text names it.
 func DocumentSince(doc *Node) int {
-	held := elementsSince(doc, func(element Element) bool { return element.Kind != NodeAttributeElement })
-	return max(held, active.Load().writtenDefaultsSince(doc))
+	return max(elementsSince(doc, raisesDeclaredVersion), active.Load().writtenDefaultsSince(doc))
 }
+
+func raisesDeclaredVersion(element Element) bool { return element.Kind != NodeAttributeElement }
 
 func (m *compiledManifest) writtenDefaultsSince(doc *Node) int {
 	highest := 0

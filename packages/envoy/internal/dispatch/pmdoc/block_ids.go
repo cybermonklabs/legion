@@ -67,6 +67,16 @@ func EnsureBlockIDs(tree *Node) bool {
 	return ensureBlockIDs(tree, mintBlockID) > 0
 }
 
+// WithBlockIDs answers tree with each missing or repeated block id minted on a copy of its node,
+// since another tree can share tree's own nodes.
+func WithBlockIDs(tree *Node) *Node {
+	if tree == nil {
+		return nil
+	}
+	repaired, _ := stampBlockIDsCopy(tree, blockIDSet{}, mintBlockID)
+	return repaired
+}
+
 func RepeatedBlockID(live, next, named *Node) error {
 	held := blockIDCounts(live)
 	written := blockIDCounts(next)

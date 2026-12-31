@@ -582,10 +582,15 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 	}
 	if fork != nil {
 		write := joinedLiveWrite(ctx, artifactID)
-		if rendering, reused := s.reuseRendering(write, "docTree"); reused && rendering.tree != nil {
+		rendering, reused := s.reuseRendering(write, "docTree")
+		if !reused {
+			valid, err := s.readForkTree(ctx, write)
+			return valid.Node(), err
+		}
+		if rendering.tree != nil {
 			return rendering.tree, nil
 		}
-		valid, err := s.readForkTree(ctx, write)
+		valid, err := s.readRenderedTree(ctx, write)
 		return valid.Node(), err
 	}
 	stored, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)

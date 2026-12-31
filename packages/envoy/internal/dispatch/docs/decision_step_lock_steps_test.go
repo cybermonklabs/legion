@@ -83,6 +83,14 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			issueOwnerStep(&issue),
 			versionFence(decisionsFence, &decisions),
 			fenced(docsStep{
+				name: "the decisions document's version state", order: docsProjectionStep,
+				hold: gatedDocsWrites(r, "insert", "document_version_states", func() string {
+					return "new.artifact_id = " + docsLiteral(decisions) + "::uuid"
+				}),
+				at:    versionStateStatement,
+				takes: []docsTableLock{{"document_version_totals", docsRowExclusiveMode}, {"document_version_states", docsRowExclusiveMode}},
+			}, decisionsFence),
+			fenced(docsStep{
 				name: "the decisions document's block nodes", order: docsNodeStep,
 				hold: holdDocsTableWrites(r, "graph_nodes"), at: docsNodeStatement,
 				takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
@@ -160,6 +168,14 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 				at:    docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			}, specEvent), specFence),
+			fenced(docsStep{
+				name: "the spec's version state", order: docsProjectionStep,
+				hold: gatedDocsWrites(r, "insert", "document_version_states", func() string {
+					return "new.artifact_id = " + docsLiteral(spec) + "::uuid"
+				}),
+				at:    versionStateStatement,
+				takes: []docsTableLock{{"document_version_totals", docsRowExclusiveMode}, {"document_version_states", docsRowExclusiveMode}},
+			}, specFence),
 			caused(docsStep{
 				name: "the keeper's node, the move and the Keep", order: docsNodeStep,
 				hold: holdDocsNewNode, at: "with graph_nodes_written as (",
@@ -270,6 +286,8 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 		},
 	}
 }
+
+const versionStateStatement = "with totals as ( insert into document_version_totals ("
 
 const excerptRecordStatement = "with e(kind, id, block_id, text) as ( select s.kind, s.id, case when not s.cleared then s.block_id end,"
 

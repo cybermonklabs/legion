@@ -114,7 +114,7 @@ func (l *Layout) measuredBlockAt(block *Node, own string, index int, labels Foot
 	manifest := l.Schema().manifest
 	if manifest != nil {
 		manifest.eachElement([]*Node{block}, func(element Element) bool {
-			if version, held := manifest.versions[element]; held {
+			if version, held := manifest.versions[element]; held && raisesDeclaredVersion(element) {
 				out.since = max(out.since, int32(version.Since))
 			}
 			if manifest.uncreatable[element] && !slices.Contains(out.uncreatable, element) {
@@ -122,6 +122,7 @@ func (l *Layout) measuredBlockAt(block *Node, own string, index int, labels Foot
 			}
 			return true
 		})
+		out.since = max(out.since, int32(manifest.writtenDefaultsSince(block)))
 	}
 	slices.SortFunc(out.uncreatable, func(left, right Element) int {
 		return cmp.Or(cmp.Compare(left.Kind, right.Kind), cmp.Compare(left.Block, right.Block), cmp.Compare(left.Attribute, right.Attribute), cmp.Compare(left.Name, right.Name))

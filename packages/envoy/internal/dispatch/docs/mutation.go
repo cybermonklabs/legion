@@ -311,7 +311,9 @@ func (s *Service) runLiveOperationBatch(ctx context.Context, op *liveOperation, 
 			return err
 		})
 		if opts.outside != nil {
-			err = opts.outside(err)
+			if err = opts.outside(err); err != nil {
+				op.updates, op.authored = nil, op.loss
+			}
 		}
 		if err != nil {
 			return writtenOperation{}, s.qualifyPlacementRetries(ctx, op.tx, op.write.artifactID, opts.refuse.retryBefore, opts.refuse, actor, func() (string, error) {
@@ -2402,6 +2404,9 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	write := joinedLiveWrite(ctx, artifactID)
 	fragment := txn.GetXmlFragment(fragmentName)
 	layout, markdown := heldBatchLayout(write)
+	if !whole {
+		s.renderPaths.countBatchStart(write, layout)
+	}
 	sparse, err := s.newSparseBatch(write, txn, fragment, pmdoc.ServedSchema(), layout, markdown, precondition != nil)
 	if err != nil {
 		return writtenOperation{}, err
@@ -2434,7 +2439,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	if err != nil {
 		return writtenOperation{}, err
 	}
-	if repaired && sparse.layout != nil {
+	if repaired && (sparse.layout.BlocksMeasured() || sparse.layout.HoldsDocumentTotals()) {
 		sparse.layout, err = sparse.layout.WithStampedStoredIDs(sparse.markdown, sparse.doc, sparse.census.RepairBlocks())
 		if err != nil {
 			return writtenOperation{}, err
@@ -2937,13 +2942,9 @@ func (s *Service) storableSparseRendering(ctx context.Context, tx pgx.Tx, room s
 	if len(wanted) == 0 {
 		return rendered, nil
 	}
-	doc, err := s.operationDocument(ctx, write)
-	if err != nil {
-		return renderedTree{}, err
-	}
 	changed := map[int]*pmdoc.Node{}
 	var token string
-	_, _, _, err = s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
+	err = s.readRendered(ctx, write, func(txn *crdt.Transaction) error {
 		fragment := txn.GetXmlFragment(fragmentName)
 		finder := pmdoc.NewLiveFinder(txn, fragment)
 		tops := map[int]struct{}{}
@@ -3025,7 +3026,7 @@ func (s *Service) storableSparseRendering(ctx context.Context, tx pgx.Tx, room s
 		return block, nil
 	})
 	if !ok {
-		valid, err := s.readForkTree(ctx, write)
+		valid, err := s.readRenderedTree(ctx, write)
 		if err != nil {
 			return renderedTree{}, err
 		}
@@ -3369,7 +3370,7 @@ func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered 
 				if write == nil {
 					return stagedVersion{}, err
 				}
-				valid, readErr := s.readForkTree(ctx, write)
+				valid, readErr := s.readRenderedTree(ctx, write)
 				if readErr != nil {
 					return stagedVersion{}, readErr
 				}

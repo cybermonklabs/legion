@@ -1,6 +1,9 @@
 package pmdoc
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 const (
 	verbatimTextCause = "verbatim text"
@@ -85,25 +88,12 @@ func writersOfTextAsItStands(node *Node, firstBlock bool) verbatimWriters {
 		if breaksOrOpensAFence(attrsOf[CodeBlockAttrs](node.Attrs.Core).Language.Value()) {
 			held |= writesAttribute
 		}
-	case "image":
-		if breaksOrOpensAFence(attrsOf[ImageAttrs](node.Attrs.Core).Title.Value()) {
-			held |= writesAttribute
-		}
 	}
 	if rendersAMarkTwice(node.Marks) {
 		held |= writesMarkTwice
 	}
-	for _, mark := range node.Marks {
-		switch mark.Type {
-		case "link":
-			if breaksOrOpensAFence(attrsOf[LinkAttrs](mark.Attrs.Core).Title.Value()) {
-				held |= writesAttribute
-			}
-		case "inlineCode":
-			if strings.Contains(node.Text, "\n") {
-				held |= writesCodeSpan
-			}
-		}
+	if strings.Contains(node.Text, "\n") && slices.ContainsFunc(node.Marks, func(mark Mark) bool { return mark.Type == "inlineCode" }) {
+		held |= writesCodeSpan
 	}
 	return held
 }

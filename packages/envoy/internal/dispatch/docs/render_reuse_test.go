@@ -405,7 +405,7 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 	if err != nil {
 		t.Fatalf("render the fork the operation left: %v", err)
 	}
-	if write.tree == nil || write.markdown != *after {
+	if write.tree == nil && write.document == nil || write.markdown != *after {
 		t.Errorf("the write's rendering (%d bytes) is not the fork's (%d bytes)", len(write.markdown), len(*after))
 	}
 	sh.ops = append(sh.ops, shadowOp{changed: before.err != nil || before.markdown != *after})
