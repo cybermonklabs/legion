@@ -7,9 +7,10 @@ body: |-
   A close or catch-up broadcast affects only the room instance that started
   the work, not a replacement. A socket can retry if its room is closing.
   The daemon, Envoy, infrastructure and tools modules use ygo
-  `v1.55.1-legion.35`, which provides those room-instance operations. It
-  replaces the `v1.55.1-legion.33` pin and contains every member of that
-  release, including the room log that records no base.
+  `v1.55.1-legion.38`, which provides those room-instance operations. It
+  replaces the `v1.55.1-legion.36` pin and holds the changes of every release
+  from `v1.55.1-legion.33` to `v1.55.1-legion.37`, including the room log
+  that records no base.
 time: 2026-12-29T14:06:14Z
 custom:
     Issue: INFRA-9179
