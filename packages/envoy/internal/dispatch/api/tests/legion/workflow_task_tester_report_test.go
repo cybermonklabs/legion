@@ -211,6 +211,111 @@ func TestRecordedCheckPublishesAtTheBoundPullFreeTesterRevision(t *testing.T) {
 	f.RequireStoredDecision(t, receipt.ID, "pass")
 }
 
+func TestTaskTestersSeparateRevisionAndPullChecksAtTheSameHead(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}},
+		map[string]any{"id": "pull-test", "role": "tester"})
+	const head, branch = apitest.TaskWorkflowHead, "unrelated"
+	apitest.SeedExec(t, f.Database, "record the unrelated pull's scope",
+		`update pull_request_heads set head_ref = $3 where issue_key = $1 and number = $2`, f.Issue.Key, apitest.SettlementPull, branch)
+	testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
+		apitest.CheckStatesBlock("revision-proof", apitest.CiCheckOrdinary, "Exercise the revision-only work.")+"\n"+
+			apitest.CheckStatesBlock("pull-proof", apitest.CiCheckOrdinary+` branches="`+branch+`"`, "Exercise the unrelated pull."))
+	work := f.Take(t, "work", f.Team)
+	producer := f.Worker(t, "session-revision-producer")
+	f.ReportFor(t, work, f.ConfirmRevision(t, work, producer, head), producer,
+		report.Facts{Summary: "Produced work without a pull request", Commit: head, Body: "{}"})
+	test := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-revision-tester")
+	binding := f.ConfirmRevision(t, test, tester, head)
+	pullTest := f.Take(t, "pull-test", f.Team)
+	pullTester := f.Worker(t, "session-unrelated-pull-tester")
+	pullBinding := f.ConfirmAt(t, pullTest, pullTester, head)
+	before := f.Workflow(t)
+	source := apitest.TaskAttemptIn(t, before, work)
+	target := apitest.TaskAttemptIn(t, before, test)
+	if source.Report == nil || source.Report.Commit != head || workflowstore.ResultPullRequest(&source) != nil ||
+		!slices.Equal(target.Inputs, []workflowstore.AttemptInput{{Attempt: work, Attests: true}}) {
+		t.Fatalf("tester does not attest the exact work at %s without a pull request: tester %+v, work %+v", head, target, source)
+	}
+	for attempt, want := range map[string]int{test: 0, pullTest: apitest.SettlementPull} {
+		held := apitest.TaskAttemptIn(t, before, attempt)
+		if launch := held.LatestLaunch(); launch == nil || launch.Placement == nil ||
+			launch.Placement.Repository != apitest.SettlementRepo || launch.Placement.Revision != head || launch.Placement.PullRequest != want {
+			t.Fatalf("tester %s has the wrong binding for pull %d at %s: %+v", attempt, want, head, launch)
+		}
+	}
+
+	record := func(check string) string {
+		t.Helper()
+		response := apitest.WantStatus(t, "record "+check+" at the shared revision",
+			apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+f.Issue.Key+"/results",
+				map[string]string{"check": check, "commit": head, "verdict": "pass", "surface": "cli", "run": "exercise " + check,
+					"observed": "The measured work passed.", "negative_control": "Break the measured work and the check fails."}, "alice"), http.StatusCreated)
+		return apitest.DecodeBody[apitest.RecordedResult](t, response).Result.ID
+	}
+	settle := func(revisionState, pullState string) {
+		t.Helper()
+		if _, err := delivery.CheckStatesSettlerSettleRoundForTest(f.Settler, t.Context(), f.Issue.Key); err != nil {
+			t.Fatal(err)
+		}
+		view := f.Workflow(t)
+		if len(view.Checks) != 1 || !view.Checks[0].Current || view.Checks[0].Serial <= 0 ||
+			view.Checks[0].Repository != apitest.SettlementRepo || view.Checks[0].Head != head {
+			t.Fatalf("want a current check set at the shared revision %s, got %+v", head, view.Checks)
+		}
+		states := map[string]string{}
+		for _, check := range view.Checks[0].Checks {
+			if check.Cursor <= 0 {
+				t.Fatalf("check %s has no published state: %+v", check.ID, check)
+			}
+			states[check.ID] = check.State
+		}
+		if len(states) != 2 || states["revision-proof"] != revisionState || states["pull-proof"] != pullState {
+			t.Errorf("settled checks at %s = %v, want revision-proof %s and pull-proof %s", head, states, revisionState, pullState)
+		}
+		var scope *workflowstore.PublishedPullChecks
+		if err := f.Database.Pool.QueryRow(t.Context(), `select pull_checks from check_state_sets
+			where issue_key = $1 and repo = $2 and head_sha = $3`, f.Issue.Key, apitest.SettlementRepo, head).Scan(&scope); err != nil {
+			t.Fatal(err)
+		}
+		if scope == nil || scope.EventSeq <= 0 || !reflect.DeepEqual(scope.Pulls, []workflowstore.PullCheckScope{{
+			Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Branch: branch, Checks: []string{"pull-proof"},
+		}}) {
+			t.Fatalf("settlement did not publish exactly pull-proof for the unrelated pull: %+v", scope)
+		}
+	}
+	requireStanding := func(receipt report.Receipt, want report.TaskDecision) {
+		t.Helper()
+		got := apitest.TaskAttemptIn(t, f.Workflow(t), receipt.Run)
+		if got.Report == nil || got.Report.ID != receipt.ID || got.Report.Commit != head ||
+			got.Decision != want || got.PassStands != (want == report.TaskPass) {
+			t.Errorf("receipt %s at %s has decision %q and pass standing %t, want decision %q: %+v",
+				receipt.ID, head, got.Decision, got.PassStands, want, got.Report)
+		}
+	}
+
+	pullProof := record("pull-proof")
+	settle("no", "yes")
+	revisionReceipt := f.ReportFor(t, test, binding, tester,
+		report.Facts{Summary: "Tested the revision-only work", Commit: head, Verdict: "pass", Body: "{}"})
+	pullReceipt := f.ReportFor(t, pullTest, pullBinding, pullTester,
+		report.Facts{Summary: "Tested the unrelated pull", Commit: head, Verdict: "pass", Body: "{}"})
+	requireStanding(revisionReceipt, report.TaskWaiting)
+	requireStanding(pullReceipt, report.TaskPass)
+	f.RequireStoredDecision(t, pullReceipt.ID, "pass")
+
+	apitest.WantStatus(t, "retract the unrelated pull's check result",
+		apitest.DispatchRequest(t, f.Handler, http.MethodPut, "/api/v2/results/"+pullProof+"/state",
+			map[string]string{"state": "retracted", "reason": "The pull measurement used the wrong test input."}, "alice"), http.StatusOK)
+	record("revision-proof")
+	settle("yes", "no")
+	requireStanding(revisionReceipt, report.TaskPass)
+	requireStanding(pullReceipt, report.TaskWaiting)
+	f.RequireStoredDecision(t, revisionReceipt.ID, "pass")
+}
+
 func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer"},

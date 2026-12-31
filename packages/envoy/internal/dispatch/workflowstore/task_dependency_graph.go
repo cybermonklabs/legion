@@ -322,23 +322,48 @@ func taskPrerequisites(plan *Plan, task PlanTask) []DependencyNode {
 	return inputs
 }
 
-// JoinedAttestationTask finds the first candidate whose needs reach every attested target.
-func (g *DependencyGraph) JoinedAttestationTask(ctx context.Context, plan *Plan, candidates, inputs []string) (string, error) {
-	for _, id := range candidates {
+// JoinedAttestationTask finds the producer that can join the plan's attested tasks.
+func (g *DependencyGraph) JoinedAttestationTask(ctx context.Context, plan *Plan, attested, needed []string) (string, error) {
+	return selectAttestationJoin(attested, needed, func(id string) (map[string]bool, error) {
 		start := plan.taskByID(id)
-		if start == nil {
-			continue
+		if start == nil || !start.ProducesWork() {
+			return nil, nil
 		}
 		seen := make(map[DependencyNode]bool)
 		if err := g.visitAttestationNeeds(ctx, plan, plan, *start, seen); err != nil {
-			return "", err
+			return nil, err
 		}
-		if !slices.ContainsFunc(inputs, func(input string) bool {
-			task := plan.taskByID(input)
-			return task == nil || !seen[taskMilestone(plan.Issue, *task, TaskResult)]
-		}) {
-			return id, nil
+		reached := make(map[string]bool, len(seen))
+		for _, task := range plan.Tasks {
+			if seen[taskMilestone(plan.Issue, task, TaskResult)] {
+				reached[task.ID] = true
+			}
 		}
+		return reached, nil
+	})
+}
+
+func selectAttestationJoin(attested, needed []string, reach func(string) (map[string]bool, error)) (string, error) {
+	for _, group := range [][]string{attested, needed} {
+		covering := make(map[string]map[string]bool)
+		for _, candidate := range group {
+			reached, err := reach(candidate)
+			if err != nil {
+				return "", err
+			}
+			if !slices.ContainsFunc(attested, func(input string) bool { return !reached[input] }) {
+				covering[candidate] = reached
+			}
+		}
+		if len(covering) == 0 {
+			continue
+		}
+		for candidate, reached := range covering {
+			if !slices.ContainsFunc(slices.Collect(maps.Keys(covering)), func(other string) bool { return !reached[other] }) {
+				return candidate, nil
+			}
+		}
+		return "", nil
 	}
 	return "", nil
 }

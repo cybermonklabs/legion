@@ -3,7 +3,6 @@ package workflowstore
 import (
 	"context"
 	"errors"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,13 +77,14 @@ func (w *TaskWorkflow) ResolveAttestationJoins(ctx context.Context, q store.Quer
 	if !w.Plan.TaskForm() {
 		return nil
 	}
-	graph := NewDependencyGraph(q, nil)
+	reader := attestationAttempts{q: q, workflows: map[string]*TaskWorkflow{w.Issue: w}}
 	for i := range w.Attempts {
 		check := &w.Attempts[i]
 		if !check.Current || check.Report != nil {
 			continue
 		}
-		input, _, err := w.joinedAttestationInput(ctx, graph, check)
+		repo := w.attestationRepository(check.Definition.Repository)
+		input, _, err := w.joinedAttestationInput(ctx, &reader, check, repo)
 		if err != nil {
 			return err
 		}
@@ -96,47 +96,55 @@ func (w *TaskWorkflow) ResolveAttestationJoins(ctx context.Context, q store.Quer
 }
 
 // JoinedAttestationInput finds the report that supplies the exact checkout for an unassigned check.
-func (w *TaskWorkflow) JoinedAttestationInput(ctx context.Context, q store.Queryer, check *TaskAttempt) (*TaskAttempt, []string, error) {
-	return w.joinedAttestationInput(ctx, NewDependencyGraph(q, nil), check)
+func (w *TaskWorkflow) JoinedAttestationInput(ctx context.Context, q store.Queryer, check *TaskAttempt, repository string) (*TaskAttempt, []string, error) {
+	reader := attestationAttempts{q: q, workflows: map[string]*TaskWorkflow{w.Issue: w}}
+	return w.joinedAttestationInput(ctx, &reader, check, repository)
 }
 
-func (w *TaskWorkflow) joinedAttestationInput(ctx context.Context, graph *DependencyGraph, check *TaskAttempt) (*TaskAttempt, []string, error) {
+func (w *TaskWorkflow) joinedAttestationInput(ctx context.Context, reader *attestationAttempts, check *TaskAttempt, repository string) (*TaskAttempt, []string, error) {
 	definition := PlanTask(check.Definition)
-	if !w.Plan.TaskForm() || definition.PullRequest != 0 || len(check.Inputs) < 2 ||
-		!definition.Testing() && !definition.ReviewsWork() {
+	if !w.Plan.TaskForm() || repository == "" || definition.PullRequest != 0 ||
+		len(definition.Attests) < 2 || !definition.Testing() && !definition.ReviewsWork() {
 		return nil, nil, nil
 	}
-	repository := w.attestationRepository(definition.Repository)
-	if repository == "" {
-		return nil, nil, nil
-	}
-	inputs := make(map[string]*TaskAttempt)
-	var ids []string
+	var attested, needed, names []string
+	commits := make(map[string]bool)
 	for _, edge := range check.Inputs {
 		input := w.Attempt(edge.Attempt)
-		if input == nil || input.Report == nil || input.Report.Commit == "" ||
-			!strings.EqualFold(repository, w.attestationReportRepository(input)) {
+		if input == nil || !PlanTask(input.Definition).ProducesWork() || reportLaunch(input, repository) == nil ||
+			input.Report.Commit == "" {
 			continue
 		}
-		if task := w.Plan.TaskByKey(input.TaskKey); task != nil {
-			inputs[task.ID] = input
-			if edge.Attests {
-				ids = append(ids, task.ID)
-			}
+		if edge.Attests {
+			attested = append(attested, input.ID)
+			commits[strings.ToLower(input.Report.Commit)] = true
+			names = append(names, input.Definition.ID)
+		} else {
+			needed = append(needed, input.ID)
 		}
 	}
-	if len(ids) == 0 {
+	if len(commits) < 2 {
 		return nil, nil, nil
 	}
-	id, err := graph.JoinedAttestationTask(ctx, w.Plan, slices.Sorted(maps.Keys(inputs)), ids)
+	join, err := selectAttestationJoin(attested, needed, func(id string) (map[string]bool, error) {
+		attempt := w.Attempt(id)
+		task := w.Plan.TaskByKey(attempt.TaskKey)
+		if task == nil || !task.ProducesWork() || !w.localInputsMatchPlan(attempt, *task) ||
+			!slices.Equal(task.QualifiedNeeds, attempt.Definition.QualifiedNeeds) {
+			return nil, nil
+		}
+		reached := make(map[string]bool)
+		err := reader.visitNeeds(ctx, w.Issue, w, attempt, make(map[[2]string]bool), reached)
+		return reached, err
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	if input := inputs[id]; input != nil {
-		return input, nil, nil
+	if join != "" {
+		return w.Attempt(join), nil, nil
 	}
-	slices.Sort(ids)
-	return nil, ids, nil
+	slices.Sort(names)
+	return nil, names, nil
 }
 
 func (w *TaskWorkflow) attestationRepository(repository string) string {
@@ -146,16 +154,69 @@ func (w *TaskWorkflow) attestationRepository(repository string) string {
 	return repository
 }
 
-func (w *TaskWorkflow) attestationReportRepository(input *TaskAttempt) string {
-	if pull := input.Report.PullRequest; pull != nil && pull.Repository != "" {
-		return pull.Repository
+type attestationAttempts struct {
+	q         store.Queryer
+	workflows map[string]*TaskWorkflow
+}
+
+func (r *attestationAttempts) workflow(ctx context.Context, issue string) (*TaskWorkflow, error) {
+	if workflow, read := r.workflows[issue]; read {
+		return workflow, nil
 	}
-	for _, launch := range input.Launches {
-		if uint64(launch.Number) == input.Report.Launch && launch.Placement != nil {
-			return launch.Placement.Repository
+	workflow, err := readTaskWorkflowFacts(ctx, r.q, issue)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	r.workflows[issue] = workflow
+	return workflow, nil
+}
+
+func (r *attestationAttempts) visitNeeds(ctx context.Context, root string, workflow *TaskWorkflow, attempt *TaskAttempt,
+	seen map[[2]string]bool, reached map[string]bool) error {
+	key := [2]string{workflow.Issue, attempt.ID}
+	if seen[key] {
+		return nil
+	}
+	seen[key] = true
+	if workflow.Issue == root {
+		reached[attempt.ID] = true
+	}
+	task := PlanTask(attempt.Definition)
+	for _, edge := range attempt.Inputs {
+		input := workflow.Attempt(edge.Attempt)
+		if input == nil {
+			continue
+		}
+		if edge.Attests && !slices.Contains(taskNeeds(task), input.Definition.ID) &&
+			!slices.ContainsFunc(task.QualifiedNeeds, func(need TaskNeed) bool {
+				return need.Issue == workflow.Issue && need.TaskKey == input.TaskKey
+			}) {
+			continue
+		}
+		if err := r.visitNeeds(ctx, root, workflow, input, seen, reached); err != nil {
+			return err
 		}
 	}
-	return w.attestationRepository(input.Definition.Repository)
+	for _, dependency := range attempt.Definition.DependencyInputs {
+		if dependency.Attempt == "" || dependency.Issue == workflow.Issue ||
+			!slices.ContainsFunc(task.QualifiedNeeds, func(need TaskNeed) bool {
+				return need.Issue == dependency.Issue && need.TaskKey != "" && need.TaskKey == dependency.TaskKey
+			}) {
+			continue
+		}
+		other, err := r.workflow(ctx, dependency.Issue)
+		if err != nil {
+			return err
+		}
+		if other != nil {
+			if input := other.Attempt(dependency.Attempt); input != nil {
+				if err := r.visitNeeds(ctx, root, other, input, seen, reached); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 type dependencyVisibilityKey struct{}
