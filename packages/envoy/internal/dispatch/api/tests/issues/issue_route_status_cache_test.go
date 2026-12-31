@@ -362,7 +362,7 @@ func TestAnAskListAnswersNoKeptRouteThatExpiredWhileItHeldItsSnapshot(t *testing
 				handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: testserver.RosterListenerURL(t, roster), Clock: clocktest.Held(), Tracer: snapshot})
 				served.Rosters.Ttl = apitest.PastTheRun
 				testserver.OpenAskAs(t, handler, apitest.RoutedIssueKey(t, handler, "session:s1"), "s1", "Routed question?")
-				apitest.RoundTripSeedRead[json.RawMessage](t, handler, "/api/v1/agents")
+				apitest.RoundTripSeedRead[json.RawMessage](t, handler, "/api/v2/agents")
 				testserver.ExpireStoredRoster(t, served)
 				refresher := handler
 				if kept.byAnother {
@@ -370,7 +370,7 @@ func TestAnAskListAnswersNoKeptRouteThatExpiredWhileItHeldItsSnapshot(t *testing
 				}
 				before := roster.Lookups.Load()
 				snapshot.Act = func() {
-					apitest.RoundTripSeedRead[json.RawMessage](t, refresher, "/api/v1/agents")
+					apitest.RoundTripSeedRead[json.RawMessage](t, refresher, "/api/v2/agents")
 					roster.End("s1")
 					if kept.expires {
 						testserver.ExpireStoredRoster(t, served)
@@ -729,7 +729,7 @@ func TestAnEarlyFetchWhoseListenerFailsStoresNoSilenceWhileTheAnswerIsFresh(t *t
 	}
 
 	testserver.ExpireStoredRoster(t, served)
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents", nil, "alice")
 	body := response.Body.String()
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) ||
 		strings.Contains(body, "GET /v1/sessions") {
@@ -821,7 +821,7 @@ func TestAnEarlyFetchThatFailsAfterTheAnswerExpiredStoresNoSilence(t *testing.T)
 			failing.Store(true)
 			testserver.ExpireStoredRoster(t, served)
 			for _, when := range []string{"once the recovered answer expired", "inside the silence window that list stored"} {
-				response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+				response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents", nil, "alice")
 				if body := response.Body.String(); response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"`+row.code+`"`) ||
 					(row.retryAfter != "" && response.Header().Get("Retry-After") != row.retryAfter) {
 					t.Fatalf("an agents list %s: status %d, Retry-After %q: %s, want 503 %s with Retry-After %q",
@@ -1101,11 +1101,11 @@ func requireRosterReadersWaiting(t *testing.T, served *api.ServerForTest, want i
 func requireWholeRoster(t *testing.T, response *httptest.ResponseRecorder, want string) {
 	t.Helper()
 	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/agents: status %d: %s", response.Code, response.Body.String())
+		t.Fatalf("GET /api/v2/agents: status %d: %s", response.Code, response.Body.String())
 	}
-	sessions := apitest.DecodeBody[[]envoy.Session](t, response)
+	sessions := apitest.DecodeBody[core.PageForTest[envoy.Session]](t, response).Items
 	if len(sessions) != 1 || sessions[0].SessionID != want {
-		t.Fatalf("GET /api/v1/agents lists %+v, want only %s", sessions, want)
+		t.Fatalf("GET /api/v2/agents lists %+v, want only %s", sessions, want)
 	}
 }
 
@@ -1118,7 +1118,7 @@ func TestAgentsReadsBeforeAndAfterTheListenerAnswerWaitForItsStorage(t *testing.
 	served.Rosters.Ttl = apitest.PastTheRun
 	seedStoredAnswer(t, served, -time.Second)
 	releaseStore := apitest.HoldLock(t, database, `select 1 from route_roster for update`)
-	early := startRosterRequest(t, handler, t.Context(), "/api/v1/agents")
+	early := startRosterRequest(t, handler, t.Context(), "/api/v2/agents")
 	apitest.AwaitCalls(t, calls, 1)
 	requireRosterReadersWaiting(t, served, 1, early)
 	state := make(chan rosterRead, 1)
@@ -1135,10 +1135,10 @@ func TestAgentsReadsBeforeAndAfterTheListenerAnswerWaitForItsStorage(t *testing.
 		waiting := apitest.LockWaiters(t, database)
 		return waiting, waiting == 1
 	})
-	late := startRosterRequest(t, handler, t.Context(), "/api/v1/agents")
+	late := startRosterRequest(t, handler, t.Context(), "/api/v2/agents")
 	cancelCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	canceled := startRosterRequest(t, handler, cancelCtx, "/api/v1/agents")
+	canceled := startRosterRequest(t, handler, cancelCtx, "/api/v2/agents")
 	requireRosterReadersWaiting(t, served, 3, early, late, canceled)
 	cancel()
 	response := testwait.Receive(t, "the canceled agents read", canceled)
@@ -1412,13 +1412,13 @@ func TestQueuedRosterAnswersShareOneStoreAndReadersFollowTheNewest(t *testing.T)
 			forgetBuiltRoster(served)
 			state("ses-2")
 			_, superseded := core.RosterCacheStorageForTest(&served.Rosters)
-			first := startRosterRequest(t, handler, t.Context(), "/api/v1/agents")
+			first := startRosterRequest(t, handler, t.Context(), "/api/v2/agents")
 			requireRosterReadersWaiting(t, served, 1, first)
 			for next := 3; next <= 6; next++ {
 				forgetBuiltRoster(served)
 				state(fmt.Sprintf("ses-%d", next))
 			}
-			second := startRosterRequest(t, handler, t.Context(), "/api/v1/agents")
+			second := startRosterRequest(t, handler, t.Context(), "/api/v2/agents")
 			if got := apitest.LockWaiters(t, database); got != 1 {
 				t.Fatalf("%d roster stores hold PostgreSQL connections, want only 1", got)
 			}

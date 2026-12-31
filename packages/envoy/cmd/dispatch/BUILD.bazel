@@ -190,6 +190,7 @@ go_library(
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/access",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/delivery",
@@ -507,6 +508,7 @@ _DISPATCH_TEST_PARTS = [
         cases = [
             "TestAProcessReportsASilentNATSCutWithinSeconds",
             "TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce",
+            "TestFreezeWarmWaitsForBlockIndexAndWindowDebt",
             "TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass",
             "TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID",
             "TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
@@ -586,6 +588,7 @@ _DISPATCH_TEST_PARTS = [
     dict(
         args = ["-test.parallel=2"],
         cases = [
+            "TestAProcessStartedWhileNATSIsDownServesAndConnectsLater",
             "TestAServerWhoseBusHandshakeHangsServesAfterTheBound",
             "TestMigrateExitsNonZeroWhenARequiredPassFails",
         ],
@@ -737,6 +740,45 @@ _DISPATCH_TEST_PARTS = [
             of = "dispatch_test",
             deadline = 60,
             services = [],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = [
+            "TestALaterConnectionOfTheStartGoesToTheServerThatTheFirstIsOn",
+            "TestASilentNATSHoldsNoLaterConnectionOfTheStart",
+        ],
+        rule = dict(
+            name = "dispatch_silent_nats_start_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = [],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"],
+        rule = dict(
+            name = "dispatch_step_without_dashboard_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestTheStatusesOnlyBackfillClearsAGapPerContext"],
+        rule = dict(
+            name = "dispatch_statuses_backfill_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
@@ -1011,6 +1053,7 @@ go_test(
         "//packages/envoy/contractshape",
         "//packages/envoy/dispatchlog",
         "//packages/envoy/dispatchlog/dispatchlogtest",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
