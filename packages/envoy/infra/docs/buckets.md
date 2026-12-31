@@ -115,7 +115,7 @@ NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=<listener-s
 
 With the bucket operator's seed, leave `--inbox-prefix` out.
 
-`create` is refused with exit 1, before it connects, when it would present a service's credential: when its environment names a platform token (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`), or when the `--nats` URL's user info names a service's user, `service` or `stepdown` (`natscred.IsServiceUser`), beside a password, which nats.go sends in its CONNECT in place of the environment's credential (`bus.ServiceCredentialSources` reads both).
+`create` is refused with exit 1, before it connects, when it would present a service's credential: when its environment names a platform token (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`), or when the `--nats` URL's user info names a service's user, such as `service` or `stepdown` (`natscred.IsServiceUser`), beside a password, which nats.go sends in its CONNECT in place of the environment's credential (`bus.ServiceCredentialSources` reads both).
 The refusal names the variable, or says the URL's user info names a service user and prints the URL without its user info.
 Under a hold the auth service answers the operator's token with the held grant, which holds the copied buckets' create, so a run with it would make a bucket outside the hold's journal and postcheck.
 A run with a seed finds no user on a held hub: `hold set` refuses a hub with any static user but the auth service's, and the hold's next proof or report stops it on a reload that adds one; and a URL user that is no service's goes to the auth service, which refuses it as no credential.
@@ -215,9 +215,13 @@ It can serve without `envoy_known_sessions`:
   Run `envoy-infra buckets create` against it as a NATS user of that same hub whose grant holds the copied buckets' create, such as the bucket operator's, or a listener's with `--inbox-prefix _INBOX.`.
   It needs no listener stopped: listeners wait for the required buckets and serve once they exist.
   A deployment that has moved its clients to a clustered hub does not run it against its former VM.
-- **A bucket from a backup:** first `envoy-infra buckets backup --workflow restore --reason <why> --to <new-dir>`, which sets a buckets-restore hold and, as its first command, backs the buckets up as they are now; then `envoy-infra buckets restore --hold <id> --reason <why> --from <backup-dir> --bucket <name>` in the same hold.
+- **A bucket from a backup, while no copied bucket is missing:** first `envoy-infra buckets backup --workflow restore --reason <why> --to <new-dir>`, which sets a buckets-restore hold and, as its first command, backs the buckets up as they are now; then `envoy-infra buckets restore --hold <id> --reason <why> --from <backup-dir> --bucket <name>` in the same hold.
   `<backup-dir>` is the earlier backup to restore, and `<new-dir>` a new directory, since a backup refuses one that already holds a manifest.
   Never restore one with `nats stream restore`, which nothing holds.
+- **A bucket that is gone, from a backup:** `envoy-infra buckets restore --reason <why> --from <backup-dir> --bucket <name>`, with every missing bucket named in the one run.
+  It sets its hold itself.
+  Make no backup first: a backup stops while a copied bucket is missing, and its hold then stands at `prepare` and refuses every new hold.
+  If a backup with `--workflow restore` has already stopped so, give the restore that hold with `--hold <id>`, or end the hold with `envoy-infra hold abort`.
 - **A hub moving from a listener that created its buckets:** such a listener created
   `envoy_known_sessions` the first time it opened it once its NATS user held that bucket's grant,
   which `envoy-infra` 10.33.0 is the first release to render, and a hub without that grant holds
