@@ -141,4 +141,6 @@ server '.later["/api/v2/issues"] = (.lists["/api/v2/issues"] | [.[202]] + .)'
 refuses '/issues?project=BIG' 'issue list that grows between its pages' issue_keys BIG
 server '.later["/api/v2/issues"] = (.lists["/api/v2/issues"] | [.[202]] + .[:202] + .[203:])'
 refuses '/issues?project=BIG' 'issue list whose order changes between its pages' issue_keys BIG
+server '.later["/api/v2/issues"] = (.lists["/api/v2/issues"] | map(select(.key != "BIG-1")) + [{key: "BIG-451", project: "BIG", number: 451}])'
+refuses '/issues?project=BIG' 'issue list that loses a row and gains another between its pages' issue_keys BIG
 exit "$failed"

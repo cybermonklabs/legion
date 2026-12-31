@@ -66,24 +66,30 @@ uri() { jq -rn --arg value "$1" '$value | @uri'; }
 readonly times='def t: if . == null then . else sub("Z$"; "") | split(".") | .[0] + "." + ((.[1] // "") + "000000")[0:6] + "Z" end;'
 
 list_rows() {
-  local _rows_list="$1" _rows_id="$2" _rows_file="$3" _rows_join='?' _rows_total='' _rows_read=0
-  local _rows_counts _rows_now _rows_here _rows_distinct
+  local _rows_list="$1" _rows_id="$2" _rows_file="$3" _rows_join='?' _rows_total='' _rows_read=0 _rows_last=''
+  local _rows_again _rows_facts _rows_now _rows_here _rows_first _rows_distinct
   [[ "$_rows_list" != *\?* ]] || _rows_join='&'
   : >"$_rows_file"
   while [[ -z "$_rows_total" ]] || ((_rows_read < _rows_total)); do
-    get "${_rows_list}${_rows_join}limit=200&offset=${_rows_read}" >"$workdir/page" || return
-    _rows_counts="$(jq -r '"\(.total | tonumber) \(.items | length)"' "$workdir/page")" || return
-    read -r _rows_now _rows_here <<<"$_rows_counts"
+    _rows_again=$((_rows_read > 0))
+    get "${_rows_list}${_rows_join}limit=200&offset=$((_rows_read - _rows_again))" >"$workdir/page" || return
+    _rows_facts="$(jq -r --arg id "$_rows_id" '"\(.total | tonumber) \(.items | length) \(.items[0][$id])"' "$workdir/page")" || return
+    read -r _rows_now _rows_here _rows_first <<<"$_rows_facts"
     if [[ "${_rows_total:=$_rows_now}" != "$_rows_now" ]]; then
       printf 'GET %s changed between its pages: its total was %s, then %s\n' "$_rows_list" "$_rows_total" "$_rows_now" >&2
       return 1
     fi
-    if ((_rows_here == 0 && _rows_read < _rows_total)); then
+    if ((_rows_here <= _rows_again && _rows_read < _rows_total)); then
       printf 'GET %s ended after %s of its %s rows\n' "$_rows_list" "$_rows_read" "$_rows_total" >&2
       return 1
     fi
-    jq -c '.items[]' "$workdir/page" >>"$_rows_file" || return
-    _rows_read=$((_rows_read + _rows_here))
+    if ((_rows_again)) && [[ "$_rows_first" != "$_rows_last" ]]; then
+      printf 'GET %s changed between its pages: row %s was %s, then %s\n' "$_rows_list" "$_rows_read" "$_rows_last" "$_rows_first" >&2
+      return 1
+    fi
+    jq -c --argjson again "$_rows_again" '.items[$again:][]' "$workdir/page" >>"$_rows_file" || return
+    _rows_last="$(jq -r --arg id "$_rows_id" '.items[-1][$id]' "$workdir/page")" || return
+    _rows_read=$((_rows_read + _rows_here - _rows_again))
   done
   _rows_distinct="$(jq -c --arg id "$_rows_id" '.[$id]' "$_rows_file" | sort -u | wc -l)" || return
   if ((_rows_distinct != _rows_total)); then
