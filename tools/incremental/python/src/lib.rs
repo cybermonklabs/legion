@@ -9,7 +9,7 @@ mod unchanged;
 
 use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status_from};
-use incremental::engine::Engine;
+use incremental::engine::{Engine, OwnNames};
 use incremental::foreseen::{Entry, StartPut};
 use incremental::hidden::Key;
 use incremental::message::{
@@ -553,6 +553,8 @@ struct Asked {
     version: String,
     /// What the host says of itself in each record that this call writes ([`Maker::by`]).
     by: BTreeMap<String, String>,
+    /// The names of the host's project, whose results come first ([`Engine::own_first`]).
+    own: OwnNames,
     /// What the host read of the project before, and since when.
     loaded: (Instant, SystemTime, Vec<Question>),
     /// Other stores whose results serve too, and to which nothing is written ([`Store::also_from`]).
@@ -732,6 +734,7 @@ fn whole(
     };
     let mut engine = Engine::new(world, store, Some(&mut plugin), maker)?;
     engine.take_over(asked.take_over);
+    engine.own_first(asked.own);
     let told = if asked.does_run {
         let ends = drive(&mut engine, &asked.wanted, asked.jobs)?;
         let told = |(unit, end): (String, End)| {
@@ -843,9 +846,13 @@ fn whole(
 /// whose answers hold in `store` (`"own"`) and in each store of `keep_from` (`"keep_from"`), each store by itself, as
 /// `{"record": name, "outputs": "in_place" | "put_back"}` or `None`.
 ///
+/// `by` is what the host says of itself in each record that this call writes, and `own` has for each key of that all names of
+/// the host's project, each with its end in milliseconds since 1970 or `None`. The results of the project then come before
+/// those of others on the same store ([`Engine::own_first`]).
+///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), take_over = None, promised = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None, by = BTreeMap::new()))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), take_over = None, promised = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None, by = BTreeMap::new(), own = BTreeMap::new()))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -876,6 +883,7 @@ fn settle(
     start: Vec<(PathBuf, String, Option<PathBuf>)>,
     stamps: Option<PathBuf>,
     by: BTreeMap<String, String>,
+    own: OwnNames,
 ) -> PyResult<Py<PyAny>> {
     if does_run && !start.is_empty() {
         return Err(PyValueError::new_err(
@@ -937,6 +945,7 @@ fn settle(
         name,
         version,
         by,
+        own,
         loaded,
         keep_from,
         take_over: take_over
