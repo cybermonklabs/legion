@@ -218,6 +218,11 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		return true, unprovedEnd{errors.Join(readErr, fmt.Errorf("the launcher has not reported the bound outside process %s/%s", expected.Claim, expected.Incarnation)), launch}
 	}
 	if readErr == nil && found && recovering {
+		var observed runtime.Observation
+		observed, readErr = s.runtime.Probe(ctx, loc)
+		found = observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess
+	}
+	if readErr == nil && found && recovering {
 		// The claim runs nothing and its reservation is bound, yet a process answers for that
 		// generation. Adoption is not this path's to make, so the launch stays bound and held.
 		readErr = fmt.Errorf("the runtime holds the process %s at generation %d of the queued task claim %s, so its launch stays bound",
@@ -257,7 +262,7 @@ func nativeTaskStartIsUnbound(c supervise.Claim, launch store.SavedTaskLaunch) b
 
 func taskLaunchUnstartedAt(c supervise.Claim, launch store.SavedTaskLaunch) bool {
 	return c.Generation != 0 && launch.Claim == c.Token && launch.Issue == c.Issue && launch.ProcessGeneration == c.Generation &&
-		launch.ProcessLocator == nil && launch.Session == "" && launch.EndedAt == nil
+		launch.ProcessLocator == nil && launch.EndedAt == nil
 }
 
 // A start held after its first preparation leaves a launch bound to a generation that has no
@@ -268,7 +273,7 @@ func taskProcessSearchOwed(c supervise.Claim, launches []store.SavedTaskLaunch) 
 		return false
 	}
 	return slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
-		return !isOutsideTaskLaunch(l) && l.ProcessGeneration == c.Generation && l.ProcessLocator == nil && l.Session == "" && l.EndedAt == nil &&
+		return !isOutsideTaskLaunch(l) && l.ProcessGeneration == c.Generation && l.ProcessLocator == nil && l.EndedAt == nil &&
 			(c.State == supervise.StateQueued || c.Pending != nil && c.Pending.ID != "" && l.RecoveryNotice == c.Pending.ID)
 	})
 }
