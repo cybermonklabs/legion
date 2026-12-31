@@ -923,14 +923,13 @@ func newCountsLoop(fake *clocktest.Fake) *countsLoop {
 
 func (l *countsLoop) start(t *testing.T, deps CountsDeps) {
 	t.Helper()
-	deps.Serving, deps.Clock = servingNow(), l.fake
-	deps.waiting = func(until time.Time) {
+	deps.Serving, deps.Clock = servingNow(), waitClock{l.fake, func(until time.Time) {
 		l.report(countsEvent{at: until})
 		select {
 		case <-l.resume:
 		case <-l.ctx.Done():
 		}
-	}
+	}}
 	go func() {
 		defer close(l.done)
 		RunCounts(l.ctx, deps)

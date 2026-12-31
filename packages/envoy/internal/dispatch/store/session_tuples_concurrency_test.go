@@ -309,15 +309,15 @@ func TestSessionTuplesProof16WaitsForConcurrentTupleVersionBySeq(t *testing.T) {
 	requireSessionTupleProject(t, database, "versioned", "ALPHA")
 }
 
-func TestSessionTuplesProof13CommitAcrossPreparingSeesUrgency(t *testing.T) {
+func TestSessionTuplesProof13CommitAcrossALimitingSeesUrgency(t *testing.T) {
 	database, _ := openSessionTuplesStore(t)
 	ctx := testwait.Context(t)
-	sessionTupleSeed(t, database, "preparing", 201, 0, 0)
+	sessionTupleSeed(t, database, "limiting", 201, 0, 0)
 	change, _ := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	if _, err := change.Exec(ctx, sessionTuplePlaceFirst, "preparing"); err != nil {
+	if _, err := change.Exec(ctx, sessionTuplePlaceFirst, "limiting"); err != nil {
 		t.Fatal(err)
 	}
-	changeRow(t, database, `insert into project_privacy_preparations(project_key,revision,state,asked_by,asked_at) values('BETA',1,'preparing','carol',now())`)
+	changeRow(t, database, `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`)
 	if err := change.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -327,8 +327,8 @@ func TestSessionTuplesProof13CommitAcrossPreparingSeesUrgency(t *testing.T) {
 	if err := database.DrainSessionTuplesInBackground(ctx, discardLog, clock, func(float64, int64, time.Duration, int64) time.Duration { calls++; return time.Hour }); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 0 || sessionTupleMarked(t, database, "preparing") {
-		t.Fatalf("post-commit preparation: paced=%d mark=%t", calls, sessionTupleMarked(t, database, "preparing"))
+	if calls != 0 || sessionTupleMarked(t, database, "limiting") {
+		t.Fatalf("a mark committed after a person was limited: paced=%d mark=%t", calls, sessionTupleMarked(t, database, "limiting"))
 	}
-	requireSessionTupleProject(t, database, "preparing", "ALPHA")
+	requireSessionTupleProject(t, database, "limiting", "ALPHA")
 }
