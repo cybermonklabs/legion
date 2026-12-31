@@ -2,6 +2,7 @@ import { expect, jest, spyOn, test } from "bun:test"
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { digestOfWords } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -19,13 +20,23 @@ import {
   waitingItems,
   withdrawWaiting,
 } from "../src/codex/codex-inbox"
+import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { uuidV7Time } from "../src/codex/codex-run-claims"
 import { codexSessionsBefore } from "../src/codex/codex-sessions-before"
 import type { CodexTakeOptions } from "../src/codex/codex-takes"
 import { transcriptReader } from "../src/codex/codex-transcript"
+import { startChannelSession } from "../src/envoy-channel-server"
 import { HeldElsewhereError } from "../src/held-elsewhere"
 import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
+import * as keptFile from "../src/kept-file"
+import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { StartupDeferral } from "../src/startup-deferral"
+import {
+  FakeNats,
+  noInterest,
+  optionsWithRecords,
+  recordingClient,
+} from "./channel-session-harness"
 import { codexDelivery, settleAlone, takesOf } from "./codex-delivery-options"
 import { QUEUE_FULL, queueAppServer, storeCall } from "./codex-queue-standin"
 import {
@@ -714,7 +725,8 @@ async function movedSession(given: Partial<CodexTakeOptions> = {}) {
     directory,
     calls,
     item,
-    leaves: () => before.note(LEFT, HOOK_THREAD),
+    recordsOf,
+    leaves: () => before.note(LEFT, HOOK_THREAD, (publish) => publish()),
     breaks: (): (() => void) => {
       isBroken = true
       return () => {
@@ -810,6 +822,158 @@ test.each(placesBefore)(
       await moved.close()
     }
   },
+)
+
+class CloseHeldNats extends FakeNats {
+  private readonly closeAllowed = Promise.withResolvers<void>()
+
+  allowClose(): void {
+    this.closeAllowed.resolve()
+  }
+
+  override async close(): Promise<void> {
+    await this.closeAllowed.promise
+    return super.close()
+  }
+}
+
+async function interruptedDeparture(interrupt: "shutdown" | "connection close"): Promise<void> {
+  const moved = await movedSession()
+  const { directory } = moved
+  const handoff = sessionHandoffFile(directory, process.pid)
+  const before = codexSessionsBefore(directory)
+  const beganRead = Promise.withResolvers<void>()
+  const releaseRead = Promise.withResolvers<void>()
+  const first = new CloseHeldNats()
+  const replacement = new FakeNats()
+  const reopening = Promise.withResolvers<void>()
+  const replacementGiven = Promise.withResolvers<void>()
+  const replacementRegistered = Promise.withResolvers<void>()
+  const readKeptFile = keptFile.readKeptFile
+  const read = spyOn(keptFile, "readKeptFile").mockImplementation(async (file, parse) => {
+    const contents = await readKeptFile(file, parse)
+    if (file === join(moved.inbox, "before.json")) {
+      beganRead.resolve()
+      await releaseRead.promise
+    }
+    return contents
+  })
+  const start = async (connection: FakeNats) => {
+    const identity = new SessionIdentity(LEFT, "/tmp")
+    const changed = Promise.withResolvers<() => Promise<void>>()
+    const session = await startChannelSession(
+      optionsWithRecords(identity, directory, {
+        connection,
+        handoffPid: process.pid,
+        registrationSettleMs: 20,
+        watchHandoff: (_file, notify) => {
+          changed.resolve(notify)
+          return () => undefined
+        },
+        reopen: async () => {
+          reopening.resolve()
+          await replacementGiven.promise
+          return { connection: replacement }
+        },
+        client: recordingClient([], {
+          subscribe: async ({ sessionID }) => {
+            if (sessionID === LEFT && replacement.subscriptions.has(deliverSubject(LEFT))) {
+              replacementRegistered.resolve()
+            }
+            return noInterest(sessionID)
+          },
+        }),
+        hostRecords: {
+          file: (sessionId) => codexHostRecordsFile(directory, sessionId),
+          open: async ({ binding, listenerTopics }) => {
+            const records = moved.recordsOf(binding.sessionId)
+            const view = await takeOverCodexRecords({
+              binding,
+              records,
+              stateDirectory: directory,
+              listenerTopics,
+            })
+            return view.kind === "found"
+              ? { kind: "found", value: { records, view: view.value } }
+              : view
+          },
+          leaves: before.note,
+        },
+      }),
+    )
+    const heartbeat = await settledBeforeDeadline("the handoff watcher", changed.promise)
+    return { session, identity, heartbeat }
+  }
+  const expectMove = async (identity: SessionIdentity, heartbeat: () => Promise<void>) => {
+    await settledBeforeDeadline("the retrying heartbeat", heartbeat())
+    expect(identity.id).toBe(HOOK_THREAD)
+    expect((await before.of(HOOK_THREAD)).map(({ sessionId }) => sessionId)).toEqual([LEFT])
+    await expect(moved.settle()).rejects.toBeInstanceOf(HeldElsewhereError)
+  }
+  try {
+    await writeSessionHandoff(handoff, LEFT)
+    await moved.saves()
+    storeCall(moved.calls, { id: "1", thread: LEFT, text: moved.item.content })
+    expect(await moved.settle()).toEqual({ kind: "give", wasGiven: false })
+
+    const { session, identity, heartbeat } = await start(first)
+    try {
+      await settledBeforeDeadline("the initial heartbeat", heartbeat())
+      await writeSessionHandoff(handoff, HOOK_THREAD)
+      const handoffBeat = heartbeat()
+      await settledBeforeDeadline("the Codex departure read", beganRead.promise)
+      let stopped: Promise<void> | undefined
+      if (interrupt === "shutdown") {
+        stopped = session.shutdown()
+      } else {
+        await first.closeForGood(new Error("connection closed during the departure read"))
+        await settledBeforeDeadline("the request to replace the connection", reopening.promise)
+        replacementGiven.resolve()
+        await until("the replacement connection taking the relay subscription", () =>
+          replacement.subscriptions.has(deliverSubject(LEFT)),
+        )
+      }
+      releaseRead.resolve()
+      await settledBeforeDeadline("the interrupted heartbeat finishing", handoffBeat)
+      first.allowClose()
+      if (stopped !== undefined) {
+        await settledBeforeDeadline("the shutdown, once its connection may close", stopped)
+      }
+      expect(identity.id).toBe(LEFT)
+      const answer = await moved.settle().catch((error: unknown) => error)
+      expect({ before: await before.of(HOOK_THREAD), answer }).toEqual({
+        before: [],
+        answer: { kind: "give", wasGiven: false },
+      })
+      if (interrupt === "shutdown") {
+        const restarted = await start(new FakeNats())
+        try {
+          await expectMove(restarted.identity, restarted.heartbeat)
+        } finally {
+          await restarted.session.shutdown()
+        }
+      } else {
+        await settledBeforeDeadline(
+          "the old id registered on the replacement",
+          replacementRegistered.promise,
+        )
+        await expectMove(identity, heartbeat)
+      }
+    } finally {
+      releaseRead.resolve()
+      replacementGiven.resolve()
+      first.allowClose()
+      await session.shutdown()
+    }
+  } finally {
+    read.mockRestore()
+    await moved.close()
+  }
+}
+
+test.each(["shutdown", "connection close"] as const)(
+  "a Codex departure read interrupted by %s leaves no note that suppresses later mail",
+  interruptedDeparture,
 )
 
 test("after /new a message that Codex refuses for the session before goes to the next session", async () => {

@@ -4,6 +4,7 @@ import { dirname, join } from "node:path"
 import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { Interest, SubscribeResult } from "@legion/envoy-client/transport"
+import { settled } from "@legion/test-fixtures/wait"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -245,6 +246,53 @@ test("a session says that it holds a role, that it holds none, or that a move of
     await waitFor(async () => session.role() === "held", "the role to move to the next session")
   } finally {
     answered.resolve()
+    await session.shutdown()
+  }
+})
+
+test("a role move after a /clear that the listener keeps failing is asked for once each heartbeat", async () => {
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity("ses_old", "/tmp")
+  const handoff = sessionHandoffFile(stateDirectory, 791)
+  await writeSessionHandoff(handoff, "ses_old")
+  const moves: string[] = []
+  let heartbeat: (() => Promise<void>) | undefined
+  const client = recordingClient([], {
+    setRole: async (input) => {
+      if (input.sessionID === "ses_new" && input.previousSessionID === "ses_old") {
+        moves.push(input.role)
+        throw new Error("the listener is restarting")
+      }
+      return { claimed: true, interest: noInterest(), warnings: [] }
+    },
+    getRole: async (role) => ({ role, holder: identity.id, last_seen: 1, state: "live" }),
+  })
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, {
+      client,
+      handoffPid: 791,
+      watchHandoff: (_file, changed) => {
+        heartbeat = changed
+        return () => undefined
+      },
+    }),
+  )
+
+  try {
+    await session.rememberRole("reviewer")
+    await writeSessionHandoff(handoff, "ses_new")
+    const askedAfter: number[] = []
+    for (let beat = 0; beat < 3; beat += 1) {
+      if (heartbeat === undefined) throw new Error("the session watches no handoff file")
+      await settled("a heartbeat", heartbeat())
+      askedAfter.push(moves.length)
+    }
+    expect({ id: identity.id, role: session.role(), askedAfter }).toEqual({
+      id: "ses_new",
+      role: "not known",
+      askedAfter: [1, 2, 3],
+    })
+  } finally {
     await session.shutdown()
   }
 })

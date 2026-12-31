@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test"
+import { afterEach, expect, jest, onTestFinished, spyOn, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
@@ -83,6 +83,41 @@ function handoffTrigger() {
       return asked()
     },
   }
+}
+
+type HandoffStep =
+  | "session ID read"
+  | "fork metadata read"
+  | "Codex departure note"
+  | "handoff flush"
+  | "deregistration"
+
+function holdHandoffRead(
+  heldAt: HandoffStep,
+  next: string,
+  hold: () => Promise<void>,
+): { readonly forkReads: () => number } {
+  const readHandoff = sessionIdentity.readSessionHandoff
+  const readFork = sessionIdentity.readForkedFrom
+  let forkReads = 0
+  const handoffReads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(
+    async (file) => {
+      const id = await readHandoff(file)
+      if (heldAt === "session ID read" && id === next) await hold()
+      return id
+    },
+  )
+  onTestFinished(() => handoffReads.mockRestore())
+  const forkMetadataReads = spyOn(sessionIdentity, "readForkedFrom").mockImplementation(
+    async (file, id) => {
+      if (id === next) forkReads += 1
+      const sources = await readFork(file, id)
+      if (heldAt === "fork metadata read" && id === next) await hold()
+      return sources
+    },
+  )
+  onTestFinished(() => forkMetadataReads.mockRestore())
+  return { forkReads: () => forkReads }
 }
 
 // If this test fails because it is brittle, delete it.
@@ -348,6 +383,7 @@ function windowRow(session: string, next: string, replacement: AnsweredNats) {
     }
     return true
   })
+  onTestFinished(() => stderr.mockRestore())
   const state = (): string =>
     JSON.stringify({
       registered,
@@ -360,7 +396,6 @@ function windowRow(session: string, next: string, replacement: AnsweredNats) {
     registered,
     deregistered,
     atReport,
-    stderr,
     state,
     isSetUp,
     client: (
@@ -429,6 +464,7 @@ test(
       }
       return read
     })
+    onTestFinished(() => reads.mockRestore())
     const session = await startChannelSession(
       sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
         connection: first,
@@ -500,8 +536,6 @@ test(
     } finally {
       held?.resolve()
       jest.useRealTimers()
-      reads.mockRestore()
-      row.stderr.mockRestore()
       await session.shutdown()
     }
   },
@@ -541,6 +575,7 @@ test(
       }
       return read
     })
+    onTestFinished(() => reads.mockRestore())
     const session = await startChannelSession(
       sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
         connection: first,
@@ -569,8 +604,6 @@ test(
       ])
       expect(row.deregistered).toEqual([{ sessionID: SESSION, afterSetUp: true }])
     } finally {
-      reads.mockRestore()
-      row.stderr.mockRestore()
       await session.shutdown()
     }
   },
@@ -585,6 +618,17 @@ class ClosedAfterItsNextFlush extends FakeNats {
     if (!this.closesAfterNextFlush) return
     this.closesAfterNextFlush = false
     await this.closeForGood(serverRefusal("Authorization Violation"))
+  }
+}
+
+class AnswerHeldNats extends FakeNats {
+  holdAnswer: (() => Promise<void>) | undefined
+
+  override async flush(): Promise<void> {
+    const hold = this.holdAnswer
+    this.holdAnswer = undefined
+    await super.flush()
+    await hold?.()
   }
 }
 
@@ -623,20 +667,9 @@ async function clearAcrossReplacementClose(
     second.closesAfterNextFlush = true
     spanned += 1
   }
-  const readHandoff = sessionIdentity.readSessionHandoff
-  const readFork = sessionIdentity.readForkedFrom
-  const reads =
-    heldAt === "session ID read"
-      ? spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
-          const read = await readHandoff(file)
-          if (armed && read === NEXT) await openReplacement()
-          return read
-        })
-      : spyOn(sessionIdentity, "readForkedFrom").mockImplementation(async (file, next) => {
-          const sources = await readFork(file, next)
-          if (armed && next === NEXT && heldAt === "fork metadata read") await openReplacement()
-          return sources
-        })
+  const reads = holdHandoffRead(heldAt, NEXT, async () => {
+    if (armed) await openReplacement()
+  })
   const options = {
     connection: first,
     notifier: new FakeNotifier(),
@@ -663,10 +696,11 @@ async function clearAcrossReplacementClose(
           hostRecords: {
             file: (sessionId) => join(directory, `${sessionId}.records`),
             open: new SavingStore(SESSION, true).open,
-            leaves: async (previous, next) => {
-              await before.note(previous, next)
-              if (armed && next === NEXT) await openReplacement()
-            },
+            leaves: (previous, next, move) =>
+              before.note(previous, next, async (publish) => {
+                if (armed && next === NEXT) await openReplacement()
+                await move(publish)
+              }),
           },
         })
       : sessionOptions(identity, directory, options),
@@ -674,15 +708,26 @@ async function clearAcrossReplacementClose(
   try {
     armed = true
     await writeSessionHandoff(handoff, NEXT)
+    const heartbeat = watched.changed()
+    await settledInRealTime(
+      "the replacement connection's reopen callback",
+      reopenAsked.promise,
+      state,
+    )
     await settledInRealTime(
       "the end of the heartbeat that the /clear's write asked for",
-      watched.changed(),
+      heartbeat,
       state,
     )
     await turnsUntil("a third connection asked for and held", () => isThirdAsked, { state })
-    expect({ id: identity.id, deregistered: row.deregistered }).toEqual({
+    expect({
+      id: identity.id,
+      deregistered: row.deregistered,
+      forkMetadataReads: reads.forkReads(),
+    }).toEqual({
       id: SESSION,
       deregistered: [],
+      forkMetadataReads: heldAt === "session ID read" ? 0 : 1,
     })
     thirdGiven.resolve()
     await turnsUntil(
@@ -706,10 +751,9 @@ async function clearAcrossReplacementClose(
     ])
     expect(row.deregistered).toEqual([{ sessionID: SESSION, afterSetUp: true }])
   } finally {
+    reopened.resolve()
     thirdGiven.resolve()
     jest.useRealTimers()
-    reads.mockRestore()
-    row.stderr.mockRestore()
     await session.shutdown()
   }
 }
@@ -718,6 +762,62 @@ test.each(["session ID read", "fork metadata read", "Codex departure note"] as c
   "a /clear whose %s spans a reconnect waits for a replacement that stays open",
   clearAcrossReplacementClose,
 )
+
+test("a /clear whose handoff flush is followed by a final close waits for the replacement's set-up", async () => {
+  jest.useFakeTimers()
+  const SESSION = "ses_clear_flush_closed"
+  const NEXT = "ses_clear_flush_closed_next"
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, 789)
+  await writeSessionHandoff(handoff, SESSION)
+  const first = new ClosedAfterItsNextFlush()
+  const replacement = new AnsweredNats()
+  const reopening = Promise.withResolvers<void>()
+  const replacementGiven = Promise.withResolvers<void>()
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const watched = handoffTrigger()
+  const row = windowRow(SESSION, NEXT, replacement)
+  const session = await startChannelSession(
+    sessionOptions(identity, directory, {
+      connection: first,
+      handoffPid: 789,
+      watchHandoff: watched.watchHandoff,
+      reopen: async () => {
+        reopening.resolve()
+        await replacementGiven.promise
+        return { connection: replacement }
+      },
+      client: row.client(),
+    }),
+  )
+  try {
+    await settledInRealTime("the initial heartbeat", watched.changed(), row.state)
+    first.closesAfterNextFlush = true
+    await writeSessionHandoff(handoff, NEXT)
+    await settledInRealTime(
+      "the heartbeat across the flush and close",
+      watched.changed(),
+      row.state,
+    )
+    await settledInRealTime("a replacement connection asked for", reopening.promise, row.state)
+    expect({ id: identity.id, deregistered: row.deregistered }).toEqual({
+      id: SESSION,
+      deregistered: [],
+    })
+
+    replacementGiven.resolve()
+    await turnsUntil("the old id registered on the replacement", row.isSetUp, { state: row.state })
+    await settledInRealTime("the next heartbeat", watched.changed(), row.state)
+    expect(row.deregistered).toEqual([{ sessionID: SESSION, afterSetUp: true }])
+    expect(row.atReport).toEqual([
+      { registered: true, relayConfirmedAtRegistration: true, relay: true },
+    ])
+  } finally {
+    replacementGiven.resolve()
+    jest.useRealTimers()
+    await session.shutdown()
+  }
+})
 
 test("a registration queued behind a held listener call as the session shuts down tells no outage and registers nothing after the DELETE", async () => {
   useRowGuard(30_000)
@@ -829,7 +929,9 @@ class SavingStore {
   }
 }
 
-async function stopDuringHandoffRead(heldAt: "session ID" | "fork metadata"): Promise<void> {
+async function stopDuringHandoff(
+  heldAt: Exclude<HandoffStep, "Codex departure note">,
+): Promise<void> {
   const SESSION = "ses_clear_stop"
   const NEXT = "ses_clear_stop_next"
   const directory = scratchState()
@@ -837,59 +939,125 @@ async function stopDuringHandoffRead(heldAt: "session ID" | "fork metadata"): Pr
   const before = codexSessionsBefore(directory)
   const watched = handoffTrigger()
   const store = new SavingStore(SESSION, true)
-  const readStarted = Promise.withResolvers<void>()
-  const releaseRead = Promise.withResolvers<void>()
-  const holdRead = async (): Promise<void> => {
-    readStarted.resolve()
-    await releaseRead.promise
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const connection = new AnswerHeldNats()
+  const unregistered: string[] = []
+  let notesStarted = 0
+  const stepStarted = Promise.withResolvers<void>()
+  const releaseStep = Promise.withResolvers<void>()
+  const hold = async (): Promise<void> => {
+    stepStarted.resolve()
+    await releaseStep.promise
   }
-  const readHandoff = sessionIdentity.readSessionHandoff
-  const readFork = sessionIdentity.readForkedFrom
-  const read =
-    heldAt === "session ID"
-      ? spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
-          const id = await readHandoff(file)
-          if (id === NEXT) await holdRead()
-          return id
-        })
-      : spyOn(sessionIdentity, "readForkedFrom").mockImplementation(async (file, next) => {
-          const sources = await readFork(file, next)
-          if (next === NEXT) await holdRead()
-          return sources
-        })
+  const read = holdHandoffRead(heldAt, NEXT, hold)
   await writeSessionHandoff(handoff, SESSION)
   const session = await startChannelSession(
-    optionsWithRecords(new SessionIdentity(SESSION, "/tmp"), directory, {
+    optionsWithRecords(identity, directory, {
+      connection,
       handoffPid: 784,
       registrationSettleMs: 20,
       watchHandoff: watched.watchHandoff,
+      client: recordingClient([], {
+        unregisterSession: async ({ sessionID }) => {
+          unregistered.push(sessionID)
+          if (heldAt === "deregistration" && unregistered.length === 1) await hold()
+        },
+      }),
       hostRecords: {
         file: (sessionId) => join(directory, `${sessionId}.records`),
         open: store.open,
-        leaves: before.note,
+        leaves: (previous, next, move) => {
+          notesStarted += 1
+          return before.note(previous, next, move)
+        },
+      },
+    }),
+  )
+  try {
+    await settled("the initial heartbeat", watched.changed())
+    if (heldAt === "handoff flush") connection.holdAnswer = hold
+    await writeSessionHandoff(handoff, NEXT)
+    const heartbeat = watched.changed()
+    await settled(`the heartbeat's ${heldAt}, held`, stepStarted.promise)
+    await settled(
+      "a shutdown that keeps the registration, while the heartbeat's step is held",
+      session.shutdown(async () => true),
+    )
+    releaseStep.resolve()
+    await settled("the heartbeat returning from its held step", heartbeat)
+    expect({
+      id: identity.id,
+      codexNote: await before.of(NEXT),
+      forkMetadataReads: read.forkReads(),
+      notesStarted,
+      unregistered,
+    }).toEqual({
+      id: SESSION,
+      codexNote: [],
+      forkMetadataReads: heldAt === "session ID read" ? 0 : 1,
+      notesStarted: heldAt === "handoff flush" || heldAt === "deregistration" ? 1 : 0,
+      unregistered: heldAt === "deregistration" ? [SESSION] : [],
+    })
+  } finally {
+    releaseStep.resolve()
+    await session.shutdown()
+  }
+}
+
+test.each(["session ID read", "fork metadata read", "handoff flush", "deregistration"] as const)(
+  "a %s that finishes after a shutdown that keeps the registration starts no later step of the move",
+  stopDuringHandoff,
+)
+
+test("a Codex departure note that a close for good interrupts before a replacement connection opens starts no flush of the closed connection", async () => {
+  const SESSION = "ses_clear_unreplaced"
+  const NEXT = "ses_clear_unreplaced_next"
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, 791)
+  await writeSessionHandoff(handoff, SESSION)
+  const first = new FakeNats()
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const before = codexSessionsBefore(directory)
+  const watched = handoffTrigger()
+  const reopenAsked = Promise.withResolvers<void>()
+  const replacementGiven = Promise.withResolvers<void>()
+  let flushesAtClose = Number.NaN
+  const session = await startChannelSession(
+    optionsWithRecords(identity, directory, {
+      connection: first,
+      handoffPid: 791,
+      watchHandoff: watched.watchHandoff,
+      reopen: async () => {
+        reopenAsked.resolve()
+        await replacementGiven.promise
+        return { connection: new FakeNats() }
+      },
+      hostRecords: {
+        file: (sessionId) => join(directory, `${sessionId}.records`),
+        open: new SavingStore(SESSION, true).open,
+        leaves: (previous, next, move) =>
+          before.note(previous, next, async (publish) => {
+            await first.closeForGood(serverRefusal("Authorization Violation"))
+            await reopenAsked.promise
+            flushesAtClose = first.flushes
+            await move(publish)
+          }),
       },
     }),
   )
   try {
     await settled("the initial heartbeat", watched.changed())
     await writeSessionHandoff(handoff, NEXT)
-    const heartbeat = watched.changed()
-    await settled("the heartbeat reading the new session", readStarted.promise)
-    await settled("shutdown while the heartbeat's read is held", session.shutdown())
-    releaseRead.resolve()
-    await settled("the heartbeat returning from its held read", heartbeat)
-    expect(await before.of(NEXT)).toEqual([])
+    await settled("the heartbeat that the /clear's write asked for", watched.changed())
+    expect({ id: identity.id, flushesAfterClose: first.flushes - flushesAtClose }).toEqual({
+      id: SESSION,
+      flushesAfterClose: 0,
+    })
   } finally {
-    releaseRead.resolve()
-    read.mockRestore()
+    replacementGiven.resolve()
     await session.shutdown()
   }
-}
-
-test.each(["session ID", "fork metadata"] as const)(
-  "a %s read that finishes after shutdown leaves no record of a session move",
-  stopDuringHandoffRead,
-)
+})
 
 test("a heartbeat held while the handoff file is written twice is followed by one heartbeat, which takes the latest id and registers it once", async () => {
   jest.useFakeTimers()
@@ -910,8 +1078,9 @@ test("a heartbeat held while the handoff file is written twice is followed by on
   const followUpAsked = Promise.withResolvers<void>()
   let isFirstHoldArmed = false
   let isFollowUpHeld = false
-  const answers: Record<string, "pending" | "fulfilled" | "rejected"> = {}
-  const answered = (name: string, asked: Promise<void>): Promise<void> => {
+  type Request = "afterSkipped" | "afterLatest"
+  const answers: Partial<Record<Request, "pending" | "fulfilled" | "rejected">> = {}
+  const answered = (name: Request, asked: Promise<void>): Promise<void> => {
     answers[name] = "pending"
     asked.then(
       () => {
@@ -932,6 +1101,7 @@ test("a heartbeat held while the handoff file is written twice is followed by on
     if (!isRowWriting) handoffReads.push(read)
     return read
   })
+  onTestFinished(() => reads.mockRestore())
   const writeHandoff = async (sessionId: string): Promise<void> => {
     isRowWriting = true
     try {
@@ -1005,10 +1175,55 @@ test("a heartbeat held while the handoff file is written twice is followed by on
     holdFirst.resolve()
     holdFollowUp.resolve()
     jest.useRealTimers()
-    reads.mockRestore()
     await session.shutdown()
   }
 })
+
+function rejectingRegistry(
+  identity: SessionIdentity,
+  answer: (sessionID: string) => "accept" | "reject" | "hold",
+) {
+  const written: string[] = []
+  const registered: string[] = []
+  const deregistered: string[] = []
+  const replyAsked = Promise.withResolvers<void>()
+  const reply = Promise.withResolvers<void>()
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  onTestFinished(() => stderr.mockRestore())
+  return {
+    deregistered,
+    replyAsked: replyAsked.promise,
+    releaseReply: (): void => reply.resolve(),
+    output: (): string => written.join(""),
+    registrationsOf: (sessionID: string): string[] =>
+      registered.filter((registeredID) => registeredID === sessionID),
+    changes: (): string[] =>
+      written
+        .join("")
+        .split("\n")
+        .filter((line) => line.includes("session id changed")),
+    state: (): string =>
+      JSON.stringify({ id: identity.id, registered, deregistered, stderr: written.join("") }),
+    client: recordingClient([], {
+      subscribe: async (input) => {
+        registered.push(input.sessionID)
+        const given = answer(input.sessionID)
+        if (given === "reject") throw new Error("the listener rejected this registration")
+        if (given === "hold") {
+          replyAsked.resolve()
+          await reply.promise
+        }
+        return noInterest(input.sessionID)
+      },
+      unregisterSession: async ({ sessionID }) => {
+        deregistered.push(sessionID)
+      },
+    }),
+  }
+}
 
 test("a /clear whose first registration under the new id the listener rejects is reported once, when a later registration under the new id succeeds", async () => {
   jest.useFakeTimers()
@@ -1019,38 +1234,24 @@ test("a /clear whose first registration under the new id the listener rejects is
   const identity = new SessionIdentity(SESSION, "/tmp")
   const watched = handoffTrigger()
   const report = `envoy: session id changed ${SESSION} -> ${NEXT}; re-registered`
-  const written: string[] = []
-  const registered: string[] = []
-  const deregistered: string[] = []
   let rejections = 0
-  const reports = (): number =>
-    written
-      .join("")
-      .split("\n")
-      .filter((line) => line.includes(report)).length
-  const state = (): string =>
-    JSON.stringify({ id: identity.id, registered, deregistered, stderr: written.join("") })
-  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
-    written.push(String(chunk))
-    return true
+  let isLaterHeld = false
+  const registry = rejectingRegistry(identity, (sessionID) => {
+    if (sessionID !== NEXT) return "accept"
+    if (rejections === 0) {
+      rejections += 1
+      return "reject"
+    }
+    if (isLaterHeld) return "accept"
+    isLaterHeld = true
+    return "hold"
   })
+  const { state } = registry
   const session = await startChannelSession(
     sessionOptions(identity, directory, {
       handoffPid: 786,
       watchHandoff: watched.watchHandoff,
-      client: recordingClient([], {
-        subscribe: async (input) => {
-          registered.push(input.sessionID)
-          if (input.sessionID === NEXT && rejections === 0) {
-            rejections += 1
-            throw new Error("the listener rejected this registration")
-          }
-          return noInterest(input.sessionID)
-        },
-        unregisterSession: async ({ sessionID }) => {
-          deregistered.push(sessionID)
-        },
-      }),
+      client: registry.client,
     }),
   )
   try {
@@ -1061,27 +1262,35 @@ test("a /clear whose first registration under the new id the listener rejects is
       watched.changed(),
       state,
     )
-    expect({ id: identity.id, deregistered, rejections }).toEqual({
+    expect({ id: identity.id, deregistered: registry.deregistered, rejections }).toEqual({
       id: NEXT,
       deregistered: [SESSION],
       rejections: 1,
     })
-    expect(registered.filter((sessionID) => sessionID === NEXT)).toEqual([NEXT])
-    expect(written.join("")).toContain("envoy-channel: registry heartbeat failed")
-    expect(reports()).toBe(0)
+    expect(registry.registrationsOf(NEXT)).toEqual([NEXT])
+    expect(registry.output()).toContain("envoy-channel: registry heartbeat failed")
+    expect(registry.changes()).toEqual([])
+    const later = watched.changed()
     await settledInRealTime(
-      "the end of a later heartbeat, whose registration under the new id succeeds",
-      watched.changed(),
+      "the listener asked to register the new id again",
+      registry.replyAsked,
       state,
     )
-    expect(registered.filter((sessionID) => sessionID === NEXT)).toEqual([NEXT, NEXT])
-    expect(reports()).toBe(1)
+    expect(registry.changes()).toEqual([])
+    registry.releaseReply()
+    await settledInRealTime(
+      "the end of a later heartbeat, whose registration under the new id succeeds",
+      later,
+      state,
+    )
+    expect(registry.registrationsOf(NEXT)).toEqual([NEXT, NEXT])
+    expect(registry.changes()).toEqual([report])
     await settledInRealTime("the end of one more heartbeat", watched.changed(), state)
-    expect(registered.filter((sessionID) => sessionID === NEXT)).toEqual([NEXT, NEXT, NEXT])
-    expect(reports()).toBe(1)
+    expect(registry.registrationsOf(NEXT)).toEqual([NEXT, NEXT, NEXT])
+    expect(registry.changes()).toEqual([report])
   } finally {
+    registry.releaseReply()
     jest.useRealTimers()
-    stderr.mockRestore()
     await session.shutdown()
   }
 })
@@ -1096,38 +1305,19 @@ test("a /clear made after an earlier /clear's registration was rejected is repor
   const identity = new SessionIdentity(SESSION, "/tmp")
   const watched = handoffTrigger()
   const report = `envoy: session id changed ${SESSION} -> ${LATEST}; re-registered`
-  const written: string[] = []
-  const registered: string[] = []
-  const deregistered: string[] = []
-  const changes = (): string[] =>
-    written
-      .join("")
-      .split("\n")
-      .filter((line) => line.includes("session id changed"))
-  const registrationsOf = (sessionID: string): string[] =>
-    registered.filter((registeredID) => registeredID === sessionID)
-  const state = (): string =>
-    JSON.stringify({ id: identity.id, registered, deregistered, stderr: written.join("") })
-  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
-    written.push(String(chunk))
-    return true
+  let isLatestHeld = false
+  const registry = rejectingRegistry(identity, (sessionID) => {
+    if (sessionID === REJECTED) return "reject"
+    if (sessionID !== LATEST || isLatestHeld) return "accept"
+    isLatestHeld = true
+    return "hold"
   })
+  const { registrationsOf, changes, state } = registry
   const session = await startChannelSession(
     sessionOptions(identity, directory, {
       handoffPid: 787,
       watchHandoff: watched.watchHandoff,
-      client: recordingClient([], {
-        subscribe: async (input) => {
-          registered.push(input.sessionID)
-          if (input.sessionID === REJECTED) {
-            throw new Error("the listener rejected this registration")
-          }
-          return noInterest(input.sessionID)
-        },
-        unregisterSession: async ({ sessionID }) => {
-          deregistered.push(sessionID)
-        },
-      }),
+      client: registry.client,
     }),
   )
   try {
@@ -1144,9 +1334,17 @@ test("a /clear made after an earlier /clear's registration was rejected is repor
       changes: [],
     })
     await writeSessionHandoff(handoff, LATEST)
+    const latest = watched.changed()
+    await settledInRealTime(
+      "the listener asked to register the newest id",
+      registry.replyAsked,
+      state,
+    )
+    expect(changes()).toEqual([])
+    registry.releaseReply()
     await settledInRealTime(
       "the end of the heartbeat whose registration under the second new id succeeds",
-      watched.changed(),
+      latest,
       state,
     )
     expect({ id: identity.id, registered: registrationsOf(LATEST), changes: changes() }).toEqual({
@@ -1160,11 +1358,173 @@ test("a /clear made after an earlier /clear's registration was rejected is repor
       changes: [report],
     })
   } finally {
+    registry.releaseReply()
     jest.useRealTimers()
-    stderr.mockRestore()
     await session.shutdown()
   }
 })
+
+test("a return to the registered id after a /clear whose registration the listener rejected writes no session id change", async () => {
+  jest.useFakeTimers()
+  const SESSION = "ses_clear_returned"
+  const REJECTED = "ses_clear_returned_b"
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, 788)
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const watched = handoffTrigger()
+  const registry = rejectingRegistry(identity, (sessionID) =>
+    sessionID === REJECTED ? "reject" : "accept",
+  )
+  const { registrationsOf, changes, state } = registry
+  const session = await startChannelSession(
+    sessionOptions(identity, directory, {
+      handoffPid: 788,
+      watchHandoff: watched.watchHandoff,
+      client: registry.client,
+    }),
+  )
+  try {
+    await settledInRealTime("the end of the first heartbeat", watched.changed(), state)
+    await writeSessionHandoff(handoff, REJECTED)
+    await settledInRealTime(
+      "the end of the heartbeat whose registration under the new id is rejected",
+      watched.changed(),
+      state,
+    )
+    expect({ id: identity.id, registered: registrationsOf(REJECTED), changes: changes() }).toEqual({
+      id: REJECTED,
+      registered: [REJECTED],
+      changes: [],
+    })
+    const registeredBeforeReturn = registrationsOf(SESSION).length
+    await writeSessionHandoff(handoff, SESSION)
+    await settledInRealTime(
+      "the end of the heartbeat that returns to the registered id",
+      watched.changed(),
+      state,
+    )
+    expect({
+      id: identity.id,
+      registeredOnReturn: registrationsOf(SESSION).length - registeredBeforeReturn,
+      deregistered: registry.deregistered,
+      changes: changes(),
+    }).toEqual({
+      id: SESSION,
+      registeredOnReturn: 1,
+      deregistered: [SESSION, REJECTED],
+      changes: [],
+    })
+  } finally {
+    jest.useRealTimers()
+    await session.shutdown()
+  }
+})
+
+async function clearRegisteredOutsideAHeartbeat(by: "a follow" | "a reconnect"): Promise<void> {
+  jest.useFakeTimers()
+  const SESSION = "ses_clear_unbeaten"
+  const NEXT = "ses_clear_unbeaten_b"
+  const LATEST = "ses_clear_unbeaten_c"
+  const TOPIC = "notifications.dispatch.issue.DSP-2"
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, 790)
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const watched = handoffTrigger()
+  const first = new FakeNats()
+  const replacement = new FakeNats()
+  let rejections = 0
+  let isAgainHeld = false
+  const registry = rejectingRegistry(identity, (sessionID) => {
+    if (sessionID !== NEXT) return "accept"
+    if (rejections === 0) {
+      rejections += 1
+      return "reject"
+    }
+    if (isAgainHeld) return "accept"
+    isAgainHeld = true
+    return "hold"
+  })
+  const { changes } = registry
+  let handoffReads = 0
+  const readHandoff = sessionIdentity.readSessionHandoff
+  const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
+    handoffReads += 1
+    return readHandoff(file)
+  })
+  onTestFinished(() => reads.mockRestore())
+  const state = (): string => `${JSON.stringify({ handoffReads })} ${registry.state()}`
+  const session = await startChannelSession(
+    sessionOptions(identity, directory, {
+      connection: first,
+      handoffPid: 790,
+      watchHandoff: watched.watchHandoff,
+      scheduleRetry: () => () => undefined,
+      reopen: async () => ({ connection: replacement }),
+      client: registry.client,
+    }),
+  )
+  try {
+    await settledInRealTime("the end of the first heartbeat", watched.changed(), state)
+    await writeSessionHandoff(handoff, NEXT)
+    await settledInRealTime(
+      "the end of the heartbeat whose registration under the new id is rejected",
+      watched.changed(),
+      state,
+    )
+    expect({ id: identity.id, rejections, changes: changes() }).toEqual({
+      id: NEXT,
+      rejections: 1,
+      changes: [],
+    })
+    const readsAtRejection = handoffReads
+    const following = by === "a follow" ? session.follow([TOPIC]) : undefined
+    if (by === "a reconnect") await first.closeForGood(serverRefusal("Authorization Violation"))
+    await settledInRealTime(
+      `${by}'s registration of the new id, asked of the listener`,
+      registry.replyAsked,
+      state,
+    )
+    expect(changes()).toEqual([])
+    registry.releaseReply()
+    await turnsUntil(
+      "a session id change written once the listener accepted the new id",
+      () => changes().length > 0,
+      { state },
+    )
+    expect({ changes: changes(), heartbeatReads: handoffReads - readsAtRejection }).toEqual({
+      changes: [`envoy: session id changed ${SESSION} -> ${NEXT}; re-registered`],
+      heartbeatReads: 0,
+    })
+    if (following !== undefined) {
+      expect(await settledInRealTime("the follow", following, state)).toEqual({
+        added: [TOPIC],
+        warnings: [],
+      })
+    }
+    await writeSessionHandoff(handoff, LATEST)
+    await settledInRealTime(
+      "the end of the heartbeat that takes the next /clear",
+      watched.changed(),
+      state,
+    )
+    expect({ id: identity.id, changes: changes() }).toEqual({
+      id: LATEST,
+      changes: [
+        `envoy: session id changed ${SESSION} -> ${NEXT}; re-registered`,
+        `envoy: session id changed ${NEXT} -> ${LATEST}; re-registered`,
+      ],
+    })
+  } finally {
+    registry.releaseReply()
+    jest.useRealTimers()
+    await session.shutdown()
+  }
+}
+
+test.each(["a follow", "a reconnect"] as const)(
+  "a /clear whose registration the listener rejected is reported when %s registers the new id, before any heartbeat, and the next /clear is reported from that id",
+  clearRegisteredOutsideAHeartbeat,
+)
 
 function pass(): void {
   jest.advanceTimersByTime(1_000)

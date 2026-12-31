@@ -2,7 +2,7 @@ import { join } from "node:path"
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts"
 import { z } from "zod"
 import { readKeptFile } from "../kept-file"
-import { writeAtomicStateFile } from "../session-state"
+import { withStagedStateFile } from "../session-state"
 import { codexInboxDirectory } from "./codex-inbox"
 
 const SessionsBefore = z.array(z.object({ sessionId: z.string(), leftAt: z.number() }))
@@ -11,7 +11,11 @@ export type SessionBefore = z.output<typeof SessionsBefore>[number]
 
 export interface CodexSessionsBefore {
   of(sessionId: string): Promise<readonly SessionBefore[]>
-  note(previous: string, next: string): Promise<void>
+  note(
+    previous: string,
+    next: string,
+    move: (publish: () => void) => void | Promise<void>,
+  ): Promise<void>
 }
 
 export function codexSessionsBefore(stateDirectory: string): CodexSessionsBefore {
@@ -25,7 +29,7 @@ export function codexSessionsBefore(stateDirectory: string): CodexSessionsBefore
   }
   return {
     of,
-    async note(previous, next) {
+    async note(previous, next, move) {
       const left = [
         { sessionId: previous, leftAt: Date.now() },
         ...(await of(previous)),
@@ -33,7 +37,7 @@ export function codexSessionsBefore(stateDirectory: string): CodexSessionsBefore
       ].filter(({ sessionId }) => sessionId !== next)
       const isFirst = ({ sessionId }: SessionBefore, at: number): boolean =>
         left.findIndex((each) => each.sessionId === sessionId) === at
-      await writeAtomicStateFile(fileOf(next), JSON.stringify(left.filter(isFirst)))
+      await withStagedStateFile(fileOf(next), JSON.stringify(left.filter(isFirst)), move)
     },
   }
 }

@@ -1130,7 +1130,11 @@ type HostRecordsOptions =
             readonly open: OpenHostRecords
             readonly file: (sessionId: string) => string
             readonly isLost?: NonNullable<ClaudeRecordRuntimeOptions["isLost"]>
-            readonly leaves?: (previous: string, next: string) => Promise<void>
+            readonly leaves?: (
+              previous: string,
+              next: string,
+              move: (publishDeparture: () => void) => Promise<void>,
+            ) => Promise<void>
           }
       readonly router?: BuildRouter<UserTurnRouter, [records: ClaudeRecordRuntime]>
     }
@@ -2361,6 +2365,7 @@ interface ChannelSessionStateOf<Routing, RecordRouting, Records, RecordDelivery>
   shortRegistryKeys: Map<string, string> | undefined
   startOpening: Promise<void> | undefined
   roleTransferFrom: string | undefined
+  unreportedHandoffFrom: string | undefined
   regained: RoleRegainHook | undefined
   roleTransferFailureReported: boolean
   registrationFailed: boolean
@@ -2404,6 +2409,7 @@ function newChannelSessionState(
     shortRegistryKeys: undefined,
     startOpening: undefined,
     roleTransferFrom: undefined,
+    unreportedHandoffFrom: undefined,
     regained: undefined,
     roleTransferFailureReported: false,
     registrationFailed: false,
@@ -3515,6 +3521,13 @@ function installRelay(
 
   const stampSessionTitle = sessionTitleStamp({ options, identity, sessionStderr })
 
+  const reportSessionChange = (sessionID: string): void => {
+    const from = vars.unreportedHandoffFrom
+    vars.unreportedHandoffFrom = undefined
+    if (from === undefined || from === sessionID) return
+    sessionStderr(`envoy: session id changed ${from} -> ${sessionID}; re-registered\n`)
+  }
+
   const register = async (sent: RegistrationSend): Promise<SubscribeResult | undefined> => {
     if (vars.shuttingDown) return
     const opening = vars.startOpening
@@ -3588,6 +3601,7 @@ function installRelay(
         }),
       answered: (result) => {
         if (asking !== undefined) takeDeliveryAnswer(sessionID, asking, result)
+        reportSessionChange(sessionID)
       },
       drop: (topics, reason) => {
         if (identity.id !== sessionID) return
@@ -4063,18 +4077,13 @@ function installSessionAdoption(
     followedTopics,
   } = scope
   const handoffPaused = (): boolean => vars.shuttingDown || vars.connectionLost !== undefined
-  const adoptHandoff = async (): Promise<string | undefined> => {
-    if (handoffFile === undefined) return undefined
-    const next = await readSessionHandoff(handoffFile)
-    if (next === undefined || next === identity.id || handoffPaused()) return undefined
-    const previous = identity.id
-    const isFork = (await readForkedFrom(handoffFile, next)).includes(previous)
-    if (handoffPaused()) return undefined
-    const { hostRecords } = options
-    if (hostRecords !== undefined && "leaves" in hostRecords) {
-      await hostRecords.leaves?.(previous, next)
-      if (handoffPaused()) return undefined
-    }
+  const commitHandoff = async (
+    previous: string,
+    next: string,
+    isFork: boolean,
+    publishDeparture?: () => void,
+  ): Promise<void> => {
+    if (handoffPaused()) return
     const nextSubject = legacyAgentSubject(next)
     followedTopics.follow(nextSubject)
     try {
@@ -4083,18 +4092,19 @@ function installSessionAdoption(
         options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
         "flushing NATS",
       )
-      if (vars.shuttingDown) {
+      if (handoffPaused()) {
         followedTopics.unfollow([nextSubject])
-        return undefined
+        return
       }
       await deregister(previous)
+      if (vars.shuttingDown) {
+        followedTopics.unfollow([nextSubject])
+        return
+      }
+      publishDeparture?.()
     } catch (error) {
       followedTopics.unfollow([nextSubject])
       throw error
-    }
-    if (vars.shuttingDown) {
-      followedTopics.unfollow([nextSubject])
-      return undefined
     }
     const leaving = vars.recorded
     const leavingState = vars.stateWriter
@@ -4114,6 +4124,7 @@ function installSessionAdoption(
     }
     identity.set(next)
     noteRoleTransfer({ vars, previous })
+    vars.unreportedHandoffFrom ??= previous
     vars.shortRegistryKeys = undefined
     options.adopted?.(previous, next)
     vars.directSubject = nextSubject
@@ -4127,7 +4138,26 @@ function installSessionAdoption(
     if (!closingRelays.has(previous)) forgetBrokerSession(previous)
     vars.handoffDeliveryPending = true
     await restoreTurns()
-    return previous
+  }
+
+  const adoptHandoff = async (): Promise<string | undefined> => {
+    if (handoffFile === undefined) return undefined
+    const next = await readSessionHandoff(handoffFile)
+    if (next === undefined || next === identity.id || handoffPaused()) return undefined
+    const previous = identity.id
+    const isFork = (await readForkedFrom(handoffFile, next)).includes(previous)
+    if (handoffPaused()) return undefined
+    const { hostRecords } = options
+    const leaves =
+      hostRecords !== undefined && "leaves" in hostRecords ? hostRecords.leaves : undefined
+    if (leaves === undefined) {
+      await commitHandoff(previous, next, isFork)
+    } else {
+      await leaves(previous, next, (publishDeparture) =>
+        commitHandoff(previous, next, isFork, publishDeparture),
+      )
+    }
+    return identity.id === next ? previous : undefined
   }
 
   return { adoptHandoff }
@@ -4385,7 +4415,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
 
   let heartbeatRun: { next: PromiseWithResolvers<void> | undefined } | undefined
   let outageReported = false
-  let unreportedHandoffFrom: string | undefined
   const heartbeat = async (fromRetry = false): Promise<void> => {
     if (vars.shuttingDown) return
     reopenConnection()
@@ -4396,13 +4425,11 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     const settleHeartbeat = registrations.heartbeatBegan()
     let registrationReachedNothing = false
     try {
-      const handedOffFrom = await serialized(async () => {
-        if (vars.shuttingDown) return undefined
-        const previous = await adoptHandoff()
+      await serialized(async () => {
+        if (vars.shuttingDown) return
+        await adoptHandoff()
         await resubscribeRelay()
-        return previous
       })
-      unreportedHandoffFrom ??= handedOffFrom
       try {
         await registrations.register()
       } catch (error) {
@@ -4412,17 +4439,13 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       }
       await serialized(async () => {
         if (vars.shuttingDown) return
-        if (unreportedHandoffFrom !== undefined) {
-          await transferRole()
-          sessionStderr(
-            `envoy: session id changed ${unreportedHandoffFrom} -> ${identity.id}; re-registered\n`,
-          )
-          unreportedHandoffFrom = undefined
-        }
+        const isMoveAfterHandoff =
+          vars.roleTransferFrom !== undefined && vars.roleTransferFrom !== identity.id
+        if (isMoveAfterHandoff) await transferRole()
         if (vars.shuttingDown) return
         await reassertRole(vars.registrationFailed)
         if (vars.shuttingDown) return
-        await transferRole()
+        if (!isMoveAfterHandoff) await transferRole()
         await syncRegisteredInterests()
       })
       vars.registrationFailed = false
