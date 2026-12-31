@@ -301,6 +301,7 @@ type mixSetup struct {
 	tenfold          mixTenfold
 	entries          []*mixEntry
 	liveOpens        *mixEntry
+	docOpens         *mixEntry
 	changes          []mixChange
 	topUp            *mixTopUpRecord
 	oneProject       *mixOneProject
@@ -521,8 +522,8 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 		return nil, fmt.Errorf("the mix holds routes the replay cannot send:\n  %s", strings.Join(refused, "\n  "))
 	}
 	s.entries = kept
-	if s.liveOpens != nil {
-		s.liveOpens.finish()
+	for _, e := range s.openings() {
+		e.finish()
 	}
 	if o.only != "" {
 		var only *mixEntry
@@ -545,7 +546,7 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 		}
 	}
 	if o.only != "" || o.phaseCopies > 0 {
-		s.liveSockets, s.docSockets, s.liveOpens, s.sockets = 0, 0, nil, nil
+		s.liveSockets, s.docSockets, s.liveOpens, s.docOpens, s.sockets = 0, 0, nil, nil, nil
 	}
 	for _, key := range sortedKeys(s.pools.sources) {
 		if len(s.pools.sources[key]) > 0 {
@@ -570,7 +571,7 @@ func parseMixChanges(texts []string) ([]mixChange, error) {
 }
 
 func (s *mixSetup) planLoad(changes []mixChange) error {
-	s.entries, s.liveOpens, s.leftOut, s.sockets = nil, nil, nil, nil
+	s.entries, s.liveOpens, s.docOpens, s.leftOut, s.sockets = nil, nil, nil, nil, nil
 	s.planPopulations()
 	s.planEntries()
 	for _, c := range changes {
@@ -615,17 +616,20 @@ func (s *mixSetup) offeredEntries() []*mixEntry {
 			out = append(out, e)
 		}
 	}
-	if s.liveOpens != nil && s.opt.only == "" {
-		out = append(out, s.liveOpens)
+	if s.opt.only == "" {
+		out = append(out, s.openings()...)
 	}
 	return out
 }
 
+// openings are the entries whose requests are sockets that the replay opens in the window, each in
+// place of the one that has stood the longest: a page that is opened again, or another document.
+func (s *mixSetup) openings() []*mixEntry {
+	return slices.DeleteFunc([]*mixEntry{s.liveOpens, s.docOpens}, func(e *mixEntry) bool { return e == nil })
+}
+
 func (s *mixSetup) recorded() []*mixEntry {
-	if s.liveOpens == nil {
-		return s.entries
-	}
-	return append(slices.Clip(s.entries), s.liveOpens)
+	return append(slices.Clip(s.entries), s.openings()...)
 }
 
 func (s *mixSetup) perSecond(perDay float64, perHour mixHours) float64 {
@@ -699,17 +703,19 @@ func (s *mixSetup) planEntries() {
 			continue
 		case familyWebsockets:
 			if n, held := s.heldSockets(r.Route); held {
+				opens := &mixEntry{Name: name, Method: r.Method, Route: r.Route, Family: r.Family, Kind: r.Kind,
+					rates:  map[string]float64{mixPersonKind: s.perSecond(r.RequestsPerDay, r.RequestsPerHour) * s.opt.multiple()},
+					perDay: r.RequestsPerDay, perHour: r.RequestsPerHour, source: r}
 				switch {
-				case n > 0 && r.Route == accesslog.LiveSocketRoute:
-					s.liveOpens = &mixEntry{Name: name, Method: r.Method, Route: r.Route, Family: r.Family, Kind: r.Kind,
-						rates:  map[string]float64{mixPersonKind: s.perSecond(r.RequestsPerDay, r.RequestsPerHour) * s.opt.multiple()},
-						perDay: r.RequestsPerDay, perHour: r.RequestsPerHour, source: r}
-				case n > 0:
-					s.sockets = append(s.sockets, mixSocketPlan{Method: r.Method, Route: r.Route, Family: r.Family, Kind: r.Kind,
-						Sockets: n, RequestsPerDay: r.RequestsPerDay})
-				default:
+				case n == 0:
 					s.leftOut = append(s.leftOut, mixLeftOut{Name: name, RequestsPerDay: r.RequestsPerDay,
 						Why: "the replay holds none of its sockets: the mix's mean concurrent sockets times -session-multiple round to none"})
+				case r.Route == accesslog.LiveSocketRoute:
+					s.liveOpens = opens
+				default:
+					s.docOpens = opens
+					s.sockets = append(s.sockets, mixSocketPlan{Method: r.Method, Route: r.Route, Family: r.Family, Kind: r.Kind,
+						Sockets: n, RequestsPerDay: r.RequestsPerDay})
 				}
 				continue
 			}

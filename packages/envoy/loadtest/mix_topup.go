@@ -162,7 +162,7 @@ func (s *mixSetup) applyTopUp() error {
 			why = append(why, "no workload route")
 		}
 		for _, e := range templates {
-			if e == s.liveOpens {
+			if slices.Contains(s.openings(), e) {
 				continue
 			}
 			if gap := s.gap(e); gap != "" {
@@ -193,7 +193,7 @@ func (s *mixSetup) applyTopUp() error {
 				weight += e.perDay
 			}
 		}
-		if s.liveOpens != nil && len(templates) == 1 && templates[0] == s.liveOpens {
+		if len(templates) == 1 && slices.Contains(s.openings(), templates[0]) {
 			if added > 0 {
 				refused = append(refused, fmt.Sprintf("%s %s (%g requests/s given): socket arrivals cannot take another caller mix", r.Method, r.Route, r.PerSecond))
 			}

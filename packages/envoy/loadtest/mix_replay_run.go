@@ -101,6 +101,8 @@ type mixRun struct {
 	credentials            map[string]*atomic.Int64
 	live                   *liveSockets
 	liveOpened, liveClosed atomic.Int64
+	docSocks               *mixDocSockets
+	docOpened, docClosed   atomic.Int64
 	windowAgent            string
 	liveHeld, docHeld      atomic.Int64
 	heldReads              atomic.Int64
@@ -195,13 +197,16 @@ func (st *step) prepareMix(ctx context.Context) error {
 	if planned.seeded() {
 		handoffsOf = "the seed's"
 	}
-	var liveOpens float64
+	var liveOpens, docOpens float64
 	if planned.liveOpens != nil {
 		liveOpens = planned.liveOpens.total
 	}
-	st.lg.Printf("mix: %d entries at %.1f requests/s (r %g, share %g, hour %s), %d sessions polling %.1f/s (s %g), %d live sockets opened at %.2f/s and %d document sockets, %d left out; pools: %d words, sources of %d issues, %d uploads of %s (%d bytes; %s), handoffs of %d of %s issues",
+	if planned.docOpens != nil {
+		docOpens = planned.docOpens.total
+	}
+	st.lg.Printf("mix: %d entries at %.1f requests/s (r %g, share %g, hour %s), %d sessions polling %.1f/s (s %g), %d live sockets opened at %.2f/s and %d document sockets at %.2f/s, %d left out; pools: %d words, sources of %d issues, %d uploads of %s (%d bytes; %s), handoffs of %d of %s issues",
 		len(planned.entries), planned.totalPerSecond()-planned.pollsPerSecond, s.opt.rate, cmp.Or(s.opt.share, 1), s.opt.hour, planned.sessions, planned.pollsPerSecond, s.opt.sessions,
-		planned.liveSockets, liveOpens, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), mixUploadsWords[of], sumSizes(pools.uploadSizes), planned.uploadsWhy(of),
+		planned.liveSockets, liveOpens, planned.docSockets, docOpens, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), mixUploadsWords[of], sumSizes(pools.uploadSizes), planned.uploadsWhy(of),
 		len(pools.handoffIssues), handoffsOf)
 	planned.topUp = planned.topUpRecord(s.opt.loadSeconds)
 	if planned.topUp != nil {
@@ -683,7 +688,47 @@ func readEventRows(ctx context.Context, pgURL string, ids []int64) (map[int64]ef
 	return out, nil
 }
 
-const mixLiveOpenStream = 0x6c6976
+const (
+	mixLiveOpenStream = 0x6c6976
+	mixDocOpenStream  = 0x646f70
+)
+
+func mixOpeningStream(route string) uint64 {
+	if route == mixDocSocketRoute {
+		return mixDocOpenStream
+	}
+	return mixLiveOpenStream
+}
+
+type mixOpening struct {
+	sent   func()
+	dialed func(start, end int64, status int, err error)
+}
+
+func (mr *mixRun) offerOpening(e *mixEntry, person *atomic.Int64, recs *collector[reqRec], at time.Time, in bool) mixOpening {
+	if !in {
+		return mixOpening{sent: func() {}, dialed: func(int64, int64, int, error) {}}
+	}
+	c, minute := mr.counts[e.Name], mr.scheduleLedger.minute(at)
+	c.offered.Add(1)
+	person.Add(1)
+	if minute != nil {
+		minute.offered.Add(1)
+	}
+	return mixOpening{sent: func() {
+		c.sent.Add(1)
+		if minute != nil {
+			minute.sent.Add(1)
+		}
+	}, dialed: func(start, end int64, status int, err error) {
+		rec := reqRec{route: e.Name, status: status, at: start, wrote: 0, latency: time.Duration(end - start),
+			transport: status == 0, tolerated: status == http.StatusSwitchingProtocols}
+		if rec.transport {
+			rec.connFailure = connFailureOf(err, nil, false)
+		}
+		recs.add(rec)
+	}}
+}
 
 func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collector[reqRec]) <-chan struct{} {
 	mr := st.mix
@@ -695,38 +740,12 @@ func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collecto
 		close(done)
 		return done
 	}
-	c := mr.counts[e.Name]
 	person := mr.presented(mixRequest{caller: mixPersonKind})
 	go func() {
 		defer close(done)
 		st.openLoop(ctx, mixLiveOpenStream, e.total, st.mixPlan, nil, func(_ *rand.Rand, at time.Time, in bool) {
-			var minute *mixMinuteCounts
-			if in {
-				minute = mr.scheduleLedger.minute(at)
-				c.offered.Add(1)
-				person.Add(1)
-				if minute != nil {
-					minute.offered.Add(1)
-				}
-			}
-			d.sockets.replace(ctx, &d.done, func() {
-				if in {
-					c.sent.Add(1)
-				}
-				if minute != nil {
-					minute.sent.Add(1)
-				}
-			}, func(start, end int64, status int, err error) {
-				if !in {
-					return
-				}
-				rec := reqRec{route: e.Name, status: status, at: start, wrote: 0, latency: time.Duration(end - start),
-					transport: status == 0, tolerated: status == http.StatusSwitchingProtocols}
-				if rec.transport {
-					rec.connFailure = connFailureOf(err, nil, false)
-				}
-				recs.add(rec)
-			}, func(closed int) {
+			opening := mr.offerOpening(e, person, recs, at, in)
+			d.sockets.replace(ctx, &d.done, opening.sent, opening.dialed, func(closed int) {
 				if in {
 					mr.liveOpened.Add(1)
 					mr.liveClosed.Add(int64(closed))
@@ -763,53 +782,139 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 	if n == 0 {
 		return &wg
 	}
-	base := "ws" + strings.TrimPrefix(st.cfg.ep.dispatch, "http")
-	schema := strconv.Itoa(pmdoc.SchemaVersion())
-	creatable := strconv.Itoa(pmdoc.SchemaCreatable())
-	rooms := mr.setup.docRooms(n)
-	dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true}
-	for i, room := range rooms {
-		url := base + "/ws/doc/" + room + "?schema_creatable=" + creatable + "&schema_version=" + schema +
-			"&delete_count=" + strconv.FormatInt(mr.setup.pools.deletes[room], 10) + "&" + contracts.WebCapabilitiesParam + "=" + contracts.WebCapabilityDocumentDelete
-		person := fmt.Sprintf("person-doc-%d", i)
-		wg.Go(func() {
-			opened := false
-			for ctx.Err() == nil {
-				header, err := personHeader(ctx, url, person)
-				if err != nil {
-					sleepUntil(ctx, time.Now().Add(editorReconnectDelay))
-					continue
-				}
-				conn, _, err := dialer.DialContext(ctx, url, header)
-				if err != nil {
-					sleepUntil(ctx, time.Now().Add(editorReconnectDelay))
-					continue
-				}
-				if opened {
-					mr.docReconn.Add(1)
-				}
-				opened = true
-				mr.docOpen.Add(1)
-				if err := mixDocHandshake(conn, room, schema); err != nil {
-					_ = conn.Close()
-					mr.docOpen.Add(-1)
-					sleepUntil(ctx, time.Now().Add(editorReconnectDelay))
-					continue
-				}
-				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-				for {
-					if _, _, err := conn.ReadMessage(); err != nil {
-						break
-					}
-				}
-				stop()
-				_ = conn.Close()
-				mr.docOpen.Add(-1)
-				sleepUntil(ctx, time.Now().Add(editorReconnectDelay))
-			}
-		})
+	mr.docSocks = newMixDocSockets("ws"+strings.TrimPrefix(st.cfg.ep.dispatch, "http"), mr.setup.pools.deletes, n)
+	for i, room := range mr.setup.docRooms(n) {
+		sockCtx, leave := context.WithCancel(ctx)
+		mr.docSocks.stand(i, leave)
+		wg.Go(func() { mr.holdDocSocket(sockCtx, room, i, nil) })
 	}
 	return &wg
+}
+
+// startDocOpens opens document sockets in the window at the mix's rate, as people go from one
+// document to another: each person in turn opens a drawn document, and once that socket is up the
+// person's older one closes, so the number of open ones stays the mix's.
+func (st *step) startDocOpens(ctx context.Context, wg *sync.WaitGroup, recs *collector[reqRec]) <-chan struct{} {
+	mr := st.mix
+	done := make(chan struct{})
+	e := mr.setup.docOpens
+	if e == nil {
+		close(done)
+		return done
+	}
+	person := mr.presented(mixRequest{caller: mixPersonKind})
+	draw := mr.setup.docRoomDraw(rand.New(rand.NewPCG(st.cfg.rngSeed, 0x646f72)))
+	next := 0
+	go func() {
+		defer close(done)
+		st.openLoop(ctx, mixDocOpenStream, e.total, st.mixPlan, nil, func(_ *rand.Rand, at time.Time, in bool) {
+			opening := mr.offerOpening(e, person, recs, at, in)
+			room, slot := draw(), next%mr.setup.docSockets
+			next++
+			sockCtx, leave := context.WithCancel(ctx)
+			wg.Go(func() {
+				defer leave()
+				mr.holdDocSocket(sockCtx, room, slot, &mixDocOpening{mixOpening: opening, opened: func() {
+					mr.docSocks.stand(slot, leave)
+					if in {
+						mr.docOpened.Add(1)
+						mr.docClosed.Add(1)
+					}
+				}})
+			})
+		})
+	}()
+	return done
+}
+
+type mixDocOpening struct {
+	mixOpening
+	opened func()
+}
+
+type mixDocSockets struct {
+	base, schema, creatable string
+	deletes                 map[string]int64
+	dialer                  *websocket.Dialer
+	mu                      sync.Mutex
+	standing                []context.CancelFunc
+}
+
+func newMixDocSockets(base string, deletes map[string]int64, standing int) *mixDocSockets {
+	d := &mixDocSockets{base: base, schema: strconv.Itoa(pmdoc.SchemaVersion()), creatable: strconv.Itoa(pmdoc.SchemaCreatable()), deletes: deletes,
+		dialer: &websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true}, standing: make([]context.CancelFunc, standing)}
+	markUpgradeWrites(d.dialer)
+	return d
+}
+
+func (d *mixDocSockets) stand(slot int, leave context.CancelFunc) {
+	d.mu.Lock()
+	older := d.standing[slot]
+	d.standing[slot] = leave
+	d.mu.Unlock()
+	if older != nil {
+		older()
+	}
+}
+
+func (d *mixDocSockets) dial(ctx context.Context, room string, slot int, opening *mixDocOpening) (*websocket.Conn, error) {
+	url := d.base + "/ws/doc/" + room + "?schema_creatable=" + d.creatable + "&schema_version=" + d.schema +
+		"&delete_count=" + strconv.FormatInt(d.deletes[room], 10) + "&" + contracts.WebCapabilitiesParam + "=" + contracts.WebCapabilityDocumentDelete
+	start, wrote := time.Now(), new(atomic.Bool)
+	header, err := personHeader(ctx, url, fmt.Sprintf("person-doc-%d", slot))
+	var conn *websocket.Conn
+	var resp *http.Response
+	if err == nil {
+		start = time.Now()
+		conn, resp, err = d.dialer.DialContext(context.WithValue(ctx, upgradeWriteMark{}, wrote), url, header)
+	}
+	status := 0
+	if resp != nil {
+		status = resp.StatusCode
+		if err != nil {
+			_ = resp.Body.Close()
+		}
+	}
+	if opening != nil {
+		if wrote.Load() {
+			opening.sent()
+		}
+		if ctx.Err() == nil {
+			opening.dialed(start.UnixNano(), time.Now().UnixNano(), status, err)
+		}
+	}
+	return conn, err
+}
+
+func (mr *mixRun) holdDocSocket(ctx context.Context, room string, slot int, opening *mixDocOpening) {
+	opened := false
+	for ; ctx.Err() == nil; sleepUntil(ctx, time.Now().Add(editorReconnectDelay)) {
+		conn, err := mr.docSocks.dial(ctx, room, slot, opening)
+		if err != nil {
+			if opening != nil {
+				return
+			}
+			continue
+		}
+		if opened {
+			mr.docReconn.Add(1)
+		}
+		opened = true
+		mr.docOpen.Add(1)
+		if opening != nil {
+			opening.opened()
+			opening = nil
+		}
+		if err := mixDocHandshake(conn, room, mr.docSocks.schema); err == nil {
+			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+			for err == nil {
+				_, _, err = conn.ReadMessage()
+			}
+			stop()
+		}
+		_ = conn.Close()
+		mr.docOpen.Add(-1)
+	}
 }
 
 func mixDocHandshake(conn *websocket.Conn, room, schema string) error {
@@ -825,7 +930,15 @@ func mixDocHandshake(conn *websocket.Conn, room, schema string) error {
 }
 
 func (s *mixSetup) docRooms(n int) []string {
-	r := rand.New(rand.NewPCG(s.opt.rngSeed, 0x646f63))
+	draw := s.docRoomDraw(rand.New(rand.NewPCG(s.opt.rngSeed, 0x646f63)))
+	out := make([]string, n)
+	for i := range out {
+		out[i] = draw()
+	}
+	return out
+}
+
+func (s *mixSetup) docRoomDraw(r *rand.Rand) func() string {
 	room := mixPlainIDTable(mixDocSocketRoute, "room")
 	held, _ := room.held()
 	var h *mixHoleDraw
@@ -838,8 +951,7 @@ func (s *mixSetup) docRooms(n int) []string {
 			}
 		}
 	}
-	out := make([]string, 0, n)
-	for len(out) < n {
+	return func() string {
 		src, pooled := "", false
 		if h != nil {
 			src, pooled = h.draw(r)
@@ -853,9 +965,8 @@ func (s *mixSetup) docRooms(n int) []string {
 		if !pooled && held == mixIDReplicated {
 			src = copyReplicaID(src, r.IntN(s.copy.Multiple))
 		}
-		out = append(out, src)
+		return src
 	}
-	return out
 }
 
 func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
@@ -994,7 +1105,8 @@ type mixEntryRecord struct {
 func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame, live mixSocketCounts) *mixRecord {
 	s := mr.setup
 	live.WindowOpened, live.WindowClosed = mr.liveOpened.Load(), mr.liveClosed.Load()
-	docs := mixSocketCounts{Registered: mr.docs.Registered, Open: mr.docs.Open, Reconnected: mr.docReconn.Load()}
+	docs := mixSocketCounts{Registered: mr.docs.Registered, Open: mr.docs.Open, Reconnected: mr.docReconn.Load(),
+		WindowOpened: mr.docOpened.Load(), WindowClosed: mr.docClosed.Load()}
 	if reads := float64(mr.heldReads.Load()); reads > 0 {
 		live.MeanOpen, docs.MeanOpen = float64(mr.liveHeld.Load())/reads, float64(mr.docHeld.Load())/reads
 	}
