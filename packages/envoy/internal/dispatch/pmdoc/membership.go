@@ -126,7 +126,7 @@ func CheckMark(place, mark string, payload any) error {
 	if !AdmitsChild(place, "text") {
 		return fmt.Errorf("%w: node %q cannot contain text bearing mark %q", ErrSchema, place, typ)
 	}
-	if place == "code_block" && !markAllowedInTextblock(typ, place) {
+	if place == "code_block" && !MarkAllowedInTextblock(typ, place) {
 		return fmt.Errorf("%w: node %q cannot contain mark %q", ErrSchema, place, typ)
 	}
 	attrs, ok := rawMarkAttrs(payload)

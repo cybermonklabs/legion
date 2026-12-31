@@ -16,10 +16,77 @@ package apivalidation
 
 import (
 	"context"
+	"github.com/sjawhar/legion/atefake/internal/fork/preview"
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"k8s.io/apimachinery/pkg/api/operation"
+	"k8s.io/apimachinery/pkg/api/validate"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
+
+func ValidateCreateActorRequest(ctx context.Context, gates *preview.Gates, req *ateapi.CreateActorRequest) field.ErrorList {
+	// Call the generated validation.
+	op := MakeCreateOp(ctx, gates)
+	return Validate_CreateActorRequest(ctx, op, nil, req, nil)
+}
+
+func ValidateGetActorRequest(ctx context.Context, gates *preview.Gates, req *ateapi.GetActorRequest) field.ErrorList {
+	// Call the generated validation.
+	op := MakeCreateOp(ctx, gates)
+	return Validate_GetActorRequest(ctx, op, nil, req, nil)
+}
+
+func ValidateListActorsRequest(ctx context.Context, gates *preview.Gates, req *ateapi.ListActorsRequest) field.ErrorList {
+	// Call the generated validation.
+	op := MakeCreateOp(ctx, gates)
+	return Validate_ListActorsRequest(ctx, op, nil, req, nil)
+}
+
+func ValidateUpdateActorRequest(ctx context.Context, gates *preview.Gates, req *ateapi.UpdateActorRequest) field.ErrorList {
+	// Call the generated validation.
+	// We model this as a create rather than an update because updates assume
+	// the existence of a "current" value, which we do not have yet.  This is
+	// validating the request itself. The result will be validated later, after
+	// we have a current value to compare against.
+	op := MakeCreateOp(ctx, gates)
+	return Validate_UpdateActorRequest(ctx, op, nil, req, nil)
+}
+
+func ValidateDeleteActorRequest(ctx context.Context, gates *preview.Gates, req *ateapi.DeleteActorRequest) field.ErrorList {
+	// Call the generated validation.
+	op := MakeCreateOp(ctx, gates)
+	return Validate_DeleteActorRequest(ctx, op, nil, req, nil)
+}
+
+func ValidateResumeActorRequest(ctx context.Context, gates *preview.Gates, req *ateapi.ResumeActorRequest) field.ErrorList {
+	// Call the generated validation.
+	op := MakeCreateOp(ctx, gates)
+	return Validate_ResumeActorRequest(ctx, op, nil, req, nil)
+}
+
+func ValidateSuspendActorRequest(ctx context.Context, gates *preview.Gates, req *ateapi.SuspendActorRequest) field.ErrorList {
+	// Call the generated validation.
+	op := MakeCreateOp(ctx, gates)
+	return Validate_SuspendActorRequest(ctx, op, nil, req, nil)
+}
+
+func ValidateRevertActorRequest(ctx context.Context, gates *preview.Gates, req *ateapi.RevertActorRequest) field.ErrorList {
+	// Call the generated validation.
+	op := MakeCreateOp(ctx, gates)
+	return Validate_RevertActorRequest(ctx, op, nil, req, nil)
+}
+
+func ValidateActorUpdate(ctx context.Context, gates *preview.Gates, fldPath *field.Path, newVal, oldVal *ateapi.Actor, requireStatus bool) field.ErrorList {
+	// Call the generated validation.
+	op := MakeUpdateOp(ctx, gates)
+	errs := Validate_Actor(ctx, op, fldPath, newVal, oldVal)
+	if requireStatus {
+		// Status is optional in the schema, but is actually required to be set
+		// by the server.  If it was specified, it was already validated above,
+		// but if it was not specified we need to flag that as an error.
+		errs = append(errs, validate.RequiredPointer(ctx, op, fldPath.Child("status"), newVal.GetStatus(), nil)...)
+	}
+	return errs
+}
 
 // This exists to do partial validation of the target resource in an update.
 func ValidateCustom_UpdateActorRequest_Actor(ctx context.Context, op operation.Operation, fldPath *field.Path, actor, _ *ateapi.Actor) field.ErrorList {

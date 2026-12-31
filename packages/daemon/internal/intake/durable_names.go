@@ -228,6 +228,16 @@ func (d *durableNames) opened(logical string) (done func()) {
 	}
 }
 
+func (d *durableNames) connection(physical string) *nats.Conn {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	open, ok := d.generations[physical]
+	if !ok {
+		return nil
+	}
+	return open.Conn()
+}
+
 func (d *durableNames) watch(context.Context) error { return nil }
 
 func (d *durableNames) close() {
@@ -474,4 +484,8 @@ func (f freshNaming) info(ctx context.Context, name string) (*jetstream.Consumer
 
 func (f freshNaming) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
 	return f.owner(physical).again(ctx, physical)
+}
+
+func (f freshNaming) connection(physical string) *nats.Conn {
+	return f.owner(physical).connection(physical)
 }
