@@ -1068,7 +1068,7 @@ func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetst
 
 func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
 	connections := map[*nats.Conn]bool{c.js.Conn(): true}
-	if names, ok := c.names.(*durableNames); ok {
+	if names, ok := c.names.(freshNaming); ok {
 		c.mu.Lock()
 		lanes := slices.Clone(c.lanes)
 		c.mu.Unlock()
