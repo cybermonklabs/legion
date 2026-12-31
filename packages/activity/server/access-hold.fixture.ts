@@ -200,8 +200,9 @@ export type HoldService = {
 export async function holdService(dbPath: string): Promise<HoldService> {
   const surfaces = await loadSurfaceModules();
   const storeReads: string[] = [];
-  const store: StoreReader = async function* (sql: string) {
+  const store: StoreReader = (sql: string) => {
     storeReads.push(sql);
+    return (async function* () {})();
   };
   const registry = registerSurfaces(surfaces, store);
   const fixture = await overviewFixture(dbPath, {

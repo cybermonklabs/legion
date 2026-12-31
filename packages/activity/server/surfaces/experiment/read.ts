@@ -416,7 +416,8 @@ export function readExperimentWithCost(
   // A session that links to an issue a hold withdraws stays in each count, which says how many of
   // them are withheld.
   const distinctSessions = "count(DISTINCT host || char(0) || session_id)";
-  const distinctWithheld = "count(DISTINCT CASE WHEN withheld THEN host || char(0) || session_id END)";
+  const distinctWithheld =
+    "count(DISTINCT CASE WHEN withheld THEN host || char(0) || session_id END)";
   const roleCounts = db
     .query<{ role: string; sessions: number; withheld: number }, Bindings>(
       `${sessions} SELECT role, ${distinctSessions} AS sessions, ${distinctWithheld} AS withheld
