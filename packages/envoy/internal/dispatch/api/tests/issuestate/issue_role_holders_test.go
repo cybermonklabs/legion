@@ -216,8 +216,8 @@ func TestASessionThatMovesRolesTakesTheTimeOfTheMove(t *testing.T) {
 
 // Under a credential that proves no session, only the daemon's own session for the issue's project
 // writes the set. A role session, the daemon of another project and a person are each refused, and
-// no row is written. The daemon's publication then stores the set on /api/v1, and the same set
-// again on /api/v2, which changes nothing: neither marks the issue's project in
+// no row is written. The daemon's publication then stores the set, and the same set
+// again, which changes nothing: neither marks the issue's project in
 // project_role_holder_marks, and no pair it stores has daemon_proven true.
 func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolders(t *testing.T) {
 	t.Parallel()
@@ -232,7 +232,7 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 		"the daemon of another project": apitest.PutRoleHoldersAs(t, handler, issue, map[string]any{
 			"holders": holders, "actor": apitest.DaemonSessionOf("OTHER"),
 		}),
-		"a person": apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/role-holders", map[string]any{
+		"a person": apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{
 			"holders": holders, "actor": apitest.DaemonSessionOf("ACME"),
 		}, "alice"),
 	}
@@ -303,7 +303,7 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	const sharedAsTheDaemon = "the shared token naming the daemon's session"
 	rig := testserver.NewLegionStatusRig(t)
 	issue := rig.Issue(t, nil, "", "")
-	path := "/api/v1/issues/" + issue + "/role-holders"
+	path := "/api/v2/issues/" + issue + "/role-holder-set"
 	set := []issues.IssueRoleHolderForTest{{Role: "tester", Session: "ses-a"}, {Role: "implementer", Session: "ses-b"}}
 
 	if taken := rig.Credential(t, sharedAsTheDaemon).Send(t, http.MethodPut, path, map[string]any{"holders": set}); taken.Code != http.StatusOK {
@@ -362,7 +362,7 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersOnItsOwnBrokerToken(t *testing
 	issue := apitest.CreatedIssue(t, "file another project's issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "OTH", "title": "Another project's issue", "force": true,
 	})).Key
-	path := "/api/v1/issues/" + issue + "/role-holders"
+	path := "/api/v2/issues/" + issue + "/role-holder-set"
 	const daemonToken, roleToken, unscopedDaemonToken = "a-daemon-token", "a-role-token-holding-legion-status", "a-daemon-token-holding-no-legion-status"
 	rig.Broker.Says(daemonToken, testserver.LiveDaemonToken(caller.Jkt))
 	role := apitest.LiveNamedToken(caller.Jkt)
@@ -407,7 +407,7 @@ func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T)
 	apitest.CreateAdviceProject(t, rig.Handler, apitest.BrokerTestProject)
 	issue := testserver.CreateAdviceIssue(t, rig.Handler, apitest.BrokerTestProject, "Role holders on a proven project", nil).Key
 	daemon := core.LegionDaemonSessionOfForTest(issue)
-	path := "/api/v1/issues/" + issue + "/role-holders"
+	path := "/api/v2/issues/" + issue + "/role-holder-set"
 	provenSessions := "/api/v1/projects/" + apitest.BrokerTestProject + "/proven-sessions"
 	published := []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}, {Role: "tester", Session: "ses-tester"}}
 	next := []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-architect"}, {Role: "reviewer", Session: "ses-reviewer"}}

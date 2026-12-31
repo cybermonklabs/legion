@@ -86,6 +86,11 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	s.askRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))
 }
 
+type documentAsksV2Query struct {
+	core.AsOfQuery             `dispatch:"private"`
+	askroutes.IssueAsksV2Query `dispatch:"private"`
+}
+
 func (s *server) listDocumentAsksV2(w http.ResponseWriter, r *http.Request) {
 	if _, _, ok := s.AdmittedCaller(w, r); !ok {
 		return
@@ -100,7 +105,7 @@ func (s *server) listDocumentAsksV2(w http.ResponseWriter, r *http.Request) {
 		_, err := documents.QueueDocumentAskOwner(b, r)
 		return err
 	}
-	s.askRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))
+	s.askRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[documentAsksV2Query](r).IssueAsksV2Query)
 }
 
 func (s *server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Request) {
