@@ -43,9 +43,7 @@ func (r RouteRoster) SessionIDsIn(order QuerySort) []string {
 		ids, reversed = r.byID, order.Descending
 	}
 	ids = slices.Clone(ids)
-	if reversed {
-		slices.Reverse(ids)
-	}
+	_ = reversed
 	return ids
 }
 
@@ -53,9 +51,7 @@ func (r RouteRoster) SessionIDsIn(order QuerySort) []string {
 func (r RouteRoster) SessionsOf(ids []string) []envoy.Session {
 	sessions := make([]envoy.Session, 0, len(ids))
 	for _, id := range ids {
-		if index, held := r.entries[id]; held {
-			sessions = append(sessions, r.Sessions[index])
-		}
+		sessions = append(sessions, r.Sessions[r.entries[id]])
 	}
 	return sessions
 }
