@@ -80,6 +80,11 @@ export interface SurfaceStepContext {
     experimentHosts(): readonly string[];
     hasExperimentMembers(): boolean;
     /**
+     * The generation's experiment membership rows; absent where a caller gives no generation of
+     * its own, so the published rows (`publishedExperimentMembers`) serve.
+     */
+    experimentMemberships?(): ExperimentMembers;
+    /**
      * The projects whose Dispatch rows the store shows at this refresh, as the core's read found
      * them; null or absent when the core's source shows every project's rows. A step that keeps
      * Dispatch rows across refreshes keeps them only while `keepsVisibleRows` holds for this set.
@@ -100,6 +105,15 @@ export interface SurfaceStepContext {
 }
 
 /**
+ * A SELECT of experiment membership rows with every column of the read model's table. Only the
+ * core makes one, so a step cannot pass a query of its own.
+ */
+export type ExperimentMembers = string & { readonly experimentMembers: true };
+/** The published experiment membership rows. */
+export const publishedExperimentMembers =
+  "SELECT * FROM experiment_memberships" as ExperimentMembers;
+
+/**
  * Keeps the core table names out of surface steps. `visibility` names the table of the projects
  * the core's read found visible, or is null when the core's source shows every project's rows.
  */
@@ -115,6 +129,7 @@ export function surfaceGenerationRead(
         .all()
         .map(({ host }) => host),
     hasExperimentMembers: () => db.query(`SELECT 1 FROM ${memberships} LIMIT 1`).get() !== null,
+    experimentMemberships: () => `SELECT * FROM ${memberships}` as ExperimentMembers,
     visibleProjects: () =>
       visibility === null
         ? null
@@ -135,6 +150,16 @@ export interface RefreshStep {
   surface: string;
   /** Publishes only with the Pulls credits it used while preparing. */
   needsPullCredits?: true;
+  /**
+   * Set to false when the surface's data comes from neither the store nor the core's store data,
+   * so the store's replica status says nothing about it. Then a stored read that the replica check
+   * has not verified does not reset its checkpoint, the surface keeps no pending store source, and
+   * at each publication with a replica check its stored read, when it has one and no unverified
+   * history, counts as verified. The record qualifies: its data is MLflow's readings, and the
+   * core's memberships only choose which experiments are read. A surface needs no replica only
+   * when every one of its steps sets this.
+   */
+  needsStoreReplica?: false;
   /**
    * Reads what the surface needs. `signal` aborts when the refresh stops or when the step passes
    * the budget; let the abort throw. The returned write runs in the publish transaction, in a
@@ -160,6 +185,10 @@ export interface RefreshStep {
   /** Called after each kept write commits, including history parts within one generation. */
   published?(generation: string): void;
 }
+
+/** True when no step of a surface needs the store's replica. */
+const needsNoReplica = (steps: readonly RefreshStep[]) =>
+  steps.every((step) => step.needsStoreReplica === false);
 
 /**
  * The time a surface's preparation and write may take together, from the start of the surface
@@ -289,11 +318,12 @@ export async function prepareSurfaces(
      WHERE surface = ?1 AND NOT EXISTS (SELECT 1 FROM surface_history_unverified WHERE surface = ?1)`
   );
   const lasts = new Map(
-    [...bySurface.keys()].map((name) => {
+    [...bySurface].map(([name, list]) => {
       const last = surfacePreparation(db, name);
       const resetCheckpoint =
         unavailableAtStart !== null &&
         last?.generation != null &&
+        !needsNoReplica(list) &&
         (inheritedReplicaReads ||
           reads.get(name)?.generation !== last.generation ||
           replicaSourcesToRetry(db, name).some((source) => !unavailableAtStart.has(source)));
@@ -522,6 +552,21 @@ export function writeSurfaces(
       fail.run(item.surface, observedAt, reason);
     }
   }
+  // A surface that needs no replica holds no pending store source, and its stored read, kept or
+  // not, is verified when it has one and no unverified history; this also clears what an earlier
+  // writer or migration saved for it.
+  if (unavailable !== null)
+    for (const item of ordered)
+      if (needsNoReplica(item.steps)) {
+        db.run("DELETE FROM replica_pending_reads WHERE surface = ?", [item.surface]);
+        db.run(
+          `INSERT OR REPLACE INTO surface_replica_reads
+           SELECT surface, generation_id FROM surface_preparations
+           WHERE surface = ?1 AND generation_id IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM surface_history_unverified WHERE surface = ?1)`,
+          [item.surface]
+        );
+      }
   return kept;
 }
 
