@@ -422,7 +422,7 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 		{"a message on no issue with its thread's logins", own, conversation(func(payload *model.MessageEventPayload) {
 			payload.ThreadLogins = []string{"alice"}
 		}), unread},
-		{"a message on no issue on the token's role's lane", privLane, conversation(nil), unread},
+		{"a message on no issue on the token's role's lane", privLane, withTopic(t, conversation(nil), privLane), unread},
 		{"a message on no issue on another session's subject", contracts.LegacyAgentSubject("ses_w"), conversation(nil), unread},
 		{"a message on no issue on another session's Dispatch form", "notifications.dispatch.agent._.ses_w", conversation(nil), unread},
 		{"a message on no issue aimed at another session, on the session's Dispatch form", ownForm, sent(t, apiEvent("", "message.created", message("", "hi", "session:ses_w")),
@@ -453,8 +453,8 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 
 	t.Run("control: a message on no issue aimed at another session, at a listener that is no edge one", func(t *testing.T) {
 		msg := bus.SessionMessage{Subject: own, Data: sent(t, apiEvent("", "message.created", message("", "hi", "session:ses_w")), targeted, "m-1:steer", "")}
-		if verdict := (&sessionRelays{}).edgeWithholds(payloadSession, msg); verdict != framePasses() {
-			t.Fatalf("edgeWithholds at a listener that is no edge one = {action %d, reason %q}, want a pass", verdict.action, verdict.reason)
+		if verdict := (&sessionRelays{}).edgeCheckedWithholds(payloadSession, msg, checkedStoredFrame(t, msg.Subject, msg.Data)); verdict != framePasses() {
+			t.Fatalf("edgeCheckedWithholds at a listener that is no edge one = {action %d, reason %q}, want a pass", verdict.action, verdict.reason)
 		}
 	})
 }
@@ -687,12 +687,12 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 			delivery["target"] = "session:" + other
 		}), unread},
 		verdictCase{"the attempt of a carried post to a role, on the role's subject", contracts.RoleSubject("PRIV", "tester"),
-			post(carriedDirectPost, func(_ *model.Event, payload, delivery map[string]any) {
+			withTopic(t, post(carriedDirectPost, func(_ *model.Event, payload, delivery map[string]any) {
 				payload["direct_session_id"] = nil
 				payload["mentions"] = []model.Mention{{Target: "role:PRIV:tester", Delivery: "steer"}}
 				payload["deliveries"] = []model.CommentDelivery{{CommentID: commentID, Target: "role:PRIV:tester", Attempt: 1, Delivery: "steer", State: "pending"}}
 				delivery["attempt"], delivery["target"] = 1, "role:PRIV:tester"
-			}), unread},
+			}), contracts.RoleSubject("PRIV", "tester")), unread},
 		verdictCase{"control: today's direct message", own, sent(t, apiEvent("", "message.created", message("", "Look at the build.", target)),
 			map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), framePasses()},
 		verdictCase{"control: a comment of a listed project's issue", own, sent(t, apiEvent(issue, "comment.created", comment(issue, "@ses_v please look")),
@@ -720,7 +720,7 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		{"the edge's rule", func(scope copyScope) frameVerdict { return edgeFrameVerdict(nil, projects, scope) }},
 		{"the rule for private projects", func(scope copyScope) frameVerdict {
 			return privateFrameVerdict(mailAccess{known: true, receives: []string{"INFRA"}},
-				func() ([]string, bool) { return projects, true }, scope)
+				func() ([]string, bool) { return projects, true }, func() bool { return true }, scope)
 		}},
 	} {
 		for _, row := range []struct {

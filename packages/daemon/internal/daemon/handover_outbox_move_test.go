@@ -96,14 +96,14 @@ func TestAnOutboxHandOverReadmitsOnlyOnTheMoveItsEventProves(t *testing.T) {
 	}
 
 	before := ends()
-	if err := queue.applyStopReached(ctx, intake.IssueHint{Issue: child, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6}); err != nil {
+	if err := queue.applyStopReached(ctx, intake.IssueHint{Issue: child, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6}, queue.work.dispatch.IssueEvent); err != nil {
 		t.Fatalf("the late notice at 6: %v", err)
 	}
 	if got, n := read(), ends(); got.StoppedBy != "" || got.Generation != 2 || n != before {
 		t.Fatalf("%s after the late notice at 6 = stopped by %q, generation %d, %d end_session rows (were %d); want the run re-admitted at 8 untouched",
 			child, got.StoppedBy, got.Generation, n, before)
 	}
-	if err := queue.applyStopReached(ctx, intake.IssueHint{Issue: child, Kind: intake.StopReachedEventType, Event: 1009, Revision: 9}); err != nil {
+	if err := queue.applyStopReached(ctx, intake.IssueHint{Issue: child, Kind: intake.StopReachedEventType, Event: 1009, Revision: 9}, queue.work.dispatch.IssueEvent); err != nil {
 		t.Fatalf("the notice at 9: %v", err)
 	}
 	if got := read(); got.StoppedBy != source {

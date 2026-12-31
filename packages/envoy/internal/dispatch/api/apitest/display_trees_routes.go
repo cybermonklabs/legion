@@ -238,12 +238,14 @@ var NoTextAtPath = map[string]map[string]string{
 		"[].message.reply_block.text":         noBlockAboveARoot,
 		"threads.[].message.reply_block.text": noBlockAboveARoot,
 	},
-	"GET /api/v2/issues/{key}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/messages/{id}":         {"message.reply_block.text": noBlockAboveAThreadRead},
-	"GET /api/v2/messages/{id}":         {"reply_block.text": noBlockAboveAThreadRead},
-	"GET /api/v1/issues/{key}/comments": {"threads.[].comment.reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
-	"GET /api/v2/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
+	"GET /api/v2/issues/{key}/messages":        {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v2/issues/{key}/message-threads": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/messages/{id}":                {"message.reply_block.text": noBlockAboveAThreadRead},
+	"GET /api/v2/messages/{id}":                {"reply_block.text": noBlockAboveAThreadRead},
+	"GET /api/v1/issues/{key}/comments":        {"threads.[].comment.reply_block.text": noBlockAboveARoot},
+	"GET /api/v2/issues/{key}/comment-threads": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/broadcasts/{id}":              {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
+	"GET /api/v2/broadcasts/{id}":              {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
 	"GET /api/v1/inbox": {
 		"[].answer.selected":            noAnswerOnAnOpenAsk,
 		"[].answer.text":                noAnswerOnAnOpenAsk,
@@ -367,7 +369,7 @@ func (place StoredTextPlace) Check(t *testing.T, read string, path StoredTextPat
 	if place.Piece {
 		markdown, as = pmdoc.PieceMarkdown(place.Text), "a piece"
 	}
-	want := SameShape(t, pmdoc.DisplayJSON(markdown, place.Mode))
+	want := SameShape(t, pmdoc.DisplayJSONWithout(markdown, place.Mode, nil))
 	if snippetFields[reflect.TypeOf(path.Entry.Row)] == path.Entry.Field {
 		want = SameShape(t, pmdoc.DisplaySnippetJSON(snippetMarkdown(place.Text), MarkStart, MarkEnd, place.Mode))
 	}
@@ -375,10 +377,43 @@ func (place StoredTextPlace) Check(t *testing.T, read string, path StoredTextPat
 		t.Errorf("%s answers the stored text %s and carries no %s under the header", read, place.Where, path.TreeMember())
 		return
 	}
-	if !bytes.Equal(place.Tree, want) {
+	tree := place.Tree
+	if strings.Contains(read, "/versions/{number}") {
+		tree = WithoutBlockIDs(t, tree)
+	}
+	if !bytes.Equal(tree, want) {
 		t.Errorf("%s %s %s is\n\t%s\nwant the tree of %q read as %s in %v\n\t%s",
 			read, place.Where, path.TreeMember(), place.Tree, place.Text, as, place.Mode, want)
 	}
+}
+
+func WithoutBlockIDs(t *testing.T, tree json.RawMessage) json.RawMessage {
+	t.Helper()
+	var root any
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatalf("decode the tree %s: %v", tree, err)
+	}
+	var strip func(value any)
+	strip = func(value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			if attrs, ok := value["attrs"].(map[string]any); ok {
+				delete(attrs, "blockId")
+				if len(attrs) == 0 {
+					delete(value, "attrs")
+				}
+			}
+			for _, member := range value {
+				strip(member)
+			}
+		case []any:
+			for _, member := range value {
+				strip(member)
+			}
+		}
+	}
+	strip(root)
+	return SameShape(t, MustEncode(t, root))
 }
 
 func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawMessage {
@@ -387,7 +422,7 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 	payload, _ := event["payload"].(map[string]any)
 	add := func(object map[string]any, prefix, field string, mode pmdoc.DisplayMode) {
 		if text, ok := object[field].(string); ok && text != "" {
-			want[prefix+"."+field] = SameShape(t, pmdoc.DisplayJSON(text, mode))
+			want[prefix+"."+field] = SameShape(t, pmdoc.DisplayJSONWithout(text, mode, nil))
 		}
 	}
 	child := func(object map[string]any, name string) map[string]any {
@@ -425,7 +460,7 @@ func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		for index, raw := range selected {
 			if text, ok := raw.(string); ok && text != "" {
 				at := "payload.previous_answer.selected." + strconv.Itoa(index)
-				want[at] = SameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
+				want[at] = SameShape(t, pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil))
 			}
 		}
 	case "comment.created", "comment.edited":

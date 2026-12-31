@@ -7,7 +7,7 @@ go_library(
         "github.go",
         "google.go",
         "kubernetes.go",
-        "oidc.go",
+        "oidcissuer.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/identity/boot",
     visibility = ["//packages/envoy:__subpackages__"],
