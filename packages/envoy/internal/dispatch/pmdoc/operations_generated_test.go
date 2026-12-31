@@ -250,6 +250,13 @@ func described(values ...any) string {
 				fmt.Fprintf(&out, "%s %+v %q %+v holds %d\n", node.Type, node.Attrs, node.Text, node.Marks, len(node.Children))
 				return true
 			})
+		case Boundary:
+			out.WriteString(described(value.Position, value.Index, value.path, value.Holder, value.Parent))
+		case TextblockAt:
+			out.WriteString(described(value.Content, value.Node))
+			for _, ancestor := range value.Ancestors {
+				out.WriteString(described(ancestor))
+			}
 		default:
 			fmt.Fprintf(&out, "%+v\n", value)
 		}
