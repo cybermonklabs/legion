@@ -78,9 +78,12 @@ type closeCheckInputs struct {
 }
 
 func (a closeCheckInputs) Equal(b closeCheckInputs) bool {
+	return a.approvedVersion == b.approvedVersion && a.approvalRequired == b.approvalRequired && a.equalBesideApproval(b)
+}
+
+func (a closeCheckInputs) equalBesideApproval(b closeCheckInputs) bool {
 	return a.basis.equal(b.basis) && a.artifact == b.artifact && a.version == b.version && a.update == b.update &&
 		a.attesters == b.attesters &&
-		a.approvedVersion == b.approvedVersion && a.approvalRequired == b.approvalRequired &&
 		slices.Equal(a.results, b.results) && slices.Equal(a.retractions, b.retractions) &&
 		slices.Equal(a.supersessions, b.supersessions)
 }
@@ -410,6 +413,12 @@ func (s *Server) ReadProjectedCloseChecks(
 		return nil, err
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
+	if projection == nil {
+		if projection, err = s.closeVerification(ctx, read.Inputs); err != nil {
+			read.Refusal = err
+			return read, nil
+		}
+	}
 	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, false, nil, nil, ResultsView{closeChecks: true, selected: &read.Inputs}, projection)
 	if reader != nil {
 		read.storedShared = reader.Live().storedShared
@@ -536,12 +545,25 @@ func (read *CloseCheckRead) refuseBasis(ctx context.Context, q Queryer, key stri
 	return nil
 }
 
+func (s *Server) closeVerification(ctx context.Context, inputs closeCheckInputs) (*IssueStateVerification, error) {
+	if inputs.approvedVersion != 0 {
+		return &IssueStateVerification{Artifact: inputs.artifact, Approved: inputs.approvedVersion}, nil
+	}
+	return liveVerification(ctx, s.Deps.Docs, inputs.artifact)
+}
+
 func (s *Server) readCloseChecksReadOnly(ctx context.Context, q Queryer, key string, edit *delivery.CloseBasisEdit) (*CloseCheckRead, error) {
 	read, err := s.startCloseCheckRead(ctx, q, key, edit)
 	if err != nil || read == nil || read.basisRefused || read.Inputs.artifact == "" {
 		return read, err
 	}
-	results, reader, err := s.discoverIssueChecks(store.WithoutBeforeCommit(ctx), key, NoCommitNamed, true, nil, nil, ResultsView{}, nil)
+	ctx = store.WithoutBeforeCommit(ctx)
+	projection, err := s.closeVerification(ctx, read.Inputs)
+	if err != nil {
+		read.Refusal = err
+		return read, nil
+	}
+	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, true, nil, nil, ResultsView{selected: &read.Inputs}, projection)
 	if err != nil {
 		read.Refusal = err
 		return read, nil
