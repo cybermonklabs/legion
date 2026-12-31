@@ -324,7 +324,7 @@ func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
-	s.ApplyEdits(w, r, core.V2Body[core.EditArtifactInput](r), core.V2BodyBytes(r))
+	s.ApplyEdits(w, r, core.V2Body[core.EditArtifactInput](r), core.V2BodyBytes(r), model.RemovalNeedsToken)
 }
 
 func (s *Server) createArtifactPlanReviewV2(w http.ResponseWriter, r *http.Request) {
