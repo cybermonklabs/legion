@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -41,6 +42,8 @@ import (
 // Paths and Lists need, since the hold gate's readReserve has none for it: its context ends early enough
 // for a read of the kind that the auth service kept, and projectaccess.KeptKindWithin bounds that read.
 // So an answer after the end of its context counts.
+// LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
+// it must be safe for concurrent calls.
 type Deps struct {
 	Introspect     func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	ServiceToken   func(ctx context.Context, raw string) (identity.Caller, error)
@@ -51,6 +54,7 @@ type Deps struct {
 	Member         sessionpath.MemberOf
 	Label          func() (label func(kind, id string) string, unread ReadResult)
 	Now            func() time.Time
+	LoginDraw      func() float64
 	Clock          clock.Clock
 	Log            *slog.Logger
 	Metrics        *Metrics
@@ -82,6 +86,13 @@ func (d Deps) clock() clock.Clock {
 	return d.Clock
 }
 
+func (d Deps) loginDraw() func() float64 {
+	if d.LoginDraw == nil {
+		return rand.Float64
+	}
+	return d.LoginDraw
+}
+
 // Request is what the hub asks about one connection. IssuedAt is the hub's own time of the request,
 // zero where it names none. Received is when this service read the request, on the clock Deps.Now
 // names: a life the decision grants counts from there, so a login keeps the time its decision takes
@@ -105,6 +116,9 @@ type Decision struct {
 	Owner    natsgrant.ConsumerOwner
 	Families natsgrant.FamilyGrant
 	Labels   []string
+	// The operator keeps its own limit, and topology's tool does not reconnect.
+	// Neither gets a drawn length.
+	Drawn bool
 	// Account is the account the user is placed in: the one the layout step of the request's server
 	// places it in, the system account for the hold's census user, and "" for the account
 	// BROKER_NATS_ACCOUNT names (admit).
@@ -742,7 +756,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 }
 
 func serviceDecision(entry config.NATSService, user string, grant natsgrant.Permissions, layout natslayout.Layout) Decision {
-	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind),
+	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology,
 		Account: layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: user})}
 }
 
