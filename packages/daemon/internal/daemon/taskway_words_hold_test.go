@@ -617,12 +617,7 @@ func TestTheNewsOfTheDesignStartsNoArchitectThatAPersonStopped(t *testing.T) {
 					r.runAll(record.OutboxKindAgentMessage)
 					r.nextBootLooks()
 				}
-				if err := r.architect().Handle(r.ctx, supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator}); err != nil {
-					t.Fatalf("a person's retry: %v", err)
-				}
-				testwait.Returns(t, "the machine's decisions in flight to end", r.architect().Wait)
-				r.answerAs("ses-implementer")
-				r.runAll(record.OutboxKindAgentMessage, record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+				r.personStartsAgain()
 				if told := r.toldVersion(); told != version || len(r.rowsOf(record.OutboxKindAgentMessage)) != 0 {
 					t.Fatalf("after a person started it again the architect was told of version %d in %+v, want %d and no message left", told, r.sent, version)
 				}
@@ -637,6 +632,96 @@ func TestTheNewsOfTheDesignStartsNoArchitectThatAPersonStopped(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func (r *commandArchitect) personStartsAgain() {
+	r.t.Helper()
+	if err := r.architect().Handle(r.ctx, supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator}); err != nil {
+		r.t.Fatalf("a person's retry: %v", err)
+	}
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.architect().Wait)
+	r.answerAs("ses-implementer")
+	r.runAll(record.OutboxKindAgentMessage, record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+}
+
+func TestAStartOfNewsLiftsNoStop(t *testing.T) {
+	t.Parallel()
+	for name, whileItRuns := range map[string]bool{"the stop was written before the start": false, "the stop comes while the start runs": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newCommandArchitect(t)
+			r.boardShows(answeredWait(r.root.Key))
+			r.takeTheImplementersTask()
+			r.startTheImplementersProcess()
+			r.changeTheDesign()
+			if whileItRuns {
+				r.runner.beforeStartRecord = func(context.Context, record.OutboxRow) { r.personStops() }
+			} else {
+				r.personStops()
+			}
+			id := r.architectStart(record.SuperviseRequest{News: true})
+			r.run(id)
+			r.runner.beforeStartRecord = nil
+			if c := r.architect().Claim(); c.State != supervise.StateQueued || !c.StopHolds() {
+				t.Fatalf("after a start of news the architect that a person stopped is %s and its stop holds=%t, want it queued and stopped", c.State, c.StopHolds())
+			}
+			if waiting, starts := r.rowsOf(record.OutboxKindAgentMessage), r.rowsOf(record.OutboxKindSupervise); len(waiting) != 1 || len(starts) != 0 {
+				t.Fatalf("the start of news left the messages %v and the starts %v, want its news in one message", waiting, starts)
+			}
+			r.personStartsAgain()
+			oneMessage(t, r.sent, "ses-implementer", "Retry limits")
+			if told := r.toldVersion(); told != 5 {
+				t.Fatalf("the architect was told of version %d, want 5", told)
+			}
+		})
+	}
+}
+
+func TestTheNewsOfManyApprovalsWaitsInOneMessage(t *testing.T) {
+	t.Parallel()
+	for name, approvals := range map[string]int{"the design and its gate stay as they are": 0, "each approval opens the gate again": 3} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newCommandArchitect(t)
+			r.boardShows(answeredWait(r.root.Key))
+			r.takeTheImplementersTask()
+			r.startTheImplementersProcess()
+			r.changeTheDesign()
+			moves := func(ways ...bool) {
+				r.inTx(func(ctx context.Context, tx pgx.Tx) (err error) {
+					for _, opens := range ways {
+						err = errors.Join(err, r.records.SettleOpening(ctx, tx, r.root.Key, record.AudienceArchitect, "", opens))
+					}
+					return errors.Join(err, record.QueueDesignNews(ctx, r.records, tx, r.root.Tree, r.runner.now().UTC()))
+				})
+			}
+			looks := func() []int64 {
+				for range 3 {
+					r.runAll(record.OutboxKindDesignChanges, record.OutboxKindAgentMessage)
+				}
+				return r.rowsOf(record.OutboxKindAgentMessage)
+			}
+			r.personStops()
+			moves(true)
+			first := looks()
+			for approval := range approvals {
+				r.replaceTheDesign(6 + approval)
+				moves(false, true)
+				if waiting := looks(); len(waiting) != 1 || waiting[0] == first[0] {
+					t.Fatalf("after approval %d the messages %v wait for the stopped architect, want one newer than %v", approval+1, waiting, first)
+				}
+			}
+			moves()
+			if waiting := looks(); len(waiting) != 1 || len(first) != 1 || approvals == 0 && waiting[0] != first[0] {
+				t.Fatalf("the messages %v wait for the stopped architect, first %v, want one", waiting, first)
+			}
+			r.personStartsAgain()
+			if told, left := r.toldVersion(), r.rowsOf(record.OutboxKindAgentMessage); told != 5+approvals || len(r.sent) != 1 || len(left) != 0 {
+				t.Fatalf("after a person started it again the architect was told of version %d in %d messages and %v wait, want version %d in one: %+v",
+					told, len(r.sent), left, 5+approvals, r.sent)
+			}
+		})
 	}
 }
 
