@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -197,9 +198,9 @@ func TestAgentSocketGenericFailureKeepsUpstreamTextOutOfFrameAndLog(t *testing.T
 	var state, token string
 	var steps int
 	if err := db.Pool.QueryRow(t.Context(), `select state, lease_token::text,
-		(select count(*) from going_run_steps where run_id=r.id) from going_runs r where id=$1`, id).
+		(select count(*) from going_run_steps where run_id=r.id and step <> $2) from going_runs r where id=$1`, id, goingrun.ReadRecordStep).
 		Scan(&state, &token, &steps); err != nil || state != "working" || token != request.LeaseToken || steps != 0 {
-		t.Fatalf("generic failure changed run authority or saved work: state=%q same lease=%t steps=%d err=%v", state, token == request.LeaseToken, steps, err)
+		t.Fatalf("generic failure changed run authority or saved work: state=%q same lease=%t worker steps=%d err=%v", state, token == request.LeaseToken, steps, err)
 	}
 	t.Run("unread_saved_result", func(t *testing.T) {
 		priorities := apitest.CommandJSON(t, map[string]string{"path": "/api/v2/priorities"})
