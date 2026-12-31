@@ -3935,6 +3935,7 @@ function movedBtwReceiptStep(
 function movedBtwReturn(
   scope: Pick<PersonTurnsPart, "rememberMovedBtw" | "replyToMovedBtw"> & {
     readonly relayOpen: (owner: Relay) => boolean;
+    readonly sessionStays: (session: string) => boolean;
     readonly owner: Relay;
     readonly relayed: HandledFrame;
     readonly session: string;
@@ -3942,12 +3943,21 @@ function movedBtwReturn(
     readonly movable: MovableBtw | undefined;
   }
 ): (() => boolean) | undefined {
-  const { rememberMovedBtw, replyToMovedBtw, relayOpen, owner, relayed, session, claim, movable } =
-    scope;
+  const {
+    rememberMovedBtw,
+    replyToMovedBtw,
+    relayOpen,
+    sessionStays,
+    owner,
+    relayed,
+    session,
+    claim,
+    movable,
+  } = scope;
   return claim !== undefined && movable !== undefined && !relayed.late
     ? () => {
         if (relayOpen(owner)) return false;
-        if (releaseWaitingHandoff({ owner, claim })) {
+        if (releaseWaitingHandoff({ owner, claim }) && !sessionStays(session)) {
           rememberMovedBtw(movable.file, "pending");
           void replyToMovedBtw(session, movable.delivery, movable.file);
         }
@@ -4490,6 +4500,7 @@ function startBtwSideTurn(
       readonly claim: RelayDeliveryClaim;
       readonly session: string;
       readonly delivery: DispatchDelivery;
+      readonly noted: Promise<boolean>;
       readonly offWorker: (work: () => Promise<void>) => void;
       readonly refuse: (delivery: DispatchDelivery, error: string) => Promise<void>;
     }
@@ -4502,6 +4513,7 @@ function startBtwSideTurn(
     claim,
     session,
     delivery,
+    noted,
     offWorker,
     refuse,
   } = scope;
@@ -4515,8 +4527,11 @@ function startBtwSideTurn(
         message_id: delivery.id,
         attempt: delivery.attempt,
       };
-      const outcome = await answerOnce(address, async () => {
-        const result = await answer({ prompt: delivery.body }).then(
+      const answering = answerOnce(address, async () => {
+        if (!(await noted))
+          throw new Error("the session was left before its side question was asked");
+        const ask = sideTurn(vars.activeSessionContext) ?? answer;
+        const result = await ask({ prompt: delivery.body }).then(
           ({ replyText }) => ({ body: replyText }),
           (error: unknown) => ({ error: messageFor(error) })
         );
@@ -4529,7 +4544,7 @@ function startBtwSideTurn(
           answer: owner.records.answered(delivery),
         };
       });
-      void claim.settle(outcome);
+      if (await noted.catch(() => false)) void claim.settle(await answering);
     });
   }
 }
@@ -4787,6 +4802,7 @@ function installDelivery(
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
     later.hostSessionID(...args);
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
+  const sessionStays = (session: string): boolean => !vars.shuttingDown && sessionOpen(session);
   const registerSession: EnvoyExtensionLater["registerSession"] = (...args) =>
     later.registerSession(...args);
   const inTopicTurns: EnvoyExtensionLater["inTopicTurns"] = (...args) =>
@@ -5042,6 +5058,7 @@ function installDelivery(
       rememberMovedBtw,
       replyToMovedBtw,
       relayOpen,
+      sessionStays,
       owner,
       relayed,
       session,
@@ -5330,15 +5347,17 @@ function installDelivery(
         });
         owner.heldInputs.delete(claim);
       } else if (rendered.delivery?.mode === "btw") {
-        if (!isAnswering && sideTurn(vars.activeSessionContext) !== undefined) {
+        const delivery = rendered.delivery;
+        const noteSideQuestion = async (): Promise<boolean> => {
           await owner.records.save("hand-over", { identity }).catch((error: unknown) => {
             if (relayOpen(owner)) throw error;
           });
-          if (returnBtw?.() === true) return;
-        }
-        noteBtw(envelope?.event_id);
-        owner.waitingHandoffs.delete(claim);
-        const delivery = rendered.delivery;
+          return sessionStays(session) || returnBtw?.() !== true;
+        };
+        const noted =
+          isAnswering || sideTurn(vars.activeSessionContext) === undefined
+            ? Promise.resolve(true)
+            : noteSideQuestion();
         startBtwSideTurn({
           answerOnce,
           sendAnswer,
@@ -5347,9 +5366,13 @@ function installDelivery(
           claim,
           session,
           delivery,
+          noted,
           offWorker,
           refuse,
         });
+        if (!(await noted)) return;
+        noteBtw(envelope?.event_id);
+        owner.waitingHandoffs.delete(claim);
       } else if (
         cut !== undefined &&
         rendered.delivery !== undefined &&

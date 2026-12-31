@@ -32,7 +32,7 @@ import {
 } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import { NEXT_SESSION, start, startAgain, useNativeRows } from "../test/native-rows";
-import { issueComment, type RecordedTestHost, settlement } from "../test/recorded-rows";
+import { issueComment, names, type RecordedTestHost, settlement } from "../test/recorded-rows";
 import { StandInEnvoy } from "../test/stand-in-envoy";
 import { completionsIn, followsIn, nativeNewsIn } from "../test/stored-records";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
@@ -889,6 +889,50 @@ describe("a move from the relay to the native path", () => {
         expect(readFileSync(runs, "utf8")).toBe("run\n");
         expect(host.dispatch.replies).toHaveLength(1);
         expect(host.shown(mail.body)).toHaveLength(reports);
+      })()
+  );
+
+  test.each([
+    ["its save", "save"],
+    ["its whole text", "read"],
+  ] as const)(
+    "a side question that waits for %s as the path moves is asked once, and its person reads one answer",
+    async (_, held) =>
+      await inRow(async () => {
+        let asked = 0;
+        const envoy = new StandInEnvoy("legacy");
+        const { host } = await start(`side-question-${held}-at-the-move`, envoy, {
+          runEphemeralTurn: async () => {
+            asked += 1;
+            return { replyText: "main" };
+          },
+        });
+        const mail = JSON.parse(personMail({ mode: "btw", body: "Which branch is this?" }));
+        const payload = JSON.parse(mail.payload);
+        if (held === "read") payload.event.payload.body_truncated = true;
+        const raw = JSON.stringify({ ...mail, payload: JSON.stringify(payload) });
+        host.dispatch.stores(raw);
+        const reading = Promise.withResolvers<void>();
+        const journal = host.journal();
+        if (held === "read") host.dispatch.readsWaitFor = reading.promise;
+        else journal.hold((row) => names(row, '"kind":"hand-over"'));
+        host.relay(1, raw);
+        await until(
+          "the side question to wait",
+          rowProbe(() => host.dispatch.reads.length + journal.waiting().length > 0)
+        );
+        await envoy.moveToNative();
+        await until(
+          "the session to open its mail",
+          rowProbe(() => envoy.libraries.length > 0)
+        );
+
+        journal.release();
+        reading.resolve();
+        expect(await envoy.library.give("m-1", raw)).toBe("handled");
+        await settle();
+        expect(asked).toBe(1);
+        expect(host.dispatch.replies.map(({ body }) => body.error)).toEqual([undefined]);
       })()
   );
 
