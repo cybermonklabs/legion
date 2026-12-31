@@ -312,6 +312,30 @@ test("a read sends max_threads only when it names a whole thread count of at lea
   }
 });
 
+// Fails if a retried read drops its thread count: the refresh's readers retry, and a retried read
+// would then run at the store's own count.
+test("a retried read sends its thread count again", async () => {
+  const sent: (string | null)[] = [];
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      sent.push(new URL(request.url).searchParams.get("max_threads"));
+      return sent.length === 1 ? new Response("", { status: 503 }) : storeAnswer('{"value":1}\n');
+    },
+  });
+  const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href }, { retry: { delaysMs: [1] } });
+  try {
+    const signal = new AbortController().signal;
+    expect(
+      await Array.fromAsync(read("SELECT 1 AS value", {}, decode, signal, undefined, undefined, 4))
+    ).toEqual([{ value: 1 }]);
+    expect(sent).toEqual(["4", "4"]);
+  } finally {
+    await store.stop(true);
+  }
+});
+
 test("a reader with retry repeats a read the store's door refused before any row, and only then", async () => {
   const answers: (number | "rows" | "clickhouse" | "partial")[] = [];
   let requests = 0;

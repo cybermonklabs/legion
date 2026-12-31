@@ -206,8 +206,11 @@ test("an admission snapshot that names an issue refuses the project's admission 
   expect(
     (await admissionOf(false)).map((answer) => "rows" in answer && answer.rows.length)
   ).toEqual([1]);
+  // Four threads, the count measured to keep the read under the store's memory cap; at the store's
+  // own count of 16 or 32 threads, a 30-day read reached the cap.
+  expect(admissionThreads).toBe(4);
   expect(new Set(sent.filter(([admission]) => admission).map(([, threads]) => threads))).toEqual(
-    new Set([admissionThreads])
+    new Set([4])
   );
   expect(sent.filter(([admission, threads]) => !admission && threads !== undefined)).toEqual([]);
   // A session that started more than one piece before the window makes the read two statements,
@@ -219,8 +222,8 @@ test("an admission snapshot that names an issue refuses the project's admission 
     )
   ).toEqual([2]);
   expect(sent.filter(([admission]) => admission)).toEqual([
-    [true, admissionThreads],
-    [true, admissionThreads],
+    [true, 4],
+    [true, 4],
   ]);
 });
 

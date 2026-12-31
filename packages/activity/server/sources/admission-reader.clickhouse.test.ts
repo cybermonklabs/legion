@@ -143,7 +143,7 @@ describe.skipIf(!clickhouse)("the admission read as a user of the store's reader
       await statement(
         `SELECT Settings['max_threads'] FROM system.query_log WHERE query_id = '${queryId}' AND type = 'QueryFinish'`
       )
-    ).toBe(`${admissionThreads}\n`);
+    ).toBe("4\n");
   });
 
   test("a private project's snapshots stay out, though the table holds them", async () => {
