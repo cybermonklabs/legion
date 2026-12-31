@@ -1,8 +1,6 @@
 ["TestACompletionWhoseOutcomeIsUnknownRevokesNothing"]	300
 ["TestAFormerHostIsNotServed"]	300
-["TestAMemberAnswersAsItsV1ReadSentAloneOnEachSideOfTheEnd"]	300
 ["TestAMethodAKnownPathDoesNotServeIsJSONNoRoute"]	300
-["TestAPIV1EndsAtTheInstantItsSettingNames"]	300
 ["TestARequestTheRouterRefusesForItsForwardedForWritesOneLine"]	300
 ["TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2"]	300
 ["TestARoutesLineNamesTheHostItWasSentTo"]	300
@@ -10,8 +8,8 @@
 ["TestASessionDoesNotRenewOnUse"]	300
 ["TestASignInCallbackNamesThePersonItSignedIn"]	300
 ["TestASignInStartedOnOneProcessCompletesOnAnother"]	300
-["TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset"]	300
-["TestAV1AnswerTheDrainReplacesCarriesItsDeprecationSuccessorAndSunset"]	300
+["TestAV1AnswerCarriesItsDeprecationAndSuccessor"]	300
+["TestAV1AnswerTheDrainReplacesCarriesItsDeprecationAndSuccessor"]	300
 ["TestAnAnonymousWhoamiIsUnauthorizedWhileTheEventHeadCannotBeRead"]	300
 ["TestAnEventsSubscriptionFromTheWhoamiHeadReplaysWhatCommittedSince"]	300
 ["TestAnUnknownAPIPathWritesOneAccessLogLine"]	300
@@ -118,7 +116,6 @@
 ["TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemoryCap"]	300
 ["TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileTheStoreReads"]	300
 ["TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter"]	300
-["TestTheEndOfAPIV1WritesAnAccessLogLine"]	300
 ["TestTheGitHubLinkCallbackRelaysOnlyASignedStateToAServedOrigin"]	300
 ["TestTheGitHubLinkCompletesOnlyItsOwnFlowOnceAtItsOrigin"]	300
 ["TestTheGitHubProxyRefusesARestrictedMember"]	300

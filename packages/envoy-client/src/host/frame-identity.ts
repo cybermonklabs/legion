@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { ConsumerFrame } from "../consumer-delivery";
-import type { DispatchDelivery, RenderInboundResult } from "../delivery";
+import {
+  type DispatchDelivery,
+  type RenderInboundResult,
+  senderName,
+  senderSession,
+} from "../delivery";
 import { readInboundCard } from "../inbound-card";
 import { digestOfWords, type HandledIdentity, PersonIdentitySchema } from "./identity";
 
@@ -34,7 +39,10 @@ export function frameIdentity(
 ): HandledIdentity {
   const { envelope, delivery } = rendered;
   const source = named(envelope?.source) ?? "envoy";
-  const senderSession = named(envelope?.source_session) ?? named(envelope?.sender?.session_id);
+  const session = senderSession({
+    source_session: named(envelope?.source_session),
+    sender: envelope?.sender,
+  });
   const sourceEventId = named(envelope?.source_event_id);
   const dedupeKey = named(envelope?.dedupe_key);
   const edited = delivery === undefined ? undefined : editedAt(envelope?.payload);
@@ -54,12 +62,13 @@ export function frameIdentity(
     sessionId,
     source,
     ...(rendered.skip ? { silent: true } : {}),
-    ...(source === "agent" ||
-    source === "envoy" ||
-    (source !== "dispatch" && senderSession !== undefined)
+    ...(source === "agent" || source === "envoy" || (source !== "dispatch" && session !== undefined)
       ? {
           sessionMail: true,
-          sender: senderSession ?? source,
+          sender:
+            envelope === undefined
+              ? source
+              : senderName({ source: envelope.source, source_session: session }),
           wordsDigest: digestOfWords(
             readInboundCard(rendered.content)?.said ?? JSON.stringify([null, rendered.content])
           ),

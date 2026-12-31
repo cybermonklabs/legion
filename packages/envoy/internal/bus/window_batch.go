@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/synadia-io/orbit.go/jetstreamext"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsversion"
 )
@@ -129,33 +130,31 @@ func (w *window) payloadLimit() int64 {
 
 func (w *window) pinFitting(msg *nats.Msg, dedupeKey string, laterCopy bool) error {
 	limit := w.payloadLimit()
-	if err := w.fitSend(msg, dedupeKey, laterCopy, limit); err != nil {
+	header, err := w.fittedHeader(msg, dedupeKey, laterCopy, limit)
+	if err != nil {
 		return err
 	}
 	if err := w.pinToSend(); err != nil {
 		return unsentBy(err)
 	}
 	if pinned := w.payloadLimit(); pinned != limit {
-		return w.fitSend(msg, dedupeKey, laterCopy, pinned)
+		if header, err = w.fittedHeader(msg, dedupeKey, laterCopy, pinned); err != nil {
+			return err
+		}
 	}
+	msg.Header = header
 	return nil
 }
 
-func (w *window) fitSend(msg *nats.Msg, dedupeKey string, laterCopy bool, limit int64) error {
-	refused := windowSendTooLarge(msg, laterCopy, limit)
-	if refused != nil {
-		if header, named := withoutNamedAttempt(msg, dedupeKey); named {
-			msg.Header = header
-			refused = windowSendTooLarge(msg, laterCopy, limit)
-		}
-	}
+func (w *window) fittedHeader(msg *nats.Msg, dedupeKey string, laterCopy bool, limit int64) (nats.Header, error) {
+	header, refused := headerWithin(msg, dedupeKey, func(sent *nats.Msg) error { return windowSendTooLarge(sent, laterCopy, limit) })
 	if refused == nil {
-		return nil
+		return header, nil
 	}
 	if lost := w.pinLost(); lost != nil {
-		return unsentBy(lost)
+		return nil, unsentBy(lost)
 	}
-	return refused
+	return nil, refused
 }
 
 func batchMessage(item contracts.Envelope) (*nats.Msg, error) {
@@ -599,6 +598,7 @@ func (w *window) batchGate(ctx context.Context, wait time.Duration) (uint64, err
 		readCtx, cancel := context.WithTimeout(ctx, wait)
 		served, err := readStreamServed(readCtx, w.conn, Stream)
 		cancel()
+		eventline.APIError("window.batchGate", "STREAM.INFO", err)
 		if err != nil && ctx.Err() != nil {
 			return 0, err
 		}

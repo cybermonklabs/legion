@@ -83,13 +83,15 @@ func KeepOf(subject string, header nats.Header) Keep {
 	if keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader)); ok {
 		keep.For, keep.Key = keepFor, header.Get(KeptKeepKeyHeader)
 	}
-	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && originHeaderTrusted(subject) {
+	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && OriginHeaderTrusted(subject) {
 		keep.Origin = origin
 	}
 	return keep
 }
 
-func originHeaderTrusted(subject string) bool {
+// OriginHeaderTrusted reports whether KeepOf takes the origin of a message stored on subject from
+// its header: on the three-token agent subject and the listener's own lanes.
+func OriginHeaderTrusted(subject string) bool {
 	if session, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix); agent {
 		return session != "" && !strings.Contains(session, ".")
 	}
@@ -246,21 +248,21 @@ func RolePublicationID(dedupeKey, role string, attempt int) string {
 // RolePublicationAttempt is the attempt, 1 for the first, that publicationID names at keeping the
 // message of dedupeKey for role, where stated is the attempt that the request states beside it, or 0
 // for none. A later attempt's id counts without a stated one, since a sender can leave it out. It is
-// not ok where the id is not the exact text of RolePublicationID, or names another attempt than stated.
+// 0 where the id is not the exact text of RolePublicationID, or names another attempt than stated.
 // Only Dispatch may make a later attempt, which the caller checks.
-func RolePublicationAttempt(publicationID, dedupeKey, role string, stated int) (attempt int, ok bool) {
+func RolePublicationAttempt(publicationID, dedupeKey, role string, stated int) int {
 	if publicationID == dedupeKey {
 		if stated != 0 {
-			return 0, false
+			return 0
 		}
-		return 1, true
+		return 1
 	}
 	digits, later := strings.CutPrefix(publicationID, laterPublicationPrefix(dedupeKey, role))
-	attempt = laterAttempt(digits)
-	if !later || attempt == 0 || digits != strconv.Itoa(attempt) || stated != 0 && stated != attempt {
-		return 0, false
+	attempt := laterAttempt(digits)
+	if !later || digits != strconv.Itoa(attempt) || stated != 0 && stated != attempt {
+		return 0
 	}
-	return attempt, true
+	return attempt
 }
 
 func laterPublicationPrefix(dedupeKey, role string) string {
@@ -304,12 +306,16 @@ func KeptCopyAttempt(stored StoredMessage, dedupeKey, role string) int {
 	if stored.Keep.Attempt > 1 {
 		return stored.Keep.Attempt
 	}
-	digits, named := strings.CutPrefix(storedHeaderValue(stored.MsgID), storedHeaderValue(laterPublicationPrefix(dedupeKey, role)))
+	return max(attemptInKeptMsgID(stored.MsgID, dedupeKey, role), 1)
+}
+
+func attemptInKeptMsgID(msgID, dedupeKey, role string) int {
+	digits, named := strings.CutPrefix(storedHeaderValue(msgID), storedHeaderValue(KeptMsgID(dedupeKey, role)+keptAttemptSeparator))
 	if !named {
-		return 1
+		return 0
 	}
 	digits, _, _ = strings.Cut(digits, ":")
-	return max(laterAttempt(digits), 1)
+	return laterAttempt(digits)
 }
 
 var headerLineBreaks = strings.NewReplacer("\r", " ", "\n", " ")

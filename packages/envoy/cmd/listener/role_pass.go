@@ -274,6 +274,9 @@ func (p *rolePass) receiveOn(lifetime rolePassLifetime) error {
 	p.installing = make(chan struct{})
 	p.mu.Unlock()
 	sub, err := p.deps.client.SubscribeCore(native.RolePassSubject, p.receive(lifetime), native.RolePassQueue)
+	if err != nil {
+		p.deps.client.ReleaseFailedCore(native.RolePassSubject)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	close(p.installing)
@@ -429,7 +432,7 @@ func (rec *requestRecord) passed(pass native.RolePassRequest) {
 func (p *rolePass) refuse(msg *nats.Msg, code, message string) {
 	answer := &passedAnswer{header: http.Header{"Retry-After": {"1"}}}
 	_, record := p.request()
-	if pass, err := native.DecodeRolePassRequest(msg.Data); err == nil {
+	if pass, err := native.DecodeRolePassRequest(msg.Data); err == nil && code != listenerwire.CodeRolePassUnavailable {
 		record.passed(pass)
 	}
 	record.refuseWith(answer, http.StatusServiceUnavailable, requestOutcome(code), listenerwire.APIError{Code: code, Error: message})
