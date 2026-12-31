@@ -14,7 +14,7 @@ const (
 )
 
 // EngineSettings names the settings an engine row may hold.
-// Dispatch's admin path and API and the builder accept these names and no other, through CheckEngineSetting.
+// The builder's PrepareEngine refuses an engine with any other setting, through CheckEngineSetting.
 func EngineSettings() []string {
 	return []string{AmbiguousNameCeilingSetting, ParseTimeoutSetting, ValueReferencesSetting}
 }
