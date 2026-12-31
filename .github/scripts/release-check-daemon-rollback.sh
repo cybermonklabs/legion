@@ -45,7 +45,13 @@ else
   previous=$(git rev-parse --verify "$previous_object^{commit}")
 fi
 if ! git merge-base --is-ancestor "$previous" "$candidate"; then
-  echo "The previous daemon release $previous_ref ($previous) is not an ancestor of the image commit $candidate." >&2
+  if [[ $previous_release =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Image commit $candidate does not contain the previous daemon release $previous_release." >&2
+  else
+    remedy=
+    [[ -n $reserved ]] || remedy=' Merge main into its branch, or name a release the commit contains in rollback_target.'
+    echo "Image commit $candidate does not contain the published daemon release legion-v$previous_release ($previous).$remedy" >&2
+  fi
   exit 1
 fi
 path=':(glob)packages/daemon/internal/store/migrations/*.up.sql'

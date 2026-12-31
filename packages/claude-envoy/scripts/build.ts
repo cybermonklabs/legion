@@ -50,6 +50,7 @@ export const BUNDLE_ENTRYPOINTS = {
   "session-hook": "hooks/session-hook.ts",
   "session-title-hook": "hooks/session-title-hook.ts",
   "codex-hook": "hooks/codex-hook.ts",
+  "codex-prompt-hook": "hooks/codex-prompt-hook.ts",
   "codex-tool-hook": "hooks/codex-tool-hook.ts",
   dispatch: "../envoy-client/bin/dispatch.ts",
 } as const

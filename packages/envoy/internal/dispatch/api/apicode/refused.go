@@ -19,9 +19,13 @@ type Refused struct {
 	// Input is the member of the request's body that the refusal rests on, and is empty for a refusal
 	// that rests on none.
 	Input string
+	Cause error
 }
 
 func (r *Refused) Error() string { return r.Message }
+
+// Unwrap returns the refusal's Cause.
+func (r *Refused) Unwrap() error { return r.Cause }
 
 // Refuse returns the refusal with the code and the formatted message.
 func Refuse(code Code, format string, args ...any) *Refused {

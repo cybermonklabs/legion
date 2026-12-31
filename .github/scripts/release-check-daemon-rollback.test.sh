@@ -30,6 +30,7 @@ candidate=$(commit_file "$migrations/0002_next.up.sql" 'select 2;' 'the candidat
 later=$(commit_file notes.txt 'no migration' 'a commit that adds no migration')
 git -C "$repo" checkout -q -b aside "$previous"
 aside=$(commit_file notes.txt 'aside' 'a commit that is not in the candidate history')
+git -C "$repo" tag legion-v1.2.4 "$aside"
 
 # The checker the script builds records the arguments it is given, and runs nothing else.
 cat > "$work/bin/go" <<'GO'
@@ -70,7 +71,11 @@ check "the checker replays from the release's tag" "$(is "$rc|$recorded" "0|--re
 
 echo "Case: a commit that is not in the candidate's history"
 run "$aside" "$candidate"
-check "the script refuses it and runs no checker" "$(is "$rc|$recorded|$(contains "$out" "is not an ancestor of the image commit")" "1|none|true")"
+check "the script refuses it and runs no checker" "$(is "$rc|$recorded|$(contains "$out" "does not contain the previous daemon release $aside")" "1|none|true")"
+
+echo "Case: a release version whose tag is not in the candidate's history"
+run 1.2.4 "$candidate"
+check "the script refuses it, names the remedy, and runs no checker" "$(is "$rc|$recorded|$(contains "$out" "does not contain the published daemon release legion-v1.2.4")|$(contains "$out" "Merge main into its branch")" "1|none|true|true")"
 
 echo "Case: a short commit"
 run "${previous:0:12}" "$candidate"

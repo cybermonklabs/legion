@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHeads []string, work runtime.WorkspaceWork, read func(heads []string) (runtime.WorkspaceWork, error)) runtime.WorkspaceWork {
@@ -31,7 +33,10 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 	if len(tips) == 0 {
 		return work
 	}
-	heads := slices.Clone(mergedHeads)
+	if work.MergedHeads != nil {
+		mergedHeads = work.MergedHeads
+	}
+	heads := slices.Clone(workspace.MatchingMergedHeads(mergedHeads, work.Head))
 	var held []string
 	for {
 		var found []string
@@ -49,7 +54,7 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 		}
 		heads = append(heads, found...)
 		again, err := read(slices.Clone(heads))
-		if refusedMergedHeadWidth(err, heads) && originHoldsWhole(work, tips) {
+		if mergedHeadWidthRefusal(err, workspaceWorkFrames, heads) != "" && originHoldsWhole(work, tips) {
 			r.log.Info("sandbox runtime: the pod's reader refused the read again's 64-digit merged head, and its whole answer is commits that are origin tips with no change in the working copy; none is work",
 				"issue", issue, "pod", work.PodUID, "repo", repo.String(), "originHeld", work.Commits, "err", err)
 			held = append(held, work.Commits...)
@@ -65,6 +70,9 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 			break
 		}
 		held = append(held, found...)
+		if again.MergedHeads == nil {
+			again.MergedHeads = work.MergedHeads
+		}
 		work = again
 	}
 	held = slices.DeleteFunc(held, func(commit string) bool {
@@ -96,16 +104,62 @@ func originHoldsWhole(work runtime.WorkspaceWork, tips map[string]bool) bool {
 	return true
 }
 
-// refusedMergedHeadWidth says whether a failed read again is a reader's refusal of a 64-digit
-// merged head it carried: a shim or launcher built before 64-digit merged heads answers its own
-// validator's text, "workspace-work mergedHeads <i>, <head>, is not a commit id" (shimwire, from
-// 2026-12-06 to this release). Any other failure, a timeout or another refusal, is not one.
-func refusedMergedHeadWidth(err error, heads []string) bool {
-	if err == nil || !slices.ContainsFunc(heads, func(head string) bool { return len(head) == 64 }) {
-		return false
+type readFrames struct{ request, result string }
+
+var (
+	workspaceWorkFrames = readFrames{shimwire.TypeWorkspaceWork, shimwire.TypeWorkspaceWorkResult}
+	readUnpushedFrames  = readFrames{shimwire.TypeReadUnpushed, shimwire.TypeReadUnpushedResult}
+)
+
+type requestHeads struct {
+	sent     []string
+	mayRetry bool
+}
+
+func firstWorkspaceRead(mergedHeads []string, read func(heads *requestHeads) (runtime.WorkspaceWork, error)) (runtime.WorkspaceWork, error) {
+	heads := &requestHeads{sent: mergedHeads, mayRetry: true}
+	work, err := read(heads)
+	if err == nil && !heads.mayRetry {
+		work.MergedHeads = heads.sent
 	}
-	text := err.Error()
-	return strings.Contains(text, "workspace-work mergedHeads ") && strings.Contains(text, "is not a commit id")
+	return work, err
+}
+
+func retryMergedHeadWidth[Work any](r *Runtime, heads *requestHeads, frames readFrames, reader []any, read func(sent []string) (Work, error)) (Work, error) {
+	work, err := read(heads.sent)
+	refusal := mergedHeadWidthRefusal(err, frames, heads.sent)
+	if !heads.mayRetry || refusal == "" {
+		return work, err
+	}
+	heads.sent, heads.mayRetry = withoutSHA256Heads(heads.sent), false
+	work, err = read(heads.sent)
+	r.log.Info("sandbox runtime: retried an older reader's merged-head width refusal", append(reader,
+		"read", frames.request, "refusal", refusal, "retryMergedHeads", heads.sent, "retryWork", work, "retryError", err)...)
+	return work, err
+}
+
+func mergedHeadWidthRefusal(err error, frames readFrames, heads []string) string {
+	refusal := runtime.ResultRefusal(err, frames.result)
+	if refusal == "" {
+		return ""
+	}
+	for i, head := range heads {
+		if commitid.FormatName(head) == commitid.SHA256 &&
+			refusal == fmt.Sprintf("%s: %s mergedHeads %d, %q, is not a commit id", shimwire.ErrMalformedFrame, frames.request, i, head) {
+			return refusal
+		}
+	}
+	return ""
+}
+
+func withoutSHA256Heads(heads []string) []string {
+	kept := make([]string, 0, len(heads))
+	for _, head := range heads {
+		if commitid.FormatName(head) != commitid.SHA256 {
+			kept = append(kept, head)
+		}
+	}
+	return kept
 }
 
 // olderSideHeadRefusal is the text a reader built before 64-digit commit ids answers an ordinary

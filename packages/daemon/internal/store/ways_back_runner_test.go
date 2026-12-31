@@ -138,7 +138,7 @@ func TestTheRunnerTakesAStoreBackToTheTargetsMigrations(t *testing.T) {
 
 	want := emptyStore(t)
 	migrateThrough(t, want, target)
-	applyNoWayBackAbove(t, want, target)
+	applyNoWayBackAbove(t, want, target, 0)
 	applyVersion(t, want, quietTreeNoticeRecoveryVersion)
 
 	result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(runnerVersions(t, func(v int) bool { return v <= target }))})
@@ -147,9 +147,9 @@ func TestTheRunnerTakesAStoreBackToTheTargetsMigrations(t *testing.T) {
 	}
 	// Store.Migrate records 20261229215009 together with 20261228153529, so it comes off last.
 	if got, want := selectedNames(result), []string{
-		"20261230032324_taskway_runs_and_turn_ends", "20261229143831_kept_forgotten", "20261229130633_dispatch_recovery_generations",
-		"20261229083200_selected_claim_states", "20261229081038_admission_blockers", "20261228174929_open_check_claims_over",
-		"20261229215009_recover_quiet_tree_notices",
+		"20261230195906_claims_boot_relaunch_owed", "20261230032324_taskway_runs_and_turn_ends", "20261229143831_kept_forgotten",
+		"20261229130633_dispatch_recovery_generations", "20261229083200_selected_claim_states", "20261229081038_admission_blockers",
+		"20261228174929_open_check_claims_over", "20261229215009_recover_quiet_tree_notices",
 	}; !slices.Equal(got, want) {
 		t.Fatalf("the runner took back %q, want %q: newest first by what the store recorded", got, want)
 	}
@@ -378,7 +378,7 @@ func TestTheRunnerRefusesTheKeptForgottenWayBackAfterTheStepKeyWayBackAndChanges
 				t.Fatalf("the runner exited %d, want 3", result.Code)
 			}
 			if got, want := selectedNames(result), []string{
-				"20261230125723_readmitted_approval_step_key", "20261230032324_taskway_runs_and_turn_ends",
+				"20261230125723_readmitted_approval_step_key", "20261230195906_claims_boot_relaunch_owed", "20261230032324_taskway_runs_and_turn_ends",
 				"20261229143831_kept_forgotten", "20261229215009_recover_quiet_tree_notices",
 			}; !slices.Equal(got, want) {
 				t.Errorf("the runner selected %q, want %q", got, want)
