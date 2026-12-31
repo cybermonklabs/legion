@@ -457,48 +457,121 @@ func TestARunPastAnUnreachedRouteEndsWithinItsCallersLimit(t *testing.T) {
 	t.Logf("the routed and direct reads took %s under the clone step's %s limit: %v", took, limit, err)
 }
 
-func TestAnIssueCloneScrubsTheTokenFromTheDirectAttemptsError(t *testing.T) {
+type minuteSpentClock struct {
+	*testClock
+	spent  time.Duration
+	jumped bool
+}
+
+func (c *minuteSpentClock) Now() time.Time {
+	now := c.testClock.Now()
+	if !c.jumped {
+		c.jumped = true
+		c.advance(c.spent)
+	}
+	return now
+}
+
+func TestAClonesFormatReadPastAnUnreachedRouteEndsWithinItsMinute(t *testing.T) {
 	t.Parallel()
+	const left = 4 * time.Second
+	f := newFakeTransport(t, NewPodRunner, routedPod, "FAKE_ROUTED_SLEEP=3", "FAKE_DIRECT_SLEEP=30")
+	clock := &minuteSpentClock{testClock: newTestClock(), spent: time.Minute - left}
+	steps := cloneSteps{clock: clock, deadline: clock.testClock.Now().Add(time.Hour), bound: time.Hour, dir: f.dir}
+	began := time.Now()
+	_, err := cloneOriginFormat(t.Context(), f.runner, steps, filepath.Join(f.dir, "clone"), "https://github.com/acme/widgets")
+	took := time.Since(began)
+	if err == nil {
+		t.Fatal("the read of the origin's format succeeded, want it stopped at the end of its minute")
+	}
+	if got := f.runs(t); !slices.Equal(got, []string{"routed", "direct"}) {
+		t.Fatalf("the read ran %q, want once routed and once direct", got)
+	}
+	if took > left+procgroup.StopGrace+500*time.Millisecond {
+		t.Fatalf("the routed and direct reads took %s together, want them within the %s left of the format read's minute: %v", took, left, err)
+	}
+	t.Logf("the routed and direct reads took %s under the %s left of the format read's minute: %v", took, left, err)
+}
+
+type refusedDirect struct {
+	run  execRunner
+	port string
+	mu   sync.Mutex
+	past []string
+}
+
+func refuseTheDirectAttemptAt(t *testing.T, path ...string) *refusedDirect {
+	t.Helper()
 	_, port, err := net.SplitHostPort(testport.Refused(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	forms := []string{testInstallationToken}
 	github := filepath.Join(t.TempDir(), "github.gitconfig")
-	if err := os.WriteFile(github, []byte("[url \"https://127.0.0.1:"+port+"/"+strings.Join(forms, "/")+"/\"]\n\tinsteadOf = https://github.com/\n"), 0o600); err != nil {
+	if err := os.WriteFile(github, []byte("[url \"https://127.0.0.1:"+port+"/"+strings.Join(path, "/")+"/\"]\n\tinsteadOf = https://github.com/\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	route := refusingRoute(t, frontHost)
 	env := merge(merge(os.Environ(), testIdentity), []string{"no_proxy=127.0.0.1," + frontHost, "NO_PROXY=127.0.0.1," + frontHost,
 		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=include.path", "GIT_CONFIG_VALUE_0=" + route,
 		"GIT_CONFIG_KEY_1=include.path", "GIT_CONFIG_VALUE_1=" + github})
-	var mu sync.Mutex
-	var logged, past []string
-	keep := func(lines *[]string) func(string) {
-		return func(line string) {
-			mu.Lock()
-			defer mu.Unlock()
-			*lines = append(*lines, line)
-		}
-	}
-	run := NewPodRunner(procgroup.NoReaper, env, testTimeout, testTools(t)).(execRunner)
-	run.log = keep(&past)
-	clock := newTestClock()
+	r := &refusedDirect{port: port}
+	r.run = NewPodRunner(procgroup.NoReaper, env, testTimeout, testTools(t)).(execRunner)
+	r.run.log = r.keep(&r.past)
+	return r
+}
 
-	_, err = fillIssueClone(t, run, clock, issuePodRemote(t, staticToken(testInstallationToken), "", clock, keep(&logged)))
+func (r *refusedDirect) keep(lines *[]string) func(string) {
+	return func(line string) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		*lines = append(*lines, line)
+	}
+}
+
+func (r *refusedDirect) requireScrubbed(t *testing.T, err error, forms, logged []string) {
+	t.Helper()
 	if err == nil {
-		t.Fatal("the clone succeeded, want the direct attempt's refused connection")
+		t.Fatal("the read succeeded, want the direct attempt's refused connection")
 	}
-	if !strings.Contains(err.Error(), "Failed to connect to 127.0.0.1 port "+port) || !strings.Contains(err.Error(), "127.0.0.1:"+port+"/***/") || len(past) == 0 {
-		t.Fatalf("the clone failed with %q after the pod runner logged %q; want the direct attempt's refused connection, its URL scrubbed", err, past)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	scrubbed := "127.0.0.1:" + r.port + "/" + strings.Repeat("***/", len(forms))
+	if !strings.Contains(err.Error(), "Failed to connect to 127.0.0.1 port "+r.port) || !strings.Contains(err.Error(), scrubbed) || len(r.past) == 0 {
+		t.Fatalf("the read failed with %q after the pod runner logged %q; want the direct attempt's refused connection at %s", err, r.past, scrubbed)
 	}
-	for _, text := range slices.Concat([]string{err.Error()}, logged, past) {
+	for _, text := range slices.Concat([]string{err.Error()}, logged, r.past) {
 		for _, form := range forms {
 			if strings.Contains(text, form) {
-				t.Fatalf("%q holds the provisioning token", text)
+				t.Fatalf("%q holds the token", text)
 			}
 		}
 	}
+}
+
+func TestAClonesFormatReadScrubsTheTokenFromTheDirectAttemptsError(t *testing.T) {
+	t.Parallel()
+	forms := []string{testInstallationToken, basicCredential(testInstallationToken)}
+	r := refuseTheDirectAttemptAt(t, forms...)
+	source, err := newProvisioningCredential(t.TempDir(), testInstallationToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = source.remove() }()
+	err = ensureRepoClone(t.Context(), r.run, newTestClock(), filepath.Join(t.TempDir(), "repos", "acme", "widgets"), "https://github.com/acme/widgets", source)
+	if err == nil || !strings.Contains(err.Error(), "read the clone origin's object format") {
+		t.Fatalf("ensureRepoClone = %v, want the format read's failure", err)
+	}
+	r.requireScrubbed(t, err, forms, nil)
+}
+
+func TestAnIssueCloneScrubsTheTokenFromTheDirectAttemptsError(t *testing.T) {
+	t.Parallel()
+	forms := []string{testInstallationToken, basicCredential(testInstallationToken)}
+	r := refuseTheDirectAttemptAt(t, forms...)
+	var logged []string
+	clock := newTestClock()
+	_, err := fillIssueClone(t, r.run, clock, issuePodRemote(t, staticToken(testInstallationToken), "", clock, r.keep(&logged)))
+	r.requireScrubbed(t, err, forms, logged)
 }
 
 type routedIssueClone struct {
