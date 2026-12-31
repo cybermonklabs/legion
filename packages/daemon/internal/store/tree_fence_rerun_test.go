@@ -75,6 +75,59 @@ func TestALaterMigrationThatDropsAFenceTriggerOnPurposeDropsItAgainAfterTheTreeF
 	}
 }
 
+// makesAFenceLater is a fixture migration above every embedded one that carries no way back and
+// fences task_workflow_imports, a table that stays across a rollback below the tree fence.
+var makesAFenceLater = migrations.Migration{
+	Version: 29991231235958,
+	Name:    "29991231235958_makes_a_fence_later.up.sql",
+	SQL: `-- 29991231235958_makes_a_fence_later.up.sql — a fixture: a later migration fences a table that stays.
+--
+-- It carries no way back.
+create trigger task_workflow_imports_later_fence after insert on task_workflow_imports
+  for each row execute function legion_tree_fence('issue', 'issue');
+`,
+}
+
+// TestTheTreeFenceRunsAgainWithoutTheFenceOfAMigrationNotYetRecorded rolls a store of the embedded
+// migrations below the tree fence, then forward to a release that also holds a fixture migration
+// with no way back that fences a table the rollback kept. The tree fence's rerun must leave that
+// trigger to the fixture, which the store has not recorded yet: made at the fence's place, the
+// fixture's own create trigger would fail on the roll forward.
+func TestTheTreeFenceRunsAgainWithoutTheFenceOfAMigrationNotYetRecorded(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	withFixture := func() []migrations.Migration {
+		all, err := migrations.All()
+		if err != nil {
+			t.Fatalf("read the embedded migrations: %v", err)
+		}
+		return append(all, makesAFenceLater)
+	}
+	fresh := emptyStore(t)
+	if _, err := fresh.runMigrations(ctx, withFixture()); err != nil {
+		t.Fatalf("migrate a fresh database with the fixture: %v", err)
+	}
+	want := rowsAsText(t, fresh, fenceTriggerDefinitions)
+	if !slices.ContainsFunc(want, func(line string) bool {
+		return strings.HasPrefix(line, "task_workflow_imports CREATE TRIGGER task_workflow_imports_later_fence ")
+	}) {
+		t.Fatalf("a fresh database with the fixture has the fence triggers %q, without the fixture's", want)
+	}
+
+	st := emptyStore(t)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate to this release: %v", err)
+	}
+	rollBackBelowTheTreeFence(t, st)
+	if _, err := st.runMigrations(ctx, withFixture()); err != nil {
+		t.Fatalf("roll forward to a release with the fixture: %v", err)
+	}
+	if extra, missing := shapeDiff(rowsAsText(t, st, fenceTriggerDefinitions), want); len(extra)+len(missing) > 0 {
+		t.Fatalf("after the rollback and the roll forward to a release with the fixture, the fence triggers differ from a fresh database's:\nmissing:\n%s\nextra:\n%s",
+			strings.Join(missing, "\n"), strings.Join(extra, "\n"))
+	}
+}
+
 // TestEachFenceTriggerMentionOfAMigrationWithNoWayBackAboveTheTreeFenceIsAStatementItsRerunMakes
 // counts the mentions of legion_tree_fence outside the comment lines of each embedded migration
 // above the tree fence that carries no way back. Each must be a literal create trigger statement

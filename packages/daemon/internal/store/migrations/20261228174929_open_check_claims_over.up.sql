@@ -14,8 +14,9 @@
 -- first of that change's. docs/rollbacks/20261228153458_task_workflow_imports.md forbids that
 -- rollback once Dispatch holds a project's work: no earlier release can take it back. So, before it
 -- changes anything, the way back refuses with SQLSTATE LGW05 while task_workflow_imports holds an
--- import that Dispatch took (imported_at is set), and names the projects. A store with no such
--- import rolls back as before. The ways back of the migrations of later changes run before this one,
+-- import that Dispatch took (imported_at is set), and names the projects. The refusal holds the
+-- whole store, also its projects with no imported work. A store with no such import rolls back as
+-- before. The ways back of the migrations of later changes run before this one,
 -- and the refusal cannot come before them: start this release again, and its Migrate applies again
 -- each migration whose way back deleted its version row (docs/kubernetes/the-ways-back-a-rollback-runs.md).
 --
@@ -28,7 +29,7 @@
 --     select string_agg(distinct project, ', ' order by project) into imported from task_workflow_imports where imported_at is not null;
 --   end if;
 --   if imported is not null then
---     raise exception using errcode = 'LGW05', message = format('task_workflow_imports holds work that Dispatch took for %s, and no release before 20261228153458_task_workflow_imports can take it back. Keep these projects on this release: docs/rollbacks/20261228153458_task_workflow_imports.md', imported);
+--     raise exception using errcode = 'LGW05', message = format('task_workflow_imports holds work that Dispatch took for %s, and no release before 20261228153458_task_workflow_imports can take it back. Keep this store, with every project in it, on this release: docs/rollbacks/20261228153458_task_workflow_imports.md', imported);
 --   end if;
 -- end $way_back$;
 -- create or replace function claims_over(claim_state text, claim_issue text) returns boolean language sql stable as $$
