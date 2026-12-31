@@ -317,7 +317,7 @@ sampling() {
 
 # wait_quiet: the servers and Postgres together used under one CPU in each of the last two minutes.
 wait_quiet() {
-  local began=$SECONDS bound=${OVERLOAD_QUIET_SECONDS:-3600} used
+  local began=$SECONDS bound=${OVERLOAD_QUIET_SECONDS:-3600} used told=$SECONDS
   sampling
   while ((SECONDS - began < bound)); do
     sleep 15
@@ -328,6 +328,10 @@ wait_quiet() {
     if awk -v u="$used" 'BEGIN { exit !(u < 1) }'; then
       note "quiet after $((SECONDS - began)) s ($1): $used CPUs"
       return
+    fi
+    if ((SECONDS - told >= 180)); then
+      told=$SECONDS
+      note "not quiet yet ($1): the servers and Postgres use $(tail -n 13 "$OV/samples.jsonl" | jq -sc '(.[-1].at[0:19] + "Z" | fromdate) - (.[0].at[0:19] + "Z" | fromdate) as $s | .[0].cpu_s as $a | .[-1].cpu_s | with_entries(select(.key == "postgres" or (.key | startswith("server:"))) | .value = ((.value - ($a[.key] // 0)) / $s * 10 | round / 10))') CPUs"
     fi
   done
   die "$1: the servers and Postgres still used $used CPUs after $bound s"
