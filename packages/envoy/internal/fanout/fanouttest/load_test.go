@@ -240,9 +240,9 @@ func TestASetsMailReachesItsOwnSessionsAlone(t *testing.T) {
 		return ReplayRecord{Message: &ReplayMessage{Seq: seq, Time: stageDay.Add(time.Minute), Subject: subject, Source: source, DataBytes: 700, HeaderNames: []string{native.HeaderNatsMsgID}, To: to}}
 	}
 	w, err := ReadWindow(replayOf(t, []string{"a", "b"},
-		list("a", "github.theorem-labs.ipr.pr.1.>", "notifications.dispatch.issue.INFRA-1.>"),
+		list("a", "github.example-owner.example-repo.pr.1.>", "notifications.dispatch.issue.INFRA-1.>"),
 		list("b", "notifications.slack.*.C0C.message", "notifications.dispatch.issue.INFRA.INFRA-1.>"),
-		message(1, "notifications.github.theorem-labs.ipr.pr.1.comment", "github"),
+		message(1, "notifications.github.example-owner.example-repo.pr.1.comment", "github"),
 		message(2, "notifications.dispatch.issue.INFRA.INFRA-1.comment.added", "dispatch", 0, 1),
 		message(3, "notifications.slack.T09.C0C.message", "slack", 1),
 		message(4, "notifications.agent.a", "agent", 0),
