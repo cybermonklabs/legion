@@ -608,7 +608,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	// can answer the old rules for a while after it sends the delivery, and a pull request whose
 	// facts row did not exist at the wake has no invalidation of its own.
 	read := started
-	if o != nil && o.Rules != nil && !o.Rules.ReadAt.IsZero() && o.Rules.ReadAt.Before(read) {
+	if false && o != nil && o.Rules != nil && !o.Rules.ReadAt.IsZero() && o.Rules.ReadAt.Before(read) {
 		read = o.Rules.ReadAt
 	}
 	if invalidated != nil && !read.After(*invalidated) || settled != nil && !read.After(*settled) {
