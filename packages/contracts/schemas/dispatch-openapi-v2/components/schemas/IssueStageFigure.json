@@ -3,7 +3,10 @@
   "properties": {
     "computed_at": {
       "format": "date-time",
-      "type": "string"
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "issue_key": {
       "type": "string"
@@ -12,8 +15,10 @@
       "type": "string"
     },
     "minutes": {
-      "format": "double",
-      "type": "number"
+      "type": [
+        "null",
+        "number"
+      ]
     },
     "open_since": {
       "format": "date-time",
@@ -30,8 +35,10 @@
       "type": "string"
     },
     "repeat_minutes": {
-      "format": "double",
-      "type": "number"
+      "type": [
+        "null",
+        "number"
+      ]
     },
     "repeat_visits": {
       "minimum": 0,

@@ -4,9 +4,9 @@ import {
   ASK_OPTIONS_CONTRACT,
   ASK_QUESTION_CONTRACT,
   ASK_WAITS_ON_THE_ASSIGNEE,
+  askValidation,
   CLI_ASK_QUESTION_BOUND,
   type DispatchToolSpec,
-  documentOwnerValidation,
   ISSUE_REFERENCE,
   imagesArgument,
   OWNER_REFERENCE,
@@ -45,6 +45,24 @@ export function dispatch_ask() {
         .string()
         .describe(
           "Pass a dispatch:// reference to an issue, document, block, message, or ask. Dispatch appends it unless the question already includes it."
+        )
+        .optional(),
+      under: z
+        .string()
+        .describe(
+          "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write the ask under that node of the issue's conversation tree."
+        )
+        .optional(),
+      after: z
+        .string()
+        .describe(
+          "With --under, pass the dispatch:// address of the node right above the ask's place among the nodes right under that node, or the --under address itself for the first place."
+        )
+        .optional(),
+      responds_to: z
+        .string()
+        .describe(
+          "Pass the dispatch:// address of the earlier ask or comment of the issue that the ask responds to, one that stands right under the same node: without --under the ask goes under that node too, and without --after right after that row and the rows that respond to it."
         )
         .optional(),
       question: z
@@ -90,6 +108,6 @@ export function dispatch_ask() {
         .optional(),
       images: imagesArgument(z, "the issue (or the project document's project)"),
     }),
-    validation: documentOwnerValidation(true),
+    validation: askValidation,
   } as const satisfies DispatchToolSpec;
 }
