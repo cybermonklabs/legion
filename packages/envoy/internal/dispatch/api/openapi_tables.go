@@ -8,9 +8,9 @@ package api
 import (
 	"reflect"
 
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -73,15 +73,12 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(displaymodel.AskEditRead{}):              "AskEditWithTrees",
 	reflect.TypeOf(displaymodel.AskEditPreviousRead{}):      "AskEditPreviousWithTrees",
 	reflect.TypeOf(displaymodel.ShapedComment{}):            "CommentWithTrees",
-	reflect.TypeOf(displaymodel.SuggestionRead{}):           "SuggestionWithTrees",
 	reflect.TypeOf(core.ShapedMessage{}):                    "MessageWithTrees",
 	reflect.TypeOf(displaymodel.ReplyBlockRead{}):           "ReplyBlockWithTrees",
 	reflect.TypeOf(core.ArtifactRead{}):                     "ArtifactWithTrees",
 	reflect.TypeOf(displaymodel.ArtifactApprovalWithTree{}): "ArtifactApprovalWithTrees",
 	reflect.TypeOf(core.GraphExcerptRead{}):                 "GraphExcerptWithTrees",
 	reflect.TypeOf(core.GraphEdgeRead{}):                    "GraphEdgeWithTrees",
-	reflect.TypeOf(displaymodel.GraphNodeWithTree{}):        "GraphNodeWithTrees",
-	reflect.TypeOf(core.RunReportRead{}):                    "ReceiptWithTrees",
 	reflect.TypeOf(displaymodel.AskRewriteRead{}):           "TextRewriteWithTrees",
 	reflect.TypeOf(displaymodel.RewriteWordingRead{}):       "TextWordingWithTrees",
 	reflect.TypeOf(core.ArchitectureTreeRead{}):             "ArchitectureTree",
@@ -111,9 +108,9 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(docs.RebuildReport{}):   "ArtifactRebuildReport",
 	reflect.TypeOf(pmdoc.Candidate{}):      "TargetCandidate",
 
-	reflect.TypeOf(wire.PendingResponse{}):   "CredentialPendingResponse",
-	reflect.TypeOf(wire.PendingEntry{}):      "CredentialPendingRow",
-	reflect.TypeOf(wire.RecordSessionResp{}): "CredentialSession",
+	reflect.TypeOf(cipherwire.PendingResponse{}):   "CredentialPendingResponse",
+	reflect.TypeOf(cipherwire.PendingEntry{}):      "CredentialPendingRow",
+	reflect.TypeOf(cipherwire.RecordSessionResp{}): "CredentialSession",
 
 	reflect.TypeOf(goingplan.Plan{}):   "GoingPlan",
 	reflect.TypeOf(goingplan.Row{}):    "GoingPlanRow",

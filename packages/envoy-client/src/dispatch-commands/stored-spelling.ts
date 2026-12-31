@@ -1,11 +1,11 @@
+import { PATH_KEEPS_BYTES, pathKeepsBytesOf, runOf } from "@legion/contracts";
 import {
   type DirectiveAttribute,
-  PATH_KEEPS_BYTES,
-  pathKeepsBytesOf,
-  runOf,
+  sameAttributeValue,
+  type TypedOpener,
   typedFenceBrace,
-} from "@legion/contracts";
-import { sameAttributeValue, type TypedOpener, typedOpenerAt } from "../typed-block-opener";
+  typedOpenerAt,
+} from "../typed-block-opener";
 
 interface HeadedOpener extends TypedOpener {
   readonly head: string;
@@ -79,7 +79,7 @@ function rebuiltLineClause(aligned: AlignedOpener | undefined): string {
 }
 
 function reorderedBlockLine(line: number, opener: HeadedOpener): string {
-  const named = `${opener.type} block${opener.id === undefined ? "" : ` ${opener.id}`}`;
+  const named = `${opener.name} block${opener.id === undefined ? "" : ` ${opener.id}`}`;
   const order = opener.attributes.map((attribute) => attribute.name).join(", ");
   return `This upload put the attributes of ${named} (line ${line}) in the order Dispatch stores: ${order}.`;
 }

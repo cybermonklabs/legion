@@ -59,6 +59,7 @@ A rebuild is refused in the same way while a process of another build is live, a
 What several processes share, and what each keeps of its own:
 
 - One `worker` process publishes the events outbox at a time, and another takes over once its hold lapses or is released.
+  A process that takes a lapsed hold first ends the replaced process's sessions that wait for their client inside a transaction begun before the lapse, and leaves work in progress to end.
   An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
   JetStream's message-id deduplication lasts only `DeliveryDuplicateWindow`; it is not an exactly-once guarantee across crashes or ledger loss.
   A role claim's drain can run before an outbox keep reaches the lane; an edge claim starts no drain, so the copy can wait for a later handover while the holder receives newer events.
@@ -276,8 +277,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   On a route whose query Dispatch decodes against its declaration, a new query key is reader-first too, because an older build refuses a key that the route does not declare (`400 QUERY_KEY_UNKNOWN`), unless the client answers that refusal with a read that the older build serves, as the `dispatch` command does for `reference` on a project's documents (`listProjectDocuments`).
   An older build ignores a request header that it does not know, so the agent history probe opts in with one.
   A continued issue list is an exception: one release both mints its token and reads it, so during a roll a reader whose next page reaches a process of the previous build gets `400 QUERY_KEY_UNKNOWN` and starts again from its first page.
-  Issue-tree cursors with `SourceArtifact` or `BranchDigest` are minted only after every serving process reads both members.
-  Once they are minted, rollback must retain that reader; a build that reads only `Source` and `Branch` cannot resume those checkpoints.
 
 - **Socket frames.**
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.
@@ -432,7 +431,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.
   A browser edit's append takes the document's room lock alone.
   A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take.
-  From the rollback floor on, a write that names an issue in its path or body reads without a lock that the issue exists, and answers a missing one before it takes that issue's owner lock (`refuseMissingIssue` and `readPatchIssues` in `internal/dispatch/api`), except in a build with #13801's admission regression ([Running more than one process](#running-more-than-one-process)).
+  From the rollback floor on, a write that names an issue in its path or body reads without a lock that the issue exists, and answers a missing one before it takes that issue's owner lock (`RefuseMissingIssue` and `firstIssueRead.look` in `internal/dispatch/api`), except in a build with #13801's admission regression ([Running more than one process](#running-more-than-one-process)).
   Such a build can lock a task write's path issue, a task take's `team_issue` and an issue update's `folded_into` before it finds that they exist.
 
 - **Board moves between equal neighbours.**

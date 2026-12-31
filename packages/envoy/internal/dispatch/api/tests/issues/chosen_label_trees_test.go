@@ -141,7 +141,6 @@ func TestAReplacedAnswersEventCarriesTheTreeOfEachLabelItChose(t *testing.T) {
 		t.Fatalf("rename the bronze option: %v", err)
 	}
 	want := map[string]json.RawMessage{
-		"payload.answer.selected.0":          pmdoc.DisplayJSONWithout(chosenBrass, pmdoc.DisplayLatest, nil),
 		"payload.previous_answer.selected.0": pmdoc.DisplayJSONWithout(chosenBronze, pmdoc.DisplayLatest, nil),
 		"payload.previous_answer.selected.1": pmdoc.DisplayJSONWithout(chosenCopper, pmdoc.DisplayLatest, nil),
 	}

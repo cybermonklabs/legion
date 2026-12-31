@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +63,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 	source := issuetree.NewStoreSource(tx, key, who, viewer)
 	if asked.View == "plan" {
-		(&apiissues.Server{Server: s.Server}).WriteIssuePlan(w, r, key, source, asked, tx)
+		(&apiissues.Server{Server: s.Server}).WriteIssuePlan(w, r, key, source, asked)
 		return
 	}
 	if asked.View == conversationView {
@@ -132,9 +131,8 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		c := apiissues.TreeCursor{Issue: key, Branch: p.ID, Reader: asked.Reader, Source: p.After}
 		if p.Kind == "issue" && p.ID == key {
 			c.Before, c.Window = before, window
-			return c.Encode(source.ArtifactOrderID)
 		}
-		return c.Encode(nil)
+		return c.Encode()
 	}
 	if window != nil && window.HasOlder {
 		value := window.Oldest.MadeAt.UTC().Format(threadpage.ActivityTime) + "," + window.Oldest.ID
@@ -154,9 +152,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	trees := texttrees.Wanted(r)
-	pageSource := &apiissues.IssueTreeTextSource{Rows: source, Query: tx, Trees: trees}
-	answer, err = issuetree.Page(ctx, pageSource, position, root, answer, cursor, issuetree.MaxChildren)
+	answer, err = issuetree.Page(ctx, source, position, root, answer, cursor, issuetree.MaxChildren)
 	if errors.Is(err, issuetree.ErrNodeTooLarge) {
 		err = core.Errorf(apicode.TreeNodeTooLarge, "a tree node cannot fit on a page")
 	}

@@ -42,8 +42,7 @@ import {
   treeMap,
   wroteBy,
 } from "./assemble";
-import { conversationTreeKey } from "./conversation-tree-key";
-import { type ConversationNode, nodeAddress } from "./conversation-wire";
+import { type ConversationNode, conversationTreeKey, nodeAddress } from "./conversation-wire";
 import { useKeepTreePlace } from "./keep-tree-place";
 import { useNodesWithSentAnswers } from "./sent-answers";
 import type { BulletAct, BulletItem } from "./TreeBulletMenu";

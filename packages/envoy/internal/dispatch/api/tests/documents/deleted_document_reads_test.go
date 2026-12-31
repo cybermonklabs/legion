@@ -348,7 +348,6 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v1/artifacts/{id}/reviews":                    byID("v1", "/reviews", fixed(walkReview)),
 	"GET /api/v1/artifacts/{id}/spec-form":                   byID("v1", "/spec-form", nil),
 	"GET /api/v1/artifacts/{id}/subscribers":                 byID("v1", "/subscribers", nil),
-	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}": byID("v1", "/subscribers/ses-walk-0123456789", nil),
 	"GET /api/v1/artifacts/{id}/text":                        byID("v1", "/text", nil),
 	"POST /api/v1/artifacts/{id}/versions":                   byID("v1", "/versions", fixed(walkVersion)),
 	"GET /api/v1/artifacts/{id}/versions/{number}":           byID("v1", "/versions/1", nil),
@@ -1091,7 +1090,7 @@ func decisionsRowsNaming(t *testing.T, handler http.Handler, issue string, docum
 	t.Helper()
 	ofDocument := func(node string) bool { return strings.HasPrefix(node, document.RefKey+"#") }
 	ofAddress := func(held string) bool { return held == ref || strings.HasPrefix(held, ref+"#") }
-	into := func(link displaymodel.DecisionLink) bool {
+	into := func(link model.DecisionLink) bool {
 		return ofDocument(link.To.ID) || ofAddress(link.To.Document) || ofAddress(link.To.Ref)
 	}
 	var rows []string

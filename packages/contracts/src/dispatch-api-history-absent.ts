@@ -252,7 +252,7 @@ export const HISTORICAL_TREE_SHAPES = {
   DecisionLink: {
     members: {
       from_block: U(WHY.links),
-      to: of(R, "GraphNodeWithTree"),
+      to: of(R, "GraphNode"),
       created_version: U(WHY.links),
       created_at: U(WHY.links),
       stale: U(WHY.links),
@@ -262,7 +262,7 @@ export const HISTORICAL_TREE_SHAPES = {
       text_changed_at: UN(WHY.links),
     },
   },
-  GraphNodeWithTree: {
+  GraphNode: {
     members: {
       kind: R,
       id: R,
@@ -284,7 +284,6 @@ export const HISTORICAL_TREE_SHAPES = {
       state: U(WHY.linkedNode),
       visibility: U(WHY.linkedNode),
       text: UN(WHY.linkedNode),
-      text_tree: UN(WHY.linkedNode),
       pin: of(UN(WHY.pin), "BlockPin"),
       frames: X(WHY.frames),
       question_document: X(WHY.readerDocument),
@@ -430,7 +429,7 @@ function classIn(
     case "HistoricalTreeNeed":
       if (member === "half") return object["kind"] === "issue" ? "unknown" : "inapplicable";
       break;
-    case "GraphNodeWithTree":
+    case "GraphNode":
       if (BLOCK_MEMBERS.includes(member)) {
         if (object["kind"] === "block") return "unknown";
         if (member === "block_id" && object["kind"] === "lens_block") return "unknown";

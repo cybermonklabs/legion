@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read the run's newest accepted, returned or applied receipt if one exists, or its newest historical receipt. Only the issue's own proven daemon or the receipt's proven worker can read it. A run with no report answers 404. With Dispatch-Trees: 1, field_trees holds the display trees of the body as a handoff read does.",
+    "description": "Read the run's newest accepted, returned or applied receipt if one exists, or its newest historical receipt. Only the issue's own proven daemon or the receipt's proven worker can read it. A run with no report answers 404.",
     "operationId": "getApiV2IssuesByKeyRunsByRunReport",
     "parameters": [
       {
@@ -62,7 +62,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/ReceiptWithTrees"
+              "$ref": "#/components/schemas/Receipt"
             }
           }
         }

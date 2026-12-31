@@ -567,7 +567,7 @@ func TestASearchSnippetDrawsAsCodeOnlyTheBytesItsSourceDrawsAsCode(t *testing.T)
 			source: "<!-- a note\n\n```--> closes it\n\n```\n\n| col |\n| --- |\n| `a\\|b` zqai" + words.String() +
 				" |\n\n```",
 			headline: "| col |\n| --- |\n| `a\\|b` " + marked + words.String() + " |",
-			want:     "```\n| col |\n| --- |\n| `a\\|b` " + marked + words.String() + " |",
+			want:     "```\n\n| col |\n| --- |\n| `a\\|b` " + marked + words.String() + " |\n\n```",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -777,7 +777,7 @@ func TestASearchSnippetDrawsCodeOnlyWhereItsSourceDrawsCode(t *testing.T) {
 			source: between("<!-- a note\n\n```--> closes it\n\n```\n\n`y-z` " + window + rest +
 				"\n\nmore of the code\n\n```"),
 			headline: "`" + marked("y") + "-z` " + window,
-			want:     "```\n`" + marked("y") + "-z` " + window + rest,
+			want:     "`" + marked("y") + "-z` " + window,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
@@ -69,9 +68,7 @@ func loadResultNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[
 			}
 			summary = strings.TrimSpace(verdict + " " + short)
 		}
-		nodes[[2]string{ResultNodeKind, id}] = resolvedNode{
-			GraphNode: node, text: summary, piece: strings.TrimLeftFunc(observed, unicode.IsSpace) != observed,
-		}
+		nodes[[2]string{ResultNodeKind, id}] = resolvedNode{GraphNode: node, text: summary}
 		return nil
 	})
 	return nil

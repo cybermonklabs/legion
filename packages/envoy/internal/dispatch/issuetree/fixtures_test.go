@@ -1,7 +1,6 @@
 package issuetree
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -27,10 +26,6 @@ var productionTreeShapes = []productionTreeShape{
 	{name: "document-heavy", comments: 113, asks: 5, docs: 69, blocks: 45738, spec: 663},
 	{name: "comment-heavy", comments: 9252},
 }
-
-type unprepared struct{ Rows }
-
-func (unprepared) Prepare(context.Context, *displaymodel.IssueTreeNode, int) error { return nil }
 
 func TestTreeProductionFixtureBounds(t *testing.T) {
 	for _, shape := range productionTreeShapes {
@@ -85,8 +80,6 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 				from amount a cross join lateral generate_series(1,a.count) n`, shape.spec, shape.plan, shape.verification, shape.blocks, divisor)
 				exec(`insert into document_block_texts (artifact_id,block_id,version,text)
 					select d.artifact_id,d.block_id,1,d.excerpt from document_blocks d join artifacts a on a.id=d.artifact_id where a.issue_key='TREE-1'`)
-				exec(`insert into document_block_versions (artifact_id,version,store_version)
-					select a.id,1,1 from artifacts a where a.issue_key='TREE-1' and a.kind='doc'`)
 			}
 			got := []int{0, 0, 0, 0, 0, 0}
 			if err := tx.QueryRow(ctx, `select (select count(*) from comments where issue_key='TREE-1'),
@@ -108,8 +101,7 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 			root := displaymodel.IssueTreeNode{ID: at.ID, Kind: at.Kind, Text: "Issue 1"}
 			cursor := func(p Position) *string { return &p.After }
 			var took [2][]time.Duration
-			const warmup, timed = 5, 100
-			for n := range warmup + timed {
+			for n := range 205 {
 				pos := at
 				for pass := range 2 {
 					start := time.Now()
@@ -127,7 +119,7 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 						}
 						top = &root
 					}
-					answer, err := Page(ctx, unprepared{source}, pos, top, frame, cursor, MaxChildren)
+					answer, err := Page(ctx, source, pos, top, frame, cursor, MaxChildren)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -136,7 +128,7 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 						t.Fatal(err)
 					}
 					elapsed := time.Since(start)
-					if n >= warmup {
+					if n >= 5 {
 						took[pass] = append(took[pass], elapsed)
 					}
 					if len(answer.Nodes) == 0 || len(answer.Nodes) > MaxNodes || len(encoded)+1 > MaxBytes {
@@ -152,7 +144,7 @@ func TestTreeProductionFixtureBounds(t *testing.T) {
 			}
 			for pass, reads := range took {
 				slices.Sort(reads)
-				p95, p99 := reads[timed*95/100-1], reads[timed*99/100-1]
+				p95, p99 := reads[189], reads[197]
 				t.Logf("%s page=%d reads=%d p95=%s p99=%s", shape.name, pass+1, len(reads), p95, p99)
 				if p95 > 300*time.Millisecond || p99 > time.Second {
 					t.Error(fmt.Errorf("latency budget exceeded for page %d", pass+1))

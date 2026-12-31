@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // A document's footnote parse read after a schema install that respells a nested callout answers
@@ -27,22 +25,9 @@ func TestAFootnoteParseAfterASchemaInstallAnswersTheInstalledSchemasNesting(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	placed := func(when, block string) (string, bool) {
-		drawn := map[int]core.DrawnText{0: {Block: refs.DocumentBlock{ArtifactID: "document", BlockID: "c1"}, Text: block, Ambiguous: true}}
-		_, prefixes, err := core.DocumentFootnoteContext(versions.Stored{Text: markdown}, drawn, true)
-		if err != nil {
-			t.Fatalf("read the footnote context of the document %s the install: %v", when, err)
-		}
-		prefix, found := prefixes[0]
-		return prefix, found
-	}
 	before := core.FootnoteParseOfForTest(markdown, "document", true)
 	if len(before.Nested) == 0 {
 		t.Fatalf("before the install the parse of %q places no nested block, so the row proves nothing", markdown)
-	}
-	callout := markdown[before.Nested[0][0]:before.Nested[0][1]]
-	if prefix, found := placed("before", callout); !found {
-		t.Fatalf("before the install the context of %q places the callout at %q (%t), want it inside its list item", markdown, prefix, found)
 	}
 	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
 		t.Fatalf("install the schema that makes callout's kind creatable: %v", err)
@@ -57,8 +42,5 @@ func TestAFootnoteParseAfterASchemaInstallAnswersTheInstalledSchemasNesting(t *t
 	}
 	if got := core.FootnoteParseOfForTest(markdown, "document", true).Nested; !slices.Equal(got, want) {
 		t.Errorf("after the install the parse places the nested blocks %v, want the installed schema's %v", got, want)
-	}
-	if prefix, found := placed("after", callout); found != (len(want) > 0) {
-		t.Errorf("after the install the context places the callout at %q (%t), want the installed schema's nesting %v", prefix, found, want)
 	}
 }
