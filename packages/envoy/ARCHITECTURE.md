@@ -273,6 +273,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A close is the exception: the read of its checks repeats once by itself, so a close can still be stored after two movements, judged under one schema.
   The check runs after every other step of the transaction, with only the database's COMMIT left to send, because a step that runs a statement gives an install time to land.
   A commit that may have stored its transaction is final, even if its response is lost.
+  An attempt that returns the Legion fence's refusal is final too, so a write that a raise overtook answers `STALE_EPOCH` once.
   A callback can run several times, so it sets again each value that it leaves outside itself.
   The callback holds every refusal and every read that block content decides: the checks of a close, the blocks of a selected plan, and the approval that the source of a taken task needs.
   No block schema changes what GitHub answers, so a close and a plan selection read GitHub once and share the answers between their repeats.

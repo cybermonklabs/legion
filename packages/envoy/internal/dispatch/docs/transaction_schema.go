@@ -24,8 +24,9 @@ type transactionSchema struct {
 // An attempt whose COMMIT was sent to the database is final, including an ambiguous commit error,
 // except where the error proves that nothing is stored (store.CommitStoredNothing). An attempt that
 // returns the Legion fence's refusal (store.ErrFenceRefused) is final too: the fence only rises, so a
-// second run could store nothing and could only answer something else. A callback that stages that
-// refusal as its answer returns it as its error as well.
+// second run of the refused write could store nothing and could only answer something else. A failed
+// room can hand that refusal to another write, which then ends with the answer that it gets without an
+// install. A callback that stages that refusal as its answer returns it as its error as well.
 func UnderTransactionSchema[T any](ctx context.Context, step func(context.Context) (T, error)) (T, error) {
 	return underTransactionSchema(ctx, 2, step)
 }
