@@ -177,11 +177,13 @@ func TestACIFailureAtAContainingTestersHeadStartsNoFixAndItsReportReturnsP(t *te
 	d.requireNamedReturn(t, "contained")
 }
 
-// Unmerged work has an implementer of its own only when a producer merges it. A required job
-// that fails at the head the work reported starts a fix of the work only then. The work reaches
-// the merging tester through an unmerged joiner; another producer needs it and merges nowhere;
-// and in the controls a joiner merges the work itself, through its needs or its attests.
-func TestACIFailureStartsAFixOfUnmergedWorkOnlyWhenAProducerMergesIt(t *testing.T) {
+// Unmerged work has no implementer of its own only when checking tasks that attest it merge it
+// and no producer does. A required job that fails at the head the work reported starts a fix of
+// the work unless that holds. The work reaches the merging tester through an unmerged joiner, or
+// another producer needs it and merges nowhere. In the controls a joiner merges the work itself,
+// through its needs or its attests, or the merging tester needs the work without attesting it, so
+// its report could not return the work.
+func TestACIFailureStartsNoFixOfUnmergedWorkOnlyItsAttestingCheckersMerge(t *testing.T) {
 	work := map[string]any{"id": "work", "role": "implementer", "merges": false}
 	for _, row := range []struct {
 		name      string
@@ -201,6 +203,8 @@ func TestACIFailureStartsAFixOfUnmergedWorkOnlyWhenAProducerMergesIt(t *testing.
 		{"the control: a joiner that attests it merges", []map[string]any{work,
 			{"id": "join", "role": "joiner", "attests": []string{"work"}, "merges": true},
 			{"id": "deliver", "role": "tester", "attests": []string{"work"}, "merges": true}}, []string{"work"}, []string{"work"}},
+		{"the control: the merging tester only needs it", []map[string]any{work,
+			{"id": "deliver", "role": "tester", "needs": []string{"work"}, "merges": true}}, []string{"work"}, []string{"work"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := testserver.NewTaskSettlementFixture(t, row.tasks...)

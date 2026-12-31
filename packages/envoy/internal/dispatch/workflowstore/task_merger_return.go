@@ -58,11 +58,11 @@ func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
 }
 
 // checkerDelivers reports whether source's work reaches main only through checking tasks that
-// merge it (workMergers). That work has no implementer of its own: a CI failure at its head goes
-// to the checker, and only the checker's report names the work that returns (R7a).
+// attest it and merge it (workMergers). That work has no implementer of its own: a CI failure at
+// its head goes to the checker, and only the checker's report names the work that returns (R7a).
 func (w *TaskWorkflow) checkerDelivers(source *TaskAttempt) bool {
 	task := w.Plan.TaskByKey(source.TaskKey)
-	return task != nil && !w.SeparatelyMerges(*task) && w.workMergers(*task, map[string]workMerger{}) == mergedByChecker
+	return task != nil && !w.SeparatelyMerges(*task) && w.workMergers(*task, map[string]workMerger{}) == mergedByAttester
 }
 
 // workMerger names the kind of task that merges a task's work to main.
@@ -70,15 +70,18 @@ type workMerger int
 
 const (
 	mergedByNone workMerger = iota
-	mergedByChecker
-	mergedByProducer
+	// mergedByAttester: only checking tasks that attest the work merge it, and their reports can
+	// return it.
+	mergedByAttester
+	// mergedByOther: a producer merges the work, or a task whose report cannot return it.
+	mergedByOther
 )
 
 // workMergers follows task's work to the tasks that merge it. A local task that needs or attests
 // the work and merges separately merges it; a producer that carries the work without merging
-// passes it on, as MergeContributors does. The result is mergedByProducer when any producer
-// merges the work, mergedByChecker when only checking tasks do, and mergedByNone when no task
-// does. A plan has no cycle of needs or attests, and known keeps the walk linear.
+// passes it on, as MergeContributors does. A checking task returns only the work it attests
+// (TaskFailureTargets), so one that merges the work through its needs alone counts as another
+// merger. A plan has no cycle of needs or attests, and known keeps the walk linear.
 func (w *TaskWorkflow) workMergers(task PlanTask, known map[string]workMerger) workMerger {
 	if merger, found := known[task.ID]; found {
 		return merger
@@ -90,10 +93,10 @@ func (w *TaskWorkflow) workMergers(task PlanTask, known map[string]workMerger) w
 			continue
 		}
 		switch {
-		case w.SeparatelyMerges(carrier) && carrier.ProducesWork():
-			merger = mergedByProducer
+		case w.SeparatelyMerges(carrier) && !carrier.ProducesWork() && slices.Contains(carrier.Attests, task.ID):
+			merger = max(merger, mergedByAttester)
 		case w.SeparatelyMerges(carrier):
-			merger = max(merger, mergedByChecker)
+			merger = mergedByOther
 		case carrier.ProducesWork():
 			merger = max(merger, w.workMergers(carrier, known))
 		}
