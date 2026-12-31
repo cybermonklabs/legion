@@ -85,8 +85,14 @@ func recordFor(out io.Writer, path string, sql []byte, previous, candidate strin
 			return nil
 		}
 		if !slices.Contains(record.previous, previous) {
-			fmt.Fprintf(out, "record %d does not accept %s against previous commit %s: its audit read only %s\n", record.version, path, previous, strings.Join(record.previous, " and "))
-			return nil
+			why, carried := carries(record, sql, previous, candidate)
+			if !carried {
+				fmt.Fprintf(out, "record %d does not accept %s against previous commit %s: its audit read only %s, and the record does not carry to it: %s\n",
+					record.version, path, previous, strings.Join(record.previous, " and "), why)
+				return nil
+			}
+			fmt.Fprintf(out, "record %d carries to previous commit %s, which its audit did not read (it read only %s): %s\n",
+				record.version, previous, strings.Join(record.previous, " and "), why)
 		}
 		open := map[string]bool{}
 		for _, finding := range record.findings {

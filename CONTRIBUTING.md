@@ -165,11 +165,16 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Replay refuses other non-B-tree access methods on those tables.
 
 - A compiled-in record in `packages/daemon/cmd/migration-rollback-check/accepted.go` accepts only the refusals it lists for the one migration it names, each once,
-  printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read.
+  printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read or a previous release that it carries to.
   Each refusal a record can accept prints its finding on a `record finding:` line: `CREATE TRIGGER <name> ON <table>`, `FOREIGN KEY <table> REFERENCES <table> (<columns>)`, or, for any other refused statement, its syntax kind and the SHA-256 of its exact text, such as `DO sha256:<64 hex>` (`SET` covers `RESET` too).
   A statement's text runs from the byte after the semicolon before it, or from the file's first byte, through its own semicolon, less the spaces, tabs and line breaks at either end, so the first statement holds the file's header comment unless an empty statement comes first.
   For a release of main, whose reserved `legion-v*` tag points at the candidate, a record whose file the candidate lacks fails the check, even when the candidate adds no migration.
   Any other build, such as a test image of a branch that left main before the recorded migration, ignores such a record, since a record applies only to a file at its path with its SHA-256.
+  A record carries to a previous release that its audit did not read only when each of its findings is a `CREATE TRIGGER` on a table that an earlier statement of its migration creates, and that release names none of the names that reach those tables.
+  The names are the tables, then every relation and object named by a statement of a new migration that mentions a name already found, so a table's foreign-key parent or a view that reads it joins them.
+  The check reads every file of that release's tree and unpacks gzip, zip, tar, zstd and bzip2 data inside it, and a name counts in any case and as a whole word, so a quoted or schema-qualified name counts too.
+  A submodule, a Git LFS pointer, a link out of the tree, a new migration that does not parse, or other data that the check cannot unpack stops the record from carrying.
+  For each such record, the check prints the release, the names, how many files it read, and each place that names one of them or that it could not read.
   A record must not accept a statement that changes the search path or any role, database or system setting, also through dynamic SQL or a function body, where an ordinary `SET` lasts after the function returns.
   Nor may it accept a statement that adds an inheritance child or a partition, or that changes `pg_catalog`'s operators, casts or types or the functions that implement them.
   Nor may it accept a statement after which a row whose insert leaves a column out fails a constraint of that column, its type, a domain's constraints, `NOT NULL` or a CHECK, as a change of the column's default, type, identity or generated expression, or of a domain, can do, or a column of a domain type with a default the domain refuses.
