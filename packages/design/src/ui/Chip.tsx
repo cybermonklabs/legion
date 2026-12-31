@@ -59,7 +59,7 @@ interface WordsProps {
 function Words({ label, title, value, wrap }: WordsProps) {
   const lines = value === undefined ? "min-w-0" : "flex min-w-0 items-center gap-1";
   return (
-    <span className={`relative ${wrap ? lines : "truncate"}`} title={title}>
+    <span className={wrap ? lines : "relative truncate"} title={title}>
       {wrap && value !== undefined ? <span className="shrink-0 font-normal">{label}</span> : label}
       {value === undefined ? null : (
         <>
