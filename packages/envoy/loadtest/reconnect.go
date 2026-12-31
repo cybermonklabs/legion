@@ -207,6 +207,7 @@ type liveSockets struct {
 	mu           sync.Mutex
 	recs         []reconnectRec
 	socks        []*liveSocket
+	conns        map[*websocket.Conn]bool
 }
 
 type liveSocket struct {
@@ -416,6 +417,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 		started := false
 		tally := replayTally{head: rec.Head}
 		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		s.hold(conn, true)
 		n, _ := readLive(conn, s.nonce, rec.Since, time.Now,
 			func(at int64, replayComplete bool) {
 				if started {
@@ -451,6 +453,7 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 				s.frame(f)
 			})
 		stop()
+		s.hold(conn, false)
 		_ = conn.Close()
 		s.bytes.Add(n)
 		sockEnd = time.Now()
@@ -482,6 +485,30 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 		opened = true
 		sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 	}
+}
+
+func (s *liveSockets) hold(conn *websocket.Conn, open bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.conns == nil {
+		s.conns = map[*websocket.Conn]bool{}
+	}
+	if open {
+		s.conns[conn] = true
+	} else {
+		delete(s.conns, conn)
+	}
+}
+
+// closeAll closes every open socket, so that each opens its next one after the page's own random
+// delay.
+func (s *liveSockets) closeAll() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for conn := range s.conns {
+		_ = conn.Close()
+	}
+	return len(s.conns)
 }
 
 func (s *liveSockets) jitter(i int) *rand.Rand {

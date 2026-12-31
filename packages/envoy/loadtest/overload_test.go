@@ -1,0 +1,586 @@
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+func TestEachClientRepeatsByItsOwnRule(t *testing.T) {
+	t.Parallel()
+	refusedAt := func(status int, code string, retryAfter time.Duration) callResult {
+		return callResult{status: status, code: code, retryAfter: retryAfter}
+	}
+	overloaded := refusedAt(http.StatusTooManyRequests, codeOverloaded, 3*time.Second)
+	busy := refusedAt(http.StatusServiceUnavailable, codeDatabaseBusy, time.Second)
+	queueFull := refusedAt(http.StatusTooManyRequests, codeEditQueueFull, 0)
+	inFlight := refusedAt(http.StatusConflict, contracts.IdempotencyKeyInFlight, 0)
+	silent := callResult{err: context.DeadlineExceeded}
+	gone := refusedAt(http.StatusNotFound, "ISSUE_NOT_FOUND", 0)
+	command, commandKeyed := repeatClient{}, repeatClient{write: true, keyed: true}
+	page, pageKeyed := repeatClient{page: true}, repeatClient{page: true, write: true, keyed: true}
+	for _, row := range []struct {
+		name    string
+		client  repeatClient
+		method  string
+		answers []callResult
+		waits   []time.Duration
+		ends    bool
+	}{
+		{"command read, refused", command, http.MethodGet, []callResult{overloaded, overloaded, overloaded}, []time.Duration{3 * time.Second, 3 * time.Second}, true},
+		{"command read, busy", command, http.MethodGet, []callResult{busy, busy, busy}, []time.Duration{time.Second, time.Second}, true},
+		{"command unkeyed write, busy", command, http.MethodPost, []callResult{busy}, nil, true},
+		{"command keyed write, busy", commandKeyed, http.MethodPost, []callResult{busy, busy, busy, busy, busy}, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}, true},
+		{"command keyed write, asked to wait past its time", commandKeyed, http.MethodPost, []callResult{refusedAt(http.StatusTooManyRequests, codeOverloaded, 31*time.Second)}, nil, true},
+		{"command keyed write, the queue is full", commandKeyed, http.MethodPost, slices.Repeat([]callResult{queueFull}, 8), []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 8 * time.Second, 8 * time.Second, 8 * time.Second}, true},
+		{"command keyed write, still running", commandKeyed, http.MethodPost, slices.Repeat([]callResult{inFlight}, 7), []time.Duration{time.Second, 2 * time.Second, 3 * time.Second, 3 * time.Second, 3 * time.Second, 3 * time.Second, 3 * time.Second}, false},
+		{"command keyed write, not found", commandKeyed, http.MethodPost, []callResult{gone}, nil, true},
+		{"page read, busy", page, http.MethodGet, []callResult{busy, busy, busy}, []time.Duration{time.Second, time.Second}, true},
+		{"page read, no answer", page, http.MethodGet, []callResult{silent, silent, silent}, []time.Duration{500 * time.Millisecond, 500 * time.Millisecond}, true},
+		{"page read, not found", page, http.MethodGet, []callResult{gone}, nil, true},
+		{"page keyed write, no answer", pageKeyed, http.MethodPost, slices.Repeat([]callResult{silent}, 8), []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second, 30 * time.Second}, false},
+		{"page keyed write, refused", pageKeyed, http.MethodPost, slices.Repeat([]callResult{overloaded}, 9), slices.Repeat([]time.Duration{3 * time.Second}, 9), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			now := time.Unix(1000, 0)
+			state := &repeatState{client: row.client, started: now, random: func() float64 { return 0 }}
+			var waits []time.Duration
+			ended := false
+			for _, answer := range row.answers {
+				state.try++
+				wait, again := state.next(now, row.method, answer)
+				if !again {
+					ended = true
+					break
+				}
+				waits = append(waits, wait)
+				now = now.Add(wait)
+			}
+			if !slices.Equal(waits, row.waits) || ended != row.ends {
+				t.Errorf("waited %v and ended %t, want %v and %t", waits, ended, row.waits, row.ends)
+			}
+		})
+	}
+}
+
+func TestTheCommandAsksASilentReadASecondTime(t *testing.T) {
+	t.Parallel()
+	l, err := newAttemptLog(t.TempDir(), "loadgen-replay/n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.until.Store(math.MaxInt64)
+	var asked atomic.Int64
+	r := &repeatedRequest{log: l, id: 7, method: http.MethodGet, route: "/r", send: func(ctx context.Context, agent string) callResult {
+		if asked.Add(1) == 1 {
+			<-ctx.Done()
+			return callResult{err: ctx.Err(), connFailure: connReset}
+		}
+		return callResult{status: http.StatusOK, body: []byte(agent)}
+	}}
+	got := r.askTwice(t.Context(), 10*time.Millisecond)
+	if got.res.status != http.StatusOK || string(got.res.body) != "loadgen-replay/n/7.2" || got.try != 2 {
+		t.Errorf("the read answered %+v, want the second ask's answer", got)
+	}
+	if err := l.close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(l.file.Name()), attemptsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "\t"+superseded+"\t") {
+		t.Errorf("the first ask is not recorded as %s:\n%s", superseded, raw)
+	}
+}
+
+func TestStepsSetTheRateOfTheirMinutes(t *testing.T) {
+	t.Parallel()
+	steps, err := parseOverloadSteps("reference=2m@1,overload=1m@2.5,after=2m@1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := overloadSchedule(steps, time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC))
+	setup := &mixSetup{opt: mixReplayOptions{schedule: in}}
+	start := time.Unix(0, 0)
+	win := start.Add(30 * time.Second)
+	rateAt := func(at time.Time) float64 {
+		var rate float64
+		for _, s := range setup.mixRatePlan(100, start, win) {
+			if !at.Before(s.from) {
+				rate = s.rate
+			}
+		}
+		return rate
+	}
+	for at, want := range map[time.Duration]float64{10 * time.Second: 100, 31 * time.Second: 100, 151 * time.Second: 250, 209 * time.Second: 250, 211 * time.Second: 100} {
+		if got := rateAt(start.Add(at)); got != want {
+			t.Errorf("%s after the start the rate is %g, want %g", at, got, want)
+		}
+	}
+	for _, wrong := range []string{"a=90s@1", "a=1m", "a=1m@0", "a=61m@1", "a=1m@1,a=1m@2", "=1m@1"} {
+		if _, err := parseOverloadSteps(wrong); err == nil {
+			t.Errorf("-steps %s was taken", wrong)
+		}
+	}
+}
+
+func startHeldProxy(t *testing.T) (address string, hold *proxyHold) {
+	t.Helper()
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = echo.Close(); _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = io.Copy(conn, conn); _ = conn.Close() }()
+		}
+	}()
+	hold = &proxyHold{}
+	go func() { _ = serveProxy(ln, echo.Addr().String(), 0, nil, hold, newLogger("proxy", io.Discard)) }()
+	return ln.Addr().String(), hold
+}
+
+func TestAFrozenProxyPassesNothingAndClosesNothing(t *testing.T) {
+	t.Parallel()
+	address, hold := startHeldProxy(t)
+	control := httptest.NewServer(hold.handler())
+	defer control.Close()
+	open, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer open.Close()
+	say := func(conn net.Conn, words []byte, within time.Duration) error {
+		if _, err := conn.Write(words); err != nil {
+			return err
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(within))
+		got := make([]byte, len(words))
+		_, err := io.ReadFull(conn, got)
+		return err
+	}
+	if err := say(open, []byte("12345678"), 5*time.Second); err != nil {
+		t.Fatalf("before the freeze: %v", err)
+	}
+	stall := frozenProxy(control.URL, freezeAll, time.Minute)
+	if err := stall.begin(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := say(open, []byte("abcdefgh"), 200*time.Millisecond); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("a frozen proxy answered %v, want silence on an open connection", err)
+	}
+	if err := stall.end(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_ = open.SetReadDeadline(time.Now().Add(5 * time.Second))
+	got := make([]byte, 8)
+	if _, err := io.ReadFull(open, got); err != nil || string(got) != "abcdefgh" {
+		t.Errorf("after the thaw the open connection read %q, %v", got, err)
+	}
+	cancels := frozenProxy(control.URL, freezeCancels, time.Minute)
+	if err := cancels.begin(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := say(open, []byte("statement"), 5*time.Second); err != nil {
+		t.Errorf("with the cancel requests held, a statement got %v", err)
+	}
+	request := binary.BigEndian.AppendUint32(nil, pgCancelRequestLength)
+	request = binary.BigEndian.AppendUint32(request, pgCancelRequestCode)
+	request = append(request, 1, 2, 3, 4, 5, 6, 7, 8)
+	cancel, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel.Close()
+	if err := say(cancel, request, 200*time.Millisecond); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("a held cancel request got %v, want silence", err)
+	}
+	if err := cancels.end(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_ = cancel.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(cancel, make([]byte, len(request))); err != nil {
+		t.Errorf("after the thaw the cancel request got %v", err)
+	}
+}
+
+const overloadFakeServer = "LOADTEST_OVERLOAD_FAKE_SERVER"
+
+func init() {
+	address := os.Getenv(overloadFakeServer)
+	if address == "" {
+		return
+	}
+	var deaf atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/deaf", func(http.ResponseWriter, *http.Request) { deaf.Store(true) })
+	mux.HandleFunc("/unready", func(http.ResponseWriter, *http.Request) { _ = os.WriteFile(os.Getenv("UNREADY"), nil, 0o600) })
+	mux.HandleFunc("/pid", func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, os.Getpid()) })
+	mux.HandleFunc("/livez", func(w http.ResponseWriter, r *http.Request) {
+		if deaf.Load() {
+			<-r.Context().Done()
+		}
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if _, err := os.Stat(os.Getenv("UNREADY")); err == nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})
+	fmt.Fprintln(os.Stderr, http.ListenAndServe(address, mux))
+	os.Exit(1)
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func TestThePodsServeAndStartAgainAsKubernetesDoes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	spec := podsSpec{Listen: []string{shared}, Events: filepath.Join(dir, "events"), State: filepath.Join(dir, "state")}
+	for i := range 2 {
+		p := podSpec{Name: fmt.Sprintf("dispatch-%d", i), Binary: self, Port: freePort(t), EnvFile: filepath.Join(dir, fmt.Sprintf("env-%d", i)), Log: filepath.Join(dir, fmt.Sprintf("log-%d", i))}
+		if err := os.WriteFile(p.EnvFile, fmt.Appendf(nil, "%s=%s\nUNREADY=%s\n", overloadFakeServer, p.address(), filepath.Join(dir, fmt.Sprintf("unready-%d", i))), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		spec.Pods = append(spec.Pods, p)
+	}
+	k, err := newPodKeeper(spec, 5*time.Second, newLogger("pods", io.Discard))
+	if err != nil {
+		t.Fatal(err)
+	}
+	quick := func(p podProbe) podProbe {
+		p.delay, p.period, p.timeout = 0, 50*time.Millisecond, 500*time.Millisecond
+		return p
+	}
+	k.startup, k.liveness, k.readiness = quick(k.startup), quick(k.liveness), quick(k.readiness)
+	k.startup.failures = 600
+	ctx, stop := context.WithCancel(t.Context())
+	ran := make(chan error, 1)
+	go func() { ran <- k.run(ctx) }()
+	defer func() {
+		stop()
+		if err := <-ran; err != nil {
+			t.Error(err)
+		}
+	}()
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
+	ask := func(address, path string) (int, string) {
+		resp, err := client.Get("http://" + address + path)
+		if err != nil {
+			return 0, err.Error()
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+	until := func(what string, held func() bool) {
+		t.Helper()
+		for end := time.Now().Add(60 * time.Second); !held(); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(end) {
+				events, _ := os.ReadFile(spec.Events)
+				t.Fatalf("not within a minute: %s\n%s", what, events)
+			}
+		}
+	}
+	state := func(i int) podState {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		return k.states[i]
+	}
+	until("both servers ready", func() bool { return state(0).Ready && state(1).Ready })
+	seen := map[string]bool{}
+	until("both servers behind the address", func() bool {
+		if status, pid := ask(shared, "/pid"); status == http.StatusOK {
+			seen[pid] = true
+		}
+		return len(seen) == 2
+	})
+	ask(spec.Pods[1].address(), "/unready")
+	until("the server that is not ready is out", func() bool { return !state(1).Ready })
+	for range 20 {
+		if status, pid := ask(shared, "/pid"); status != http.StatusOK || pid != fmt.Sprint(state(0).PID) {
+			t.Fatalf("with one server ready, the address answered %d %s, want process %d", status, pid, state(0).PID)
+		}
+	}
+	first := state(0).PID
+	ask(spec.Pods[0].address(), "/deaf")
+	until("the server that is not alive starts again", func() bool { return state(0).Ready && state(0).PID != first })
+	ask(spec.Pods[0].address(), "/unready")
+	until("no server ready", func() bool { return !state(0).Ready })
+	if status, body := ask(shared, "/pid"); status != http.StatusServiceUnavailable {
+		t.Errorf("with no server ready, the address answered %d %s, want 503", status, body)
+	}
+	events, err := readJSONLines[podEvent](spec.Events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(events, func(e podEvent) bool {
+		return e.Pod == "dispatch-0" && e.Event == podKilled && e.Cause == "its liveness probe failed"
+	}) {
+		t.Errorf("the events name no server killed for its liveness probe: %+v", events)
+	}
+}
+
+type fakeLocalProbe struct {
+	address, dir, database string
+	databases              []string
+}
+
+func (p fakeLocalProbe) serverAddr(context.Context) (string, error)      { return p.address, nil }
+func (p fakeLocalProbe) currentDatabase(context.Context) (string, error) { return p.database, nil }
+func (p fakeLocalProbe) listDatabases(context.Context) ([]string, error) { return p.databases, nil }
+func (p fakeLocalProbe) serverVersion(context.Context) (string, error)   { return "18.0", nil }
+func (p fakeLocalProbe) dataDirectory(context.Context) (string, error)   { return p.dir, nil }
+
+func TestTheLocalTargetTakesTheStacksOwnPostgresAlone(t *testing.T) {
+	t.Parallel()
+	data, other := t.TempDir(), t.TempDir()
+	link := filepath.Join(t.TempDir(), "data")
+	if err := errors.Join(os.Symlink(data, link),
+		os.WriteFile(filepath.Join(data, "postmaster.pid"), []byte("1\n"+data+"\n0\n5431\n\n127.0.0.1\n"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	const dsn = "postgres://postgres@127.0.0.1:5431/dispatch?sslmode=disable"
+	own := fakeLocalProbe{address: "127.0.0.1", dir: data, database: "dispatch", databases: []string{"dispatch", "dispatch_seed", "postgres", "template0", "template1"}}
+	with := func(change func(*fakeLocalProbe)) fakeLocalProbe {
+		p := own
+		change(&p)
+		return p
+	}
+	for _, row := range []struct {
+		name    string
+		target  localCopyTarget
+		probe   fakeLocalProbe
+		refusal string
+	}{
+		{"the stack's own", localCopyTarget{dsn, link}, own, ""},
+		{"a name for the host", localCopyTarget{strings.Replace(dsn, "127.0.0.1", "localhost", 1), data}, own, "neither 127.0.0.1 nor ::1"},
+		{"another machine", localCopyTarget{strings.Replace(dsn, "127.0.0.1", "192.0.2.4", 1), data}, own, "neither 127.0.0.1 nor ::1"},
+		{"a second host", localCopyTarget{strings.Replace(dsn, "5431", "5431,192.0.2.4:5431", 1), data}, own, "second host"},
+		{"a proxy on the loopback address", localCopyTarget{dsn, data}, with(func(p *fakeLocalProbe) { p.address = "192.0.2.4" }), "passes the connection on"},
+		{"another data directory", localCopyTarget{dsn, data}, with(func(p *fakeLocalProbe) { p.dir = other }), "not one directory"},
+		{"a directory of another machine", localCopyTarget{dsn, data}, with(func(p *fakeLocalProbe) { p.dir = "/pgdata/remote" }), "data_directory"},
+		{"another port", localCopyTarget{strings.Replace(dsn, "5431", "5432", 1), data}, own, "names port 5431"},
+		{"no server on the directory", localCopyTarget{dsn, other}, with(func(p *fakeLocalProbe) { p.dir = other }), "no server runs"},
+		{"a database of someone else", localCopyTarget{dsn, data}, with(func(p *fakeLocalProbe) { p.databases = append([]string{"payroll"}, p.databases...) }), "payroll"},
+		{"the wrong database", localCopyTarget{dsn, data}, with(func(p *fakeLocalProbe) { p.database = "postgres" }), "current_database()"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := row.target.guard(t.Context(), row.probe)
+			switch {
+			case row.refusal == "" && err != nil:
+				t.Errorf("refused: %v", err)
+			case row.refusal != "" && (err == nil || !strings.Contains(err.Error(), row.refusal)):
+				t.Errorf("answered %v, want a refusal that names %q", err, row.refusal)
+			}
+		})
+	}
+}
+
+type overloadTraffic struct {
+	perSecond, refusedPerSecond, latePerSecond int
+	ms, refusedMs                              float32
+	silentPerSecond                            int
+}
+
+func overloadRunOf(t *testing.T, traffic func(second int, step string) overloadTraffic) *overloadData {
+	t.Helper()
+	steps, err := parseOverloadSteps("reference=2m@1,overload=2m@2.3,after=3m@1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	d := &overloadData{dir: "run", byName: map[string]int{}, servers: []string{"0", "1"}, failOnly: map[string]bool{}, steps: placeOverloadSteps(steps, start)}
+	read := d.entry(http.MethodGet, "/api/v1/issues/{key}")
+	for second := range 7 * 60 {
+		at := start.Add(time.Duration(second) * time.Second)
+		add := func(n int, change func(*overloadTry)) {
+			for i := range n {
+				try := overloadTry{entry: read, sent: at.Add(time.Duration(i) * time.Second / time.Duration(n)).UnixNano(), status: http.StatusOK, line: http.StatusOK, server: int8(i % 2)}
+				change(&try)
+				d.tries = append(d.tries, try)
+			}
+		}
+		w := traffic(second, d.stepAt(at))
+		add(w.perSecond, func(t *overloadTry) { t.ms, t.serverMs = w.ms, w.ms })
+		add(w.refusedPerSecond, func(t *overloadTry) {
+			t.status, t.code, t.ms, t.serverMs = http.StatusTooManyRequests, codeOverloaded, w.refusedMs, w.refusedMs
+		})
+		add(w.latePerSecond, func(t *overloadTry) {
+			t.status, t.code, t.ms, t.serverMs = http.StatusServiceUnavailable, codeDatabaseBusy, 2500, 2500
+		})
+		add(w.silentPerSecond, func(t *overloadTry) { t.status, t.failure, t.serverMs = 0, responseTimeout, -1 })
+	}
+	return d
+}
+
+func TestTheJudgePassesARightServerAndFailsEachFault(t *testing.T) {
+	t.Parallel()
+	right := func(_ int, step string) overloadTraffic {
+		if step == stepOverload {
+			return overloadTraffic{perSecond: 200, ms: 250, refusedPerSecond: 60, refusedMs: 1050}
+		}
+		return overloadTraffic{perSecond: 180, ms: 40}
+	}
+	in := func(step string, change func(*overloadTraffic)) func(int, string) overloadTraffic {
+		return func(second int, at string) overloadTraffic {
+			w := right(second, at)
+			if at == step {
+				change(&w)
+			}
+			return w
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		traffic func(int, string) overloadTraffic
+		change  func(*overloadData)
+		fails   []string
+	}{
+		{"a right server", right, nil, nil},
+		{"slow at the reference load", in(stepReference, func(w *overloadTraffic) { w.ms = 400 }), nil, []string{"a"}},
+		{"failures at the reference load", in(stepReference, func(w *overloadTraffic) { w.silentPerSecond = 1 }), nil, []string{"a"}},
+		{"no refusal in the overload", in(stepOverload, func(w *overloadTraffic) { w.refusedPerSecond = 0 }), nil, []string{"c", "d"}},
+		{"answers fall away in the overload", in(stepOverload, func(w *overloadTraffic) { w.perSecond = 150 }), nil, []string{"c"}},
+		{"slow refusals", in(stepOverload, func(w *overloadTraffic) { w.refusedMs = 2100 }), nil, []string{"d"}},
+		{"refusals after the start", in(stepOverload, func(w *overloadTraffic) { w.latePerSecond = 1 }), nil, []string{"g"}},
+		{"it does not recover", in("after", func(w *overloadTraffic) { w.ms = 1500 }), nil, []string{"e"}},
+		{"it recovers within the minute", func(second int, step string) overloadTraffic {
+			w := right(second, step)
+			if step == "after" && second < 4*60+58 {
+				w.ms = 1500
+			}
+			return w
+		}, nil, nil},
+		{"a server starts again in the overload", right, func(d *overloadData) {
+			d.events = append(d.events, podEvent{At: d.steps[1].From.Add(time.Second), Pod: "dispatch-1", Event: podEnded, Cause: podOutOfMemory})
+		}, []string{"f"}},
+		{"a server leaves the address in the overload", right, func(d *overloadData) {
+			d.events = append(d.events, podEvent{At: d.steps[1].From.Add(time.Second), Pod: "dispatch-1", Event: podNotReady})
+		}, []string{"f"}},
+		{"a server leaves the address after it", right, func(d *overloadData) {
+			d.events = append(d.events, podEvent{At: d.steps[2].From.Add(time.Second), Pod: "dispatch-1", Event: podNotReady})
+		}, nil},
+		{"answers whose request line is lost", right, func(d *overloadData) {
+			for i := range d.tries {
+				if i%50 == 0 && d.tries[i].sent < d.steps[0].To.UnixNano() {
+					d.tries[i].serverMs = -1
+				}
+			}
+		}, []string{"a"}},
+		{"the ask that another one overtook", right, func(d *overloadData) {
+			for i := range d.tries {
+				if i%50 == 0 {
+					d.tries[i].status, d.tries[i].failure, d.tries[i].serverMs = 0, superseded, -1
+				}
+			}
+		}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := overloadRunOf(t, row.traffic)
+			if row.change != nil {
+				row.change(d)
+			}
+			var failed []string
+			for _, l := range d.judge(d.minutes()) {
+				if !l.Pass {
+					failed = append(failed, l.Line)
+				}
+			}
+			if !slices.Equal(failed, row.fails) {
+				t.Errorf("the judge fails %v, want %v", failed, row.fails)
+			}
+		})
+	}
+}
+
+func TestARunIsVoidForWhatTheCheckNames(t *testing.T) {
+	t.Parallel()
+	quiet := func(d *overloadData) {
+		for at := d.steps[0].From; !at.After(d.steps[2].To); at = at.Add(5 * time.Second) {
+			s := at.Sub(d.steps[0].From).Seconds()
+			d.samples = append(d.samples, overloadSample{At: at, CPUSeconds: map[string]float64{partGenerator: 4 * s, partAddress: s, partProxy: s}, OwnCPU: 30 * s, MachineCPU: 30.5 * s})
+		}
+	}
+	cpus := map[string]float64{partGenerator: 16, partAddress: 4, partProxy: 4, partPostgres: 32}
+	for _, row := range []struct {
+		name   string
+		change func(*overloadData)
+		failed bool
+		why    string
+	}{
+		{"a quiet machine", quiet, false, ""},
+		{"no readings", func(*overloadData) {}, false, "no reading of the machine"},
+		{"requests dropped at the cap", func(d *overloadData) { quiet(d); d.dropped = 1 }, false, "at its cap"},
+		{"requests dropped at the cap of a run that fails", func(d *overloadData) { quiet(d); d.dropped = 1 }, true, ""},
+		{"requests left out", func(d *overloadData) { quiet(d); d.offered, d.unsent = 10000, 2 }, false, "left out 2"},
+		{"a full address", func(d *overloadData) {
+			quiet(d)
+			for i := range d.samples {
+				d.samples[i].CPUSeconds[partAddress] *= 3.5
+			}
+		}, false, "the address used 3.5"},
+		{"work outside the run", func(d *overloadData) {
+			quiet(d)
+			for i := range d.samples {
+				d.samples[i].MachineCPU *= 1.1
+			}
+		}, false, "outside the run used"},
+		{"writes outside the run", func(d *overloadData) {
+			quiet(d)
+			for i := range d.samples {
+				d.samples[i].MachineWrite = int64(i) * 5 * 70e6
+			}
+		}, false, "wrote 70 MB/s"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := overloadRunOf(t, func(int, string) overloadTraffic { return overloadTraffic{perSecond: 1, ms: 1} })
+			row.change(d)
+			why := strings.Join(d.void(d.minutes(), cpus, row.failed), "; ")
+			if row.why == "" && why != "" || !strings.Contains(why, row.why) {
+				t.Errorf("void for %q, want %q", why, row.why)
+			}
+		})
+	}
+}

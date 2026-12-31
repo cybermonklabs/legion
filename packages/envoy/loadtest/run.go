@@ -119,6 +119,7 @@ type runConfig struct {
 	copyMeta       json.RawMessage
 	replay         *replaySetup
 	mixReplay      *mixSetup
+	overload       *overloadRun
 }
 
 func (c runConfig) sourceName() string {
@@ -378,6 +379,7 @@ Other environment:
 	stepPartsFlag := fs.String("step-parts", "", "the parts the harness around this run runs and writes into -out, comma-separated; a missing or unread file leaves that part unmeasured: "+strings.Join(harnessParts, ", "))
 	attributionStage := fs.Int("attribution-stage", 0, fmt.Sprintf("stored pull requests the run writes into the copy (-pg) as its window opens, after the warm-up, for delivery reconcile's next attribution pass to move inside the window in one transaction (0: none; else %d to %d): each credits the first issue of no repository, which its body trailer names, so the pass moves it to nobody and all their events are that issue's, one outbox lane; it needs -source mix and -attribution-repos", attributionPassFloor, delivery.AttributionResolveBatch))
 	attributionReposFlag := fs.String("attribution-repos", "", "the comma-separated owner/name repositories -attribution-stage's stored pull requests are in, in turn")
+	overloadFlags := registerOverloadFlags(fs)
 	rf := registerReplayFlags(fs)
 	mf := registerMixFlags(fs)
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -471,6 +473,11 @@ Other environment:
 			return err
 		}
 	}
+	overload, err := overloadFlags.run(fromMix, *scheduleFlag != "", duration)
+	if err != nil {
+		return err
+	}
+	given["duration"] = given["duration"] || overload != nil && len(overload.steps) > 0
 	*duration, err = scheduleWindow(sched, *duration, given["duration"])
 	if err != nil {
 		return err
@@ -666,6 +673,11 @@ Other environment:
 		if err != nil {
 			return err
 		}
+		if overload != nil && len(overload.steps) > 0 {
+			if o.schedule, o.hour, err = overload.schedule(o.mixPath, o.hour); err != nil {
+				return err
+			}
+		}
 		if ms, err = newMixSetup(o, mixPools{}); err != nil {
 			return err
 		}
@@ -674,6 +686,9 @@ Other environment:
 			return fmt.Errorf("-mix %s at -mix-hour %s times -session-multiple %g and -registered-session-multiple %g registers no live session", o.mixPath, o.hour, o.sessions, o.registered)
 		}
 		*sessions, *live = ms.registered, ms.liveSockets
+		if overload != nil && overload.livePages >= 0 {
+			*live = overload.livePages
+		}
 	case replay:
 		o, err := rf.options(*rngSeed)
 		if err != nil {
@@ -839,6 +854,7 @@ Other environment:
 		copyMeta:         copyMeta,
 		replay:           rs,
 		mixReplay:        ms,
+		overload:         overload,
 		probe:            *probe,
 		githubFake:       *githubFake,
 		merges:           mergesConfig{perDay: *mergesPerDay, headsPath: *mergeHeadsPath, heads: heads, views: *mergeViews, settingsGiven: settingsGiven},
@@ -1207,6 +1223,12 @@ func execute(cfg runConfig, sf seedFile) error {
 		if err := st.prepareMix(ctx); err != nil {
 			return err
 		}
+		if err := st.openAttempts(); err != nil {
+			return err
+		}
+		if st.mix.attempts != nil {
+			a.client.Timeout = commandDeadline
+		}
 	}
 	if cfg.replay != nil {
 		if err := st.prepareReplay(ctx, a); err != nil {
@@ -1348,6 +1370,10 @@ func execute(cfg runConfig, sf seedFile) error {
 	if winStart, _ := st.warm.wait(ctx); st.winStart.IsZero() {
 		st.setWindow(winStart)
 	}
+	st.placeSteps()
+	stalled := make(chan error, 1)
+	go func() { stalled <- st.runStalls(ctx) }()
+	go st.closeLivePages(ctx, live)
 	meta.Start, meta.WindowStart, meta.WindowEnd = st.start, st.winStart, st.winEnd
 	writeJSONFile(filepath.Join(cfg.out, "meta.json"), meta, metaMode, lg)
 	lg.Printf("window %s to %s: the warm-up ended after %s, by its %s", st.winStart.UTC().Format(time.RFC3339), st.winEnd.UTC().Format(time.RFC3339),
@@ -1501,9 +1527,15 @@ func execute(cfg runConfig, sf seedFile) error {
 	if sum.SetAside != nil {
 		lg.Printf("step %s SET ASIDE, neither a pass nor a failure: %s (summary.json set_aside, arrivals.json)", cfg.name, sum.SetAside.Why)
 	}
-	if err := stepFailure(sum); err != nil {
+	if err := errors.Join(st.closeAttempts(), <-stalled); err != nil {
 		lg.Print(err)
 		return err
+	}
+	if err := stepFailure(sum); err != nil && cfg.overload == nil {
+		lg.Print(err)
+		return err
+	} else if err != nil {
+		lg.Printf("the overload judge decides on this: %v", err)
 	}
 	return nil
 }
@@ -2105,7 +2137,7 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 			names[i] = r.Name
 		}
 		st.lg.Printf("live: sockets resume; a reconnect whose subscription does not replay in full refetches %d dashboard routes: %s", len(d.refetch), strings.Join(names, ", "))
-		if len(d.refetch) > 0 {
+		if len(d.refetch) > 0 && st.pops[0].active > 0 {
 			p := st.pops[0]
 			d.sockets.refetch = refetcher{a: a, routes: d.refetch, issues: p.sf.Issues[:p.active], eventHead: st.cfg.eventHead}.do
 		}

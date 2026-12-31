@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -80,6 +81,7 @@ type callResult struct {
 	code              string
 	etag              string
 	replayed          bool
+	retryAfter        time.Duration
 	attachment        bool
 	start, wrote, end int64
 	process           string
@@ -361,6 +363,7 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 		}
 		res.received = time.Now().UnixNano()
 		res.etag = resp.Header.Get("ETag")
+		res.retryAfter = retryAfterOf(resp.Header)
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
 		res.attachment = isAttachment(resp.Header.Get("Content-Disposition"))
 		switch form := opts.form; {
@@ -399,6 +402,14 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 		a.journal.record(method, path, w.person, key, payload, res)
 	}
 	return res
+}
+
+func retryAfterOf(h http.Header) time.Duration {
+	seconds, err := strconv.ParseFloat(strings.TrimSpace(h.Get("Retry-After")), 64)
+	if err != nil || seconds <= 0 {
+		return 0
+	}
+	return time.Duration(seconds * float64(time.Second))
 }
 
 func isAttachment(disposition string) bool {

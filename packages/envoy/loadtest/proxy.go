@@ -1,20 +1,23 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"time"
 )
 
 func runProxy(args []string) error {
-	fs := newCommandFlagSet("proxy", "[flags]", "Adds round-trip latency to TCP connections to Postgres or the listener.\nWith -stats, serves Postgres wire counts as JSON at /stats.")
+	fs := newCommandFlagSet("proxy", "[flags]", "Adds round-trip latency to TCP connections to Postgres or the listener.\nWith -stats, serves Postgres wire counts as JSON at /stats.\nWith -control, POST /freeze?what=all&for=<length> has it pass nothing on and close nothing until POST /thaw?what=all\nor the length's end; what=cancels holds only the requests to cancel a statement.")
 	listen := fs.String("listen", "127.0.0.1:15433", "listen address")
 	target := fs.String("target", "127.0.0.1:15432", "target address")
 	rtt := fs.Duration("rtt", time.Millisecond, "added round trip")
 	stats := fs.String("stats", "", "loopback address that serves the wire counts at /stats (empty: no wire parsing)")
+	control := fs.String("control", "", "address that freezes and thaws the proxy (empty: none)")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -42,31 +45,64 @@ func runProxy(args []string) error {
 		lg.Printf("stats on http://%s/stats", statsLn.Addr())
 
 	}
+	var hold *proxyHold
+	if *control != "" {
+		controlLn, err := net.Listen("tcp", *control)
+		if err != nil {
+			return err
+		}
+		hold = &proxyHold{}
+		go func() { lg.Printf("control: %v", http.Serve(controlLn, hold.handler())) }()
+		lg.Printf("control on http://%s", controlLn.Addr())
+	}
 	lg.Printf("listening %s -> %s rtt=%s", ln.Addr(), *target, *rtt)
+	return serveProxy(ln, *target, *rtt/2, counters, hold, lg)
+}
 
-	delay := *rtt / 2
+func serveProxy(ln net.Listener, target string, delay time.Duration, counters *wireCounters, hold *proxyHold, lg *log.Logger) error {
 	for {
 		client, err := ln.Accept()
 		if err != nil {
 			return err
 		}
-		server, err := net.Dial("tcp", *target)
-		if err != nil {
-			lg.Printf("dial %s: %v", *target, err)
-			_ = client.Close()
+		if hold != nil {
+			go joinProxied(client, target, delay, counters, hold, lg)
 			continue
 		}
-		var toServer, fromServer *wireTap
-		if counters != nil {
-			wc := newWireConn(counters)
-			toServer, fromServer = newWireTap(wc, wc.frontend), newWireTap(wc, wc.backend)
-		}
-		go relay(server, client, delay, nil, toServer)
-		go relay(client, server, delay, fromServer, nil)
+		joinProxied(client, target, delay, counters, nil, lg)
 	}
 }
 
-func relay(dst, src net.Conn, delay time.Duration, read, written *wireTap) {
+func joinProxied(client net.Conn, target string, delay time.Duration, counters *wireCounters, hold *proxyHold, lg *log.Logger) {
+	var toServer, fromServer *wireTap
+	if counters != nil {
+		wc := newWireConn(counters)
+		toServer, fromServer = newWireTap(wc, wc.frontend), newWireTap(wc, wc.backend)
+	}
+	if hold != nil {
+		first := bufio.NewReader(client)
+		head, _ := first.Peek(8)
+		hold.waitToDial(head)
+		client = peekedConn{client, first}
+	}
+	server, err := net.Dial("tcp", target)
+	if err != nil {
+		lg.Printf("dial %s: %v", target, err)
+		_ = client.Close()
+		return
+	}
+	go relay(server, client, delay, nil, toServer, hold)
+	go relay(client, server, delay, fromServer, nil, hold)
+}
+
+type peekedConn struct {
+	net.Conn
+	first *bufio.Reader
+}
+
+func (c peekedConn) Read(b []byte) (int, error) { return c.first.Read(b) }
+
+func relay(dst, src net.Conn, delay time.Duration, read, written *wireTap, hold *proxyHold) {
 	type chunk struct {
 		data []byte
 		due  time.Time
@@ -94,11 +130,13 @@ func relay(dst, src net.Conn, delay time.Duration, read, written *wireTap) {
 		if d := time.Until(c.due); d > 0 {
 			time.Sleep(d)
 		}
+		hold.waitToPass()
 		if _, err := dst.Write(c.data); err != nil {
 			break
 		}
 		written.send(c.data, time.Now())
 	}
+	hold.waitToPass()
 	_ = dst.Close()
 	_ = src.Close()
 }

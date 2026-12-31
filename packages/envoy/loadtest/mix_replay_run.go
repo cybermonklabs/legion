@@ -111,6 +111,7 @@ type mixRun struct {
 	lg                     *log.Logger
 	sessionTraffic         *sessionTraffic
 	search                 *searchLedger
+	attempts               *attemptLog
 }
 
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
@@ -342,7 +343,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		case mixIssueUploadRoute, mixDocumentEditRoute, mixCommentRoute:
 			key = cryptorand.Text()
 		}
-		res := a.send(ctx, req.method, path, req.who, contentType, payload, key, opts)
+		res := mr.sendRepeated(ctx, a, req, path, contentType, payload, key, opts)
 		if in && res.wrote != 0 {
 			mr.sessionTraffic.wrote(req, body)
 		}

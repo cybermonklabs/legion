@@ -23,6 +23,11 @@ var loadgenCommands = []struct {
 	run           func([]string) error
 }{
 	{"proxy", "Add latency to TCP connections to Postgres or the listener", runProxy},
+	{"overload-copy", "Copy the made-up rows on the Postgres that stack.sh started", runOverloadCopy},
+	{"overload-credentials", "Make the replay's credentials on the Postgres that stack.sh started", runOverloadCredentials},
+	{"overload-sample", "Read the CPUs of each part of the installation, the machine and Postgres's sessions", runOverloadSample},
+	{"overload-judge", "Judge a run of steps by the lines of the overload check", runOverloadJudge},
+	{"pods", "Run the Dispatch servers of one build behind one address, with production's probes", runPods},
 	{"restore", "Restore a dump of production's dispatch database and record it as the copy's source", runRestore},
 	{"copy", "Guard, multiply, scrub or inspect a scratch database copy", runCopy},
 	{"copy-fills", "Fill and count the scratch copy's search table before a server starts", runCopyFills},
