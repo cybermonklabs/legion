@@ -16,10 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 //nolint:paralleltest // it sets LEGION_E2E_COMPOSED_EVIDENCE, where its scratch Dispatch and daemons write their logs.
 func TestComposedBlockerDeliveryCutover(t *testing.T) {
+	testdb.ServerDSN(t)
 	if os.Getenv("LEGION_E2E_COMPOSED_EVIDENCE") == "" {
 		dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
 		if dir == "" {
@@ -37,7 +39,7 @@ func TestComposedBlockerDeliveryCutover(t *testing.T) {
 			o.clock = clock
 		}
 	}
-	premature := os.Getenv("LEGION_BLOCKER_MERGE_BEFORE_CUTOVER") == "1"
+	premature := os.Getenv("LEGION_E2E_BLOCKER_MERGE_BEFORE_CUTOVER") == "1"
 	if premature {
 		enableComposedPlannedBlockerDelivery(t, f.board)
 	}
