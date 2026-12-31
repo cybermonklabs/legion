@@ -59,6 +59,9 @@ _GENERATED_SQL = [
     "TestTheMigrationsFunctionListIsTheMigrations",
 ]
 
+# keep
+_CALIBRATION = ["TestTheNewestBaselineHasACalibrationOfItsOwn"]
+
 go_library(
     name = "store",
     srcs = glob(
@@ -79,6 +82,7 @@ go_library(
         "//packages/envoy/internal/dispatch/filetext",
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store/advisorystore",
@@ -111,7 +115,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + [
+        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + _CALIBRATION + [
             test
             for _, tests in _BY_SERVICE.values()
             for test in tests
@@ -156,10 +160,12 @@ go_test(
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/dispatch/store/internal/functionlist",
@@ -297,6 +303,20 @@ go_test_part(
     )
     for part in range(_DOWN_FILE_PARTS)
 ]
+
+# keep
+go_test_part(
+    name = "store_calibration_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_CALIBRATION),
+    ],
+    deadline = 60,
+    tags = ["no-test-services"],
+)
 
 # keep
 go_test_part(

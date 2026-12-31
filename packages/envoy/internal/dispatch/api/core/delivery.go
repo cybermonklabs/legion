@@ -107,9 +107,7 @@ func (bound WindowBound) parsed() (*time.Time, error) {
 	return &parsed, nil
 }
 
-func deliveryNotConfigured(version ApiVersion) string {
-	return "delivery is not configured; set delivery_settings through PUT " + VersionPrefix(version) + "/settings/delivery"
-}
+const deliveryNotConfigured = "delivery is not configured; set delivery_settings through PUT /api/v2/settings/delivery"
 
 func deliveryTimelineCompute(settings delivery.DeliverySettings, pop deliveryPopulation, from, to, now time.Time) deliveryTimelineWithMeasures {
 	derived := pop.derive(settings)

@@ -36,6 +36,10 @@ Each concern goes through one module (paths under `web/src/`):
   An issue that does not change is never lost, and the read that the change's event brings corrects the table; Finish of an interrupted table action has no such read.
   Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
+- Whole lists: `everyRow` in `api/whole-list.ts` reads a list that `/api/v2` serves only in pages, such as the machine logins and the sign-ins, to its end, because rows past the first page would otherwise never be shown.
+  Each page begins with the last row of the page before it, and a reading counts only if those two rows are the same, the total never changed and no row came twice; after three readings that do not count, the list fails to load rather than show too few rows.
+  That check is no full guarantee: when a row joins among the rows already read as another of them leaves, the reading misses the first and still holds the second, until the next read.
+
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
   `KEY_REUSED` says that the key is another request's, for example of the same write at an address before it moved, so after it the write may have been saved too; `writeUnderKey` keeps that with the write.

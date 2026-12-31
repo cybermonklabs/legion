@@ -113,9 +113,18 @@ func EmbeddedVersions() ([]pgmigrate.Migration, error) {
 	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
 }
 
-const poolSizeParam = "pool_max_conns"
+const (
+	poolSizeParam           = "pool_max_conns"
+	connLifetimeParam       = "pool_max_conn_lifetime"
+	connLifetimeJitterParam = "pool_max_conn_lifetime_jitter"
+)
 
 const DSNSetting = "DATABASE_URL"
+
+const (
+	connLifetime       = 8 * time.Hour
+	connLifetimeJitter = 2 * time.Hour
+)
 
 type OpenOption func(*openOptions)
 
@@ -206,11 +215,11 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
-	declared, err := declaresPoolSize(databaseURL)
+	declared, err := declaredParams(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	if declared {
+	if _, sized := declared[poolSizeParam]; sized {
 		return nil, fmt.Errorf(
 			"%s sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter and use %s (default %d)",
 			DSNSetting, poolSizeParam, sizes[sharedPool], poolTable[sharedPool].Setting, poolTable[sharedPool].DefaultFor(options.roles))
@@ -223,6 +232,12 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		return nil, fmt.Errorf("the connection config (%s, PGAPPNAME or PGOPTIONS) sets application_name to %s, by a parameter of that name in any letter case or by a -c or -- switch of options, the name Dispatch reserves for the background index build's own session (store.IndexBuildApplication), which a migration run cancels where it holds a lock the run waits for; set another application_name", DSNSetting, IndexBuildApplication)
 	}
 	config.MaxConns = int32(sizes[sharedPool])
+	if _, own := declared[connLifetimeParam]; !own {
+		config.MaxConnLifetime = connLifetime
+		if _, own := declared[connLifetimeJitterParam]; !own {
+			config.MaxConnLifetimeJitter = connLifetimeJitter
+		}
+	}
 	options.hooks.configure(config)
 	cancels := &poolCancels{}
 	cancels.countAs(poolTable[sharedPool].Name, config)
@@ -332,13 +347,12 @@ func scanTimestampsInUTC(_ context.Context, conn *pgx.Conn) error {
 	return nil
 }
 
-func declaresPoolSize(databaseURL string) (bool, error) {
+func declaredParams(databaseURL string) (map[string]string, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
-		return false, pgdsn.ConnectError(DSNSetting, databaseURL, err)
+		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	_, declared := config.RuntimeParams[poolSizeParam]
-	return declared, nil
+	return config.RuntimeParams, nil
 }
 
 func (s *Store) Migrate(ctx context.Context) error {
@@ -400,7 +414,9 @@ func loadMigrationsWithTexts(fsys fs.FS, dir string, texts func([]pgmigrate.Migr
 	return set, nil
 }
 
-func loadDirectoryMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
+// LoadMigrations is the set of the directory fsys, as MigrateVersions applies it: each file whose
+// earlier text this build lists names that text as applied.
+func LoadMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
 	return loadMigrationsWithTexts(fsys, ".", func(set []pgmigrate.Migration) pgmigrate.EarlierTexts {
 		texts := earlierTexts
 		texts.Versions = map[int]string{}
@@ -421,7 +437,7 @@ func loadDirectoryMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
 func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) ([]int, error) {
 	load := embeddedMigrations
 	if fsys != nil {
-		load = func() ([]pgmigrate.Migration, error) { return loadDirectoryMigrations(fsys) }
+		load = func() ([]pgmigrate.Migration, error) { return LoadMigrations(fsys) }
 	}
 	migrations, err := s.loadSet(load)
 	if err != nil {

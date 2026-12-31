@@ -439,6 +439,7 @@ _PARTS = {
         groups = ["continued_walk"],
         limit = _SHORT,
         check = _SKIPS_CHECK,
+        plain = True,
         services = ["postgres17"],
         tags = _MEMORY + ["cpu:4"],
     ),

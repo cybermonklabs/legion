@@ -388,10 +388,10 @@ func callerWrites() map[string]callerRequest {
 			}
 			return callerSend{target: prefix + "/projects/" + key + "/legion/daemon"}
 		})
-		add("PUT "+prefix+"/settings/delivery", func(*testing.T, *testserver.RouteTour) callerSend {
-			return callerSend{target: prefix + "/settings/delivery", body: settings}
-		})
 	}
+	add("PUT /api/v2/settings/delivery", func(*testing.T, *testserver.RouteTour) callerSend {
+		return callerSend{target: "/api/v2/settings/delivery", body: settings}
+	})
 
 	add("PATCH /api/v1/asks/{id}", byID("/api/v1/asks/", "", aliceAsk, map[string]any{"question": "Which way does alice go now?"}))
 	add("PATCH /api/v1/issues/{key}", issue("", func(*testing.T, *testserver.RouteTour, apitest.TourIssue) any {

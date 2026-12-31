@@ -942,7 +942,7 @@ func TestAQueuedControllerNoticeOfAKindNoLongerSentIsSettledUnsent(t *testing.T)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: &outboxDispatch{}, log: slog.New(slog.NewJSONHandler(&logs, nil)),
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	kinds := []string{"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
-		"pod-wait-held", "update-stalled", "memory-guard-kill", "production-check-held", "core-obligation-controller"}
+		"pod-wait-held", "update-stalled", "memory-guard-kill", "production-check-held", "core-obligation-controller", "tree-stalled"}
 	for _, kind := range kinds {
 		if _, err := pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ($1, 'LEGION', jsonb_build_object('kind', $2::text), 0, $3, '')`,

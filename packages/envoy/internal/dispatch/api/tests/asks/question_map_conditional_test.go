@@ -882,12 +882,12 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			}
 		}
 
-		ansReq := httptest.NewRequest(http.MethodGet, "/api/v1/agents/sess-qm-1/answers", nil)
+		ansReq := httptest.NewRequest(http.MethodGet, "/api/v2/agents/sess-qm-1/answers", nil)
 		ansReq.Header.Set("Authorization", "Bearer agent-token")
 		ansReq.Header.Set("If-None-Match", v1Tag)
 		ansRec := httptest.NewRecorder()
 		handler.ServeHTTP(ansRec, ansReq)
-		requireNoETag(ansRec, http.StatusOK, "GET /api/v1/agents/{session_id}/answers with question-map tag")
+		requireNoETag(ansRec, http.StatusOK, "GET /api/v2/agents/{session_id}/answers with question-map tag")
 	})
 }
 

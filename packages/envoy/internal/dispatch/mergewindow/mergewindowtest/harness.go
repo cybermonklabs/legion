@@ -920,9 +920,10 @@ func (h *Harness) Done(key string) {
 // Dependents writes n open issues of project, <project>-1 to <project>-n, low on the board, each
 // blocked by issue: issue's unfinished dependency closure holds them all, so with n past
 // deliveryrank.MaxClosure the window reads no rank of issue. Production writes one issue in a
-// statement, so these writes run without its statement_timeout and queue no search work.
-// PostgreSQL refuses to switch a trigger while the transaction's inserts still owe
-// task_progress_owe_issues, so the switches stand outside it.
+// statement, so these writes run without its statement_timeout, and with the triggers
+// issues_embeddings_enqueue and search_coverage_issues_rows switched off. PostgreSQL refuses to
+// switch a trigger while the transaction's inserts still owe task_progress_owe_issues, so the
+// switches stand outside it.
 func (h *Harness) Dependents(issue, project string, n int) {
 	h.t.Helper()
 	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)

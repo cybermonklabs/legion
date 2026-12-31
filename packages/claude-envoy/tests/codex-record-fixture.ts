@@ -1040,16 +1040,27 @@ exit "$(cat "$call/exit")"
     }
 
     const clockThatJumps = (ahead = 0) => {
-      const jumped = join(root, "the-clock-jumped")
+      const jumps = join(root, "clock-jumps")
+      writeFileSync(jumps, "")
       const preload = join(root, "clock-that-jumps.ts")
       writeFileSync(
         preload,
-        `import { existsSync } from "node:fs"
+        `import { spyOn } from "bun:test"
+import { statSync } from "node:fs"
+import * as timers from "node:timers/promises"
 const now = Date.now
-Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120_000 : 0)
+Date.now = () => now() + ${ahead} + statSync(${JSON.stringify(jumps)}).size * 120_000
+const delay = timers.setTimeout
+spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
+  const end = Date.now() + ms
+  do {
+    await delay(Math.max(0, Math.min(20, end - Date.now())), undefined, options)
+  } while (Date.now() < end)
+  return value
+})
 `,
       )
-      return { preload, jump: () => writeFileSync(jumped, "") }
+      return { preload, jump: () => appendFileSync(jumps, "1") }
     }
 
     const runHook = async (

@@ -418,85 +418,64 @@ func TestARepeatedRefusalNamesItsStepsAsTheFormOfItsAnswerDoes(t *testing.T) {
 	apitest.SetIssueStatus(t, rig.Handler, child, "in_progress")
 	rig.MakePrivate(t)
 
-	routes := api.ServerRoutesForTest(rig.Served)
-	index := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
-		return route.Method == http.MethodPatch && route.Pattern == "/api/v2/issues/{key}"
-	})
-	if index < 0 {
-		t.Fatal("the route table holds no PATCH /api/v2/issues/{key}")
-	}
-	route, plainRoute := routes[index], routes[index]
-	route.RefusalForm, plainRoute.RefusalForm = core.RefusalProblem, core.RefusalPlain
-	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{route}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	contract, err := testserver.TourContractOf("https://dispatch.test/problem-issue-refusal.json", rendered)
-	if err != nil {
-		t.Fatal(err)
-	}
-	served := func(route core.ApiRouteForTest) http.Handler {
-		mux := http.NewServeMux()
-		mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(rig.Served, route))
-		return mux
-	}
-
-	send := func(handler http.Handler, token, method, path, key string, body any) *httptest.ResponseRecorder {
+	send := func(token, method, path, key string, body any) *httptest.ResponseRecorder {
 		t.Helper()
 		request := rig.Caller.Presenting(t, method, path, token, body)
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		request.Header.Set(contracts.DispatchInvocationIDHeader, "forms")
 		request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		return response
+		return rig.Serve(request)
 	}
-	if noted := send(rig.Handler, apitest.ScopedToken, http.MethodPost, "/api/v2/issues/"+parent+"/comments", "note", map[string]any{"body": "An earlier step."}); noted.Code != http.StatusCreated {
+	if noted := send(apitest.ScopedToken, http.MethodPost, "/api/v2/issues/"+parent+"/comments", "note", map[string]any{"body": "An earlier step."}); noted.Code != http.StatusCreated {
 		t.Fatalf("the earlier step: %d %s", noted.Code, noted.Body)
 	}
 	testserver.AwaitBackgroundWrites(t, rig.Served)
 
-	forms := []struct {
-		name    string
-		handler http.Handler
-		problem bool
-	}{{"plain", served(plainRoute), false}, {"problem", served(route), true}}
-	for at := range 2 * len(forms) * len(forms) {
-		kept, repeated, keepsSteps := forms[at%2], forms[at/2%2], at < len(forms)*len(forms)
-		key := fmt.Sprintf("kept-%s-steps-%t-repeated-%s", kept.name, keepsSteps, repeated.name)
-		t.Run(key, func(t *testing.T) {
-			patch := func(handler http.Handler, token string) *httptest.ResponseRecorder {
-				return send(handler, token, http.MethodPatch, "/api/v2/issues/"+parent, key, map[string]any{"status": "done", "include_children": true})
+	for _, row := range []struct {
+		key               string
+		plain, keepsSteps bool
+	}{
+		{"kept-problem-with-steps", false, true},
+		{"kept-problem-without-steps", false, false},
+		{"kept-plain-with-steps", true, true},
+		{"kept-plain-without-steps", true, false},
+	} {
+		t.Run(row.key, func(t *testing.T) {
+			patch := func(token string) *httptest.ResponseRecorder {
+				return send(token, http.MethodPatch, "/api/v2/issues/"+parent, row.key, map[string]any{"status": "done", "include_children": true})
 			}
-			first := patch(kept.handler, apitest.NamingToken)
-			if !keepsSteps {
+			first := patch(apitest.NamingToken)
+			if !row.keepsSteps {
 				apitest.SeedExec(t, rig.Database, "take the steps out of the kept refusal", `
-					update request_keys k set response = convert_to((convert_from(k.response, 'UTF8')::jsonb - 'steps' - 'invocation_steps')::text, 'UTF8')
-					from request_invocation_steps s where s.login = k.login and s.physical_key = k.idempotency_key and s.step_key = $1`, key)
+					update request_keys k set response = convert_to((convert_from(k.response, 'UTF8')::jsonb - 'invocation_steps')::text, 'UTF8')
+					from request_invocation_steps s where s.login = k.login and s.physical_key = k.idempotency_key and s.step_key = $1`, row.key)
+			}
+			if row.plain {
+				apitest.SeedExec(t, rig.Database, "keep the refusal in the plain form, as an earlier build did", `
+					update request_keys k set
+						response = convert_to(replace(convert_from(k.response, 'UTF8'), '"invocation_steps":', '"steps":'), 'UTF8'),
+						headers = (k.headers - $2::text[]) || '{"Content-Type":["application/json"]}'::jsonb
+					from request_invocation_steps s where s.login = k.login and s.physical_key = k.idempotency_key and s.step_key = $1`,
+					row.key, []string{api.StoredProblemRepresentationForTest, api.StoredOwnRefusalForTest})
 			}
 			for _, answer := range []struct {
-				name             string
-				response         *httptest.ResponseRecorder
-				problem, replays bool
-				seesChild        bool
+				name               string
+				response           *httptest.ResponseRecorder
+				replays, seesChild bool
 			}{
-				{"the first answer", first, kept.problem, false, true},
-				{"the first caller's repeat", patch(repeated.handler, apitest.NamingToken), kept.problem || repeated.problem, true, true},
-				{"the repeat of a caller who may not see the child", patch(repeated.handler, apitest.ScopedToken), kept.problem || repeated.problem, true, false},
+				{"the first answer", first, false, true},
+				{"the first caller's repeat", patch(apitest.NamingToken), true, true},
+				{"the repeat of a caller who may not see the child", patch(apitest.ScopedToken), true, false},
 			} {
-				named, absent, media := "steps", "invocation_steps", "application/json"
-				if answer.problem {
-					named, absent, media = absent, named, apirefusal.ProblemContentType
-				}
-				if answer.response.Code != http.StatusForbidden || answer.response.Header().Get("Content-Type") != media || apitest.Replayed(answer.response) != answer.replays {
-					t.Errorf("%s: %d %s, replayed %t, want a 403 of %s", answer.name, answer.response.Code, answer.response.Header().Get("Content-Type"), apitest.Replayed(answer.response), media)
+				if answer.response.Code != http.StatusForbidden || answer.response.Header().Get("Content-Type") != apirefusal.ProblemContentType || apitest.Replayed(answer.response) != answer.replays {
+					t.Errorf("%s: %d %s, replayed %t, want a 403 problem", answer.name, answer.response.Code, answer.response.Header().Get("Content-Type"), apitest.Replayed(answer.response))
 				}
 				members := apitest.DecodeBody[map[string]json.RawMessage](t, answer.response)
-				if got := string(members[named]); got != `[{"key":"note","state":"answered","status":201}]` {
-					t.Errorf("%s: %s = %s, want the earlier step: %s", answer.name, named, got, answer.response.Body)
+				if got := string(members["invocation_steps"]); got != `[{"key":"note","state":"answered","status":201}]` {
+					t.Errorf("%s: invocation_steps = %s, want the earlier step: %s", answer.name, got, answer.response.Body)
 				}
-				if member, held := members[absent]; held {
-					t.Errorf("%s holds %s too: %s", answer.name, absent, member)
+				if member, held := members["steps"]; held {
+					t.Errorf("%s holds steps too: %s", answer.name, member)
 				}
 				if tells := strings.Contains(answer.response.Body.String(), child); tells != answer.seesChild {
 					t.Errorf("%s names %s: %t, want %t: %s", answer.name, child, tells, answer.seesChild, answer.response.Body)
@@ -504,27 +483,19 @@ func TestARepeatedRefusalNamesItsStepsAsTheFormOfItsAnswerDoes(t *testing.T) {
 			}
 		})
 	}
-	if named := send(rig.Handler, apitest.ScopedToken, http.MethodPost, "/api/v2/issues/"+parent+"/comments", child, map[string]any{"body": "A step whose key reads as a hidden issue."}); named.Code != http.StatusCreated {
+	if named := send(apitest.ScopedToken, http.MethodPost, "/api/v2/issues/"+parent+"/comments", child, map[string]any{"body": "A step whose key reads as a hidden issue."}); named.Code != http.StatusCreated {
 		t.Fatalf("the step with the key %s: %d %s", child, named.Code, named.Body)
 	}
 	testserver.AwaitBackgroundWrites(t, rig.Served)
-	for _, form := range forms {
-		t.Run("the key of an earlier step reads as a hidden issue, "+form.name, func(t *testing.T) {
-			refuse := func(token string) *httptest.ResponseRecorder {
-				return send(form.handler, token, http.MethodPatch, "/api/v2/issues/"+parent, "unknown-status-"+form.name, map[string]any{"status": "unknown"})
-			}
-			first, repeat := refuse(apitest.NamingToken), refuse(apitest.ScopedToken)
-			if first.Code != http.StatusBadRequest || !strings.Contains(first.Body.String(), `{"key":"`+child+`"`) || strings.Contains(first.Body.String(), core.KeptRefusalTextForTest) {
-				t.Fatalf("the first answer: %d %s, want a 400 with its reason and the step %s", first.Code, first.Body, child)
-			}
-			if !apitest.Replayed(repeat) || repeat.Code != first.Code || repeat.Body.String() != first.Body.String() {
-				t.Errorf("the repeat of a caller who may not see %s: %d %s, replayed %t, want the first answer: %s", child, repeat.Code, repeat.Body, apitest.Replayed(repeat), first.Body)
-			}
-		})
+	refuse := func(token string) *httptest.ResponseRecorder {
+		return send(token, http.MethodPatch, "/api/v2/issues/"+parent, "unknown-status", map[string]any{"status": "unknown"})
 	}
-	report, failed := testserver.HeldV2Report(testserver.TakeHeldV2RefusalsOf(route.Method, route.Pattern), func() (*testserver.TourContract, error) { return contract, nil })
-	if failed {
-		t.Errorf("a problem holds to no schema that its route's document declares:\n%s", report)
+	first, repeat := refuse(apitest.NamingToken), refuse(apitest.ScopedToken)
+	if first.Code != http.StatusBadRequest || !strings.Contains(first.Body.String(), `{"key":"`+child+`"`) || strings.Contains(first.Body.String(), core.KeptRefusalTextForTest) {
+		t.Fatalf("the first answer: %d %s, want a 400 with its reason and the step %s", first.Code, first.Body, child)
+	}
+	if !apitest.Replayed(repeat) || repeat.Code != first.Code || repeat.Body.String() != first.Body.String() {
+		t.Errorf("the repeat of a caller who may not see %s: %d %s, replayed %t, want the first answer: %s", child, repeat.Code, repeat.Body, apitest.Replayed(repeat), first.Body)
 	}
 }
 

@@ -30,7 +30,7 @@ The run prints each recorded line, then fails naming the first line it refuses:
 
 It also fails when the recording holds no `GET /v1/sessions?ids=` at all, since a run that made no session read proved nothing about it.
 A run that passed fails at `cleanup` when it cannot drop its database, and prints the database's name.
-The recording is held to the subscriber reads because Dispatch's issue reads fetch the route roster with a whole `GET /v1/sessions` by design (`listRouteRoster`), which is no subscriber read.
+The recording is held to the subscriber reads because Dispatch's issue reads fetch the route roster with a whole `GET /v1/sessions` by design (`ListRouteRoster`), which is no subscriber read.
 
 A server built at the pull request's base reads the whole session list for every subscriber list and a session's whole interest record for a removal, so the run with that `DISPATCH_BIN` fails at `recorded-reads` naming `GET /v1/sessions?include=unresponsive`.
 

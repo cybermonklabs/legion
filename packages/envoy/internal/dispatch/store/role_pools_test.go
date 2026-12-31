@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -211,6 +212,73 @@ func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 				t.Errorf("MaxConns = %d, want %d", got, want)
 			}
 		})
+	}
+}
+
+func TestEveryPoolKeepsAConnectionForHoursNotOne(t *testing.T) {
+	t.Parallel()
+	p := openTestStore(t).Pool
+	request, err := OpenRequestPool(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pc := range roleTestPools(p) {
+		openTestPool(t, pc.open)
+	}
+	openTestPool(t, p.listenerPool)
+	for _, bulk := range []bool{true, false} {
+		openTestPool(t, func() (*pgxpool.Pool, error) { return p.githubGraphQLPool(bulk) })
+	}
+	if err := p.OpenRelay(); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := p.RegistryConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs := map[string]*pgxpool.Config{"request": request.pool.Config(), "relay": p.relay.Load().Config(), "registry": registry}
+	for field, value := range reflect.ValueOf(p).Elem().Fields() {
+		if field.Type != reflect.TypeFor[*pgxpool.Pool]() {
+			continue
+		}
+		if value.IsNil() {
+			t.Errorf("this test opens no pool for the field %s", field.Name)
+			continue
+		}
+		configs[field.Name] = (*pgxpool.Pool)(value.UnsafePointer()).Config()
+	}
+	for name, config := range configs {
+		if config.MaxConnLifetime != 8*time.Hour || config.MaxConnLifetimeJitter != 2*time.Hour {
+			t.Errorf("the %s pool keeps a connection %v and up to %v more, want 8h and up to 2h", name, config.MaxConnLifetime, config.MaxConnLifetimeJitter)
+		}
+	}
+}
+
+func TestAConnectionLifetimeInTheDatabaseURLReplacesTheDefault(t *testing.T) {
+	t.Parallel()
+	dsn := testDatabaseURL(t)
+	for _, declared := range []struct {
+		params           map[string]string
+		lifetime, jitter time.Duration
+	}{
+		{map[string]string{connLifetimeParam: "1h"}, time.Hour, 0},
+		{map[string]string{connLifetimeParam: "30m", connLifetimeJitterParam: "5m"}, 30 * time.Minute, 5 * time.Minute},
+		{map[string]string{connLifetimeJitterParam: "5m"}, 8 * time.Hour, 5 * time.Minute},
+	} {
+		parsed, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal("the test database URL does not parse")
+		}
+		query := parsed.Query()
+		for name, value := range declared.params {
+			query.Set(name, value)
+		}
+		parsed.RawQuery = query.Encode()
+		config := openRolePoolStore(t, parsed.String()).Pool.Config()
+		if config.MaxConnLifetime != declared.lifetime || config.MaxConnLifetimeJitter != declared.jitter {
+			t.Errorf("with %v the pool keeps a connection %v and up to %v more, want %v and up to %v",
+				declared.params, config.MaxConnLifetime, config.MaxConnLifetimeJitter, declared.lifetime, declared.jitter)
+		}
 	}
 }
 

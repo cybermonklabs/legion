@@ -69,7 +69,7 @@
 // (Store.executeBaselineWith). They create events and events_id_seq in the transaction that
 // records the baseline, so no other transaction sees either before it commits; they insert no
 // event; and their setval('public.events_id_seq', 1, false) leaves the sequence as its CREATE
-// SEQUENCE made it. cmd/baseline's proof (baseline_prove_test, in every merge group) holds a
+// SEQUENCE made it. cmd/baseline's proof (baseline_prove_test, in the full suite) holds a
 // database the baseline builds equal to one its files build, sequence states included.
 //
 // LatestEventID reads the insert's currval through pg_catalog's own functions and draws nothing.

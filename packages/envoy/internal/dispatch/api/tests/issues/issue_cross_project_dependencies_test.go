@@ -766,7 +766,7 @@ func TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck(t *testing
 	record := func(what, issue string) displaymodel.CheckResult {
 		t.Helper()
 		before := resultsOn(approved)
-		recorded := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token,
+		recorded := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", token,
 			apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil)))
 		if recorded.Code != http.StatusCreated {
 			t.Fatalf("%s: status=%d body=%s, want 201", what, recorded.Code, recorded.Body.String())
@@ -778,11 +778,11 @@ func TestAProjectScopedCallerRecordsAndRetractsOnAnotherProjectsCheck(t *testing
 	}
 
 	result := record("a scoped result on another project's check, through its own project's issue", underAlpha)
-	retracted := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/results/"+result.ID+"/retract", token, map[string]any{
-		"reason": "The run was against the wrong commit.",
+	retracted := rig.Serve(caller.Presenting(t, http.MethodPut, "/api/v2/results/"+result.ID+"/state", token, map[string]any{
+		"state": "retracted", "reason": "The run was against the wrong commit.",
 	}))
-	if retracted.Code != http.StatusCreated {
-		t.Fatalf("a scoped retraction on another project's check: status=%d body=%s, want 201", retracted.Code, retracted.Body.String())
+	if retracted.Code != http.StatusOK {
+		t.Fatalf("a scoped retraction on another project's check: status=%d body=%s, want 200", retracted.Code, retracted.Body.String())
 	}
 	if _, held := apitest.StoredRetraction(t, rig.Database, result.ID); !held {
 		t.Fatalf("the scoped retraction left no retraction of %s", result.ID)
