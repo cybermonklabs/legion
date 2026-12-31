@@ -2837,7 +2837,7 @@ Postgres. The `production` mode is client-only; `production-proof` proves that c
 the isolated airlock stack.
 Run it from `packages/envoy` on CI or an authorized build machine or Job, never in a shared issue
 pod: it builds Go, and tenfold mode offers 2,712.5 validations a second for over two minutes, or
-about 3,616.7 with `REVOCATION_CHECK_SCALAR_SECONDS=6`.
+about 3,616.7 with `REVOCATION_CHECK_SCALAR_SECONDS=6` and in loss mode.
 In every mode, before it builds the probe, it runs the probe's own unit tests from `packages/envoy`:
 `go test -tags testhooks -count=1 ./scripts/testdata/revocation-probe`, which starts no broker and opens no database.
 A failure ends the run with exit 1 and a line that names each failed test.
@@ -3197,8 +3197,8 @@ Loss mode is tenfold's load, with its rows and their names, beside the real `dis
 which the script builds from this checkout. Dispatch has a database of its own and asks the first
 broker, and tells it of each loss. The listener asks the second broker. The brokers ask that Dispatch
 who sees a project. The NATS server runs in the probe.
-The full check has 21,700 tokens. `REVOCATION_CHECK_TOKENS=200` takes the same way in minutes, and
-`tenfold.report` then holds the run to 200 tokens and to their part of the rate.
+The full check has 21,700 tokens, each validated once every 6 s. `REVOCATION_CHECK_TOKENS=200` takes
+the same way in minutes, and `tenfold.report` then holds the run to 200 tokens and to their part of the rate.
 
 ```sh
 CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" REVOCATION_CHECK_TOKENS=200 \

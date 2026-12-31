@@ -63,10 +63,14 @@ const (
 
 // checkScheduled is, for each interval at which every token may be validated again (--scalar-cycle),
 // the validations of one steady phase. A broker's answer is used for at most six seconds, so programs
-// in use ask again every six; eight is what a run that names no interval offers.
+// in use ask again every six, and loss mode does too; eight is what a tenfold run that names no interval
+// offers.
 var checkScheduled = map[time.Duration]int{8 * time.Second: 173600, 6 * time.Second: 231467}
 
-const defaultScalarCycle = 8 * time.Second
+const (
+	defaultScalarCycle = 8 * time.Second
+	lossScalarCycle    = 6 * time.Second
+)
 
 // checkRate is the validations a second that the check asks for. A run that names a number of tokens
 // (loss mode) is held to that number in place of checkPopulation, and to the same part of the rate.

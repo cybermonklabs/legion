@@ -128,6 +128,9 @@ func run(args []string) int {
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
+	if o.mode == "loss" {
+		o.scalarCycle = lossScalarCycle
+	}
 	// The database settings come through the environment alone: a URL can hold a password, and a
 	// process's arguments are in the process list for anyone on the machine to read.
 	o.databaseURL = os.Getenv("REVOCATION_PROBE_DATABASE_URL")
