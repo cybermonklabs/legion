@@ -179,7 +179,7 @@ func (w sizeWalk) run(ctx context.Context) walkResult {
 	var found []walkTarget
 	listing := &measuring{list: func(turn walkTurn) { found = w.targets(turn, handle, &result) }}
 	defer listing.end()
-	for !w.turn(ctx, handle, listing, 1+len(resting), result.At) && ctx.Err() == nil {
+	for !w.turn(ctx, handle, listing, 1, result.At) && ctx.Err() == nil {
 		resting = w.round(ctx, handle, resting, nil, 1, &result)
 	}
 	listing.end()
