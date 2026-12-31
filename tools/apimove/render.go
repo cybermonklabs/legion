@@ -458,7 +458,7 @@ func (r *fileRenderer) format() ([]byte, error) {
 	at := 0
 	for i, edit := range r.edits {
 		if edit.start < at || i > 0 && edit.start == edit.end && r.edits[i-1].start == edit.start {
-			return nil, fmt.Errorf("overlapping edits at byte %d and span [%d,%d)", edit.start, r.edits[i-1].start, r.edits[i-1].end)
+			return nil, fmt.Errorf("overlapping edits at byte %d (%q) and span [%d,%d) (%q)", edit.start, edit.text, r.edits[i-1].start, r.edits[i-1].end, r.edits[i-1].text)
 		}
 		out.Write(r.file.src[at:edit.start])
 		out.WriteString(edit.text)

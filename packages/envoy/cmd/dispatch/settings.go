@@ -436,7 +436,9 @@ func writeSettings(w io.Writer) error {
 	encoder := json.NewEncoder(w)
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)
-	return encoder.Encode(map[string]any{"settings": entries})
+	return encoder.Encode(struct {
+		Settings []settingEntry `json:"settings"`
+	}{entries})
 }
 
 func httpURLSetting(setting, what, raw string) (string, error) {

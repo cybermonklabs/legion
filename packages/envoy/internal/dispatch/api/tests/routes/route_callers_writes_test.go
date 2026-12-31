@@ -11,10 +11,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -195,14 +195,14 @@ func callerWrites() map[string]callerRequest {
 	add("POST /api/v1/issues/{key}/constraints", issue("/constraints", func(*testing.T, *testserver.RouteTour, apitest.TourIssue) any {
 		return map[string]any{"standard": "Every write is idempotent.", "reference": "The keyed writes' README."}
 	}))
-	lens := func(t *testing.T, tour *testserver.RouteTour, made apitest.TourIssue, kind string) api.LensInvokedForTest {
+	lens := func(t *testing.T, tour *testserver.RouteTour, made apitest.TourIssue, kind string) issues.LensInvokedForTest {
 		invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+made.Key+"/lenses", map[string]any{
 			"kind": kind, "on": "dispatch://" + made.Key + "/spec",
 		}, "alice")
 		if invoked.Code != http.StatusCreated {
 			t.Fatalf("invoke a %s lens on %s's spec: status=%d body=%s", kind, made.Key, invoked.Code, apitest.CutBody(invoked.Body.String()))
 		}
-		return apitest.DecodeBody[api.LensInvokedForTest](t, invoked)
+		return apitest.DecodeBody[issues.LensInvokedForTest](t, invoked)
 	}
 	add("POST /api/v1/issues/{key}/risks", issue("/risks", func(t *testing.T, tour *testserver.RouteTour, made apitest.TourIssue) any {
 		return map[string]any{"lens": lens(t, tour, made, graphstore.LensKindPreMortem).Address, "heading": "Writes queue.",
