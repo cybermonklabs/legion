@@ -2347,6 +2347,10 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 	return ack.Duplicate, err
 }
 
+// DeliveryExceptionDedupePrefix begins the dedupe key of a delivery exception the listener
+// publishes on an ExceptionTopicPrefix topic: the key is this prefix and the exception's id.
+const DeliveryExceptionDedupePrefix = "envoy.exception."
+
 type StoredAck struct {
 	Sequence        uint64
 	Duplicate       bool
