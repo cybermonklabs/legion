@@ -692,8 +692,25 @@ fn play(case: &Case, alone: &Path, layout: &BTreeMap<PathBuf, What>, log: Option
     put_back(&root, layout);
     let first = files(&root);
     let saw: Mutex<Vec<(Op, String)>> = Mutex::new(Vec::new());
+    // The calls of which the recorder wants to know what the kernel gave, by their threads.
+    let awaited = Mutex::new(std::collections::HashMap::new());
     let take = |tid: i32, nr: libc::c_long, args: [u64; 6]| {
-        two.world.take(&Call { tid, nr: i32::try_from(nr).expect("a call"), arch: ARCH_X86_64, args });
+        let nr = i32::try_from(nr).expect("a call");
+        let call = Call { tid, nr, arch: ARCH_X86_64, args };
+        two.world.take(&call);
+        if let Some(asks) = two.world.awaits(tid, nr) {
+            awaited.lock().unwrap().insert(tid, (asks, two.world.doings.number(), call));
+        }
+    };
+    // The kernel made the call of this thread, and said this of it.
+    let gave = |tid: i32, said: &str| {
+        let asks = awaited.lock().unwrap().remove(&tid);
+        if let Some((asks, number, call)) = asks {
+            let gave =
+                if said == "ok" { 0 } else { -said.strip_prefix("error ").expect(said).parse::<i64>().expect(said) };
+            two.world.ended(&asks, Some(gave));
+            two.world.doings.ends(number.expect("the call has a number"), &call, true);
+        }
     };
     // The next call of the thread says that the kernel made the one before.
     let over = |tid: i32| two.world.doings.comes(&Call { tid, nr: SYS_openat as i32, arch: ARCH_X86_64, args: [0; 6] });
@@ -715,6 +732,7 @@ fn play(case: &Case, alone: &Path, layout: &BTreeMap<PathBuf, What>, log: Option
         let tid = two.works_for(unit);
         for op in ops {
             let said = op.run(&root, &|nr, args| take(tid, nr, args));
+            gave(tid, &said);
             // What another thread of `a` does is of `a` too, and `a` does it alone as well.
             if case.by == Changer::Itself {
                 let mut saw = saw.lock().unwrap();
@@ -736,7 +754,7 @@ fn play(case: &Case, alone: &Path, layout: &BTreeMap<PathBuf, What>, log: Option
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 let tid = two.works_for(two.b);
-                drop(asks.run(&root, &|nr, args| take(tid, nr, args)));
+                gave(tid, &asks.run(&root, &|nr, args| take(tid, nr, args)));
                 over(tid);
             });
         });
@@ -782,6 +800,7 @@ fn play(case: &Case, alone: &Path, layout: &BTreeMap<PathBuf, What>, log: Option
                         timed_out.store(true, SeqCst);
                     }
                 });
+                gave(tid, &said);
                 saw.lock().unwrap().push((late.clone(), said));
                 over(tid);
                 let _ = late_made.send(());
@@ -813,6 +832,7 @@ fn play(case: &Case, alone: &Path, layout: &BTreeMap<PathBuf, What>, log: Option
                             make_late();
                         }
                     });
+                    gave(tid, &said);
                     order::scene::is_in_its_call(tid, false);
                     in_two_calls.store(false, SeqCst);
                     saw.lock().unwrap().push((op.clone(), said));
