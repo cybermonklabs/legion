@@ -52,6 +52,7 @@ import {
   openDetails,
   openMenu,
   phase,
+  presetToggle,
   viewportAt,
 } from "./issue-page";
 import {
@@ -1107,7 +1108,10 @@ test("each control in Details saves and reads back", async ({ browser }) => {
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
     const { one, three, two } = seeded.keys;
     const reopen = async (key: string) => {
-      await gotoIssue(page, `/issues/${key}/conversation`);
+      const path = `/issues/${key}/conversation`;
+      await page.goto(path, { waitUntil: "commit" });
+      await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1);
+      await issueRead(page, path);
       await openDetails(page);
     };
 
@@ -1214,7 +1218,8 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await expect(marginShell(page), "Add's Assignee left Details open").toBeHidden();
     await page.keyboard.press("Escape");
     await expect(listOf(assignee)).toHaveCount(0);
-    await reopen(two);
+    await presetToggle(page, "conversation").focus();
+    await openDetails(page);
     await addControl(page).click();
     await openMenu(page)
       .getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.parent })

@@ -469,3 +469,63 @@ func TestAGitTransport429NamesItsOwnClass(t *testing.T) {
 		}
 	}
 }
+
+// TestAGitHost403NamesARateClassOnlyOnItsRateEvidence: a 403 github.com gives git's own transport
+// names class on its call line only where its answer names a rate limit, by the refusal rule's
+// evidence (githubrate.ReadGitAnswer): primary for no request remaining, with the rate headers
+// github.com answered with, and secondary for Retry-After, with inspection_gap where the body the
+// rule needed was past its 64 KiB inspection limit. A 403 for a permission names no class and no
+// rate header it was not given. The command reads every body as github.com sent it. The named
+// reverts: proxy-git-403-names-no-rate-class, proxy-git-403-of-no-rate-evidence-names-a-class.
+func TestAGitHost403NamesARateClassOnlyOnItsRateEvidence(t *testing.T) {
+	const inspected = 64 << 10
+	const advertisement = "/zed/widget.git/info/refs?service=git-upload-pack"
+	padded := "You have exceeded a secondary rate limit.\n" + strings.Repeat("a", inspected)
+	spent := http.Header{"X-Ratelimit-Resource": {"core"}, "X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Used": {"5000"}, "X-Ratelimit-Reset": {"1767139200"}}
+	waited := http.Header{"Retry-After": {"60"}}
+	for _, row := range []struct {
+		name, method, path string
+		header             http.Header
+		body, class        string
+		rated, gap         bool
+	}{
+		{"a ref advertisement's 403 with no request remaining", http.MethodGet, advertisement, spent,
+			"API rate limit exceeded for installation ID 7001.\n", "primary", true, false},
+		{"a 403 with Retry-After whose message is past the inspection limit", http.MethodGet, advertisement, waited, padded, "secondary", false, true},
+		{"a 403 for a permission", http.MethodGet, advertisement, http.Header{}, "Permission to zed/widget.git denied to app[bot].\n", "", false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRuledRig(t, githubRules(), Options{GitHubAPIHost: boundHost})
+			r.useGitHubAppGrant()
+			git := r.serveGitHost()
+			git.AnswerWith(conditionalAnswer(http.StatusForbidden, row.header, row.body))
+			answer, body := r.do(r.client(workerPlaceholder), row.method, "https://"+gitHost+row.path, "", "Authorization", gitBasic(workerPlaceholder))
+			if answer.StatusCode != http.StatusForbidden || body != row.body {
+				t.Fatalf("the call answered %d with %d bytes; want github.com's 403 with its %d bytes as sent", answer.StatusCode, len(body), len(row.body))
+			}
+			if seen := len(git.Requests()); seen != 1 {
+				t.Fatalf("github.com saw %d requests; want the one the command sent", seen)
+			}
+			line := r.logs.callsAtLeast(t, 1)[0]
+			checkAccountLine(t, row.name, line, workerName, requests.GitHubSlot("zed"), "zed", "path", 0)
+			if got := line.fields["upstream_status"]; got != int64(http.StatusForbidden) {
+				t.Errorf("the call line's upstream_status = %#v; want 403 (line %v)", got, line.fields)
+			}
+			if got, named := line.fields["class"]; row.class == "" && named || row.class != "" && got != row.class {
+				t.Errorf("the call line's class = %#v (named %t); want %q (line %v)", got, named, row.class, line.fields)
+			}
+			if got, named := line.fields["inspection_gap"]; named != row.gap || row.gap && got != true {
+				t.Errorf("the call line's inspection_gap = %#v (named %t); want named %t (line %v)", got, named, row.gap, line.fields)
+			}
+			want := map[string]any{"ratelimit_resource": nil, "ratelimit_remaining": nil, "ratelimit_used": nil}
+			if row.rated {
+				want = map[string]any{"ratelimit_resource": "core", "ratelimit_remaining": int64(0), "ratelimit_used": int64(5000)}
+			}
+			for name, value := range want {
+				if got, named := line.fields[name]; named != (value != nil) || named && got != value {
+					t.Errorf("the call line's %s = %#v (named %t); want %#v (line %v)", name, got, named, value, line.fields)
+				}
+			}
+		})
+	}
+}
