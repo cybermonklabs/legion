@@ -196,6 +196,7 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 		"not-seen/the-stopped-message-fails":                   {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read}},
 		"not-seen/begun-after-the-whole-turn-of-a-new-message": {[]launcherwire.EndReason{stopped, completed, stopped}, after{"p1": read, "p2": read}},
 		"not-seen/a-steered-message-fails-after-the-stop":      {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read, "p2": read}},
+		"not-seen/a-late-steered-message-fails-after-the-stop": {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read, "p2": read}},
 		"not-seen/a-job-failed-before-the-stop":                {[]launcherwire.EndReason{completed, stopped, stopped, stopped}, after{"p1": read, "p2": read}},
 	} {
 		for by, cancel := range map[string]func(*rig, string){"a person": byAPerson, "the controller": byTheController} {

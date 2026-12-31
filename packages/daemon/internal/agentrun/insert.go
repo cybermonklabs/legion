@@ -198,8 +198,8 @@ func (r *runner) lose(items []*item) {
 	r.items = append(r.items, lostItem(lost, false)...)
 }
 
-// personStopped says whether a person stopped the turn that runs, or else the last one. A compaction after that one is no
-// message, so the agent still waits.
+// personStopped says whether a person stopped the turn that runs, or else the last one that had a prompt. A compaction and a
+// turn that the program starts itself are no message, so after them the agent still waits.
 func (r *runner) personStopped() bool {
 	if r.turn != nil {
 		return r.turn.stopped

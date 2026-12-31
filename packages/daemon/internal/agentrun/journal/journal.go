@@ -244,8 +244,9 @@ const (
 // End is the recorded end of a turn. Conversation and Run are the ones of the turn, also when the
 // agent has another conversation or run now. Number counts the ends of that conversation from 1.
 // Launch is the one that the agent had when the turn ended, and is zero when it had none. Saved has
-// the keys of the reports and waits that no earlier end has. Rests says that this is the end of a compaction, and that a
-// person stopped the last turn before it. Confirmed says that the daemon has confirmed the end.
+// the keys of the reports and waits that no earlier end has. Rests says that a turn before this one was stopped, and that
+// none since then had a prompt for the agent: each was a compaction, or a turn that the program started itself.
+// Confirmed says that the daemon has confirmed the end.
 type End struct {
 	Turn         string `json:"turn"`
 	Number       uint64 `json:"number"`
@@ -829,7 +830,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			refused = ErrNoNewTry
 		}
 		last, _ := s.lastEnd()
-		rests := open.Kind == KindCompact && (last.Reason == launcherwire.EndReasonStopped || last.Rests)
+		rests := open.Kind != KindWork && (last.Reason == launcherwire.EndReasonStopped || last.Rests)
 		number := s.Ended[open.Conversation] + 1
 		s.Ended[open.Conversation] = number
 		end = End{Turn: turn, Number: number, Conversation: open.Conversation, Run: open.Run, Ending: ending,
