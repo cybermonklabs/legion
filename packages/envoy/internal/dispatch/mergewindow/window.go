@@ -255,9 +255,6 @@ type window struct {
 	strictQueueUnread []bool
 	atHead            map[string][]int
 	flying            []bool
-	// judgedOnly leaves out render's publication of a base-settled run (render), so a test can
-	// compare what the window publishes with what it judged (export_test.go).
-	judgedOnly bool
 	// staleLandings is each landing the conflict worker could not judge because the layer's own
 	// stack is not up to date (staleAnswers), which a run reads of itself (judgeRun).
 	staleLandings map[landingChange]bool
@@ -267,6 +264,7 @@ type window struct {
 	// holds from newWindow on, so each is worked out once; a world (world) changes those facts and
 	// starts with neither.
 	subjects, gitHubRefusals []int8
+	windowHooks
 }
 
 type runningHold struct {
@@ -925,34 +923,13 @@ func (w *window) addUnreadRanks(f *facts, places []int, peer bool) []string {
 	return added
 }
 
-// Needed is the union of conflict questions of the possible readings of the snapshot.
-func Needed(s Snapshot) []conflicts.Question {
-	return newWindow(s).needed()
-}
-
-func (w *window) needed() []conflicts.Question {
-	var needed []conflicts.Question
-	for _, g := range w.neededBySubject() {
-		needed = append(needed, g.questions...)
-	}
-	return needed
-}
-
 type subjectQuestions struct {
 	number    int
 	first     bool
 	questions []conflicts.Question
 }
 
-func (w *window) neededBySubject() []subjectQuestions {
-	return w.bySubject(map[conflicts.Question]bool{})
-}
-
 func (w *window) subjectSets() []subjectQuestions {
-	return w.bySubject(nil)
-}
-
-func (w *window) bySubject(seen map[conflicts.Question]bool) []subjectQuestions {
 	if w.s.Unread != "" {
 		return nil
 	}
@@ -961,17 +938,14 @@ func (w *window) bySubject(seen map[conflicts.Question]bool) []subjectQuestions 
 	var groups []subjectQuestions
 	for _, i := range w.askOrder(staged) {
 		g := subjectQuestions{number: w.prs[i].Number, first: staged[i] || w.readiness[i].Ready && w.botTakes(i)}
-		own := seen
-		if own == nil {
-			own = map[conflicts.Question]bool{}
-		}
+		seen := map[conflicts.Question]bool{}
 		for _, q := range index.questions[i] {
 			if q.noHead {
 				continue
 			}
 			c := conflicts.Question{Below: q.key.Below, Head: q.key.Head, Protected: q.key.Protected}
-			if !own[c] {
-				own[c] = true
+			if !seen[c] {
+				seen[c] = true
 				g.questions = append(g.questions, c)
 			}
 		}
@@ -1449,7 +1423,7 @@ func score(k VerdictKind) int {
 	return 0
 }
 
-// Evaluate is the window's verdict of each head of s: one for each head a subject is at, and one
+// evaluate is the window's verdict of each head: one for each head a subject is at, and one
 // for each merge group, with a in place of the conflict worker. Each pull request counts at its
 // effective rank: its own, and that of each ready upper layer of its stack that lands it. A
 // head several subjects share is judged once, at the highest effective rank of its ready
@@ -1465,11 +1439,7 @@ func score(k VerdictKind) int {
 // group in flight, and the queue cap gives it no place.
 // The queue cap judges last (admit): of the heads every other rule passes, it frees those of the
 // highest-ranked ready pull requests the queue has places for, and the others wait. Beside the
-// verdicts, Evaluate answers that order, the admission list.
-func Evaluate(s Snapshot, a Answers) Evaluation {
-	return newWindow(s).evaluate(a)
-}
-
+// verdicts, evaluate answers that order, the admission list.
 func (w *window) evaluate(a Answers) Evaluation {
 	w.staleLandings = w.staleAnswers(a)
 	return w.evaluateCompletions(a)
@@ -1685,7 +1655,8 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
 	for k, i := range h.members {
 		j := h.judged[k]
-		published := j.kind == NotJudged && len(j.confirmed) == 0 && h.baseSettled[k] && !w.judgedOnly
+		published := j.kind == NotJudged && len(j.confirmed) == 0 && h.baseSettled[k]
+		w.runBeforePublishBaseSettled(&published)
 		if published {
 			j = judgement{kind: ConflictsWithBase}
 		}

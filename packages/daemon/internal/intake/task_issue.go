@@ -55,6 +55,26 @@ func TaskRootReopened(ctx context.Context, issue string, revision int64) bool {
 	return ok && revision > 0 && reopen.issue == issue && reopen.revision == revision
 }
 
+type heldCloseKey struct{}
+
+type heldClose struct {
+	issue    string
+	revision int64
+}
+
+// WithHeldCloseJudged marks the agent's close of issue at revision as one applied again because Dispatch
+// shows a delivery the first judgment of that close lacked.
+func WithHeldCloseJudged(ctx context.Context, issue string, revision int64) context.Context {
+	return context.WithValue(ctx, heldCloseKey{}, heldClose{issue: issue, revision: revision})
+}
+
+// HeldCloseJudged reports whether this fact is the agent's close of issue at revision applied again by
+// WithHeldCloseJudged.
+func HeldCloseJudged(ctx context.Context, issue string, revision int64) bool {
+	held, ok := ctx.Value(heldCloseKey{}).(heldClose)
+	return ok && revision > 0 && held.issue == issue && held.revision == revision
+}
+
 type TaskIssueLifecycle struct {
 	ParentChanged bool
 	RemovedLabel  bool
@@ -116,6 +136,10 @@ func (p taskLifecyclePayload) changesPriority() bool {
 
 type taskIssueEventReader func(context.Context, string, int64) (json.RawMessage, bool, error)
 
+func (hint IssueHint) namesEvent(event dispatchEvent) bool {
+	return hint.Issue == event.IssueKey && hint.Event == event.ID && hint.Revision == event.Seq && hint.Kind == event.Type
+}
+
 func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint IssueHint) (dispatchEvent, bool, error) {
 	raw, found, err := read(ctx, hint.Issue, hint.Event)
 	if err != nil || !found {
@@ -125,7 +149,7 @@ func readTaskIssueEvent(ctx context.Context, read taskIssueEventReader, hint Iss
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return dispatchEvent{}, false, fmt.Errorf("decode Dispatch event %d: %w", hint.Event, err)
 	}
-	if event.ID != hint.Event || event.Seq != hint.Revision || event.Type != hint.Kind || event.IssueKey != hint.Issue {
+	if !hint.namesEvent(event) {
 		return dispatchEvent{}, false, fmt.Errorf("Dispatch event %d does not match the notification for %s at revision %d", hint.Event, hint.Issue, hint.Revision)
 	}
 	return event, true, nil
@@ -470,7 +494,16 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 
 // ReadTaskIssueLifecycle takes the transition from the event Dispatch committed.
 func ReadTaskIssueLifecycle(ctx context.Context, read taskIssueEventReader, hint IssueHint) (TaskIssueLifecycle, DispatchIssue, error) {
-	if (hint.Kind != "issue.updated" && hint.Kind != "issue.closed") || (!hint.Lifecycle && !hint.ParentChanged) {
+	if !hint.Lifecycle && !hint.ParentChanged {
+		return TaskIssueLifecycle{}, DispatchIssue{}, nil
+	}
+	return ReadTaskIssueChange(ctx, read, hint)
+}
+
+// ReadTaskIssueChange reads what ReadTaskIssueLifecycle reads from any issue.updated or issue.closed
+// event, a title edit included: the transition and the issue fact Dispatch committed with it.
+func ReadTaskIssueChange(ctx context.Context, read taskIssueEventReader, hint IssueHint) (TaskIssueLifecycle, DispatchIssue, error) {
+	if hint.Kind != "issue.updated" && hint.Kind != "issue.closed" {
 		return TaskIssueLifecycle{}, DispatchIssue{}, nil
 	}
 	event, found, err := readTaskIssueEvent(ctx, read, hint)
@@ -557,8 +590,10 @@ type TaskMissedEvent struct {
 // it missed still ends the run that stop reached, and a later move resumes only what it resumes. A
 // stored move to todo proves no run, so it outdates no notice: only a readmission the daemon proved
 // does (settleStopReached).
-func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) ([]TaskMissedEvent, error) {
+// It also reports whether the history confirms the parent change named by parentNotice.
+func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, parentNotice IssueHint) ([]TaskMissedEvent, bool, error) {
 	var missed []TaskMissedEvent
+	var parentChanged bool
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		switch event.Type {
 		case StopReachedEventType:
@@ -572,6 +607,7 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 			if err != nil {
 				return err
 			}
+			parentChanged = parentChanged || change.ParentChanged && parentNotice.ParentChanged && parentNotice.namesEvent(event)
 			if change.Resumed || change.OwnTodo || change.Parked || change.RemovedLabel {
 				missed = append(missed, TaskMissedEvent{Lifecycle: &TaskStopEvent{Change: change, Issue: fact,
 					Hint: IssueHint{Issue: issue, Kind: event.Type, Event: event.ID, Revision: event.Seq, Lifecycle: true}}})
@@ -579,7 +615,7 @@ func ReadTaskMissedStops(ctx context.Context, read func(context.Context, string,
 		}
 		return nil
 	})
-	return missed, err
+	return missed, parentChanged, err
 }
 
 // TaskReopenRecovery holds the stored authorized event and the failures in its preceding verified closed period.
@@ -907,6 +943,28 @@ func taskAdmissionSuperseded(ctx context.Context, read func(context.Context, str
 			promoted := allowPromotion && payload.Status == "in_progress" && event.daemonActor()
 			superseded = superseded || (statusChanged(event.Type, payload.Changed) && !promoted) ||
 				slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != ""
+		}
+		return nil
+	})
+	return superseded, err
+}
+
+// TaskParentSuperseded reports whether a stored event after a parent change, through the revision
+// read, changed the parent again, added or removed the legion label, or closed the issue: each of
+// those applies on its own notification. A later status move does not supersede the parent change,
+// since on the native route a status move that neither parks nor resumes the issue applies no fact.
+func TaskParentSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
+	var superseded bool
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		switch event.Type {
+		case "issue.closed":
+			superseded = true
+		case "issue.updated":
+			payload, err := taskLifecyclePayloadOf(event)
+			if err != nil {
+				return err
+			}
+			superseded = superseded || slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != ""
 		}
 		return nil
 	})

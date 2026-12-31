@@ -62,8 +62,8 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 	execSQL(`insert into merge_bot_staging_claims(repo,claimed_at,half_cursor_at,half_cursor_id,half_cursor_ordinal)
 		values($1,$2,$3,'00000000-0000-4000-8000-00000000c010',1)`, storageCutoverRepo, at, at.Add(time.Minute))
 	queueRead := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)
-	execSQL(`insert into merge_window_repositories(repo,default_branch,base_sha,required_checks,read_at)
-		values($1,'main','base','{merge-window}',$2)`, storageCutoverRepo, queueRead)
+	execSQL(`insert into merge_window_repositories(repo,default_branch,base_sha,required_checks,read_at,github_readiness_complete_at)
+		values($1,'main','base','{merge-window}',$2,$2)`, storageCutoverRepo, queueRead)
 	const queue = `[{"number":7,"head":"head-7","group":"group-7","position":1,"state":"AWAITING_CHECKS"},
 		{"number":8,"head":"head-8","position":2,"state":"QUEUED","against_held":true}]`
 	execSQL(`insert into merge_window_queues(repo,read_at,entries) values($1,$2,$3::jsonb)`, storageCutoverRepo, queueRead, queue)

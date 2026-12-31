@@ -222,7 +222,9 @@ type TransactionBoundKeyForTest = TransactionBoundKey
 
 var UnaddressedForTest = Unaddressed
 
-const UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE
+var UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE("")
+
+var UnreadDirectRepliesCTEOfForTest = UnreadDirectRepliesCTE
 
 var V2BodyArmForTest = V2BodyArm
 

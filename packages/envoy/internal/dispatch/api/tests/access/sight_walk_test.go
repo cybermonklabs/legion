@@ -117,7 +117,7 @@ var sightBlindExempt = map[string]string{
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {
 	t.Helper()
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "EMPTY", "name": "Empty"}); created.Code != http.StatusCreated {
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "EMPTY", "name": "Empty"}); created.Code != http.StatusCreated {
 		t.Fatalf("create EMPTY: %d %s", created.Code, created.Body.String())
 	}
 	empty := apitest.ProjectFixture{Key: "EMPTY", Ask: uuid.NewString(), Comment: uuid.NewString(), Message: uuid.NewString(), Result: uuid.NewString()}
@@ -190,8 +190,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart7(t *testing.T) { holdS
 
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart8(t *testing.T) { holdSightWalkPart(t) }
 
-// sightWalkTests is the sight walk's parts in their order, which testPartOf holds to
-// sightWalkParts.
 func sightWalkTests() []func(*testing.T) {
 	return []func(*testing.T){
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1,
@@ -205,29 +203,13 @@ func sightWalkTests() []func(*testing.T) {
 	}
 }
 
-// sightWorkflowRow is the row whose answer to the control viewer must name HIDDEN's seeded task
-// and attempt.
 const sightWorkflowRow = "GET /api/v2/issues/{key}/workflow"
 
-// sightRunReportRow reports whether route is one of the run report GET rows that
-// WitnessRunReportRead reads as HIDDEN's proven worker and the proven outsider: the launch, the
-// standing report and the exact receipt.
 func sightRunReportRow(route core.ApiRouteForTest) bool {
 	const run = "/api/v2/issues/{key}/runs/{run}"
 	return route.Method == http.MethodGet && slices.Contains([]string{run + "/launches/{number}", run + "/report", run + "/reports/{receipt}"}, route.Pattern)
 }
 
-// holdSightWalkPart takes its part's place from the running test's name among the parts
-// (sightWalkTests, testPartOf), seeds the walk's tour, server, database and fixture, deals every
-// row its server lists to the parts (sightWalkDeal), walks the rows dealt to its part in the
-// order the server lists them, and holds them to the deal: the server lists every row it mounts,
-// the deal deals each row to exactly one part and leaves no part empty (dealProblems), the last
-// part holds the search and related rows in the server's order and the parts before it the rest
-// in the server's order, both versions of a row in one part (sightDealShape), each report row is a
-// listed row, the server lists the three run report GET rows and the workflow row, and the part
-// walks or leaves out as a test hook every row dealt to it, walks each report row dealt to it,
-// witnesses each run report GET row dealt to it and reads HIDDEN's workflow where that row is
-// dealt to it.
 func holdSightWalkPart(t *testing.T) {
 	t.Parallel()
 	part := testPartOf(t, sightWalkParts, sightWalkTests())
@@ -273,7 +255,6 @@ func holdSightWalkPart(t *testing.T) {
 		names[at] = route.Method + " " + route.Pattern
 	}
 	mine := map[string]bool{}
-	// No part is dealt a composed route that the server's list lacks, so every part counts it as missed.
 	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
 		name := apptest.RouteName(route)
 		return (mine[name] || !slices.Contains(names, name)) &&
@@ -337,7 +318,6 @@ func holdSightWalkPart(t *testing.T) {
 	waiting.Issue = f.SeenWaiting
 	child := f.Seen
 	child.Issue = seenChild
-	// Each part walks the rows dealt to it in the order the server lists them.
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		if !mine[name] {
