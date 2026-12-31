@@ -5,6 +5,7 @@ package checks_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,8 +51,16 @@ func TestANodeStateJudgmentCannotCommitAfterItsBlockBecomesWaiting(t *testing.T)
 
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestDecisionKeepKindsCommitNothingAfterTwoSchemaMoves(t *testing.T) {
-	for _, kind := range []string{"node", "heading"} {
-		t.Run(kind, func(t *testing.T) {
+	for _, row := range []struct{ route, kind string }{
+		{"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", "node"},
+		{"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", "heading"},
+		{"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state", "node"},
+		{"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state", "heading"},
+		{"PUT /api/v2/issues/{key}/decisions/{block_id}/state", "node"},
+		{"PUT /api/v2/issues/{key}/decisions/{block_id}/state", "heading"},
+	} {
+		kind := row.kind
+		t.Run(row.route+"/"+kind, func(t *testing.T) {
 			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 			issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "Keep under one schema", "Plain spec.")
@@ -79,7 +88,8 @@ func TestDecisionKeepKindsCommitNothingAfterTwoSchemaMoves(t *testing.T) {
 			}
 			before := apitest.LastEventID(t, database)
 			apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/blocks/"+block+"/keep", map[string]any{"text_sha256": digest}, "alice")
+			method, path, _ := strings.Cut(strings.NewReplacer("{id}", document, "{key}", issue.Key, "{block_id}", block).Replace(row.route), " ")
+			response := apitest.DispatchRequest(t, handler, method, path, map[string]any{"state": "kept", "text_sha256": digest}, "alice")
 			if response.Code != http.StatusServiceUnavailable {
 				t.Fatalf("%s Keep=%d %s, want 503", kind, response.Code, response.Body.String())
 			}

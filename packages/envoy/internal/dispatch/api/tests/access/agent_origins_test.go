@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -358,10 +359,12 @@ func TestAnAnswerKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 	}
 	for _, read := range reads {
 		with, without := rig.pastTheOrigins(t, read.path)
-		if with.Code != http.StatusOK || without.Code != with.Code || !maps.EqualFunc(with.Header(), without.Header(), slices.Equal) ||
-			!bytes.Equal(with.Body.Bytes(), without.Body.Bytes()) {
-			t.Errorf("while all is public, %s answers %d %v %s, want the answer of a chain that hides no origin: %d %v %s",
-				read.path, with.Code, with.Header(), with.Body, without.Code, without.Header(), without.Body)
+		if with.Code != http.StatusOK || without.Code != with.Code || !bytes.Equal(with.Body.Bytes(), without.Body.Bytes()) {
+			t.Errorf("while all is public, %s answers %d %s, want the answer of a chain that hides no origin: %d %s",
+				read.path, with.Code, with.Body, without.Code, without.Body)
+		}
+		for _, difference := range apitest.HeaderDifferences(with.Header(), without.Header(), contracts.DispatchAsOfHeader) {
+			t.Errorf("while all is public, %s %s: the other is the answer of a chain that hides no origin", read.path, difference)
 		}
 	}
 
