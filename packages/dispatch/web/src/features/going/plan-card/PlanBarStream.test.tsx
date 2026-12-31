@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -108,6 +109,28 @@ test("a run that answers and then plans nothing shows its answer once", async ()
     await give(bar, "run-1", "end", { offers: [], state: "done" });
     await flush();
     expect(answers()).toEqual([WHOLE]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the steps fold to one line once the answer's words start, and a click opens them", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-15", state: "done", step: 1 });
+    await give(bar, "run-1", "call", { call: 1, label: "Read DEMO-7", state: "done", step: 2 });
+    const steps = () => runView().querySelector<HTMLElement>("[data-plan-steps]");
+    expect(steps()?.querySelector("ul")?.textContent).toContain("Read DEMO-15");
+    await give(bar, "run-1", "text", { text: FIRST });
+    const shown = steps();
+    if (shown === null) throw new Error("the card shows no steps");
+    const fold = within(shown).getByRole("button", { name: "2 steps" });
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(shown.querySelector("ul")).toBeNull();
+    expect(runView().querySelector("[data-plan-working]")).toBeNull();
+    await bar.user.click(fold);
+    expect(shown.querySelector("ul")?.textContent).toContain("Read DEMO-7");
   } finally {
     bar.restore();
   }

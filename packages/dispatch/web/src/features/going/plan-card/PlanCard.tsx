@@ -943,9 +943,13 @@ function WorkingSteps({ model }: { readonly model: RunModel }): ReactNode {
   );
 }
 
+function answerStarted(model: RunModel): boolean {
+  return model.writing !== undefined || model.reply !== undefined || model.answer !== undefined;
+}
+
 function Steps({ model }: { readonly model: RunModel }): ReactNode {
   const [open, setOpen] = useState(false);
-  if (model.phase === "working") return <WorkingSteps model={model} />;
+  if (model.phase === "working" && !answerStarted(model)) return <WorkingSteps model={model} />;
   const done = model.steps.filter((step) => !LEFT_OUT.test(step));
   const left = model.steps.filter((step) => LEFT_OUT.test(step));
   const seconds =
