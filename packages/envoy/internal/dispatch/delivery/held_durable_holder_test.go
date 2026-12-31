@@ -312,9 +312,10 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 		{"an issue.deployed event", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedDeployedIssues(t, ctx, pool)
 			seedMergedPullRequest(t, ctx, pool, deliveryRepo, 42, merged, deployedIssue)
-		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
+		}, func(t *testing.T, pool *store.Pool) func(context.Context) error {
+			shipped := seedShippedPullRequest(t, t.Context(), pool, deliveryRepo, 42, 900, merged)
 			return func(ctx context.Context) error {
-				_, err := recordDeployedEvent(ctx, pool, events.NewBroker(), shippedPullRequest{Repo: deliveryRepo, Number: 42, IssueKey: deployedIssue, RunID: 900, CompletedAt: merged})
+				_, err := recordDeployedEvent(ctx, pool, events.NewBroker(), shipped)
 				return err
 			}
 		}, `select count(*)::text from events where type = 'issue.deployed'`},
