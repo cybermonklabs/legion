@@ -1255,6 +1255,7 @@ api.patchIssueV2Input components none
 api.patchIssueV2Input design_gates[].artifact_id none
 api.patchIssueV2Input design_gates[].holds none
 api.patchIssueV2Input design_gates[].step none
+api.patchIssueV2Input design_gates_open none
 api.patchIssueV2Input dry_run none
 api.patchIssueV2Input due_date none
 api.patchIssueV2Input expected_sequence none
