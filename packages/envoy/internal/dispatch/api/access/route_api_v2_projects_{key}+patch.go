@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPatch, Pattern: "/projects/{key}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightProjectSettingsForAPI,
+		Method: http.MethodPatch, Pattern: "/projects/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightProjectSettings,
 		Description: "Change a project, a " +
 			"bearer naming its session in actor; a patch naming default_assignee or proven_sessions false from a " +
 			"credential that holds the person scope is written as the person the credential acts for instead, with " +
@@ -49,19 +50,19 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"written in one transaction. Answers the project as GET /api/v2/projects lists it, with default_assignee " +
 			"where the patch named it. 404 PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  (&Server{Server: s}).patchProjectV2,
-		Resource: "projects", Kind: core.KindItemForAPI, Key: "{key}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: PatchProjectV2Input{}},
+		Resource: "projects", Kind: routing.KindItem, Key: "{key}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: PatchProjectV2Input{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: projectV2{}},
-		Authorities: []core.AuthorityRuleForAPI{
-			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "default_assignee"}, Scopes: core.SettingsScope, Alternative: core.ControllerRuleForAPI},
-			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "default_repository"}, Scopes: core.SettingsScope},
-			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "proven_sessions"}, Scopes: core.SettingsScope, Alternative: core.ControllerRuleForAPI},
+		Authorities: []routing.AuthorityRule{
+			{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "default_assignee"}, Scopes: core.SettingsScope, Alternative: routing.ControllerRule},
+			{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "default_repository"}, Scopes: core.SettingsScope},
+			{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "proven_sessions"}, Scopes: core.SettingsScope, Alternative: routing.ControllerRule},
 		},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.AssigneeNotSignedInRefusal,
 			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

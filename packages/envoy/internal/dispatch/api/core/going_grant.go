@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 )
@@ -107,7 +108,7 @@ func (s *Server) gateRunGrant(route ApiRoute, next http.HandlerFunc) http.Handle
 	}
 }
 
-func (s *Server) SignedRunGrant(w http.ResponseWriter, r *http.Request, rule CallerRule) (GoingGrant, bool) {
+func (s *Server) SignedRunGrant(w http.ResponseWriter, r *http.Request, rule routing.Caller) (GoingGrant, bool) {
 	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return GoingGrant{}, false

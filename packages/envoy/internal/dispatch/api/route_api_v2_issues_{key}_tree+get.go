@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/tree", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/tree", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "Read an issue's visible tree. The root is the issue's node. branch names a visible node " +
 			"and reads its children in tree order. Each page holds at most 50 children of a node, " +
@@ -54,7 +55,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"It cannot go with branch, kind or comments_before. " +
 			"An invisible node answers as missing.",
 		Handler:  (&server{Server: s}).getIssueTreeV2,
-		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
+		Resource: "issues", Kind: routing.KindItem, Key: "{key}",
 		Query: apiissues.IssueTreeQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueTreeRead{}},
 		Refusals: []apicode.Refusal{
@@ -64,6 +65,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.TreeNodeTooLargeForPage, Code: apicode.TreeNodeTooLarge},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

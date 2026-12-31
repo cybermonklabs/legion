@@ -26,13 +26,9 @@ var DeploysOnlyRefusalForTest = deploysOnlyRefusal
 
 const KeyedClaimTriesForTest = keyedClaimTries
 
-var MountedPolicyForTest = mountedPolicy
-
 var RegisterAuthSecondsForTest = registerAuthSeconds
 
 var ReplayedBrokerBodyForTest = replayedBrokerBody
-
-var RouteFactsOfForTest = routeFactsOf
 
 func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
 
@@ -95,7 +91,7 @@ var ServerWriteMemberOwnsForTest = func(apiMoveServer *server, arg0 http.Respons
 
 var SightClassRefusalsForTest = sightClassRefusals
 
-const SightUnsetForTest = sightUnset
+
 
 const StoredFilePickerUploadForTest = storedFilePickerUpload
 

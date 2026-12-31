@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const (
@@ -32,13 +33,13 @@ func (s *Server) listAgentArtifacts(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reads, err := s.ReadsRow(r.Context(), core.ProjectPathSessionForAPI, r)
+	reads, err := s.ReadsRow(r.Context(), routing.ProjectPathSession, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !reads {
-		core.WriteJSON(w, http.StatusOK, []core.ArtifactRead{})
+		routing.WriteJSON(w, http.StatusOK, []core.ArtifactRead{})
 		return
 	}
 	s.WriteArtifactList(w, r, agentArtifactsSQL, session, agentArtifactsListMax)
