@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_test")
-load("//bazel/postgres:defs.bzl", "postgres_server")
 load("//bazel/postgres:snapshot.bzl", "postgres_filled_snapshot")
 load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
 
@@ -108,10 +107,5 @@ postgres_filled_snapshot(
         "-test.v",
     ],
     builder_env = {"DISPATCH_FULL_CLOSE_FIXTURE": "build"},
-)
-
-postgres_server(
-    name = "full_close_postgres",
-    medium_shm_mib = 2048,
-    snapshot = ":full_close_snapshot",
+    visibility = ["//bazel/postgres:__pkg__"],
 )

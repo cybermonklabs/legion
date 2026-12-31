@@ -52,13 +52,13 @@ SERVICES = {
         data = [],
     ),
     "postgres_dispatch_full_close": struct(
-        label = "//packages/envoy/internal/dispatch/api/tests/plain:full_close_postgres",
+        label = "//bazel/postgres:server_dispatch_full_close",
         env = {
-            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//packages/envoy/internal/dispatch/api/tests/plain:full_close_postgres",
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_full_close",
             "DISPATCH_FULL_CLOSE_FIXTURE": "read",
             "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
-            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//packages/envoy/internal/dispatch/api/tests/plain:full_close_postgres",
-            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//packages/envoy/internal/dispatch/api/tests/plain:full_close_postgres",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_full_close",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_full_close",
         },
         data = [],
     ),

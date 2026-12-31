@@ -241,6 +241,13 @@ postgres_server(
 )
 
 postgres_server(
+    name = "server_dispatch_full_close",
+    medium_shm_mib = 2048,
+    snapshot = "//packages/envoy/internal/dispatch/api/tests/plain:full_close_snapshot",
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/plain:__pkg__"],
+)
+
+postgres_server(
     name = "server_dispatch_disk",
     snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
