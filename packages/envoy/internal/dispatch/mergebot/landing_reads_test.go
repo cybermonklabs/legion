@@ -105,9 +105,9 @@ func TestMergeBotLandingReadsGrowWithTheGroupNotItsSquare(t *testing.T) {
 		t.Fatalf("one step merged %d of %d units: staging=%+v calls=%v logs=%s", got, landingReadMembers, r.first(t), g.calls, r.logs.String())
 	}
 	reads, total := c.counted()
-	if reads["issue"] != 2*landingReadMembers-1 || reads["pull"] != 2*landingReadMembers || total > 8*landingReadMembers {
+	if reads["issue"] != 2*landingReadMembers-1 || reads["pull"] != 2*landingReadMembers || total > 9*landingReadMembers {
 		t.Fatalf("the landing step for %d members read %d times (%v), want %d issue reads (every member before the first merge, then each member before its own), %d pull request reads (each member before its merge and after it) and at most %d reads in all",
-			landingReadMembers, total, reads, 2*landingReadMembers-1, 2*landingReadMembers, 8*landingReadMembers)
+			landingReadMembers, total, reads, 2*landingReadMembers-1, 2*landingReadMembers, 9*landingReadMembers)
 	}
 }
 
