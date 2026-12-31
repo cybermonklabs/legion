@@ -5,6 +5,7 @@ import {
   createContext,
   memo,
   type ReactNode,
+  type RefObject,
   use,
   useCallback,
   useEffect,
@@ -35,6 +36,7 @@ import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../li
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
+import { moveTheBox, putTheBoxAt, whereTheReaderIs } from "../doc/readers-place";
 import { AskShortRow } from "../inbox/AskShortRow";
 import { focusAnswerField } from "../inbox/answer-place";
 import { outsideAskCard } from "../inbox/ask-card";
@@ -61,6 +63,7 @@ import {
   type ReadingViewTarget,
 } from "../inbox/ReadingView";
 import { ROW_SNOOZE_SELECTOR } from "../inbox/SnoozeControl";
+import { SAME_SPOT_PX, SAME_TOUCH_PX, SECOND_PRESS_MS } from "../inbox/second-press";
 import { type InboxSection, sectionOf } from "../inbox/sections";
 import { isSnoozed } from "../inbox/snooze";
 import { ThreadPane } from "../inbox/ThreadPane";
@@ -210,13 +213,74 @@ function offsetIn(scroller: HTMLElement, row: HTMLElement): number {
   return row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
 }
 
+function rowMove(row: HTMLElement, top: number, bottom: number): number {
+  const at = row.getBoundingClientRect();
+  if (at.top < top) return at.top - top;
+  return at.bottom > bottom ? Math.min(at.bottom - bottom, at.top - top) : 0;
+}
+
+function showTheRow(
+  scroller: HTMLElement | null,
+  row: HTMLElement,
+  jump: HTMLElement | null
+): boolean {
+  for (let pass = 0; pass < 3; pass += 1) {
+    const foot = jump?.getBoundingClientRect().top ?? document.documentElement.clientHeight;
+    if (scroller !== null) {
+      const list = scroller.getBoundingClientRect();
+      scroller.scrollTop += rowMove(row, Math.max(0, list.top), Math.min(foot, list.bottom));
+      if (jump === null && scroller.scrollTop > AWAY_PX) return false;
+    }
+    const moved = rowMove(row, 0, foot);
+    moveTheBox(null, moved);
+    if (moved === 0 || !footPassNow()) return true;
+  }
+  return true;
+}
+
+const PRESSES = ["pointerdown", "pointercancel", "mousedown", "click"] as const;
+
+function useOneBackPress(box: HTMLElement | null, reading: boolean): void {
+  const stop = useRef(() => {});
+  useEffect(() => {
+    if (reading) stop.current();
+    if (box === null) return;
+    const pressed = (first: MouseEvent) => {
+      if (first.detail === 0 || !(first.target instanceof Element)) return;
+      if (first.target.closest("[data-inbox-back]") === null) return;
+      let held = false;
+      const drop = (event: MouseEvent) => {
+        if (event instanceof PointerEvent && event.type === "pointerdown") {
+          const apart = Math.hypot(event.clientX - first.clientX, event.clientY - first.clientY);
+          const near = event.pointerType === "touch" ? SAME_TOUCH_PX : SAME_SPOT_PX;
+          held = event.timeStamp - first.timeStamp < SECOND_PRESS_MS && apart <= near;
+        }
+        if (!held || event.type === "pointercancel") return stop.current();
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.type === "click") stop.current();
+      };
+      stop.current();
+      stop.current = () => {
+        for (const kind of PRESSES) window.removeEventListener(kind, drop, true);
+      };
+      for (const kind of PRESSES) window.addEventListener(kind, drop, true);
+    };
+    box.addEventListener("click", pressed);
+    return () => box.removeEventListener("click", pressed);
+  }, [box, reading]);
+}
+
 function useSingleView(
   box: HTMLDivElement | null,
   phone: boolean,
   single: boolean,
   record: string | undefined,
   shown: boolean,
-  rowOf: (threadId: string) => string | undefined
+  rowOf: (threadId: string) => string | undefined,
+  jump: RefObject<HTMLDivElement | null>,
+  jumpShown: boolean,
+  setAway: (away: boolean) => void
 ): {
   readonly land: (threadId: string, target?: ReadingViewTarget) => void;
   readonly openedBy: (opener: HTMLElement | undefined) => void;
@@ -230,7 +294,13 @@ function useSingleView(
     rowOfNow.current = rowOf;
   });
   const listPlace = useRef<
-    { readonly offset: number; readonly row: string | undefined; readonly top: number } | undefined
+    | {
+        readonly offset: number;
+        readonly page: number;
+        readonly row: string | undefined;
+        readonly top: number;
+      }
+    | undefined
   >(undefined);
   const placed = useRef<string | undefined>(undefined);
   const left = useRef<string | undefined>(undefined);
@@ -239,19 +309,23 @@ function useSingleView(
     readonly target: ReadingViewTarget;
     readonly waitsAt: (at: Node | null) => boolean;
   }>();
+  const showing = useRef<HTMLElement | undefined>(undefined);
   useLayoutEffect(() => {
     if (box === null) return;
     const was = left.current;
     left.current = record;
     if (was !== record && landing.held()?.record !== record) landing.take();
     if (record === undefined) {
+      const covered = single && placed.current !== undefined && box.getClientRects().length > 0;
       placed.current = undefined;
       const back = listPlace.current;
       listPlace.current = undefined;
+      if (covered) putTheBoxAt(null, back?.page ?? 0);
       const from = was === NEW_THREAD ? opener.current : undefined;
       opener.current = undefined;
       const scroller = single ? box.querySelector<HTMLElement>(LIST_SCROLLER) : null;
       if (scroller !== null && back !== undefined) {
+        footPassNow();
         scroller.scrollTop = back.top;
         const row =
           back.row === undefined
@@ -269,20 +343,31 @@ function useSingleView(
       if (!single) return;
       const id = rowOfNow.current(was);
       const row =
-        (id === undefined
+        id === undefined
           ? null
-          : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`)) ?? listOf(box);
-      row?.focus({ preventScroll: true });
-      if (back !== undefined && id !== undefined && back.row !== id) {
-        row?.scrollIntoView({ block: "nearest" });
+          : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`);
+      (row ?? listOf(box))?.focus({ preventScroll: true });
+      const stepped = back !== undefined && back.row !== id;
+      if (row === null || !(covered || stepped)) return;
+      if (!showTheRow(scroller, row, jump.current)) {
+        showing.current = row;
+        setAway(true);
       }
-      return;
+      const frame = requestAnimationFrame(() => showTheRow(scroller, row, jump.current));
+      return () => cancelAnimationFrame(frame);
     }
     if (phone && placed.current !== record) {
       placed.current = record;
       box.scrollIntoView({ block: "start" });
     }
-  }, [box, landing, phone, record, single]);
+  }, [box, jump, landing, phone, record, setAway, single]);
+  useLayoutEffect(() => {
+    const row = showing.current;
+    showing.current = undefined;
+    if (box === null || row === undefined || !jumpShown) return;
+    footPassNow();
+    showTheRow(box.querySelector<HTMLElement>(LIST_SCROLLER), row, jump.current);
+  }, [box, jump, jumpShown]);
   useLayoutEffect(() => {
     const want = landing.held();
     if (box === null || want === undefined) return;
@@ -337,6 +422,7 @@ function useSingleView(
           : scroller.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`);
       listPlace.current = {
         offset: scroller === null || row === null ? 0 : offsetIn(scroller, row),
+        page: whereTheReaderIs(null),
         row: row === null ? undefined : id,
         top: scroller?.scrollTop ?? 0,
       };
@@ -728,8 +814,12 @@ export default function ThreadsTab({
     (id) => {
       const entry = list.rows.find((each) => entryRecord(each) === id);
       return entry === undefined ? undefined : threadsRowId(entry.row);
-    }
+    },
+    jumpRef,
+    jumpShown,
+    setAway
   );
+  useOneBackPress(box, composing || record !== undefined);
   const [listWidth, setListWidth] = useListWidth();
   const navigate = useNavigate();
   const fromList = useRef(false);

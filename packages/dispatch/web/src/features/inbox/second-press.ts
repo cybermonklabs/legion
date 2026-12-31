@@ -4,9 +4,9 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { MODIFIER_KEYS } from "../shell/keymap";
 
-const SECOND_PRESS_MS = 1_000;
-const SAME_SPOT_PX = 24;
-const SAME_TOUCH_PX = 100;
+export const SECOND_PRESS_MS = 1_000;
+export const SAME_SPOT_PX = 24;
+export const SAME_TOUCH_PX = 100;
 
 type Act =
   | { readonly ctrl: boolean; readonly key: string }
