@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -10,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+var errNoticeLaneRequired = errors.New("source check requires a stored notice lane")
 
 func newNoticeIdentity() bus.NoticeIdentity {
 	return bus.NoticeIdentity{Nonce: id.New(), EventID: id.New(), DedupeKey: bus.PublishDedupePrefix + id.New()}
@@ -28,6 +31,7 @@ type sessionNoticePath struct {
 	subject, session string
 	onLane           bool
 	reason           error
+	refusal          error
 }
 
 func chooseSessionNoticePath(ctx context.Context, cfg listenerDeliveryHandlerConfig, session string) (sessionNoticePath, error) {
@@ -35,6 +39,9 @@ func chooseSessionNoticePath(ctx context.Context, cfg listenerDeliveryHandlerCon
 	lane, err := native.NoticeSubject(contracts.NoProject, session)
 	if err != nil {
 		path.reason = err
+		if cfg.client.SourceCheckEnabled() {
+			path.refusal = fmt.Errorf("%w: session %s has no notice subject: %v", bus.ErrRefused, session, err)
+		}
 		return path, nil
 	}
 	path.onLane, err = cfg.client.CapturesNow(ctx, lane)
@@ -43,6 +50,8 @@ func chooseSessionNoticePath(ctx context.Context, cfg listenerDeliveryHandlerCon
 	}
 	if path.onLane {
 		path.subject = lane
+	} else if cfg.client.SourceCheckEnabled() {
+		return sessionNoticePath{}, fmt.Errorf("%w for session %s: the notifications stream does not store %s", errNoticeLaneRequired, session, lane)
 	}
 	return path, nil
 }
@@ -50,6 +59,9 @@ func chooseSessionNoticePath(ctx context.Context, cfg listenerDeliveryHandlerCon
 const agentSubjectNoticeLine = "listener sent a notice on an agent subject"
 
 func (path sessionNoticePath) publish(ctx context.Context, cfg listenerDeliveryHandlerConfig, notice contracts.Envelope, msgID string) error {
+	if path.refusal != nil {
+		return path.refusal
+	}
 	err := cfg.publishDeadLetter(ctx, path.subject, notice, msgID)
 	if path.onLane || notSent(err) || err != nil && !forwardUnsettled(err) {
 		return err
@@ -65,12 +77,4 @@ func (path sessionNoticePath) publish(ctx context.Context, cfg listenerDeliveryH
 	}
 	cfg.logger.LogEvent(level, agentSubjectNoticeLine, attrs...)
 	return err
-}
-
-func publishSessionNotice(ctx context.Context, cfg listenerDeliveryHandlerConfig, session string, notice contracts.Envelope, msgID string) error {
-	path, err := chooseSessionNoticePath(ctx, cfg, session)
-	if err != nil {
-		return err
-	}
-	return path.publish(ctx, cfg, notice, msgID)
 }

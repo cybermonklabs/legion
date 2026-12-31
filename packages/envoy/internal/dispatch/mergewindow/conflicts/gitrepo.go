@@ -77,6 +77,7 @@ type repository struct {
 	fileOrigin       bool
 	httpOrigin       bool
 	stall            time.Duration
+	relay            string
 	haveCommits      map[string]bool
 	compMu           sync.Mutex
 	compPool         []string
@@ -306,6 +307,7 @@ func (h *handler) repositoryByIdentity(repo string, identity int64) (*repository
 		fileOrigin:       strings.HasPrefix(h.origin, "file://"),
 		httpOrigin:       strings.HasPrefix(h.origin, "http://"),
 		stall:            h.stall,
+		relay:            h.relay,
 		haveCommits:      make(map[string]bool),
 		landings:         newMemoCache[landingKey, landing](landingCacheSize),
 		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
@@ -1342,6 +1344,8 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 		}
 		env = append(env, "HTTPS_PROXY="+g.via.proxy.URL, "GIT_SSL_CAINFO="+authority, "GIT_HTTP_PROXY_AUTHMETHOD=basic")
 		proxyPassword = g.via.proxy.password()
+	} else if withRemote && g.repo.relay != "" {
+		env = append(env, "HTTPS_PROXY="+g.repo.relay)
 	}
 	started := time.Now()
 	out, err := GitCommand{Dir: g.dir, Env: env, Config: config, Stdin: stdin}.Run(ctx, args...)

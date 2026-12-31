@@ -72,7 +72,7 @@ import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { useWriteSelection, useWrites } from "../writes/write-store";
 import {
@@ -130,11 +130,11 @@ function refusalWords(
   kind: keyof typeof SEND_KIND_WORDS,
   method: WriteMethod
 ): string {
-  if (!(refusal instanceof SendStoppedError)) {
-    return `${COMPOSER_WORDS.refused.before}${refusal.message}`;
-  }
   const { made, what } = SEND_KIND_WORDS[kind];
-  return stoppedWriteNote(what, made, { method, stopped: refusal });
+  const note = stoppedWriteNote(what, made, { method, stopped: refusal });
+  if (refusal instanceof SendStoppedError) return note;
+  const refused = `${COMPOSER_WORDS.refused.before}${refusal.message}`;
+  return endedWithoutVerdict(refusal) ? `${refused}. ${note}` : refused;
 }
 
 type Outcome =
@@ -274,7 +274,7 @@ function SentOutcomes({
         <QueryError
           error={read.error}
           message={`Could not read where it went since: ${read.error instanceof Error ? read.error.message : "network error"}. These are the outcomes Dispatch answered the send with.`}
-          onRetry={() => void read.refetch()}
+          onRetry={() => read.refetch()}
           retrying={read.isFetching}
         />
       )}
@@ -565,15 +565,6 @@ export function ComposeDialog({
           delivery={delivery}
           fieldRef={composition.field}
           held={out !== null}
-          issuePicker={
-            <AgentIssuePicker
-              box={broadcastBox}
-              issueKey={issueKey}
-              onPick={pickIssue}
-              sending={out !== null}
-              sendingNow={sendingNow}
-            />
-          }
           mode={
             commentOwner === undefined || preparedComment === undefined
               ? {
@@ -596,7 +587,15 @@ export function ComposeDialog({
           onDelivery={composition.setDelivery}
           onDeselect={(sessionId) => changeRecipients(recipients.filter((id) => id !== sessionId))}
           selected={selected}
-        />
+        >
+          <AgentIssuePicker
+            box={broadcastBox}
+            issueKey={issueKey}
+            onPick={pickIssue}
+            sending={out !== null}
+            sendingNow={sendingNow}
+          />
+        </BroadcastComposer>
         {outWrite?.status === "late" ? (
           <div className="flex flex-wrap items-center gap-3">
             <p className={`text-sm ${textMutedOnSurface}`} role="status">

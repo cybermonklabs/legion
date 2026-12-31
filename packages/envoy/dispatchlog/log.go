@@ -4,36 +4,34 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"iter"
-	"strconv"
 	"strings"
 )
 
-// ServerLines is each complete line of a server process's output in one of three forms, in order:
-// slog's text form (TextLine), a JSON object with a string level and msg (slog's JSON form), or a
-// JSON object with a string severity and message (the Cloud form, which Cloud Logging reads). The
-// writers of one server do not share one form, so a reader of the server's own lines takes every
-// form. It passes over every other line, and over a last line with no newline, which the process may
-// still be writing. It holds a JSON line to its level and message keys alone, not to the whole of
-// CloudLine's or SlogJSONLine's form, so a reader that judges a line's time finds a line whose time
-// is missing or wrong and judges it rather than passing it over.
+// ServerLines is each complete line of a server process's output in the Cloud form's keys, in
+// order: one JSON object that names each member once, with a string severity and a string message.
+// It passes over every other line, slog's text and slog's JSON among them, and over a last line
+// with no newline, which the process may still be writing. It holds a line to those two keys
+// alone, not to the whole of CloudLine's form, so a reader that judges a line's time finds a line
+// whose time is missing or wrong and judges it rather than passing it over.
 func ServerLines(output string) []Line {
-	return serverLines(output)
+	return completeLines(output, cloudServerLine)
 }
 
-// ServerLinesEitherForm is ServerLines for a reader of the lines of a build other than this
-// tree's: it reads every form a build of the server writes.
+// ServerLinesEitherForm is ServerLines for a reader of a log that an older build may have written:
+// it also reads each line in slog's text form (TextLine) and each JSON object with a string level
+// and msg, slog's JSON form.
 func ServerLinesEitherForm(output string) []Line {
-	return serverLines(output)
+	return completeLines(output, serverLine)
 }
 
-func serverLines(output string) []Line {
+func completeLines(output string, read func(string) (Line, bool)) []Line {
 	end := strings.LastIndexByte(output, '\n')
 	if end < 0 {
 		return nil
 	}
 	var lines []Line
 	for raw := range strings.SplitSeq(output[:end], "\n") {
-		if line, ok := serverLine(raw); ok {
+		if line, ok := read(raw); ok {
 			lines = append(lines, line)
 		}
 	}
@@ -116,9 +114,14 @@ func serverLineSpans(text string) iter.Seq2[int, int] {
 	}
 }
 
+func cloudServerLine(raw string) (Line, bool) {
+	line, err := readJSON(raw, "severity", "message", cloudKeys)
+	return line, err == nil
+}
+
 func serverLine(raw string) (Line, bool) {
 	if strings.HasPrefix(raw, "{") {
-		if line, err := readJSON(raw, "severity", "message", cloudKeys); err == nil {
+		if line, ok := cloudServerLine(raw); ok {
 			return line, true
 		}
 		line, err := readJSON(raw, "level", "msg", slogKeys)
@@ -140,79 +143,107 @@ func isServerLine(raw string) bool {
 	return false
 }
 
-// HasRawMessage reports whether raw carries message as its exact message field in slog's text form,
-// slog's JSON form, or the Cloud JSON form, even when the line does not parse whole.
+// HasRawMessage reports whether raw carries message as its exact message: a JSON member message
+// (the Cloud form) or msg (slog's JSON form), or the msg field of slog's text form. It is for a
+// line that does not parse whole. It looks where RawField looks, and where the line holds two
+// messages it is enough that one of them matches.
 func HasRawMessage(raw, message string) bool {
-	if strings.HasPrefix(raw, "{") {
-		return hasJSONStringMember(raw, "message", message) || hasJSONStringMember(raw, "msg", message)
-	}
-	return hasTextField(raw, "msg", message)
-}
-
-// HasRawField reports whether raw carries key with exact string value in slog's text form or a JSON
-// log form, even when the line does not parse whole.
-func HasRawField(raw, key, value string) bool {
-	if strings.HasPrefix(raw, "{") {
-		return hasJSONStringMember(raw, key, value)
-	}
-	return hasTextField(raw, key, value)
-}
-
-func hasTextField(raw, key, value string) bool {
-	if key == "" {
-		return false
-	}
-	prefix := key + "="
-	for rest := raw; ; {
-		at := strings.Index(rest, prefix)
-		if at < 0 {
-			return false
+	for value := range rawValues(raw, "msg", "message", "msg") {
+		if value == message {
+			return true
 		}
-		if at == 0 || rest[at-1] == ' ' {
-			after := rest[at+len(prefix):]
-			if strings.HasPrefix(after, `"`) {
-				if quoted, err := strconv.QuotedPrefix(after); err == nil {
-					if unquoted, err := strconv.Unquote(quoted); err == nil && unquoted == value {
-						return true
-					}
+	}
+	return false
+}
+
+// RawField is the value of key in what is left of a damaged line: that of a JSON member, a string
+// unquoted and a number, true or false as its text, or else that of a text field. It looks for both
+// wherever the line begins, since a line that lost its front, or that lies behind another writer's
+// partial line, does not begin as its form does. A mention inside another value is not found, and
+// neither is a value that the damage cut: a string with no closing quote, or a JSON number that the
+// line ends in. The damage can have taken one quote of any other value, so only the quote nearest
+// to a bare text field says whether that field lies inside a value. A line that holds key twice
+// holds two writers' lines, and nothing says whose value is asked for, so it answers none.
+func RawField(raw, key string) (value string, found bool) {
+	for each := range rawValues(raw, key, key) {
+		if found {
+			return "", false
+		}
+		value, found = each, true
+	}
+	return value, found
+}
+
+func rawValues(raw, field string, members ...string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, member := range members {
+			name := `"` + member + `"`
+			for at := range indexes(raw, name) {
+				if at > 0 && raw[at-1] == '\\' {
+					continue
 				}
-			} else {
-				bare, _, _ := strings.Cut(after, " ")
-				if bare == value {
-					return true
+				if value, ok := memberValue(raw[at+len(name):]); ok && !yield(value) {
+					return
 				}
 			}
 		}
-		rest = rest[at+len(prefix):]
+		for at := range indexes(raw, field+"=") {
+			start := at + len(field) + 1
+			if at > 0 && raw[at-1] != ' ' || insideQuotes(raw, start) {
+				continue
+			}
+			if value, _, err := TextValue(raw[start:], " "); err == nil && !yield(value) {
+				return
+			}
+		}
 	}
 }
 
-func hasJSONStringMember(raw, key, value string) bool {
-	if key == "" {
-		return false
+func indexes(raw, part string) iter.Seq[int] {
+	return func(yield func(int) bool) {
+		for start := 0; ; {
+			at := strings.Index(raw[start:], part)
+			if at < 0 || !yield(start+at) {
+				return
+			}
+			start += at + len(part)
+		}
 	}
-	quotedKey, err := jsontext.AppendQuote(nil, key)
+}
+
+func memberValue(after string) (string, bool) {
+	after, found := strings.CutPrefix(strings.TrimLeft(after, " \t"), ":")
+	if !found {
+		return "", false
+	}
+	decoder := jsontext.NewDecoder(strings.NewReader(after))
+	token, err := decoder.ReadToken()
 	if err != nil {
-		return false
+		return "", false
 	}
-	needle := string(quotedKey)
-	for rest := raw; ; {
-		at := strings.Index(rest, needle)
-		if at < 0 {
-			return false
-		}
-		if at == 0 || rest[at-1] != '\\' {
-			after := strings.TrimLeft(rest[at+len(needle):], " \t")
-			if strings.HasPrefix(after, ":") {
-				after = strings.TrimLeft(after[1:], " \t")
-				if strings.HasPrefix(after, `"`) {
-					tok, err := jsontext.NewDecoder(strings.NewReader(after)).ReadToken()
-					if err == nil && tok.Kind() == '"' && tok.String() == value {
-						return true
-					}
-				}
+	switch token.Kind() {
+	case '"', 't', 'f':
+		return token.String(), true
+	case '0':
+		return token.String(), decoder.InputOffset() < int64(len(after))
+	}
+	return "", false
+}
+
+func insideQuotes(raw string, start int) bool {
+	inside := false
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case '\\':
+			i++
+		case '"':
+			ends := i+1 == len(raw) || strings.IndexByte(" ,}:", raw[i+1]) >= 0
+			opens := i > 0 && strings.IndexByte("=:{", raw[i-1]) >= 0 && !(inside && ends)
+			if i >= start {
+				return !opens
 			}
+			inside = opens
 		}
-		rest = rest[at+len(needle):]
 	}
+	return inside
 }

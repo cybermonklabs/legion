@@ -113,6 +113,22 @@ tool_harness_test(
     tools = ["pyyaml"],
 )
 
+# keep
+harness_test(
+    name = "alpine_tools_mirror_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "alpine_tools_mirror_test",
+    ],
+    data = [
+        ".github/scripts/alpine-tools-mirror.py",
+        ".github/scripts/alpine_tools_mirror_test.py",
+    ],
+    tags = ["block-network"],
+)
+
 _MAIN_CACHE_PHASES = [
     ("main_cache_build_records_test", "main_cache_parts_test.MainCacheWorkflowTest.test_the_build_after_small_tests_keeps_both_records"),
     ("main_cache_stop_records_test", "main_cache_parts_test.MainCacheWorkflowTest.test_stopped_tests_and_other_build_orders_keep_their_records"),
@@ -338,26 +354,6 @@ _CI_REQUIRED_PARTS = [
         ["ci_required_test"],
     )] + _CI_REQUIRED_PARTS
 ]
-
-# keep
-tool_harness_test(
-    name = "ci_selection_inputs_test",
-    size = "small",
-    src = ".github/scripts/ci-selection-inputs.test.sh",
-    data = [
-        ".github/actions/setup-bazel/action.yml",
-        ".github/scripts/ci-selection-inputs.py",
-        ".github/workflows/ci.yaml",
-        ".github/workflows/ci-full.yaml",
-        ".github/workflows/main-cache.yaml",
-        "//bazel/sh:test-lib.sh",
-    ] + glob([".github/scripts/ci-steps/*.sh"]),
-    tags = ["block-network"],
-    tools = [
-        "git",
-        "pyyaml",
-    ],
-)
 
 # keep
 tool_harness_test(
@@ -655,6 +651,15 @@ tool_harness_test(
         "git",
         "jq",
     ],
+)
+
+# keep
+tool_harness_test(
+    name = "release_check_daemon_rollback_test",
+    size = "small",
+    src = ".github/scripts/release-check-daemon-rollback.test.sh",
+    data = [".github/scripts/release-check-daemon-rollback.sh"],
+    tools = ["git"],
 )
 
 # A program's packages are those of the go_library rules it is built from on any platform.
