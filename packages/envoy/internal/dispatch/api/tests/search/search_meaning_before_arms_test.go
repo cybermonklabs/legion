@@ -258,9 +258,9 @@ func (m *beforeArmsMode) send(t *testing.T, method, target string, body any, rea
 	response := apitest.WantStatus(t, method+" "+target+" as "+reader, apitest.DispatchRequest(t, m.handler, method, target, body, reader), http.StatusOK)
 	api.ServerDetachedForTest(m.served).Wait()
 	sent := m.tracer.take()
-	pids := map[uint32]bool{}
+	pids, past := map[uint32]bool{}, strings.Contains(target, "as_of=")
 	for _, statement := range sent {
-		if statement.sql == core.MeaningArmsExportSQLForTest {
+		if !past && statement.sql == core.MeaningArmsExportSQLForTest {
 			t.Errorf("%s %s exported its snapshot", method, target)
 		}
 		if beforeArmsRanks(statement.sql) {
@@ -540,6 +540,8 @@ func TestASearchBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 // TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows holds a search at a past time to
 // main's statement with its arms read exactly: such a search compares every text, so it finds the
 // nearest windows that main's walk leaves out. The control shows that the walk does leave them out.
+// A search at a past time reads on a second connection whichever way the vector arms are set, so it
+// alone may export its snapshot.
 func TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 	t.Parallel()
 	requireMainsSearches(t, true)
