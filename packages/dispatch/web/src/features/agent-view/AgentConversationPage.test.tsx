@@ -7574,6 +7574,44 @@ test("Cancel leaves a message where it is", async () => {
   expect(asked).toEqual([]);
 });
 
+test("after Cancel a request that found no room is not sent again", async () => {
+  const user = userEvent.setup();
+  let full = true;
+  const { asked } = renderAConversationToTakeBack(async () => {
+    if (full) throw new ApiError(503, { code: "STREAM_UNAVAILABLE" });
+    return { outcome: "taken_back" };
+  });
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  const [first, second] = takeBackButtons() as [HTMLElement, HTMLElement];
+  await user.click(first);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+  await waitFor(() => expect(asked).toHaveLength(1));
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Cancel" }));
+  full = false;
+  await user.click(second);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument(), {
+    timeout: 4 * FIRST_BACKOFF_MS,
+  });
+  expect(asked.map(([, { cursor }]) => cursor)).toEqual(["before:4", "before:7"]);
+});
+
+test("a refusal that comes after Cancel does not open the question again", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<{ outcome: "refused"; reason: string }>();
+  const { asked } = renderAConversationToTakeBack(() => answer.promise);
+  await waitFor(() => expect(takeBackButtons()).toHaveLength(2));
+  await user.click(takeBackButtons()[0] as HTMLElement);
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Take back" }));
+  await waitFor(() => expect(asked).toHaveLength(1));
+  await user.click(within(takeBackDialog()).getByRole("button", { name: "Cancel" }));
+  await act(async () => {
+    answer.resolve({ outcome: "refused", reason: "Somebody else wrote to the agent after that." });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
 test("the question goes away with its message when the conversation starts anew", async () => {
   const { asked, view } = renderAConversationToTakeBack(async () => ({ outcome: "taken_back" }));
   await waitFor(() => expect(takeBackButtons()).toHaveLength(2));

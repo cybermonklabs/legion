@@ -2,11 +2,11 @@ import type { AgentRewindResponse } from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useCallback, useRef, useState } from "react";
 
-import { ApiError, agentRewindRequest, apiErrorMessage } from "../../api/client";
+import { ApiError, agentRewindRequest, api, apiErrorMessage } from "../../api/client";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { AppDialog } from "../shell/AppDialog";
-import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
+import { endedWithoutVerdict, stoppedWriteNote, WriteDiscardedError } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import type { AgentConversation } from "./conversation";
 
@@ -36,6 +36,7 @@ export function useTakeBack(
   const shown = useRef(applied);
   shown.current = applied;
   const [unmarked, setUnmarked] = useState<string | null>(null);
+  const wanted = useRef<object | null>(null);
   const { data, error, isPending, mutate, reset } = useKeyedWrite<
     AgentRewindResponse,
     { cursor: string; seq: number }
@@ -45,6 +46,10 @@ export function useTakeBack(
     made: "made",
     request: (input) => agentRewindRequest(sessionId, input),
     target: () => `take-back:${sessionId}`,
+    write: (input, bounds) =>
+      wanted.current === input
+        ? api.send(agentRewindRequest(sessionId, input), bounds)
+        : Promise.reject(new WriteDiscardedError()),
   });
   const ask = useCallback(
     (cursor: string) => {
@@ -96,21 +101,23 @@ export function useTakeBack(
         body={`This message and everything after it leave the conversation${also}. The turn stops. What the agent has changed or sent stays.`}
         busyLabel={isPending ? "Taking back…" : undefined}
         confirmLabel="Take back"
-        onCancel={() => setQuestion(null)}
-        onConfirm={() =>
-          mutate(
-            { cursor, seq: seq ?? newest(applied) },
-            {
-              onSuccess: (answer) => {
-                if (answer?.outcome === "refused") setQuestion({ cursor });
-                if (answer?.outcome !== "taken_back") return;
-                setQuestion(null);
-                setUnmarked(answer.reason ?? null);
-                if (answer.reason === undefined) say("The message was taken back.");
-              },
-            }
-          )
-        }
+        onCancel={() => {
+          wanted.current = null;
+          setQuestion(null);
+        }}
+        onConfirm={() => {
+          const input = { cursor, seq: seq ?? newest(applied) };
+          wanted.current = input;
+          mutate(input, {
+            onSuccess: (answer) => {
+              if (answer?.outcome === "refused") setQuestion((open) => open && { cursor });
+              if (answer?.outcome !== "taken_back") return;
+              setQuestion(null);
+              setUnmarked(answer.reason ?? null);
+              if (answer.reason === undefined) say("The message was taken back.");
+            },
+          });
+        }}
         problem={isPending ? undefined : problem}
         title="Take this message back?"
       />
