@@ -1,4 +1,5 @@
 import type { ComponentPropsWithRef, ReactNode } from "react";
+import { Icon } from "./Icon";
 import { usePaletteMark } from "./PaletteScope";
 
 export type ListboxProps = Omit<ComponentPropsWithRef<"div">, "role" | "aria-multiselectable"> & {
@@ -101,7 +102,7 @@ export function ListboxAction({ className, ...props }: ListboxActionProps) {
 
 function markClass(mark: ListboxMark, selected: boolean): string {
   if (mark !== "box") return "w-4 shrink-0 text-center text-accent";
-  return `grid size-4 shrink-0 place-items-center rounded-xs border text-xs ${
+  return `grid size-4 shrink-0 place-items-center rounded-xs border [&>svg]:-m-px ${
     selected ? "border-primary bg-primary text-on-primary" : "border-border-choice"
   }`;
 }
@@ -130,7 +131,7 @@ export function ListboxOption({
       type="button"
     >
       <span {...palette} aria-hidden="true" className={markClass(mark, selected)}>
-        {mark === "plus" ? "+" : selected ? "✓" : ""}
+        {mark === "plus" ? "+" : selected ? <Icon name="check" /> : ""}
       </span>
       {children}
       {detail === undefined && shortcut === undefined ? null : (

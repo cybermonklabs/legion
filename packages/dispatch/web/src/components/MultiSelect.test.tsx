@@ -2019,7 +2019,7 @@ test("an option's key picks it at once as a click does, and stands at the row's 
   ).toEqual([
     ["none", null],
     ["top0", "0"],
-    ["✓mid1", "1"],
+    ["mid1", "1"],
     ["low2", "2"],
   ]);
   let clicks = 0;

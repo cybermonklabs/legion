@@ -83,7 +83,7 @@ test("the priority list opens on the issue's priority, shows its keys, and 0 to 
     let { box, list } = await openMenu(trigger);
     await expectMarked(box, list, "P2");
     await expect(list.getByRole("option", { selected: true })).toHaveAccessibleName("P2");
-    await expect(list.getByRole("option")).toHaveText(["Unset", "P00", "P11", "✓P22", "P33"]);
+    await expect(list.getByRole("option")).toHaveText(["Unset", "P00", "P11", "P22", "P33"]);
     for (const [keys, row] of [
       ["ArrowUp", "P1"],
       ["End", "P3"],

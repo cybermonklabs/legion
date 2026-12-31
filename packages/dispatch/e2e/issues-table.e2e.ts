@@ -35,6 +35,7 @@ import {
   pickFromList,
 } from "./filters";
 import { frameAndTask } from "./focus";
+import { blankPlaces, withFontlessPage } from "./fontless";
 import {
   discardPending,
   dismissBanner,
@@ -306,7 +307,7 @@ test("merging an epic moves open descendants through closed intermediates and pr
     const group = page
       .getByRole("row")
       .filter({ has: page.getByRole("button", { name: /Source epic/ }) });
-    await group.getByRole("button", { name: "Epic actions ▾" }).click();
+    await group.getByRole("button", { name: "Epic actions" }).click();
     await page.getByRole("button", { name: "Merge into another epic" }).click();
     await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Merge…" }).click();
@@ -380,7 +381,7 @@ test("selection actions move, remove and create an epic, whose name can then cha
     const group = page
       .getByRole("row")
       .filter({ has: page.getByRole("button", { name: /Coordinate onboarding release/ }) });
-    await group.getByRole("button", { name: "Epic actions ▾" }).click();
+    await group.getByRole("button", { name: "Epic actions" }).click();
     await page.getByRole("button", { name: "Rename", exact: true }).click();
     await page
       .getByRole("dialog", { name: "Rename the epic" })
@@ -1628,7 +1629,7 @@ test("a refused merge move leaves the source open without a close reason", async
     await refuseChanges(page, bad.key);
     await page.goto("/projects/CORE/issues?group=epic");
     const heading = page.locator("tr", { has: page.getByRole("link", { name: /Merge source/ }) });
-    await heading.getByRole("button", { name: "Epic actions ▾" }).click();
+    await heading.getByRole("button", { name: "Epic actions" }).click();
     await page.getByRole("button", { name: "Merge into another epic" }).click();
     await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Merge…" }).click();
@@ -1821,7 +1822,7 @@ test("reload mid merge moves current open descendants then records one reason an
     const heading = page.locator("tr", {
       has: page.getByRole("link", { name: /Source workflow/ }),
     });
-    await heading.getByRole("button", { name: "Epic actions ▾" }).click();
+    await heading.getByRole("button", { name: "Epic actions" }).click();
     await page.getByRole("button", { name: "Merge into another epic" }).click();
     await page.getByRole("option", { name: target.title, exact: true }).click();
     await page.getByRole("button", { name: "Merge…" }).click();
@@ -1916,7 +1917,7 @@ test("an arrow key on the merge list's trigger closes no epic, and the confirmed
     const moves = watchWrites(page, "PATCH", `/api/v1/issues/${child.key}`);
     await page.goto("/projects/CORE/issues?group=epic");
     const heading = page.locator("tr", { has: page.getByRole("link", { name: /Arrow source/ }) });
-    await heading.getByRole("button", { name: "Epic actions ▾" }).click();
+    await heading.getByRole("button", { name: "Epic actions" }).click();
     const trigger = page.getByRole("button", { name: "Merge into another epic" });
     await trigger.focus();
     await page.keyboard.press("ArrowDown");
@@ -1958,13 +1959,13 @@ test("Escape closes a panel after a click on its own text", async ({ browser }) 
     const page = await context.newPage();
     await page.goto("/projects/CORE/issues?group=epic");
     const heading = page.locator("tr", { has: page.getByRole("link", { name: /Hint text epic/ }) });
-    await heading.getByRole("button", { name: "Epic actions ▾" }).click();
+    await heading.getByRole("button", { name: "Epic actions" }).click();
     const hint = page.getByText("To split it, tick some of its issues");
     await expect(hint).toBeVisible();
     await hint.click();
     await page.keyboard.press("Escape");
     await expect(hint).toHaveCount(0);
-    await expect(heading.getByRole("button", { name: "Epic actions ▾" })).toBeFocused();
+    await expect(heading.getByRole("button", { name: "Epic actions" })).toBeFocused();
   } finally {
     await context.close();
   }
@@ -2356,3 +2357,53 @@ for (const touch of [true, false]) {
     }
   });
 }
+
+// SLOW(>=2s): an epic and its issue seeded through the server, in a second Chromium launched with no font, where text has no size, so its clicks are dispatched.
+test("a group's fold arrow, Epic actions and the chosen row of a priority list draw their signs in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const epic = await createIssue({ project: "CORE", title: "Drawn sign epic" });
+  await patchIssue(epic.key, { labels: ["epic"] });
+  const child = await createIssue({ parent: epic.key, project: "CORE", title: "Drawn sign child" });
+  await patchIssue(child.key, { priority: 3 });
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
+    await page.goto("/projects/CORE/issues?group=epic");
+    const fold = page
+      .locator("tr", { has: page.getByRole("link", { name: /Drawn sign epic/ }) })
+      .locator("[data-list-group-toggle]");
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    const epicActions = await blankPlaces([
+      ["the fold arrow of an open group", fold],
+      [
+        "Epic actions",
+        page
+          .locator("tr", { has: page.getByRole("link", { name: /Drawn sign epic/ }) })
+          .getByRole("button", { name: /^Epic actions/ }),
+      ],
+    ]);
+    await fold.dispatchEvent("click");
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    const folded = await blankPlaces([["the fold arrow of a folded group", fold]]);
+    await page.goto("/projects/CORE");
+    const priority = listTrigger(page, `Priority of ${child.key}`);
+    await priority.dispatchEvent("click");
+    await expect(priority).toHaveAttribute("aria-expanded", "true");
+    const chosen = await blankPlaces([
+      [
+        "the chosen row of a priority list",
+        listOf(priority).locator('[role="option"][aria-selected="true"] > span').first(),
+      ],
+    ]);
+    expect(
+      [...epicActions, ...folded, ...chosen],
+      "the controls whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
+});
