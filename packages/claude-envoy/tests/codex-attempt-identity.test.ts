@@ -151,7 +151,7 @@ test("a legacy reader without an attempt index cannot give one take to every rec
   }
 })
 
-test("a confirmed old managed handoff with its own event does not trap a refused Retry after 72 hours", async () => {
+test("a confirmed old managed handoff with its own event does not trap a Retry after 72 hours", async () => {
   const run = open(THREAD, { managed: true })
   const journal = run.rollout({ made: 1 })
   const at = Date.now() - 73 * HOUR
@@ -192,10 +192,8 @@ test("a confirmed old managed handoff with its own event does not trap a refused
   expect(card.message).toContain("envoy:\n")
   expect(card.message).toContain(WORDS)
   journal.append(...inputRows(card.message, card.clientId))
-  await run.until("the refused retry's card to answer its frame", () =>
-    sent.answers().includes("done"),
-  )
-  expect(run.dispatch.accepts).toEqual([`${MESSAGE}#2`])
+  await run.until("the retry's card to answer its frame", () => sent.answers().includes("done"))
+  expect(run.dispatch.accepts).toEqual([])
   expect(await run.relay(retry)).toBe("done")
   await run.kill()
   await run.start(journal, { env })

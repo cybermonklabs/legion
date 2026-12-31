@@ -257,6 +257,7 @@ func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims
 	if err := p.trackActorResponse(tx, b, response); err != nil {
 		return nil, nil, err
 	}
+	stateAuthority(response, request, claims)
 	if err := p.commitSessionUse(ctx, tx, claims.Session, useNumber); err != nil {
 		return nil, nil, err
 	}
