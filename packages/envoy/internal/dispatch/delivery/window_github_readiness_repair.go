@@ -91,7 +91,9 @@ const windowReadinessDue = `with open_pulls as (
 		w.repo is not null and coalesce(w.github_readiness_census_failures, 0) = 0 and (
 			` + windowReadinessFirstPush + ` is not null
 			or exists(select from merge_window_event_gaps g where ` + windowReadinessGapOwed + `)) as listing_owed,
-		l.number is not null as landing
+		l.number is not null as landing,
+		l.number is not null and f.github_readiness->>'conflict' = 'UNKNOWN' and (h.base_ref = coalesce(w.default_branch, '')
+			or f.github_readiness->>'mergeability_pending' is distinct from 'true') as unknown_landing
 	from heads h
 	left join pull_request_window_facts f on f.repo = h.repo and f.number = h.number
 	left join merge_window_repositories w on w.repo = h.repo
@@ -104,12 +106,13 @@ const windowReadinessDue = `with open_pulls as (
 		case when retry then '-infinity'::timestamptz end,
 		case when landing and evidence->>'base' is distinct from base_sha then '-infinity'::timestamptz end,
 		-- A landing pull with unknown mergeability is due at once. Once GitHub has answered unknown at
-		-- the head and base it holds, it is read again 15 s after that read, then 30 s, then every 60 s
-		-- (storeReadinessSubject counts those answers).
-		case when landing and evidence->>'conflict' = 'UNKNOWN'
-			and (base_ref = trunk or evidence->>'mergeability_pending' is distinct from 'true')
-			then case when landing_unknown < 1 then '-infinity'::timestamptz
-				else coalesce(read_at, '-infinity') + $3::interval * power(2, least(landing_unknown - 1, 2)) end end,
+		-- the head, target branch and base it holds, it is read again 15 s after that read, then 30 s,
+		-- then every 60 s (storeReadinessSubject counts those answers); a move of the default branch
+		-- since that read makes it due at once again.
+		case when unknown_landing then case when landing_unknown < 1
+				or evidence->>'head' is distinct from head_sha or evidence->>'base_ref' is distinct from base_ref
+				or base_ref = trunk and moved_at > read_at then '-infinity'::timestamptz
+			else coalesce(read_at, '-infinity') + $3::interval * power(2, least(landing_unknown - 1, 2)) end end,
 		case when read_at is null then known_at + $2::interval end,
 		case when not listing_owed and evidence->>'base' is distinct from moved_to
 			and read_at >= moved_at and read_at < moved_at + $2::interval then read_at + $2::interval end,
@@ -135,7 +138,11 @@ const windowReadinessDue = `with open_pulls as (
 			and evidence->>'base_ref' = base_ref and (invalidated_at is null or invalidated_at < read_at)
 			and (evidence->>'base' is distinct from base_sha
 				or evidence->>'mergeability_pending' = 'true'), false) as light,
-		greatest(due_at, case when head_repair_at >= coalesce(invalidated_at, '-infinity')
+		greatest(due_at, gate.at) as due_at,
+		-- A landing pull waiting after an unknown answer rides along in a query its repository makes
+		-- anyway: ride_at is when it would be due without that wait.
+		greatest(case when unknown_landing then '-infinity'::timestamptz else due_at end, gate.at) as ride_at
+	from candidates cross join lateral (select greatest(case when head_repair_at >= coalesce(invalidated_at, '-infinity')
 			and (not landing or case when head_repair_base_sha is not null
 				then head_repair_base_sha = coalesce(base_sha, '')
 					and (base_sha is not null or head_repair_at >= coalesce(moved_at, '-infinity'))
@@ -150,15 +157,15 @@ const windowReadinessDue = `with open_pulls as (
 		case when refused_at is not null and refused_same_head and refused_base = coalesce(base_sha, '')
 			and (evidence->>'base' is distinct from base_sha or refused_at > coalesce(invalidated_at, '-infinity'))
 			then refused_at + case when landing and refused_quick between 1 and 2
-				then $3::interval * refused_quick else $2::interval end end) as due_at
-	from candidates where due_at is not null
+				then $3::interval * refused_quick else $2::interval end end) as at) gate
+	where due_at is not null
 ) `
 
 type windowReadinessRepair struct {
-	number                 int
-	trunk                  string
-	head, baseRef, baseSHA string
-	light, landing         bool
+	number                  int
+	trunk                   string
+	head, baseRef, baseSHA  string
+	light, landing, waiting bool
 }
 
 func recordWindowReadinessRefusal(ctx context.Context, tx pgx.Tx, repo string, number int, at time.Time,
@@ -373,21 +380,26 @@ func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full st
 		return false, err
 	}
 	rows, err := r.pool.Query(ctx, windowReadinessDue+`
-		select number, trunk, head_sha, base_ref, base_sha, light, landing from due where due_at <= statement_timestamp()
-		order by landing desc, head_repair_at nulls first, read_at nulls first, number limit $4`,
+		select number, trunk, head_sha, base_ref, base_sha, light, landing, due_at > statement_timestamp()
+		from due where ride_at <= statement_timestamp()
+		order by due_at > statement_timestamp(), landing desc, head_repair_at nulls first, read_at nulls first, number limit $4`,
 		[]string{full}, windowReadinessRetry, windowReadinessMergeabilityRetry, windowRepairReads+1)
 	if err != nil {
 		return false, err
 	}
 	due, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessRepair, error) {
 		var p windowReadinessRepair
-		err := row.Scan(&p.number, &p.trunk, &p.head, &p.baseRef, &p.baseSHA, &p.light, &p.landing)
+		err := row.Scan(&p.number, &p.trunk, &p.head, &p.baseRef, &p.baseSHA, &p.light, &p.landing, &p.waiting)
 		return p, err
 	})
-	if err != nil || len(due) == 0 {
+	ready := slices.IndexFunc(due, func(p windowReadinessRepair) bool { return p.waiting })
+	if ready < 0 {
+		ready = len(due)
+	}
+	if err != nil || ready == 0 {
 		return false, err
 	}
-	n := min(len(due), windowRepairReads)
+	n := min(len(due), windowRepairReads, (min(ready, windowRepairReads)+windowReadinessCheckBatch-1)/windowReadinessCheckBatch*windowReadinessCheckBatch)
 	var numbers [windowRepairReads]int
 	repairs := make(map[int]windowReadinessRepair, n)
 	for i, p := range due[:n] {
@@ -411,7 +423,7 @@ func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full st
 			}
 		}
 	}
-	return len(due) > n, errors.Join(errs...)
+	return ready > windowRepairReads, errors.Join(errs...)
 }
 
 func (r *WindowReconcile) readReadinessRepairs(ctx context.Context, repo windowReadinessRepo, numbers []int,

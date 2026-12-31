@@ -856,7 +856,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			switch {
 			case !landingUnknown:
 				fence.LandingUnknown = 0
-			case fence.LandingUnknown > 0 && held != nil && held.Conflict == "UNKNOWN" && held.Head == o.Head && held.Base == o.Base:
+			case fence.LandingUnknown > 0 && held != nil && held.Conflict == "UNKNOWN" && held.Head == o.Head && held.BaseRef == o.BaseRef && held.Base == o.Base:
 				fence.LandingUnknown++
 			default:
 				fence.LandingUnknown = 1

@@ -3,8 +3,11 @@ package delivery
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -23,15 +26,30 @@ func landingTestPull(number int, mergeable, base string) map[string]any {
 }
 
 func (rig *readinessRunTest) answerLanding(numbers []int, mergeable, base string) {
+	rig.answerLandingEach(numbers, func(int) string { return mergeable }, base)
+}
+
+func (rig *readinessRunTest) answerLandingEach(numbers []int, mergeable func(int) string, base string) {
 	rig.fake.mu.Lock()
 	defer rig.fake.mu.Unlock()
 	rig.fake.base = base
 	rig.fake.pulls = nil
 	for _, n := range numbers {
-		p := landingTestPull(n, mergeable, base)
+		p := landingTestPull(n, mergeable(n), base)
 		rig.fake.direct[n] = p
 		rig.fake.pulls = append(rig.fake.pulls, p)
 	}
+}
+
+func (rig *readinessRunTest) landingAnswered(t *testing.T, numbers []int, base string) bool {
+	t.Helper()
+	var answered int
+	if err := rig.r.pool.QueryRow(t.Context(), `select count(*) from pull_request_window_facts
+		where repo = 'acme/widgets' and number = any($1) and github_readiness->>'conflict' = $2 and github_readiness->>'base' = $3`,
+		numbers, "MERGEABLE", base).Scan(&answered); err != nil {
+		t.Fatal(err)
+	}
+	return answered == len(numbers)
 }
 
 type landingSchedule struct {
@@ -40,10 +58,12 @@ type landingSchedule struct {
 	answerFrom time.Duration
 	movesAgain time.Duration
 	plant      bool
+	script     func(t *testing.T, rig *readinessRunTest, numbers []int, base string, at time.Duration)
 }
 
 type landingRun struct {
 	reads    []time.Duration
+	queries  int
 	charged  int
 	total    int
 	answered time.Duration
@@ -73,18 +93,32 @@ func runLandingSchedule(t *testing.T, s landingSchedule) landingRun {
 	for range 3 {
 		rig.advance(t, windowWakeGap)
 	}
+	var queries, rest atomic.Int32
+	rig.fake.mu.Lock()
+	rig.fake.beforeQuery = func() { queries.Add(1) }
+	rig.fake.reply = func(_ http.ResponseWriter, path, _ string) bool {
+		if path != "/graphql" && !strings.HasPrefix(path, "/app/") && !strings.HasSuffix(path, "/installation") {
+			rest.Add(1)
+		}
+		return false
+	}
+	rig.fake.mu.Unlock()
 	base := "base-2"
 	rig.answerLanding(numbers, "UNKNOWN", base)
 	rig.pushBase(t, "landing-push", "base", base)
-	queries := func() int { return int(rig.reads.Load() + rig.lightReads.Load() + rig.lists.Load()) }
+	charged := func() int { return int(queries.Load() + rest.Load()) }
+	readiness := func() int { return int(rig.reads.Load() + rig.lightReads.Load() + rig.lists.Load()) }
 	byNumber := func() int { return int(rig.reads.Load() + rig.lightReads.Load()) }
-	charged, total, read := queries(), int(rig.fake.requests.Load()), byNumber()
+	spent, asked, total, read := charged(), readiness(), int(rig.fake.requests.Load()), byNumber()
 	run := landingRun{answered: -1}
 	for at := windowWakeGap; at <= s.span; at += windowWakeGap {
 		if s.movesAgain > 0 && at == s.movesAgain {
 			rig.answerLanding(numbers, "UNKNOWN", "base-3")
 			rig.pushBase(t, "landing-push-again", base, "base-3")
 			base = "base-3"
+		}
+		if s.script != nil {
+			s.script(t, rig, numbers, base, at)
 		}
 		if at == s.answerFrom {
 			rig.answerLanding(numbers, "MERGEABLE", base)
@@ -94,10 +128,8 @@ func runLandingSchedule(t *testing.T, s landingSchedule) landingRun {
 			run.reads = append(run.reads, at)
 			read = now
 		}
-		if run.answered < 0 && s.answerFrom > 0 && at >= s.answerFrom {
-			if o := rig.observation(t); o != nil && o.Conflict == "MERGEABLE" && o.Base == base {
-				run.answered = at
-			}
+		if run.answered < 0 && s.answerFrom > 0 && at >= s.answerFrom && rig.landingAnswered(t, numbers, base) {
+			run.answered = at
 		}
 	}
 	if s.plant {
@@ -108,7 +140,7 @@ func runLandingSchedule(t *testing.T, s landingSchedule) landingRun {
 		_, _ = rig.r.query(t.Context(), repo, `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){nameWithOwner p0:pullRequest(number:7){number readinessHead:statusCheckRollup{state}}}}`,
 			windowPullVariables{Owner: "acme", Name: "widgets"}, &windowDirectRead{}, &windowPassCost{})
 	}
-	run.charged, run.total = queries()-charged, int(rig.fake.requests.Load())-total
+	run.queries, run.charged, run.total = readiness()-asked, charged()-spent, int(rig.fake.requests.Load())-total
 	return run
 }
 
@@ -159,23 +191,93 @@ func TestALandingPullWaitsLongerForEachUnknownMergeability(t *testing.T) {
 	}
 }
 
+// TestANewLandingHeadIsReadAtOnce: the waits after unknown answers belong to the head GitHub
+// answered for. A landing pull whose head changed since that answer, with no event that marks its
+// evidence stale, is due at once.
+func TestANewLandingHeadIsReadAtOnce(t *testing.T) {
+	t.Parallel()
+	rig := startReadinessRun(t, "APPROVED", true, false)
+	stage := func(head string) {
+		t.Helper()
+		if _, err := rig.r.pool.Exec(t.Context(), `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict)
+			values ('acme/widgets', gen_random_uuid(), gen_random_uuid(), 'base', jsonb_build_array(jsonb_build_object('number', 7, 'head', $1::text)), '[]', 'passed')`, head); err != nil {
+			t.Fatal(err)
+		}
+	}
+	due := func() time.Duration {
+		t.Helper()
+		at, err := rig.r.nextGitHubReadinessDeadline(t.Context(), []string{"acme/widgets"})
+		if err != nil || at.IsZero() {
+			t.Fatalf("read the next readiness deadline: %v (%v)", at, err)
+		}
+		return at.Sub(rig.r.clock.Now())
+	}
+	stage("head-7")
+	rig.answerLanding([]int{7}, "MERGEABLE", "base")
+	for range 3 {
+		rig.advance(t, windowWakeGap)
+	}
+	rig.answerLanding([]int{7}, "UNKNOWN", "base-2")
+	rig.pushBase(t, "landing-push", "base", "base-2")
+	unknown := func() bool {
+		o := rig.observation(t)
+		return o != nil && o.Conflict == "UNKNOWN" && o.Base == "base-2"
+	}
+	for range 2 {
+		if !unknown() {
+			rig.advance(t, windowWakeGap)
+		}
+	}
+	if !unknown() {
+		t.Fatalf("control: the reads within two wakes of the push stored %+v; want unknown mergeability at base-2", rig.observation(t))
+	}
+	if wait := due(); wait <= 2*windowWakeGap {
+		t.Fatalf("control: the read after an unknown answer is due in %s; want the 15 s wait", wait)
+	}
+	if _, err := rig.r.pool.Exec(t.Context(), `update pull_request_heads set head_sha = 'head-7b' where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	stage("head-7b")
+	if wait := due(); wait > windowWakeGap {
+		t.Fatalf("a landing pull whose head changed since its unknown answer is due in %s; want at once", wait)
+	}
+}
+
 // TestLandingReadRequestsPerPath counts the requests GitHub receives for landing pull requests
 // after a push to the default branch: three answered from the first minute, one after a second
-// push, and one never answered. It also measures how long after GitHub's answer the stored
-// evidence holds it. With REQUEST_CENSUS_OUT set it appends each count and delay to that file
-// instead of checking them, over a wider grid of answer times, so the same test measures any
-// build; REQUEST_CENSUS_PLANT adds one request of its own to each path.
+// push, one never answered, and two whose unknown answers start 2 s apart, an edit of #7
+// making it unknown at 4 s, both answered from 6 s. charged counts the installation token's GraphQL
+// queries and REST reads, total every request GitHub received. It also measures how long after
+// GitHub's answer the stored evidence holds every landing pull's answer. With REQUEST_CENSUS_OUT
+// set it appends each count and delay to that file instead of checking them, over a wider grid of
+// answer times, so the same test measures any build; REQUEST_CENSUS_PLANT adds one query of its
+// own to each path.
 func TestLandingReadRequestsPerPath(t *testing.T) {
 	t.Parallel()
 	out := os.Getenv("REQUEST_CENSUS_OUT")
+	staggered := func(t *testing.T, rig *readinessRunTest, numbers []int, base string, at time.Duration) {
+		switch at {
+		case windowWakeGap:
+			rig.answerLandingEach(numbers, func(n int) string {
+				if n == 7 {
+					return "MERGEABLE"
+				}
+				return "UNKNOWN"
+			}, base)
+		case 2 * windowWakeGap:
+			rig.answerLanding(numbers, "UNKNOWN", base)
+			rig.editPull(t, "landing-edit")
+		}
+	}
 	for _, p := range []struct {
 		name     string
 		schedule landingSchedule
-		charged  int
+		queries  int
 	}{
 		{"a base push with 3 landing pull requests answered from 60 s", landingSchedule{landing: 3, span: 2 * time.Minute, answerFrom: time.Minute}, 5},
 		{"a landing pull request after a second base push at 60 s, answered from 100 s", landingSchedule{landing: 1, span: 150 * time.Second, answerFrom: 100 * time.Second, movesAgain: time.Minute}, 8},
 		{"a landing pull request GitHub never answers", landingSchedule{landing: 1, span: 3 * time.Minute}, 6},
+		{"2 landing pull requests unknown from 2 s and 4 s, answered from 6 s", landingSchedule{landing: 2, span: 40 * time.Second, answerFrom: 6 * time.Second, script: staggered}, 3},
 	} {
 		t.Run(p.name, func(t *testing.T) {
 			t.Parallel()
@@ -185,8 +287,8 @@ func TestLandingReadRequestsPerPath(t *testing.T) {
 				appendLandingCensus(t, out, fmt.Sprintf("row=33\tpath=%s\tcharged=%d\ttotal=%d\tanswered_at=%s\treads=%v", p.name, run.charged, run.total, run.answered, run.reads))
 				return
 			}
-			if run.charged > p.charged {
-				t.Fatalf("GitHub received %d queries (%d requests in all), the reads at %v; want at most %d queries", run.charged, run.total, run.reads, p.charged)
+			if run.queries > p.queries {
+				t.Fatalf("GitHub received %d readiness queries (%d charged requests, %d in all), the reads at %v; want at most %d readiness queries", run.queries, run.charged, run.total, run.reads, p.queries)
 			}
 			if p.schedule.answerFrom > 0 && (run.answered < 0 || run.answered > p.schedule.answerFrom+time.Minute+2*windowWakeGap) {
 				t.Fatalf("the answer from %s was stored at %s; want it within a minute", p.schedule.answerFrom, run.answered)
