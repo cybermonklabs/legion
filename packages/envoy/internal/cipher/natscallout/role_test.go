@@ -769,7 +769,7 @@ func TestOnlyTheRoleServicesUserAndAccountGetItsGrant(t *testing.T) {
 	}
 	decision, err := Decide(t.Context(), deps, services, request("role-service", "role-service"))
 	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "role-service/" + roleServiceAccount, Grant: natsgrant.RoleService(), Expires: now.Add(natsgrant.MailLoginLife)}, decision)
+	require.Equal(t, Decision{Name: "role-service/" + roleServiceAccount, Grant: natsgrant.RoleService(), Expires: now.Add(natsgrant.MailLoginLife), Drawn: true}, decision)
 	require.Nil(t, guard(config.GlobalNATSAccount, decision))
 
 	_, err = Decide(t.Context(), deps, services, request("service", "role-service"))
