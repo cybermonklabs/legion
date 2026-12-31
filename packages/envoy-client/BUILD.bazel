@@ -759,3 +759,28 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "bun_test_control_claim_compares_one_spelling",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    api = True,
+    before = "cp -f packages/envoy-client/c/claim-compares-one-spelling/0.laid packages/envoy-client/src/host/removals.ts",
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'(asks the listener for no topic that another process of the session named in the other spelling)'"],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA + glob(["c/claim-compares-one-spelling/*"]),
+    reads = _RUNTIME_READS,
+    script = None,
+)
+
+envoy_bun_test(
+    name = "bun_test_control_unchanged",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'(asks the listener for no topic that another process of the session named in the other spelling)'"],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA,
+    reads = _RUNTIME_READS,
+    script = None,
+)

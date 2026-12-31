@@ -882,3 +882,62 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_unsubscribe_compares_one_spelling",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    before = "cp -f packages/claude-envoy/c/unsubscribe-compares-one-spelling/1.laid packages/claude-envoy/src/envoy-channel-server.ts",
+    bun_args = ["-t", "'(in two spellings stays at the listener until both are ended)'"],
+    data = _TEST_MAIN_DATA + glob(["c/unsubscribe-compares-one-spelling/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_heartbeat_compares_one_spelling",
+    size = "small",
+    srcs = ["tests/envoy-channel-registry.test.ts"],
+    before = "cp -f packages/claude-envoy/c/heartbeat-compares-one-spelling/0.laid packages/claude-envoy/src/envoy-channel-server.ts",
+    bun_args = ["-t", "'(a followed topic is never unsubscribed, in whichever form the record keeps it)'"],
+    data = _TEST_MAIN_DATA + glob(["c/heartbeat-compares-one-spelling/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_fallback_ends_the_inbox",
+    size = "small",
+    srcs = ["tests/fallback-server.test.ts"],
+    before = "cp -f packages/claude-envoy/c/fallback-ends-the-inbox/0.laid packages/claude-envoy/src/fallback-server.ts",
+    bun_args = ["-t", "'(an unsubscribe of the wide form of the own inbox leaves the inbox at the listener)'"],
+    data = _TEST_MAIN_DATA + glob(["c/fallback-ends-the-inbox/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_fallback_removes_the_role",
+    size = "small",
+    srcs = ["tests/fallback-server.test.ts"],
+    before = "cp -f packages/claude-envoy/c/fallback-removes-the-role/0.laid packages/claude-envoy/src/fallback-server.ts",
+    bun_args = ["-t", "'(an unsubscribe hands back no role)'"],
+    data = _TEST_MAIN_DATA + glob(["c/fallback-removes-the-role/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts", "tests/envoy-channel-registry.test.ts", "tests/fallback-server.test.ts"],
+    bun_args = ["-t", "'(a followed topic is never unsubscribed, in whichever form the record keeps it|an unsubscribe hands back no role|an unsubscribe of the wide form of the own inbox leaves the inbox at the listener|in two spellings stays at the listener until both are ended)'"],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)

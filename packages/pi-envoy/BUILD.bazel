@@ -518,3 +518,62 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_removal_takes_a_running_request",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    before = "cp -f packages/pi-envoy/c/removal-takes-a-running-request/0.laid packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(of the wide form leaves a topic that the agent asks for again)'"],
+    data = _TEST_DATA + glob(["c/removal-takes-a-running-request/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_names_end_with_the_registration",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    before = "cp -f packages/pi-envoy/c/names-end-with-the-registration/0.laid packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(leaves a topic that the agent asks for again and gets while it is saved)'"],
+    data = _TEST_DATA + glob(["c/names-end-with-the-registration/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_failed_request_keeps_its_topic",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    before = "cp -f packages/pi-envoy/c/failed-request-keeps-its-topic/0.laid packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(takes a topic along whose own request by a task subagent fails after it)'"],
+    data = _TEST_DATA + glob(["c/failed-request-keeps-its-topic/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_unsubscribe_compares_one_spelling",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    before = "cp -f packages/pi-envoy/c/unsubscribe-compares-one-spelling/0.laid packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(in two spellings stays at the listener until both are ended)'"],
+    data = _TEST_DATA + glob(["c/unsubscribe-compares-one-spelling/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts", "src/host-records-follows.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'(in two spellings stays at the listener until both are ended|leaves a topic that the agent asks for again and gets while it is saved|of the wide form leaves a topic that the agent asks for again|takes a topic along whose own request by a task subagent fails after it)'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
