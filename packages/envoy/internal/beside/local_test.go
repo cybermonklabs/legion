@@ -445,7 +445,7 @@ func TestTheAgentTakesALostRoleBackItself(t *testing.T) {
 			_, err := l.takeRole(t.Context(), "lead")
 			if row.unsaved {
 				require.Error(t, err)
-				require.Len(t, *told, 1, "the agent never reads of the loss")
+				require.Len(t, *told, 1, "the news of the loss did not come back")
 				return
 			}
 			require.NoError(t, err)
