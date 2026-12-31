@@ -253,6 +253,22 @@ func (repo windowReadinessRepo) censusHead(p windowGitHubPull) windowReadinessCe
 	return head
 }
 
+// windowReadinessCensusRead is one page of the readiness census. An error at one pull request's
+// stack leaves only that stack unread (acceptWindowErrors).
+type windowReadinessCensusRead struct {
+	Repository *struct {
+		Name  string `json:"nameWithOwner"`
+		Pulls *struct {
+			Total *int `json:"totalCount"`
+			Page  *struct {
+				Next   *bool  `json:"hasNextPage"`
+				Cursor string `json:"endCursor"`
+			} `json:"pageInfo"`
+			Nodes []windowGitHubPull `json:"nodes"`
+		} `json:"pullRequests"`
+	} `json:"repository"`
+}
+
 func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowReadinessRepo, cost *windowPassCost, selection string,
 	visit func([]windowGitHubPull, time.Time) error) (windowReadinessCensus, error) {
 	query := `query($owner:String!,$name:String!,$cursor:String){
@@ -263,19 +279,7 @@ func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowRe
 	var cursor *string
 	population := -1
 	for {
-		var data struct {
-			Repository *struct {
-				Name  string `json:"nameWithOwner"`
-				Pulls *struct {
-					Total *int `json:"totalCount"`
-					Page  *struct {
-						Next   *bool  `json:"hasNextPage"`
-						Cursor string `json:"endCursor"`
-					} `json:"pageInfo"`
-					Nodes []windowGitHubPull `json:"nodes"`
-				} `json:"pullRequests"`
-			} `json:"repository"`
-		}
+		var data windowReadinessCensusRead
 		started, err := r.query(ctx, repo.windowRepo, query, windowPageVariables{Owner: repo.owner, Name: repo.name, Cursor: cursor}, &data, cost)
 		if err != nil {
 			return windowReadinessCensus{}, err
@@ -481,6 +485,9 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		if !covered {
 			if observation == nil {
 				incomplete[p.Number] = fmt.Errorf("#%d has no observation for its head and target base", p.Number)
+			} else if p.StackUnread {
+				cost.leftUnread(repo.full, p.Number, p.Causes[mergewindow.UnreadStack], "github_readiness_stack")
+				incomplete[p.Number] = fmt.Errorf("#%d: its stack is unread: %s", p.Number, p.Causes[mergewindow.UnreadStack])
 			} else if p.ReviewsUnread {
 				incomplete[p.Number] = fmt.Errorf("#%d: %s", p.Number, p.Causes[mergewindow.UnreadReviews])
 			} else {

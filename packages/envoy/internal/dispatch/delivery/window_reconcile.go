@@ -1763,6 +1763,16 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 			default:
 				return windowGraphQLRefusal(e)
 			}
+		case *windowReadinessCensusRead:
+			if len(e.Path) >= 5 && e.Path[0] == "repository" && e.Path[1] == "pullRequests" && e.Path[2] == "nodes" && part(4) == "stack" &&
+				data.Repository != nil && data.Repository.Pulls != nil {
+				if i, ok := e.Path[3].(float64); ok && i >= 0 && int(i) < len(data.Repository.Pulls.Nodes) {
+					pull = &data.Repository.Pulls.Nodes[int(i)]
+				}
+			}
+			if pull == nil || pull.Number <= 0 {
+				return windowGraphQLRefusal(e)
+			}
 		default:
 			return windowGraphQLRefusal(e)
 		}

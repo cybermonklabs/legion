@@ -138,6 +138,7 @@ A readiness repair or sweep that writes late can clear the retry mark that a new
 This does no harm: no admission reads the mark, and the next sweep reads the pull request again.
 The first sweep that lists every open pull request records the repository's coverage also where GitHub's answer left a pull request out.
 For such a pull request, that sweep removes the positive evidence from an observation older than the sweep (its review, conflict result and check sets), so the pull request stays unread on its own until a read answers it.
+GitHub's error at one pull request's stack leaves only that pull request out of the sweep's coverage: the sweep still reads the other pull requests, and it ends incomplete.
 
 ### The `merge-window` check run
 

@@ -4,6 +4,9 @@ body: |-
   required check arrives by the CI intake or by the merge window's own read of the CI record.
   Before, only the listener's checks delivery removed them, so the window could judge a head by a
   passing run that a newer run had replaced until a later readiness read.
+  GitHub's error at one pull request's stack in the readiness census now leaves only that pull
+  request uncovered. Before, it stopped the census, so the pull requests on that page and on
+  later pages got no new observation from it.
 time: 2026-12-31T10:51:23Z
 custom:
   Issue: INFRA-7964
