@@ -1,0 +1,14 @@
+# nats-oldmail-question-ends-with-its-asker: a question goes on until its asker has gone, so nobody hears what it has found.
+# package: ./internal/catchup/oldmail/
+# must fail: TestAQuestionLosesOnlyWhatAServerHasNothingFor/the_others_say_nothing_until_the_asker_goes
+--- a/packages/envoy/internal/catchup/oldmail/hold.go
++++ b/packages/envoy/internal/catchup/oldmail/hold.go
+@@ -209,7 +209,7 @@
+ 	defer context.AfterFunc(ctx, cancel)()
+ 	if until, limited := q.ctx.Deadline(); limited {
+ 		var end context.CancelFunc
+-		asked, end = h.Clock.WithTimeout(asked, time.Until(until)-saysFor)
++		asked, end = h.Clock.WithTimeout(asked, time.Until(until)-0*saysFor)
+ 		defer end()
+ 	}
+ 	h.feed.Fails()

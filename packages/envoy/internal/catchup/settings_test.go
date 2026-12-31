@@ -43,7 +43,7 @@ func TestReadSettings(t *testing.T) {
 	own := []string{"ENVOY_CATCHUP_NATS_URLS=nats://a:4222, nats://b:4222", "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + token, "HOME=/home/envoy"}
 	values, err := catchup.ReadSettings(own)
 	require.NoError(t, err)
-	require.Equal(t, catchup.Values{NATSURLs: []string{"nats://a:4222", "nats://b:4222"}, TokenFile: token, HealthPort: 8080, OldMailBytes: 4 << 30}, values)
+	require.Equal(t, catchup.Values{NATSURLs: []string{"nats://a:4222", "nats://b:4222"}, TokenFile: token, HealthPort: 8080}, values, "without its setting a replica reads no old mail")
 	values, err = catchup.ReadSettings(append(own, "ENVOY_CATCHUP_HEALTH_PORT=9090"))
 	require.NoError(t, err)
 	require.EqualValues(t, 9090, values.HealthPort)

@@ -151,10 +151,9 @@ func TestChainMailboxSearch(t *testing.T) {
 					t.Fatalf("seed %d: untold skipped copies %v; chain %v, before %v, list %v", seed, owed, chain, p.before, listed)
 				}
 				p.alone(0)
-				p.mail.Answered(p.mail.Stats().Answering)
 				p.now += 2 * time.Minute
 				p.mail.Tick(p.clock())
-				if state := p.mail.Stats(); state.Held != 0 || state.Waiting != 0 || state.Answering != 0 {
+				if state := p.mail.Stats(); state.Held != 0 || state.Waiting != 0 {
 					t.Fatalf("seed %d: leaked %+v", seed, state)
 				}
 			}

@@ -55,7 +55,11 @@ func (s *Service) keepDuties(ctx context.Context) {
 	var kept sync.WaitGroup
 	kept.Go(func() { s.keepDuty(ctx, settings, dutyRenewal, duties.Renewal(s.clock, s.keeper, s.seen)) })
 	kept.Go(func() { s.keepDuty(ctx, settings, dutyLists, duties.Comparison(s.clock, s.keeper, serving)) })
-	kept.Go(func() { s.keepDuty(ctx, settings, dutyBacklog, s.readOldMail) })
+	if s.settings.OldMailBytes != 0 {
+		kept.Go(func() { s.keepDuty(ctx, settings, dutyBacklog, s.readOldMail) })
+	} else {
+		s.logger.Info("catch-up reads no old mail in this replica, since " + oldMailMemorySetting + " is not set")
+	}
 	kept.Go(func() { s.wanted.Renew(ctx, settings, s.keeper, s.seen) })
 	kept.Wait()
 }

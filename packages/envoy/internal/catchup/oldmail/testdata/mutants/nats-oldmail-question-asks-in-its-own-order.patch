@@ -1,0 +1,14 @@
+# nats-oldmail-question-asks-in-its-own-order: a question asks for its numbers in the order in which it names them, so one above the end hides the others.
+# package: ./internal/catchup/oldmail/
+# must fail: TestAQuestionLosesOnlyWhatAServerHasNothingFor/one_number_above_the_end
+--- a/packages/envoy/internal/catchup/oldmail/find.go
++++ b/packages/envoy/internal/catchup/oldmail/find.go
+@@ -74,7 +74,7 @@
+ 	if len(open) == 0 {
+ 		return nil
+ 	}
+-	slices.SortFunc(open, func(a, b int) int { return cmp.Compare(numbers[a], numbers[b]) })
++	_ = cmp.Compare(numbers[0], numbers[0])
+ 	before, err := f.brings(ctx, server)
+ 	if err != nil {
+ 		return err

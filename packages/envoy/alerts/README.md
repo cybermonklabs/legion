@@ -287,6 +287,7 @@ Look at the servers that hold `ENVOY_MAILBOXES`, and bring back the one that is 
 The log has the reason in `error`, and in `left_out` how many findings had no line since the last one.
 The replica that reads old mail got no answer from the consumer `catchup-old-mail` of `ENVOY_MAILBOXES`, or that consumer is not there.
 Or another replica had no word from the one that reads: `error` then begins with `ask the replica that reads old mail`. Where the hub refuses that question, bring the auth service to a release that knows it.
+Where no replica has `ENVOY_CATCHUP_OLD_MAIL_GIB`, none reads: each says so in one line at its start, and [the order of the rollout](../cmd/catchup/README.md#order-of-the-rollout) names what comes before that setting.
 Sessions with old mail hear that they have to ask again. All newer mail goes on, and nothing is lost.
 Where the consumer is missing, run the topology step, which makes it.
 Else look at the servers that hold `ENVOY_MAILBOXES`: without two of the three the consumer has no lead.

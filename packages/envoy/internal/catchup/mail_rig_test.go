@@ -158,6 +158,7 @@ type runsAs struct {
 	mayFollow []string
 	member    visible.Member
 	duties    bool
+	noOldMail bool
 	prepare   func(*catchup.Service)
 	old       chains.Old
 	ahead     time.Duration
@@ -178,7 +179,10 @@ func (h *mailHub) run(with runsAs) *replica {
 	if with.mayFollow == nil {
 		with.mayFollow = []string{topics.EveryTopic}
 	}
-	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token, MarkOwners: marks.Owners{marksOwner: {}}}
+	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token, MarkOwners: marks.Owners{marksOwner: {}}, OldMailBytes: benchOldMailBytes}
+	if with.noOldMail {
+		settings.OldMailBytes = 0
+	}
 	r.service = catchup.NewFollowing(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits, with.mayFollow)
 	r.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
 	if with.old != nil || with.member != visible.LimitedMember {

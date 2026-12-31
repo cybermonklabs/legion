@@ -23,7 +23,6 @@ func TestServedReturnWithinAndAfterMinute(t *testing.T) {
 			m.Ask(at, 1, request, func(Answer[fullText]) {})
 			work := m.Work(at)
 			m.Brought(at, work, []Read[fullText]{{Session: 1, Text: fullText{Number: 10}}}, 10, 1)
-			m.Answered(1)
 			m.drop(m.sessions[1])
 			m.came = nil
 			m.Tick(at.Add(row.after))
@@ -47,7 +46,6 @@ func TestServedMemoryExpiresAndRefreshes(t *testing.T) {
 			t.Fatalf("session %d has no work", id)
 		}
 		m.Brought(now, work, []Read[fullText]{{Session: id, Text: fullText{Number: uint64(id)}}}, uint64(id), 1)
-		m.Answered(1)
 	}
 	for id := 1; id <= 180; id++ {
 		now := at.Add(time.Duration(id) * time.Second)
@@ -63,7 +61,6 @@ func TestServedMemoryExpiresAndRefreshes(t *testing.T) {
 	request := Request{SID: playSID(1), Listed: []uint64{1}, Whole: true, Old: 1001, Last: 1000, Mailbox: "first"}
 	for range 100 {
 		m.Ask(at.Add(182*time.Second), 1, request, func(Answer[fullText]) {})
-		m.Answered(1)
 	}
 	if !m.served[1].Equal(at.Add(182*time.Second)) || len(m.served) > 120 {
 		t.Fatalf("repeated pages did not refresh one retained time: %v", m.served)
@@ -101,7 +98,6 @@ func TestMailboxChangeForgetsServedRush(t *testing.T) {
 		reads = append(reads, Read[fullText]{Session: id, Text: fullText{Number: uint64(id)}})
 	}
 	m.Brought(at.Add(RushHold), work, reads, 100, 1)
-	m.Answered(Rush)
 	if len(m.served) != Rush {
 		t.Fatalf("served %d sessions, want %d", len(m.served), Rush)
 	}

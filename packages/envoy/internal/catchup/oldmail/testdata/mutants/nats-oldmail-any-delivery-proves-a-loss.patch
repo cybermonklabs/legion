@@ -4,8 +4,8 @@
 # must fail: TestAServerLacksACopyOnlyWhereItLedBeforeAndAfterTheAnswer/a_damaged_one_is_not_the_first_after_the_reset
 --- a/packages/envoy/internal/catchup/oldmail/find.go
 +++ b/packages/envoy/internal/catchup/oldmail/find.go
-@@ -85,7 +85,7 @@
- 		case first == nil:
+@@ -91,7 +91,7 @@
+ 		switch {
  		case first.number == numbers[i] && readable(*first):
  			found[i].copied = first
 -		case first.number < numbers[i] || first.delivered != 1:

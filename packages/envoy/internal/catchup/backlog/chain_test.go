@@ -72,10 +72,7 @@ func chainFinish(t *testing.T, p *fullPlay) {
 	}
 	p.now += 2 * time.Minute
 	p.mail.Tick(p.clock())
-	for _, said := range p.said {
-		p.mail.Answered(len(said.answer.Texts))
-	}
-	if state := p.mail.Stats(); state.Held != 0 || state.Waiting != 0 || state.Answering != 0 {
+	if state := p.mail.Stats(); state.Held != 0 || state.Waiting != 0 {
 		t.Fatalf("finished chain retains %+v", state)
 	}
 }

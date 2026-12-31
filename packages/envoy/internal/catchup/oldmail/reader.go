@@ -9,6 +9,10 @@
 // That a server lacks a copy counts only where that server led the consumer from before the reset until after the
 // answer. A copy is nowhere only where all three have shown that in one question. A server that is away, or that has
 // shown nothing, counts as not asked.
+//
+// A server ends a pull at once behind the last copy that it has, and one for which it has none only when the time of the
+// pull is over. So a question asks each server from the lowest number up, and the first of these ends that server's turn:
+// it counts as not asked for that number and all above. A stretch that brings none moves the lead to the next server.
 package oldmail
 
 import (

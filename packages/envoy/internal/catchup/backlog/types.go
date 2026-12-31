@@ -22,13 +22,10 @@ const (
 	RushHold     = 15 * time.Second
 	FarWait      = 10 * time.Minute
 	FarShare     = 15 * time.Second
-	HandsOut     = 56_000
-	AnswerIn     = 500 * time.Millisecond
 )
 
 const (
 	Reading  = "reading"
-	Busy     = "busy"
 	Nothing  = "nothing to serve"
 	WrongRow = "the row's newest number is wrong"
 )
@@ -114,8 +111,8 @@ type Lookup[T Copy] struct {
 
 // Stats reports copies and sessions still held by the reader and its near reading position.
 type Stats struct {
-	Ways, Held, Waiting, Answering int
-	Position                       uint64
+	Ways, Held, Waiting int
+	Position            uint64
 }
 
 // GoesOut releases a nonempty final page, a full-enough page, or a page whose oldest copy has waited.

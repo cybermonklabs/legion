@@ -20,7 +20,6 @@ type Mail[T Copy] struct {
 	servedCleaned time.Time
 	due, pages    sessionDue[T]
 	asking        []*session[T]
-	answering     int
 	alert         func(sid, what string)
 	retry         func() time.Duration
 }
@@ -136,7 +135,7 @@ func (m *Mail[T]) Ask(now time.Time, id int, request Request, answer func(Answer
 		switch {
 		case len(w.page) != 0 && request.After == w.after:
 			w.asked, w.question = now, answer
-			m.sends(now, w)
+			m.answersPage(now, w)
 			m.ordered(now, w)
 			return
 		case request.Misfit && !w.distrusts, w.wrong != 0 && len(request.Listed) != 0 && w.wrong != request.Listed[0]:
@@ -600,7 +599,7 @@ func (m *Mail[T]) goesOut(now time.Time, w *session[T]) {
 	for count < len(proven) && !proven[count].lost && count-lost < PageMaximum {
 		count++
 	}
-	if lost == 0 && !GoesOut(count, now.Sub(proven[0].at), last) || !m.hasRoomFor(count-lost) {
+	if lost == 0 && !GoesOut(count, now.Sub(proven[0].at), last) {
 		return
 	}
 	w.page = slices.Clone(w.ready[:count])
@@ -623,14 +622,6 @@ func (m *Mail[T]) goesOut(now time.Time, w *session[T]) {
 	m.answersPage(now, w)
 }
 
-func (m *Mail[T]) sends(now time.Time, w *session[T]) {
-	if !m.hasRoomFor(texts(w.page)) {
-		m.waits(w, Busy)
-		return
-	}
-	m.answersPage(now, w)
-}
-
 func (m *Mail[T]) answersPage(now time.Time, w *session[T]) {
 	answer := Answer[T]{Beside: w.hears, First: w.pageFirst}
 	for _, each := range w.page {
@@ -641,14 +632,9 @@ func (m *Mail[T]) answersPage(now time.Time, w *session[T]) {
 		}
 	}
 	m.served[w.session] = now
-	m.answering += len(answer.Texts)
 	question := w.question
 	w.question, w.pageAt = nil, now
 	question(answer)
-}
-
-func (m *Mail[T]) hasRoomFor(copies int) bool {
-	return m.answering == 0 || m.answering+copies <= int(HandsOut*AnswerIn.Seconds())
 }
 
 func (m *Mail[T]) waits(w *session[T], why string) {
@@ -674,11 +660,8 @@ func (m *Mail[T]) expires(now time.Time, w *session[T]) {
 	m.goesOut(now, w)
 	if w.question != nil && now.Sub(w.asked) >= QuestionHold {
 		why := Reading
-		switch {
-		case w.wrong != 0:
+		if w.wrong != 0 {
 			why = WrongRow
-		case len(w.ready) != 0 && len(w.missing) == 0:
-			why = Busy
 		}
 		m.waits(w, why)
 	}
@@ -692,10 +675,6 @@ func (m *Mail[T]) expires(now time.Time, w *session[T]) {
 	}
 }
 
-// Answered releases copies counted as in flight, including an answer the caller abandoned.
-// Each delivered page's texts must be accounted for exactly once.
-func (m *Mail[T]) Answered(copies int) { m.answering -= copies }
-
 func (m *Mail[T]) Stats() Stats {
-	return Stats{Ways: m.ways, Held: m.held, Waiting: len(m.sessions), Answering: m.answering, Position: m.nears.position}
+	return Stats{Ways: m.ways, Held: m.held, Waiting: len(m.sessions), Position: m.nears.position}
 }

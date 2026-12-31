@@ -39,7 +39,7 @@ A wrong value ends the start and names the setting.
 | `ENVOY_MARK_OWNERS` | None | Comma-separated owners whose hosts mark each running session, the same as fan-out has. Until such an owner has marked all its sessions in a new store of marks, a session of it without a mark counts as unknown, and not as ended. |
 | `ENVOY_CATCHUP_HEALTH_PORT` | `8080` | Decimal port, from 1 to 65535, of `/healthz`, `/readyz` and `/metrics`. |
 | `ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS` | `off` | `on` or `off`. With `on`, a replica that has stored no presence in the last 55 seconds does not write [the service's own record](#the-services-own-record). It may be `on` only where `envoy-probe` runs and at least one agent does. |
-| `ENVOY_CATCHUP_OLD_MAIL_GIB` | `4` | Whole number of GiB, 2 or more: what the replica that reads [old mail](#old-mail) may keep of it in its memory. The program's own memory comes on top, so its limit has to lie above that. |
+| `ENVOY_CATCHUP_OLD_MAIL_GIB` | None | Whole number of GiB, 2 or more: what the replica that reads [old mail](#old-mail) may keep of it in its memory. Without it the replica reads none. The pod needs [far more memory than this](#memory-for-old-mail). |
 
 ## The two logins
 
@@ -198,7 +198,8 @@ Those come through the consumer `catchup-old-mail` of that stream, which any of 
 The topology step makes it (`topology.CatchupOldMail`), and the service never does.
 
 The consumer has one place in the stream, so one replica reads for all: the one that holds the duty `backlog`.
-It goes through the mailboxes once for all sessions that wait then, and keeps what they lack in its memory, within `ENVOY_CATCHUP_OLD_MAIL_GIB`.
+Only a replica with `ENVOY_CATCHUP_OLD_MAIL_GIB` takes that duty. Without it, one line of the log says at the start that this replica reads no old mail.
+The one that reads goes through the mailboxes once for all sessions that wait then, and keeps what they lack in its memory, within that setting.
 A `mail` that needs old mail waits for up to 3 seconds for it. Where the copies come later, the page says when to ask again.
 
 A replica that does not read hands such a `mail` on to the one that does, on `envoy.catchup.v1.old_mail.service.<session>.<context>`, where only `catchup-answer` may publish and subscribe.
@@ -213,6 +214,36 @@ The session then hears of the loss, and the service goes on asking for the copy 
 If a server brings it back, the session gets it after all, marked as given again.
 
 While the consumer is missing or gives no answer, all other mail goes on, old mail waits, and the case is `reader_silent`.
+
+### Memory for old mail
+
+For `ENVOY_CATCHUP_OLD_MAIL_GIB=2` give the pod a limit of 4 GiB and set `GOMEMLIMIT=3GiB`. For each GiB more in the setting, add one to both; only a setting of 2 was measured.
+Set `GOMEMLIMIT` always. Without it Go lets the process grow to twice what is held, which is more than that limit.
+
+| `GOMEMLIMIT` | Most copies held | Most that Go had in use | Highest resident size | Share of the processors for Go's collector |
+| --- | --- | --- | --- | --- |
+| Not set | 283,795 | 2,128 MiB | 4,420 MiB | 0.2% |
+| `3GiB` | 283,775 | 2,114 MiB | 2,957 MiB | 0.5% |
+| `2560MiB` | 283,795 | 2,129 MiB | 2,499 MiB | 1.8% |
+
+One process with 8 processors held only the reader and its connection, with a setting of 2 GiB.
+Three servers on the same machine had 900,000 copies of 900 sessions, with a text of 6,779 bytes each. All sessions asked at once, and each got its 1,000 copies.
+
+- **The calls and duties of the service come on top.** They were not measured. The GiB between the setting and `GOMEMLIMIT` is for them and for what Go has not yet given back.
+- **The setting counts copies, not bytes.** It allows one copy for each 7,567 bytes, which is what a copy takes on average. With longer texts the same number of copies takes more.
+- **A `GOMEMLIMIT` near the setting costs processor time**, since Go then collects more often. It does not hold back the copies themselves.
+
+### Order of the rollout
+
+All four steps come before the first real agent moves to this service, and in this order:
+
+1. The auth service, at a release that gives `catchup-store` the consumer `catchup-old-mail` and `catchup-answer` the subject of the questions that are handed on.
+2. The topology step, with the row of `ENVOY_MAILBOXES` that declares `catchup-old-mail`.
+3. The memory limit of the pod, and `GOMEMLIMIT`, as the [measurement](#memory-for-old-mail) says.
+4. `ENVOY_CATCHUP_OLD_MAIL_GIB`, in each replica.
+
+Until the last step no replica asks for the consumer, so its absence raises no alert.
+Only a session that needs old mail counts as `reader_silent` then, and it hears when to ask again.
 
 ## The service's own record
 

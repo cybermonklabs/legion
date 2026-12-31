@@ -1,6 +1,7 @@
 package oldmail
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -23,6 +24,7 @@ const (
 	idle       = 50 * time.Millisecond
 	readsAgain = 500 * time.Millisecond
 	readsFor   = 3 * time.Second
+	saysFor    = 300 * time.Millisecond
 	knownFor   = time.Second
 	forgets    = 2 * time.Minute
 	watchEvery = 30 * time.Second
@@ -146,7 +148,6 @@ func (h *hold) run(ctx context.Context, q chains.Question) (chains.OldRun, error
 		SID: q.Session, After: q.After, Listed: q.Listed, Whole: q.Whole, Misfit: q.Misfit,
 		Old: q.Old, Last: q.Last, Mailbox: q.Mailbox, Rowed: q.RowAt,
 	}, func(answer backlog.Answer[text]) {
-		h.mail.Answered(len(answer.Texts))
 		if !left {
 			answers <- answer
 		}
@@ -206,6 +207,11 @@ func (h *hold) answers(ctx context.Context, q question) {
 	asked, cancel := context.WithCancel(q.ctx)
 	defer cancel()
 	defer context.AfterFunc(ctx, cancel)()
+	if until, limited := q.ctx.Deadline(); limited {
+		var end context.CancelFunc
+		asked, end = h.Clock.WithTimeout(asked, time.Until(until)-saysFor)
+		defer end()
+	}
 	h.feed.Fails()
 	found, err := h.finder.finds(asked, q.numbers)
 	if err != nil && asked.Err() == nil {
@@ -311,7 +317,7 @@ func (h *hold) brings(ctx context.Context, work backlog.Work[text]) error {
 			return err
 		}
 	}
-	return h.finder.wire.pulls(ctx, most, func(d delivery) {
+	return h.finder.wire.pulls(ctx, most, pullsFor, func(d delivery) {
 		if h.feed.Takes(d.number, d.delivered) {
 			h.came = append(h.came, d)
 		}
@@ -337,11 +343,20 @@ func (h *hold) movesOn(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	var next, lowest string
 	for _, other := range at.others {
-		if other.Current && !other.Offline {
-			_, _ = h.finder.brings(ctx, other.Name)
-			return
+		if !other.Current || other.Offline {
+			continue
 		}
+		if lowest == "" || other.Name < lowest {
+			lowest = other.Name
+		}
+		if other.Name > at.server && (next == "" || other.Name < next) {
+			next = other.Name
+		}
+	}
+	if next = cmp.Or(next, lowest); next != "" {
+		_, _ = h.finder.brings(ctx, next)
 	}
 }
 

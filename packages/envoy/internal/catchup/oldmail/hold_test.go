@@ -36,6 +36,16 @@ func TestTheReaderBringsAllThatASessionLacks(t *testing.T) {
 			}
 		}, false, 0, chains.Lost{First: 1}, numbers},
 		{"the_leader_stops_short_of_the_end", func(f *fake) { f.lacks["a"] = []uint64{8, 11, 12, 90} }, false, 0, chains.Lost{First: 1}, numbers},
+		{"the_leader_has_nothing_of_the_stretch", func(f *fake) { f.lacks["a"] = []uint64{3, 4, 5, 8, 11, 12, 90} }, false, 0, chains.Lost{First: 1}, numbers},
+		{"only_the_third_server_has_the_stretch", func(f *fake) {
+			f.lacks["a"] = []uint64{3, 4, 5, 8, 11, 12, 90}
+			f.lacks["b"] = f.lacks["a"]
+		}, false, 0, chains.Lost{First: 1}, numbers},
+		{"the_last_server_by_name_leads_and_only_the_first_has_the_stretch", func(f *fake) {
+			f.lacks["b"] = []uint64{3, 4, 5, 8, 11, 12, 90}
+			f.lacks["c"] = f.lacks["b"]
+			f.moves("c")
+		}, false, 0, chains.Lost{First: 1}, numbers},
 		{"the_consumers_leader_lacks_one", func(f *fake) {
 			f.lacks["b"] = []uint64{5}
 			f.moves("b")

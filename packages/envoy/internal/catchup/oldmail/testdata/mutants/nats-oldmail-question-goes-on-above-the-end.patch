@@ -1,0 +1,14 @@
+# nats-oldmail-question-goes-on-above-the-end: a question asks a server for higher numbers too once it has nothing for one, so its time runs out.
+# package: ./internal/catchup/oldmail/
+# must fail: TestAQuestionLosesOnlyWhatAServerHasNothingFor/ten_numbers_above_the_end
+--- a/packages/envoy/internal/catchup/oldmail/find.go
++++ b/packages/envoy/internal/catchup/oldmail/find.go
+@@ -86,7 +86,7 @@
+ 			return err
+ 		}
+ 		if first == nil {
+-			break
++			continue
+ 		}
+ 		switch {
+ 		case first.number == numbers[i] && readable(*first):

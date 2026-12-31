@@ -3,17 +3,17 @@
 # must fail: TestAServerLacksACopyOnlyWhereItLedBeforeAndAfterTheAnswer/all_three_lack_it
 --- a/packages/envoy/internal/catchup/oldmail/find.go
 +++ b/packages/envoy/internal/catchup/oldmail/find.go
-@@ -72,6 +72,9 @@
- 	if len(open) == 0 {
+@@ -75,6 +75,9 @@
  		return nil
  	}
+ 	slices.SortFunc(open, func(a, b int) int { return cmp.Compare(numbers[a], numbers[b]) })
 +	if err := f.wire.resets(ctx, numbers[open[0]]); err != nil {
 +		return err
 +	}
  	before, err := f.brings(ctx, server)
  	if err != nil {
  		return err
-@@ -136,9 +139,6 @@
+@@ -142,9 +145,6 @@
  }
  
  func (f finder) first(ctx context.Context, number uint64) (*delivery, error) {
@@ -21,5 +21,5 @@
 -		return nil, err
 -	}
  	var first *delivery
- 	err := f.wire.pulls(ctx, 2, func(d delivery) {
+ 	err := f.wire.pulls(ctx, 2, firstWithin, func(d delivery) {
  		if first == nil {

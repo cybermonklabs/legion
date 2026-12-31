@@ -1,0 +1,14 @@
+# nats-oldmail-lead-goes-to-the-first-other-server: the lead goes to the first other server each time, so two of them hand it to each other.
+# package: ./internal/catchup/oldmail/
+# must fail: TestTheReaderBringsAllThatASessionLacks/only_the_third_server_has_the_stretch
+--- a/packages/envoy/internal/catchup/oldmail/hold.go
++++ b/packages/envoy/internal/catchup/oldmail/hold.go
+@@ -355,7 +355,7 @@
+ 			next = other.Name
+ 		}
+ 	}
+-	if next = cmp.Or(next, lowest); next != "" {
++	if next = cmp.Or(lowest, next); next != "" {
+ 		_, _ = h.finder.brings(ctx, next)
+ 	}
+ }

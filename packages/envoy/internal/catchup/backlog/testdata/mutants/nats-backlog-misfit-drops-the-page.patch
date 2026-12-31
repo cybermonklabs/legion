@@ -3,7 +3,7 @@
 # must fail: TestChainRepeatedQuestionGetsItsPageThoughTheRowMisfits
 --- a/packages/envoy/internal/catchup/backlog/mail.go
 +++ b/packages/envoy/internal/catchup/backlog/mail.go
-@@ -134,14 +134,14 @@
+@@ -133,14 +133,14 @@
  		m.touch(w)
  		m.waits(w, Reading)
  		switch {
@@ -12,7 +12,7 @@
 +			w = nil
  		case len(w.page) != 0 && request.After == w.after:
  			w.asked, w.question = now, answer
- 			m.sends(now, w)
+ 			m.answersPage(now, w)
  			m.ordered(now, w)
  			return
 -		case request.Misfit && !w.distrusts, w.wrong != 0 && len(request.Listed) != 0 && w.wrong != request.Listed[0]:

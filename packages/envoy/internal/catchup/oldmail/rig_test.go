@@ -41,6 +41,8 @@ type fake struct {
 	t       testing.TB
 	names   []string
 	away    []string
+	mute    []string
+	slow    time.Duration
 	undated bool
 	lacks   map[string][]uint64
 	spoiled map[string][]uint64
@@ -139,20 +141,41 @@ func (f *fake) resets(_ context.Context, from uint64) error {
 	return nil
 }
 
-func (f *fake) pulls(_ context.Context, most int, take func(delivery)) error {
+func (f *fake) pulls(ctx context.Context, most int, within time.Duration, take func(delivery)) error {
+	came, mute, err := f.gives(most, take)
+	if err != nil || came != 0 {
+		return err
+	}
+	if mute {
+		within += time.Second
+	}
+	if err := clock.Real().Sleep(ctx, within); err != nil {
+		return err
+	}
+	if mute {
+		return errSilent
+	}
+	return nil
+}
+
+func (f *fake) gives(most int, take func(delivery)) (came int, mute bool, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.starts("pull"); err != nil {
-		return err
+		return 0, false, err
+	}
+	if slices.Contains(f.mute, f.leader) {
+		return 0, true, nil
 	}
 	for _, each := range f.copies {
-		if most == 0 {
+		if came == most {
 			break
 		}
 		if each.number < f.next || slices.Contains(f.lacks[f.leader], each.number) {
 			continue
 		}
-		f.next, most = each.number+1, most-1
+		f.next = each.number + 1
+		came++
 		f.delivered += 1 + f.jumps[each.number]
 		each.delivered = f.delivered
 		if slices.Contains(f.spoiled[f.leader], each.number) {
@@ -160,7 +183,7 @@ func (f *fake) pulls(_ context.Context, most int, take func(delivery)) error {
 		}
 		take(each.delivery)
 	}
-	return nil
+	return came, false, nil
 }
 
 func (f *fake) handsOver(_ context.Context, to string) error {
@@ -190,7 +213,10 @@ func (f *fake) ReadMailbox(_ context.Context, seq uint64) (bus.ExactReading, err
 	return got, nil
 }
 
-func (f *fake) ReadMailboxIdentity(context.Context) (stores.Identity, error) {
+func (f *fake) ReadMailboxIdentity(ctx context.Context) (stores.Identity, error) {
+	if err := clock.Real().Sleep(ctx, f.slow); err != nil {
+		return stores.Identity{}, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.at, f.starts("identity")

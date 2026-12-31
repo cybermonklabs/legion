@@ -252,7 +252,7 @@ func (c *RunnerConsumer) ReadOne(ctx context.Context) error {
 		wait = time.Until(deadline)
 	}
 	var msg *natsgo.Msg
-	if err := bus.PullOwn(ctx, c.conn, clock.Real(), c.own, 1, wait, func(next *natsgo.Msg, _ *natsgo.MsgMetadata) { msg = next }); err != nil {
+	if _, err := bus.PullOwn(ctx, c.conn, clock.Real(), c.own, 1, wait, func(next *natsgo.Msg, _ *natsgo.MsgMetadata) { msg = next }); err != nil {
 		return err
 	}
 	if msg == nil {

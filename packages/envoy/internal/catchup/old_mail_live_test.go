@@ -80,7 +80,8 @@ func TestOldMailComesFromTheReplicaThatMayReadIt(t *testing.T) {
 	h.buries(100_000)
 	newest := seqsOf(h.fills(session, 3))
 
-	other := h.run(runsAs{})
+	other := h.run(runsAs{duties: true, noOldMail: true})
+	h.comes("the replica without memory for old mail to hold the other duties", other, func() bool { return other.holds(t, "renewal") && other.holds(t, "lists") })
 	p := h.session(session).program(other)
 	for range 3 {
 		page, answered := p.asksOnce(0)

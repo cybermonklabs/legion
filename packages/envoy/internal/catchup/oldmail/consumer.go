@@ -32,7 +32,7 @@ var (
 type wire interface {
 	leads(ctx context.Context) (lead, error)
 	resets(ctx context.Context, from uint64) error
-	pulls(ctx context.Context, most int, take func(delivery)) error
+	pulls(ctx context.Context, most int, within time.Duration, take func(delivery)) error
 	handsOver(ctx context.Context, to string) error
 }
 
@@ -111,18 +111,17 @@ func (c *consumer) resets(ctx context.Context, from uint64) error {
 	return c.asks(ctx, "RESET", map[string]uint64{"seq": from}, &struct{}{})
 }
 
-func (c *consumer) pulls(ctx context.Context, most int, take func(delivery)) error {
+func (c *consumer) pulls(ctx context.Context, most int, within time.Duration, take func(delivery)) error {
 	place, err := c.places.Take(ctx, stores.Backlog)
 	if err != nil {
 		return err
 	}
 	defer place.Release()
-	came, ends := 0, c.clock.Now().Add(pullsFor)
-	err = bus.PullOwn(ctx, c.conn, c.clock, c.own, most, pullsFor, func(msg *nats.Msg, meta *nats.MsgMetadata) {
-		came++
+	ends := c.clock.Now().Add(within)
+	over, err := bus.PullOwn(ctx, c.conn, c.clock, c.own, most, within, func(msg *nats.Msg, meta *nats.MsgMetadata) {
 		take(delivery{number: meta.Sequence.Stream, delivered: meta.Sequence.Consumer, storedAt: meta.Timestamp, msg: msg})
 	})
-	if err == nil && came < most && !c.clock.Now().Before(ends) {
+	if err == nil && !over {
 		err = errSilent
 	}
 	if err != nil {

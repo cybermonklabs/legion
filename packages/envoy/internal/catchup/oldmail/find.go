@@ -1,6 +1,7 @@
 package oldmail
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -10,10 +11,11 @@ import (
 )
 
 const (
-	servers    = 3
-	leadsAfter = time.Second
-	leadPause  = 50 * time.Millisecond
-	leadWithin = 300 * time.Millisecond
+	servers     = 3
+	leadsAfter  = time.Second
+	leadPause   = 50 * time.Millisecond
+	leadWithin  = 300 * time.Millisecond
+	firstWithin = 300 * time.Millisecond
 )
 
 var errLeadStays = errors.New("oldmail: another server leads the consumer")
@@ -72,6 +74,7 @@ func (f finder) asks(ctx context.Context, server string, numbers []uint64, found
 	if len(open) == 0 {
 		return nil
 	}
+	slices.SortFunc(open, func(a, b int) int { return cmp.Compare(numbers[a], numbers[b]) })
 	before, err := f.brings(ctx, server)
 	if err != nil {
 		return err
@@ -79,10 +82,13 @@ func (f finder) asks(ctx context.Context, server string, numbers []uint64, found
 	var without []int
 	for _, i := range open {
 		first, err := f.first(ctx, numbers[i])
-		switch {
-		case err != nil:
+		if err != nil {
 			return err
-		case first == nil:
+		}
+		if first == nil {
+			break
+		}
+		switch {
 		case first.number == numbers[i] && readable(*first):
 			found[i].copied = first
 		case first.number < numbers[i] || first.delivered != 1:
@@ -140,7 +146,7 @@ func (f finder) first(ctx context.Context, number uint64) (*delivery, error) {
 		return nil, err
 	}
 	var first *delivery
-	err := f.wire.pulls(ctx, 2, func(d delivery) {
+	err := f.wire.pulls(ctx, 2, firstWithin, func(d delivery) {
 		if first == nil {
 			first = &d
 		}

@@ -290,10 +290,6 @@ func runFullReaderSameDecisions(t *testing.T, row *fixedDecisions) {
 					put(w.last)
 				}
 			}
-			full := !fixed && random.IntN(6) == 0
-			if full {
-				m.answering, scan.answering = int(HandsOut*AnswerIn.Seconds()), int(HandsOut*AnswerIn.Seconds())
-			}
 			m.Tick(now)
 			scan.tick(now)
 			work, former := m.Work(now), scan.work(now)
@@ -347,7 +343,6 @@ func runFullReaderSameDecisions(t *testing.T, row *fixedDecisions) {
 				m.LookedUp(now, lookups[session], is, text, first)
 				scan.LookedUp(now, scanLookups[session], is, text, first)
 			}
-			m.answering, scan.answering = 0, 0
 			slices.Sort(alerts)
 			slices.Sort(oldAlerts)
 			if !slices.Equal(alerts, oldAlerts) {
@@ -355,7 +350,7 @@ func runFullReaderSameDecisions(t *testing.T, row *fixedDecisions) {
 			}
 			coverage["alerts"] += len(alerts)
 			alerts, oldAlerts = nil, nil
-			if !full && fmt.Sprint(got) != fmt.Sprint(want) {
+			if fmt.Sprint(got) != fmt.Sprint(want) {
 				t.Fatalf("world %d step %d: answers\n%v\nscanned\n%v", worldIndex, step, got, want)
 			}
 			if m.held != scan.held || len(m.sessions) != len(scan.sessions) {

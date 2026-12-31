@@ -21,7 +21,6 @@ func TestPageKeepsOriginalFirstOnResend(t *testing.T) {
 	if len(pages) != 1 {
 		t.Fatalf("got %d pages, want the original page", len(pages))
 	}
-	m.Answered(len(pages[0].Texts))
 	m.Ask(now, 2, Request{SID: "two", Listed: []uint64{20}, Whole: true, Old: 21, Last: 20, Mailbox: "first"}, func(Answer[fullText]) {})
 	work = m.Work(now)
 	m.Brought(now, work, []Read[fullText]{{Session: 2, Text: fullText{Number: 20}}}, 20, 12)

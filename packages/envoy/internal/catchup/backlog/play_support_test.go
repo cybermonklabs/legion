@@ -18,7 +18,6 @@ const (
 	fullOldPage      = PageMinimum
 	fullOldHolds     = QuestionHold
 	fullOldMost      = RetryMost
-	fullOldHandsOut  = HandsOut
 	fullAnswerWithin = 2 * time.Second
 	fullQuestionIn   = 2 * time.Second
 	fullFarWaits     = FarWait
@@ -241,7 +240,6 @@ func (p *fullPlay) step() {
 	p.hear()
 	p.asksLeader()
 	p.goesUp()
-	p.mail.Answered(min(p.mail.Stats().Answering, int(fullOldHandsOut*fullPlayStep.Seconds())))
 	p.now += fullPlayStep
 }
 

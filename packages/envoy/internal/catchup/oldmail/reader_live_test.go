@@ -110,6 +110,14 @@ func (h *hub) connects(url string) *nats.Conn {
 	return conn
 }
 
+func (h *hub) consumes(url string) *consumer {
+	h.t.Helper()
+	return &consumer{
+		conn: h.connects(url), places: stores.NewPlaces(), clock: clock.Real(),
+		own: natsconn.NewOwnDeliveries(native.MailboxStream, topology.CatchupOldMailDurable, slog.New(slog.DiscardHandler), clock.Real()),
+	}
+}
+
 type liveReader struct {
 	*Reader
 	h *hub
@@ -174,6 +182,12 @@ func TestOldMailComesFromEachServerThatHasIt(t *testing.T) {
 	r.gets(reader, mail)
 	r.finds(chains.Here, reader, mail[4])
 	r.finds(chains.Nowhere, other, others[2])
+	testwait.Eventually(t, "the loss to be proven beside a number above the end", func() bool {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		read, err := r.Entries(ctx, stores.Identity{Name: mailNow}, []chains.Wanted{{Session: other, Seq: 1000}, {Session: other, Seq: others[2]}})
+		return err == nil && read[0].Found == chains.NoAnswer && read[1].Found == chains.Nowhere
+	})
 
 	h.cluster.Servers[2].Stop(t)
 	testwait.Eventually(t, "two servers to say what they have, and the third nothing", func() bool {
@@ -208,16 +222,39 @@ func TestAConsumerThatIsNotThereIsSaidUntilItIsDeclared(t *testing.T) {
 	r.gets(reader, mail)
 }
 
+func TestAServerEndsAPullWithoutACopyOnlyWhenItsTimeIsOver(t *testing.T) {
+	h := startHub(t)
+	h.declares()
+	h.holds(reader, 3)
+	c := h.consumes(h.cluster.URLs()[0])
+	for _, row := range []struct {
+		what   string
+		from   uint64
+		within time.Duration
+		want   []uint64
+	}{
+		{"a stretch that begins with the last copy", 3, pullsFor, []uint64{3}},
+		{"a stretch that begins above the last copy", 4, pullsFor, nil},
+		{"a question for a number above the last copy", 4, firstWithin, nil},
+	} {
+		require.NoError(t, c.resets(t.Context(), row.from), row.what)
+		var came []uint64
+		began := time.Now()
+		require.NoError(t, c.pulls(t.Context(), 2, row.within, func(d delivery) { came = append(came, d.number) }), row.what)
+		took := time.Since(began)
+		require.Equal(t, row.want, came, row.what)
+		require.Equal(t, row.want == nil, took >= row.within, "%s took %s of %s", row.what, took, row.within)
+	}
+}
+
 func TestTheConsumerIsResetOnlyOnceAPullIsOver(t *testing.T) {
 	h := startHub(t)
 	h.declares()
 	h.holds(reader, 3)
 	pulls := testnats.StartUnansweredRelayOn(t, h.cluster.URLs()[0], consumerCalls+"MSG.NEXT."+native.MailboxStream+"."+topology.CatchupOldMailDurable)
-	conn := h.connects(pulls.URL())
-	places := stores.NewPlaces()
-	c := &consumer{conn: conn, places: places, clock: clock.Real(), own: natsconn.NewOwnDeliveries(native.MailboxStream, topology.CatchupOldMailDurable, slog.New(slog.DiscardHandler), clock.Real())}
+	c := h.consumes(pulls.URL())
 	takes := func(ctx context.Context) (came []uint64, err error) {
-		err = c.pulls(ctx, 5, func(d delivery) { came = append(came, d.number, d.delivered) })
+		err = c.pulls(ctx, 5, pullsFor, func(d delivery) { came = append(came, d.number, d.delivered) })
 		return came, err
 	}
 	require.NoError(t, c.resets(t.Context(), 2))

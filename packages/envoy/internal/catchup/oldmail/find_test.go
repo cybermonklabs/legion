@@ -1,6 +1,7 @@
 package oldmail
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -129,6 +130,60 @@ func TestOneQuestionAsksEachServerForEachNumberThatIsStillOpen(t *testing.T) {
 		resets := slices.DeleteFunc(slices.Clone(f.calls), func(call string) bool { return !strings.HasPrefix(call, "reset") })
 		require.Equal(t, []string{"reset 2 at a", "reset 4 at a", "reset 6 at a", "reset 4 at b", "reset 6 at b", "reset 4 at c"}, resets)
 	})
+}
+
+func TestAQuestionLosesOnlyWhatAServerHasNothingFor(t *testing.T) {
+	t.Parallel()
+	numbers := func(first, last uint64) (run []uint64) {
+		for seq := last; seq >= first; seq-- {
+			run = append(run, seq)
+		}
+		return run
+	}
+	for _, row := range []struct {
+		name   string
+		plant  func(f *fake)
+		within time.Duration
+		here   []uint64
+		nobody []uint64
+		open   []uint64
+	}{
+		{"one_number_above_the_end", func(f *fake) { f.holds(reader, 150) }, 3 * time.Second, nil, numbers(1, 99), []uint64{180}},
+		{"ten_numbers_above_the_end", func(f *fake) { f.holds(reader, 150) }, 3 * time.Second, nil, numbers(1, 90), numbers(180, 189)},
+		{"the_second_server_ends_early_and_the_third_has_the_copy", func(f *fake) {
+			f.holds(reader, 50, 60)
+			f.lacks["a"], f.lacks["b"] = []uint64{50}, []uint64{50, 60}
+		}, 3 * time.Second, []uint64{50}, nil, []uint64{55}},
+		{"the_others_say_nothing_until_the_asker_goes", func(f *fake) {
+			f.holds(reader, 2, 9)
+			f.mute, f.slow = []string{"b", "c"}, 100*time.Millisecond
+		}, time.Second, []uint64{2}, nil, []uint64{4}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			testwait.Bubble(t, func(t testing.TB) {
+				f := newFake(t, 200)
+				row.plant(f)
+				r := f.runs()
+				want := map[uint64]chains.Found{}
+				var wanted []chains.Wanted
+				for found, seqs := range map[chains.Found][]uint64{chains.Here: row.here, chains.Nowhere: row.nobody, chains.NoAnswer: row.open} {
+					for _, seq := range seqs {
+						want[seq], wanted = found, append(wanted, chains.Wanted{Session: reader, Seq: seq})
+					}
+				}
+				slices.SortFunc(wanted, func(a, b chains.Wanted) int { return int(b.Seq) - int(a.Seq) })
+				ctx, cancel := context.WithTimeout(t.Context(), row.within)
+				defer cancel()
+				read, err := r.Entries(ctx, f.at, wanted)
+				require.NoError(t, err)
+				got := map[uint64]chains.Found{}
+				for i, each := range read {
+					got[wanted[i].Seq] = each.Found
+				}
+				require.Equal(t, want, got)
+			})
+		})
+	}
 }
 
 func TestTheReaderSaysOfEachNumberWhatTheServersHave(t *testing.T) {

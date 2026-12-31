@@ -103,7 +103,7 @@ The four share one module, which pins their dependency versions, and one image; 
   What a replica cannot read it never calls lost; only that reader's answer does.
 
 - The reader of old copies (`internal/catchup/oldmail`) reads through the one consumer that the topology step declares, `catchup-old-mail`, which any of the three servers can lead.
-  Two readers would move that consumer under each other, so only the replica that holds the duty `backlog` reads.
+  Two readers would move that consumer under each other, so only the replica that holds the duty `backlog` reads, and only one that has been told how much memory it may use takes that duty.
   Every other one hands a call that needs old mail on to it, by a subject that only the answering login may publish and hear and with the rights of the session's own call in it.
   The replica that reads judges the call as if the session had asked it, and sends the page to the session itself.
   Back comes one word, that it has answered or when to ask again, and never a text; without a word within 5 seconds the session hears when to ask again.
@@ -111,9 +111,13 @@ The four share one module, which pins their dependency versions, and one image; 
   It resets the consumer only while no pull of its own is open, and takes a copy only if its delivery number is one above the last, beginning with 1 after a reset.
   The first copy that does not fit ends the stretch: that one and all after it are dropped, and the next stretch begins with a reset.
   A place where five stretches in a row have ended so is read once more and taken as it comes, so that a session cannot wait there without end; what the chain does not prove is then read one by one, as everywhere.
+  A stretch that ends before the mailboxes do moves the lead to the next server by name, so that each of the three has it in turn.
   A jump in the numbers of the copies means nothing by itself, since the mailboxes end each copy after its own time.
   A server lacks a copy only by proof: it leads the consumer, the consumer is set to that number, the first delivery after that is another copy, and the server has led without a break since before the reset.
   A server whose lead has no start, or that led for only a part of that, counts as not asked.
+  So does one that has nothing from that number on. A server answers at once behind the last copy that it has, and says that it has none only when the time of the pull is over: 0.3 seconds for a number, and 2 for a stretch.
+  So a question asks each server from its lowest number up, the first answer without a copy ends that server's turn, and what it has shown before that still counts.
+  A question ends 0.3 seconds before its asker goes, so that what it has found by then still reaches the session.
   A copy is lost without a wait where all three servers have shown that; where one has not been asked it waits for ten minutes.
   A number that was told as missing is asked for once a minute at most, when its session asks for mail, and never by a heartbeat: a copy that a server brings back goes out again with the time at which it came, and one that all three lack is asked for no more.
 

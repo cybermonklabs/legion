@@ -3,8 +3,8 @@
 # must fail: TestAConsumerWithoutAWordIsSaid/a_number_has_no_answer
 --- a/packages/envoy/internal/catchup/oldmail/hold.go
 +++ b/packages/envoy/internal/catchup/oldmail/hold.go
-@@ -208,9 +208,6 @@
- 	defer context.AfterFunc(ctx, cancel)()
+@@ -214,9 +214,6 @@
+ 	}
  	h.feed.Fails()
  	found, err := h.finder.finds(asked, q.numbers)
 -	if err != nil && asked.Err() == nil {

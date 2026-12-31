@@ -89,12 +89,15 @@ func (waveClock) AfterFunc(d time.Duration, end func()) clock.Timer {
 	return clock.Real().AfterFunc(d, end)
 }
 
+const benchOldMailBytes = 2 << 30
+
 type benchWith struct {
-	calls    *fakeCalls
-	grant    *natsgrant.Permissions
-	prepare  func(*catchup.Service)
-	notReady string
-	asksEnd  bool
+	calls     *fakeCalls
+	grant     *natsgrant.Permissions
+	prepare   func(*catchup.Service)
+	notReady  string
+	asksEnd   bool
+	noOldMail bool
 }
 
 type bench struct {
@@ -141,7 +144,11 @@ func startBench(t *testing.T, with benchWith) *bench {
 	_, err = b.conn.ChanSubscribe(b.replies+".>", b.answers)
 	require.NoError(t, err)
 
-	b.service = catchup.New(catchup.Values{NATSURLs: []string{url}, TokenFile: tokenFile(t, benchToken)}, slog.New(slog.NewJSONHandler(b.logs, nil)), waveClock{b.clock})
+	settings := catchup.Values{NATSURLs: []string{url}, TokenFile: tokenFile(t, benchToken), OldMailBytes: benchOldMailBytes}
+	if with.noOldMail {
+		settings.OldMailBytes = 0
+	}
+	b.service = catchup.New(settings, slog.New(slog.NewJSONHandler(b.logs, nil)), waveClock{b.clock})
 	b.service.AnswerBy(b.calls)
 	if !with.asksEnd {
 		b.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
@@ -560,6 +567,22 @@ func TestAReplicaKeepsItsDutiesUntilItStops(t *testing.T) {
 	require.Error(t, second.ctx.Err())
 	require.Error(t, third.ctx.Err())
 	require.Empty(t, begun)
+	require.NotContains(t, b.logs.String(), "ENVOY_CATCHUP_OLD_MAIL_GIB")
+}
+
+func TestAReplicaWithoutMemoryForOldMailLeavesItToTheOthers(t *testing.T) {
+	t.Parallel()
+	begun := make(chan string, 4)
+	b := startBench(t, benchWith{noOldMail: true, prepare: func(s *catchup.Service) {
+		s.KeepDutiesBy(func(ctx context.Context, _ duties.Settings, name string, _ duties.Work) {
+			begun <- name
+			<-ctx.Done()
+		})
+	}})
+	require.ElementsMatch(t, []string{"renewal", "lists"}, []string{testwait.Receive(t, "the first duty", begun), testwait.Receive(t, "the second duty", begun)})
+	require.NoError(t, b.stop())
+	require.Empty(t, begun)
+	require.Equal(t, 1, strings.Count(b.logs.String(), "ENVOY_CATCHUP_OLD_MAIL_GIB is not set"))
 }
 
 func TestASessionCountsAsPresentUntilItsAbsenceIsKnown(t *testing.T) {

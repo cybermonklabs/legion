@@ -21,7 +21,6 @@ const (
 	markOwnersSetting = "ENVOY_MARK_OWNERS"
 
 	defaultHealthPort = 8080
-	defaultOldMailGiB = 4
 	leastOldMailGiB   = 2
 )
 
@@ -33,7 +32,7 @@ func Settings() []serviceboot.Setting {
 		{Name: markOwnersSetting, Type: "list", Default: "none", RuleText: "comma-separated owner tokens, each named once", Description: "the owners whose hosts mark each running session, as fan-out has them"},
 		{Name: healthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port from 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
 		{Name: needsHeartbeatsSetting, Type: "switch", Default: "off", RuleText: "on or off", Description: "whether a replica that has stored no presence in the last 55 seconds leaves the service's own record unwritten"},
-		{Name: oldMailMemorySetting, Type: "number", Default: strconv.Itoa(defaultOldMailGiB), RuleText: "whole number of at least " + strconv.Itoa(leastOldMailGiB), Description: "GiB of memory for the copies of old mail that the replica which reads it holds at once"},
+		{Name: oldMailMemorySetting, Type: "number", Default: "none", RuleText: "whole number of at least " + strconv.Itoa(leastOldMailGiB), Description: "GiB of memory for the copies of old mail that the replica which reads it holds at once; without it this replica reads none"},
 	}
 }
 
@@ -44,7 +43,8 @@ type Values struct {
 	HealthPort            uint16
 	RecordNeedsHeartbeats bool
 	MarkOwners            marks.Owners
-	OldMailBytes          int
+	// OldMailBytes is 0 where the replica reads no old mail.
+	OldMailBytes int
 }
 
 // ReadSettings takes the settings from environ, the process environment as os.Environ writes it. An
@@ -55,7 +55,7 @@ func ReadSettings(environ []string) (Values, error) {
 		name, value, _ := strings.Cut(entry, "=")
 		set[name] = value
 	}
-	values := Values{TokenFile: set[tokenFileSetting], HealthPort: defaultHealthPort, OldMailBytes: defaultOldMailGiB << 30}
+	values := Values{TokenFile: set[tokenFileSetting], HealthPort: defaultHealthPort}
 	entries := strings.Split(set[natsURLsSetting], ",")
 	urls, position, reason := natsurl.Check(entries)
 	if reason != "" {
