@@ -100,7 +100,9 @@ describe("a look that names this session", () => {
       if (byForce) bench.program.mail.take(REVIEWER, epoch);
       else bench.program.mail.want(REVIEWER);
       void bench.program.mail.holder(REVIEWER);
-      await bench.run(35 * MINUTE);
+      await bench.run(MINUTE);
+      expect(bench.hears()).not.toContain(HELD);
+      await bench.run(34 * MINUTE);
       expect(holdOf(bench)?.session).toBe(SESSION);
       expect(epochOf(bench)).toBeGreaterThan(epoch);
       expect(bench.hears().at(-1)).not.toStartWith(LOST);
@@ -524,7 +526,9 @@ describe("a role that the host has let go while its release waits half an hour",
     await bench.run(8);
     bench.service.store("m1");
     bench.program.mail.want(REVIEWER);
-    await bench.run(35 * MINUTE);
+    await bench.run(20 * MINUTE);
+    expect(bench.hears()).not.toContain(HELD);
+    await bench.run(15 * MINUTE);
     const heard = bench.hears();
     expect(heard).toContain(HELD);
     expect(heard.some((word) => word.startsWith("m1"))).toBe(true);
