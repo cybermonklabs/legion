@@ -20,7 +20,7 @@
 # as person-0, who pins the corpus's issues (its pinned_by, which loadgen run holds the line to),
 # so its answer is that person's pins and falls in its class.
 #
-# Format, one route per line (README.md, "Run a step"):
+# Format, one route per line (README.md, "Route mix"):
 #   <weight> <form> <identity: person|person:<login>|agent|token> GET <path template> <identity|gzip> [trees]
 # The {il_...} placeholders are the issue list's corpus (issue-list-corpus.json, which loadgen
 # seed-issue-lists writes): {il_big_project} its project of 7,558 issues, {il_keys_100} its 100 keys

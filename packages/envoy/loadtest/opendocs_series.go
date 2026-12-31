@@ -140,29 +140,6 @@ type openDocsAccessLogs []string
 func (a *openDocsAccessLogs) String() string     { return strings.Join(*a, ",") }
 func (a *openDocsAccessLogs) Set(v string) error { *a = append(*a, v); return nil }
 
-const openDocsSeriesHelp = `series.json, which open-docs-day writes too, holds:
-  kind       run, or day (of open-docs-day)
-  source     where the access lines and the memory were read
-  cadence_s  the seconds between the readings of memory and of documents
-  target     the number of documents in open-docs.json; in a day, the peak
-  measured   from and to, the window that is judged: -from and -to, by default the drive's -duration
-             after its -warmup; in a day, the time of the peak, twice
-  drive      the drive's times and number of sockets, caller_prefix (-person-prefix), and
-             lines_missing, its sockets with no access line; null in a day
-  documents  each reading: at, all (every open document) and drive (the drive's own; null in a day)
-  processes  each Dispatch process: name (its pod), first and last (its first and last good sample),
-             ended, and readings: at, working_set and limit in bytes, each null when missing, and
-             limit_text, the text of memory.max when it is not a number
-ended is restart (its restart count rose), oom_killed (a run's container restarted after the kernel
-killed it for its memory), gone (a run's pod that left, or whose good samples stop over 30 s before
-the drive's end), rollout (in a day only) or running (none of these). In a run, restart, oom_killed
-and a pod leaving come only from -snapshot-before and -snapshot-after (which cluster.sh passes);
-without both snapshots, a restarted or OOM-killed process reads running, or gone when its good
-samples stop over 30 s before the drive's end. A day infers rollout and
-running from its samples: with no rise seen in the restart count, a last working-set sample at most
-120 s before -to is running and an older one is rollout, so telemetry that was lost can read as a
-rollout. Fewer than two samples of the restart count show no rise.`
-
 func openDocsSeriesRun(args []string) error {
 	return openDocsSeriesRunWith(context.Background(), args, openDocsSeriesDeps{
 		stdout: os.Stdout, stderr: os.Stderr, loggingPace: openDocsLoggingDefaultPace,
@@ -170,7 +147,12 @@ func openDocsSeriesRun(args []string) error {
 }
 
 func openDocsSeriesRunWith(ctx context.Context, args []string, deps openDocsSeriesDeps) error {
-	fs := newCommandFlagSet("open-docs-series", flag.ExitOnError)
+	fs := flag.NewFlagSet("open-docs-series", flag.ExitOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: loadgen open-docs-series -cgroup <cgroup.jsonl> -drive <open-docs.json> "+
+			"(-project <p> -namespace <ns> -run <id> | -lines F | -access-log <process>=<file> ...) -out DIR [flags]")
+		fs.PrintDefaults()
+	}
 	cgroupPath := fs.String("cgroup", "", "the run's cgroup.jsonl, the sampler's 5 s samples of each container (required)")
 	role := fs.String("role", "dispatch", "the role of cgroup.jsonl whose containers are Dispatch's processes, one a pod")
 	drivePath := fs.String("drive", "", "the drive's report, open-docs.json (required)")
@@ -188,9 +170,7 @@ func openDocsSeriesRunWith(ctx context.Context, args []string, deps openDocsSeri
 	settle := fs.Duration("log-settle", openDocsRunLogSettle, "read Cloud Logging no sooner than this after the drive's ended")
 	apiBase := fs.String("api", "", "override Google API base URL (test servers; sends no token)")
 	outDir := fs.String("out", "", "directory to write series.json in (required)")
-	if err := parseCommandFlags(fs, args); err != nil {
-		return err
-	}
+	_ = fs.Parse(args)
 
 	cloud := *project != "" || *namespace != "" || *runID != ""
 	sources := 0

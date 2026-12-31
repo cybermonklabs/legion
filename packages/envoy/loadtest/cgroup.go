@@ -386,10 +386,13 @@ type stepFailedReason struct {
 }
 
 func runCgroupMerge(args []string) error {
-	fs := newCommandFlagSet("cgroup-merge", flag.ExitOnError)
-	if err := parseCommandFlags(fs, args); err != nil {
-		return err
+	fs := flag.NewFlagSet("cgroup-merge", flag.ExitOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: loadgen cgroup-merge <step dir> <cgroup.jsonl>")
+		fmt.Fprintln(fs.Output(), "writes <step dir>/cgroup.json from the samples in the window of <step dir>/meta.json, and fills")
+		fmt.Fprintln(fs.Output(), "the CPU fields of <step dir>/summary.json's replay block from the dispatch role's samples")
 	}
+	_ = fs.Parse(args)
 	if fs.NArg() != 2 {
 		fs.Usage()
 		return fmt.Errorf("name a step directory and a samples file")

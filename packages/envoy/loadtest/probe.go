@@ -118,12 +118,12 @@ func (p probeStep) restoreRevision(ctx context.Context, w *writer) string {
 }
 
 func runProbe(args []string) error {
-	fs := newCommandFlagSet("probe", flag.ExitOnError)
+	fs := flag.NewFlagSet("probe", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	mixFlag := fs.String("event-mix", defaultEventMix, "the step's write mix: a preset ("+eventMixPresetNames()+") or kind=weight,...; the probe writes each kind it gives a weight")
-	tokensPath := fs.String("tokens", "", "the people's agent tokens (default $LOADTEST_ROOT/"+tokensFileName+", which loadgen seed-lists writes; required with -allow-foreign, or with a -stack other than $LOADTEST_ROOT/stack.json)")
+	tokensPath := fs.String("tokens", "", "the people's agent tokens (default $LOADTEST_ROOT/"+tokensFileName+", which loadgen seed-lists writes)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}

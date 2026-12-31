@@ -759,10 +759,10 @@ func workerPool(ctx context.Context, pgURL string, workers int) (*pgxpool.Pool, 
 }
 
 func runLoopSeedWrite(args []string) error {
-	fs := newCommandFlagSet("loop-seed-write", flag.ExitOnError)
+	fs := flag.NewFlagSet("loop-seed-write", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
-	plan := fs.String("plan", "", "the plan loop-seed-plan wrote (loopseed.plan.json; required)")
+	plan := fs.String("plan", "", "the plan loop-seed-plan wrote (loopseed.plan.json)")
 	out := fs.String("out", "", "the run's record (default $LOADTEST_ROOT/loopseed.meta.json)")
 	project := fs.String("project", "LOOP", "the project key every proposal's issue is created in")
 	workers := fs.Int("workers", 8, "proposals written in parallel")

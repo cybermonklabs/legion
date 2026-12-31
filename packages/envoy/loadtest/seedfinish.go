@@ -131,9 +131,13 @@ func (f *seedFinishFlags) resolve() error {
 }
 
 func runSeedFinish(args []string) error {
-	fs := newCommandFlagSet("seed-finish", flag.ExitOnError)
+	fs := flag.NewFlagSet("seed-finish", flag.ExitOnError)
 	var f seedFinishFlags
 	f.register(fs)
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout 15m] [-url <dispatch url> -token-file <path> [-embed-timeout 8h] [-embed-progress <path>]]")
+		fs.PrintDefaults()
+	}
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}

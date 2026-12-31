@@ -296,49 +296,14 @@ func readJSONFile(path string, v any) error {
 	return nil
 }
 
-const restartReportHelp = `Reads relay-frames.csv, restart.json and backlog.json, and prints the report and writes it as
-restart-report.json. "The start" is the start of the listener that stayed up.
-  listener_down_s                    the kill to the start
-  starts, first_start_to_restart_ms  the start attempts, and the first of them to the start
-  restart_to_first_answer_ms         the start to the listener's first answer
-  backlog_ms_after_restart           the start to the last backlog frame that each session received,
-                                     over the sessions that received one; it does not show that all
-                                     of the backlog arrived
-  backlog_ms_after_first_answer_max  the same max from the first answer
-  sessions_with_backlog, backlog_frames, backlog_frames_per_session_median
-                                     how much backlog was received
-  backlog_published, backlog_publish_errors
-                                     published and publish_errors of backlog.json
-  backlog_envelopes_received_once, _received_more_than_once, _missing, _missing_ids
-                                     the event-id occurrences retained in backlog.json's id range
-                                     after deduplicating by (session, stream sequence): one, more
-                                     than one, none, and the first 20 missing ids; these are not
-                                     distinct-session counts for arbitrary input files
-  frames                             every input frame, including duplicate copies
-  duplicate_counts, duplicates       repeated (session, stream sequence) copies: their counts and
-                                     listed frames, capped at 500 except that all shown_twice copies
-                                     stay; copies are excluded from the backlog counts
-A session's backlog is each frame it received that was stored from the kill to the first answer, or
-stored before the kill and received after it (in flight at the kill). A duplicate is not counted in
-it. The verdict of a duplicate says what the plugin does with it:
-  ledger_dedupe         the session had answered the earlier copy done and the frame has a dedupe
-                        identity, so the plugin's ledger drops it
-  unwritten_redelivery  the earlier copy was not answered done, so the plugin had not written it: the
-                        transcript holds the frame once
-  shown_twice           the earlier copy was answered done and the frame has no dedupe identity, so
-                        the session would be shown it again
-A shown_twice frame makes the command exit 1. Missing envelopes and failed publishes do not.`
-
 func runRestartReport(args []string) error {
-	fs := newCommandFlagSet("restart-report", flag.ExitOnError)
-	run := fs.String("run", "", "the run directory (relay-frames.csv, restart.json, backlog.json; required)")
+	fs := flag.NewFlagSet("restart-report", flag.ExitOnError)
+	run := fs.String("run", "", "the run directory (relay-frames.csv, restart.json, backlog.json)")
 	framesPath := fs.String("frames", "", "relay-frames.csv path (default <run>/relay-frames.csv)")
 	restartPath := fs.String("restart", "", "restart.json path (default <run>/restart.json)")
 	backlogPath := fs.String("backlog", "", "backlog.json path (default <run>/backlog.json)")
 	out := fs.String("out", "", "where to write the report (default <run>/restart-report.json)")
-	if err := parseCommandFlags(fs, args); err != nil {
-		return err
-	}
+	_ = fs.Parse(args)
 	if *run == "" {
 		return errors.New("-run is required: the directory restart-step.sh wrote")
 	}

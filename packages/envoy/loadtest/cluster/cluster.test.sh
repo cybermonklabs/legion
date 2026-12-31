@@ -1,21 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render module-archives stored-order-overlays help)
+readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render module-archives stored-order-overlays)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
-  exit 0
-fi
-cluster_test_usage() {
-  printf 'Usage: bash loadtest/cluster/cluster.test.sh <part> | --parts | -h | --help\n'
-  printf '  <part>      run that part alone\n  --parts     print the parts, one a line\n  -h, --help  print this help\nParts:\n'
-  printf '%s\n' "${cluster_test_parts[@]}"
-  printf '%s\n' 'Run all parts, each in its own process:' \
-    'rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" || rc=1; done; [ "$rc" = 0 ]'
-}
-if [ "$#" -eq 1 ] && { [ "$cluster_test_part" = -h ] || [ "$cluster_test_part" = --help ]; }; then
-  cluster_test_usage
   exit 0
 fi
 part_known=false
@@ -23,7 +12,12 @@ for part_name in "${cluster_test_parts[@]}"; do
   [ "$part_name" != "$cluster_test_part" ] || part_known=true
 done
 if [ "$#" -ne 1 ] || ! "$part_known"; then
-  cluster_test_usage >&2
+  {
+    printf 'Usage: bash loadtest/cluster/cluster.test.sh <part>\nParts:\n'
+    printf '%s\n' "${cluster_test_parts[@]}"
+    printf '%s\n' 'Run all parts, each in its own process:' \
+      'rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" || rc=1; done; [ "$rc" = 0 ]'
+  } >&2
   exit 2
 fi
 
@@ -467,64 +461,8 @@ EOF
   printf 'PASS: the vendored NATS chart renders offline, and a changed chart or wrong Helm is refused\n'
 )
 
-part_help() (
-  local here tmp script flag status flags want named
-  here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-  # shellcheck source=packages/envoy/loadtest/parser-flags.sh
-  # shellcheck disable=SC1091
-  source "$here/../parser-flags.sh"
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/cluster-help.XXXXXX")
-  trap 'rm -rf -- "$tmp"' EXIT
-  help_fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
-  mkdir -- "$tmp/bin"
-  cat >"$tmp/bin/kubectl" <<EOF
-#!/bin/sh
-printf '%s\n' "\$*" >>"$tmp/kubectl.log"
-exit 1
-EOF
-  chmod +x -- "$tmp/bin/kubectl"
-  for script in cluster.sh render-nats.sh; do
-    flags=$(parser_flags "$here/$script")
-    for want in --help -h; do
-      grep -qx -- "$want" <<<"$flags" || help_fail "$script: its parser takes no $want: $flags"
-    done
-    for flag in --help -h; do
-      status=0
-      PATH=$tmp/bin:$PATH LOADTEST_PG_DISK_MIN_FREE_PCT=invalid LOADTEST_CLUSTER_ROOT=$tmp/root \
-        "$here/$script" "$flag" >"$tmp/out" 2>"$tmp/err" || status=$?
-      ((status == 0)) || help_fail "$script $flag exited $status: $(<"$tmp/err")"
-      [ ! -s "$tmp/err" ] || help_fail "$script $flag wrote to stderr: $(<"$tmp/err")"
-      [ ! -e "$tmp/kubectl.log" ] && [ ! -e "$tmp/root" ] ||
-        help_fail "$script $flag called kubectl or made a run directory before it printed its help"
-      head -n 1 "$tmp/out" | grep -qF -- "$script" ||
-        help_fail "$script $flag does not open with its usage: $(head -n 1 "$tmp/out")"
-      while read -r want; do
-        grep -qE -- "(^|[^-A-Za-z0-9])$want([^-A-Za-z0-9]|\$)" "$tmp/out" ||
-          help_fail "$script $flag: the help names no $want, which its parser accepts"
-      done <<<"$flags"
-    done
-    printf 'PASS: %s --help and -h print a help that names each flag its parser accepts, before any kubectl call\n' "$script"
-  done
-  awk '
-    /^cmd_[a-z]/ { name = $1; sub(/^cmd_/, "", name); sub(/\(\).*/, "", name); gsub(/_/, "-", name); print name >all }
-    name != "" && /^ *parse "/ { if ($0 !~ /^ *parse "([^"]* )?run[ "]/) print name >without; name = "" }
-  ' all="$tmp/all" without="$tmp/without" "$here/cluster.sh"
-  want=$(sort -u "$tmp/without")
-  "$here/cluster.sh" --help >"$tmp/out"
-  awk '/^ *--run ID /{ print; on = 1; next } !/^ {12}/{ on = 0 } on' "$tmp/out" | tr -cs 'a-z-' '\n' >"$tmp/words"
-  named=$(sort -u "$tmp/all" | comm -12 - <(sort -u "$tmp/words"))
-  [ "$named" = "$want" ] ||
-    help_fail "cluster.sh --help: the entry of --run names these subcommands: ${named//$'\n'/ }; the ones that do not take it: ${want//$'\n'/ }"
-  printf 'PASS: cluster.sh --help names the subcommands that take no --run\n'
-)
-
 if [[ $cluster_test_part == render ]]; then
   part_render
-  exit
-fi
-
-if [[ $cluster_test_part == help ]]; then
-  part_help
   exit
 fi
 

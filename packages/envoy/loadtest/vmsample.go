@@ -365,16 +365,20 @@ func runVMSample(args []string) error {
 }
 
 func sampleVMs(ctx context.Context, args []string) error {
-	fs := newCommandFlagSet("vm-sample", flag.ExitOnError)
+	fs := flag.NewFlagSet("vm-sample", flag.ExitOnError)
 	out := fs.String("out", "", "the cgroup.jsonl to append every sample to (required)")
 	var targets vmTargets
 	fs.Var(&targets, "vm", "a sampled VM, <user@host:role[=cgroup dir][,role...]>; repeatable. A role with no directory is read at "+vmCgroupRoot+"/<role>, and the machine's own series takes the role "+vmMachineRolePrefix+"<host>")
 	sshCmd := fs.String("ssh", "ssh", "the command that opens a shell on a VM, its arguments separated by spaces")
 	interval := fs.Duration("interval", 5*time.Second, "how often each VM prints a reading")
 	until := fs.Duration("until", 0, "stop this long after the start; 0 samples until a signal")
-	if err := parseCommandFlags(fs, args); err != nil {
-		return err
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: loadgen vm-sample -out <cgroup.jsonl> -vm <user@host:role[=cgroup dir][,role...]>... [-ssh ssh] [-interval 5s] [-until 0]")
+		fmt.Fprintln(fs.Output(), "Holds one ssh per VM running vm/sample.sh and appends every reading as a cgroup.jsonl line,")
+		fmt.Fprintln(fs.Output(), "the file loadgen cgroup-merge reads. It stops on SIGINT or SIGTERM, and at -until.")
+		fs.PrintDefaults()
 	}
+	_ = fs.Parse(args)
 	sshFields := strings.Fields(*sshCmd)
 	switch {
 	case fs.NArg() > 0:
