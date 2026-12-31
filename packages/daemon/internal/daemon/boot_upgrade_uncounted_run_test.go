@@ -52,6 +52,14 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 
 	r.boot()
 
+	testwait.Eventually(t, "the real relaunch to end the imported review run before the startup check", func() bool {
+		return len(textRows(t, pool, `select record->>'id' from step_starts
+			where issue = $1 and task = $2 and kind = 'step' and (attempt).place = $3
+			and (attempt).starts = 0 and run = 'ended' and record->>'id' = $4`,
+			r.key, r.left.task, r.left.place, want)) == 1
+	})
+	t.Log("the imported count-0 run ended before the startup assertions")
+
 	var mark string
 	testwait.Eventually(t, "the boot's first task roster pass to mark its end", func() bool {
 		var boot int64
