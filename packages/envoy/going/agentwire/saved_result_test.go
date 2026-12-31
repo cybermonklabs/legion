@@ -53,12 +53,12 @@ func TestASavedResultBodyReadsBackAsTheAnswerItSaved(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			arguments := json.RawMessage(`{"path":"/api/v2/issues?project=DEMO","limit":250,"offset":0}`)
-			body, err := SavedResultBody("dispatch_get", arguments, 7, 1, row.status, []byte(row.answer), row.cut)
+			body, err := SavedResultBody("dispatch", arguments, 7, 1, row.status, []byte(row.answer), row.cut)
 			if err != nil {
 				t.Fatal(err)
 			}
 			got, err := ReadWholeResult(body, nil)
-			if err != nil || got.Tool != "dispatch_get" || string(got.Arguments) != string(arguments) || got.Call != 1 || got.Status != row.status ||
+			if err != nil || got.Tool != "dispatch" || string(got.Arguments) != string(arguments) || got.Call != 1 || got.Status != row.status ||
 				got.Cut != row.cut || string(got.Body) != row.answer {
 				t.Fatalf("read back %+v (%q), %v", got, got.Body, err)
 			}

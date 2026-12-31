@@ -179,7 +179,6 @@ go_library(
         "going_question.go",
         "going_read_sources.go",
         "going_read_type.go",
-        "going_reads.go",
         "going_routes.go",
         "going_run_sources.go",
         "going_run_stream.go",

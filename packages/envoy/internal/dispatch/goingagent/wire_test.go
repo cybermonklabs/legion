@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 type event struct {
@@ -23,8 +26,8 @@ type event struct {
 
 func (e event) String() string {
 	switch {
-	case e.call != nil && e.call.Read != "":
-		return "read " + e.call.Read
+	case e.call != nil && readOf(*e.call) != "":
+		return "read " + readOf(*e.call)
 	case e.call != nil && e.call.Row != nil:
 		return fmt.Sprintf("write row %d", e.call.Row.Row)
 	case e.call != nil:
@@ -41,6 +44,24 @@ func (e event) String() string {
 		return "end " + e.end.State + " " + e.end.Reason
 	}
 	return "nothing"
+}
+
+func readOf(request agentwire.CallRequest) string {
+	if request.Tool != agentwire.ToolDispatch || request.Row != nil {
+		return ""
+	}
+	call, err := goingapi.ParseCall(request.Arguments)
+	if err != nil || call.Method != http.MethodGet {
+		return ""
+	}
+	query := url.Values{}
+	for key, value := range call.Query {
+		query.Set(key, value)
+	}
+	if len(query) == 0 {
+		return call.Path
+	}
+	return call.Path + "?" + query.Encode()
 }
 
 type fakeWire struct {

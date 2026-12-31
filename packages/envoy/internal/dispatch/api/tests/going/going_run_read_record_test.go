@@ -25,13 +25,13 @@ func workerRead(t *testing.T, w testserver.CommandWitness, says, words string, s
 	var steps []agentwire.StepRequest
 	var answers []string
 	for at, read := range paths {
-		arguments := apitest.CommandJSON(t, map[string]string{"path": read})
+		arguments := apitest.ReadCall(t, read)
 		answer, err := client.Call(ctx, agentwire.CallRequest{Run: lease.Run, LeaseToken: lease.LeaseToken, Step: at + 1, Call: 1,
-			Kind: agentwire.KindRoute, Tool: "dispatch_get", Arguments: arguments})
+			Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: arguments})
 		if err != nil || answer.Status != http.StatusOK {
 			t.Fatalf("the worker reads %s: HTTP %d %s, %v", read, answer.Status, answer.Body, err)
 		}
-		body, err := agentwire.SavedResultBody("dispatch_get", arguments, at+1, 1, answer.Status, answer.Body, answer.Cut)
+		body, err := agentwire.SavedResultBody(agentwire.ToolDispatch, arguments, at+1, 1, answer.Status, answer.Body, answer.Cut)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,7 +110,7 @@ func TestAWorkerThatWritesWhatOnlyTheServerWritesGetsNothingFromIt(t *testing.T)
 	path := workerReplied(t, w, "what did the worker read", words,
 		agentwire.StepRequest{Kind: agentwire.StepModel, Note: "Noted what was read", Body: apitest.CommandJSON(t, fields(map[string]any{}))},
 		agentwire.StepRequest{Kind: agentwire.StepTool, Note: "Read " + public, Body: apitest.CommandJSON(t, fields(map[string]any{
-			"call":   map[string]any{"tool": "dispatch_read", "arguments": map[string]string{"path": "/api/v2/issues/" + public}},
+			"call":   map[string]any{"tool": agentwire.ToolDispatch, "arguments": map[string]string{"method": http.MethodGet, "path": "/api/v2/issues/" + public}},
 			"result": "step 2, call 1: status 200\nnothing"}))})
 	var held int
 	if err := w.Db.Pool.QueryRow(ctx, `select count(*) from going_run_steps where run_id = $1::uuid and body ?| array['made_from', 'mentioned', 'read']`,
@@ -185,13 +185,13 @@ func TestASecondWorkerOfARunKeepsWhatTheFirstOneRead(t *testing.T) {
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "what is the vault work", Line: "do"})
 	id := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
 	client, lease := testserver.E4Lease(t, w.Server, id)
-	arguments := apitest.CommandJSON(t, map[string]string{"path": "/api/v2/issues/" + private})
+	arguments := apitest.ReadCall(t, "/api/v2/issues/"+private)
 	answer, err := client.Call(ctx, agentwire.CallRequest{Run: id, LeaseToken: lease.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindRoute,
-		Tool: "dispatch_get", Arguments: arguments})
+		Tool: agentwire.ToolDispatch, Arguments: arguments})
 	if err != nil || !strings.Contains(string(answer.Body), title) {
 		t.Fatalf("control: the first worker reads %s as HTTP %d %s, %v; want %q", private, answer.Status, answer.Body, err, title)
 	}
-	body, err := agentwire.SavedResultBody("dispatch_get", arguments, 1, 1, answer.Status, answer.Body, answer.Cut)
+	body, err := agentwire.SavedResultBody(agentwire.ToolDispatch, arguments, 1, 1, answer.Status, answer.Body, answer.Cut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,8 +243,8 @@ func TestAWorkersReadIsNotAnsweredWhenItsRecordCannotBeKept(t *testing.T) {
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "what is the ferry work", Line: "do"})
 	id := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
 	client, lease := testserver.E4Lease(t, w.Server, id)
-	call := agentwire.CallRequest{Run: id, LeaseToken: lease.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindRoute, Tool: "dispatch_get",
-		Arguments: apitest.CommandJSON(t, map[string]string{"path": "/api/v2/issues/" + issue})}
+	call := agentwire.CallRequest{Run: id, LeaseToken: lease.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch,
+		Arguments: apitest.ReadCall(t, "/api/v2/issues/"+issue)}
 	if answer, err := client.Call(ctx, call); err != nil || answer.Status != http.StatusOK {
 		t.Fatalf("control: the worker reads %s as HTTP %d, %v", issue, answer.Status, err)
 	}

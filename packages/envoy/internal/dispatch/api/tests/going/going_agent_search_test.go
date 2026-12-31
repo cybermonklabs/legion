@@ -94,7 +94,7 @@ func TestAServerWithNoWebSearchSaysSoAndKeepsWorking(t *testing.T) {
 				t.Errorf("the refusal said %q, want that this server has no web search", refusal.Message)
 			}
 			answer, err := rig.client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: token, Step: 1, Call: 2,
-				Kind: agentwire.KindRoute, Tool: agentwire.ReadTool, Arguments: apitest.CommandJSON(t, map[string]string{"path": "/api/v2/me"})})
+				Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: apitest.ReadCall(t, "/api/v2/me")})
 			if err != nil || answer.Status != http.StatusOK {
 				t.Fatalf("a read after the search = %+v, %v; want the run to keep working", answer, err)
 			}

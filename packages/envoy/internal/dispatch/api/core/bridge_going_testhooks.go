@@ -188,8 +188,6 @@ const GoingReplyFrameForTest = GoingReplyFrame
 
 var GoingRequestBodyForTest = GoingRequestBody
 
-type GoingRosterForTest = goingRoster
-
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
@@ -238,8 +236,6 @@ func NewGoingSourceForTest(f GoingSourceFieldsForTest) *goingSource {
 	return &goingSource{id: f.Id, kind: f.Kind}
 }
 
-const QuestionReadToolForTest = questionReadTool
-
 const SourceAskForTest = sourceAsk
 
 const SourceCommentForTest = sourceComment
@@ -285,8 +281,6 @@ type PlanHolderFieldsForTest struct {
 	Judged Judgement
 	Err    error
 }
-
-var AgentListenerReadPathForTest = (*AgentListener).readPath
 
 func AgentListenerSlotsForTest(v *AgentListener) chan struct{} { return v.Slots }
 

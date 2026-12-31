@@ -3,7 +3,6 @@
 package going_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -139,13 +138,13 @@ func TestAgentSocketTakesOverARunWhoseSavedReadFoundNothing(t *testing.T) {
 		t.Fatalf("claim = %+v, %v", claim, err)
 	}
 	for number, key := range []string{"FERRY-1", "UTF-8"} {
-		arguments := json.RawMessage(`{"path":"/api/v2/issues/` + key + `"}`)
+		arguments := apitest.ReadCall(t, "/api/v2/issues/"+key)
 		read, err := client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: claim.Run.LeaseToken, Step: number + 1, Call: 1,
-			Kind: agentwire.KindRoute, Tool: core.QuestionReadToolForTest, Arguments: arguments})
+			Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: arguments})
 		if want := map[string]int{"FERRY-1": http.StatusOK, "UTF-8": http.StatusNotFound}[key]; err != nil || read.Status != want {
 			t.Fatalf("read %s = status %d, %v; want %d", key, read.Status, err, want)
 		}
-		body, err := agentwire.SavedResultBody(core.QuestionReadToolForTest, arguments, number+1, 1, read.Status, read.Body, read.Cut)
+		body, err := agentwire.SavedResultBody(agentwire.ToolDispatch, arguments, number+1, 1, read.Status, read.Body, read.Cut)
 		if err != nil {
 			t.Fatal(err)
 		}
