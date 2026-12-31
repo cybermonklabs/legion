@@ -4,6 +4,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const contextEndLine = "dispatch: test hook: a request's context ended while its handler ran"
