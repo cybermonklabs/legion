@@ -1,5 +1,5 @@
 {
-  "inbox": 763644,
+  "inbox": 763634,
   "answers": 20000,
   "unsent-edits": 20252,
   "replies": 20000,
@@ -10,16 +10,16 @@
   "agent-artifact": 104900,
   "machines": 24052,
   "machine": 34340,
-  "issue": 871653,
+  "issue": 871825,
   "priorities": 304001,
   "priority": 317335,
   "project": 192801,
-  "project-document": 399865,
+  "project-document": 399966,
   "machine-login": 20000,
-  "settings": 113686,
+  "settings": 111361,
   "delivery": 20000,
   "person": 22485,
   "not-found": 20000,
-  "entry": 1657784,
+  "entry": 1661931,
   "other": 7392855
 }
