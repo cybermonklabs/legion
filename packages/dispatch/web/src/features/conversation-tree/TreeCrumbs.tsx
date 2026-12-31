@@ -1,8 +1,14 @@
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
+import { TruncatedText } from "../../components/TruncatedText";
 import { TREE_WORDS } from "./tree-words";
 import { type Crumb, crumbLine } from "./tree-zoom";
+
+const WORDS =
+  "dispatch-inline-link block max-w-[14rem] py-1 underline any-pointer-coarse:min-w-[min(32px,2rem)] any-pointer-coarse:text-center";
+
+const STEP = "flex items-baseline gap-1 any-pointer-coarse:min-w-[calc(min(32px,2rem)+0.625rem)]";
 
 function Step({
   crumb,
@@ -14,7 +20,7 @@ function Step({
   readonly shrinks: boolean;
 }): ReactNode {
   return (
-    <span className={`flex items-baseline gap-1 ${shrinks ? "min-w-0" : "shrink-0"}`}>
+    <span className={`${STEP} ${shrinks ? "min-w-0" : "shrink-0"}`}>
       <TextButton
         data-tree-crumb={crumb.id ?? ""}
         onClick={() => onZoom(crumb.id)}
@@ -23,9 +29,7 @@ function Step({
         tone="inherit"
         wrap
       >
-        <span className="dispatch-inline-link block max-w-[14rem] truncate py-1 underline">
-          {crumb.words}
-        </span>
+        <TruncatedText className={WORDS}>{crumb.words}</TruncatedText>
       </TextButton>
       <span aria-hidden>›</span>
     </span>
@@ -55,7 +59,7 @@ export function TreeCrumbs({
     <PaletteScope name="page">
       <nav
         aria-label={TREE_WORDS.crumbs}
-        className={`flex min-w-0 items-baseline gap-x-1 text-xs text-page-quiet ${opened ? "mb-1 flex-wrap any-pointer-coarse:gap-y-4" : "-mt-1 overflow-hidden py-1 whitespace-nowrap"}`}
+        className={`-mt-1 flex min-w-0 items-baseline gap-x-1 py-1 text-xs text-page-quiet any-pointer-coarse:pt-2 any-pointer-coarse:pb-4 xl:any-pointer-coarse:pt-3 ${opened ? "flex-wrap any-pointer-coarse:gap-y-4 xl:any-pointer-coarse:gap-y-6" : "overflow-hidden whitespace-nowrap"}`}
         data-tree-crumbs=""
         ref={nav}
       >
@@ -63,7 +67,7 @@ export function TreeCrumbs({
           <Step crumb={crumb} key={crumb.id ?? ""} onZoom={onZoom} shrinks={crumb.id !== null} />
         ))}
         {between.length === 0 ? null : (
-          <span className="flex shrink-0 items-baseline gap-1 any-pointer-coarse:pl-1">
+          <span className={`${STEP} shrink-0`}>
             <TextButton
               aria-label={TREE_WORDS.crumbsBetween(between.length)}
               data-tree-crumbs-between=""
@@ -77,7 +81,7 @@ export function TreeCrumbs({
               tone="inherit"
               wrap
             >
-              <span className="dispatch-inline-link block py-1 underline">…</span>
+              <span className={WORDS}>…</span>
             </TextButton>
             <span aria-hidden>›</span>
           </span>

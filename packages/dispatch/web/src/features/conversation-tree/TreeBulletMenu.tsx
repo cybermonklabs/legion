@@ -58,7 +58,7 @@ export function TreeBulletMenu({
     return () => document.removeEventListener("pointerdown", pressed, true);
   }, [onClose]);
   return createPortal(
-    // biome-ignore lint/plugin/native-control: the bullet menu's own popup frame; the design Menu gives the focus back to the post's row as it closes, which shuts the empty row that "Write beside it" has just opened
+    // biome-ignore lint/plugin/native-control: the bullet menu's own popup frame, which keeps the keys of a menu; the design popup takes no menu role
     <div
       aria-label={`${TREE_WORDS.menu.label}: ${head}`}
       className={`${pageMenu} ${pagePaperBg} absolute z-(--layer-popup) mt-0 flex max-w-[20rem] flex-col border`}
@@ -85,7 +85,7 @@ export function TreeBulletMenu({
         {head}
       </p>
       {items.map((item) => (
-        // biome-ignore lint/plugin/native-control: an item of this menu's own frame, with its key beside its words; the design's item stands only in the design Menu
+        // biome-ignore lint/plugin/native-control: a menu item with its key beside its words; the design Button takes only a string child
         <button
           className={ITEM}
           data-tree-menu-act={item.act}

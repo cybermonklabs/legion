@@ -39,7 +39,6 @@ export function DismissControl({
   return (
     <ThreadLine thread={thread}>
       {(line) => (
-        // biome-ignore lint/plugin/native-control: in a card's head it is as high as the controls beside it, 28 px with a mouse and 36 px by touch, and no button of the package changes its height with the pointer; a row draws the same button
         <button
           aria-disabled={press["aria-disabled"]}
           aria-label={`${label}: ${line ?? ""}`}
