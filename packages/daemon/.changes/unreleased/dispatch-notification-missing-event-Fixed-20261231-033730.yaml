@@ -1,0 +1,5 @@
+kind: Fixed
+body: The daemon now acknowledges a notification when Dispatch has no matching event and that is the only error. It logs one warning with the issue and event ID and stops retrying that notification.
+time: 2026-12-31T03:37:30.451748272Z
+custom:
+    Issue: dispatch-notification-missing-event
