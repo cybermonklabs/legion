@@ -41,7 +41,7 @@ A repeat after a lost answer is that replay too, never `409 KEY_COMMITTED`.
 A repeat of a `POST /api/v1/definitions` that stored its definition answers with that definition as it stands now.
 A repeat of an upload answers from what the upload made where the first answer was lost, was over 1 MiB or was ended by a delete.
 
-`POST /api/v1/issues/{key}/status-change` keeps a recovery point too.
+A status change with `include_children` or `unlink_children` keeps a recovery point too, on `PATCH /api/v2/issues/{key}` and on `POST /api/v1/issues/{key}/status-change`.
 A repeat of a finished call answers its `200` from what its steps stored, each issue as its step's write answered it.
 A repeat that takes the key of a call that stopped runs only the steps that the point does not hold.
 

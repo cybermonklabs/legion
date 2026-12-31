@@ -93,7 +93,9 @@ function natsServerStamp(): string[] {
   const helper = path.join(root, "packages/envoy/scripts/nats-server-stamp.sh");
   const result = Bun.spawnSync([helper], { stdout: "pipe", stderr: "pipe" });
   if (result.exitCode !== 0)
-    throw new Error(`cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`);
+    throw new Error(
+      `cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`
+    );
   return result.stdout.toString().trim().split("\n");
 }
 
@@ -694,7 +696,7 @@ printf '%s\n' '${captureMultipart.trimEnd()}' >"$R/consolidation.md"
 run_dispatch artifact --issue "$x" --name consolidation.md --path "$R/consolidation.md" --summary 'Capture consolidation'
 alternate=$(openssl rand -hex 16)
 printf 'Authorization: Bearer %s\n' "$alternate" |
-  curl -sS -H @- --json '{"priority":0}' -X PATCH "$proxy_url/api/v1/issues/$x" -o /dev/null
+  curl -sS -H @- --json '{"priority":0}' -X PATCH "$proxy_url/api/v2/issues/$x" -o /dev/null
 if printf '%s\n' "$(<"$S/dispatch-token")" "$alternate" | grep -Fq -f - "$R/dispatch-writes.jsonl"; then
   fail "the writes log contains a bearer value"
 fi
@@ -897,7 +899,7 @@ test.skipIf(skip)(
       expect(typeof inlineId).toBe("string");
       expect(writes).toEqual([
         expect.objectContaining({
-          path: issue,
+          path: `/api/v2/issues/${x}`,
           method: "PATCH",
           status: 403,
           code: "OAUTH_SCOPE_REQUIRED",
@@ -955,7 +957,7 @@ test.skipIf(skip)(
           },
         }),
         expect.objectContaining({
-          path: issue,
+          path: `/api/v2/issues/${x}`,
           method: "PATCH",
           status: 401,
           code: "UNAUTHORIZED",

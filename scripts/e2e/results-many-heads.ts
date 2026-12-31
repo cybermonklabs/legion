@@ -619,7 +619,7 @@ async function seed(stack: Stack): Promise<void> {
     "Ten open pull requests in three repositories",
     "Merged pull requests only",
   ]) {
-    const issue = await asPerson("POST", "/api/v1/issues", {
+    const issue = await asPerson("POST", "/api/v2/issues", {
       force: true,
       project,
       spec: `${title}.\n\n:::requirement{#r1}\nThe default results read compares every head.\n:::\n`,
@@ -640,7 +640,7 @@ async function seed(stack: Stack): Promise<void> {
     });
     await publishRoleHolders(base, agentToken, issue, { tester: session });
   }
-  await asPerson("PATCH", issuePath(key), {
+  await asPerson("PATCH", `/api/v2/issues/${key}`, {
     external_links: pulls
       .filter((pull) => pull.repo !== own)
       .map((pull) => ({ url: `https://github.com/${pull.repo}/pull/${pull.number}` })),
@@ -886,9 +886,7 @@ function loadRead(cellDir: string, record: ReadRecord): LoadedRead {
     if (!answer.complete || answer.status !== 200) continue;
     try {
       bodies.set(answer.exchange, readFileSync(join(cellDir, answer.body_file), "utf8"));
-    } catch {
-      continue;
-    }
+    } catch {}
   }
   const stdout = readFileSync(join(cellDir, record.stdout_file), "utf8");
   return {
@@ -1054,8 +1052,7 @@ async function runReads(
     access: access.filter(
       (line) =>
         !answers.some(
-          (answer) =>
-            answer.exchange === line.exchange && belongs.has(answer.logical_read ?? "")
+          (answer) => answer.exchange === line.exchange && belongs.has(answer.logical_read ?? "")
         )
     ),
     answers: answers.filter((answer) => !belongs.has(answer.logical_read ?? "")),
