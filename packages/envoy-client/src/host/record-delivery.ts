@@ -107,6 +107,8 @@ function isUnavailable(answer: { readonly kind: string }): answer is Unavailable
   return answer.kind === "unavailable";
 }
 
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name;
+
 export const STORE_RETRY_MS = 250;
 const RETRY_PAUSE_MAX_MS = 30_000;
 
@@ -357,7 +359,7 @@ export function createDeliveryCoordinator(
       const retryRow = async (reason: string) => {
         admit();
         await until(awaitRetry(reason, rowTries));
-        rowTries += 1;
+        if (!takesOut("recovered-pause-grows")) rowTries += 1;
         check();
       };
       const ask = async <Answer extends { readonly kind: string }>(
