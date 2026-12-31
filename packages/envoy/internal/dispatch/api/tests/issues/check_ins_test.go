@@ -954,8 +954,8 @@ func TestAnUnprovenTokenListsNoUnsubscribeRequestOfAProjectItCannotSee(t *testin
 	request := func(own core.OwnerForTest, topic string) string {
 		t.Helper()
 		at = at.Add(time.Minute)
-		return events.EnvelopeEventID(testserver.SeedUnsubscribeEvent(t, f.Database, own, "subscription.removed", user, map[string]any{
-			"session_id": apitest.AnswersSession, "by": user, "topics": []string{topic},
+		return events.EnvelopeEventID(testserver.SeedUnsubscribeEvent(t, f.Database, own, "subscription.removed", user, model.SubscriptionRemovedEventPayload{
+			SessionID: apitest.AnswersSession, By: user, Topics: []string{topic},
 		}, at).ID)
 	}
 	hiddenIssue := request(core.IssueOwnerForTest(f.Issue), contracts.LegacyDispatchIssueSubject(f.Issue, ">"))
