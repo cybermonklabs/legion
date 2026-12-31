@@ -1007,7 +1007,7 @@ var RowSecurityClasses = RowSecurityList{
 	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to", ClosedLater: "a later release has each write of an event store its recipients there, and has the answers of an agent read them"},
 	"event_recipients_catch_up":            {Class: RowSecurityNone},
 	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. The write adds its own event, and no request reads one", Requests: true},
-	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the error that quotes it", Requests: true},
+	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the kind of its failure", Requests: true},
 	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository"},
 	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person"},
 	"github_repository_generations":        {Class: RowSecurityServer, Holds: "a repository"},

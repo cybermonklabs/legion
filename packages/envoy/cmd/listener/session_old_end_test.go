@@ -466,7 +466,7 @@ func TestARegistrationWhoseCreateIsInFlightTellsAtOnceOnlyALossThatNoNoticeTells
 				t.Fatalf("read the registration: %v", err)
 			}
 			answer := listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{StreamID: streamID, Gap: new(true)}}
-			rig.deps.tellExpiry(testwait.Context(t), rig.deps.clk().Now().Add(time.Minute), body, front+1, &answer, rig.harness.config.logger)
+			rig.deps.tellExpiry(testwait.Context(t), rig.deps.clk().Now().Add(time.Minute), body, sessionDeliveryOutcome{streamFirst: front + 1}, &answer, rig.harness.config.logger)
 			if answer.Delivery.GapKey != nil || *answer.Delivery.Gap != row.want {
 				t.Fatalf("the answer says gap %t under the key %+v; want gap %t and no key", *answer.Delivery.Gap, answer.Delivery.GapKey, row.want)
 			}
