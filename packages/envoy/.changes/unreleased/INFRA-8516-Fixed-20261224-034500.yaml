@@ -139,6 +139,9 @@ body: |-
   consumer. A process that takes its own lease back, with its old subscription still shown by NATS,
   counts no move. A listener without the lease also forgets each session that ended, and writes the
   relay log records owed for it.
+  Where a stop runs out of time, the listener now logs "session relay lines, acknowledgements or
+  role receipts still out at shutdown" in place of "session relay lines still being written at
+  shutdown".
 time: 2026-12-24T03:45:00Z
 custom:
   Issue: INFRA-8516
