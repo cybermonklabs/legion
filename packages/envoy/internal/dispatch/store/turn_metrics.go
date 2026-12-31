@@ -36,7 +36,7 @@ func (p *Pool) RegisterTurnMetrics(registry *metrics.Registry) {
 	}
 	served := &turnMetrics{
 		waits: registry.NewFixedHistogram("envoy_dispatch_owner_turn_wait_seconds",
-			"The time from a write's start to its turn, or to the end of its wait, by writer and outcome.",
+			"The time from a write's start to its turn, or to the end of its wait, without the load of an edit's document, by writer and outcome.",
 			metrics.LimitBuckets, writers,
 			metrics.Label{Name: "outcome", Values: []string{turnGranted, turnExpired, turnFull, turnFailed}}),
 		held: registry.NewFixedHistogram("envoy_dispatch_owner_turn_held_seconds",

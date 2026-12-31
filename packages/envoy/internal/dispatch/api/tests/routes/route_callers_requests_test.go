@@ -26,12 +26,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type callerRequest func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt
@@ -132,7 +135,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 					send.target += "/reversal"
 				} else {
 					send.target += "/plan-review"
-					send.body = api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+					send.body = apiMoveGoing.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
 						Rows: []goingplan.Tick{{Row: 0, Tick: new(true)}}}
 				}
 				return send
@@ -189,6 +192,23 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				return func(t *testing.T) callerBuilt {
 					built := made(t)
 					w.reopenPrivacyPreparation(t, built.target.project)
+					return built
+				}
+			}
+		}
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		name := http.MethodPost + " " + version + "/broadcasts"
+		if build, ok := requests[name]; ok {
+			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+				made := build(t, w, m)
+				testcleanup.Add(t, func() {
+					apitest.SeedExec(t, w.database, "take back the mark that the session pairs are filled", `delete from session_projects_filled`)
+				})
+				return func(t *testing.T) callerBuilt {
+					w.tour.Project(t)
+					built := made(t)
+					w.placeSession(t, apitest.TourRecipient, built.target.project)
 					return built
 				}
 			}
@@ -405,7 +425,7 @@ func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*t
 			f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
 			answer := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
 			return callerSend{method: mount.method, target: f.Path + "/workflow/waits/" + wait + "/acknowledgement",
-				body: api.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
+				body: legion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
 		}
 		ask := f.Open(t)
 		opened := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened")
