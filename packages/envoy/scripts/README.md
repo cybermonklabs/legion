@@ -39,7 +39,7 @@ One server process at a time runs two kinds of pass:
 
 - A short pass reads only the documents with a block text written after the last short pass began, less 13 hours (`document_block_versions.texts_written_at`).
   A past text is shortened once its version is 12 hours old, and the 13th hour covers a write that was still open when that pass began.
-  The next one is due six hours after the last one began, or went on after a restart.
+  The next one is due six hours after the last one began, or went on after a restart, and an hour after the last one ended at the earliest, so that the pass over the whole table gets its turn.
 
 - A pass over the whole table is due about seven days after the last one.
   It finds the past texts that no short pass is told of, such as those that an earlier release wrote, tries skipped versions and texts again, and lets a due short pass go first between two batches.
@@ -64,6 +64,9 @@ The pass goes past what it cannot shorten, and names the document (`skipped_docu
   Its line is an error and holds the server's own error: recover that version from a backup.
 
 - A text whose update ran out of time, because another transaction held its row, stays whole alone, and the line names its block (`skipped_block`).
+
+The pass does not go past a row of `document_block_texts` whose stored text is damaged on the disk.
+It stops there and logs `dispatch: block text compaction failed` with the server's error each minute, and no text after that row is shortened until you recover the row from a backup.
 
 ### Roll back to the earlier schema
 

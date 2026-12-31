@@ -1729,6 +1729,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A save waits only for the update of a batch, which stays under a second and checks the key to `artifact_versions` itself, since no statement limit bounds a commit that waits for it; a batch of one version has five seconds to rebuild that version, since no smaller batch could shorten its texts.
   The pass goes past a version that it cannot rebuild, for want of time or because its stored form is damaged, and past a single text whose row another transaction holds; each stays whole, and every other error stops the pass at its place until the next try.
   The whole-table pass gives way to a due short pass between two batches, so its length does not delay a text that just became past.
+  After a short pass ends, the next waits an hour at least, so the whole-table pass goes on where each short pass takes six hours or longer.
   `document_block_text_compaction` holds the pause, when each kind of pass is due and the place of each unfinished pass, which each batch writes in its own fenced transaction, so another process goes on where one stopped.
   The place of the six-hourly pass is a document.
   The next such pass counts from the time when this one first began, so it reads again each document that changed behind that place.

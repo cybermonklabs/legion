@@ -69,12 +69,8 @@ func TestBlockTextCompactionLoopStartsPausedResumesAndRepeats(t *testing.T) {
 	if count := compactionMarks(t, database); count != 0 {
 		t.Fatalf("the paused loop shortened %d texts", count)
 	}
-	var leased bool
-	if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks
-		where locktype = 'advisory' and granted and objsubid = 2 and classid = $1::int::oid and objid = hashtext($2)::oid
-			and database = (select oid from pg_database where datname = current_database()))`,
-		duty.LeaseNamespace, BlockTextCompactionLease).Scan(&leased); err != nil || leased {
-		t.Fatalf("the paused loop holds its lease and a connection of the lease pool: %v, %v", leased, err)
+	if compactionLeased(t, database) {
+		t.Fatal("the paused loop holds its lease and a connection of the lease pool")
 	}
 	for range 2 {
 		c.Set(armed[0])
@@ -300,6 +296,18 @@ func makeWholeAgain(t *testing.T, database *store.Store, document, value string)
 	t.Helper()
 	compactionExec(t, database, `update document_block_text_store set kept_text = $2
 		where artifact_id = $1 and block_id = 'block-0001' and version = 1`, document, value)
+}
+
+func compactionLeased(t *testing.T, database *store.Store) bool {
+	t.Helper()
+	var leased bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_locks
+		where locktype = 'advisory' and granted and objsubid = 2 and classid = $1::int::oid and objid = hashtext($2)::oid
+			and database = (select oid from pg_database where datname = current_database()))`,
+		duty.LeaseNamespace, BlockTextCompactionLease).Scan(&leased); err != nil {
+		t.Fatal(err)
+	}
+	return leased
 }
 
 func unpauseCompaction(t *testing.T, database *store.Store) {
@@ -594,5 +602,77 @@ func TestAShortPassThatIsDueRunsBeforeTheWholeTablePassIsDone(t *testing.T) {
 	loop.until("the rest of the whole-table pass", func() bool { return isShortened(t, database, large, "block-0300") })
 	if isShortened(t, database, large, "block-0001") {
 		t.Error("the whole-table pass lost its place to the short pass")
+	}
+}
+
+func TestAWholeTablePassEndsWhileEachShortPassTakesLongerThanItsPeriod(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	documents, value := compactionDocuments(t, database, 2)
+	for _, document := range documents {
+		fillCompactionBatches(t, database, document, value)
+		compactionExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 3, 'A third text.', '[]')`, document)
+	}
+	unpauseCompaction(t, database)
+	logs, logger := testLogger(slog.LevelInfo)
+	c := clocktest.New(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	run := blockTextCompactionRun{service: &Service{store: database, logger: logger}, clock: c, pacing: steppedPacing, retry: time.Minute}
+	finished := func(pass string) int {
+		return strings.Count(linesHolding(logs.String(), "block text compaction pass finished"), "pass=\""+pass+"\"")
+	}
+	duty.ExclusiveFenced(t.Context(), logger, excerptLeases(t, database), BlockTextCompactionLease, time.Time{}, 0, func(ctx context.Context) {
+		run.step(ctx)
+		if run.whole == nil {
+			t.Fatal("the first batch ended the whole-table pass")
+		}
+		c.Advance(6 * time.Hour)
+		for range 30 {
+			wait, _ := run.step(ctx)
+			if finished("whole table") == 1 {
+				return
+			}
+			if run.changed != nil {
+				wait = 3 * time.Hour
+			}
+			c.Advance(wait)
+		}
+	})
+	if short := finished("changed documents"); finished("whole table") != 1 || short == 0 {
+		t.Fatalf("%d short passes of over six hours each ended, and the whole-table pass %d times, want it to end between them:\n%s",
+			short, finished("whole table"), logs.String())
+	}
+}
+
+func TestAPauseThatABatchFindsGivesTheLeaseBack(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	blockTextCompactionDocument(t, database, 1)
+	unpauseCompaction(t, database)
+	operator, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = operator.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := operator.Exec(t.Context(), `lock table document_block_text_compaction in exclusive mode;
+		update document_block_text_compaction set paused = true`); err != nil {
+		t.Fatal(err)
+	}
+	loop := startCompactionLoop(t, database)
+	storetest.WaitForLockWaiters(t, operator, 1)
+	if err := operator.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	armed := loop.c.AwaitArmed(t, "the paused block-text loop", 1)
+	if compactionLeased(t, database) {
+		t.Error("the loop keeps its lease for the wait after a batch that found the pause")
+	}
+	if count := compactionMarks(t, database); count != 0 {
+		t.Errorf("the paused batch shortened %d texts", count)
+	}
+	unpauseCompaction(t, database)
+	loop.c.Set(armed[0])
+	loop.untilFinished(1)
+	if count := compactionMarks(t, database); count != 1 {
+		t.Errorf("the resumed loop shortened %d texts, want 1", count)
 	}
 }
