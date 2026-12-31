@@ -628,6 +628,27 @@ try {
         });
       }
       if (previousServer) {
+        // The ask of the next case, which the case after the upgrade edits again.
+        let shownThenDropped: { id: string; key: string; attachments: string } | undefined;
+        await check(
+          "on the previous server, the candidate CLI rewords an ask the previous CLI opened with a reference and a picture, first with wording that shows the picture and the reference address mid-question, then with wording that shows neither, and the reference footer and picture paragraph stay at each step",
+          async () => {
+            const { key, id, route, target, picture } = await openPictured(
+              "Show the attached picture in the wording, then reword past it"
+            );
+            const attachments = `\n\nRef: ${target}\n\n${picture("north-buoy")}`;
+            shownThenDropped = { id, key, attachments };
+            const shown = `Is ${picture("north-buoy")} the buoy that ${target} marks?`;
+            const stored: string[] = [];
+            for (const [index, wording] of [shown, afterWording].entries()) {
+              const changed = join(work, `${key}-reword-${index}.md`);
+              await Bun.write(changed, wording);
+              await good(candidate, "edit-ask", "--ask", id, "--question-file", changed);
+              stored.push((await api("GET", route)).ask.question);
+            }
+            assert.deepEqual(stored, [`${shown}${attachments}`, `${afterWording}${attachments}`]);
+          }
+        );
         await check(
           "on the previous server, the candidate CLI puts a closing fence before the reference and the pictures when the wording ends inside a fenced code block, in a question-only edit of an ask the previous CLI opened and in an ask with a reference, and each ask keeps both through the server upgrade and a later question-only edit",
           async () => {
@@ -724,12 +745,31 @@ try {
             }
           }
         );
+        await check(
+          "after the server upgrade, the ask the candidate CLI reworded past the picture its wording showed keeps its reference and picture through a question-only edit",
+          async () => {
+            assert.ok(shownThenDropped, "UNKNOWN: the case before the upgrade left no ask");
+            const { id, key, attachments } = shownThenDropped;
+            const listed = (await api("GET", "/api/v2")).items as { path: string }[];
+            assert.ok(
+              listed.some((item) => item.path === "/api/v2/asks/{id}/preflight"),
+              "the server was not upgraded"
+            );
+            const changed = join(work, `${key}-upgraded.md`);
+            await Bun.write(changed, beforeWording);
+            await good(candidate, "edit-ask", "--ask", id, "--question-file", changed);
+            assert.equal(
+              (await api("GET", `/api/v1/asks/${id}`)).ask.question,
+              `${beforeWording}${attachments}`
+            );
+          }
+        );
       }
     } finally {
       await stack.stop();
     }
   }
-  assert.equal(count, 25, "UNKNOWN: some rollout cases did not run");
+  assert.equal(count, 27, "UNKNOWN: some rollout cases did not run");
   assert.deepEqual(failures, []);
 } finally {
   await rm(work, { recursive: true, force: true });

@@ -1565,6 +1565,23 @@ describe("asks check their pictures before any upload", () => {
       },
     ]);
   });
+
+  test("a question-only edit carries the stored reference footer and picture paragraph whole when the new wording shows the same addresses", async () => {
+    // An older server keeps only the question it stores: a picture left out of the paragraph
+    // because the wording shows it would be lost at the next edit that does not show it.
+    const server = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`);
+    const question = `Is ${NORTH_LINE} still the route that ${OLD_REF} names?`;
+
+    await run("dispatch_edit_ask", { ask: ASK_ID, question }, server.fetchImpl);
+
+    expect(server.requests).toEqual([`GET ${ASK_READ}`, `PATCH ${ASK_WRITE}`]);
+    expect(server.patched).toMatchObject([
+      {
+        question: `${question}\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`,
+        authored_question: question,
+      },
+    ]);
+  });
 });
 
 // The closing fence the CLI writes before what Dispatch adds after an ask's wording is the one the
