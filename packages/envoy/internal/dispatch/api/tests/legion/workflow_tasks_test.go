@@ -1258,7 +1258,7 @@ func TestContinuedWorktreeLaunchRetainsRecordedPlacementAfterCheckoutMismatch(t 
 	run := uuid.NewSHA1(namespace, []byte(issue+"/1/default/step/2/1"))
 	step := apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue)))
 	rig.WriteStep(t, rig.Issue, run.String(), step)
-	commits := testserver.StepWriteOf(rig.Issue, run.String(), map[string]any{"start_commit": want.Revision})
+	commits := rig.ProvenStepWriteOf(t, rig.Issue, run.String(), map[string]any{"start_commit": want.Revision})
 	apitest.WantStatus(t, "record the legacy checkout", rig.Send(t,
 		rig.StepRoute(t, testserver.TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set"}), commits, ""), http.StatusOK)
 	worker := rig.Worker(t, "session-continued-worker")
