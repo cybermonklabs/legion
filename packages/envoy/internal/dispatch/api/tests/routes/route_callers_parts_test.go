@@ -1472,15 +1472,16 @@ func compareCallerPart(t *testing.T) {
 	run := &callerRun{want: want, held: map[callerRow]bool{},
 		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}}
 	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
-	var reads *callerWorld
-	if part.reads {
-		reads = newCallerReads(t, part.server, service, iap, callerQuiet)
-	}
+	reads := map[bool]*callerWorld{}
 	sent := map[callerMounted]bool{}
 	for _, mount := range part.sends(mounts) {
 		sent[callerMounted{part.server, mount.Name()}] = true
+		person := mount.needsPerson()
+		if part.reads && reads[person] == nil {
+			reads[person] = newCallerReads(t, part.server, service, iap, callerQuiet)
+		}
 		t.Run(mount.Name(), func(t *testing.T) {
-			world := reads
+			world := reads[person]
 			if world == nil {
 				world = newCallerWrites(t, part.server, service, iap, callerQuiet)
 			}

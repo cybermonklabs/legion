@@ -520,10 +520,12 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 // mounts no caller is answered below 400 on must be the ones callerUnadmitted names.
 //
 // Each part (compareCallerPart) sends its own mounts, in the table's order. The reads of a part
-// share a world. Each write has a world of its own: what a write leaves behind, such as a session's
-// tie to a person, its place in a project or a project's fence, decides what the callers of another
-// mount are answered, and a route that comes or goes gives the others new neighbours. Each pass is
-// then a subtest of the part:
+// share a world, and those that need a person share another: a session sends them under a token for
+// every project, which places it in each, and what the session holds is then hidden from the
+// callers who do not see them all. Each write has a world of its own: what a write leaves behind,
+// such as a session's tie to a person, its place in a project or a project's fence, decides what
+// the callers of another mount are answered, and a route that comes or goes gives the others new
+// neighbours. Each pass is then a subtest of the part:
 //
 //   - (a) Each answer's status, code, WWW-Authenticate, Connection and Cache-Control, whether it
 //     names the request's Idempotency-Key back and whether it names a personal token's expiry
@@ -544,7 +546,7 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 // and judges only the mounts no caller is answered below 400 on, which must be callerUnadmitted's
 // for it to write the table. The table records the checkout's commit and the command; its answers
 // are the base's only when the checkout's product code is. A capture has worlds of its own, which
-// are not the parts': one of the reads for each server setting, and one of each write.
+// are not the parts': two of the reads for each server setting, and one of each write.
 func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 	began := time.Now()
@@ -558,13 +560,13 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
 	t.Run("worlds", func(t *testing.T) {
 		for _, server := range callerServers {
-			var reads []callerMount
+			reads := map[bool][]callerMount{}
 			for _, mount := range mounts {
 				if !server.sends(mount) {
 					continue
 				}
 				if mount.method == http.MethodGet {
-					reads = append(reads, mount)
+					reads[mount.needsPerson()] = append(reads[mount.needsPerson()], mount)
 					continue
 				}
 				t.Run(mount.Name()+", "+server.String(), func(t *testing.T) {
@@ -573,18 +575,17 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
 				})
 			}
-			if len(reads) == 0 {
-				continue
+			for person, reads := range reads {
+				t.Run(fmt.Sprintf("reads that need a person: %t, %s", person, server), func(t *testing.T) {
+					t.Parallel()
+					world := newCallerReads(t, server, service, iap, callerQuiet)
+					for _, mount := range reads {
+						t.Run(mount.Name(), func(t *testing.T) {
+							run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
+						})
+					}
+				})
 			}
-			t.Run("reads, "+server.String(), func(t *testing.T) {
-				t.Parallel()
-				world := newCallerReads(t, server, service, iap, callerQuiet)
-				for _, mount := range reads {
-					t.Run(mount.Name(), func(t *testing.T) {
-						run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
-					})
-				}
-			})
 		}
 	})
 	if t.Failed() {
