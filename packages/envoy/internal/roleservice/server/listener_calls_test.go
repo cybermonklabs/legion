@@ -556,7 +556,7 @@ func TestAListenerNamesADaemonByItsOwnProjectAlone(t *testing.T) {
 	}
 }
 
-func TestAListenerHearsNoChainInItsInboxForRoleCalls(t *testing.T) {
+func TestAListenerOfEveryProjectAloneHearsWhoFollowedASession(t *testing.T) {
 	t.Parallel()
 	s := startGranted(t, served(), served())
 	role := rolelease.Role{Project: "CORE", Name: "reviewer"}
@@ -565,23 +565,38 @@ func TestAListenerHearsNoChainInItsInboxForRoleCalls(t *testing.T) {
 	s.session(t, "ses_before", named("CORE")).takes(t, role)
 	require.Equal(t, native.RoleClaimResultHeld, s.session(t, "ses_after", named("CORE")).claim(t, role, soft, "ses_before").Result)
 	require.True(t, s.linked(t, "ses_after", "ses_before"), "no chain to read")
-	request, err := native.EncodeRoleChainRequest(native.RoleChainRequest{Kind: "chain", Session: "ses_after"})
+	hub, edge := s.listener(t, hubListener), s.listener(t, edgeListener, "ACME")
+	ask := native.RoleChainRequest{Kind: "chain", Session: "ses_after"}
+	request, err := native.EncodeRoleChainRequest(ask)
 	require.NoError(t, err)
-	for asked, through := range []speaker{s.listener(t, hubListener), s.listener(t, edgeListener, "ACME")} {
-		subject, err := native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(through.identity))
-		require.NoError(t, err)
-		heard, err := through.conn.SubscribeSync(through.replies + ".chain")
-		require.NoError(t, err)
-		require.NoError(t, through.conn.PublishRequest(subject, through.replies+".chain", request))
-		testwait.Until(t, "the service to turn the question away", func() (string, bool) {
-			logs := s.logs.String()
-			return logs, strings.Count(logs, "role call not answered") == asked+1
-		})
-		require.NoError(t, through.conn.Flush())
-		pending, _, err := heard.Pending()
-		require.NoError(t, err)
-		require.Zero(t, pending, "%s reads the chain of a session of another project", through.identity)
-	}
+
+	subject, err := native.RoleChainSubject(native.RoleChainCallerListener, hub.identity)
+	require.NoError(t, err)
+	chain, err := native.DecodeRoleChainAnswer(s.askOn(t, hub.conn, subject, nil, request), ask)
+	require.NoError(t, err)
+	require.Equal(t, native.RoleChainOutcomePage, chain.Outcome, "%+v", chain)
+	require.Len(t, chain.Rows, 1)
+	require.Equal(t, "ses_before", chain.Rows[0].Predecessor)
+
+	require.NoError(t, edge.conn.Flush())
+	subject, err = native.RoleChainSubject(native.RoleChainCallerListener, edge.identity)
+	require.NoError(t, err)
+	heard, err := s.admin.SubscribeSync(edge.replies + ".>")
+	require.NoError(t, err)
+	refused := make(chan error, 1)
+	edge.conn.SetErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { refused <- err })
+	require.NoError(t, edge.conn.PublishRequest(subject, edge.replies+".chain", request))
+	require.ErrorIs(t, testwait.Receive(t, "NATS to refuse the edge its question", refused), nats.ErrPermissionViolation)
+
+	require.NoError(t, s.admin.PublishRequest(subject, edge.replies+".chain", request))
+	testwait.Until(t, "the service to turn the question away", func() (string, bool) {
+		logs := s.logs.String()
+		return logs, strings.Count(logs, "role call not answered") == 1
+	})
+	require.NoError(t, s.admin.Flush())
+	pending, _, err := heard.Pending()
+	require.NoError(t, err)
+	require.Zero(t, pending, "a listener of some projects reads the chain of a session of another project")
 }
 
 func TestAHolderEndsItsRoleOfAPrivateProjectWithoutNamingTheProject(t *testing.T) {

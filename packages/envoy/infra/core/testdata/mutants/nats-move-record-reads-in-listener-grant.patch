@@ -16,6 +16,6 @@
  	grant.Publish = append(grant.Publish, Presence()...)
  	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 -	grant.Publish = append(grant.Publish, TransferReads()...)
- 	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
+ 	grant.Publish = append(grant.Publish, successorsRead(machineID)...)
  	grant.Publish = append(grant.Publish, RolesTogether)
  	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")

@@ -126,7 +126,7 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		{"a-listeners-calls-to-the-role-service", []string{
 			"envoy.roles.v1.send.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.claim.listener.example-dispatch." + dispatchListenerContext,
 			"envoy.roles.v1.release.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.read.listener.example-dispatch." + dispatchListenerContext,
-			"envoy.roles.v1.holders.listener.example-dispatch." + dispatchListenerContext,
+			"envoy.roles.v1.holders.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.successors.listener.example-dispatch",
 		}, false, true},
 		{"the-mail-of-a-role-that-a-session-of-a-listener-holds", []string{
 			"envoy.roles.v1.catchup.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.receipt.listener.example-dispatch." + dispatchListenerContext,

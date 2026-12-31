@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -129,6 +130,9 @@ func chainCall() call {
 		verb: chainVerb, scopeless: true,
 		from: func(subject, reply string) (native.RoleServiceCaller, bool) {
 			kind, identity, ok := native.ParseRoleChainSubject(subject)
+			if ok && kind == native.RoleChainCallerListener {
+				return listenerOfEveryProject(identity, reply)
+			}
 			inbox, err := native.RoleChainReplyPrefix(kind, identity)
 			return native.RoleServiceCaller{Kind: kind, Identity: identity}, ok && err == nil &&
 				kind != native.RoleChainCallerListener && strings.HasPrefix(reply, inbox+"."+native.RoleReplyToken+".")
@@ -148,6 +152,16 @@ func chainCall() call {
 			return native.EncodeRoleChainAnswer(native.RoleChainAnswer{Outcome: native.RoleChainOutcomeUnavailable, RetryAfterMs: ms}, native.RoleChainRequest{})
 		},
 	}
+}
+
+func listenerOfEveryProject(identity, reply string) (native.RoleServiceCaller, bool) {
+	caller := native.RoleServiceCaller{Kind: native.RoleCallerListener, Identity: identity}
+	scope, err := natsgrant.RoleListenerScope(identity, true, nil)
+	if err != nil {
+		return caller, false
+	}
+	caller.ContextID, err = native.ListenerContextID(identity, scope)
+	return caller, err == nil && native.ValidRoleServiceReply(reply, caller)
 }
 
 var errPassed = errors.New("a listener does not make this call for such a caller")
