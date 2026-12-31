@@ -120,6 +120,9 @@ func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
 }
 
 func (s mergeBotSight) hidesDeparture(reason string, batchHidden bool) bool {
+	if reason == mergebot.LeftOwnFailure && !batchHidden && s.missesProject {
+		return true
+	}
 	switch reason {
 	case mergebot.LeftOwnFailure, mergebot.LeftConflict, mergebot.LeftLayerBelow:
 		return false
