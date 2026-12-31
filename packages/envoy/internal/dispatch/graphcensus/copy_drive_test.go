@@ -33,6 +33,10 @@ func copiedFrameDrives(t *testing.T) []StoreDrive {
 			run = olderPodRun(t, database, model.Actor{Kind: "user", ID: "alice"}, "",
 				"CopiedFramePrivateQuestion", "CopiedFramePrivateAnswer")
 			giveRunItsNode(t, database, run)
+			// The control of Drive's check: the same reading finds the answer while the frame still holds it.
+			if frames := readCopiedFrames(t, database, run); frames != (copiedFrames{All: 1, Canonical: 1, HoldAnswer: 1}) {
+				t.Fatalf("before the copy the run's frames read %+v, want one canonical frame that holds the private answer", frames)
+			}
 			if _, err := database.Pool.Exec(ctx, `insert into session_titles (session_id, title, titled_at)
 				values ('copied-frame-session', 'A titled session of the copied frames', now())`); err != nil {
 				t.Fatal(err)
@@ -60,22 +64,38 @@ func copiedFrameDrives(t *testing.T) []StoreDrive {
 			if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
 				t.Fatalf("loadgen copy exited %d; it wrote:\n%s", code, process.Output)
 			}
-			var canonical bool
-			if err := database.Pool.QueryRow(ctx, `select count(*) = 1 and bool_and(t.to_id =
-				jsonb_build_object('sequence', e.sequence, 'name', e.name, 'data', e.data)::text)
-				and bool_and(e.data::text not like '%CopiedFramePrivateAnswer%')
-				from graph_tuples t join going_events e on e.request_id::text = t.from_id
-				and e.sequence = (t.to_id::jsonb->>'sequence')::integer
-				where t.from_kind = 'interaction' and t.from_id = $1 and t.kind = 'frame' and t.to_kind = 'value'`,
-				run).Scan(&canonical); err != nil {
+			if frames := readCopiedFrames(t, database, run); frames != (copiedFrames{All: 1, Canonical: 1}) {
+				t.Fatalf("after the copy the run's frames read %+v, want one canonical frame without the private answer", frames)
+			}
+			// The copy leaves the stream out, so the frame has no row to be compared with.
+			var requests, events int
+			if err := database.Pool.QueryRow(ctx, `select (select count(*) from going_requests), (select count(*) from going_events)`).Scan(&requests, &events); err != nil {
 				t.Fatal(err)
 			}
-			if !canonical {
-				t.Fatal("the copied frame differs from its scrubbed stream row")
+			if requests != 0 || events != 0 {
+				t.Fatalf("the copy holds %d rows of going_requests and %d of going_events, want none", requests, events)
 			}
 		},
 		Counts: map[StoredKind][]string{},
 	}}
+}
+
+type copiedFrames struct {
+	All, Canonical, HoldAnswer int
+}
+
+// readCopiedFrames reads every frame of the run that graph_tuples holds, a retracted one too, since its text would leave with the copy as well.
+func readCopiedFrames(t *testing.T, database *store.Store, run string) (frames copiedFrames) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `select count(*),
+		count(*) filter (where to_id = jsonb_build_object('sequence', 1, 'name', 'text', 'data', to_id::jsonb->'data')::text
+			and to_id::jsonb->>'data' <> ''),
+		count(*) filter (where to_id like '%CopiedFramePrivateAnswer%')
+		from graph_tuples where from_kind = 'interaction' and from_id = $1 and kind = 'frame' and to_kind = 'value'`,
+		run).Scan(&frames.All, &frames.Canonical, &frames.HoldAnswer); err != nil {
+		t.Fatalf("read the frames of run %s: %v", run, err)
+	}
+	return frames
 }
 
 func copiedFrameDatabase(t *testing.T) *store.Store {

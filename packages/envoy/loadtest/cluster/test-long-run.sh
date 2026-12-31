@@ -547,9 +547,11 @@ history_phase() {
   runner_wait() { echo 0; }
   prewindow_probe_records() { echo '[]'; }
   replay_phase_stop_pods() { jq -c '{cutoff: "2026-12-22T10:00:00Z", rooms_stopped_at: "2026-12-22T10:00:01Z", pods: .}' "$RUN_DIR/pods.json"; }
-  OPT=([background-multiple]=10 [phase-duration]=1m [embed-pending]=2000) PHASE_EMBED_FLOOR=1000 PREWINDOW_EXIT="" REPLAY_CREDENTIAL_FLAGS=()
+  echo '{}' >"$RUN_DIR/mix.json"
+  OPT=([mix]=$RUN_DIR/mix.json [background-multiple]=10 [phase-duration]=1m [embed-pending]=2000) PHASE_EMBED_FLOOR=1000 PREWINDOW_EXIT="" REPLAY_CREDENTIAL_FLAGS=()
   replay_prewindow shape mix.json peak
-  jq -e '(.pods | length) == 450 and .cutoff == "2026-12-22T10:00:00Z" and .multiple == 10 and .receipt_probes == []' "$history_step/$PREWINDOW_FILE"
+  jq -e --arg sha "$(sha256_of "$RUN_DIR/mix.json")" '(.pods | length) == 450 and .cutoff == "2026-12-22T10:00:00Z" and .multiple == 10 and .receipt_probes == [] and
+    .mix == {file: "mix.json", sha256: $sha}' "$history_step/$PREWINDOW_FILE"
 }
 
 history_lost_pods() {
