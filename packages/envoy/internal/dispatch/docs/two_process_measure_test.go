@@ -233,7 +233,7 @@ func TestARepairMeasuredBeforeAnotherProcessesEditCountsAsAChange(t *testing.T) 
 	repair(4, 4, false)
 	repair(4, 5, true)
 	state := service.lockState(room)
-	state.shadow = &roomShadow{doc: crdt.New(), cursor: cursor, othersMeasured: 3}
+	state.shadow = &roomShadow{doc: documentOf(t, "First.\n"), cursor: cursor, othersMeasured: 3}
 	service.unlockState(room, state)
 	repair(3, 4, true)
 	repair(3, 3, false)
