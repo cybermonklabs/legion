@@ -663,7 +663,8 @@ func TestTaskTesterFailureReturnsTheInputWhosePullHoldsTheFailedCheck(t *testing
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "left", "role": "implementer", "merges": false},
 		map[string]any{"id": "right", "role": "implementer", "merges": false},
-		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}})
+		map[string]any{"id": "join", "role": "joiner", "merges": false, "needs": []string{"left", "right"}},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}, "needs": []string{"join"}})
 	const leftPull, rightPull = apitest.SettlementPull, apitest.SettlementPull + 1
 	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, rightPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
 	apitest.SeedExec(t, f.Database, "give each input's pull its own branch", `
@@ -687,6 +688,10 @@ func TestTaskTesterFailureReturnsTheInputWhosePullHoldsTheFailedCheck(t *testing
 			PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: pull}})
 		inputs[task] = input
 	}
+	joined := f.Take(t, "join", f.Team)
+	joiner := f.Worker(t, "session-joiner")
+	f.ReportFor(t, joined, f.ConfirmRevision(t, joined, joiner, apitest.TaskWorkflowHead), joiner,
+		report.Facts{Summary: "Joined both inputs", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	test := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-tester")
 	binding := f.ConfirmRevision(t, test, tester, apitest.TaskWorkflowHead)
@@ -723,10 +728,11 @@ func TestTaskTesterFailureReturnsTheInputWhosePullHoldsTheFailedCheck(t *testing
 // them, and the report needs no failed_tasks. Control: trace a failure only to a pull request of
 // exactly one input, and the report is refused for want of failed_tasks.
 func TestTaskTesterFailureOnASharedPullFailsEachInputOnIt(t *testing.T) {
-	f := testserver.NewTaskSettlementFixture(t,
+	f := testserver.NewTaskSettlementFixture(t)
+	f.SetPlan(t,
 		map[string]any{"id": "left", "role": "implementer", "merges": false},
 		map[string]any{"id": "right", "role": "implementer", "merges": false},
-		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}})
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}, "pull_request": apitest.SettlementPull})
 	producer := f.Worker(t, "session-implementer")
 	inputs := map[string]string{}
 	for _, task := range []string{"left", "right"} {
@@ -754,10 +760,11 @@ func TestTaskTesterFailureOnASharedPullFailsEachInputOnIt(t *testing.T) {
 // refuse the waiting report, fail every input on the untraced failure, or tell the architect at
 // each failure, and the test fails.
 func TestTaskTesterReportWithUntracedChecksMustNameItsFailedTasks(t *testing.T) {
-	f := testserver.NewTaskSettlementFixture(t,
+	f := testserver.NewTaskSettlementFixture(t)
+	f.SetPlan(t,
 		map[string]any{"id": "left", "role": "implementer", "merges": false},
 		map[string]any{"id": "right", "role": "implementer", "merges": false},
-		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}})
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}, "pull_request": apitest.SettlementPull})
 	producer := f.Worker(t, "session-implementer")
 	inputs := map[string]string{}
 	for task, pull := range map[string]int{"left": apitest.SettlementPull + 1, "right": apitest.SettlementPull + 2} {
@@ -1016,11 +1023,16 @@ func testerAttemptView(t *testing.T, f testserver.TaskSettlementFixture, attempt
 // unmerged input c and gives no commit. Dispatch records one defect for each merged input, whose own
 // protected merge stays on main, and returns c alone to its implementer.
 func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *testing.T) {
-	f := testserver.NewTaskSettlementFixture(t,
+	f := testserver.NewTaskSettlementFixture(t)
+	// The tester is bound to c's pull request, whose head repository Dispatch reads before the plan binds it.
+	f.ServeTaskPullIdentity(apitest.SettlementRepo, apitest.SettlementPull+2)
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull+2, strings.Repeat("c", 40), "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull+2)
+	f.SetPlan(t,
 		map[string]any{"id": "a", "role": "implementer", "merges": false},
 		map[string]any{"id": "b", "role": "implementer", "merges": false},
 		map[string]any{"id": "c", "role": "implementer", "merges": false},
-		map[string]any{"id": "test", "role": "tester", "attests": []string{"a", "b", "c"}})
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"a", "b", "c"}, "pull_request": apitest.SettlementPull + 2})
 	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
 	architect := registerTaskArchitect(t, f)
@@ -1094,10 +1106,11 @@ func TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged(t *tes
 // one defect of K and tells the architect; K does not return, the tester's pass of F stands, and F's
 // own merge task completes its protected merge.
 func TestTaskTesterFailureOfAnOutsideMergeLeavesItAndTheTestedWorkMerges(t *testing.T) {
-	f := testserver.NewTaskSettlementFixture(t,
+	f := testserver.NewTaskSettlementFixture(t)
+	f.SetPlan(t,
 		map[string]any{"id": "k", "role": "implementer", "merges": false},
 		map[string]any{"id": "f", "role": "implementer", "merges": true},
-		map[string]any{"id": "f-test", "role": "tester", "attests": []string{"k", "f"}})
+		map[string]any{"id": "f-test", "role": "tester", "attests": []string{"k", "f"}, "pull_request": apitest.SettlementPull})
 	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
 	architect := registerTaskArchitect(t, f)
