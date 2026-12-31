@@ -7,6 +7,7 @@ import { HIDDEN_PLACE_CONTROLS } from "./mailbox-order-hidden";
 import { JOINED_CONTROLS, JOINED_RUNS } from "./mailbox-order-joined";
 import { KNOWN_ORDERS } from "./mailbox-order-known";
 import { LATE_CONTROLS } from "./mailbox-order-late";
+import { LEFT_CONTROLS } from "./mailbox-order-left";
 import { DECIDED_ORDERS, RUNS } from "./mailbox-order-runs";
 import { type Draw, findMailbox, played, reduced, statementOf } from "./mailbox-order-search";
 import { STATEMENTS, type Statement } from "./mailbox-order-statements";
@@ -55,6 +56,7 @@ function plays(): void {
   for (const { name, statement, order, ...trial } of [
     ...HIDDEN_PLACE_CONTROLS,
     ...LATE_CONTROLS,
+    ...LEFT_CONTROLS,
     ...AHEAD_CONTROLS,
     ...END_CONTROLS,
     ...JOINED_CONTROLS,
