@@ -206,13 +206,16 @@ func (s *stack) requireWaiting(text string, partition int, servers ...string) (n
 	s.clock = now
 	end := make(chan error, 1)
 	go func() { end <- s.gate(text, partition) }()
-	s.requireStillWaiting(now, servers...)
+	s.requireStillWaiting(now, end, servers...)
 	return now, end
 }
 
-func (s *stack) requireStillWaiting(now *clocktest.Fake, servers ...string) {
+func (s *stack) requireStillWaiting(now *clocktest.Fake, ended <-chan error, servers ...string) {
 	s.t.Helper()
-	now.AwaitArmed(s.t, "the gate waits for the servers", 2)
+	testwait.Eventually(s.t, "the gate waits for the servers, or ends", func() bool { return len(now.Armed()) >= 2 || len(ended) > 0 })
+	if len(ended) > 0 {
+		require.FailNow(s.t, "the gate ended and did not wait", "%v", <-ended)
+	}
 	require.Equal(s.t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace))
 	require.Zero(s.t, s.Jobs())
 	for _, name := range accountgatetest.Members {
@@ -241,7 +244,7 @@ func TestAccountGateCompareWaitsForTheServersThatNothingHolds(t *testing.T) {
 	now, ended := s.requireWaiting(second, 1, one, two)
 	s.Take(2, second)
 	now.Advance(time.Minute)
-	s.requireStillWaiting(now, one, two)
+	s.requireStillWaiting(now, ended, one, two)
 	s.Take(1, second)
 	now.Advance(time.Minute)
 	require.NoError(t, <-ended)
@@ -267,7 +270,7 @@ func TestAccountGateCompareWaitsForTheServersThatNothingHolds(t *testing.T) {
 	passed := s.last
 	now, ended = s.requireWaiting(first, 0, zero, one)
 	now.Advance(9 * time.Minute)
-	s.requireStillWaiting(now, zero, one)
+	s.requireStillWaiting(now, ended, zero, one)
 	now.Advance(time.Minute)
 	err = <-ended
 	require.ErrorContains(t, err, zero+", "+one)
