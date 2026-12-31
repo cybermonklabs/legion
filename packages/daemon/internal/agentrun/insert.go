@@ -288,7 +288,7 @@ func (r *runner) startFor(it *item) {
 }
 
 func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
-	sent, err := r.journal.Into(t.id, it.id, r.program.Size(it.blocks))
+	sent, err := r.journal.Into(t.id, it.id, legionacp.ActorLegion, r.program.Size(it.blocks))
 	switch err := r.failure(err); {
 	case errors.Is(err, journal.ErrNotOpen):
 		return

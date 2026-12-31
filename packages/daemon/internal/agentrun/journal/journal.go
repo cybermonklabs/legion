@@ -688,10 +688,10 @@ func (j *Journal) Unproven(conversation string) (messages []string) {
 	return messages
 }
 
-// Into saves that the end of a job, with this number of blocks, goes into the turn that runs, before the program gets it,
-// and gives the new ID under which it goes in. When Shown gives its proof, it is unread. Until then a stop does not hold
-// it. While it had no turn of its own, Message says that it is unknown, and only where to find it.
-func (j *Journal) Into(turn, job string, blocks int) (string, error) {
+// Into saves that the end of a job of this actor, with this number of blocks, goes into the turn that runs, before the
+// program gets it, and gives the new ID under which it goes in. When Shown gives its proof, it is unread. Until then a
+// stop does not hold it. While it had no turn of its own, Message says that it is unknown, and only where to find it.
+func (j *Journal) Into(turn, job, actor string, blocks int) (string, error) {
 	sent := uuid.NewString()
 	err := j.change(func(s *state, now time.Time) error {
 		m := s.Messages[job]
@@ -701,6 +701,7 @@ func (j *Journal) Into(turn, job string, blocks int) (string, error) {
 		case s.Open == nil || s.Open.ID != turn:
 			return ErrNotOpen
 		}
+		m.Actor = cmp.Or(actor, m.Actor)
 		m.Turn, m.Sent, m.Conversation, m.Blocks, m.Inside, m.At = turn, append(m.Sent, sent), s.Open.Conversation, blocks, true, now
 		s.Messages[job] = m
 		return nil

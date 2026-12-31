@@ -537,7 +537,7 @@ func TestAMessageInsideATurnIsUnreadUntilTheModelAnswered(t *testing.T) {
 	turn := r.begin("own")
 	r.unread(turn, "inside")
 	r.must(r.Shown(turn, "own"))
-	if _, err := r.Into(turn, "job", 1); err != nil {
+	if _, err := r.Into(turn, "job", "", 1); err != nil {
 		t.Fatal(err)
 	}
 	r.wantUnread("before the conversation shows the job", true, "inside")
@@ -566,7 +566,7 @@ func TestTheEndOfAJobIsSavedBeforeItGoesIntoATurn(t *testing.T) {
 	sent := make(map[string][]string)
 	for _, job := range []string{"shown", "absent", "own turn first"} {
 		before := r.Message(job).Sent
-		id, err := r.Into(turn, job, 3)
+		id, err := r.Into(turn, job, "", 3)
 		r.must(err)
 		sent[job] = append(before, id)
 		if got := r.Blocks(id); got != 3 {
@@ -603,11 +603,11 @@ func TestTheEndOfAJobIsSavedBeforeItGoesIntoATurn(t *testing.T) {
 	r.wantUnfound("with its proof")
 	r.steer("a client's", "")
 	r.wantUnfound("after the message of a client", "a client's")
-	if _, err := r.Into(turn, "shown", 1); !errors.Is(err, ErrStarted) {
+	if _, err := r.Into(turn, "shown", "", 1); !errors.Is(err, ErrStarted) {
 		t.Errorf("Into of a job with its proof gives %v, want %v", err, ErrStarted)
 	}
 	r.end(turn, launcherwire.EndReasonStopped)
-	if _, err := r.Into(turn, "late", 1); !errors.Is(err, ErrNotOpen) {
+	if _, err := r.Into(turn, "late", "", 1); !errors.Is(err, ErrNotOpen) {
 		t.Errorf("Into of a turn that ended gives %v, want %v", err, ErrNotOpen)
 	}
 }
@@ -857,15 +857,17 @@ func TestATurnWithASavedStopEndsAsStopped(t *testing.T) {
 	}
 }
 
-// After a stop, nobody owes a new try of a turn that the program started itself, until a turn with a prompt began. A message
-// that came into such a turn changes nothing: the journal has it before the adapter refuses it.
+// After a stop, nobody owes a new try of a turn that the program started itself, until a turn with a prompt ended. A message
+// that came into such a turn changes nothing: the journal has it before the adapter refuses it. The same holds after a
+// refusal of the model.
 func TestATurnOfTheProgramAfterAStopOwesNoNewTry(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		first         []Kind
-		message, owes bool
+		first                  []Kind
+		refused, message, owes bool
 	}{
 		"right after the stop":        {},
+		"after a refusal":             {refused: true},
 		"after a compaction":          {first: []Kind{KindCompact}},
 		"after another one":           {first: []Kind{KindProgram, KindCompact, KindProgram}},
 		"after a turn with a prompt":  {first: []Kind{KindProgram, KindWork}, owes: true},
@@ -875,9 +877,12 @@ func TestATurnOfTheProgramAfterAStopOwesNoNewTry(t *testing.T) {
 			t.Run(name+", "+string(reason), func(t *testing.T) {
 				t.Parallel()
 				r := newRig(t)
-				turn := r.begin("message-1")
-				r.must(r.Stop(turn))
-				r.end(turn, launcherwire.EndReasonStopped)
+				turn, halts := r.begin("message-1"), Ending{Reason: launcherwire.EndReasonStopped}
+				if tc.refused {
+					halts = Ending{Reason: launcherwire.EndReasonFailed, Error: TurnError{Code: CodeModelRefused}}
+				}
+				_, err := r.EndTurn(turn, halts, nil)
+				r.must(err)
 				for i, kind := range append(tc.first, KindProgram) {
 					begun, err := r.BeginTurn(kind, "", "", 0, false)
 					r.must(err)
@@ -888,13 +893,14 @@ func TestATurnOfTheProgramAfterAStopOwesNoNewTry(t *testing.T) {
 						r.end(turn, launcherwire.EndReasonCompleted)
 					}
 				}
+				before, _ := r.Retry()
 				end, err := r.EndTurn(turn, Ending{Reason: reason, NextTry: start.Add(time.Minute)}, nil)
 				r.must(err)
 				r.reopen()
 				if _, owes := r.Owed(); owes != tc.owes {
 					t.Errorf("a new try is owed: %t, want %t", owes, tc.owes)
 				}
-				if retry, _ := r.Retry(); tc.owes == (retry == Retry{}) && reason == launcherwire.EndReasonFailed || !tc.owes && !end.NextTry.IsZero() {
+				if retry, _ := r.Retry(); tc.owes == (retry == before) && reason == launcherwire.EndReasonFailed || !tc.owes && !end.NextTry.IsZero() {
 					t.Errorf("Retry = %+v after the end %+v, want a new try: %t", retry, end, tc.owes)
 				}
 			})
@@ -1372,6 +1378,10 @@ func TestAMessageKeepsItsActor(t *testing.T) {
 	want("in the turn", "message-2", "person:ben@example.com")
 	r.steer("message-2", "")
 	want("after a second steer without an actor", "message-2", "person:ben@example.com")
+	if _, err := r.Into(turn.ID, "job:call_1", "legion", 1); err != nil {
+		t.Fatal(err)
+	}
+	want("a job's end in the turn", "job:call_1", "legion")
 	r.must(r.Stop(turn.ID))
 	want("after a stop", "message-1", "person:ana@example.com")
 	r.end(turn.ID, launcherwire.EndReasonStopped)

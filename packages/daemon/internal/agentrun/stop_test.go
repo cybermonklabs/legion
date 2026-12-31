@@ -327,7 +327,7 @@ func TestStopHoldsBackTheMessagesOfItsTurn(t *testing.T) {
 			if turn.Text() == "Shown." {
 				turn.Show()
 			}
-			return turn.Hold()
+			return turn.Hold().WithoutRow()
 		}
 		r.launch()
 		first := r.turn("m1", "Not shown.")

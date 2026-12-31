@@ -117,6 +117,15 @@ type Outcome struct {
 	Late     []string
 	Then     func(*Turn) Outcome
 	Subagent bool
+
+	unwritten bool
+}
+
+// WithoutRow gives the outcome of a turn whose prompt is not in the conversation, as when the disk is full. Else the
+// agent writes a prompt that Show did not write before its own result, because that result names the prompt.
+func (o Outcome) WithoutRow() Outcome {
+	o.unwritten = true
+	return o
 }
 
 // Overloaded is the outcome of a turn after Claude Code has given up on an overloaded model.
@@ -209,6 +218,14 @@ func (a *Agent) Write(id, text string) {
 		"type": "user", "uuid": id, "origin": map[string]any{"kind": "human"},
 		"message": map[string]any{"role": "user", "content": written([]acp.ContentBlock{acp.TextBlock(text)})},
 	})
+}
+
+// ShowAnswer is Turn.ShowAnswer outside the script of a turn.
+func (a *Agent) ShowAnswer() {
+	a.mu.Lock()
+	served := a.live
+	a.mu.Unlock()
+	served.store.answer()
 }
 
 // Send sends this session/update of the conversation at once, outside the script of a turn.
@@ -809,6 +826,7 @@ type Turn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	steers chan string
+	shown  bool
 }
 
 // ShowSteered writes a message that came with _session/steering into the conversation, as Claude Code
@@ -839,6 +857,7 @@ func (t *Turn) ShowSteered(text string, more ...string) {
 // ShowAfter writes the prompt into the conversation in one row after a message that came with _session/steering into
 // an earlier turn, as Claude Code does when that turn did not read it.
 func (t *Turn) ShowAfter(text string) {
+	t.shown = true
 	t.live.store.write(map[string]any{
 		"type": "user", "uuid": t.id, "mergedSendUuids": []string{t.live.named(text)}, "origin": map[string]any{"kind": "human"},
 		"message": map[string]any{"role": "user", "content": written(append([]acp.ContentBlock{acp.TextBlock(text + "\n")}, t.Prompt...))},
@@ -860,6 +879,7 @@ func (t *Turn) Text() string { return textOf(t.Prompt) }
 
 // Show writes the prompt into the conversation, as Claude Code does before it asks the model.
 func (t *Turn) Show() {
+	t.shown = true
 	t.live.store.write(map[string]any{
 		"type": "user", "uuid": t.id, "origin": map[string]any{"kind": "human"},
 		"message": map[string]any{"role": "user", "content": written(t.Prompt)},
@@ -978,12 +998,7 @@ func (t *Turn) Dismiss() {
 }
 
 // ShowAnswer writes the row of an answer of the model: it has read each message before it.
-func (t *Turn) ShowAnswer() {
-	t.live.store.write(map[string]any{
-		"type": "assistant", "uuid": uuid.NewString(),
-		"message": map[string]any{"role": "assistant", "model": Model, "content": []any{}},
-	})
-}
+func (t *Turn) ShowAnswer() { t.live.store.answer() }
 
 func (t *Turn) end(outcome Outcome) {
 	defer t.cancel()
@@ -993,6 +1008,9 @@ func (t *Turn) end(outcome Outcome) {
 		l.raw(map[string]any{"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "error_status": outcome.Status})
 	}
 	if !outcome.Silent {
+		if t.Prompt != nil && !t.shown && !outcome.unwritten {
+			t.Show()
+		}
 		l.update(map[string]any{"sessionUpdate": "usage_update", "used": 1, "size": 2, "_meta": map[string]any{"_claude/model": Model}})
 		result := map[string]any{
 			"type": "result", "subtype": "success", "is_error": outcome.Error != nil, "total_cost_usd": l.total,

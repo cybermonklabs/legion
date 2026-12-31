@@ -339,7 +339,8 @@ func TestAWorkerStoppedAtItsLastFailedTryReadsTheMessageAtItsNextLaunch(t *testi
 }
 
 // A person stops the turn after the message came into the conversation. No turn starts by itself then, over a
-// compaction and a restart too. When the turn that the person starts fails for good, the message is as unread as before.
+// compaction, a failed turn that the program started itself and a restart too. When the turn that the person starts
+// fails for good, the message is as unread as before.
 func TestAStopHoldsTheTurnForAnUnreadMessageUntilTheNextTurnEnded(t *testing.T) {
 	t.Parallel()
 	for name, fails := range map[string]bool{"the next turn answers": false, "the next turn fails": true} {
@@ -372,6 +373,8 @@ func TestAStopHoldsTheTurnForAnUnreadMessageUntilTheNextTurnEnded(t *testing.T) 
 				pass(time.Hour)
 				r.compact()
 				pass(time.Hour)
+				r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
+				pass(time.Hour)
 				v = afterRestart(t, r)
 				pass(time.Hour)
 				wantPrompts(t, r, "Do it.", "/compact")
@@ -390,7 +393,7 @@ func TestAStopHoldsTheTurnForAnUnreadMessageUntilTheNextTurnEnded(t *testing.T) 
 }
 
 // The launcher died before it found the line that the program had written. The next one finds it by its ID, also when no
-// client comes back, and the line is unread like each other one.
+// client comes back, and the line is unread like each other one. It keeps its writer.
 func TestALineThatADeadLauncherDidNotFindGetsOneTurn(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -441,9 +444,9 @@ func TestALineThatADeadLauncherDidNotFindGetsOneTurn(t *testing.T) {
 					v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 					pass(time.Minute)
 				}
-				line, text := "job:call_1", result
+				line, text, writer := "job:call_1", result, legionacp.ActorLegion
 				if tc.client {
-					line, text = "m-83", "Use the branch."
+					line, text, writer = "m-83", "Use the branch.", ana
 					v.steer(line, text, legionacp.OutcomeInjected)
 				} else {
 					r.jobEnds(line, text)
@@ -475,6 +478,7 @@ func TestALineThatADeadLauncherDidNotFindGetsOneTurn(t *testing.T) {
 				wantPrompts(t, r, append(want, "And now?")...)
 				wantShown(t, r, text, 1)
 				wantMarks(t, r)
+				wantWriter(t, r, line, writer)
 			})
 		})
 	}

@@ -106,6 +106,9 @@ func play(t *testing.T, lines []recorded, cancel func(r *rig, turn string), afte
 				}
 				said["user_message_uuids"] = real
 			}
+			if line.says("success") && line.Claude["is_error"] == false && line.Claude["num_turns"] != 0.0 {
+				r.agent.ShowAnswer()
+			}
 			r.agent.Raw(said)
 			synctest.Wait()
 		}
@@ -139,10 +142,18 @@ type left struct {
 	ends       []journal.End
 }
 
+const writers = "writers.jsonl"
+
+func copyFile(to, from string) error {
+	data, err := os.ReadFile(from)
+	return errors.Join(err, os.WriteFile(to, data, 0o600))
+}
+
 func (r *rig) leaves(line int) left {
 	r.t.Helper()
 	now := left{line: line, dir: r.t.TempDir(), ends: r.daemon.ends()}
-	err := errors.Join(os.CopyFS(filepath.Join(now.dir, "journal"), os.DirFS(r.settings.Journal)), os.CopyFS(filepath.Join(now.dir, "config"), os.DirFS(r.agent.ConfigDir)))
+	err := errors.Join(os.CopyFS(filepath.Join(now.dir, "journal"), os.DirFS(r.settings.Journal)), os.CopyFS(filepath.Join(now.dir, "config"), os.DirFS(r.agent.ConfigDir)),
+		copyFile(filepath.Join(now.dir, writers), filepath.Join(r.dir, writers)))
 	files := os.DirFS(now.dir)
 	err = errors.Join(err, fs.WalkDir(files, ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -162,7 +173,8 @@ func (r *rig) leaves(line int) left {
 func (r *rig) comesBack(from left) {
 	r.t.Helper()
 	err := errors.Join(r.end(), os.RemoveAll(r.settings.Journal), os.RemoveAll(r.agent.ConfigDir))
-	err = errors.Join(err, os.CopyFS(r.settings.Journal, os.DirFS(filepath.Join(from.dir, "journal"))), os.CopyFS(r.agent.ConfigDir, os.DirFS(filepath.Join(from.dir, "config"))))
+	err = errors.Join(err, os.CopyFS(r.settings.Journal, os.DirFS(filepath.Join(from.dir, "journal"))), os.CopyFS(r.agent.ConfigDir, os.DirFS(filepath.Join(from.dir, "config"))),
+		copyFile(filepath.Join(r.dir, writers), filepath.Join(from.dir, writers)))
 	if err != nil {
 		r.t.Fatal(err)
 	}
