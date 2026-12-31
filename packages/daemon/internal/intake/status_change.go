@@ -3,6 +3,7 @@ package intake
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -34,10 +35,14 @@ func personOf(actor dispatch.Actor) string {
 }
 
 func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
-	var event dispatchEvent
-	if err := json.Unmarshal(raw, &event); err != nil {
+	event, _, err := decodeHistoryEventThrough(raw, math.MaxInt64)
+	if err != nil {
 		return StatusChange{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
+	return statusChangeOfEvent(event.dispatchEvent)
+}
+
+func statusChangeOfEvent(event dispatchEvent) (StatusChange, error) {
 	change := StatusChange{Seq: event.Seq, Actor: event.Actor.Actor, DaemonActor: event.daemonActor()}
 	if event.Type != "issue.updated" && event.Type != "issue.closed" {
 		return change, nil
@@ -88,17 +93,16 @@ func statusChanged(typ string, changed []string) bool {
 func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, error) {
 	var newest *StatusChange
 	for i, raw := range events {
-		change, err := StatusChangeOf(raw)
+		event, within, err := decodeHistoryEventThrough(raw, upTo)
 		if err != nil {
-			var event dispatch.Event
-			_ = json.Unmarshal(raw, &event)
-			if event.Seq > upTo {
-				break
-			}
-			return nil, &dispatch.EventLogError{Event: i + 1, Seq: event.Seq, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
+			return nil, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
 		}
-		if change.Seq > upTo {
+		if !within {
 			break
+		}
+		change, err := statusChangeOfEvent(event.dispatchEvent)
+		if err != nil {
+			return nil, &dispatch.EventLogError{Event: i + 1, Seq: event.Seq, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
 		}
 		if change.Changed {
 			newest = &change
@@ -201,7 +205,7 @@ func TodoPeriodOpenedUpTo(events []json.RawMessage, upTo int64) (int64, error) {
 		}
 		return 0, err
 	}
-	for event, err := range walkIssueEvents(events) {
+	for event, err := range walkIssueStatusHistory(events, upTo, false) {
 		if err != nil {
 			return 0, err
 		}
@@ -219,11 +223,14 @@ func TodoPeriodOpenedUpTo(events []json.RawMessage, upTo int64) (int64, error) {
 // up to upTo.
 func StopNoticeBetween(events []json.RawMessage, after, upTo int64) (bool, error) {
 	for i, raw := range events {
-		var head dispatch.Event
-		if err := json.Unmarshal(raw, &head); err != nil {
+		event, within, err := decodeHistoryEventThrough(raw, upTo)
+		if err != nil {
 			return false, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
 		}
-		if head.Type == StopReachedEventType && head.Seq > after && head.Seq <= upTo {
+		if !within {
+			break
+		}
+		if event.Type == StopReachedEventType && event.Seq > after {
 			return true, nil
 		}
 	}
@@ -235,7 +242,11 @@ func (a DispatchArtifact) NeedsEventLog() bool {
 }
 
 func (a DispatchArtifact) WithStatusChange(events []json.RawMessage) (DispatchArtifact, error) {
-	changed, err := statusChangedAfter(events, a.Mark.Seq)
+	through := int64(math.MaxInt64)
+	if a.Issue != nil && a.Issue.LastSeq > 0 {
+		through = a.Issue.LastSeq
+	}
+	changed, err := statusChangedAfter(events, a.Mark.Seq, through)
 	if err != nil {
 		return a, err
 	}
@@ -243,9 +254,9 @@ func (a DispatchArtifact) WithStatusChange(events []json.RawMessage) (DispatchAr
 	return a, nil
 }
 
-func statusChangedAfter(events []json.RawMessage, seq int64) (int64, error) {
+func statusChangedAfter(events []json.RawMessage, seq, through int64) (int64, error) {
 	status, known := "", false
-	for event, err := range walkIssueEvents(events) {
+	for event, err := range walkIssueStatusHistory(events, through, false) {
 		if err != nil {
 			return 0, err
 		}

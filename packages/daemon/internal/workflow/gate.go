@@ -572,7 +572,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	case handoverRefused:
 		return intake.Result{}, e.refuseHandover(ctx, tx, fact, handover, step)
 	case handoverQueued:
-		pending, err := e.store.PersonHandoverPending(ctx, tx, fact.Key)
+		pending, err := e.store.PersonHandoverPending(ctx, tx, fact.Key, fact.Mark.Seq)
 		if err != nil || pending {
 			return intake.Result{}, err
 		}
@@ -581,9 +581,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 			return intake.Result{}, err
 		}
 		write := record.PersonHandoverStatusWrite("todo", fact.Issue.Status)
-		if handover.root != nil && handover.root.StoppedBy != "" {
-			write.ApprovalSeq = fact.Mark.Seq
-		}
+		write.ApprovalSeq = fact.Mark.Seq
 		if err := e.enqueue(ctx, tx, fact.Key, write); err != nil {
 			return intake.Result{}, err
 		}
@@ -607,9 +605,12 @@ func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 			}
 		}
 	}
-	e.warnOnCommit(ctx, "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover",
-		"issue", fact.Key, "artifact", fact.ArtifactID, "version", fact.Version, "actor", fact.Actor.Name(),
-		"approval_seq", fact.Mark.Seq, "status_change_seq", fact.StatusChangedSeq,
+	reason := "workflow: a person's approval of a stopped root queues no handover"
+	if fact.StatusChangedSeq > 0 {
+		reason = "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover"
+	}
+	e.warnOnCommit(ctx, reason, "issue", fact.Key, "artifact", fact.ArtifactID, "version", fact.Version, "actor", fact.Actor.Name(),
+		"approval_seq", fact.Mark.Seq, "status_change_seq", fact.StatusChangedSeq, "stop_seq", fact.HandoverStopSeq,
 		"kept", outcome == record.RelayKeptParked || outcome == record.RelayKept)
 	return nil
 }
@@ -674,7 +675,7 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 }
 
 func (e *Engine) personHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) (handoverDecision, error) {
-	if !fact.MayQueueHandover() {
+	if !fact.MayQueueHandover() || fact.Mark.Seq <= 0 {
 		return handoverDecision{}, nil
 	}
 	stored, err := e.store.Issue(ctx, tx, fact.Key)
@@ -686,7 +687,7 @@ func (e *Engine) personHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 			return handoverDecision{}, err
 		}
 	}
-	if fact.StatusChangedSeq > 0 {
+	if fact.StatusChangedSeq > 0 || fact.HandoverStopSeq > 0 || stored != nil && stored.StoppedBy != "" {
 		return handoverDecision{kind: handoverRefused, root: stored}, nil
 	}
 	return handoverDecision{kind: handoverQueued, root: stored}, nil

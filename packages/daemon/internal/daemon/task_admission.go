@@ -454,7 +454,7 @@ func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded 
 	if err != nil {
 		return nil, fmt.Errorf("read the event log of %s after %d for a todo of the stopped child: %w", recorded.Key, recorded.LastDispatchSeq, err)
 	}
-	entries, err := decodeEventLog(w.dispatchProject, recorded.Key, log)
+	entries, err := decodeEventLogThrough(w.dispatchProject, recorded.Key, log, upTo)
 	if err != nil {
 		return nil, err
 	}
@@ -468,9 +468,6 @@ func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded 
 	}
 	var events []intake.IssueHint
 	for i, entry := range entries {
-		if entry.seq > upTo {
-			break
-		}
 		if entry.seq <= recorded.LastDispatchSeq {
 			continue
 		}

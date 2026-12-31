@@ -49,6 +49,34 @@ func TestUnobservedTaskCloseRequiresTheStoredVerifiedRootClosure(t *testing.T) {
 	}
 }
 
+func TestTaskHistoryUsesTheCanonicalSequenceThroughTheListedRevision(t *testing.T) {
+	const key = "ACME-1"
+	close := json.RawMessage(`{"id":115,"seq":15,"SEQ":150,"type":"issue.closed","issue_key":"ACME-1","payload":{"key":"ACME-1","status":"done","closed_at":"2026-12-10T12:00:00Z","close":{"disposition":"verified","request_id":"a45df778-7cbd-44bf-88a8-904d3f019d26"}}}`)
+	future := json.RawMessage(`{"id":116,"seq":16,"SEQ":15,"type":17,"issue_key":"ACME-1"}`)
+	read := func(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+		if issue != key || after != 14 {
+			t.Fatalf("read %s after %d, want %s after 14", issue, after, key)
+		}
+		return dispatch.EventPage{Events: []json.RawMessage{close, future}, Last: 16}, nil
+	}
+	if got, err := ReadUnobservedTaskClose(t.Context(), read, key, 14, 15); err != nil || got.Event != 115 {
+		t.Errorf("unobserved close through 15 = %+v, %v, want event 115", got, err)
+	}
+	if got, err := ReadTaskClosedPeriod(t.Context(), read, key, 14, 15, false); err != nil || len(got) != 1 || got[0].Event != 115 {
+		t.Errorf("closed period through 15 = %+v, %v, want event 115", got, err)
+	}
+}
+
+func TestTodoPeriodWithoutProofIgnoresEventsAfterTheListing(t *testing.T) {
+	events := []json.RawMessage{
+		issueLogEvent(3, "issue.created", "user"),
+		json.RawMessage(`{"seq":4,"type":17}`),
+	}
+	if got, err := TodoPeriodOpenedUpTo(events, 3); err != nil || got != 0 {
+		t.Errorf("Todo period through 3 = %d, %v, want no proven Todo move", got, err)
+	}
+}
+
 func TestVerifiedTaskChildClosureRequiresItsStoredStatusEvent(t *testing.T) {
 	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	const verified = `{"id":115,"seq":15,"type":"issue.closed","issue_key":"ACME-2","created_at":"2026-12-10T12:00:00Z","actor":{"kind":"session","id":"legion-daemon:ACME"},"payload":{"key":"ACME-2","parent":"ACME-1","status":"done","closed_at":"2026-12-10T12:00:00Z","close":{"disposition":"verified","request_id":"a45df778-7cbd-44bf-88a8-904d3f019d26"}}}`
