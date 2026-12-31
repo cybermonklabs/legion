@@ -3199,7 +3199,7 @@ gets one until the broker is rolled forward again.
   - A signed reread with `?confirm_version=true` asks for the full `version` resource of a served typed secret.
     The answering pod checks that a fresh value read agrees with the version its live policy validated.
     It returns the resource to a session allowed automatic access, or whose operator may approve its own request with sign-in enabled.
-    Withheld names and names that the broker would refuse to release under that decision yield the ordinary reread response.
+    Withheld names, and names for which the session meets neither condition, yield the ordinary reread response.
     For a source served only through profiles of other names, at least one profile at the validated version must meet those conditions.
     The broker logs failed confirmation reads at `WARN` and leaves the version out of the response.
     The field is omitted when the policy, the store or the read does not permit confirmation.
