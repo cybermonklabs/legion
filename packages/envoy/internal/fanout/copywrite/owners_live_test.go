@@ -292,13 +292,22 @@ func (c *ownersCase) entry(number uint64) string {
 // that a gap of its stay counts as lost.
 func (c *ownersCase) stands(i int) bool {
 	word := c.words[i]
-	return slices.ContainsFunc(c.entries, func(e mailboxEntry) bool {
+	return c.removalShown(i) || slices.ContainsFunc(c.entries, func(e mailboxEntry) bool {
 		entry := c.words[e.word]
-		removal := word.copy.Kind == native.SessionMailCopyKindProjectRemoved && entry.copy.MessageID == word.copy.MessageID
-		return e.word == i || removal || !word.gap() && entry.gap() && entry.copy.Change == word.copy.Change && entry.lost >= word.message.Seq
+		return e.word == i || !word.gap() && entry.gap() && entry.copy.Change == word.copy.Change && entry.lost >= word.message.Seq
 	})
 }
 
+// removalShown says whether word i is a removal that an entry of any stay shows already, under the same id.
+func (c *ownersCase) removalShown(i int) bool {
+	word := c.words[i].copy
+	return word.Kind == native.SessionMailCopyKindProjectRemoved && slices.ContainsFunc(c.entries, func(e mailboxEntry) bool {
+		return c.words[e.word].copy.MessageID == word.MessageID
+	})
+}
+
+// store checks each write that the server takes. A removal that an earlier stay's entry shows already can be
+// stored once more for its own stay, and then in any place: its reader knows it by its id.
 func (c *ownersCase) store(who string, msg *nats.Msg) (*jetstream.PubAck, error) {
 	i := c.index[msg.Header.Get(native.HeaderMessageID)+msg.Header.Get(native.HeaderChange)]
 	word := c.words[i]
@@ -307,7 +316,7 @@ func (c *ownersCase) store(who string, msg *nats.Msg) (*jetstream.PubAck, error)
 		c.say("%s %s is refused", who, word.shown)
 		return ack, err
 	}
-	twice, newest := false, -1
+	shown, twice, newest := c.removalShown(i), false, -1
 	for _, e := range c.entries {
 		twice, newest = twice || e.word == i, max(newest, e.word)
 	}
@@ -320,7 +329,7 @@ func (c *ownersCase) store(who string, msg *nats.Msg) (*jetstream.PubAck, error)
 		c.fail("a gap stands twice")
 	case twice:
 		c.fail("a word stands twice")
-	case newest > i:
+	case newest > i && !shown:
 		c.fail("a word is stored behind a later one")
 	}
 	for earlier := range i {
