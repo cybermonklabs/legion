@@ -3546,19 +3546,11 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	if cause == runtime.DeathMissingCheckout {
 		return m.finishTaskLaunchFailure(ctx, runtime.OutcomeLaunchFailed)
 	}
-	if m.claim.DeathCharged {
-		return m.queueEndedTaskProcess(ctx)
-	}
-	m.claim.DeathCharged = true
-	o := m.endOutcome(runtime.OutcomeProcessDied, "died")
-	if m.claim.State != StateQueued && slices.Contains(unready, m.claim.State) {
-		if Charges(o) {
-			m.claim.PendingCause = ""
+	if !m.claim.DeathCharged {
+		m.claim.DeathCharged = true
+		if m.chargeDeath(m.endOutcome(runtime.OutcomeProcessDied, "died")) {
+			return m.persistEndedClaim(ctx, StateExhausted, CauseDied, "deaths with work outstanding ran out")
 		}
-		return m.finishTaskLaunchFailure(ctx, o)
-	}
-	if m.chargeDeath(o) {
-		return m.persistEndedClaim(ctx, StateExhausted, CauseDied, "deaths with work outstanding ran out")
 	}
 	return m.queueEndedTaskProcess(ctx)
 }
