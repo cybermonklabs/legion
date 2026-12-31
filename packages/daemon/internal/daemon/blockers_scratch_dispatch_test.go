@@ -279,7 +279,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	committedBy := slotWriter()
 	pending := createUnhandedIssue(t, baseURL, cfg.Project, "Database index rollout")
 	setDispatchStatus(t, baseURL, pending, "in_progress")
-	keepsCommittedSlot := func(when string, s api.State, body string) {
+	holdsCommittedSlot := func(when string, s api.State, body string) {
 		t.Helper()
 		slot := s.Issues[free].Slot
 		if !slices.Contains(s.Admission.Active, free) || slot == nil || slot.Index != committed.Index || !slot.AdmittedAt.Equal(committed.AdmittedAt) {
@@ -290,6 +290,10 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		if got := slotWriter(); got != committedBy {
 			t.Fatalf("%s's slot row was written again %s by transaction %s, want the original grant %s", free, when, got, committedBy)
 		}
+	}
+	keepsCommittedSlot := func(when string, s api.State, body string) {
+		t.Helper()
+		holdsCommittedSlot(when, s, body)
 		if waits, listed := blockedOn(s, free); listed {
 			t.Fatalf("Legion lists %s blocked by %v %s while it holds its slot; want it in admission.active alone\nstate %s",
 				free, waits, when, body)
@@ -437,7 +441,11 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		return kept.Revision >= granted && len(kept.Keys) == 0
 	})
 	state, body = settled(t, d, "answer its state once admission read that "+pending+" closed", func(api.State) bool { return true })
-	keepsCommittedSlot("once admission read that "+pending+" closed", state, body)
+	holdsCommittedSlot("once admission read that "+pending+" closed", state, body)
+	if waits, _ := blockedOn(state, free); slices.Contains(waits, pending) {
+		t.Fatalf("Legion lists %s blocked by %v once admission read that %s closed; want %s gone from its blockers\nstate %s",
+			free, waits, pending, pending, body)
+	}
 
 	stalled := createBlockersIssue(t, baseURL, cfg.Project, "Parked schema cleanup", free, []string{blocked})
 	ready := createBlockersIssue(t, baseURL, cfg.Project, "Queued logging refactor", free, nil)
