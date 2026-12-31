@@ -88,8 +88,9 @@ cluster or a pane under tmux.
 A person reaches it through Dispatch.
 The daemon wakes it when something needs a judgment no tree owns:
 
-- a `triage` issue labelled `legion` by an agent session, to admit, park or leave to you (a
-  person's label is queued by the daemon: the issue moves to `todo` without the controller);
+- a `triage` issue with no parent or a parent of another project, labelled `legion` by an agent
+  session, to admit, park or leave to you (a person's label on such an issue is queued by the
+  daemon: the issue moves to `todo` without the controller);
 - a tree its own architect escalated, or one whose architect ran out of launches.
 
 The daemon also wakes it when an admission slot frees and on a timer, every
@@ -394,11 +395,11 @@ An issue gets the label in one of three ways:
 A free slot stays free until an issue gets the label one of these ways: the controller never takes
 one on its own.
 
-A child issue under a parent of its own project needs no label: it runs under its tree once the
-root is admitted. An issue under a parent of another project is the top of a tree of its own, and
-runs only with its own `legion` label, in its own project. Taking the label
-off a waiting root takes it out of line; a person or the controller taking it off a running tree
-stops the tree as a move to `backlog` does.
+A child issue needs its own `legion` label, as a root does: a child in `todo` without the label is
+not admitted, even under an admitted root, because the parent's label does not carry to it. An issue
+under a parent of another project is the top of a tree of its own, and runs in its own project.
+Taking the label off a waiting root takes it out of line; a person or the controller taking it off a
+running tree stops the tree as a move to `backlog` does.
 
 A root whose architect asked you a question and now waits only on your answer keeps its slot while
 it waits: once nothing else of its tree runs and the architect has taken the task it was last
@@ -946,7 +947,11 @@ A time less than 60 seconds ahead becomes 60 seconds ahead.
 A time at or after the check's own bound starts no look of its own, because the look at that bound already stands.
 Nothing else starts a look of an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
 no daemon boot, and the daemon reads no deployment's production workflows at all.
-A boot can reissue the current look if its only saved task cannot reach the role that reports it.
+A boot that runs another release than the project's last boot, or a release either boot did not record,
+can reissue the current look with a new look identifier: when the open look has none, as the first look
+of a check that an upgrade made from a saved wait has, or when a queued start of the check's role or a
+task that a claim holds is for the current look of this check but names no look identifier or an old
+one, or is held by a claim of another role, and no such start or task fits the current look.
 No time ends a look:
 it ends when its agent reports it, when the agent's claim fails, when its start is held as above,
 or when the check closes,

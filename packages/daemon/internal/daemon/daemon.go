@@ -274,7 +274,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 	}
-	if err := st.RetireObsoleteWorkAtBoot(boot, cfg.Project); err != nil {
+	if err := st.RetireObsoleteWorkAtBoot(boot, cfg.Project, plan.clock.Now()); err != nil {
 		abandonStart()
 		return err
 	}
@@ -361,6 +361,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
 		plan.waitsOnChildren = workflow.waitsOnChildren
+		plan.exitAwaits = workflow.exitAwaits
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
 		plan.retireBoundReports = workflow.retireBoundReports
@@ -387,7 +388,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
 		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
-		plan.architectLaunchesFailing = workflow.architectLaunchesFailing
+		plan.roleFailed = workflow.roleFailed
 		pauses, err := newProjectPause(cfg, st, workflow, plan.clock, log, plan.pauseFlag)
 		if err != nil {
 			abandonStart()
@@ -550,6 +551,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
 		workflow.attach(s)
+		if o.outboxNow != nil {
+			workflow.outbox.now = o.outboxNow
+		}
+		st.PublishArchitectFailures(workflow.limits.LaunchFailures, workflow.queueArchitectFailure)
 		if err := decideAgentRuns(ctx, *plan, s.supervisor, workflow, st); err != nil {
 			abandonStart()
 			return err

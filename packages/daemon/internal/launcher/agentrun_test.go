@@ -3,7 +3,6 @@ package launcher
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -13,14 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-func TestTheLauncherSaysWhichAgentProgramsItRunsItself(t *testing.T) {
-	t.Parallel()
-	hello := newRig(t).hello
-	if want := []string{shimwire.AgentProgramClaudeCode}; !slices.Equal(hello.AgentPrograms, want) {
-		t.Errorf("the hello names the agent programs %q, want %q", hello.AgentPrograms, want)
-	}
-}
 
 func TestTheStateOfARunCarriesItsConversationAndItsLogin(t *testing.T) {
 	t.Parallel()
@@ -47,17 +38,17 @@ func TestTheStateOfARunCarriesItsConversationAndItsLogin(t *testing.T) {
 	}
 }
 
-func TestTheStateOfARunSaysThatItsAgentWaitsForATask(t *testing.T) {
+func TestTheStateOfARunSaysThatItsAgentWaitsForATaskAndThatItsLauncherHoldsAnEnd(t *testing.T) {
 	t.Parallel()
 	out := &lockedBuffer{}
 	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}, writer: shimwire.NewWriter(out)}
 	m.child = &child{generation: 9, pid: 42}
 	daemon := &agentDaemon{m: m, generation: 9, active: m.child}
-	for i, waits := range []bool{true, false} {
-		daemon.Changed(agentrun.State{Conversation: "ses-1", WantsTask: waits})
+	for i, says := range []bool{true, false} {
+		daemon.Changed(agentrun.State{Conversation: "ses-1", WantsTask: says, EndsUnsent: says})
 		testwait.Eventually(t, "the launcher sends its state", func() bool { return strings.Count(out.String(), "\n") > i })
-		if last := decodeStates(t, out.String())[i].Child; last == nil || last.Agent == nil || last.Agent.WantsTask != waits {
-			t.Errorf("the state = %#v, want that its agent waits for a task: %t", last, waits)
+		if last := decodeStates(t, out.String())[i].Child; last == nil || last.Agent == nil || last.Agent.WantsTask != says || last.Agent.EndsUnsent != says {
+			t.Errorf("the state = %#v, want that its agent waits for a task and that its launcher holds an end: %t", last, says)
 		}
 	}
 }

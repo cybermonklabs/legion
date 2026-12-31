@@ -172,8 +172,8 @@ var tossedKeys = map[string]string{
 var warnedKeys = map[string]string{
 	"max_fix_attempts":           "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml (dispatch://INFRA-956 R4)",
 	"review_round_cap":           "nothing counts review rounds any more, and no cap posts, notices or prompts on them: the role prompts carry what a task that keeps coming back needs, and the architect decides when to stop; remove review_round_cap from legion.yaml (INFRA-3570)",
-	"pod_update_retask_hours":    "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
-	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+	"pod_update_retask_hours":    "no update round asks a worker anything; remove pod_update_retask_hours from legion.yaml",
+	"pod_update_notice_hours":    "no update round tells the controller that it is held; remove pod_update_notice_hours from legion.yaml",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
 	"github_graphql_share":       "the daemon reads no pull request's merge state from GitHub, so no GraphQL query of it is paced; remove github_graphql_share from legion.yaml",
@@ -624,11 +624,6 @@ func readNatsURLs(value *yaml.Node, key string) ([]string, error) {
 			urls = append(urls, raw)
 		}
 	}
-	for index := 1; index < len(read); index++ {
-		if websocketURL(read[index]) != websocketURL(read[0]) {
-			return nil, fmt.Errorf("%s entry %d cannot be read: the list mixes websocket (ws, wss) and other (nats, tls) schemes, which the NATS client refuses; list servers of one kind", key, index+1)
-		}
-	}
 	if _, position, why := natsurl.Check(read); why != "" {
 		return nil, fmt.Errorf("%s entry %d cannot be read: %s", key, position, why)
 	}
@@ -648,11 +643,6 @@ func dialableAuthority(parsed *url.URL) bool {
 	}
 	number, err := strconv.Atoi(port)
 	return err == nil && number >= 1 && number <= 65535
-}
-
-func websocketURL(raw string) bool {
-	parsed, err := url.Parse(raw)
-	return err == nil && (strings.EqualFold(parsed.Scheme, "ws") || strings.EqualFold(parsed.Scheme, "wss"))
 }
 
 func dispatchBase(value, key string) (string, error) {
