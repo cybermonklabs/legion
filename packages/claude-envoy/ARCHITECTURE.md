@@ -12,6 +12,22 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - The mod (`hooks/mod.ts`): a Claude Code mod the server reaches over a socket of the session's own, the only way a message reaches a terminal session's model.
   In a Legion pane, `legion claude-bridge` takes the deliveries instead.
   On the socket of its present session the mod takes any server, and on the socket of each older session only a server that names the present one.
+  After a `/clear` or a resume a server that has a mod keeps its socket until the server of another terminal asks for it.
+  It then moves to the socket of the new session, and closes the older one once the mod polls at the new one, or after 10 s without such a poll.
+  A second terminal that still has the older session open gets that socket: its server asks every 5 s, and its mod keeps looking.
+  Where two terminals have used one socket, a server hands out requests only while its mod is in the server's own session, and after 10 s in two sessions it takes another mod (`src/mod-holder.ts`).
+  A mod that is gone for two looks in a row is given up, and each message that it took and did not answer goes back; a command or a side question ends without an answer.
+  Claude Code gives the plugin no process number, so a mod and its server find each other through session ids alone.
+  Three rules make them meet again once both name the same session, whichever way they got there:
+  - A mod never forgets the socket of a session that its terminal has had.
+    A socket that refused it goes behind the others, and at an older socket it takes only a server that names the mod's own session.
+  - A server stands only at the socket of a session that its terminal has or had.
+    Without a mod it always wants the one of its present session.
+  - No flag remembers a wish between two looks.
+    Each look decides from what is true then: which session, whether a mod has the server, and who asked just now.
+    A server asks another one for the same socket once per turn of its timer.
+
+  `tests/mod-orders.test.ts` plays each short order of `/clear`, `/resume`, a new server, a sleep and a closed terminal against these rules.
 
 - The build makes each role's Claude Code plugin from the sources an Oh My Pi role uses: pi-shared's role skill table, pi-legion's `agents/` and the pinned community skill releases.
   `LEGION_HOOKS` and `writeLegionHooks` in `scripts/build.ts` write the Legion hooks to `legion/roles/<role>/legion/hooks/hooks.json`.
