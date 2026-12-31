@@ -524,6 +524,33 @@ func TestTheHubTakesAnOlderServersKeysAndPassesOverANumberWithNoRow(t *testing.T
 	page.unread(t, from, "two numbers with no row, then the key of another project", legion.StateChannel, "OTHER")
 }
 
+func TestALookUpBehindALockEndsAndTheHubRereadsItsLegionPages(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewStillHubRig(t, nil)
+	apitest.SeedLegionProjects(t, rig.Handler, "LIVE")
+	apitest.NameLegionDaemon(t, rig.Handler, "LIVE", "http://legion-live.invalid:13370")
+	key := apitest.SeedLegionIssue(t, rig.Database, "LIVE", 5, "An issue behind a lock", "a", nil, "")
+	read := &apitest.WireLegionRead{At: time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC), OK: true}
+	apitest.SeedLegionRead(t, rig.Database, "LIVE", read.At, "")
+	page := openLegionIssuePage(t, "A", rig, key)
+	settleLegionHub(t, rig)
+
+	phased := read.At.Add(time.Minute)
+	apitest.SeedLegionObservation(t, rig.Database, "LIVE", key, legion.FieldPhase, `"planning"`, phased)
+	release := apitest.HoldLock(t, rig.Database, `lock table legion_reads in access exclusive mode`)
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "1")
+	testwait.Until(t, "the hub to owe the page a reread while the look-up's table is still locked", func() (string, bool) {
+		owed := rig.OwesView(page.view)
+		return owed, owed != ""
+	})
+	release()
+	stored := time.Now()
+	passLegionDue(t, rig)
+	page.step(t, stored, legionIssueBody{configured: true, read: read, state: &legionIssueWant{
+		phase: "planning", since: phased, roles: []apitest.WireLegionRole{}, blockedBy: []string{},
+	}}, "state")
+}
+
 func passLegionQuietWindow(t *testing.T, rig *testserver.HubRig, hub string, from int, channel, payload string) {
 	t.Helper()
 	rig.WaitFor(t, from, fmt.Sprintf("%s to route the notification on %s of %q", hub, channel, payload), notified(channel, payload))

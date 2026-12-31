@@ -67,23 +67,31 @@ func NotifySettings(ctx context.Context, db Execer) error {
 	return nil
 }
 
-// ProjectsOfSignals answers the projects that payloads of StateChannel stand for. A number whose
+// ProjectsOfSignals answers the projects that payloads of StateChannel stand for, and whether one
+// of them stands for every project, as the empty payload of a changed setting does. A number whose
 // legion_reads row is gone stands for none. A server of an older build sends the project's key,
-// which stands for itself, and so does an empty payload.
-func ProjectsOfSignals(ctx context.Context, q store.Queryer, payloads []string) ([]string, error) {
-	reads, projects := pglisten.Numbers(payloads)
+// which stands for itself.
+func ProjectsOfSignals(ctx context.Context, q store.Queryer, payloads []string) (projects []string, every bool, err error) {
+	every = slices.Contains(payloads, "")
+	reads, rest := pglisten.Numbers(payloads)
+	// kept for one release: keyed-notifications
+	for _, key := range rest {
+		if key != "" {
+			projects = append(projects, key)
+		}
+	}
 	if len(reads) == 0 {
-		return projects, nil
+		return projects, every, nil
 	}
 	rows, err := q.Query(ctx, `select distinct project from legion_reads where id = any($1)`, reads)
 	if err != nil {
-		return nil, fmt.Errorf("read the projects of the announced Legion state: %w", err)
+		return nil, false, fmt.Errorf("read the projects of the announced Legion state: %w", err)
 	}
 	read, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("read the projects of the announced Legion state: %w", err)
+		return nil, false, fmt.Errorf("read the projects of the announced Legion state: %w", err)
 	}
-	return append(projects, read...), nil
+	return append(projects, read...), every, nil
 }
 
 // QueueLockObservations queues the observations' lock, the transaction advisory lock

@@ -25,11 +25,13 @@ func (c call) String() string {
 }
 
 var (
-	notifyCall     = regexp.MustCompile(`pg_notify\s*\(`)
-	sqlParameter   = regexp.MustCompile(`\$(\d+)`)
-	sqlLiteral     = regexp.MustCompile(`^'([a-z_0-9]*)'$`)
-	stringConstant = regexp.MustCompile(`(?m)^\s*(?:const\s+)?([A-Za-z]\w*)\s*(?:string\s*)?=\s*"([a-z_0-9]+)"$`)
-	channelName    = regexp.MustCompile(`Channel$`)
+	notifyCall      = regexp.MustCompile(`(?i)pg_notify"?\s*\(`)
+	notifyStatement = regexp.MustCompile(`(?im)(?:^|;|\b(?:begin|then|else|loop)\b)\s*notify\s+("[^"\n]+"|\{[^;\n]*\}|\w+)\s*(?:,\s*((?s:.+?)))?\s*(?:;|$)`)
+	mayNotify       = regexp.MustCompile("(?i)pg_notify|(?:[\"'`;\n]|\\b(?:begin|then|else|loop)\\b)\\s*notify\\s")
+	sqlParameter    = regexp.MustCompile(`\$(\d+)`)
+	sqlLiteral      = regexp.MustCompile(`^'([a-z_0-9]*)'$`)
+	stringConstant  = regexp.MustCompile(`(?m)^\s*(?:const\s+)?([A-Za-z]\w*)\s*(?:string\s*)?=\s*"([a-z_0-9]+)"$`)
+	channelName     = regexp.MustCompile(`Channel$`)
 )
 
 func callsIn(where, sql string, argument func(n int) string) []call {
@@ -50,12 +52,19 @@ func callsIn(where, sql string, argument func(n int) string) []call {
 		if literal := sqlLiteral.FindStringSubmatch(channel); literal != nil {
 			channel = literal[1]
 		}
-		if payload == "''" {
-			payload = ""
-		}
-		calls = append(calls, call{where, channel, payload})
+		calls = append(calls, call{where, channel, sentPayload(payload)})
+	}
+	for _, sent := range notifyStatement.FindAllStringSubmatch(sql, -1) {
+		calls = append(calls, call{where, strings.Trim(sent[1], `"`), sentPayload(strings.Join(strings.Fields(sent[2]), " "))})
 	}
 	return calls
+}
+
+func sentPayload(sql string) string {
+	if sql == "''" {
+		return ""
+	}
+	return sql
 }
 
 func sqlArguments(sql string) []string {
@@ -88,15 +97,31 @@ type sources struct {
 func readSources(files map[string][]byte) *sources {
 	s := &sources{files: files, constants: map[string]map[string]string{}}
 	for name, text := range files {
-		directory := path.Dir(name)
-		for _, constant := range stringConstant.FindAllSubmatch(text, -1) {
-			if s.constants[directory] == nil {
-				s.constants[directory] = map[string]string{}
-			}
-			s.constants[directory][string(constant[1])] = string(constant[2])
-		}
+		s.readConstants(name, text)
 	}
 	return s
+}
+
+func (s *sources) readConstants(name string, text []byte) {
+	directory := path.Dir(name)
+	for _, constant := range stringConstant.FindAllSubmatch(text, -1) {
+		if s.constants[directory] == nil {
+			s.constants[directory] = map[string]string{}
+		}
+		s.constants[directory][string(constant[1])] = string(constant[2])
+	}
+}
+
+func (s *sources) with(changed string, text []byte) *sources {
+	next := &sources{files: maps.Clone(s.files), constants: maps.Clone(s.constants)}
+	next.files[changed] = text
+	delete(next.constants, path.Dir(changed))
+	for name, text := range next.files {
+		if path.Dir(name) == path.Dir(changed) {
+			next.readConstants(name, text)
+		}
+	}
+	return next
 }
 
 func (s *sources) channelConstants() []string {
@@ -123,37 +148,47 @@ type goPackage struct {
 func (s *sources) calls() ([]call, error) {
 	directories := map[string]bool{}
 	for name, text := range s.files {
-		if notifyCall.Match(text) {
+		if bytes.Contains(bytes.ToLower(text), []byte("notify")) && mayNotify.Match(text) {
 			directories[path.Dir(name)] = true
 		}
 	}
 	var calls []call
 	for _, directory := range slices.Sorted(maps.Keys(directories)) {
-		p := &goPackage{sources: s, directory: directory, set: token.NewFileSet(), files: map[string]*ast.File{}, uses: map[string][]*ast.CallExpr{}, inFile: map[ast.Node]*ast.File{}}
-		for name, text := range s.files {
-			if path.Dir(name) != directory {
-				continue
-			}
-			file, err := parser.ParseFile(p.set, name, text, parser.SkipObjectResolution)
-			if err != nil {
-				return nil, err
-			}
-			p.files[name] = file
-			ast.Inspect(file, func(node ast.Node) bool {
-				if used, ok := node.(*ast.CallExpr); ok {
-					p.inFile[used] = file
-					for _, argument := range used.Args {
-						if name, ok := argument.(*ast.Ident); ok {
-							p.uses[name.Name] = append(p.uses[name.Name], used)
-						}
+		found, err := s.packageCalls(directory)
+		if err != nil {
+			return nil, err
+		}
+		calls = append(calls, found...)
+	}
+	return calls, nil
+}
+
+func (s *sources) packageCalls(directory string) ([]call, error) {
+	p := &goPackage{sources: s, directory: directory, set: token.NewFileSet(), files: map[string]*ast.File{}, uses: map[string][]*ast.CallExpr{}, inFile: map[ast.Node]*ast.File{}}
+	for name, text := range s.files {
+		if path.Dir(name) != directory {
+			continue
+		}
+		file, err := parser.ParseFile(p.set, name, text, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, err
+		}
+		p.files[name] = file
+		ast.Inspect(file, func(node ast.Node) bool {
+			if used, ok := node.(*ast.CallExpr); ok {
+				p.inFile[used] = file
+				for _, argument := range used.Args {
+					if name, ok := argument.(*ast.Ident); ok {
+						p.uses[name.Name] = append(p.uses[name.Name], used)
 					}
 				}
-				return true
-			})
-		}
-		for _, name := range slices.Sorted(maps.Keys(p.files)) {
-			calls = append(calls, p.callsOf(name, p.files[name])...)
-		}
+			}
+			return true
+		})
+	}
+	var calls []call
+	for _, name := range slices.Sorted(maps.Keys(p.files)) {
+		calls = append(calls, p.callsOf(name, p.files[name])...)
 	}
 	return calls, nil
 }
@@ -185,7 +220,7 @@ func (p *goPackage) callsOf(name string, file *ast.File) []call {
 		}
 		sql := p.text(file, expression)
 		parents = parents[:len(parents)-1]
-		if !notifyCall.MatchString(sql) {
+		if !notifyCall.MatchString(sql) && !notifyStatement.MatchString(sql) {
 			return false
 		}
 		switch parent := parents[len(parents)-1].(type) {

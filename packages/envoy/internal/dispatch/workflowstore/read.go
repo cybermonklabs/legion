@@ -1057,6 +1057,7 @@ func (node *planNode) pairedVersions(versions []MadePlan) []MadePlan {
 // of, or for none where no such tuple is. A server of an older build sends the issue's key, which
 // stands for itself.
 func IssuesOfSignals(ctx context.Context, q store.Queryer, payloads []string) ([]string, error) {
+	// kept for one release: keyed-notifications
 	tuples, issues := pglisten.Numbers(payloads)
 	if len(tuples) == 0 {
 		return issues, nil

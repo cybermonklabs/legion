@@ -227,6 +227,10 @@ func newWriteID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
 // when its row is absent, lapsed or already holder's, in one statement that sets the expiry to the
 // database's now() plus opts.TTL and records opts.Token. On success it starts the renewal, which
 // runs until Release or until the hold is lost. ctx bounds the take alone.
+//
+// The name up to its first colon is fixed text, the same whomever the hold is for: every login that
+// can connect to the database can hear it when the hold ends (HoldReleasedChannel). A person, a
+// project or a repository that the hold is for comes after the colon.
 func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
 	if opts.Margin < 0 || opts.TTL <= opts.Margin || opts.Renew <= 0 || opts.Renew >= opts.TTL-opts.Margin {
 		return nil, fmt.Errorf("hold %q: options TTL %s, Renew %s, Margin %s: need 0 <= Margin < TTL and 0 < Renew < TTL - Margin",
@@ -355,9 +359,10 @@ func (h *Hold) end(ctx context.Context, doing, statement string) error {
 }
 
 // Release stops the renewal, closes Lost, and deletes the row while it still names this holder,
-// notifying HoldReleasedChannel with the name in the same transaction. A row that another holder or a
-// later hold of this holder has taken is left alone and wakes nobody, also when a Release that ended
-// with an error reaches the database after that take. Calling it again repeats only the delete.
+// notifying HoldReleasedChannel with the name up to its first colon in the same transaction. A row
+// that another holder or a later hold of this holder has taken is left alone and wakes nobody, also
+// when a Release that ended with an error reaches the database after that take. Calling it again
+// repeats only the delete.
 func (h *Hold) Release(ctx context.Context) error {
 	return h.end(ctx, "release", releaseHold)
 }

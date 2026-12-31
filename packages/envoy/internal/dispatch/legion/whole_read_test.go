@@ -191,8 +191,8 @@ func announcements(t *testing.T, database *store.Store, project string) func(wha
 			t.Errorf("%s: announced %q, want the number of a new row, above %d", what, notification.Payload, last)
 		}
 		last = number
-		if projects, err := ProjectsOfSignals(ctx, database.Pool, []string{notification.Payload}); err != nil || !slices.Equal(projects, []string{project}) {
-			t.Errorf("%s: the announced number %q stands for %v (%v), want the project %s", what, notification.Payload, projects, err, project)
+		if projects, every, err := ProjectsOfSignals(ctx, database.Pool, []string{notification.Payload}); err != nil || every || !slices.Equal(projects, []string{project}) {
+			t.Errorf("%s: the announced number %q stands for %v, every project %t (%v), want the project %s alone", what, notification.Payload, projects, every, err, project)
 		}
 	}
 }

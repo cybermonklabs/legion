@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"log/slog"
 	"maps"
 	"slices"
@@ -15,7 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-const hubReadRetry = time.Second
+const (
+	hubReadRetry      = time.Second
+	legionLookUpLimit = 2 * time.Second
+)
 
 type hubInbox struct {
 	mu       sync.Mutex
@@ -127,8 +131,10 @@ func (h *DeliveryHub) showsLegion(g *hubGeneration) bool {
 }
 
 func (h *DeliveryHub) markLegion(g *hubGeneration, states, runs []string) {
-	ctx, pool := g.readContext(), h.Server.Deps.Store.Pool
-	projects, err := legion.ProjectsOfSignals(ctx, pool, states)
+	ctx, cancel := context.WithTimeout(g.readContext(), legionLookUpLimit)
+	defer cancel()
+	pool := h.Server.Deps.Store.Pool
+	projects, everyProject, err := legion.ProjectsOfSignals(ctx, pool, states)
 	var issues []string
 	if err == nil {
 		issues, err = workflowstore.IssuesOfSignals(ctx, pool, runs)
@@ -140,7 +146,6 @@ func (h *DeliveryHub) markLegion(g *hubGeneration, states, runs []string) {
 		}
 		return
 	}
-	everyProject := slices.Contains(projects, "")
 	now := h.Clock.Now()
 	h.mu.Lock()
 	for _, view := range g.views {
@@ -157,6 +162,9 @@ func (h *DeliveryHub) markLegion(g *hubGeneration, states, runs []string) {
 	h.mu.Unlock()
 	for _, project := range projects {
 		h.note(deliveryHubNote{what: "notified", channel: legion.StateChannel, payload: project})
+	}
+	if everyProject {
+		h.note(deliveryHubNote{what: "notified", channel: legion.StateChannel})
 	}
 	for _, issue := range issues {
 		h.note(deliveryHubNote{what: "notified", channel: workflowstore.RunsChannel, payload: issue})

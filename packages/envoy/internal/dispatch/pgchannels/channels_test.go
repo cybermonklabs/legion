@@ -69,11 +69,11 @@ var entries = map[string]entry{
 	},
 	"dispatch_delivery_settled": {
 		sends: []string{"{intent.ID}"}, form: randomID,
-		why: "the random id of one delivery intent, which stands nowhere outside the database",
+		why: "a random id, of one delivery intent",
 	},
 	"dispatch_duty_holds": {
 		sends: []string{"split_part(name, ':', 1)"}, form: `[a-z-]+`,
-		why: "the fixed part of a hold's name; whom a hold is for follows the colon and stays out",
+		why: "a hold's name up to its first colon, which duty.TryHold's rule keeps fixed: whom a hold is for stands after it",
 	},
 	"dispatch_github_read_attempts": {
 		sends: []string{"new.read"}, form: `webhook_redelivery|architecture_import|delivery_reconcile|ci_reconcile`,
@@ -113,15 +113,20 @@ var entries = map[string]entry{
 	"dispatch_test_hooks":          {sends: []string{"{part}"}, form: anything, why: "only a test build sends it"},
 }
 
-var listenedOnly = map[string]string{
+// unsent holds the channels that a constant names and nothing in the server notifies, with the reason.
+var unsent = map[string]string{
 	"dispatch_test_block_index": "only a test build listens on it",
 }
+
+// wakesOfTheLane names its channels in an argument: cievents.SetServing's wakes and ServingChannel,
+// each with an empty message.
+var wakesOfTheLane = call{"packages/envoy/internal/dispatch/cievents/serving.go", "channel", ""}
 
 func faultsOf(calls []call, constants []string) []string {
 	var faults []string
 	notified := map[string]bool{}
 	for _, sent := range calls {
-		if sent.channel == "channel" && sent.payload == "" {
+		if sent == wakesOfTheLane {
 			continue
 		}
 		held, listed := entries[sent.channel]
@@ -142,13 +147,13 @@ func faultsOf(calls []call, constants []string) []string {
 		}
 	}
 	for _, channel := range constants {
-		if _, listed := entries[channel]; !listed && listenedOnly[channel] == "" {
+		if _, listed := entries[channel]; !listed && unsent[channel] == "" {
 			faults = append(faults, "a constant names the channel "+channel+", which has no entry")
 		}
 	}
-	for _, channel := range slices.Sorted(maps.Keys(listenedOnly)) {
+	for _, channel := range slices.Sorted(maps.Keys(unsent)) {
 		if !slices.Contains(constants, channel) {
-			faults = append(faults, "no constant names "+channel+": take it out of listenedOnly")
+			faults = append(faults, "no constant names "+channel+": take it out of unsent")
 		}
 	}
 	slices.Sort(faults)
@@ -185,20 +190,10 @@ func serverSources(t *testing.T) map[string][]byte {
 	return files
 }
 
-func sourceCalls(t *testing.T, files map[string][]byte) (calls []call, constants []string) {
-	t.Helper()
-	read := readSources(files)
-	calls, err := read.calls()
-	if err != nil {
-		t.Fatalf("read the server's calls of pg_notify: %v", err)
-	}
-	return calls, read.channelConstants()
-}
-
 func databaseCalls(t *testing.T, database *store.Store) []call {
 	t.Helper()
 	rows, err := database.Pool.Query(testwait.Context(t), `select p.oid::regprocedure::text, p.prosrc from pg_proc p
-		where p.prosrc ~ 'pg_notify' and p.pronamespace <> 'pg_catalog'::regnamespace`)
+		where p.prosrc ~* 'notify' and p.pronamespace <> 'pg_catalog'::regnamespace`)
 	if err != nil {
 		t.Fatalf("read the database's functions: %v", err)
 	}
@@ -216,8 +211,12 @@ func databaseCalls(t *testing.T, database *store.Store) []call {
 func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	files := serverSources(t)
-	fromSource, constants := sourceCalls(t, files)
+	source := readSources(serverSources(t))
+	fromSource, err := source.calls()
+	if err != nil {
+		t.Fatalf("read the server's calls of pg_notify: %v", err)
+	}
+	constants := source.channelConstants()
 	fromDatabase := databaseCalls(t, database)
 	if len(fromSource) == 0 || len(fromDatabase) == 0 {
 		t.Fatalf("read %d calls of pg_notify in the source and %d in the database, want some of each", len(fromSource), len(fromDatabase))
@@ -237,27 +236,43 @@ func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 			"duty/hold.go sends name on dispatch_duty_holds"},
 		{"a new channel", "legion/store.go", `"dispatch_legion_settings"`, `"dispatch_planted"`,
 			"legion/store.go sends nothing on dispatch_planted, a channel with no entry"},
+		{"a call in capitals", "legion/store.go", "`select pg_notify($1, '')`, SettingsChannel", "`select PG_NOTIFY($1, $2)`, SettingsChannel, project",
+			"legion/store.go sends {project} on dispatch_legion_settings"},
+		{"a NOTIFY statement", "legion/store.go", "`select pg_notify($1, '')`, SettingsChannel", "`NOTIFY dispatch_legion_settings, 'QUILL'`",
+			"legion/store.go sends 'QUILL' on dispatch_legion_settings"},
+		{"a channel that only an argument names", "delivery/window_mergeable.go", "`select pg_notify($1, '')`, mergewindow.MergeWindowChannel", "`select pg_notify(channel, '') from unnest($1::text[]) channel`, mergewindow.MergeWindowChannel",
+			"delivery/window_mergeable.go sends nothing on channel, a channel with no entry"},
 	} {
-		planted := maps.Clone(files)
 		name := "packages/envoy/internal/dispatch/" + plant.file
-		planted[name] = []byte(strings.Replace(string(files[name]), plant.old, plant.new, 1))
-		if string(planted[name]) == string(files[name]) {
+		before := string(source.files[name])
+		after := strings.Replace(before, plant.old, plant.new, 1)
+		if after == before {
 			t.Errorf("control: %s: %s does not hold %q", plant.name, name, plant.old)
 			continue
 		}
-		calls, constants := sourceCalls(t, planted)
-		faults := faultsOf(slices.Concat(calls, fromDatabase), constants)
+		planted := source.with(name, []byte(after))
+		calls, err := planted.packageCalls(path.Dir(name))
+		if err != nil {
+			t.Fatalf("control: %s: %v", plant.name, err)
+		}
+		elsewhere := slices.DeleteFunc(slices.Clone(fromSource), func(sent call) bool { return path.Dir(sent.where) == path.Dir(name) })
+		faults := faultsOf(slices.Concat(calls, elsewhere, fromDatabase), planted.channelConstants())
 		if !slices.ContainsFunc(faults, func(fault string) bool { return strings.Contains(fault, plant.fault) }) {
 			t.Errorf("control: with %s the faults are %q, want one with %q", plant.name, faults, plant.fault)
 		}
 	}
 
-	if _, err := database.Pool.Exec(testwait.Context(t), `create function planted_notify() returns trigger language plpgsql as
-		$$ begin perform pg_notify('dispatch_events', new.issue_key); return null; end $$`); err != nil {
-		t.Fatalf("plant a function that sends a key: %v", err)
-	}
-	faults := faultsOf(slices.Concat(fromSource, databaseCalls(t, database)), constants)
-	if len(faults) != 1 || !strings.Contains(faults[0], "planted_notify() sends new.issue_key on dispatch_events") {
-		t.Errorf("control: with a function that sends an issue's key the faults are %q, want that one", faults)
+	for _, plant := range []struct{ sends, fault string }{
+		{"perform pg_notify('dispatch_events', new.issue_key)", "planted_notify() sends new.issue_key on dispatch_events"},
+		{"notify dispatch_events, 'QUILL-7'", "planted_notify() sends 'QUILL-7' on dispatch_events"},
+	} {
+		if _, err := database.Pool.Exec(testwait.Context(t), `create or replace function planted_notify() returns trigger language plpgsql as
+			$$ begin `+plant.sends+`; return null; end $$`); err != nil {
+			t.Fatalf("plant a function that sends a key: %v", err)
+		}
+		faults := faultsOf(slices.Concat(fromSource, databaseCalls(t, database)), constants)
+		if len(faults) != 1 || !strings.Contains(faults[0], plant.fault) {
+			t.Errorf("control: with a function that runs %q the faults are %q, want one with %q", plant.sends, faults, plant.fault)
+		}
 	}
 }

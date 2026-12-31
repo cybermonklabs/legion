@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"context"
 	"encoding/base64"
 	"regexp"
 	"slices"
@@ -9,16 +8,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -80,27 +76,9 @@ type listeningLogin struct {
 
 func listenWithNoRights(t *testing.T, database *store.Store, channels []string) *listeningLogin {
 	t.Helper()
-	ctx := testwait.Context(t)
-	role, password := "listener_"+strings.ReplaceAll(uuid.NewString(), "-", ""), uuid.NewString()
-	if _, err := database.Pool.Exec(ctx, "create role "+role+" login password '"+password+"'"); err != nil {
-		t.Fatalf("create the listening login (this test needs a role that may create roles): %v", err)
-	}
-	testcleanup.Add(t, func() {
-		if _, err := database.Pool.Exec(context.Background(), "drop role "+role); err != nil {
-			t.Errorf("drop the listening login: %v", err)
-		}
-	})
-	reopened := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.User, config.ConnConfig.Password = role, password
-		config.MinConns, config.MinIdleConns = 0, 0
-	})
-	conn, err := reopened.Pool.Listener(ctx)
-	if err != nil {
-		t.Fatalf("connect the listening login: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
+	conn := storetest.LoginWithNoRights(t, database)
 	for _, channel := range channels {
-		if _, err := conn.Exec(ctx, "listen "+pgx.Identifier{channel}.Sanitize()); err != nil {
+		if _, err := conn.Exec(testwait.Context(t), "listen "+pgx.Identifier{channel}.Sanitize()); err != nil {
 			t.Fatalf("listen on %s: %v", channel, err)
 		}
 	}
