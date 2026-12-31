@@ -38,7 +38,8 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { recordClipboard } from "./clipboard";
-import { coveredPresses } from "./design-audits";
+import { setDefaultFont } from "./default-font";
+import { coveredPresses, pressFaults } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
@@ -631,7 +632,7 @@ test("opening a row marks read the newer of two replies written in one milliseco
 });
 
 // If this test fails because it is brittle, delete it.
-test("on a phone the top bar keeps Peek and the Inbox count, which holds the new replies, on one line @phone @phone-only", async ({
+test("on a phone the top bar keeps Peek, the Inbox count, which holds the new replies, and Menu on one line @phone @phone-only", async ({
   browser,
 }) => {
   await setLiveSessions([planner]);
@@ -651,14 +652,15 @@ test("on a phone the top bar keeps Peek and the Inbox count, which holds the new
     const counts = [
       bar.getByRole("button", { name: "Peek at the inbox without leaving this page" }),
       inbox,
+      bar.getByRole("button", { name: "Open navigation" }),
     ];
-    const tops: number[] = [];
+    const middles: number[] = [];
     for (const count of counts) {
       const box = await count.boundingBox();
-      if (box === null) throw new Error("a count of the top bar has no box");
-      tops.push(Math.round(box.y));
+      if (box === null) throw new Error("a control of the top bar has no box");
+      middles.push(Math.round(box.y + box.height / 2));
     }
-    expect(new Set(tops).size, `the counts' tops: ${tops.join(", ")}`).toBe(1);
+    expect(new Set(middles).size, `the controls' middles: ${middles.join(", ")}`).toBe(1);
     await assertPageFits(page);
   } finally {
     await alice.close();
@@ -752,7 +754,6 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await row("Planner B").uncheck();
     await page.mouse.move(0, 0);
     await expect(header).toBeChecked({ indeterminate: true });
-    await expect(header).toHaveJSProperty("indeterminate", true);
     await count("1 of 2 matching selected · 1 more selected outside the filter");
 
     await header.focus();
@@ -792,6 +793,71 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await alice.close();
   }
 });
+
+for (const width of [360, 1280]) {
+  // SLOW(>=2s): two sessions seeded, one page load, then six taps beside three boxes and two on names.
+  test(`by touch at ${width} px a tap beside an agent's box ticks it, and the names and the next row keep their own taps`, async ({
+    browser,
+  }) => {
+    const session = (title: string): FakeSession => ({
+      capabilities: ["aside", "btw"],
+      dir: `/workspaces/${title}`,
+      machine_id: "build-host",
+      roles: ["planner"],
+      session_id: `${title.toLowerCase()}-session`,
+      title,
+    });
+    const long = "Bea keeps the notes of every long release";
+    await setLiveSessions([session("Ada"), { ...session("Bea"), title: long }]);
+    const alice = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await alice.newPage();
+      await page.goto("/agents");
+      const agents = page.getByRole("region", { name: "Agents" });
+      const every = agents.getByRole("checkbox", { name: "Select all matching agents" });
+      const ada = agents.getByRole("checkbox", { name: "Select Ada for broadcast" });
+      const bea = agents.getByRole("checkbox", { name: `Select ${long} for broadcast` });
+      const tapBeside = (box: Locator, side: -1 | 1) =>
+        box.tap({ position: { x: 7 + side * 16, y: 7 + side * 16 } });
+      await expect(ada).toBeVisible();
+      for (const box of [ada, bea, every]) {
+        expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+        await tapBeside(box, -1);
+        await expect(box).toBeChecked();
+        for (const other of [ada, bea]) {
+          if (box !== every && other !== box) await expect(other).not.toBeChecked();
+        }
+        await tapBeside(box, 1);
+        await expect(box).not.toBeChecked();
+        expect.soft(await pressFaults(box, "main :is(a, button, input)")).toEqual([]);
+      }
+
+      for (const [id, box] of [
+        ["bea-session", bea],
+        ["ada-session", ada],
+      ] as const) {
+        const name = agentRow(page, id).locator("[data-agent-toggle]");
+        await expect(name).toHaveAttribute("aria-expanded", "false");
+        await name.tap({ position: { x: 8, y: 4 } });
+        await expect(name).toHaveAttribute("aria-expanded", "true");
+        await expect(box).not.toBeChecked();
+      }
+
+      await setDefaultFont(page, 32);
+      for (const box of [ada, bea, every]) {
+        expect.soft(await pressFaults(box, "main :is(a, button, input)"), "font 32 px").toEqual([]);
+      }
+      expect(await ada.locator("..").boundingBox(), "the line of a box").toMatchObject({
+        height: 44,
+      });
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 // If this test fails because it is brittle, delete it.
 test("select-all ticks the rows in the order the page shows them, not the order the registry lists them", async ({
@@ -1784,7 +1850,14 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
       const row = agentRow(page, session.session_id);
       await expect(row).toBeVisible();
       await expect(row.getByRole("heading", { name })).toHaveText(name);
-      await expect(row.getByRole("button", { exact: true, name })).toHaveAttribute("title", name);
+      const toggle = row.getByRole("button", { exact: true, name });
+      await toggle.scrollIntoViewIfNeeded();
+      const tip = await toggle.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        const under = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return under?.closest("[title]")?.getAttribute("title");
+      });
+      expect(tip, "the tip under a pointer on the name").toBe(name);
     }
     await assertPageFits(page);
 
@@ -1836,13 +1909,10 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
       expect(directoryBox?.y ?? 0, "the directory is on the name's line").toBeLessThan(
         (nameBox?.y ?? 0) + (nameBox?.height ?? 0)
       );
-      const clipped = await name
-        .locator("span")
-        .first()
-        .evaluate((element) => ({
-          client: element.clientWidth,
-          scroll: element.scrollWidth,
-        }));
+      const clipped = await name.getByText(name64, { exact: true }).evaluate((element) => ({
+        client: element.clientWidth,
+        scroll: element.scrollWidth,
+      }));
       expect(clipped.scroll, "the 64-character name is shortened on screen").toBeGreaterThan(
         clipped.client
       );

@@ -162,6 +162,44 @@ a {
   --color-success: var(--app-success);
 }
 
+[data-palette="rail"] {
+  --color-bg: var(--color-rail);
+  --color-surface: var(--color-rail);
+  --color-surface-hover: var(--color-rail-raised);
+  --color-surface-recessed: var(--color-rail);
+  --color-border: var(--color-rail-raised);
+  --color-border-strong: var(--color-rail-raised);
+  --color-border-choice: var(--color-rail-ink-muted);
+  --color-text: var(--color-rail-ink);
+  --color-text-muted: var(--color-rail-ink-secondary);
+  --color-text-disabled: var(--color-rail-ink-muted);
+  --color-accent: var(--color-rail-accent);
+  --color-danger: var(--color-rail-danger);
+  --color-empty-state: var(--color-rail-ink-muted);
+  --color-primary: var(--color-rail-badge);
+  --color-on-primary: var(--color-rail);
+  --color-link: var(--color-rail-accent);
+}
+
+[data-palette="icon-rail"] {
+  --color-bg: var(--color-icon-rail);
+  --color-surface: var(--color-icon-rail);
+  --color-surface-hover: var(--color-icon-rail-active);
+  --color-surface-recessed: var(--color-icon-rail);
+  --color-border: var(--color-icon-rail-active);
+  --color-border-strong: var(--color-icon-rail-active);
+  --color-border-choice: var(--color-icon-rail-text);
+  --color-text: var(--color-icon-rail-text);
+  --color-text-muted: var(--color-icon-rail-text);
+  --color-text-disabled: var(--color-icon-rail-text);
+  --color-accent: var(--color-icon-rail-accent);
+  --color-danger: var(--color-rail-danger);
+  --color-empty-state: var(--color-icon-rail-text);
+  --color-primary: var(--color-icon-rail-accent);
+  --color-on-primary: var(--color-icon-rail);
+  --color-link: var(--color-icon-rail-accent);
+}
+
 html[data-issue-page-drawn] {
   scroll-padding-top: max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px));
 }
@@ -209,6 +247,11 @@ html[data-issue-page-drawn] {
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
+  button[data-design-focus]:is([data-palette="rail"], [data-palette="icon-rail"]) {
+    min-width: revert-layer;
+    min-height: revert-layer;
+  }
+
   button,
   a:not(.prose a):not(.dispatch-inline-link),
   input:not([type="checkbox"]):not([type="radio"]),

@@ -1,5 +1,6 @@
 export { Badge } from "./Badge";
 export { Button, type ButtonProps, type ButtonVariant, type InlineButtonProps } from "./Button";
+export { LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
 export { Chip, type ChipProps, type ChipTone } from "./Chip";
@@ -98,7 +99,13 @@ export {
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export { isPopupStop, NOTICE_LAYER, POPUP_IN_MODAL, usePopupLayer } from "./layers";
+export {
+  isPopupStop,
+  NOTICE_LAYER,
+  POPUP_IN_MODAL,
+  type RestoreFocus,
+  usePopupLayer,
+} from "./layers";
 export { POPUP_SURFACE } from "./list-row";
 export {
   Menu,

@@ -28,8 +28,8 @@ import { type ReactNode, useId, useState } from "react";
 export const title = "Controls";
 
 const NAMED_ICON_ROWS = [
-  ["icons", ["clock", "chevron-down", "more", "order"]],
-  ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-right"]],
+  ["icons", ["clock", "chevron-down", "more", "order", "pin"]],
+  ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-left", "chevron-right"]],
   ["icons-solid", ["dots", "funnel", "info", "sliders"]],
   ["icons-signs", ["check", "check-box", "pencil", "square-plus", "warning"]],
   ["icons-marks", ["arrow-up-right", "grip", "rows", "shift"]],
@@ -126,6 +126,9 @@ export function Page() {
             </Button>
             <Button onClick={press} refused="Checks have not passed" variant="danger-outline">
               Revert
+            </Button>
+            <Button onClick={press} refused="Checks have not passed" variant="plain">
+              Postpone
             </Button>
             <Button onClick={press} pending>
               Rebuild
@@ -287,7 +290,7 @@ export function Page() {
             {["INFRA-1", "INFRA-2"].map((name) => (
               <tr data-table-row={name} key={name}>
                 <td className="px-2 py-2">
-                  <Checkbox label={`Select ${name}`} labelHidden />
+                  <Checkbox label={`Select ${name}`} labelHidden pressSquare />
                 </td>
                 <td className="px-2 py-2">
                   {name}

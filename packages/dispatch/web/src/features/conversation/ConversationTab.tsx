@@ -74,7 +74,6 @@ import {
   type Conversation,
   type ConversationFilter,
   focusConversation,
-  isUnread,
   listedReplies,
   matchesFilter,
 } from "./conversation-model";
@@ -87,7 +86,7 @@ import {
 import { DraftOffer } from "./KeptDraftOffers";
 import { GoneReply, KeptReply } from "./KeptReply";
 import { MentionComposer } from "./MentionComposer";
-import { TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
+import { isUnread, TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
 import { useFollowLatest } from "./use-follow-latest";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
 
@@ -531,6 +530,7 @@ export const ConversationTab = memo(function ConversationTab({
       ) : (
         <ViewportAnchor
           as="section"
+          // biome-ignore lint/plugin/literal-style: room for the composer and the button that stay over the end of the list
           className="flex min-h-[60dvh] flex-col gap-3 pb-56 sm:pb-16 xl:pb-0"
           enabled={() => visible && phoneThread === undefined && !follow.pinnedToTop()}
           item="data-turn"
@@ -654,6 +654,7 @@ export const ConversationTab = memo(function ConversationTab({
               )}
               {phoneThread === undefined ? null : (
                 <ol
+                  // biome-ignore lint/plugin/literal-style: room for the reply box that stays over the end of the list
                   className="min-h-0 flex-1 overflow-y-auto px-4 pb-32"
                   ref={phoneThreadList}
                   tabIndex={-1}
