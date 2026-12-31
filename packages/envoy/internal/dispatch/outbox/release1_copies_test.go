@@ -31,7 +31,7 @@ func (p *laterRolePublisher) Request(subject string, item contracts.Envelope, _ 
 	return p.PublishAsync(item)
 }
 
-func (p *laterRolePublisher) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (p *laterRolePublisher) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, _ *bus.KeptCopyIdentity) <-chan error {
 	p.mu.Lock()
 	p.kept = append(p.kept, keptPublish{subject: subject, item: item, msgID: msgID})
 	p.mu.Unlock()
