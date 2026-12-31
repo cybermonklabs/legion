@@ -17,7 +17,7 @@ func TestPartOfARowThatAMessageIs(t *testing.T) {
 	if err := kept.SetConversation(journal.Conversation{ID: "c-1"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := kept.BeginTurn(journal.KindWork, "", "", 0); err != nil {
+	if _, err := kept.BeginTurn(journal.KindWork, "", "", 0, false); err != nil {
 		t.Fatal(err)
 	}
 	two, err := kept.Steer("m-2", "person:ana@example.com", 2)
@@ -37,16 +37,16 @@ func TestPartOfARowThatAMessageIs(t *testing.T) {
 		blocks int
 		want   written
 	}{
-		"a message alone in its row":            {Shown{ID: two, Blocks: 2}, 0, of(0, 0)},
-		"after a text of the launcher":          {Shown{ID: two, Blocks: 3}, 0, of(1, 0)},
-		"before another message":                {Shown{ID: two, Blocks: 5, After: []string{three}}, 0, of(0, 2)},
-		"between a text and two messages":       {Shown{ID: two, Blocks: 9, After: []string{three, three}}, 0, of(1, 2)},
-		"before a message that nobody knows":    {Shown{ID: two, Blocks: 5, After: []string{"unknown"}}, 0, written{}},
-		"in a row that is too short for it":     {Shown{ID: two, Blocks: 1}, 0, written{}},
-		"in a row that is too short for both":   {Shown{ID: two, Blocks: 4, After: []string{three}}, 0, written{}},
-		"a prompt of the launcher":              {Shown{ID: "turn", Blocks: 4}, 1, of(3, 0)},
-		"one of unknown size, alone in its row": {Shown{ID: "turn", Blocks: 4}, 0, of(0, 0)},
-		"one of unknown size before another":    {Shown{ID: "turn", Blocks: 4, After: []string{two}}, 0, written{}},
+		"a message alone in its row":          {Shown{ID: two, Blocks: 2}, 0, of(0, 0)},
+		"after a text of the launcher":        {Shown{ID: two, Blocks: 3}, 0, of(1, 0)},
+		"before another message":              {Shown{ID: two, Blocks: 5, After: []string{three}}, 0, of(0, 2)},
+		"between a text and two messages":     {Shown{ID: two, Blocks: 9, After: []string{three, three}}, 0, of(1, 2)},
+		"before a message that nobody knows":  {Shown{ID: two, Blocks: 5, After: []string{"unknown"}}, 0, written{}},
+		"in a row that is too short for it":   {Shown{ID: two, Blocks: 1}, 0, written{}},
+		"in a row that is too short for both": {Shown{ID: two, Blocks: 4, After: []string{three}}, 0, written{}},
+		"a prompt of the launcher":            {Shown{ID: "turn", Blocks: 4}, 1, of(3, 0)},
+		"one of unknown size":                 {Shown{ID: "turn", Blocks: 4}, 0, written{}},
+		"one of unknown size before another":  {Shown{ID: "turn", Blocks: 4, After: []string{two}}, 0, written{}},
 	} {
 		tc.shown.Message = "row"
 		if got := r.partOf(tc.shown, make([]acp.ContentBlock, tc.blocks)); got != tc.want {

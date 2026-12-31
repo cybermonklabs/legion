@@ -425,6 +425,13 @@ func TestConversationShowsAPromptUnderItsID(t *testing.T) {
 		during = `{"isSidechain":false,"attachment":{"type":"queued_command","prompt":"Reply with DELTA.","source_uuid":"ec8041b5-bac5-46f3-8fb9-6570a9c5eeb7","commandMode":"prompt","origin":{"kind":"plugin","name":"claude-envoy","asUser":true}},"type":"attachment","uuid":"47211d9e-2d47-47d4-9885-b751bba73f22","timestamp":"2026-12-27T07:21:04.279Z"}`
 		own    = `{"isSidechain":false,"type":"user","message":{"role":"user","content":"<command-name>/compact</command-name>"},"uuid":"ee17b2aa-4b80-4378-9d04-6c14f6a82a06","timestamp":"2026-12-31T09:17:22.534Z","rowSource":"local"}`
 	)
+	const (
+		answer    = `{"isSidechain":false,"type":"assistant","message":{"role":"assistant","model":"claude-opus-4-8","content":[{"type":"text","text":"HERON"}]},"uuid":"5e1c2a90-3a63-4b63-8a5b-6e0c2f2c1d11","timestamp":"2026-12-31T09:15:40.000Z"}`
+		failed    = `{"isSidechain":false,"type":"assistant","isApiErrorMessage":true,"message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"API Error: 529"}]},"uuid":"5e1c2a90-3a63-4b63-8a5b-6e0c2f2c1d12","timestamp":"2026-12-31T09:15:41.000Z"}`
+		loaded    = `{"isSidechain":false,"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]},"uuid":"5e1c2a90-3a63-4b63-8a5b-6e0c2f2c1d13","timestamp":"2026-12-31T10:13:01.605Z"}`
+		subagent  = `{"isSidechain":true,"type":"assistant","message":{"role":"assistant","model":"claude-opus-4-8","content":[{"type":"text","text":"TEAL"}]},"uuid":"5e1c2a90-3a63-4b63-8a5b-6e0c2f2c1d14","timestamp":"2026-12-31T10:13:02.000Z"}`
+		cancelled = `{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"rowSource":"harness","uuid":"e91709b5-cf31-4e60-8fc3-695ba2785a01","timestamp":"2026-12-31T10:12:01.952Z","interruptedByCancel":true}`
+	)
 	none := agentrun.Shown{}
 	claude, settings := prepare(t)
 	want := func(when string, want agentrun.Shown, sent ...string) {
@@ -434,7 +441,7 @@ func TestConversationShowsAPromptUnderItsID(t *testing.T) {
 		}
 	}
 	want("a conversation without a file", none, "0eb10362-6839-4491-a4af-ee04804b3801")
-	keep(t, settings, prompt, "", queued, result, during, own)
+	keep(t, settings, prompt, "", queued, result, during, own, answer)
 	const first, last = "ec0b7e2e-54f8-4f0b-a4f1-6f9f3fd1f0a7", "7553f632-499a-4075-8899-3270941d8efa"
 	want("a prompt that did not come yet", none, first)
 	want("a prompt", agentrun.Shown{ID: "0eb10362-6839-4491-a4af-ee04804b3801", Message: "0eb10362-6839-4491-a4af-ee04804b3801", Blocks: 2, After: []string{}, Read: true},
@@ -446,9 +453,11 @@ func TestConversationShowsAPromptUnderItsID(t *testing.T) {
 	want("a prompt of the plugin", none, "ec8041b5-bac5-46f3-8fb9-6570a9c5eeb7")
 	want("a command of the program", none, "ee17b2aa-4b80-4378-9d04-6c14f6a82a06")
 	want("no ID", none)
-	keep(t, settings, joined)
-	want("the first of two with one text in one row", agentrun.Shown{ID: first, Message: last, Blocks: 2, After: []string{last}, Read: true}, first)
-	want("the last of them", agentrun.Shown{ID: last, Message: last, Blocks: 2, After: []string{}, Read: true}, last)
+	keep(t, settings, joined, failed, loaded, subagent)
+	want("the first of two with one text in one row", agentrun.Shown{ID: first, Message: last, Blocks: 2, After: []string{last}}, first)
+	want("the last of them, with no answer of the model after it", agentrun.Shown{ID: last, Message: last, Blocks: 2, After: []string{}}, last)
+	keep(t, settings, cancelled)
+	want("one after which a person stopped the request", agentrun.Shown{ID: last, Message: last, Blocks: 2, After: []string{}, Read: true}, last)
 }
 
 func TestPlaceOfAMessage(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -21,6 +22,7 @@ type conversation struct {
 	path    string
 	read    int64
 	prompts map[string]agentrun.Shown
+	unread  []string // the prompts after which the model gave no answer yet
 }
 
 type row struct {
@@ -30,9 +32,13 @@ type row struct {
 	Merged    []string  `json:"mergedSendUuids"`
 	Timestamp time.Time `json:"timestamp"`
 	Hidden    bool      `json:"isMeta"`
+	Sidechain bool      `json:"isSidechain"`
+	Failed    bool      `json:"isApiErrorMessage"`
+	Stopped   bool      `json:"interruptedByCancel"`
 	Origin    origin    `json:"origin"`
 	Cost      float64   `json:"totalCostUSD"`
 	Message   struct {
+		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 	Attachment json.RawMessage `json:"attachment"`
@@ -52,8 +58,7 @@ type queued struct {
 
 // Shows reads the file in which Claude Code keeps the conversation. A prompt has its ID in its row, and one that
 // went into a running turn in the attachment. Of several prompts in one row, Claude Code 2.1.355 gives the row
-// the ID of the last one, and the others stand in Merged, in their order. It writes the row after it began the
-// request to the model.
+// the ID of the last one, and the others stand in Merged, in their order.
 func (c *Claude) Shows(id string, sent []string) (agentrun.Shown, error) {
 	path, err := c.path(id)
 	if err != nil || path == "" {
@@ -64,15 +69,24 @@ func (c *Claude) Shows(id string, sent []string) (agentrun.Shown, error) {
 	if c.kept.path != path {
 		c.kept = conversation{path: path, prompts: make(map[string]agentrun.Shown)}
 	}
-	c.kept.read, err = rows.Read(path, c.kept.read, marks, func(line row) bool {
+	c.kept.read, err = rows.Read(path, c.kept.read, answers, func(line row) bool {
+		if line.seen() {
+			for _, prompt := range c.kept.unread {
+				shown := c.kept.prompts[prompt]
+				shown.Read = true
+				c.kept.prompts[prompt] = shown
+			}
+			c.kept.unread = nil
+		}
 		last := line.prompt()
 		if last == "" {
 			return true
 		}
 		ids := append(slices.Clone(line.Merged), last)
 		for i, prompt := range ids {
-			c.kept.prompts[prompt] = agentrun.Shown{ID: prompt, Message: last, Blocks: len(line.content()), After: ids[i+1:], Read: true}
+			c.kept.prompts[prompt] = agentrun.Shown{ID: prompt, Message: last, Blocks: len(line.content()), After: ids[i+1:]}
 		}
+		c.kept.unread = append(c.kept.unread, ids...)
 		return true
 	})
 	if err != nil {
@@ -80,10 +94,20 @@ func (c *Claude) Shows(id string, sent []string) (agentrun.Shown, error) {
 	}
 	for _, prompt := range slices.Backward(sent) {
 		if shown, there := c.kept.prompts[prompt]; there {
+			if err := c.disk.Keep(path, prompt, maps.Keys(c.kept.prompts)); err != nil {
+				return agentrun.Shown{}, err
+			}
 			return shown, nil
 		}
 	}
 	return agentrun.Shown{}, nil
+}
+
+// seen says whether the model had each message before this row: it gave an answer after it, or a person stopped the
+// request. Claude Code writes rows of an assistant by itself too, when a request failed and when it loads a
+// conversation after a death, with the model "<synthetic>".
+func (r row) seen() bool {
+	return r.Type == "assistant" && !r.Sidechain && !r.Failed && r.Message.Model != "<synthetic>" || r.Stopped
 }
 
 // Size counts two blocks for a file: the adapter makes a link and its content of it. It leaves out a picture
@@ -237,4 +261,7 @@ func link(uri string) string {
 	return "[@" + cmp.Or(path[strings.LastIndexByte(path, '/')+1:], path) + "](" + uri + ")"
 }
 
-var marks = []string{`"type":"user"`, `"type":"attachment"`, `"type":"cost-state"`, `"subtype":"compact_boundary"`}
+var (
+	marks   = []string{`"type":"user"`, `"type":"attachment"`, `"type":"cost-state"`, `"subtype":"compact_boundary"`}
+	answers = append(slices.Clone(marks), `"type":"assistant"`)
+)

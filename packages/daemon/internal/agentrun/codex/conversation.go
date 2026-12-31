@@ -54,8 +54,13 @@ func (c *Codex) Shows(id string, sent []string) (agentrun.Shown, error) {
 	var shown agentrun.Shown
 	for i := 0; i < len(files) && err == nil; i++ {
 		here, before := false, shown.Read
+		var there []string
 		_, err = rows.Read(files[i], 0, marks, func(line row) bool {
-			switch item := line.Payload.Item; {
+			item := line.Payload.Item
+			if item.Client != "" {
+				there = append(there, item.Client)
+			}
+			switch {
 			case slices.Contains(sent, item.Client):
 				here, before = true, false
 				shown = agentrun.Shown{ID: item.Client, Message: item.ID, Blocks: len(item.Content)}
@@ -66,8 +71,14 @@ func (c *Codex) Shows(id string, sent []string) (agentrun.Shown, error) {
 			}
 			return true
 		})
+		if err == nil && here {
+			err = c.disk.Keep(files[i], shown.ID, slices.Values(there))
+		}
 	}
-	return shown, err
+	if err != nil {
+		return agentrun.Shown{}, err
+	}
+	return shown, nil
 }
 
 // Size is the number of the blocks: the adapter makes one of each.

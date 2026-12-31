@@ -57,7 +57,7 @@ func (r *rig) reopen() {
 
 func (r *rig) begin(message string) string {
 	r.t.Helper()
-	turn, err := r.BeginTurn(KindWork, message, "", 0)
+	turn, err := r.BeginTurn(KindWork, message, "", 0, false)
 	r.must(err)
 	return turn.ID
 }
@@ -181,7 +181,7 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	r := newRig(t)
 	r.must(r.NewRun("run-1"))
 	r.must(r.SetLaunch(launch(3)))
-	begun, err := r.BeginTurn(KindWork, "message-1", "", 0)
+	begun, err := r.BeginTurn(KindWork, "message-1", "", 0, false)
 	r.must(err)
 	r.busy("message-2")
 	r.reopen()
@@ -292,7 +292,7 @@ func TestOneOfManyTurnsStarts(t *testing.T) {
 	errs := make([]error, requests)
 	var asked sync.WaitGroup
 	for i := range requests {
-		asked.Go(func() { _, errs[i] = r.BeginTurn(KindWork, fmt.Sprintf("message-%d", i), "", 0) })
+		asked.Go(func() { _, errs[i] = r.BeginTurn(KindWork, fmt.Sprintf("message-%d", i), "", 0, false) })
 	}
 	asked.Wait()
 	started := 0
@@ -319,7 +319,7 @@ func TestATurnNeedsAConversation(t *testing.T) {
 	t.Parallel()
 	r := &rig{t: t, dir: t.TempDir(), at: start}
 	r.reopen()
-	if _, err := r.BeginTurn(KindWork, "message-1", "", 0); !errors.Is(err, ErrNoConversation) {
+	if _, err := r.BeginTurn(KindWork, "message-1", "", 0, false); !errors.Is(err, ErrNoConversation) {
 		t.Errorf("BeginTurn = %v, want ErrNoConversation", err)
 	}
 }
@@ -442,7 +442,7 @@ func TestAStopHoldsBackAWaitingMessageWhoseOwnTurnWasInterrupted(t *testing.T) {
 
 func (r *rig) beginForClient(message string) string {
 	r.t.Helper()
-	turn, err := r.BeginTurn(KindWork, message, "", 2)
+	turn, err := r.BeginTurn(KindWork, message, "", 2, true)
 	r.must(err)
 	return turn.ID
 }
@@ -543,7 +543,7 @@ func TestAStartedMessageStaysStarted(t *testing.T) {
 	r.wantMessage("after two stops", "message-2", Message{State: MessageStarted, Turn: first, Proof: launcherwire.ProofRead})
 	r.wantMessage("read before the stop, and known after it", "message-3", Message{State: MessageStarted, Turn: first, Proof: launcherwire.ProofRead})
 	r.end(second, launcherwire.EndReasonStopped)
-	if _, err := r.BeginTurn(KindWork, "message-2", "", 0); !errors.Is(err, ErrStarted) {
+	if _, err := r.BeginTurn(KindWork, "message-2", "", 0, false); !errors.Is(err, ErrStarted) {
 		t.Errorf("BeginTurn for a started message = %v, want ErrStarted", err)
 	}
 }
@@ -969,8 +969,10 @@ func TestEachTryOfAMessageHasItsID(t *testing.T) {
 	r.must(r.Shown(own, "message-1"))
 	want("with its proof", "conversation-2", 2, steered, again, own)
 	r.end(own, launcherwire.EndReasonCompleted)
-	if got := r.Blocks(first); got != 0 {
-		t.Errorf("a message that is of no client has %d blocks, want none", got)
+	other, err := r.BeginTurn(KindWork, "of no client", "", 3, false)
+	r.must(err)
+	if got := r.Blocks(other.ID); got != 3 {
+		t.Errorf("a message that is of no client has %d blocks, want 3", got)
 	}
 }
 
@@ -1085,7 +1087,7 @@ func TestAMessageKeepsItsActor(t *testing.T) {
 			t.Errorf("%s: %s is from %q, want %q", when, message, got, actor)
 		}
 	}
-	turn, err := r.BeginTurn(KindWork, "message-1", "person:ana@example.com", 0)
+	turn, err := r.BeginTurn(KindWork, "message-1", "person:ana@example.com", 0, false)
 	r.must(err)
 	r.steer("message-2", "person:ben@example.com")
 	want("in the turn", "message-1", "person:ana@example.com")
@@ -1342,7 +1344,7 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 			r := newRig(t)
 			turns := map[string]string{"": ""}
 			end := func(name string, kind Kind, ending Ending, keys []string) {
-				turn, err := r.BeginTurn(kind, "", "", 0)
+				turn, err := r.BeginTurn(kind, "", "", 0, false)
 				r.must(err)
 				turns[name] = turn.ID
 				_, err = r.EndTurn(turn.ID, ending, keys, call...)
@@ -1379,7 +1381,7 @@ func TestADebtBelongsToItsConversation(t *testing.T) {
 		t.Fatal("back in the first conversation, nothing is owed")
 	}
 	r.must(r.SetConversation(Conversation{ID: "another one", Directory: "/work"}))
-	own, err := r.BeginTurn(KindProgram, "", "", 0)
+	own, err := r.BeginTurn(KindProgram, "", "", 0, false)
 	r.must(err)
 	r.fail(own.ID, start.Add(time.Minute))
 	if debt, _ := r.Owed(); debt.End.Turn != own.ID {

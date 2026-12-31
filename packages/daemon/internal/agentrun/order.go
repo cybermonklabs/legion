@@ -288,11 +288,8 @@ func (r *runner) saveNext() (more bool, err error) {
 }
 
 func (r *runner) saveStart(t *turn) error {
-	blocks := 0
-	if m := r.messages[t.message]; m != nil {
-		blocks = r.program.Size(m.blocks)
-	}
-	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), blocks)
+	_, client := r.messages[t.message]
+	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), r.program.Size(t.blocks), client)
 	if err := r.failure(err); err != nil {
 		return err
 	}

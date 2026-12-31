@@ -884,6 +884,51 @@ func TestAMessageWhoseTurnsTheProgramDoesNotSurviveIsRefused(t *testing.T) {
 	})
 }
 
+func TestAMessageAfterAReportGetsOneTurnWhenItsTurnEndsBadly(t *testing.T) {
+	t.Parallel()
+	const reads = "What came in before this message, at the very end of your turn"
+	for name, tc := range map[string]struct {
+		ends  agentruntest.Outcome
+		by    func(r *rig, v *viewer)
+		later []string
+	}{
+		"the request to the model fails for good": {ends: agentruntest.Overloaded(), later: []string{reads}},
+		"the program dies":                        {by: func(r *rig, _ *viewer) { r.dies() }, later: []string{reads}},
+		"the model refuses":                       {ends: agentruntest.Outcome{Stop: acp.StopReasonRefusal}},
+		"a person stops the turn":                 {ends: agentruntest.Outcome{Stop: acp.StopReasonCancelled}, by: func(r *rig, v *viewer) { v.stop(r.running()) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := steered(t)
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() != "Do it." {
+						return agentruntest.Outcome{}
+					}
+					r.save(report())
+					turn.ShowSteered(<-turn.Steers())
+					turn.Until(finish)
+					return tc.ends
+				}
+				v := r.viewAs(ana, "write")
+				r.turn("m-1", "Do it.").next()
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(time.Minute)
+				v.wantStates("m-81", "saved")
+				if tc.by != nil {
+					tc.by(r, v)
+				}
+				close(finish)
+				pass(time.Hour)
+				wantPrompts(t, r, append([]string{"Do it."}, tc.later...)...)
+			})
+		})
+	}
+}
+
 func TestOnlyAnUnreadMessageGetsATurnAfterARestart(t *testing.T) {
 	for name, tc := range map[string]struct {
 		read bool

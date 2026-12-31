@@ -761,10 +761,9 @@ func TestASteeredResultThatATurnReadDuringTheLookGetsNoTurn(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r, s := scripted(t)
-				s.slow = make(chan struct{})
 				r.agent.Steering = true
 				r.launch()
-				finish, next := make(chan struct{}), make(chan struct{})
+				finish, next, slow := make(chan struct{}), make(chan struct{}), make(chan struct{})
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					if turn.Text() != "Do it." {
 						turn.Until(next)
@@ -779,17 +778,27 @@ func TestASteeredResultThatATurnReadDuringTheLookGetsNoTurn(t *testing.T) {
 				r.turn("m-1", "Do it.").next()
 				s.unseen.Store(true)
 				r.jobEnds("job:call_1", result)
-				s.unread.Store(runs)
+				s.unread.Store(true)
+				pass(time.Minute)
+				s.slow = slow
 				close(finish)
 				pass(time.Minute)
+				looks := func() {
+					s.unread.Store(false)
+					pass(time.Minute)
+				}
+				if !runs {
+					looks()
+				}
 				r.turn("m-2", "And now?")
 				pass(time.Minute)
-				s.unread.Store(false)
-				pass(time.Minute)
+				if runs {
+					looks()
+				}
 				close(next)
 				pass(time.Minute)
 				wantHeld(t, r, "job:call_1")
-				close(s.slow)
+				close(slow)
 				pass(time.Hour)
 				wantPrompts(t, r, "Do it.", "And now?")
 				wantHeld(t, r)

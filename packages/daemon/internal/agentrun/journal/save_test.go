@@ -121,7 +121,7 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 	var turn, first string
 	begin := func(kind Kind, message string) func() error {
 		return func() error {
-			begun, err := j.BeginTurn(kind, message, "", 0)
+			begun, err := j.BeginTurn(kind, message, "", 0, false)
 			turn = begun.ID
 			return err
 		}
@@ -299,7 +299,7 @@ func TestAChangeCountsWhenOnlyTheSyncOfItsDirectoryFails(t *testing.T) {
 		}
 		r.must(restarted.Close())
 	}
-	turn, err := r.BeginTurn(KindWork, "message-1", "", 0)
+	turn, err := r.BeginTurn(KindWork, "message-1", "", 0, false)
 	check("BeginTurn", err)
 	if open, _ := r.OpenTurn(); turn.ID == "" || open.ID != turn.ID {
 		t.Errorf("BeginTurn gave the turn %q, and the open turn is %q", turn.ID, open.ID)

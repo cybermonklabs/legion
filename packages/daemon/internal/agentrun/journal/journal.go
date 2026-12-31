@@ -531,12 +531,12 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 // BeginTurn records a new open turn before the launcher starts it, with an ID that no other turn
 // has. message is the ID of the Envoy message that the turn is for, or empty. The message goes in under the
 // ID of the turn. From then on it is owed, until Shown or Read gives its proof, and each message that a stop
-// held back is owed again. actor is who sent the message, and blocks is how many blocks a client's message
-// has, and 0 for each other one. An empty one keeps the actor or the number from before. The good end of the
-// turn proves a client's message, as Shown does.
+// held back is owed again. actor is who sent the message, and blocks is how many blocks it has. An empty one
+// keeps the actor or the number from before. The good end of the turn proves the message of a client, as Shown
+// does.
 // BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is open. While one
 // is open, it refuses each other turn with ErrTurnOpen.
-func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int) (Turn, error) {
+func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client bool) (Turn, error) {
 	var begun Turn
 	err := j.change(func(s *state, now time.Time) error {
 		switch {
@@ -555,7 +555,7 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int) (Turn,
 		}
 		if message != "" {
 			m := s.Messages[message]
-			s.Messages[message] = entry{Turn: begun.ID, Sent: append(m.Sent, begun.ID), Conversation: begun.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: cmp.Or(blocks, m.Blocks), Deferred: m.Deferred, Own: m.Own, Alone: m.Alone, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
+			s.Messages[message] = entry{Turn: begun.ID, Sent: append(m.Sent, begun.ID), Conversation: begun.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: cmp.Or(blocks, m.Blocks), Client: client || m.Client, Deferred: m.Deferred, Own: m.Own, Alone: m.Alone, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
 		}
 		return nil
 	})
@@ -578,14 +578,13 @@ func (j *Journal) Steer(message, actor string, blocks int) (string, error) {
 		case s.Open == nil:
 			return ErrNotOpen
 		}
-		s.Messages[message] = entry{Turn: s.Open.ID, Sent: append(m.Sent, sent), Conversation: s.Open.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: blocks, Dropped: m.Dropped, Inside: true, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
+		s.Messages[message] = entry{Turn: s.Open.ID, Sent: append(m.Sent, sent), Conversation: s.Open.Conversation, Actor: cmp.Or(actor, m.Actor), Blocks: blocks, Client: true, Dropped: m.Dropped, Inside: true, Lost: m.Lost, Since: cmp.Or(m.Since, now), Went: m.went(now), At: now}
 		return nil
 	})
 	return sent, err
 }
 
-// Blocks gives how many blocks the client's message has that went in under this ID, or 0 when the journal
-// knows none.
+// Blocks gives how many blocks the message has that went in under this ID, or 0 when the journal knows none.
 func (j *Journal) Blocks(sent string) int {
 	j.mu.Lock()
 	defer j.mu.Unlock()

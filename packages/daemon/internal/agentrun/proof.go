@@ -18,13 +18,9 @@ func (r *runner) find(id string, t *turn) (shown, read bool) {
 	if !there {
 		return false, read
 	}
-	var blocks []acp.ContentBlock
-	if t != nil && t.id == place.ID {
-		blocks = t.blocks
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	shown = r.prove(id, t, r.partOf(place, blocks))
+	shown = r.prove(id, t, r.partOf(place, nil))
 	return shown, shown
 }
 
@@ -40,24 +36,21 @@ func (r *runner) shows(id, conversation string, sent []string) (shown Shown, the
 }
 
 // partOf gives the blocks of its row that a message is. It counts them from the end, because a text for the model
-// can stand before the message. The journal knows the size of each message of a client; blocks are those of
-// another one. When the size of a message after it is not known, nobody can tell, and the answer names no message.
+// can stand before the message. The journal knows the size of each message but the end of a job that went into a
+// turn: blocks are those of such a one. Without the size of a message nobody can tell, and the answer names none.
 func (r *runner) partOf(shown Shown, blocks []acp.ContentBlock) written {
 	size, end := cmp.Or(r.journal.Blocks(shown.ID), r.program.Size(blocks)), shown.Blocks
 	for _, after := range shown.After {
 		next := r.journal.Blocks(after)
-		if size == 0 || next == 0 {
+		if next == 0 {
 			return written{}
 		}
 		end -= next
 	}
-	if size > end {
+	if size == 0 || size > end {
 		return written{}
 	}
-	line := written{part: part{Message: shown.Message}}
-	if size > 0 {
-		line.Block = end - size
-	}
+	line := written{part: part{Message: shown.Message, Block: end - size}}
 	if len(shown.After) > 0 {
 		line.Blocks = size
 	}
@@ -99,6 +92,9 @@ func (r *runner) prove(id string, t *turn, line written) bool {
 	return true
 }
 
+// untilRead waits until the model has a message that is in the conversation, and starts one turn when it does not come
+// to that. So it does after a bad end too, because the launcher does not owe a turn after each of them. But after a
+// person's stop, a full context or a refusal of the model no turn starts by itself.
 func (r *runner) untilRead(id string) {
 	message := r.journal.Message(id)
 	for wait, late := firstLook, 0; late < missedLooks; wait = min(2*wait, slowestLook) {
@@ -119,7 +115,9 @@ func (r *runner) untilRead(id string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if end, _ := r.journal.LastEnd(); end.Turn != message.Turn || end.Reason != launcherwire.EndReasonCompleted || !r.free() || r.owes() {
+	end, _ := r.journal.LastEnd()
+	holds := end.Reason == launcherwire.EndReasonStopped || end.Error.Code == journal.CodeContextOverflow || end.Error.Code == journal.CodeModelRefused
+	if end.Turn != message.Turn || holds || !r.free() || r.owes() {
 		return
 	}
 	if err := r.begin(journal.KindWork, "", unreadPrompt()); err != nil {

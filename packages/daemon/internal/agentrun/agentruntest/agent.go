@@ -702,6 +702,23 @@ func (t *Turn) end(outcome Outcome) {
 		l.raw(result)
 		l.store.write(map[string]any{"type": "cost-state", "totalCostUSD": l.total})
 	}
+	switch {
+	case outcome.Stop == acp.StopReasonCancelled:
+		l.store.write(map[string]any{
+			"type": "user", "uuid": uuid.NewString(), "interruptedByCancel": true,
+			"message": map[string]any{"role": "user", "content": written([]acp.ContentBlock{acp.TextBlock("[Request interrupted by user]")})},
+		})
+	case outcome.Error != nil:
+		l.store.write(map[string]any{
+			"type": "assistant", "uuid": uuid.NewString(), "isApiErrorMessage": true,
+			"message": map[string]any{"role": "assistant", "model": "<synthetic>", "content": []any{}},
+		})
+	default:
+		l.store.write(map[string]any{
+			"type": "assistant", "uuid": uuid.NewString(),
+			"message": map[string]any{"role": "assistant", "model": Model, "content": []any{}},
+		})
+	}
 
 	switch {
 	case t.answer == nil:
