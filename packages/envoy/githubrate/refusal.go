@@ -16,10 +16,13 @@ var (
 	permissionMessages     = [...]string{"Resource not accessible by integration", "Must have admin rights"}
 )
 
+const tooManyRequestsPhrase = "too many requests"
+
 type ruleBody struct {
 	read       bool
 	said       LimitKind
 	permission bool
+	tooMany    bool
 }
 
 func (b *ruleBody) note(errorType, message string) {
@@ -77,7 +80,7 @@ func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
 	switch status {
 	case http.StatusTooManyRequests:
 	case http.StatusForbidden:
-		if body.read && body.permission && body.said == NoLimit {
+		if body.read && body.permission && body.said == NoLimit && !body.tooMany {
 			return NoLimit
 		}
 	case http.StatusOK:
@@ -113,6 +116,7 @@ func parseRuleBody(body []byte) ruleBody {
 	if len(reply.Errors) != 0 && json.Unmarshal(reply.Errors, &entries) == nil {
 		for _, entry := range entries {
 			read.note(entry.Type, entry.Message)
+			read.tooMany = read.tooMany || containsFold([]byte(entry.Message), tooManyRequestsPhrase)
 		}
 	}
 	return read
@@ -203,8 +207,10 @@ type AnswerReading struct {
 // ReadAnswer reads GitHub's answer to one call by the refusal rule as its body passes, unchanged,
 // to whoever reads the body it returns. The rule: a 429 is always a refusal; a 403 is one unless
 // its body's message is a documented non-rate message ("Resource not accessible by integration",
-// "Must have admin rights"), whatever its headers say; a GraphQL query's 200 (graphQL) is one when
-// the errors of its body name a rate limit, by type RATE_LIMITED or by a documented rate message.
+// "Must have admin rights") and nothing else in the body names a limit (a documented rate message,
+// an error typed RATE_LIMITED, or an entry of its errors that says "Too Many Requests", in any
+// letter case), whatever its headers say; a GraphQL query's 200 (graphQL) is one when the errors of
+// its body name a rate limit, by type RATE_LIMITED or by a documented rate message.
 // A refusal's kind is primary for X-RateLimit-Remaining 0, else secondary for any Retry-After, else
 // the limit its body's documented rate message names ("API rate limit exceeded" or "API rate limit
 // already exceeded" primary, "You have exceeded a secondary rate limit" or "You have triggered an
