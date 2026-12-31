@@ -126,6 +126,9 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	}
 	rig.board.refuseProjectListings(false)
 	t.Logf("Backlog at revision %d stopped the architect's process", stop.seq)
+	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the architect's start requests from the boot to settle before the daemon stops", func() bool {
+		return len(startRequestsOf(t, rig.pool, issue.key)) == 0
+	})
 
 	rig.stopDaemon()
 	stored := readIssue(t, rig.pool, issue.key)
