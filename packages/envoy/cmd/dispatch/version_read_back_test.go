@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -205,6 +206,9 @@ func TestReadBackAllowsOnlyTheCallerCachePolicyDelta(t *testing.T) {
 }
 
 func answerDifference(read versionRead, base, other versionAnswer, builds readingBuilds) (string, []string) {
+	if key := gainedQueryKey(read, base, other); builds == acrossBuilds && key != "" {
+		return "", []string{"query key " + key}
+	}
 	if base.status != other.status {
 		return fmt.Sprintf("it answered %d %s, where the manifest holds %d %s",
 			other.status, abbreviatedBody(other.body), base.status, abbreviatedBody(base.body)), nil
@@ -404,7 +408,7 @@ func declaredKeysAdded(base, other any) (string, []string) {
 		if slices.Contains(baseKeys, key) {
 			kept = append(kept, key)
 		} else {
-			additions = append(additions, "/declared/"+strconv.Itoa(index))
+			additions = append(additions, "member /declared/"+strconv.Itoa(index))
 		}
 	}
 	if !slices.Equal(kept, baseKeys) {
@@ -439,20 +443,28 @@ func queryKeyRefusal(answer any) (map[string]any, []string, bool) {
 }
 
 func gainedQueryKey(read versionRead, base, other versionAnswer) string {
-	unknown := func(answer versionAnswer) string {
-		var refusal struct{ Code, Key string }
-		if answer.status != http.StatusBadRequest || json.Unmarshal(answer.body, &refusal) != nil || refusal.Code != queryKeyUnknownCode {
-			return ""
-		}
-		return refusal.Key
-	}
-	target, err := url.ParseRequestURI(read.target)
-	key := unknown(base)
-	served := other.status == http.StatusOK || other.status == http.StatusBadRequest && unknown(other) == ""
-	if err != nil || !served || !target.Query().Has(key) {
+	refused, err := decodeVersionJSON(base.body)
+	if err != nil || base.status != http.StatusBadRequest || !readsAPastTime(other) {
 		return ""
 	}
-	return key
+	refusal, _, unknown := queryKeyRefusal(refused)
+	target, err := url.ParseRequestURI(read.target)
+	if err != nil || !unknown {
+		return ""
+	}
+	if key, _ := refusal["key"].(string); target.Query().Has(key) {
+		return key
+	}
+	return ""
+}
+
+func readsAPastTime(answer versionAnswer) bool {
+	if answer.status == http.StatusOK {
+		return true
+	}
+	var refusal struct{ Code string }
+	return answer.status == http.StatusBadRequest && json.Unmarshal(answer.body, &refusal) == nil &&
+		(refusal.Code == contracts.DispatchAsOfNotServed || refusal.Code == contracts.DispatchInvalidAsOf)
 }
 
 func TestPreviousComparisonPassesOverAQueryKeyThatOnlyThisBuildServes(t *testing.T) {
@@ -470,6 +482,9 @@ func TestPreviousComparisonPassesOverAQueryKeyThatOnlyThisBuildServes(t *testing
 	}{
 		{name: "this build answers it", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusOK, current: served, additionOfTheKey: true},
 		{name: "this build refuses it for another reason", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusBadRequest, current: elsewhere, additionOfTheKey: true},
+		{name: "this build cannot read that past time", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusBadRequest, current: `{"code":"INVALID_AS_OF"}`, additionOfTheKey: true},
+		{name: "this build refuses the query with another code", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusBadRequest, current: `{"code":"INVALID_QUERY"}`, want: "INVALID_QUERY"},
+		{name: "this build refuses it with no JSON", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusBadRequest, current: "bad request", want: "bad request"},
 		{name: "this build refuses it too", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusBadRequest, current: refused},
 		{name: "one build answers it later", query: "?as_of=2026-12-01", builds: oneBuild, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusOK, current: served, want: "it answered 200"},
 		{name: "this build fails", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusInternalServerError, current: `{"code":"INTERNAL"}`, want: "it answered 500"},
@@ -561,7 +576,7 @@ func versionJSONDifference(base, other any, builds readingBuilds) (string, []str
 				case baseHeld:
 					compare(member, baseMember, otherMember)
 				case builds == acrossBuilds:
-					additions = append(additions, member)
+					additions = append(additions, "member "+member)
 				default:
 					differs("%s is %s, and is not in the manifest's answer", member, abbreviatedValue(otherMember))
 				}
@@ -631,11 +646,8 @@ func (m versionManifest) difference(read versionRead, reading versionManifest, b
 		difference, additions = answerDifference(read, base, other, builds)
 	}
 	named := read.subject + ", " + read.String()
-	for index, pointer := range additions {
-		additions[index] = named + ", member " + pointer
-	}
-	if key := gainedQueryKey(read, base, other); builds == acrossBuilds && key != "" {
-		return "", []string{named + ", query key " + key}
+	for index, addition := range additions {
+		additions[index] = named + ", " + addition
 	}
 	if difference == "" {
 		return "", additions

@@ -14,7 +14,8 @@ body: |-
 
   In the `/api/v2` OpenAPI document, `id`, `token` and `references` of `ArtifactBlock`, and `id` of
   `BlockTableRow` and `BlockTableCell`, are no longer required, since an answer at a past time can
-  leave them out. An answer at the present still holds them.
+  leave them out. `asks_waiting` and `by_type` of the counts of `GET /api/v2/me/inbox` are no longer
+  required for the same reason. An answer at the present still holds them.
 
   A read-only token that carries a cut reads `GET /api/v2/me/inbox` as of its cut also when its
   request repeats `as_of` or sends one that does not decode. Before, that was `400 INVALID_QUERY`.

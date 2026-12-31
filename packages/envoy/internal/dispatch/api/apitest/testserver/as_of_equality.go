@@ -264,8 +264,10 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handle
 		t.Fatalf("record a result after the cut: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
 	apitest.UnmarkDeleted(t, database, w.withdrawn)
-	if removed := apitest.RemoveDocument(t, handler, w.Removed); removed.Code != http.StatusNoContent {
-		t.Fatalf("remove the empty document: status=%d body=%s", removed.Code, removed.Body.String())
+	for _, document := range [apitest.AsOfDocumentsRemoved]string{w.Removed} {
+		if removed := apitest.RemoveDocument(t, handler, document); removed.Code != http.StatusNoContent {
+			t.Fatalf("remove the empty document: status=%d body=%s", removed.Code, removed.Body.String())
+		}
 	}
 }
 

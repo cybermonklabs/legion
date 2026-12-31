@@ -34,7 +34,6 @@ const artifactSlugText = "slug=<slug or file name> keeps the artifacts at that s
 	"file name, as dispatch://<owner>/artifact/<slug> names one: one row, or more where one document's file name is " +
 	"another's slug or documents share a file name."
 
-// typelessVersionAtACut follows the forms of the read that need the version's text.
 const typelessVersionAtACut = ", a newest version at the cut that stores no markdown, no bytes and no hash is refused as " +
 	"GET /api/v2/artifacts/{id}/versions/{number} refuses it: 500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured. " +
 	"A read that asks for neither text nor blocks reads no version's text, and answers 200."
@@ -47,8 +46,6 @@ const documentListAtACut = "Each artifact has its name, its versions made by the
 	"and include=blocks gives each document the blocks of its newest version at the cut. With include=blocks" + typelessVersionAtACut + " " + core.AsOfRemovedDocumentNotListed +
 	" At a cut include=text is 400 " + contracts.DispatchAsOfNotServed + ": GET /api/v2/artifacts/{id} answers one document's text then."
 
-// documentAtACutRefusals adds the refusals of a row that reads the text of documents and answers a
-// past time: core.DocumentRefusals, and a version that stores nothing.
 func documentAtACutRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return core.DocumentRefusals(append(more,
 		apicode.Refusal{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
