@@ -119,7 +119,7 @@ func TestAnOlderBuildProjectsFutureBaselineAttributesBeforeComparingIdentity(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pmdoc.InstallWithBaseline(current, baseline); err != nil {
+	if err := pmdoc.InstallWithBaseline(current, &baseline); err != nil {
 		t.Fatalf("project the future baseline for this build: %v", err)
 	}
 	if schema := pmdoc.ServedSchema(); schema.StorageIdentity() != "" || !schema.MatchesStoredDigest("") {
@@ -132,5 +132,27 @@ func TestAnOlderBuildProjectsFutureBaselineAttributesBeforeComparingIdentity(t *
 	}
 	if _, err := schemaFromBaseline(encoded); err == nil {
 		t.Fatal("a baseline at this build's version accepted an unknown attribute")
+	}
+}
+
+//nolint:paralleltest // it installs block schemas for the whole process.
+func TestADeploymentThatNamesNoSchemaTrustsNothingStoredBeforeIt(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, 1))
+	database := storetest.Open(t)
+	if err := InstallFromStore(t.Context(), database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	if named := pmdoc.ServedSchema(); named.StorageIdentity() != "" || !named.MatchesStoredDigest("") {
+		t.Fatal("the deployment schema cannot read legacy trees and versions")
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update block_schema_baseline set snapshot = null`); err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallFromStore(t.Context(), database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	if unnamed := pmdoc.ServedSchema(); unnamed.StorageIdentity() != unnamed.Digest() || unnamed.MatchesStoredDigest("") || !unnamed.MatchesStoredDigest(unnamed.Digest()) {
+		t.Fatalf("with no deployment schema the served one is stored as %q (digest %q) and claims an unnamed text: %v; want its digest, and its own texts alone",
+			unnamed.StorageIdentity(), unnamed.Digest(), unnamed.MatchesStoredDigest(""))
 	}
 }

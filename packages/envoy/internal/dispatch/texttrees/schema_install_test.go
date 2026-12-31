@@ -344,3 +344,22 @@ func TestAStoredTreeMustNameTheSchemaThatBuiltIt(t *testing.T) {
 		t.Fatal("storing a tree with no schema provenance succeeded")
 	}
 }
+
+//nolint:paralleltest // it replaces the process's schema and display cache.
+func TestATreeStoredAfterAnInstallIsKeptUnderTheSchemaThatMadeIt(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	table, key := texttrees.New(storetest.Open(t).Pool), keyOf(schemaCallout, pmdoc.DisplayLatest)
+	made := texttrees.ModeTree{Key: key, Schema: pmdoc.ServedSchema(), Tree: pmdoc.DisplayJSONUnder(pmdoc.ServedSchema(), key.Sum, schemaCallout, key.Mode)}
+	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := table.StoreModeTrees(t.Context(), []texttrees.ModeTree{made}); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := table.ReadKeys(t.Context(), []texttrees.Key{key}); err != nil || len(stored) != 0 {
+		t.Errorf("a read under the installed schema answers %s, %v; want no tree", stored[key], err)
+	}
+	if stored, err := table.ReadKeysUnder(t.Context(), made.Schema, []texttrees.Key{key}); err != nil || !bytes.Equal(stored[key], made.Tree) {
+		t.Errorf("a read under the schema that made the tree answers %s, %v; want %s", stored[key], err, made.Tree)
+	}
+}

@@ -170,21 +170,23 @@ func Install(value BlockSchema) error {
 }
 
 // InstallWithBaseline installs the current schema and the immutable deployment baseline read
-// from the same database snapshot. Legacy stored values belong only to that baseline.
-func InstallWithBaseline(value, baseline BlockSchema) error {
+// from the same database snapshot. Legacy stored values belong only to that baseline, and to no
+// schema where it is nil.
+func InstallWithBaseline(value BlockSchema, baseline *BlockSchema) error {
 	current, err := compileStoredManifest(value)
 	if err != nil {
 		return err
 	}
-	legacy, err := compileStoredManifest(baseline)
-	if err != nil {
-		return fmt.Errorf("deployment block schema: %w", err)
+	if baseline != nil {
+		legacy, err := compileStoredManifest(*baseline)
+		if err != nil {
+			return fmt.Errorf("deployment block schema: %w", err)
+		}
+		current.baseline = legacy.digest
 	}
-	previous := active.Load()
-	if previous.digest == current.digest && previous.baseline == legacy.digest {
+	if previous := active.Load(); previous.digest == current.digest && previous.baseline == current.baseline {
 		return nil
 	}
-	current.baseline = legacy.digest
 	current.install()
 	return nil
 }

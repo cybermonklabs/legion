@@ -27,10 +27,10 @@ type baselineSnapshot struct {
 	} `json:"ties"`
 }
 
-func readForInstall(ctx context.Context, db Beginner) (pmdoc.BlockSchema, pmdoc.BlockSchema, error) {
+func readForInstall(ctx context.Context, db Beginner) (current pmdoc.BlockSchema, baseline *pmdoc.BlockSchema, err error) {
 	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return pmdoc.BlockSchema{}, pmdoc.BlockSchema{}, fmt.Errorf("begin the block schema read: %w", err)
+		return pmdoc.BlockSchema{}, nil, fmt.Errorf("begin the block schema read: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	var version int
@@ -41,14 +41,13 @@ func readForInstall(ctx context.Context, db Beginner) (pmdoc.BlockSchema, pmdoc.
 		return row.Scan(&snapshot)
 	})
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return pmdoc.BlockSchema{}, pmdoc.BlockSchema{}, fmt.Errorf("read the deployment block schema: %w", err)
+		return pmdoc.BlockSchema{}, nil, fmt.Errorf("read the deployment block schema: %w", err)
 	}
-	current, err := read(ctx, tx, version, schemaReadOptions(version))
-	if err != nil {
-		return pmdoc.BlockSchema{}, pmdoc.BlockSchema{}, err
+	if current, err = read(ctx, tx, version, schemaReadOptions(version)); err != nil || snapshot == nil {
+		return current, nil, err
 	}
-	baseline, err := schemaFromBaseline(snapshot)
-	return current, baseline, err
+	deployed, err := schemaFromBaseline(snapshot)
+	return current, &deployed, err
 }
 
 func schemaFromBaseline(raw []byte) (pmdoc.BlockSchema, error) {

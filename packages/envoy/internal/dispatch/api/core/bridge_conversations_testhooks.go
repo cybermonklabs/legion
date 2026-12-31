@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
@@ -147,7 +148,7 @@ const MaxEventPageForTest = MaxEventPage
 var NewCommentListForTest = newCommentList
 
 func NewCommentListKeyForTest(f CommentListKeyFieldsForTest) *CommentListKey {
-	return &CommentListKey{filter: f.Filter, owner: f.Owner, trees: f.Trees}
+	return &CommentListKey{filter: f.Filter, owner: f.Owner, trees: f.Trees, schema: pmdoc.ServedSchema()}
 }
 
 func NewCommentListMarkForTest(f CommentListMarkFieldsForTest) *commentListMark {

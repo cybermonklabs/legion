@@ -20,7 +20,6 @@ type windowSource struct {
 	windowless bool
 	replaced   bool
 
-	read       DocumentStamp
 	live       string
 	liveBlocks []pmdoc.BlockOffset
 	unnamed    bool
@@ -155,7 +154,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 			_ = source.tx.Rollback(ctx)
 		}
 	}()
-	source.read, source.live, source.liveBlocks, source.unnamed = read, rendered.markdown, rendered.offsets, rendered.unnamed
+	source.live, source.liveBlocks, source.unnamed = rendered.markdown, rendered.offsets, rendered.unnamed
 	source.readable, source.readErr = readErr == nil && hasState, readErr
 	err = source.tx.QueryRow(ctx, latestDocumentText, artifactID).Scan(&source.stored, &source.declared, &source.number,
 		&source.renderer, &source.digest, &source.known, &source.indexed, &source.settling)
@@ -169,8 +168,11 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 	source.settling = source.settling && !source.owner.Removed
 	if source.readable {
 		source.judged = judgeLive(source.liveIsStored(), source.settling)
-	} else if source.replaced, err = documentReplaced(ctx, source.tx, artifactID, read); err != nil || source.replaced {
-		return source, err
+	}
+	if source.judged != liveIsAhead {
+		if source.replaced, err = documentReplaced(ctx, source.tx, artifactID, read); err != nil || source.replaced {
+			return source, err
+		}
 	}
 	if !source.known || !source.readable || source.judged != liveIsLatest {
 		source.rows, err = indexedBlocks(ctx, source.tx, artifactID)

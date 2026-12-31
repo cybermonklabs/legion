@@ -15,6 +15,7 @@
     "reason": {
       "enum": [
         "repository_unreadable",
+        "no_github_reader",
         "read_failed"
       ],
       "type": "string"
