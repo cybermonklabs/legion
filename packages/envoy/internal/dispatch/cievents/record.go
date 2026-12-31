@@ -125,11 +125,9 @@ type Head struct {
 //
 // Current and Short are the store's rule, the one the CI repair's needs read too (the functions
 // ci_suite_current and ci_suite_short). Current: the suite is stored completed by its newest
-// attempt n. For n = 1 a completion always is; for n > 1 it is where its updated_at is after attempt
-// n's run_started_at; where the two are the same second, or the start is not stored, lane order
-// decides: the completion is current only where the intake stored it after attempt n's row
-// (CompletedAttempt >= n) and no run placed in attempt n started or completed after its updated_at.
-// A completion that is not current is an earlier attempt's, and the suite reads as running. Short:
+// attempt n. For n = 1 a completion always is; for n > 1 it is where attempt n is stored completed and
+// the suite's updated_at is not more than 2 seconds before that attempt's: a check_suite delivery
+// names no attempt, and an earlier attempt's can come late. Until then the suite reads as running. Short:
 // a current completion holds fewer check-run ids of its newest attempt than its
 // latest_check_runs_count: for attempt 1 every held id of the suite counts (every held
 // id of a suite of another App, which has no attempts); for a later attempt n only the ids placed in
@@ -256,10 +254,10 @@ const headSuites = `with wanted as (
 		union
 		select place, id from unnest($3::bigint[], $4::bigint[]) named(place, id))
 	select wanted.place, ` + suiteSelect + `,
-		coalesce(status = 'completed' and not stub and ci_suite_current(check_suite_id, updated_at, completed_attempt), false),
-		coalesce(status = 'completed' and not stub and ci_suite_current(check_suite_id, updated_at, completed_attempt)
-			and ci_suite_short(check_suite_id, latest_check_runs_count), false)
+		completion.is_current, completion.is_current and coalesce(ci_suite_short(check_suite_id, latest_check_runs_count), false)
 	from wanted cross join lateral (select * from ci_check_suites where check_suite_id = wanted.id offset 0) held
+	cross join lateral (select coalesce(status = 'completed' and not stub
+		and ci_suite_current(check_suite_id, updated_at, completed_attempt), false) as is_current offset 0) completion
 	order by wanted.place, check_suite_id`
 
 type heldSuite struct {

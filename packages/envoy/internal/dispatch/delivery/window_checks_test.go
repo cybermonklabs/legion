@@ -472,6 +472,7 @@ func TestEventWindowRefusesSuccessAfterRecordedPurgeGap(t *testing.T) {
 
 	w.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
 		values ($1, 101, 101, $2, $3, $3)`, w.epoch, w.at.Add(160*time.Second), w.at.Add(161*time.Second))
+	w.compared()
 	if _, gap := w.head().Touched(windowStatusName); !gap {
 		t.Fatal("purge fixture did not invalidate the canonical status")
 	}
@@ -594,9 +595,11 @@ func TestEventWindowTakesAViewThatHoldsAStatusWithNoProvedTime(t *testing.T) {
 	w.status(w.sha, 100, "success", w.at)
 	w.exec(`update ci_commit_statuses set newer_at = null, status_read_at = null`)
 	w.gap(101, w.at.Add(time.Second))
+	w.compared()
 	w.project(w.view())
 	w.requireDecision("a view that holds the status", false, false)
 	w.gap(102, w.at.Add(2*time.Second))
+	w.compared()
 	w.requireDecision("the same view after a later gap", false, false)
 }
 
@@ -700,6 +703,7 @@ func TestEventWindowRefusesAnEarlierReleasesViewOfAStatusBeforeTheGap(t *testing
 	passed := w.view()
 	w.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured)
 		values ($1, 101, 101, $2, $3, $3, false)`, w.epoch, w.at.Add(160*time.Second), w.at.Add(161*time.Second))
+	w.compared()
 	earlier := func(view cievents.WindowChecks) cievents.WindowChecks {
 		t.Helper()
 		evidence := map[string]any{}
@@ -799,6 +803,11 @@ func (w *eventWindowTest) gap(seq int64, to time.Time) {
 	w.t.Helper()
 	w.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
 		values ($1, $2, $2, $3, $4, $4)`, w.epoch, seq, to.Add(-time.Second), to)
+}
+
+func (w *eventWindowTest) compared() {
+	w.t.Helper()
+	w.exec(`update ci_head_evidence set proved_at = (select max(gap_to) from ci_event_gaps) + interval '1 second'`)
 }
 
 func (w *eventWindowTest) deliver(seq uint64, published time.Time, body map[string]any) {

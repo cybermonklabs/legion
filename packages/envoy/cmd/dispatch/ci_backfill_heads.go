@@ -77,7 +77,10 @@ func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statuse
 	if statusesOnly {
 		return head.Known && !head.Whole(), nil
 	}
-	return !head.Known || !head.Whole(), nil
+	if !head.Known || !head.Whole() {
+		return true, nil
+	}
+	return cievents.UnprovedAfterReads(ctx, pool, h.repo, h.sha)
 }
 
 func heldBehindAnyReceipt(gap cievents.Gap) bool {

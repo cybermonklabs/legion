@@ -124,6 +124,15 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		})
 	})
 
+	t.Run("dropReadRequest", func(t *testing.T) {
+		r := newBoundRig(t)
+		held := r.withhold(kvSubject(readKey(h.owner, h.repo, h.number, h.sha)), "")
+		r.bound("dropReadRequest", held, func() error {
+			r.store().dropReadRequest(t.Context(), h.key(), 1)
+			return loggedError(r.logs, "checks read request not deleted")
+		})
+	})
+
 	t.Run("VerifyRequests", func(t *testing.T) {
 		r := newBoundRig(t)
 		held := r.withhold(streamInfo, "")
@@ -223,7 +232,7 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 
 	t.Run("DoneReading", func(t *testing.T) {
 		r := newBoundRig(t)
-		if _, err := r.writer.store.requestRead(t.Context(), ciHead); err != nil {
+		if _, _, err := r.writer.store.requestRead(t.Context(), ciHead, 0); err != nil {
 			t.Fatalf("write the read request: %v", err)
 		}
 		requests, err := r.writer.ReadRequests(testnats.Context(t))

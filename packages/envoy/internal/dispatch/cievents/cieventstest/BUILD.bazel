@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "cieventstest",
-    srcs = ["cieventstest.go"],
+    srcs = [
+        "cieventstest.go",
+        "late_completions.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

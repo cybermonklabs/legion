@@ -83,6 +83,7 @@ type lostRun struct {
 	object       int32
 	startedAgain bool
 	unlisted     bool
+	unnamed      bool
 	jobs         []int32
 }
 
@@ -283,6 +284,7 @@ type recoveryRun struct {
 	applied     []time.Duration
 	state       []objectState
 	goesAlone   []int32
+	named       []int32
 	lastAsked   []int32
 	cursors     [2][2][2]scanCursor
 	claims      []modelClaim
@@ -312,7 +314,7 @@ type recoveryRun struct {
 func newRecoveryRun(h *recoveryHistory, rule recoveryRule) *recoveryRun {
 	n := len(h.objects)
 	r := &recoveryRun{history: h, rule: rule, applied: make([]time.Duration, n), state: make([]objectState, n),
-		goesAlone: make([]int32, n), lastAsked: make([]int32, n), minted: [2]time.Duration{-tokenLife, -tokenLife},
+		goesAlone: make([]int32, n), named: make([]int32, n), lastAsked: make([]int32, n), minted: [2]time.Duration{-tokenLife, -tokenLife},
 		looked: make([]time.Duration, h.repositories), first: h.firstAttempts(), listed: map[[3]int]map[int32]time.Duration{}}
 	for i := range r.applied {
 		r.applied[i], r.lastAsked[i] = never, -1

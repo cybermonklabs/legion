@@ -74,13 +74,16 @@ func (p *Publisher) Pending(ctx context.Context) (pending uint64, exists bool, e
 }
 
 // AnswersPending is how many published answers the intake has not fetched yet: the num_pending of its
-// durable (AnswersDurable), 0 where the hub holds none.
-func (p *Publisher) AnswersPending(ctx context.Context) (uint64, error) {
+// durable (AnswersDurable), 0 where the hub holds none. applied reports that the intake has applied them
+// all. It acknowledges an answer after the commit that applies it, so one that the durable has delivered
+// and holds unacknowledged can still be open. The row of the answers' position cannot tell: it names the
+// last answer as open until the next one is fetched.
+func (p *Publisher) AnswersPending(ctx context.Context) (pending uint64, applied bool, err error) {
 	state, err := p.Bus.CIConsumerInfoOn(ctx, AnswersStream, AnswersDurable)
 	if err != nil {
-		return 0, fmt.Errorf("lanerepair: read %s: %w", AnswersDurable, err)
+		return 0, false, fmt.Errorf("lanerepair: read %s: %w", AnswersDurable, err)
 	}
-	return state.NumPending, nil
+	return state.NumPending, state.Exists && state.NumPending == 0 && state.NumAckPending == 0, nil
 }
 
 // AnswersFill is how full the stream of the answers is (AnswersStream). At its limit that stream
@@ -155,6 +158,16 @@ func (p *Publisher) readInStream(ctx context.Context, o Object, callerKind, stre
 	}
 	r.Answers = answers
 	return r, sent, nil
+}
+
+// BeginRead begins a read of o that takes several requests: it answers a Read of o with the copy stream's
+// boundary and the time, to be filled by the caller, and the token of o's repository.
+func (p *Publisher) BeginRead(ctx context.Context, o Object) (Read, string, error) {
+	r, token, mintErr, err := p.beginRead(ctx, o, p.CopyStream(), 0)
+	if err == nil && mintErr != nil {
+		err = fmt.Errorf("lanerepair: mint the token of %s: %w", o.Repo, mintErr)
+	}
+	return r, token, err
 }
 
 func (p *Publisher) beginRead(ctx context.Context, o Object, streamName string, epoch int64) (r Read, token string, mintErr, err error) {

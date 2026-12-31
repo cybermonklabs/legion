@@ -4,6 +4,7 @@ go_library(
     name = "lanerepair",
     srcs = [
         "lanerepair.go",
+        "lists.go",
         "publisher.go",
         "short_body.go",
     ],

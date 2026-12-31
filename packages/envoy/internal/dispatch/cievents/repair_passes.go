@@ -23,14 +23,14 @@ const CIRepairPassesPerHour = 17
 // record proves incomplete, credentials and redirects included, while the pass can read a lost object.
 const NeedReadsPerPass = 40
 
-// NeedGraphQLReadsPerPass is how many of an installation's NeedReadsPerPass may be GraphQL queries,
-// which only a commit status needs.
+// NeedGraphQLReadsPerPass is how many of an installation's NeedReadsPerPass may be GraphQL queries: the
+// read of a commit status, and the question about the suites of silent commits.
 const NeedGraphQLReadsPerPass = 10
 
-// SilentRunReadsPerPass is how many of an installation's requests in a pass may ask about runs of a quiet
-// head that have not ended, and of which no message proves that they should have. They go only where no
-// other object that the record proves incomplete can be read.
-const SilentRunReadsPerPass = 10
+// QuestionsPerPass is how many of these queries may ask about the suites of commits whose CI messages
+// stopped, commitsPerQuestion to a query. They go where no commit status that the record proves incomplete
+// can be read.
+const QuestionsPerPass = 8
 
 // CIRepairAnswerBytesPerPass is how many bytes of answers of lost objects a pass may store for an
 // installation before it reads no more of them, each answer as its message counts in the stream. The pass
@@ -61,18 +61,18 @@ func (p *repairPass) begunBefore() int {
 	return p.passesBegun
 }
 
-type passPlaces struct{ requests, needs, queries, silent int }
+type passPlaces struct{ requests, needs, queries, questions int }
 
 func (p passPlaces) plus(o passPlaces) passPlaces {
-	return passPlaces{p.requests + o.requests, p.needs + o.needs, p.queries + o.queries, p.silent + o.silent}
+	return passPlaces{p.requests + o.requests, p.needs + o.needs, p.queries + o.queries, p.questions + o.questions}
 }
 
 func (p passPlaces) less(o passPlaces) passPlaces {
-	return passPlaces{p.requests - o.requests, p.needs - o.needs, p.queries - o.queries, p.silent - o.silent}
+	return passPlaces{p.requests - o.requests, p.needs - o.needs, p.queries - o.queries, p.questions - o.questions}
 }
 
 func (p passPlaces) most(o passPlaces) passPlaces {
-	return passPlaces{max(p.requests, o.requests), max(p.needs, o.needs), max(p.queries, o.queries), max(p.silent, o.silent)}
+	return passPlaces{max(p.requests, o.requests), max(p.needs, o.needs), max(p.queries, o.queries), max(p.questions, o.questions)}
 }
 
 type passCounts struct {

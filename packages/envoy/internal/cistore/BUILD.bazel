@@ -95,6 +95,7 @@ go_test(
         "packed_runs_test.go",
         "pending_jobs_test.go",
         "prepared_event_test.go",
+        "read_requests_own_test.go",
         "read_requests_test.go",
         "read_watch_test.go",
         "reader_request_bound_test.go",

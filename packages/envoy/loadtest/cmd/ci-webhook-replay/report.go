@@ -162,7 +162,7 @@ func reduce(samplesPath, phasesPath, backlogPath string, limit int64) (reportRes
 		return t, nil
 	}
 
-	result := reportResult{Phases: map[string]phaseFigures{}, Verdicts: map[string]string{}}
+	result := reportResult{Phases: map[string]phaseFigures{}, Verdicts: map[string]string{"events_applied_in_each_phase": "PASS"}}
 	for _, p := range [][2]string{{"1x", "1x"}, {"10x", "10x"}, {"1x-after", "1x-after"}, {"live", "live-sampled"}} {
 		name := p[0]
 		start, err := mark(p[1], "start")
@@ -199,7 +199,10 @@ func reduce(samplesPath, phasesPath, backlogPath string, limit int64) (reportRes
 		}
 		figures.BatchP99 = p99(first.Metrics, last.Metrics)
 		if figures.BatchP99 == nil {
-			return reportResult{}, unknownError(fmt.Sprintf("the apply histogram is missing or empty in phase %s", name))
+			if !hasNoApply(first.Metrics, last.Metrics) {
+				return reportResult{}, unknownError(fmt.Sprintf("the apply histogram is missing or went back in phase %s", name))
+			}
+			result.Verdicts["events_applied_in_each_phase"] = "FAIL"
 		}
 		result.Phases[name] = figures
 	}
@@ -405,6 +408,12 @@ func buckets(text string) map[float64]float64 {
 		out[bound] += value
 	}
 	return out
+}
+
+func hasNoApply(before, after string) bool {
+	left, held := buckets(before)[math.Inf(1)]
+	right, stillHeld := buckets(after)[math.Inf(1)]
+	return held && stillHeld && left == right
 }
 
 func p99(before, after string) map[string]any {

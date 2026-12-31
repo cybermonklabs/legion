@@ -196,6 +196,18 @@ func ciLaneStatus(ctx context.Context, args []string, env settingValues, out, er
 		fmt.Fprintf(errOut, "ci-lane status: read ci_lane_controls: %v\n", err)
 		return 1
 	}
+	if state != "not active" {
+		lane, err := cievents.ReadLaneState(ctx, database.Pool)
+		if err != nil {
+			fmt.Fprintf(errOut, "ci-lane status: read what the lane serves and still owes: %v\n", err)
+			return 1
+		}
+		backfill := "none"
+		if lane.BackfillEnded != nil {
+			backfill = lane.BackfillEnded.UTC().Format(time.RFC3339Nano)
+		}
+		fmt.Fprintf(out, "serving=%t full_backfill_ended_at=%s comparisons_owed=%d\n", lane.Serving, backfill, lane.ComparisonsOwed)
+	}
 	fmt.Fprintf(out, "ci-lane: %s\n", state)
 	return 0
 }

@@ -9,9 +9,11 @@ import (
 
 const statusBeforeGap = 12
 
-const presentEpoch = `(select p.stream_epoch from ci_event_positions p
+const presentPosition = ` from ci_event_positions p
 	where p.durable in ('dispatch-ci-copies', 'dispatch-ci') and p.worker = 0
-	order by (p.durable = 'dispatch-ci-copies') desc limit 1)`
+	order by (p.durable = 'dispatch-ci-copies') desc limit 1`
+
+const presentEpoch = `(select p.stream_epoch` + presentPosition + `)`
 
 const gapCanGrow = `exists (select 1 from ci_event_gaps g where g.closed_at is null and g.stream_epoch = ` + presentEpoch + `)`
 
@@ -36,20 +38,34 @@ var gapReads = `with newest as materialized (
 				and u.raw_stream = $3 and ` + uncoveredReceipt + `
 				and (u.raw_seq > p.last_applied_seq
 					or ` + recoveryOwes("$4", "$5") + `))
+), unproved as materialized (
+	select u.repo, u.head_sha, u.asked_at, u.ended_at from newest cross join (` + unprovedOpenHeads + `) u
 ), started as (
 	update ci_event_gaps g set reads_started_at = $1::timestamptz, reads_ended_at = null
 	where g.id = (select id from newest)
-		and (g.reads_started_at is null and exists (select 1 from held)
-			or g.reads_ended_at is not null and exists (select 1 from owed))
+		and (g.reads_started_at is null and (exists (select 1 from held) or exists (select 1 from unproved))
+			or g.reads_ended_at is not null and (exists (select 1 from owed) or exists (select 1 from unproved where ended_at is null)))
 	returning g.id
 ), ended as (
 	update ci_event_gaps g set reads_ended_at = $1::timestamptz
 	where g.reads_started_at is not null and g.reads_ended_at is null and exists (select 1 from newest)
 		and not exists (select 1 from started) and not exists (select 1 from owed) and not ` + receiptsUnmatched + `
+		and not exists (select 1 from unproved where ended_at is null)
 	returning g.id
 )
 select exists (select 1 from started), exists (select 1 from ended),
-	(select count(*) from (select distinct repo, head_sha from held) heads)`
+	(select count(*) from (select repo, head_sha from held
+		union select repo, head_sha from unproved where ended_at is null or asked_at is not null) heads)`
+
+func (s *RepairStep) endGaps(ctx context.Context) error {
+	return s.underNeedsLimit(ctx, readOfGapEnds, "begin", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update ci_event_gaps g set closed_at = $1::timestamptz
+			from (select p.stream_epoch, p.last_applied_published_at`+presentPosition+`) applied
+			where g.closed_at is null and g.stream_epoch = applied.stream_epoch
+				and g.gap_to < applied.last_applied_published_at`, s.now())
+		return err
+	})
+}
 
 func (s *RepairStep) noteGapReads(ctx context.Context, answersThrough, now time.Time) error {
 	var started, ended bool

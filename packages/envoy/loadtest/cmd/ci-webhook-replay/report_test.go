@@ -179,7 +179,7 @@ func TestMissingDataReadsUnknownAndNeverPasses(t *testing.T) {
 		{"the histogram absent", func(t *testing.T, w *reportWorld) {
 			s := w.sample(t, "1x-after", 300)
 			s["metrics"] = strings.ReplaceAll(s["metrics"].(string), "envoy_dispatch_ci_intake_apply_seconds_bucket", "something_else")
-		}, "apply histogram is missing or empty"},
+		}, "apply histogram is missing or went back"},
 		{"a lag gauge absent", func(t *testing.T, w *reportWorld) {
 			s := w.sample(t, "1x", 50)
 			s["metrics"] = strings.ReplaceAll(s["metrics"].(string), "envoy_dispatch_ci_intake_lag_messages", "something_else")
@@ -204,6 +204,30 @@ func TestMissingDataReadsUnknownAndNeverPasses(t *testing.T) {
 				t.Errorf("an UNKNOWN run wrote a report: %v", written)
 			}
 		})
+	}
+}
+
+// A phase whose histogram stands still applied no ordinary event, however many answers of the repair it applied.
+func TestAPhaseThatAppliedNoEventFails(t *testing.T) {
+	w := newReportWorld()
+	for _, s := range w.samples {
+		if s["phase"] == "10x" {
+			lines := strings.Split(s["metrics"].(string), "\n")
+			for i, line := range lines {
+				if name, _, isBucket := strings.Cut(line, "} "); isBucket && strings.HasPrefix(name, "envoy_dispatch_ci_intake_apply_seconds_bucket") {
+					lines[i] = name + "} 1000"
+				}
+			}
+			s["metrics"] = strings.Join(lines, "\n")
+		}
+	}
+	code, printed, written := w.run(t)
+	if code != 1 || written == nil {
+		t.Fatalf("a phase without an applied event exits %d, want 1 and a report:\n%s", code, printed)
+	}
+	verdicts := written["verdicts"].(map[string]any)
+	if verdicts["events_applied_in_each_phase"] != "FAIL" || verdicts["lag_zero_within_10m_of_10x"] != "PASS" {
+		t.Errorf("the verdicts read %v, want FAIL for the phase without an applied event alone", verdicts)
 	}
 }
 
