@@ -77,7 +77,7 @@ func (r *detachedRig) withholdFromHolder(t *testing.T) {
 
 // A copy that comes after a removal dropped its message, while the message's role receipt is being
 // sent, reaches that receipt through each of the relay's own acknowledgements, so the message is
-// acknowledged once.
+// acknowledged once. A copy that the relay gives back leaves that acknowledgement to the receipt's end.
 func TestACopyOfAMessageRemovedWhileItsReceiptIsSentIsAcknowledgedOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -89,6 +89,7 @@ func TestACopyOfAMessageRemovedWhileItsReceiptIsSentIsAcknowledgedOnce(t *testin
 		holdKeptCopy  bool
 		held          func(*detachedRig, *testing.T)
 		answered      bool
+		givenBack     bool
 	}{
 		{name: "a copy judged before the removal and framed after it", role: "detached-queued",
 			holdClaimRead: true, held: (*detachedRig).remove, answered: true},
@@ -99,10 +100,13 @@ func TestACopyOfAMessageRemovedWhileItsReceiptIsSentIsAcknowledgedOnce(t *testin
 			between: func(r *detachedRig, t *testing.T) { r.claim(t, detachedTaker, "detached-taken", "") }},
 		{name: "a copy the listener withholds after the removal", role: "INFRA.detached", commentOf: "PRIV", removedBefore: true,
 			holdClaimRead: true, held: (*detachedRig).withholdFromHolder},
+		{name: "a copy the listener gives back after the removal", role: "PRIV.detached", removedBefore: true,
+			holdClaimRead: true, held: (*detachedRig).withholdFromHolder, givenBack: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := &detachedRig{delivererRig: newDelivererRig(t), private: listedCopy(), commentOf: row.commentOf}
+			met := countOutcomes(rig.relayRig)
 			rig.relays.private = rig.private
 			judging, holdJudging, releaseJudging := detachedGate(t)
 			sending, holdSending, releaseSending := detachedGate(t)
@@ -159,17 +163,27 @@ func TestACopyOfAMessageRemovedWhileItsReceiptIsSentIsAcknowledgedOnce(t *testin
 			if row.answered {
 				standIn.reply(standIn.next(t, rig.item), bus.RelayReplyDone)
 			}
-			relayPassedTo(t, rig.relayRig, standIn, detachedHolder)
+			if row.givenBack {
+				rig.awaitGivenBack(t, acks)
+			} else {
+				relayPassedTo(t, rig.relayRig, standIn, detachedHolder)
+			}
 			releaseSending()
 			testwait.Until(t, "the role receipt's result", func() (int, bool) {
 				pending := rig.relays.lines.pending()
 				return pending, pending == 0
 			})
 			requireReceipt(t, rig.relayRig, rig.item, rig.receipt, detachedKey, detachedHolder, row.role)
+			if row.givenBack {
+				relayPassedTo(t, rig.relayRig, standIn, detachedHolder)
+			}
 			marker, last := storeAs(t, rig.relayRig, detachedHolder, "marker-")
 			standIn.reply(standIn.next(t, marker), bus.RelayReplyDone)
-			if taken := acknowledgementsOf(t, acks, rig.seq, last); len(taken) != 1 {
-				t.Errorf("the relay acknowledged the message %d times on the wire, %q, want the second copy's alone", len(taken), taken)
+			if taken := acknowledgementsOf(t, acks, rig.seq, last); len(taken) != 1 || (deliveryNamed(t, acks, taken[0]).NumDelivered == 1) != row.givenBack {
+				t.Errorf("the relay acknowledged the message %d times on the wire, %q, want once, and the first copy (%t) or the second", len(taken), taken, row.givenBack)
+			}
+			if row.givenBack {
+				awaitCounts(t, met, outcomeCounts{doneOutcome: 3, refusedOutcome: 0})
 			}
 		})
 	}
@@ -507,6 +521,33 @@ func TestARunTheLoopKeepsAfterItsSessionCameBackKeepsNothingOfItsEndedRelay(t *t
 	}
 }
 
+func deliveryNamed(t *testing.T, answers *natsgo.Subscription, subject string) *natsgo.MsgMetadata {
+	t.Helper()
+	meta, err := (&natsgo.Msg{Sub: answers, Reply: subject}).Metadata()
+	if err != nil {
+		t.Fatalf("read the delivery %q names: %v", subject, err)
+	}
+	return meta
+}
+
+func (r *detachedRig) awaitGivenBack(t *testing.T, answers *natsgo.Subscription) {
+	t.Helper()
+	for {
+		answer, err := answers.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("read the relay's answers on the wire: %v", err)
+		}
+		meta := deliveryNamed(t, answers, answer.Subject)
+		switch {
+		case meta.Sequence.Stream != r.seq:
+		case string(answer.Data) == "+ACK":
+			t.Fatalf("the relay acknowledged the message's copy %d before its role receipt ended, want the second copy given back", meta.NumDelivered)
+		case strings.HasPrefix(string(answer.Data), "-NAK") && meta.NumDelivered > 1:
+			return
+		}
+	}
+}
+
 func acknowledgementsOf(t *testing.T, acks *natsgo.Subscription, seq, last uint64) []string {
 	t.Helper()
 	var taken []string
@@ -518,13 +559,7 @@ func acknowledgementsOf(t *testing.T, acks *natsgo.Subscription, seq, last uint6
 		if string(ack.Data) != "+ACK" {
 			continue
 		}
-		named := *ack
-		named.Reply = ack.Subject
-		meta, err := named.Metadata()
-		if err != nil {
-			t.Fatalf("read the delivery %q names: %v", ack.Subject, err)
-		}
-		switch meta.Sequence.Stream {
+		switch deliveryNamed(t, acks, ack.Subject).Sequence.Stream {
 		case last:
 			return taken
 		case seq:
