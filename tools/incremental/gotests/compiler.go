@@ -280,7 +280,10 @@ func (l *looking) compiler(setting, flags, language string) (*driver, error) {
 			if flavor, chosen := strings.CutPrefix(word, "-fuse-ld="); chosen {
 				linkers = append(linkers, "ld."+flavor)
 			}
-			if info, err := os.Stat(word); err != nil || !filepath.IsAbs(word) || !info.Mode().IsRegular() {
+			if !filepath.IsAbs(word) {
+				continue
+			}
+			if info, err := os.Stat(word); err != nil || !info.Mode().IsRegular() {
 				continue
 			}
 			if sum, err = l.content(word); err != nil {
@@ -370,7 +373,10 @@ func versionIn(said string) string {
 // directories has it, and then PATH leads to it. A file that comes to an earlier place takes over. The digest is empty where
 // there is no such program.
 func (l *looking) started(name string, own []string) (string, error) {
-	there, _ := os.Stat(name)
+	var there os.FileInfo
+	if filepath.IsAbs(name) {
+		there, _ = os.Stat(name)
+	}
 	for _, dir := range own {
 		at := filepath.Join(dir, filepath.Base(name))
 		info, err := os.Stat(at)
@@ -416,7 +422,12 @@ func (l *looking) linked(dirs []string) (string, error) {
 		there = append(there, dir)
 	}
 	for _, name := range linkerTakes {
-		for _, dir := range there {
+		places := there
+		if name == "libgcc_s.so.1" {
+			// libgcc_s.so is a text that names it without a directory. Then the linker looks first where it runs, as the go command does.
+			places = slices.Concat([]string{l.root}, there)
+		}
+		for _, dir := range places {
 			at := filepath.Join(dir, name)
 			if _, err := os.Stat(at); err != nil {
 				l.ask("file", at)
@@ -568,7 +579,8 @@ func (l *looking) header(file string, lists [][]string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		for _, dir := range dirs[:of] {
+		// In its own directory a header that somebody compiled beforehand would take its place (x.h.gch).
+		for _, dir := range dirs[:of+1] {
 			l.ask("dir", dir)
 			for part := range strings.SplitSeq(name, "/") {
 				dir = filepath.Join(dir, part)
