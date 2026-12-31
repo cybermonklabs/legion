@@ -3,7 +3,6 @@
 package routes_test
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -14,59 +13,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-type askCutKey struct{}
-
-func answeringPastAsks(t *testing.T, handler http.Handler, served *api.ServerForTest) http.Handler {
-	t.Helper()
-	past := http.NewServeMux()
-	for name, place := range map[string]string{"GET /api/v2/asks": "/items/*", "GET /api/v2/issues/{key}/asks": "/items/*", "GET /api/v2/asks/{id}": ""} {
-		thread := place + "/thread"
-		absent := slices.Concat(asof.AskFields(place), asof.RouteReachFields(thread), asof.CommentFields(thread+"/replies/*"), []asof.AbsentField{
-			{Pointer: place + "/anchor_block", Reason: asof.ReasonAnchorBlock},
-			{Pointer: place + "/mark/snoozed_until", Reason: asof.ReasonNoEvent},
-		})
-		routes := api.ServerRoutesForTest(served)
-		route := routes[slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == name })]
-		present := route.Handler
-		route.Handler = func(w http.ResponseWriter, r *http.Request) {
-			core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{
-				ResponseWriter: w, Route: name, Absent: absent, Cut: r.Context().Value(askCutKey{}).(asof.Cut),
-				Misnamed: func(route, problem string) { t.Errorf("%s: %s", route, problem) },
-			}).Serve(r, present)
-		}
-		past.HandleFunc(name, api.ServerRouteHandlerForTest(served, route))
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		query := r.URL.Query()
-		value := query.Get(core.AsOfParameterForTest)
-		if !strings.HasPrefix(r.URL.Path, "/api/v2/") || value == "" {
-			handler.ServeHTTP(w, r)
-			return
-		}
-		at, err := time.Parse(time.RFC3339Nano, value)
-		if err != nil {
-			t.Errorf("read the time of %s: %v", r.URL, err)
-			return
-		}
-		query.Del(core.AsOfParameterForTest)
-		asked := r.Clone(context.WithValue(r.Context(), askCutKey{}, asof.CutAt(at)))
-		asked.URL.RawQuery = query.Encode()
-		past.ServeHTTP(w, asked)
-	})
-}
 
 type pastAsks struct {
 	*testserver.AsOfThreadWorld
 	cut                                                                          asof.Cut
 	issue, document                                                              string
+	issueThen, repliedThen                                                       map[string]any
 	answered, edited, replied, anchored, closedBefore, resolved, late, onProject string
 }
 
@@ -75,9 +34,10 @@ func newPastAsks(t *testing.T, project string) *pastAsks {
 	world, takeCut := testserver.NewAsOfThreadWorld(t, project)
 	w := &pastAsks{AsOfThreadWorld: world}
 	apitest.DispatchRequest(t, w.Handler, http.MethodGet, "/api/v1/projects", nil, "bob")
-	w.issue = apitest.AsOfIssue(t, w.Handler, map[string]any{
+	made := apitest.AsOfIssue(t, w.Handler, map[string]any{
 		"project": project, "title": "Asks read at a cut", "spec": "Intro.\n\nThe second paragraph.\n", "assignee": "alice", "priority": 2,
-	}).Key
+	})
+	w.issue, w.issueThen = made.Key, map[string]any{"key": made.Key, "title": "Asks read at a cut", "status": made.Status, "assignee": "alice"}
 	issue := "/api/v1/issues/" + w.issue
 	w.patchIssue(t, map[string]any{"route": "session:" + apitest.AsOfListenerSession})
 	open := func(owner string, body map[string]any) string {
@@ -93,11 +53,14 @@ func newPastAsks(t *testing.T, project string) *pastAsks {
 	document := apitest.AsOfUpload(t, w.Handler, "/api/v1/projects/"+project, "plan.md", "# Plan\n\nThe plan.\n")
 	w.document = document.ID
 	w.onProject = open("/api/v1/artifacts/"+document.ID, map[string]any{"question": "Is the plan right?"})
-	reply := func(ask, body string) {
+	reply := func(ask, body string) model.Comment {
 		t.Helper()
-		apitest.AsOfWrite(t, w.Handler, http.MethodPost, issue+"/comments", map[string]any{"body": body, "ask_id": ask}, "alice")
+		return apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.Handler, http.MethodPost, issue+"/comments", map[string]any{"body": body, "ask_id": ask}, "alice"))
 	}
-	reply(w.replied, "Written before the cut.")
+	w.repliedThen = map[string]any{
+		"author":     map[string]any{"kind": "user", "id": "alice", "proven": true},
+		"created_at": reply(w.replied, "Written before the cut.").CreatedAt.UTC().Format(time.RFC3339Nano),
+	}
 	w.answer(t, w.closedBefore, map[string]any{"selected": []string{"Monday"}})
 	w.edit(t, w.edited, "Do we ship this month?")
 	w.edit(t, w.replied, "Who of us reviews it?")
@@ -111,9 +74,9 @@ func newPastAsks(t *testing.T, project string) *pastAsks {
 	apitest.AsOfSessionWrite(t, w.Handler, http.MethodPost, "/api/v1/asks/"+w.resolved+"/resolve", map[string]any{"kind": "resolved", "reason": "Settled elsewhere."})
 	w.answer(t, w.onProject, map[string]any{"text": "Yes."})
 	w.late = open(issue, map[string]any{"question": "Opened after the cut?"})
-	w.patchIssue(t, map[string]any{"assignee": "bob", "priority": 0, "title": "Renamed after the cut"})
+	w.patchIssue(t, map[string]any{"assignee": "bob", "priority": 0, "title": "Renamed after the cut", "status": "in_progress"})
+	apitest.AsOfWrite(t, w.Handler, http.MethodPatch, "/api/v1/artifacts/"+w.document, map[string]any{"name": "renamed.md"}, "alice")
 	w.Settle(t)
-	w.Handler = answeringPastAsks(t, w.Handler, w.Served)
 	return w
 }
 
@@ -130,6 +93,12 @@ func (w *pastAsks) answer(t *testing.T, ask string, body map[string]any) {
 func (w *pastAsks) edit(t *testing.T, ask, question string) {
 	t.Helper()
 	apitest.AsOfSessionWrite(t, w.Handler, http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{"question": question})
+}
+
+func (w *pastAsks) readAtCut(t *testing.T, target string, trees bool) (any, []string) {
+	t.Helper()
+	response := apitest.TreesRequest(t, w.Handler, testserver.WithAsOf(t, target, w.cut), trees)
+	return apitest.DecodeAsOfAnswer(t, target, response), apitest.AbsentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
 }
 
 func idsOf(asks []any) []string {
@@ -173,8 +142,39 @@ func requireSameLeftOut(t *testing.T, what string, was, is []string, moved func(
 
 var addedToAskRows = []string{"opened_event_id", "ref", "issue", "document", "priority", "last_reply", "scope_artifact_id"}
 
+func (w *pastAsks) requireOwnerThen(t *testing.T, ask string, is map[string]any) {
+	t.Helper()
+	want := map[string]any{"issue": w.issueThen, "document": nil, "priority": number(2), "last_reply": nil, "ref": "dispatch://" + w.issue + "/ask/" + ask}
+	moved := []string{"issue", "priority"}
+	switch ask {
+	case w.onProject:
+		project, _, _ := strings.Cut(w.issue, "-")
+		want["issue"], want["priority"], want["ref"] = nil, nil, "dispatch://"+project+"/artifact/plan-md/ask/"+ask
+		want["document"] = map[string]any{"project": project, "slug": "plan-md", "name": "plan.md"}
+		moved = []string{"document"}
+	case w.replied:
+		want["last_reply"] = w.repliedThen
+		moved = append(moved, "last_reply")
+	case w.anchored:
+		moved = append(moved, "last_reply")
+	}
+	for member, value := range want {
+		if !reflect.DeepEqual(is[member], value) {
+			t.Errorf("%s at the cut is %s, want %s", member, apitest.AbbreviateValue(is[member]), apitest.AbbreviateValue(value))
+		}
+	}
+	now := w.ReadNow(t, "/api/v2/asks/"+ask).(map[string]any)
+	for _, member := range moved {
+		if reflect.DeepEqual(now[member], want[member]) {
+			t.Errorf("%s at the present is still %s, so its value at the cut proves nothing", member, apitest.AbbreviateValue(now[member]))
+		}
+	}
+}
+
 // TestOneAskAtACutOnV2IsWhatV1Answers: the read of an ask with its thread at a past time is the
-// answer that the old route gives there, member by member, and it leaves out the same members.
+// answer that the old route gives there, member by member, and it leaves out the same members. The
+// members that the old route does not give are those of that time too, each of which has another value
+// at the present. With Dispatch-Trees each answer draws the same trees.
 func TestOneAskAtACutOnV2IsWhatV1Answers(t *testing.T) {
 	t.Parallel()
 	w := newPastAsks(t, "ASVO")
@@ -183,21 +183,29 @@ func TestOneAskAtACutOnV2IsWhatV1Answers(t *testing.T) {
 		"anchored": w.anchored, "answered before the cut": w.closedBefore, "resolved after the cut": w.resolved, "on a project's document": w.onProject,
 	} {
 		t.Run(name, func(t *testing.T) {
-			old, leftOld := w.ReadAt(t, "/api/v1/asks/"+ask, w.cut)
-			read, left := w.ReadAt(t, "/api/v2/asks/"+ask+"?include=thread", w.cut)
-			was, is := old.(map[string]any), read.(map[string]any)
-			row, _ := was["ask"].(map[string]any)
-			thread, _ := is["thread"].(map[string]any)
-			delete(was, "ask")
-			delete(is, "thread")
-			requireSameMembers(t, "the ask", row, is, nil, addedToAskRows)
-			requireSameMembers(t, "its thread", was, thread, nil, nil)
-			requireSameLeftOut(t, "the ask", leftOld, left, func(pointer string) string {
-				if rest, ofAsk := strings.CutPrefix(pointer, "/ask/"); ofAsk {
-					return "/" + rest
+			var read any
+			var left []string
+			for _, trees := range []bool{true, false} {
+				old, leftOld := w.readAtCut(t, "/api/v1/asks/"+ask, trees)
+				read, left = w.readAtCut(t, "/api/v2/asks/"+ask+"?include=thread", trees)
+				was, is := old.(map[string]any), read.(map[string]any)
+				row, _ := was["ask"].(map[string]any)
+				thread, _ := is["thread"].(map[string]any)
+				delete(was, "ask")
+				delete(is, "thread")
+				requireSameMembers(t, "the ask", row, is, nil, addedToAskRows)
+				w.requireOwnerThen(t, ask, is)
+				requireSameMembers(t, "its thread", was, thread, nil, nil)
+				requireSameLeftOut(t, "the ask", leftOld, left, func(pointer string) string {
+					if rest, ofAsk := strings.CutPrefix(pointer, "/ask/"); ofAsk {
+						return "/" + rest
+					}
+					return "/thread" + pointer
+				})
+				if _, drawn := is["question_tree"]; drawn != trees {
+					t.Errorf("the ask at the cut has a question_tree: %t, want %t", drawn, trees)
 				}
-				return "/thread" + pointer
-			})
+			}
 			alone, leftAlone := w.ReadAt(t, "/api/v2/asks/"+ask, w.cut)
 			if !reflect.DeepEqual(alone, read) {
 				t.Errorf("without its thread the ask at the cut is %s, want %s", apitest.AbbreviateValue(alone), apitest.AbbreviateValue(read))
@@ -222,16 +230,19 @@ func TestAnIssuesAsksAtACutOnV2AreWhatV1Answers(t *testing.T) {
 	for state, want := range map[string][]string{"all": all, "open": open, "answered": {w.closedBefore}, "resolved": {}} {
 		t.Run(state, func(t *testing.T) {
 			target := "/api/v2/issues/" + w.issue + "/asks?include=thread&state=" + state
-			read, left := w.ReadAt(t, target, w.cut)
+			read, _ := w.ReadAt(t, target, w.cut)
 			page := read.(map[string]any)
 			items, _ := page["items"].([]any)
 			if ids := idsOf(items); !slices.Equal(ids, want) || page["total"] != number(len(want)) {
 				t.Fatalf("the asks at the cut are %v of %v, want %v and their number", ids, page["total"], want)
 			}
 			if state != "resolved" {
-				old, leftOld := w.ReadAt(t, "/api/v1/issues/"+w.issue+"/asks?thread=1&state="+state, w.cut)
-				requireSameRows(t, old.([]any), items)
-				requireSameLeftOut(t, "the list", leftOld, left, func(pointer string) string { return "/items" + pointer })
+				for _, trees := range []bool{true, false} {
+					old, leftOld := w.readAtCut(t, "/api/v1/issues/"+w.issue+"/asks?thread=1&state="+state, trees)
+					read, left := w.readAtCut(t, target, trees)
+					requireSameRows(t, old.([]any), read.(map[string]any)["items"].([]any))
+					requireSameLeftOut(t, "the list", leftOld, left, func(pointer string) string { return "/items" + pointer })
+				}
 			}
 			w.requirePages(t, target, items, len(want))
 		})
@@ -271,3 +282,56 @@ func requireSameRows(t *testing.T, was, is []any) {
 }
 
 func number(value int) json.Number { return json.Number(strconv.Itoa(value)) }
+
+// TestAnAskOrAnIssueMadeAfterTheCutIsMissingOnV2: an ask opened after the cut and the asks of an
+// issue made after it are the refusals of an ask and an issue that are not there. The asks of a
+// project's document take no as_of.
+func TestAnAskOrAnIssueMadeAfterTheCutIsMissingOnV2(t *testing.T) {
+	t.Parallel()
+	w := newPastAsks(t, "ASVM")
+	late := apitest.AsOfIssue(t, w.Handler, map[string]any{"project": "ASVM", "title": "Made after the cut"}).Key
+	for target, want := range map[string]struct {
+		status int
+		code   string
+	}{
+		"/api/v2/asks/" + w.late:                     {http.StatusNotFound, "ASK_NOT_FOUND"},
+		"/api/v2/asks/" + w.late + "?include=mark":   {http.StatusNotFound, "ASK_NOT_FOUND"},
+		"/api/v2/issues/" + late + "/asks":           {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+		"/api/v2/artifacts/" + w.document + "/asks":  {http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
+		"/api/v2/issues/" + w.issue + "/ask-threads": {http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
+	} {
+		if now := apitest.DispatchRequest(t, w.Handler, http.MethodGet, target, nil, "alice"); now.Code != http.StatusOK {
+			t.Errorf("GET %s now answers %d %s, want 200", target, now.Code, now.Body.String())
+		}
+		answer := apitest.DispatchRequest(t, w.Handler, http.MethodGet, testserver.WithAsOf(t, target, w.cut), nil, "alice")
+		var refusal apitest.RefusalAnswer
+		_ = json.Unmarshal(answer.Body.Bytes(), &refusal)
+		if answer.Code != want.status || refusal.Code != want.code {
+			t.Errorf("GET %s at the cut answers %d %s, want %d %s", target, answer.Code, answer.Body.String(), want.status, want.code)
+		}
+	}
+}
+
+// TestAPrivateProjectsAsksStayHiddenAtACutOnV2: a person whom a private project does not list sees
+// none of its asks at a past time when they could read them.
+func TestAPrivateProjectsAsksStayHiddenAtACutOnV2(t *testing.T) {
+	t.Parallel()
+	w := newPastAsks(t, "ASVP")
+	apitest.SeedExec(t, api.ServerDepsForTest(w.Served).Store, "the project is made private",
+		`update projects set owner = 'alice', visibility = 'private' where key = 'ASVP'`)
+	for target, hidden := range map[string]int{
+		"/api/v2/asks/" + w.edited:            http.StatusNotFound,
+		"/api/v2/issues/" + w.issue + "/asks": http.StatusNotFound,
+	} {
+		for login, sees := range map[string]bool{"alice": true, "bob": false} {
+			answer := apitest.DispatchRequest(t, w.Handler, http.MethodGet, testserver.WithAsOf(t, target, w.cut), nil, login)
+			want := http.StatusOK
+			if !sees {
+				want = hidden
+			}
+			if shows := strings.Contains(answer.Body.String(), w.edited); answer.Code != want || shows != sees && !(login == "bob" && want == http.StatusNotFound) {
+				t.Errorf("GET %s at the cut as %s answers %d %s, want %d and the ask shown: %t", target, login, answer.Code, answer.Body.String(), want, sees)
+			}
+		}
+	}
+}

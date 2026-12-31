@@ -53,6 +53,7 @@ type AskListV2 struct {
 
 // AskReadV2Query says what the read of an ask holds beside it.
 type AskReadV2Query struct {
+	routing.AsOfQuery
 	Include []string `query:"include,comma" enum:"thread,mark"`
 }
 
@@ -61,6 +62,12 @@ type IssueAsksV2Query struct {
 	routing.PageQuery
 	State   string   `query:"state" closedset:"all_or_ask_state" default:"all"`
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
+}
+
+// AsksOfIssueV2Query asks for the asks on an issue.
+type AsksOfIssueV2Query struct {
+	routing.AsOfQuery
+	IssueAsksV2Query
 }
 
 type including struct {
