@@ -67,6 +67,8 @@ So a replica joins the queue only when none of its dead connections can be there
 3. One second later it ends the subscription of its own, and answers what that one had taken. It takes heartbeats all the time, so the change is no break.
 
 A renewal of the logins begins no new 91 seconds: the new connection goes on with what is left of them, or straight in the queue.
+It does begin them where a connection that may be in the queue is lost in the renewal: the old one, a new one that never took over, or an old one whose end the server does not confirm within 5 seconds.
+Then the connection that answers leaves the queue again and takes every heartbeat itself.
 
 In the 91 seconds two things differ:
 
@@ -117,7 +119,8 @@ Two things are a break, and after each of them the 41 seconds begin anew:
 - **The answering connection was lost,** for however short a time. A dead connection takes no heartbeat for up to 15 seconds before the replica finds it, so the time until it is back does not say how long the replica was away.
 - **The process stood still for more than 10 seconds.** It notes its own clock every 5 seconds, apart from every wait for a server, and compares two notes by the longer of the monotonic and the wall clock. Each write of the record compares too, so a process that wakes writes nothing first.
 
-A renewal of the logins is no break, since the new subscription stands before the old one ends, and nor is the loss of an old login after it. Joining the queue is none for the same reason.
+A renewal of the logins is no break, since the new subscription stands before the old one ends. Joining the queue is none for the same reason.
+Where a connection that may be in the queue is lost in the renewal, that is a break: it can have taken heartbeats that nobody answers.
 A NATS server that restarts is one, so with every replica on it the record grows about 55 seconds old, and 30 seconds older where a presence cannot be written in that time.
 
 A connection that hangs is lost after 10 to 15 seconds: the replica sends a ping every 5 seconds and gives up at the third without an answer.
