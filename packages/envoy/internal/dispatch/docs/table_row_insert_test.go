@@ -291,10 +291,6 @@ func (parses rowInsertParses) fresh(document string) (*pmdoc.Node, error) {
 		parses[document] = parsed
 	}
 	tree := pmdoc.CloneTree(parsed)
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		node.Attrs.BlockID = pmdoc.Attr[string]{}
-		return true
-	})
 	pmdoc.EnsureBlockIDs(tree)
 	return tree, nil
 }
