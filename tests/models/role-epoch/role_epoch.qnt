@@ -382,8 +382,8 @@ module role_epoch {
     },
   }
 
-  // The properties are vals so the Go replay can read a full trace.
-  // `models run` names each property to Quint itself.
+  // The properties are vals so the Go checks can read full traces, including traces from planted
+  // faults. `models run` names each property to Quint itself.
 
   // For each role and destination, no effect of a former holder commits after the new holder's
   // first effect committed there.

@@ -92,12 +92,16 @@ go_test(
         ":model_traces",  # keep
         "//:bazel_pins",  # keep
         "//tests/models:manifest.json",  # keep
+        "//tests/models:role-epoch/README.md",  # keep
+        "//tests/models:role-epoch/faults/destination-keeps-stale-epoch.patch",  # keep
+        "//tests/models:role-epoch/faults/destination-skips-check.patch",  # keep
+        "//tests/models:role-epoch/faults/restore-without-raise.patch",  # keep
         "//tests/models:role-epoch/role_epoch.qnt",  # keep
     ],
     env = {"LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :model_traces)"},  # keep
-    shards = 2,  # keep
+    shards = 3,  # keep
     shared_inner = True,  # keep
-    tools = ["quint"],  # keep
+    tools = ["git", "quint"],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",

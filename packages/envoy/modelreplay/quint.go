@@ -27,15 +27,34 @@ type QuintRunner struct {
 	evaluatorPath                          string
 	env                                    []string
 	binaryDigest, evaluatorDigest          string
+	traceArchives                          *string
 }
 
 func Quint(t testing.TB) QuintRunner {
 	t.Helper()
-	find := func() (QuintRunner, error) { return findQuint(t.Context()) }
-	if _, archived := os.LookupEnv(TraceArchivesEnv); archived {
-		find = archivedQuint
+	names, archived := os.LookupEnv(TraceArchivesEnv)
+	if !archived {
+		return liveQuint(t)
 	}
-	runner, err := find()
+	runner, err := archivedQuint()
+	if err != nil {
+		t.Fatalf("model replay unavailable: %v. %s", err, toolHint)
+	}
+	runner.traceArchives = &names
+	return runner
+}
+
+// QuintForModelRoot runs Quint on a test's separately prepared model tree.
+func QuintForModelRoot(t testing.TB, root string) QuintRunner {
+	t.Helper()
+	runner := liveQuint(t)
+	runner.root = root
+	return runner
+}
+
+func liveQuint(t testing.TB) QuintRunner {
+	t.Helper()
+	runner, err := findQuint(t.Context())
 	if err != nil {
 		t.Fatalf("model replay unavailable: %v. %s", err, toolHint)
 	}
@@ -238,8 +257,8 @@ func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	if err := opts.run().Check(); err != nil {
 		t.Fatalf("model replay unavailable: %v", err)
 	}
-	if names, set := os.LookupEnv(TraceArchivesEnv); set {
-		return q.archived(t, names, opts)
+	if q.traceArchives != nil {
+		return q.archived(t, *q.traceArchives, opts)
 	}
 	q.env = q.environment()
 	if cache := os.Getenv(TraceCacheEnv); cache != "" {

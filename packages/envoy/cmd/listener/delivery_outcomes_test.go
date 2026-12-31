@@ -3422,3 +3422,44 @@ func TestACopyRefusedByItsSubjectIsTheSessionsOutcome(t *testing.T) {
 		})
 	}
 }
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAProgramsMessageThatNamesARoleIsTheFollowersOutcome(t *testing.T) {
+	const subject, role = native.ProgramTopicPrefix + "deploys", "program-outcome-reviewer"
+	for _, row := range []struct {
+		name, topic, mark string
+		counts            outcomeCounts
+		outcomes          []string
+	}{
+		{"a_role_field_under_its_own_topic", subject, role, outcomeCounts{refusalSeries(copyrules.ForgedTopic): 1}, []string{"refused"}},
+		{"a_roles_topic", contracts.RoleTopicPrefix + role, "", outcomeCounts{refusalSeries(copyrules.ForgedTopic): 1}, []string{"refused"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "a-programs-message", time.Hour)
+			rig := startOutcomeRig(t)
+			const follower = "ses_program_outcome_follower"
+			startSessionStandIn(t, rig.url, follower, answerDone)
+			rig.subscribe(t, consumerRegistration(follower, "epoch-1", native.ProgramTopicPrefix+">"))
+			rig.awaitStarted(t, follower)
+			item := listenerTestEnvelope(row.topic, "program-outcome-"+id.New())
+			item.Source, item.Role = "program", row.mark
+			if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+				t.Fatalf("store the program's message: %v", err)
+			}
+			awaitCounts(t, rig.met, row.counts)
+			var got, want []string
+			for _, entry := range lines.Entries(t) {
+				if entry["event"] == "envoy.delivery" {
+					got = append(got, fmt.Sprintf("%v for %v %v", entry["outcome"], entry["recipient_kind"], entry["recipient"]))
+				}
+			}
+			for _, outcome := range row.outcomes {
+				want = append(want, outcome+" for session "+follower)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("a program's message that names topic %q and role %q wrote %q, want %q", row.topic, row.mark, got, want)
+			}
+		})
+	}
+}

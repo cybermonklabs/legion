@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"math/big"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -45,16 +47,35 @@ var modelWitnesses = []struct {
 
 var stepRuleActions = []string{"writePresence", "renew", "readRole", "handBack"}
 
-func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
+var wantFaults = map[string]string{
+	"destination-skips-check":       "noFormerHolderAfterTheNewHoldersFirstCommit",
+	"destination-keeps-stale-epoch": "noFormerHolderAfterTheNewHoldersFirstCommit",
+	"restore-without-raise":         "epochNeverRepeatsOrFalls",
+}
+
+func TestTheOneHolderModelHolds(t *testing.T) {
+	t.Parallel()
+	entry := readModelEntry(t, repositoryRoot(t))
+	t.Logf("Quint model %s: seeds=%v, traces=samples=%d, steps=%d", entry.Main, modelSeeds, modelTraces, modelSteps)
+	checkTheModel(t, modelreplay.Quint(t), entry.Main)
+}
+
+func TestEachPlantedFaultBreaksTheOneHolderModel(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
-	main := readModelPath(t, root)
-	quint := modelreplay.Quint(t)
-	t.Logf("Quint model %s: seeds=%v, traces=samples=%d, steps=%d", main, modelSeeds, modelTraces, modelSteps)
-
-	t.Run("the model as it stands", func(t *testing.T) {
-		checkTheModel(t, quint, main)
-	})
+	entry := readModelEntry(t, root)
+	for _, fault := range entry.Faults {
+		t.Run(fault.Name, func(t *testing.T) {
+			t.Parallel()
+			copied := copyModel(t, root, entry)
+			apply := exec.CommandContext(t.Context(), "git", "apply", "-p1", filepath.FromSlash(fault.Patch))
+			apply.Dir = copied
+			if out, err := apply.CombinedOutput(); err != nil {
+				t.Fatalf("git apply -p1 %s: %v\n%s", fault.Patch, err, out)
+			}
+			breaks(t, modelreplay.QuintForModelRoot(t, copied), entry.Main, fault.Violates)
+		})
+	}
 }
 
 func checkTheModel(t *testing.T, quint modelreplay.QuintRunner, main string) {
@@ -124,6 +145,31 @@ func checkTheModel(t *testing.T, quint modelreplay.QuintRunner, main string) {
 		t.Errorf("no trace tries to commit an effect older than the epoch its request read, so the read rule never applied")
 	}
 	t.Logf("states reaching each witness and steps under each rule: %v", reached)
+}
+
+func breaks(t *testing.T, quint modelreplay.QuintRunner, main, property string) {
+	var check func(modelState) string
+	for _, p := range modelProperties {
+		if p.name == property {
+			check = p.check
+		}
+	}
+	if check == nil {
+		t.Fatalf("the fault names %s, which is not a property this test evaluates", property)
+	}
+	var traces int
+	for _, seed := range modelSeeds {
+		for _, trace := range quint.Run(t, runOptions(main, seed)) {
+			traces++
+			for _, state := range decodeTrace(t, trace) {
+				if broken := check(state.modelState); broken != "" {
+					t.Logf("seed %s, %s, state %d (%s) breaks %s: %s", seed, trace.Name, state.index, state.action, property, broken)
+					return
+				}
+			}
+		}
+	}
+	t.Fatalf("no state of the fault's %d traces breaks %s", traces, property)
 }
 
 func runOptions(main, seed string) modelreplay.RunOptions {
@@ -471,7 +517,17 @@ func sameSet[T comparable](a, b []T) bool {
 	return len(a) == len(b) && !slices.ContainsFunc(a, func(item T) bool { return !slices.Contains(b, item) })
 }
 
-func readModelPath(t *testing.T, root string) string {
+type modelEntry struct {
+	Dir    string
+	Main   string
+	Faults []modelFault
+}
+
+type modelFault struct {
+	Name, Patch, Violates string
+}
+
+func readModelEntry(t *testing.T, root string) modelEntry {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(root, manifestPath))
 	if err != nil {
@@ -484,6 +540,11 @@ func readModelPath(t *testing.T, root string) string {
 			Quint struct {
 				Main string `json:"main"`
 			} `json:"quint"`
+			Faults []struct {
+				Name     string `json:"name"`
+				Patch    string `json:"patch"`
+				Violates string `json:"violates"`
+			} `json:"faults"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(data, &manifest); err != nil {
@@ -493,10 +554,20 @@ func readModelPath(t *testing.T, root string) string {
 		if model.ID != modelID {
 			continue
 		}
-		return model.Dir + "/" + model.Quint.Main
+		entry := modelEntry{Dir: model.Dir, Main: model.Dir + "/" + model.Quint.Main}
+		for _, fault := range model.Faults {
+			if want, ok := wantFaults[fault.Name]; !ok || want != fault.Violates {
+				t.Fatalf("%s lists the fault %s violating %s, want one of %v", manifestPath, fault.Name, fault.Violates, wantFaults)
+			}
+			entry.Faults = append(entry.Faults, modelFault{Name: fault.Name, Patch: fault.Patch, Violates: fault.Violates})
+		}
+		if len(entry.Faults) != len(wantFaults) {
+			t.Fatalf("%s lists %d faults for %s, want %v", manifestPath, len(entry.Faults), modelID, wantFaults)
+		}
+		return entry
 	}
 	t.Fatalf("%s has no model %s", manifestPath, modelID)
-	return ""
+	return modelEntry{}
 }
 
 func repositoryRoot(t *testing.T) string {
@@ -509,4 +580,32 @@ func repositoryRoot(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return root
+}
+
+func copyModel(t *testing.T, root string, entry modelEntry) string {
+	t.Helper()
+	copied := t.TempDir()
+	from := filepath.Join(root, filepath.FromSlash(entry.Dir))
+	err := filepath.WalkDir(from, func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, name)
+		if err != nil {
+			return err
+		}
+		to := filepath.Join(copied, rel)
+		if d.IsDir() {
+			return os.MkdirAll(to, 0o755)
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(to, data, 0o644)
+	})
+	if err != nil {
+		t.Fatalf("copy %s: %v", entry.Dir, err)
+	}
+	return copied
 }
