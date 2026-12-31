@@ -138,7 +138,6 @@ type AppContextOptions struct {
 	DefineBound              time.Duration
 	HorizonStallAfter        time.Duration
 	HorizonWarnEvery         time.Duration
-	ListenerRosterUncached   bool
 	Metrics                  *metrics.Registry
 	Shares                   *accesslog.Shares
 	DevSignIn                bool
@@ -237,7 +236,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DefineBound:              opts.DefineBound,
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
-		ListenerRosterUncached:   opts.ListenerRosterUncached,
 		Metrics:                  opts.Metrics,
 		Shares:                   opts.Shares,
 		DashboardEntry:           opts.DashboardEntry,
@@ -423,14 +421,6 @@ func New(ctx *AppContext, mount APIMount, set roles.Set) (http.Handler, api.Back
 		})
 	}
 	return r.resolveClientAddress(handler), background
-}
-
-// MountOn mounts every route New's router serves for the roles of set on mux, the API's by mount,
-// and answers the API server's background work, so a mux that keeps what is mounted on it reads
-// the server's routes from the mounting itself.
-func MountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) api.Background {
-	_, background := mountOn(ctx, mux, mount, set)
-	return background
 }
 
 func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (*router, api.Background) {
@@ -678,8 +668,9 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
+	var caller githubapi.Reader
 	if database := r.ctx.apiDeps.Store; database != nil {
-		restricted, err := access.RestrictedMember(req.Context(), database, login)
+		reader, err := api.ReadGitHubReader(req.Context(), database, login)
 		if err != nil {
 			if !accesslog.ClosedByClient(w, err) {
 				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", apirefusal.LogFields(err)...)
@@ -687,12 +678,15 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 			apirefusal.Write(w, req, routeRefusalForm(req), apicode.InternalError, "the GitHub proxy could not read what kind of member its caller is")
 			return
 		}
-		if restricted {
+		if reader.Restricted() {
 			apirefusal.Write(w, req, routeRefusalForm(req), apicode.RestrictedMember, "the GitHub proxy is served to no restricted member")
 			return
 		}
+		if !reader.SeesEverything() {
+			caller = reader
+		}
 	}
-	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, r.ctx.gitHubFacts)
+	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, r.ctx.gitHubFacts, caller)
 }
 
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {

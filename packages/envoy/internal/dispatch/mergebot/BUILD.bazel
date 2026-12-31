@@ -42,6 +42,7 @@ go_library(
         "staging_readiness.go",
         "staging_recovery.go",
         "staging_selection.go",
+        "testhooks.go",
         "tree_check_record.go",
         "types.go",
         "window_ci_serving.go",

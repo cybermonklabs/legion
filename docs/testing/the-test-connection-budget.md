@@ -32,7 +32,7 @@ A binary whose slots are all held waits, and writes one line to stderr when its 
 It writes `testdb: took <k> of <n> test connection slots on <host:port> after <d>; slot key <name>` once it holds them, where `<name>` is that of the slots' directory.
 A binary that asks for more slots than the count takes every slot and runs fewer tests at once, and that line then ends `; -test.parallel <old> -> <new>`.
 A binary whose process floor is below its ceiling also runs fewer Dispatch processes at once (`; Dispatch processes <old> -> <new>`), down to that floor; `cmd/dispatch` and `infra/core`'s `natslive` tests have none.
-In `cmd/dispatch`, `testlimits.FewestProcesses` equals `testlimits.MaxProcessesAtOnce` (8), because `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`cmd/dispatch/connection_budget_test.go`, untagged, so in every build of `cmd/dispatch`) runs all 8 processes at once in a serial test.
+In `cmd/dispatch`, `testlimits.FewestProcesses` equals `testlimits.MaxProcessesAtOnce` (8), because `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`cmd/dispatch/connection_budget_test.go`, in every build of `cmd/dispatch` with `testhooks`) runs all 8 processes at once in a serial test.
 So `cmd/dispatch` keeps all 8 process slots and lowers only `-test.parallel` on a partial take.
 A parallel test calls `t.Parallel` before its first process starts, so no process slot is held across that pause.
 A binary uses more connections than its slots in three cases: a binary whose heaviest test and harness need more than its take, as one that takes one slot runs one test beside its harness; `cmd/dispatch`, which keeps all 8 process slots however few slots it took; and a binary that took no slot because nothing listened at its server, once that server listens again, as after a restart of `legion-testpg`.
@@ -59,3 +59,12 @@ A pod's `legion-testpg` allows 1183 connections, and CI's Postgres allows 1255.
 At `testlimits.ServerConnections` plus reserve (1159), `PoolBudget` gives each process 142 connections, one fewer than with the test hooks' listener.
 On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down:
 `store.MinBudget()` at that smallest server, the cap of a process's pools there rather than what it uses.
+
+`store.MinBudget()` counts each pool at its minimum (`minimumPoolSizes` in `packages/envoy/internal/dispatch/store/testhooks.go`), the smallest size at which the pool still serves every caller with no deadlock.
+
+- `Shared` is 2: the decisions step holds one connection for its session lock while its statements take another, one at a time, and the lock watch of the index retirement reads on a second connection while its statement runs on the first.
+  In a process whose roles leave out `worker`, the background index builds do the same; a worker process gives them a pool of their own (`store.IndexBuildConnections`), which no budget scales.
+
+- `Leases` is 3: an intake's take-over holds the connection of its consumer lease while its `SetToken` takes a second, so the two intakes can hold two connections while both wait for a third.
+
+Every other pool's minimum is 1, because no caller waits for a second connection of the pool while it holds one: its callers take turns, which can make one late but stops none.

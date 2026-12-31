@@ -31,10 +31,6 @@ type mergeStateReads struct {
 	watch    func(context.Context)
 }
 
-func (m *mergeStateReads) Pass(ctx context.Context) time.Time {
-	return m.reader.Pass(githubrate.WithCaller(ctx, mergeStateCaller))
-}
-
 func (m *mergeStateReads) Run(ctx context.Context) {
 	go m.watch(ctx)
 	m.reader.Run(githubrate.WithCaller(ctx, mergeStateCaller), m.takeHold)

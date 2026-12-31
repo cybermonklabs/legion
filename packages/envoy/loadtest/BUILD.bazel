@@ -371,6 +371,7 @@ go_test(
     size = "small",
     srcs = [
         "accesslog_issuelist_test.go",
+        "accesslog_streams_cost_hooks_test.go",
         "accesslog_test.go",
         "accesslog_v1forms_test.go",
         "cloudsqlcpu_test.go",

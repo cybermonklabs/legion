@@ -176,15 +176,19 @@ func (state *startupState) prepareServer() {
 			state.exitBoot()
 		}
 	}
+	if moved, refused, err := background.DeliveryChanges.Move(ctx); err != nil {
+		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's moves take them", "error", err)
+	} else if moved > 0 || refused {
+		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved, "rest_waits_for_the_lock", refused)
+	}
 	runner.startJob(jobListenerHub, func() { state.listenerHub.Run(ctx) })
+	runner.startJob(jobEventWakes, func() { state.logWaker.Run(ctx) })
 	serving := state.serving
 	var fillStopped <-chan struct{}
 	if runner.allows(jobKeywordFill) {
 		if boot.SearchFillOff {
 			bounds := searchFillBounds(boot.SearchFillLockTimeout)
-			if boot.SearchFillReadTimeout > 0 {
-				bounds.client = boot.SearchFillReadTimeout
-			}
+			bounds.client = cmp.Or(boot.SearchFillReadTimeout, bounds.client)
 			slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
 				searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
 		} else {
@@ -197,7 +201,7 @@ func (state *startupState) prepareServer() {
 					Events:         textVersionsEventsWake,
 					Released:       textVersionsReleasedWake,
 					StandbyRetry:   boot.SearchFillStandbyRetry,
-					ShortTestHold:  boot.SearchFillShortHold,
+					TestHooks:      boot.searchFillTestHooks(),
 					ReleaseTimeout: boot.SearchFillReleaseTimeout,
 				}); err != nil {
 					slog.Error("dispatch: start the keyword fill", "error", err)
@@ -347,7 +351,7 @@ func (state *startupState) serve() {
 		state.startMeaningVectorIndexBuild()
 		state.startAnnouncer()
 		// kept for one release: decisions-step
-		if !boot.HoldDecisionsStep {
+		if !boot.DecisionsStepHeld() {
 			runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 		}
 	}

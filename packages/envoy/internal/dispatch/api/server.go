@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
@@ -184,9 +185,6 @@ type DepsInput struct {
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
 	HorizonWarnEvery  time.Duration
-	// ListenerRosterUncached is for end-to-end test processes only; see
-	// Deps.ListenerRosterUncached.
-	ListenerRosterUncached bool
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
 	// Shares is the process's ledger of each caller's database time; see Deps.Shares.
@@ -248,7 +246,8 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 	}
 	var directory envoy.Directory
 	if envoyURL := strings.TrimSpace(input.EnvoyURL); envoyURL != "" {
-		options := []envoy.Option{envoy.WithToken(input.EnvoyToken), envoy.WithSessionCopyForm(input.PostsDepsInput.SessionCopyForm)}
+		options := []envoy.Option{envoy.WithToken(input.EnvoyToken), envoy.WithSessionCopyForm(input.PostsDepsInput.SessionCopyForm),
+			envoy.WithCallDeadline(input.EnvoyCallDeadline)}
 		if input.EnvoyAccountTokenFile != "" {
 			options = append(options, envoy.WithAccountTokenFile(input.EnvoyAccountTokenFile))
 		}
@@ -257,9 +256,6 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		}
 		if input.EnvoyTimeout > 0 {
 			options = append(options, envoy.WithTimeout(input.EnvoyTimeout))
-		}
-		if !input.EnvoyCallDeadline.IsZero() {
-			options = append(options, envoy.WithCallDeadline(input.EnvoyCallDeadline))
 		}
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
@@ -320,7 +316,6 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		DefineBound:              input.DefineBound,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
-		ListenerRosterUncached:   input.ListenerRosterUncached,
 		Metrics:                  input.Metrics,
 		Shares:                   input.Shares,
 		DashboardEntry:           input.DashboardEntry,
@@ -418,6 +413,7 @@ func (s *server) background() Background {
 		EventHead:                 (&apiaccess.Server{Server: s.Server}).EventFeedHead,
 		PageLogin:                 (&apiaccess.Server{Server: s.Server}).PageLogin,
 		EventHorizon:              s.Horizon,
+		DeliveryChanges:           s.DeliveryChanges,
 		RunRankOrders:             (&apiissues.Server{Server: s.Server}).RunRankOrders,
 		RunCheckStates:            (&apidelivery.Server{Server: s.Server}).RunCheckStates,
 		PostSystemMessage:         (&conversations.Server{Server: s.Server}).PostSystemMessage,
@@ -468,8 +464,12 @@ type Background struct {
 	// it trails that horizon as the live event feed does, rather than observing on a Horizon of
 	// its own: one per process is what lets its readers share an observation. Only a server
 	// registered with a Store has an event log to answer for.
-	EventHorizon  func() *events.Horizon
-	RunRankOrders func(context.Context, <-chan struct{})
+	EventHorizon func() *events.Horizon
+	// DeliveryChanges is the process's one mover of the waiting delivery changes into the change
+	// log. The delivery hub, the Legion facts consumer and the process's start share it, so that one
+	// move at most waits for the log's lock in the process. Wait waits for it.
+	DeliveryChanges *delivery.ChangeMover
+	RunRankOrders   func(context.Context, <-chan struct{})
 	// RunCheckStates is the check states settler's loop (runCheckStates, check_states.go), which
 	// each process whose roles include worker runs on its own reservation of the lease pool and its
 	// listener hub's wake on CheckStatesOwedChannel, until ctx ends: it publishes one
@@ -542,6 +542,7 @@ func (s *server) waitBackground() {
 	}
 	s.DeliveryHub.Wait()
 	s.EventRelay.Wait()
+	s.DeliveryChanges.Close()
 	s.HorizonObserver.Wait()
 	s.SocketAccessRefresh.Wait()
 	s.waitTestHooks()
@@ -582,6 +583,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	}}
 	registerGoingRunEvents(s, deps)
 	s.BrokerTokenCheck = (&apiaccess.Server{Server: s.Server}).BrokerTokenStillLive
+	s.NameSteps = s.withOtherInvocationSteps
 	registerIssueMapsState(s)
 	registerQuestionsState(s, deps)
 	registerCheckStatesState(s)
@@ -623,12 +625,22 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	registerDocumentsState(s, deps)
 	registerResultsMetrics(s, deps)
 	s.TreeLocks = registerTreeLockSeries(deps.Metrics)
+	s.LockBackOffs = registerLockBackOffSeries(deps.Metrics)
 	s.AuthSeconds = registerAuthSeconds(deps.Metrics)
 	registerSearchMetrics(s, deps)
 	registerDeliveryAcceptState(s, deps)
 	registerAgentsState(s, deps)
 	s.registerInstruments(deps.Metrics)
+	var pool *store.Pool
+	if deps.Store != nil {
+		pool = deps.Store.Pool
+	}
+	s.DeliveryChanges = delivery.NewChangeMover(lifetime, pool)
 	s.DeliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.Clock()})
+	if deps.Notices != nil && set.Has(roles.API) {
+		deps.Notices.Handle(events.EventsChannel, func(string) { s.EventRelay.Wake() })
+		s.DeliveryHub.Listen(deps.Notices)
+	}
 	s.startTestHooks(lifetime)
 	s.OpenAPIV2Handler = s.getOpenAPIV2
 	routes, brokerRoutes := s.routesWithBrokerReplays()
@@ -880,6 +892,9 @@ func routeLayerTable() []routeLayer {
 		}, judge: (*server).judgesNothing},
 		{applies: everyRoute, wrap: (*server).gateCallerScopes, judge: (*server).judgeCallerScopes},
 		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			if route.Judge != nil && route.Decoded() {
+				next = s.HoldJudgeToQueries(route.Judge, mustV2Decoder(route).readQuery, next)
+			}
 			return s.RefuseLimitedToken(route, next)
 		}, judge: (*server).judgeLimitedToken},
 		{applies: everyRoute, wrap: func(_ *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {

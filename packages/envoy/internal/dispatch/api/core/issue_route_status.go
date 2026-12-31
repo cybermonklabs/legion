@@ -280,7 +280,6 @@ type queuedRouteRoster struct {
 	sent     time.Time
 	known    time.Time
 	asked    time.Time
-	uncached bool
 	err      error
 	readTime time.Duration
 }
@@ -289,8 +288,8 @@ func (s *Server) QueueRouteRoster(b *pgx.Batch) *queuedRouteRoster {
 	if s.Deps.Envoy == nil {
 		return nil
 	}
-	if s.Deps.ListenerRosterUncached {
-		return &queuedRouteRoster{uncached: true}
+	if s.Deps.TestHooks.skipsStoredRoster() {
+		return &queuedRouteRoster{}
 	}
 	built, known := s.Rosters.storedBasis()
 	read := &queuedRouteRoster{known: built.sent, asked: s.Clock().Now()}
@@ -316,7 +315,7 @@ func (read *queuedRouteRoster) finish(ctx context.Context, s *Server, awaitStora
 	}
 	started := time.Now()
 	defer func() { wait += time.Since(started) }()
-	if read.uncached {
+	if s.Deps.TestHooks.skipsStoredRoster() {
 		return s.ListRouteRoster(ctx), nil
 	}
 	if awaitStorage || read.left > 0 {
