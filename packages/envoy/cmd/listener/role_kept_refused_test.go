@@ -345,37 +345,64 @@ func keepAsItIs(t *testing.T, client *bus.Client, role string, item contracts.En
 	}
 }
 
+type chainKey struct {
+	name, key, from, other string
+	minted                 bool
+	keep                   bus.Keep
+}
+
+var messageKeys = []chainKey{
+	{name: "an ordinary key", key: "own-key-", from: "ses_chain_sender_", other: "ses_chain_other_"},
+	{name: "a minted key", key: bus.PublishDedupePrefix, from: "ses_chain_sender_", other: "ses_chain_other_", minted: true},
+}
+
+var noticeKeys = []chainKey{
+	{name: "a daemon's notice", key: "legion-notice:", from: ciphertoken.LegionDaemonSessionPrefix + "CHAIN", other: ciphertoken.LegionDaemonSessionPrefix + "OTHER", keep: bus.Keep{Receipts: true}},
+}
+
 func TestEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs(t *testing.T) {
 	t.Parallel()
-	eachMessageArrivesOncePastEachChain(t, false)
+	eachMessageArrivesOncePastEachChain(t, messageKeys, false)
+}
+
+func TestEachNoticeUnderOneKeyArrivesOnceWhateverStandsAtItsIDs(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, noticeKeys, false)
 }
 
 func TestEachMessageUnderOneKeyArrivesOnceAfterItsRecordsAreForgotten(t *testing.T) {
 	t.Parallel()
-	eachMessageArrivesOncePastEachChain(t, true)
+	eachMessageArrivesOncePastEachChain(t, messageKeys, true)
+}
+
+func TestEachNoticeUnderOneKeyArrivesOnceAfterItsRecordsAreForgotten(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, noticeKeys, true)
 }
 
 func TestEachMessageUnderOneKeyArrivesOnceWithAMessageIDKey(t *testing.T) {
 	t.Parallel()
-	eachMessageArrivesOncePastEachChain(t, false, bus.WithEnvironment(keyedProofEnvironment(t)))
+	eachMessageArrivesOncePastEachChain(t, messageKeys, false, bus.WithEnvironment(keyedProofEnvironment(t)))
+}
+
+func TestEachNoticeUnderOneKeyArrivesOnceWithAMessageIDKey(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, noticeKeys, false, bus.WithEnvironment(keyedProofEnvironment(t)))
 }
 
 func TestEachMessageUnderOneKeyArrivesOnceWithAMessageIDKeyAfterItsRecordsAreForgotten(t *testing.T) {
 	t.Parallel()
-	eachMessageArrivesOncePastEachChain(t, true, bus.WithEnvironment(keyedProofEnvironment(t)))
+	eachMessageArrivesOncePastEachChain(t, messageKeys, true, bus.WithEnvironment(keyedProofEnvironment(t)))
 }
 
-func eachMessageArrivesOncePastEachChain(t *testing.T, forgets bool, options ...bus.ConnectOption) {
+func TestEachNoticeUnderOneKeyArrivesOnceWithAMessageIDKeyAfterItsRecordsAreForgotten(t *testing.T) {
+	t.Parallel()
+	eachMessageArrivesOncePastEachChain(t, noticeKeys, true, bus.WithEnvironment(keyedProofEnvironment(t)))
+}
+
+func eachMessageArrivesOncePastEachChain(t *testing.T, keys []chainKey, forgets bool, options ...bus.ConnectOption) {
 	t.Helper()
-	for _, row := range []struct {
-		name, key, from, other string
-		minted                 bool
-		keep                   bus.Keep
-	}{
-		{name: "an ordinary key", key: "own-key-", from: "ses_chain_sender_", other: "ses_chain_other_"},
-		{name: "a minted key", key: bus.PublishDedupePrefix, from: "ses_chain_sender_", other: "ses_chain_other_", minted: true},
-		{name: "a daemon's notice", key: "legion-notice:", from: ciphertoken.LegionDaemonSessionPrefix + "CHAIN", other: ciphertoken.LegionDaemonSessionPrefix + "OTHER", keep: bus.Keep{Receipts: true}},
-	} {
+	for _, row := range keys {
 		chains := eachKindEachPairAndEachRunThatMovesTheID()
 		if row.minted {
 			chains = slices.DeleteFunc(chains, endsAMintedKeyBeforeItsLast)

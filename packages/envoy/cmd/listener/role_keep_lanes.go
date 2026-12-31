@@ -208,6 +208,7 @@ type keptLaneOutcome struct {
 type keptRoleHandover struct {
 	resolved  roles.State
 	waiting   uint64
+	cursor    bus.KeptRoleCursor
 	unsettled bool
 }
 
@@ -419,7 +420,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	s.searched = result.searched
 	failure := walkFailure(err)
 	s.err, s.unconfirmed = failure, result.unconfirmed
-	s.outcome.waiting = result.waiting
+	s.outcome.waiting, s.outcome.cursor = result.waiting, head.cursor
 	if failure != nil && !result.unconfirmed && handoverShutDown(ctx) {
 		if shutdownOwnFailure(failure) {
 			s.err = nil

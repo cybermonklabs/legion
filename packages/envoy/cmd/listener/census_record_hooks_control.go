@@ -158,7 +158,7 @@ func (w *hijackHeld) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 func (w *hijackHeld) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func censusRecordHookRoutes(mux *http.ServeMux) {
-	command := func(do func(*censusRecordHolds, censusRecordHook)) http.HandlerFunc {
+	command := func(do func(*censusRecordHolds, censusRecordHook), answerFirst censusRecordHook) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			hook := censusRecordHook(r.PathValue("hook"))
 			if !slices.Contains(censusRecordHooksArmed, hook) {
@@ -170,10 +170,18 @@ func censusRecordHookRoutes(mux *http.ServeMux) {
 				writeObservationError(w, http.StatusServiceUnavailable, errors.New("the listener has not started its census record writer"))
 				return
 			}
+			if hook == answerFirst {
+				w.WriteHeader(http.StatusNoContent)
+				if err := http.NewResponseController(w).Flush(); err != nil {
+					holds.logger.Error("answer a census record hook", slog.String("hook", string(hook)), slog.String("error", err.Error()))
+				}
+				do(holds, hook)
+				return
+			}
 			do(holds, hook)
 			w.WriteHeader(http.StatusNoContent)
 		}
 	}
-	mux.HandleFunc("POST /test/census-record-hooks/{hook}/arm", command((*censusRecordHolds).arm))
-	mux.HandleFunc("POST /test/census-record-hooks/{hook}/release", command((*censusRecordHolds).release))
+	mux.HandleFunc("POST /test/census-record-hooks/{hook}/arm", command((*censusRecordHolds).arm, ""))
+	mux.HandleFunc("POST /test/census-record-hooks/{hook}/release", command((*censusRecordHolds).release, censusHookExit))
 }

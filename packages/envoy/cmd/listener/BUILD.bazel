@@ -92,9 +92,14 @@ _FANOUT_VISIBILITY = [
 ]
 
 # keep
-_KEPT_COPY_CHAINS = [
+_KEPT_COPY_CHAINS = ["TestEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs"]
+
+# keep
+_KEPT_NOTICE_CHAINS = ["TestEachNoticeUnderOneKeyArrivesOnceWhateverStandsAtItsIDs"]
+
+# keep
+_LONG_KEPT_COPY_CHAINS = [
     "TestAMessageNearTheSizeLimitArrivesPastOtherCopies",
-    "TestEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs",
     "TestTheLastOfManyMessagesUnderOneKeyArrivesInOneDrain",
 ]
 
@@ -102,10 +107,19 @@ _KEPT_COPY_CHAINS = [
 _FORGOTTEN_KEPT_COPY_CHAINS = ["TestEachMessageUnderOneKeyArrivesOnceAfterItsRecordsAreForgotten"]
 
 # keep
+_FORGOTTEN_KEPT_NOTICE_CHAINS = ["TestEachNoticeUnderOneKeyArrivesOnceAfterItsRecordsAreForgotten"]
+
+# keep
 _KEYED_KEPT_COPY_CHAINS = ["TestEachMessageUnderOneKeyArrivesOnceWithAMessageIDKey"]
 
 # keep
+_KEYED_KEPT_NOTICE_CHAINS = ["TestEachNoticeUnderOneKeyArrivesOnceWithAMessageIDKey"]
+
+# keep
 _KEYED_FORGOTTEN_KEPT_COPY_CHAINS = ["TestEachMessageUnderOneKeyArrivesOnceWithAMessageIDKeyAfterItsRecordsAreForgotten"]
+
+# keep
+_KEYED_FORGOTTEN_KEPT_NOTICE_CHAINS = ["TestEachNoticeUnderOneKeyArrivesOnceWithAMessageIDKeyAfterItsRecordsAreForgotten"]
 
 # keep
 _ROLE_PASS_LIFETIME = [
@@ -1680,7 +1694,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _KEPT_NOTICE_CHAINS + _LONG_KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_NOTICE_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_KEPT_NOTICE_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_NOTICE_CHAINS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -2206,6 +2220,36 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "listener_kept_notice_chains_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_KEPT_NOTICE_CHAINS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_long_kept_copy_chains_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_LONG_KEPT_COPY_CHAINS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "listener_forgotten_kept_copy_chains_test",
     size = "small",
     timeout = "short",
@@ -2213,6 +2257,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_FORGOTTEN_KEPT_COPY_CHAINS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_forgotten_kept_notice_chains_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_FORGOTTEN_KEPT_NOTICE_CHAINS),
     ],
     deadline = 60,
     services = [],
@@ -2236,6 +2295,21 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "listener_keyed_kept_notice_chains_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_KEYED_KEPT_NOTICE_CHAINS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "listener_keyed_forgotten_kept_copy_chains_test",
     size = "small",
     timeout = "short",
@@ -2243,6 +2317,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_keyed_forgotten_kept_notice_chains_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_KEYED_FORGOTTEN_KEPT_NOTICE_CHAINS),
     ],
     deadline = 60,
     services = [],

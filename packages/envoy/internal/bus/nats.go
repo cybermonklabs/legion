@@ -413,6 +413,7 @@ type Client struct {
 	closeWatch        *closeWatch
 
 	deniedPublishes            map[string][]publishViolation
+	readDenials                []publishViolation
 	bucketGrantMu              sync.Mutex
 	bucketRefusalLogged        map[bucketRequestKey]struct{}
 	hasBucketRefusalLog        atomic.Bool

@@ -46,10 +46,13 @@ func TestListenerPrivateRecordFilterUpgradePreservesItsDurableAndUnreadMessages(
 	publish("notifications.dispatch.record.AA.AA-1.step.recorded", "delivered-unacked")
 	unacked := next("delivered-unacked")
 	publish("notifications.dispatch.record.AA.AA-2.plan.recorded", "unread-public")
-	before, err := js.ConsumerInfo(bus.Stream, rig.durable)
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := testwait.Until(t, "the old durable to count the message that it has not delivered", func() (*nats.ConsumerInfo, bool) {
+		info, err := js.ConsumerInfo(bus.Stream, rig.durable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info, info.NumPending >= 1
+	})
 	if before.AckFloor.Consumer != 1 || before.NumAckPending != 1 || before.NumPending != 1 {
 		t.Fatalf("old durable does not hold the expected cursor and owed messages: %+v", before)
 	}
