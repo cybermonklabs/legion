@@ -296,9 +296,10 @@ func addedColumnChecks(stmt *pgquery.Node) []addedCheck {
 // NULL, against the column's type, except a domain's constraints, which it checks only against the
 // rows the table holds, and an empty table holds none; a previous daemon's insert that leaves the
 // column out then fails them. A type is free of them when it is an array, whose elements PostgreSQL
-// checks when it adds the column, a type in pg_catalog, which holds no domain, a built-in type named
-// without a schema that no relation or type the migration creates shadows, or a composite or enum
-// type the migration creates.
+// checks when it adds the column, a type in pg_catalog, which holds no domain, a serial type, which
+// PostgreSQL makes an integer type with a sequence's default before it looks up any type, a built-in
+// type named without a schema that no relation or type the migration creates shadows, or a
+// composite or enum type the migration creates.
 func domainTypes(stmt *pgquery.Node, created, plainTypes map[string]bool) string {
 	alter := stmt.GetAlterTableStmt()
 	var columns []string
@@ -317,6 +318,7 @@ func domainTypes(stmt *pgquery.Node, created, plainTypes map[string]bool) string
 		switch {
 		case len(typ.GetArrayBounds()) != 0 && !typ.GetPctType():
 		case len(names) == 2 && names[0] == "pg_catalog":
+		case len(names) == 1 && serialTypes[name]:
 		case len(names) == 1 && builtinTypes[name] && !created[name] && !created["*"]:
 		case !builtinTypes[name] && plainTypes[name]:
 		default:
@@ -360,6 +362,10 @@ var builtinTypes = func() map[string]bool {
 	}
 	return names
 }()
+
+// serialTypes are the names that PostgreSQL reads as an integer type with a sequence's default when
+// a column's type is written as one of them without a schema.
+var serialTypes = map[string]bool{"smallserial": true, "serial2": true, "serial": true, "serial4": true, "bigserial": true, "serial8": true}
 
 // createdNames are the names of the relations and types a statement creates, or renames or moves a
 // relation or type to, without a schema or in the session's temporary schema, which PostgreSQL

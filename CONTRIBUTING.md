@@ -187,7 +187,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - The static check refuses an `ALTER TABLE … ADD COLUMN` whose type it cannot show is free of domain constraints, with the statement's finding, which a record can accept after an audit of the type.
   When PostgreSQL adds a column, it checks the column's default, or NULL, against the column's type, but it checks a domain's `CHECK` and `NOT NULL` constraints only against the rows the table holds, and an empty table holds none: a previous daemon's insert that leaves the column out then fails them.
-  A type is free of them when it is an array, a type in `pg_catalog`, a built-in type written without a schema that no relation or type the migration creates shadows, or a composite or enum type that the migration creates under the same name.
+  A type is free of them when it is an array, a type in `pg_catalog`, a serial type, a built-in type written without a schema that no relation or type the migration creates shadows, or a composite or enum type that the migration creates under the same name.
   A type change of a column, also of one that a new migration adds, refuses with no finding a record can list, since the new type can refuse the column's default, as a shorter `varchar` does.
 
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
