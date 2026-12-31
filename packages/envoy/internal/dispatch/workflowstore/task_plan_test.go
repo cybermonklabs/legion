@@ -103,20 +103,20 @@ func TestTheReleaseBeforeRestoresASlotWithoutItsCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cancelled, plan, version := slotCancellation(t, pool, issue); !cancelled || plan == nil || *plan != removal.ID || version == nil || *version != 0 {
-		t.Fatalf("the removal left cancelled=%t plan %v version %v, want plan %s version 0", cancelled, plan, version, removal.ID)
+		t.Fatalf("the removal left cancelled=%t plan %v version %v, want plan %s version 0", cancelled, heldOrNone(plan), heldOrNone(version), removal.ID)
 	}
 	if _, err := pool.Exec(t.Context(), releaseBeforeRestore, issue, []string{"default/keep", "default/drop"},
 		[]string{"keep", "drop"}, []string{"", ""}, []bool{false, false}); err != nil {
 		t.Fatalf("restore as the release before does: %v", err)
 	}
 	if cancelled, plan, version := slotCancellation(t, pool, issue); cancelled || plan != nil || version != nil {
-		t.Errorf("the release before's restore left cancelled=%t plan %v version %v, want an active slot with no cancellation", cancelled, plan, version)
+		t.Errorf("the release before's restore left cancelled=%t plan %v version %v, want an active slot with no cancellation", cancelled, heldOrNone(plan), heldOrNone(version))
 	}
 	if _, err := pool.Exec(t.Context(), releaseBeforeCancel, issue, []string{"default/drop"}, `{"drop":"Out of scope."}`); err != nil {
 		t.Fatalf("cancel as the release before does: %v", err)
 	}
 	if cancelled, plan, version := slotCancellation(t, pool, issue); !cancelled || plan != nil || version != nil {
-		t.Errorf("the release before's cancellation left cancelled=%t plan %v version %v, want a cancelled slot with no cancellation", cancelled, plan, version)
+		t.Errorf("the release before's cancellation left cancelled=%t plan %v version %v, want a cancelled slot with no cancellation", cancelled, heldOrNone(plan), heldOrNone(version))
 	}
 }
 
@@ -130,4 +130,12 @@ func slotCancellation(t *testing.T, pool *store.Pool, issue string) (bool, *stri
 		t.Fatal(err)
 	}
 	return cancelled, plan, version
+}
+
+// heldOrNone prints a nullable cancellation column, naming an absent one.
+func heldOrNone[T any](value *T) any {
+	if value == nil {
+		return "(none)"
+	}
+	return *value
 }

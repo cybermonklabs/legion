@@ -46,6 +46,10 @@ begin
 end
 $$;
 
+-- A role that may execute a trigger function can bind it to a table of its own. The trigger still
+-- fires for a writer that may not execute the function.
+revoke execute on function workflow_task_slot_cancellation_clear() from public;
+
 create trigger workflow_task_slot_cancellation_clear
   before insert or update on workflow_task_slots
   for each row

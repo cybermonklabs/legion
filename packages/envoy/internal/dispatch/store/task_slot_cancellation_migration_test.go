@@ -165,6 +165,14 @@ func TestTheTaskSlotCancellationMigrationBindsOnlyOneToOneRecords(t *testing.T) 
 	if got := columns(); !slices.Equal(got, shape) {
 		t.Errorf("after the migration the schema holds %v, want %v", got, shape)
 	}
+	var publicMayExecute bool
+	if err := database.Pool.QueryRow(ctx,
+		`select has_function_privilege('public', 'workflow_task_slot_cancellation_clear()', 'execute')`).Scan(&publicMayExecute); err != nil {
+		t.Fatal(err)
+	}
+	if publicMayExecute {
+		t.Errorf("after the migration PUBLIC may execute workflow_task_slot_cancellation_clear(), want the migration to revoke it: a role that may execute a trigger function can bind it to a table of its own")
+	}
 	check("after the run")
 }
 
