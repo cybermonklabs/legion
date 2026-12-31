@@ -63,6 +63,16 @@ _EVENT_STORE_PARTS = [
         "clickhouse_migrated",
         {"tags": ["resources:memory:1500"]},
     ),
+    (
+        "event_store_silent_replica_test",
+        "TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders",
+        "clickhouse_replicas",
+        {"tags": [
+            "cpu:4",
+            "exclusive-if-local",
+            "resources:memory:3000",
+        ]},
+    ),
 ]
 
 # keep
@@ -910,6 +920,7 @@ go_test(
         "//packages/envoy/consumernames",
         "//packages/envoy/contractshape",
         "//packages/envoy/dispatchlog",
+        "//packages/envoy/dispatchlog/dispatchlogtest",
         "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
