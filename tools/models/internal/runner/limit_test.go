@@ -93,7 +93,7 @@ func TestModelDeadlineReportsOnlyUsedQuintSeeds(t *testing.T) {
 				if stage.name == "simulate" {
 					err = s.searchStages(ctx, selected(*m, "simulate"), depth)
 				} else {
-					err = s.quintTest(ctx, *m, depth)
+					err = s.quintTest(ctx, *m, depth, false)
 				}
 				rows := s.results.Rows
 				if err != nil || !called || len(rows) != 1 {

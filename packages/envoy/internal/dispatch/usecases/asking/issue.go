@@ -122,11 +122,11 @@ func (a *Asks) RestoreOfIssue(ctx context.Context, tx store.Tx, ledger *docs.Led
 	if err := a.Docs.WriteIssueAskStates(ctx, issue, questions, who, nil, docs.CopiesNow); err != nil {
 		return Restoration{}, err
 	}
-	if err := a.Docs.MarkReopenOwedAskDocuments(ctx, issue, questionIDs); err != nil {
-		return Restoration{}, err
-	}
 	versions, err := a.Docs.ClosedIssueVersions(ctx, issue, requested)
 	if err != nil {
+		return Restoration{}, err
+	}
+	if err := a.Docs.MarkReopenOwedAskDocuments(ctx, issue, questionIDs); err != nil {
 		return Restoration{}, err
 	}
 	var left []*asks.Event

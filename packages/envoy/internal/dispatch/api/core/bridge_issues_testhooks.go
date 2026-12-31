@@ -124,6 +124,10 @@ const GroupInWorkForTest = groupInWork
 
 const GroupNotStartedForTest = groupNotStarted
 
+func FootnotesCalledInForTest[K comparable](parse footnoteParse, texts map[K]DrawnText) map[K]BlockTreeSource {
+	return footnotesCalledIn(parse, texts)
+}
+
 type HolderLivenessFieldsForTest struct {
 	Fetched bool
 	Holder  *envoy.Session
@@ -183,6 +187,8 @@ const IssueRunPartForTest = IssueRunPart
 var IssueStatusCaseForTest = IssueStatusCase
 
 var IssueSummaryColumnsForTest = IssueSummaryColumns
+
+var ReadFootnoteParseForTest = readFootnoteParse
 
 type IssueSummaryDocumentForTest = IssueSummaryDocument
 
@@ -486,8 +492,6 @@ func V2IssueListTextKeyCountForTest(v *v2IssueListTextKey) bool { return v.count
 func V2IssueListTextKeyFiltersForTest(v *v2IssueListTextKey) v2IssueFilterSet { return v.filters }
 
 type V2IssueListTextKeyForTest = v2IssueListTextKey
-
-func V2IssueListTextKeyContinuedForTest(v *v2IssueListTextKey) bool { return v.continued }
 
 func V2IssueListTextKeyRoutesForTest(v *v2IssueListTextKey) bool { return v.routes }
 

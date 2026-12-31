@@ -177,8 +177,9 @@ func (c *Credential) IsPerson() bool {
 // that token and never from a request body. It is nil for every other
 // credential and for a token whose scope names no single project. A token that
 // names a project writes every project's objects that a credential naming none
-// may write, a private project it does not name excepted. A target that
-// resolves to no project or to nothing is refused it (api/project_scope.go).
+// may write, except a private project that it does not name or that the person
+// it acts for does not see. A target that resolves to no project or to nothing
+// is refused it (api/project_scope.go).
 type Actor struct {
 	Kind       string       `json:"kind"`
 	ID         string       `json:"id"`
@@ -1903,7 +1904,7 @@ type ReferenceLink struct {
 // reads `?to=` and `?from=` of its Ref.
 //
 // Kind is one of the node kinds a read of the graph answers - the kinds the read registry holds a
-// loader for (refs.ResolvableKinds) - and the OpenAPI document closes it over them: a kind a later
+// loader for (refs.ResolvesNodeKind) - and the OpenAPI document closes it over them: a kind a later
 // build resolves is a member that build adds, and api's TestTheGraphNodeKindEnumIsTheRegistrysKinds
 // holds the tag to the registry. A kind the registry holds a predicate for and no loader, a
 // supertag or an attribute of the block schema, is the kind of no node an answer carries, so the

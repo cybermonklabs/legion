@@ -986,11 +986,10 @@ func countStoredWork(kind StoredWorkKind, bytes int) {
 	}
 }
 
-// RoomCapsForTest is the service's room and connection caps (reserveRoom, reserveConnection).
-// cmd/dispatch's settings test reads it to see DISPATCH_MAX_LIVE_ROOMS and
-// DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
-func (s *Service) RoomCapsForTest() (rooms, connections int) {
-	return s.roomCap, s.connectionCap
+// ConnectionCapForTest is the service's connection cap (reserveConnection). cmd/dispatch's
+// settings test reads it to see DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
+func (s *Service) ConnectionCapForTest() int {
+	return s.connectionCap
 }
 
 type roomSettleDue struct{ time.Time }
