@@ -149,3 +149,66 @@ func testALabelRemovalAfterAPark(t *testing.T, cause gcLocalCause, notice string
 	r.requireJoinedUntouched(stage, lapJoined)
 	r.requireBystandersUntouched(stage)
 }
+
+// moveStopped stores a move of gcStopped by actor to status, labeled or not, with the extra payload fields.
+func moveStopped(r *gcRig, actor dispatch.Actor, status string, labeled bool, extra map[string]any) intake.IssueHint {
+	r.board.mu.Lock()
+	r.board.issues[gcStopped].labeled, r.board.issues[gcStopped].status = labeled, status
+	r.board.mu.Unlock()
+	labels := []string{}
+	if labeled {
+		labels = []string{dispatch.LegionLabel}
+	}
+	payload := map[string]any{"key": gcStopped, "title": gcStopped, "status": status, "rank": "V",
+		"labels": labels, "resolved_repo": gcRepo, "parent": gcParent}
+	maps.Copy(payload, extra)
+	return r.board.store(gcStopped, "issue.updated", actor, payload)
+}
+
+// parkedRig is the rig around the labeled, handed-over gcStopped, whose queue applies facts with every
+// lifecycle handler production runs.
+func parkedRig(t *testing.T) *gcRig {
+	r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
+	r.queue.lifecycleHandlers = r.admitted
+	if _, err := r.pool.Exec(t.Context(), `update issues set handed_over = true where key = $1`, gcStopped); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// TestAControllersRemovalAndTodoSparesWorkThatJoinedAfterTheLabelCameBack is INFRA-7328 review case 1: a person
+// parks gcStopped, which a task of its parent binds; the controller removes its label and moves it to todo in one
+// write; a person puts the label back and a running root joins beneath it; only then does the daemon read the
+// removal. The snapshot shows the label again, so the issue worker walks no subtree for the stop, and the stop
+// must not end the root, which joined after the removal.
+func TestAControllersRemovalAndTodoSparesWorkThatJoinedAfterTheLabelCameBack(t *testing.T) {
+	t.Parallel()
+	const joined = "LEGION-570"
+	r := parkedRig(t)
+	r.runningRoot(joined, "", "Y4")
+	r.read(moveStopped(r, gcPerson, "backlog", true, map[string]any{"changed": []string{"status"}}))
+	r.board.mu.Lock()
+	r.board.issues[gcStopped].taskParent = true
+	r.board.mu.Unlock()
+	removal := moveStopped(r, dispatch.Actor{Kind: "session", ID: "ses-controller"}, "todo", false, map[string]any{
+		"changed": []string{"labels", "status"}, "legion_label_change": "removed", "status_role": "controller"})
+	moveStopped(r, gcPerson, "todo", true, map[string]any{"changed": []string{"labels"}, "legion_label_change": "added"})
+	r.joinAfterStop(joined, gcStopped, true)
+	r.read(removal)
+	r.requireJoinedUntouched("after the removal, with the label back", joined)
+}
+
+// TestALabelRemovalAfterAParkSparesWorkThatLeftBeforeIt is INFRA-7328 review case 2: a running root joins beneath
+// the parked gcStopped and leaves it again in Dispatch before the label removal, while the records still place it
+// beneath. The removal did not reach it, so it runs on untouched.
+func TestALabelRemovalAfterAParkSparesWorkThatLeftBeforeIt(t *testing.T) {
+	t.Parallel()
+	const left = "LEGION-574"
+	r := parkedRig(t)
+	r.runningRoot(left, "", "Y7")
+	r.read(moveStopped(r, gcPerson, "backlog", true, map[string]any{"changed": []string{"status"}}))
+	r.joinAfterStop(left, gcStopped, true)
+	r.board.reparent(left, "")
+	r.read(moveStopped(r, gcPerson, "backlog", false, map[string]any{"changed": []string{"labels"}, "legion_label_change": "removed"}))
+	r.requireJoinedUntouched("after the removal", left)
+}
