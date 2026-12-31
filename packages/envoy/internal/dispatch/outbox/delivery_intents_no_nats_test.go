@@ -26,7 +26,7 @@ func TestARelayWithNoNATSDeliversIntents(t *testing.T) {
 	claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: session})
 	earlier := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(relayIssue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "An earlier word no outbox publishes."},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "An earlier word no outbox publishes."}},
 	})
 	comment := rig.mention(t, "s-quiet and r-quiet, with NATS off.", nil, "session:"+session, "role:"+role)
 	intents := requireCommittedIntents(t, rig.database, comment, 2)

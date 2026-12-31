@@ -985,13 +985,18 @@ function lineEvents(
         return turnId === undefined ? [] : [{ at, kind: "turn-started", turnId }]
       }
       if (kind === "task_complete" || kind === "turn_aborted") {
+        const error = kind === "task_complete" ? record(payload["error"]) : undefined
         const outcome =
-          kind === "turn_aborted"
-            ? "incomplete"
-            : record(payload["error"]) === undefined
-              ? "completed"
-              : "failed"
-        return [{ at, kind: "turn-ended", outcome, turnId: text(payload["turn_id"]) }]
+          kind === "turn_aborted" ? "incomplete" : error === undefined ? "completed" : "failed"
+        const ended: CodexTranscriptEvent = {
+          at,
+          kind: "turn-ended",
+          outcome,
+          turnId: text(payload["turn_id"]),
+        }
+        if (error === undefined) return [ended]
+        const words = text(error["message"])
+        return [...event("Codex reply failed", words || undefined, "notice"), ended]
       }
       if (kind === "item_completed") {
         const item = record(payload["item"])
