@@ -91,6 +91,8 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - `packages/test-fixtures/ARCHITECTURE.md`: the private helpers that the Bun tests of the other packages share.
 
+- `packages/atefake/ARCHITECTURE.md`: a local Agent Substrate Control service for actor runtime and session owner tests.
+
 - Skills, in `skills/`: the skills Legion's agents load, one directory each.
   A skill's front matter names the plugins that ship it in `metadata.plugins` (`pi-envoy`, `pi-cipher`, `pi-dispatch`, `pi-legion`, `claude-envoy`, `claude-code-dispatch`, `claude-code-cipher`, `codex-envoy`, `codex-dispatch` or `codex-cipher`), and `scripts/plugin-skills.ts` reads it for each plugin's pack and build; the links in `packages/claude-envoy/skills/` hold the other skills.
   A skill can ship in more than one plugin, as the Dispatch skills ship in both `@sjawhar/pi-envoy` and `@sjawhar/pi-dispatch`; a Legion pane installs `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`, and any other session has the skills of `@sjawhar/pi-envoy`.
@@ -121,6 +123,7 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - The TypeScript packages are one Bun workspace.
   The root `go.work` binds the Go modules (`packages/daemon`, `packages/daemon/stockgit`, `packages/envoy`, `packages/envoy/infra` and `tools`), so Go and Bazel resolve one version of each dependency across them.
+  The test-only `packages/atefake` module has its own workspace so the Agent Substrate fork does not raise dependency versions in shipped modules.
   CI runs the tests through Bazel; `README.md`, "Development", has the commands.
 
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.

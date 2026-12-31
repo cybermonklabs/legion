@@ -110,6 +110,7 @@ func TestCodepathsKeepsEventStreamsInSSERow(t *testing.T) {
 		stack []string
 		want  string
 	}{
+		{[]string{"runtime.goexit", dispatchPkg + "events.(*EventStreamRelay).run"}, entrySSE},
 		{[]string{"runtime.goexit", dispatchPkg + "api/core.(*EventStreamRelay).run"}, entrySSE},
 		{[]string{"runtime.goexit", dispatchPkg + "api.(*eventStreamRelay).run"}, entrySSE},
 		{request(dispatchPkg+"api.(*server).streamEvents-fm", dispatchPkg+"api.(*server).streamEvents"), entrySSE},
@@ -136,7 +137,7 @@ func cpuFixture() (*profile.Profile, map[string]int64) {
 		cpuStack(1, "runtime.goexit", dispatchPkg+"outbox.Run", dispatchPkg+"outbox.publishWindow",
 			"github.com/nats-io/nats%2ego.(*Conn).publish"),
 		cpuStack(2, "runtime.goexit", "net/http.(*conn).serve", "net/http.(*conn).readRequest"),
-		cpuStack(4, "runtime.goexit", dispatchPkg+"api/core.(*EventStreamRelay).run"),
+		cpuStack(4, "runtime.goexit", dispatchPkg+"events.(*EventStreamRelay).run"),
 		cpuStack(6, "runtime.mcall", "runtime.park_m", "runtime.schedule", "runtime.findRunnable", "runtime.netpoll"),
 		cpuStack(1, "runtime.goexit", "example.com/mystery.run", "example.com/mystery.spin"),
 		cpuStack(9, request(dispatchPkg+"api/core.(*Server).GetArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument",
@@ -215,7 +216,7 @@ func TestCodepathsPrecedence(t *testing.T) {
 		{"a persistence worker compacting", []string{"runtime.goexit", ygoWebsocketPkg + "(*Server).startPersistenceWorker.func1", docsPkg + "(*servicePersistenceAdapter).Compact", docsPkg + "(*PgVersioned).Compact"}, entryCompaction},
 		{"the idle sweep", []string{"runtime.goexit", ygoWebsocketPkg + "(*Server).idleSweepLoop"}, entryRoomsOther},
 		{"the outbox compacting documents", []string{"runtime.goexit", dispatchPkg + "outbox.compactDaily", dispatchPkg + "outbox.compactDocuments", docsPkg + "(*Service).CompactAll"}, entryCompaction},
-		{"the event stream relay goroutine", []string{"runtime.goexit", dispatchPkg + "api/core.(*EventStreamRelay).run", dispatchPkg + "api/core.(*EventStreamRelay).read"}, entrySSE},
+		{"the event stream relay goroutine", []string{"runtime.goexit", dispatchPkg + "events.(*EventStreamRelay).run", dispatchPkg + "events.(*EventStreamRelay).read"}, entrySSE},
 		{"the HTTP server reading a request", []string{"runtime.goexit", "net/http.(*conn).serve", "net/http.(*conn).readRequest"}, entryHTTPServer},
 		{"the pprof endpoint", []string{"runtime.goexit", "net/http.(*conn).serve", "net/http.HandlerFunc.ServeHTTP", "net/http/pprof.Index", "runtime/pprof.writeHeap"}, entryProfiling},
 		{"the CPU profiler", []string{"runtime.goexit", "runtime/pprof.profileWriter", "runtime/pprof.(*profileBuilder).addCPUData"}, entryProfiling},
@@ -246,7 +247,7 @@ func TestCodepathsSubsystemsCountEachSampleOnceInEach(t *testing.T) {
 	}
 	for name, want := range map[string]int64{
 		"dispatch/docs (fold, read cache, rooms)": 20, "pmdoc (document tree, render, block tokens)": 20,
-		"API handlers (dispatch/api)": 20, "encoding/json (v1 and v2)": 7, "GC mark (background workers and assists)": 5,
+		"API handlers (dispatch/api)": 16, "dispatch/events (SSE stream)": 4, "encoding/json (v1 and v2)": 7, "GC mark (background workers and assists)": 5,
 		"crypto (sha256 of block tokens; TLS)": 11, "pgx / pgconn (database driver)": 3, "runtime.mallocgc (allocation)": 7,
 		"pmdoc.walkNode": 9, "len16": 9, "refreshAnchors": 0, "NATS client": 1,
 	} {
@@ -546,6 +547,32 @@ func TestCodepathsCommandTakesACutHeapTxt(t *testing.T) {
 	}
 	if err := runCodepaths([]string{"-step", step, "-out", out}); err == nil {
 		t.Error("a runtime.MemStats block with no HeapSys was taken")
+	}
+}
+
+func TestCodepathsSayThatOnePodOfSeveralWasProfiled(t *testing.T) {
+	step, out := t.TempDir(), t.TempDir()
+	p, _ := cpuFixture()
+	cpWriteProfile(t, filepath.Join(step, "cpu.pprof"), p)
+	cf := outageCgroup()
+	d := cf.Roles["dispatch"]
+	d.ByPod = map[string]cgroupPod{"dispatch-a": {CoresMean: new(5.0)}, "dispatch-b": {CoresMean: new(7.0)}}
+	cf.Roles["dispatch"] = d
+	cg, err := json.Marshal(cf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(step, "cgroup.json"), cg, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runCodepaths([]string{"-step", step, "-out", out}); err != nil {
+		t.Fatal(err)
+	}
+	md := readCodepathReport(t, filepath.Join(out, "CODEPATHS.md"))
+	for _, want := range []string{"cores_mean of Dispatch's 2 pods together over the window, 12.00", "the mean of its 2 pods, while each heap file is of one"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("CODEPATHS.md has no %q:\n%s", want, md)
+		}
 	}
 }
 

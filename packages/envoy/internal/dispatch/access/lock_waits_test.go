@@ -39,7 +39,7 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 		return err
 	}
 	sessionTie := func(ctx context.Context, tx pgx.Tx) error {
-		return tieSession(ctx, tx, "ses_lock_wait", member)
+		return TieSessionIn(ctx, tx, "ses_lock_wait", member)
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a group's name (LockGroupName)", Hold: group, Wait: group},

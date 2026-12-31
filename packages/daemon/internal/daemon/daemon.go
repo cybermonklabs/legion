@@ -350,6 +350,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		plan.enqueue = workflow.enqueueOutbox
 		plan.ensureWorkspace = workflow.ensureWorkspace
+		plan.provisionTask = workflow.provisionTask
 		plan.prepareReview = workflow.ensureReviewObjects
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
 		plan.repositoryRoles = workflow.roleFiles.definedRoles
@@ -443,7 +444,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		abandonStart()
 		return err
 	}
-	if err := prepareAgentRuns(boot, cfg, &plan, st, claims, log); err != nil {
+	if err := prepareAgentRuns(boot, cfg, plan, st, claims, log); err != nil {
 		abandonStart()
 		return err
 	}
@@ -454,7 +455,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 	}
-	s, err = openSupervision(boot, cfg, log, plan, st, claims, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
+	s, err = openSupervision(boot, cfg, log, *plan, st, claims, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
 	if err != nil {
 		abandonStart()
 		return err
@@ -495,10 +496,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		plan.nats.log(log, cfg.ScopedNATSIntake)
 		probing := pg.Track(ctx, pg.ClassBoot)
-		err := bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
-			readinessAttempt(func(attempt context.Context) error {
-				return workflow.connect(attempt, cfg, plan.nats)
-			}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
+		repairing, cancelRepairing := context.WithTimeout(probing, bootTimeoutOf(probing))
+		err := workflow.repairOpenChecks(repairing)
+		cancelRepairing()
+		if err == nil {
+			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
+				readinessAttempt(func(attempt context.Context) error {
+					return workflow.connect(attempt, cfg, plan.nats)
+				}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
+		}
 		if err == nil && plan.roleService != nil {
 			err = plan.askRoleService(probing, cfg.EnvoyURL, st.Pool(), log)
 		}
@@ -543,7 +549,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		log.Info("legion workflow boot stage", "stage", "admission")
 		workflow.attach(s)
-		if err := decideAgentRuns(ctx, plan, s.supervisor, workflow, st); err != nil {
+		if err := decideAgentRuns(ctx, *plan, s.supervisor, workflow, st); err != nil {
 			abandonStart()
 			return err
 		}
@@ -630,7 +636,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if workflow != nil {
 				log.Info("legion workflow boot stage", "stage", "api")
 			}
-			err = serve(ctx, cfg, st, startedAt, bootID, listener, s, plan, workflow, quota)
+			err = serve(ctx, cfg, st, startedAt, bootID, listener, s, *plan, workflow, quota)
 			if err != nil {
 				s.halt(err)
 			}

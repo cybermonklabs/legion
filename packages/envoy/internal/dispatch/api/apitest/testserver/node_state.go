@@ -4,8 +4,6 @@ package testserver
 
 import (
 	"net/http"
-	"net/http/httptest"
-	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -26,9 +24,4 @@ func ProposedRefs(read api.IssueProposedForTest) []string {
 		addresses[index] = node.Node.Ref
 	}
 	return addresses
-}
-
-func RequireGoneRefused(t *testing.T, name string, response *httptest.ResponseRecorder, address string) {
-	t.Helper()
-	apitest.RequireRefusedNaming(t, name, response, http.StatusConflict, api.CodeNodeGoneForTest, address)
 }

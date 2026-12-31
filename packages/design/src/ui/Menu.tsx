@@ -1,5 +1,11 @@
 import { Menu as BaseMenu } from "@base-ui/react/menu";
-import { createContext, useContext, useState } from "react";
+import {
+  createContext,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  useContext,
+  useState,
+} from "react";
 import { buttonLook } from "./Button";
 import {
   isInputMethodKey,
@@ -59,6 +65,13 @@ export function Menu<Payload = unknown>({
   );
 }
 
+function keepInputMethodKeyOut(event: ReactKeyboardEvent) {
+  const { key, nativeEvent, target } = event;
+  if (key !== "Enter" && key !== " ") return;
+  if (!(target instanceof Element) || !target.matches('[role^="menuitem"]')) return;
+  if (isInputMethodKey(nativeEvent)) event.stopPropagation();
+}
+
 export type MenuTriggerProps<Payload = unknown> = Omit<
   BaseMenu.Trigger.Props<Payload>,
   "className"
@@ -95,6 +108,45 @@ export type MenuPopupProps = Omit<BaseMenu.Popup.Props, "className" | "finalFocu
     container?: PortalContainer | null;
   };
 
+function triggerOf(menu: HTMLElement, anchor: MenuPopupProps["anchor"]) {
+  const own = menu.ownerDocument.querySelector(`[aria-controls="${CSS.escape(menu.id)}"]`);
+  if (own !== null) return own;
+  const place = typeof anchor === "function" ? anchor() : anchor;
+  const anchored = place && "current" in place ? place.current : place;
+  return anchored instanceof Element ? anchored : null;
+}
+
+function takeKeyOnce(event: ReactKeyboardEvent<HTMLElement>, anchor: MenuPopupProps["anchor"]) {
+  const { currentTarget: menu, key, target } = event;
+  if (key !== "Enter" && key !== " ") return;
+  if (!(target instanceof Element) || !target.matches('[role^="menuitem"]')) return;
+  if (!menu.contains(target)) return;
+  if (event.repeat) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  const trigger = triggerOf(menu, anchor);
+  const page = menu.ownerDocument;
+  const hold = new AbortController();
+  const heard = { capture: true, signal: hold.signal };
+  const release = () => hold.abort();
+  page.addEventListener(
+    "keydown",
+    (next) => {
+      if (next.key !== key || isInputMethodKey(next)) return;
+      if (!next.repeat) release();
+      else if (trigger !== null && next.composedPath().includes(trigger)) {
+        next.preventDefault();
+        next.stopPropagation();
+      }
+    },
+    heard
+  );
+  page.addEventListener("keyup", (next) => next.key === key && release(), heard);
+  page.defaultView?.addEventListener("blur", release, { signal: hold.signal });
+}
+
 export function MenuPopup({
   className,
   side,
@@ -104,6 +156,7 @@ export function MenuPopup({
   anchor,
   container,
   onKeyDown,
+  onKeyDownCapture,
   ...props
 }: MenuPopupProps) {
   const placement = usePopupLayer(container);
@@ -117,6 +170,7 @@ export function MenuPopup({
         alignOffset={alignOffset}
         anchor={anchor}
         className={placement.layer}
+        onKeyDownCapture={keepInputMethodKeyOut}
       >
         <BaseMenu.Popup
           {...props}
@@ -127,6 +181,10 @@ export function MenuPopup({
             onKeyDown?.(event);
             stopPopupKey(event);
           }}
+          onKeyDownCapture={(event) => {
+            onKeyDownCapture?.(event);
+            takeKeyOnce(event, anchor);
+          }}
           className={`${MENU_POPUP} ${placement.layer} ${className ?? ""}`}
         />
       </BaseMenu.Positioner>
@@ -134,11 +192,15 @@ export function MenuPopup({
   );
 }
 
+const nameOf = (label: string | undefined, children: ReactNode) =>
+  label ?? (typeof children === "string" ? children : undefined);
+
 export type MenuItemProps = Omit<BaseMenu.Item.Props, "className"> & { className?: string };
 export function MenuItem({ className, ...props }: MenuItemProps) {
   return (
     <BaseMenu.Item
       {...props}
+      label={nameOf(props.label, props.children)}
       {...usePaletteMark()}
       data-design-focus=""
       className={`${MENU_ROW} ${className ?? ""}`}
@@ -153,6 +215,7 @@ export function MenuCheckboxItem({ children, className, ...props }: MenuCheckbox
   return (
     <BaseMenu.CheckboxItem
       {...props}
+      label={nameOf(props.label, children)}
       {...usePaletteMark()}
       data-design-focus=""
       className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
@@ -179,6 +242,7 @@ export function MenuRadioItem({ children, className, ...props }: MenuRadioItemPr
   return (
     <BaseMenu.RadioItem
       {...props}
+      label={nameOf(props.label, children)}
       {...usePaletteMark()}
       data-design-focus=""
       className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
@@ -240,6 +304,7 @@ export function MenuSubTrigger({ className, ...props }: MenuSubTriggerProps) {
   return (
     <BaseMenu.SubmenuTrigger
       {...props}
+      label={nameOf(props.label, props.children)}
       {...usePaletteMark()}
       data-design-focus=""
       className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
