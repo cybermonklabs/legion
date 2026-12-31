@@ -1,4 +1,4 @@
-# Conflict measurement script
+# Conflict scripts
 
 `measure.ts` counts the merge conflicts Legion's pull request branches hit when they merge main, over a window of time, so a change meant to remove them can be measured before and after.
 It is the Bun port of the Python script that took the before measurement, `conflict-baseline.py`, kept on this pull request's issue in Dispatch.
@@ -101,3 +101,83 @@ bun scripts/conflicts/measure.ts --since <merge time> --until <merge time + 7 da
   --fixed 'packages/*/CHANGELOG.md=<changelog fix commit>' \
   --fixed 'packages/claude-envoy/{dist,legion}/**=<generated files fix commit>'
 ```
+
+## Overlap map
+
+`overlap-map.ts` adds two things to the output of the merge window's conflict worker: the agent session that owns each open pull request, and one message for each new overlap between the pull requests of two sessions.
+The conflicts and their order come from the worker, not from this script.
+A pull request belongs to the session whose `Omp-Session:` trailer its newest commits carry, when that session is in `--sessions` and runs on `--machine`.
+
+### GitHub reads
+
+It reads the open pull requests of each repository in the window from GitHub's GraphQL API, 50 to a page, all repositories at once.
+Each owner gets one App installation token (`ghs_`) from `gh-app-token agent --owner <owner>`.
+When `gh-app-token` is not on `PATH`, fails, or gives another kind of token, that owner is read through `gh api graphql`, and stderr says so.
+A page read over HTTPS that fails with a 5xx answer, a network error or no answer in 120 seconds is tried twice more, 15 seconds apart; through `gh`, only a 5xx answer is tried again.
+Any other failure, a GraphQL error included, stops the run with exit code 1.
+
+### Flags
+
+- `--window <file>`
+
+  Required.
+  The JSON that a local run of the conflict worker writes.
+
+- `--sessions <file>`
+
+  Required.
+  The JSON rows that Envoy's session list prints.
+
+- `--machine <host>`
+
+  Required.
+  The host whose sessions count.
+
+- `--sent <file>`
+
+  The JSONL pairs already told to their sessions.
+  With it, the record holds one message per session for its new pairs; the caller sends them and appends each pair it sent.
+
+- `--map-ref <ref>`
+
+  Where the whole map is kept, named in each message.
+
+- `--out-md <file>`
+
+  The Markdown map.
+  Default: stdout.
+
+- `--out-json <file>`
+
+  The JSON record.
+
+When the window is more than 90 minutes old, the map is stale: the map says so, and the record holds no message.
+The exit code is 0 for a map, 1 for a failed run and 2 for a missing required flag.
+
+### The record
+
+- `owners`
+
+  The session of each owned pull request, keyed `<owner>/<name>#<number>`, in the window's repository order.
+
+- `unowned`
+
+  Per repository, the number of open pull requests of no session on the machine.
+
+- `pairs` and `outside`
+
+  The conflicts between two of the sessions' pull requests, and those with a pull request of no session on the machine.
+  In each, `first` is the pull request ranked higher and `held` the one ranked lower.
+  Each side's `state` comes from GitHub alone: `ready` is approved with a merge state of `CLEAN`, `HAS_HOOKS` or `UNSTABLE`, not the merge window's own readiness.
+  The first holds the other only while it is `ready` or `queued`; otherwise the pair is a notice, and whichever merges second merges main.
+
+- `unknown`
+
+  The sessions' pull requests the worker did not judge, and why.
+
+- `messages`
+
+  One per session, each item a new pair.
+  The caller joins `message_header`, the items with `now` true, the others, and `message_footer`.
+
+The Markdown map lists the holds with other sessions' pull requests one by one, and counts the notices per session, since one Dispatch document cannot hold them all.
