@@ -1271,7 +1271,13 @@ bun_test(
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
             "DISPATCH_E2E_CPU_BUDGET": str(group.get("workers", _FULL_SHARD_WORKERS)),
         } | ((_BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE) if group["mode"] == "real" else {}) | (
-            {"DISPATCH_TEST_BLOCK_INDEX_WAKE": "1"} if "e2e/task-comment-drawing.e2e.ts" in group["specs"] else {}
+            {"DISPATCH_TEST_BLOCK_INDEX_WAKE": "1"} if any([
+                spec in group["specs"]
+                for spec in [
+                    "e2e/build-typing.e2e.ts",
+                    "e2e/task-comment-drawing.e2e.ts",
+                ]
+            ]) else {}
         ),
         env_inherit = [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
