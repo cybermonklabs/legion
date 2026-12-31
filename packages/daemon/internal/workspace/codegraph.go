@@ -273,9 +273,6 @@ func leaseStep(step string) {
 	}
 }
 
-// waitOutDeadLease returns when the lease is free or stale, or when its holder has shown that it lives: a live
-// one touches the lease every warmLeaseHeartbeat. A build that was killed leaves a lease that nobody touches, and
-// touched is then when it did so last.
 func waitOutDeadLease(ctx context.Context, c clock.Clock, path string) (touched time.Time) {
 	first, err := os.Stat(path)
 	for err == nil && time.Since(first.ModTime()) < warmLeaseStale && c.Sleep(ctx, warmLeaseLook) == nil {
@@ -292,10 +289,6 @@ func waitOutDeadLease(ctx context.Context, c clock.Clock, path string) (touched 
 
 func codegraphLock(dir string) string { return filepath.Join(dir, ".codegraph", "codegraph.lock") }
 
-// lockOfTheDeadBuild tells whether CodeGraph's own lock is what the dead build left. A build that lived a
-// warmLeaseHeartbeat after touched would have touched its lease again, so a later lock is another writer's. The
-// process number in the lock cannot tell: another process can have it by now, and in a gVisor pod each role, and
-// each command of the launcher, counts its own.
 func lockOfTheDeadBuild(dir string, touched time.Time) bool {
 	if touched.IsZero() {
 		return false

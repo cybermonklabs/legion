@@ -264,12 +264,8 @@ func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, 
 	return route, env, err
 }
 
-// launcherLife names this process of the launcher in the run of each agent (shimwire.AgentRunEnv), for all roles of
-// the pod.
 var launcherLife = randomID()
 
-// warmCodegraph has the role build the CodeGraph index of its workspace, or repair it, beside the agent. The
-// index is the only thing that a failure costs. The end of ctx kills the build, and the next start repairs it.
 func (h *agentHost) warmCodegraph(ctx context.Context, env []string, workspace string) {
 	self, err := h.m.cfg.ownExecutable()
 	if err == nil {
@@ -310,8 +306,7 @@ type agentDaemon struct {
 	m          *manager
 	generation uint64
 	active     *child
-	// beside begins what waits for an open conversation and holds nothing up. Nil begins nothing.
-	beside func()
+	beside     func()
 }
 
 func (d *agentDaemon) session() string {

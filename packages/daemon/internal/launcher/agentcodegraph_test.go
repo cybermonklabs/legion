@@ -20,14 +20,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// aCodegraphBuild stands for the build of the index: it says in its working directory how it was called and for
-// which run of the agent, and works until it is killed.
 const aCodegraphBuild = `#!/bin/sh
 echo "$@" "$LEGION_AGENT_RUN" > asked
 while :; do echo tick >> ticks; sleep 0.05; done
 `
 
-// indexNotBuilt begins the launcher's line on a build that failed.
 const indexNotBuilt = "the CodeGraph index of "
 
 func standInForTheLauncher(t *testing.T, script string) func() (string, error) {

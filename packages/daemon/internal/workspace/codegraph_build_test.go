@@ -311,7 +311,6 @@ index) exit 0 ;;
 	}
 }
 
-// aliveAs starts a process whose command line begins with name, and gives its number.
 func aliveAs(t *testing.T, name string) int {
 	t.Helper()
 	process := exec.Command("/bin/bash", "-c", "exec -a "+name+" sleep 86400")
@@ -329,8 +328,6 @@ func aliveAs(t *testing.T, name string) int {
 	return process.Process.Pid
 }
 
-// leaveKilledBuild makes the workspace of a build that was killed three minutes ago: its record says that it runs, its
-// lease was touched last at that time, and CodeGraph's lock, of the age given, has the number of a CodeGraph that lives.
 func leaveKilledBuild(t *testing.T, rec warmBuild, lockAge time.Duration) (dir, lock string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -401,8 +398,6 @@ index) [ ! -e .codegraph/codegraph.lock ] || exit 1; cp .codegraph/`+warmBuildNa
 	}
 }
 
-// If this regresses, the warm-up removes the lock of a CodeGraph that writes the index, and builds beside it.
-//
 //nolint:paralleltest // fakeCodegraphBundle changes PATH.
 func TestWarmCodegraphIndexLeavesALockThatIsNotOfTheBuildThatDied(t *testing.T) {
 	for _, tc := range []struct {

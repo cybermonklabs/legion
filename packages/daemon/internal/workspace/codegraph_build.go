@@ -55,9 +55,6 @@ func (rec warmBuild) exited() bool { return strings.HasPrefix(rec.Outcome, "exit
 
 func (rec warmBuild) died() bool { return rec.Outcome == warmOutcomeRunning }
 
-// failures counts the builds in a row that ended in a way that can come again, this one with them. run is the run of
-// the agent (shimwire.AgentRunEnv) that asks. A build of an earlier run under the same process of the launcher is
-// none: the launcher ended it with that agent. One of this very run died while its agent lives, so no stop ended it.
 func (rec warmBuild) failures(run string) int {
 	launcher, _, named := strings.Cut(rec.Run, "/")
 	if rec.died() && !(named && rec.Run != run && strings.HasPrefix(run, launcher+"/")) {

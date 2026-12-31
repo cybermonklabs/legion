@@ -299,8 +299,6 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	return classes
 }
 
-// protectTrees protects each root with everything below it, but for the CodeGraph build of a command that has the
-// record of that build: the guard can end the build, and the command then records how it ended.
 func protectTrees(t *memoryguard.Table, roots []int, protected map[int]bool) {
 	for seen := map[int]bool{}; len(roots) > 0; {
 		pid := roots[0]
