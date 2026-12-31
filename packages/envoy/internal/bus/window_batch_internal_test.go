@@ -155,6 +155,22 @@ func TestAWindowAfterAReconnectHoldsItsSendsToTheNewMaxPayload(t *testing.T) {
 	}
 }
 
+func TestAFitToOneLimitLeavesTheMessageWholeForTheNext(t *testing.T) {
+	t.Parallel()
+	const key, role = "dispatch-fit", "fit-again"
+	msg := &nats.Msg{Subject: KeptRoleSubject(role), Data: []byte("a message kept again"), Header: nats.Header{nats.MsgIdHdr: {KeptAttemptMsgID(key, role, 2)}, KeptAttemptHeader: {"2"}}}
+	whole := int64(MessageBytes(msg))
+	for _, row := range []struct {
+		limit   int64
+		attempt string
+	}{{whole - 1, ""}, {whole, "2"}} {
+		header, err := new(window).fittedHeader(msg, key, true, row.limit)
+		if err != nil || header.Get(KeptAttemptHeader) != row.attempt {
+			t.Fatalf("under a limit of %d bytes the copy of %d goes out with the attempt %q (%v), want %q", row.limit, whole, header.Get(KeptAttemptHeader), err, row.attempt)
+		}
+	}
+}
+
 type sizedSend struct {
 	kind    string
 	refused error

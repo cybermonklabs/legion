@@ -142,8 +142,7 @@ func readPassedSend(pass native.RolePassRequest, envelope contracts.Envelope, la
 // passedAttempt is the attempt that publication_id names, or 0 where it names none or another than the one stated.
 func passedAttempt(pass native.RolePassRequest, envelope contracts.Envelope, lane string) int {
 	claim, _ := contracts.RoleClaimOf(lane)
-	attempt, _ := bus.RolePublicationAttempt(pass.PublicationID, envelope.DedupeKey, claim.Key, pass.Attempt)
-	return attempt
+	return bus.RolePublicationAttempt(pass.PublicationID, envelope.DedupeKey, claim.Key, pass.Attempt)
 }
 
 // countedElsewhere reports whether another line stands for this send: Dispatch's outbox writes one for

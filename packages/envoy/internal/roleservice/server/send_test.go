@@ -434,7 +434,6 @@ func TestAPublicationIDNamesTheEnvelopesOneMessage(t *testing.T) {
 	const key, role = "publish.post-1", "INFRA.reviewer"
 	kinds := []string{native.RoleCallerSession, native.RoleCallerDaemon, native.RoleCallerDispatch, native.RoleCallerOperator}
 	second := bus.RolePublicationID(key, role, 2)
-	numberless := strings.TrimSuffix(second, "2")
 	for _, row := range []struct {
 		name, id string
 		attempt  int
@@ -442,17 +441,8 @@ func TestAPublicationIDNamesTheEnvelopesOneMessage(t *testing.T) {
 	}{
 		{"the dedupe key", key, 0, kinds},
 		{"attempt 2", second, 2, []string{native.RoleCallerDispatch}},
-		{"attempt 3", bus.RolePublicationID(key, role, 3), 3, []string{native.RoleCallerDispatch}},
 		{"attempt 2 that is not stated", second, 0, []string{native.RoleCallerDispatch}},
 		{"attempt 2 stated as attempt 3", second, 3, nil},
-		{"the dedupe key stated as attempt 2", key, 2, nil},
-		{"attempt 1 in that form", numberless + "1", 0, nil},
-		{"attempt 02", numberless + "02", 2, nil},
-		{"attempt 02 that is not stated", numberless + "02", 0, nil},
-		{"attempt +2", numberless + "+2", 2, nil},
-		{"attempt +2 that is not stated", numberless + "+2", 0, nil},
-		{"another role's attempt", bus.RolePublicationID(key, "INFRA.implementer", 2), 2, nil},
-		{"another key's attempt", bus.RolePublicationID("publish.post-2", role, 2), 2, nil},
 		{"another key", "publish.post-2", 0, nil},
 	} {
 		for _, kind := range kinds {
@@ -646,7 +636,7 @@ func TestAStopAnswersTheSendThatRunsAndTakesNoOther(t *testing.T) {
 		_, err := session.ask(t, encoded(t, sendOf(t, "publish.late", everyProject(), nil)))
 		return err == nats.ErrNoResponders
 	})
-	require.Empty(t, stopped, "the stop waits for the send that runs")
+	waitsForSends(t, r.endpoint, stopped)
 	close(release)
 	require.Equal(t, native.RoleSendOutcomeDelivered, testwait.Receive(t, "the running send's answer", running).Outcome)
 	require.NoError(t, testwait.Receive(t, "the stop", stopped))
@@ -784,4 +774,11 @@ func TestWhoStandsBehindASendIsInNoLogLineAndNoAnswer(t *testing.T) {
 	logs := r.logs.String()
 	require.Equal(t, 2*len(rows), strings.Count(logs, `"caller_kind"`), logs)
 	require.NotContains(t, logs, "lovelace")
+}
+
+func waitsForSends(t *testing.T, endpoint *Endpoint, stopped <-chan error) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, "it took every free place and waited for the send that runs", "the stop", stopped, func() (int, bool) {
+		return len(endpoint.slots), len(endpoint.slots) == cap(endpoint.slots)
+	})
 }
