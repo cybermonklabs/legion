@@ -87,6 +87,8 @@ var GoingRowWordsForTest = goingRowWords
 
 const ReviewAgentSessionForTest = reviewAgentSession
 
+const ReviewOtherHolderForTest = reviewOtherHolder
+
 const ReviewAlwaysWaitsForTest = reviewAlwaysWaits
 
 const ReviewAskedForTest = reviewAsked

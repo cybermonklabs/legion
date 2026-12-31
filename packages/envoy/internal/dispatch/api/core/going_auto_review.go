@@ -46,6 +46,7 @@ const (
 	reviewAlwaysWaits  = "always_waits"
 	reviewAgentSession = "agent_session"
 	reviewText         = "text"
+	reviewOtherHolder  = "another_holder"
 )
 
 func reviewWaits(reason string) goingplan.RowReview {
@@ -285,6 +286,11 @@ func (s *Server) autoReviewHolds(ctx context.Context, q store.Queryer, row going
 	if held, err := autoReviewSessionClaims(ctx, q, row.Issue); err != nil || held {
 		return reviewAgentSession, err
 	}
+	if row.Class == goingtools.Claim {
+		if held, err := autoReviewHeldByAnother(ctx, q, row.Issue, login); err != nil || held {
+			return reviewOtherHolder, err
+		}
+	}
 	call, _, err := s.goingRowCall(row)
 	if err != nil {
 		return "", err
@@ -348,7 +354,7 @@ func (s *Server) autoReviewHolds(ctx context.Context, q store.Queryer, row going
 		return reviewAgentSession, nil
 	}
 	if hiddenReach || s.autoReviewHeard(ctx, hiddenOwners) {
-		return reviewAlwaysWaits, nil
+		return reviewUnsure, nil
 	}
 	if beneath != "" {
 		return beneath, nil
@@ -388,7 +394,7 @@ func (s *Server) autoReviewWritten(ctx context.Context, tx store.Queryer, row go
 	for _, part := range []struct {
 		ids    []int64
 		reason string
-	}{{seen, reviewAgentSession}, {hidden, reviewAlwaysWaits}} {
+	}{{seen, reviewAgentSession}, {hidden, reviewUnsure}} {
 		if len(part.ids) == 0 {
 			continue
 		}
@@ -532,6 +538,32 @@ func autoReviewSessionClaims(ctx context.Context, q store.Queryer, issue string)
 	return session, nil
 }
 
+func autoReviewHeldByAnother(ctx context.Context, q store.Queryer, issue, login string) (bool, error) {
+	var kind, id string
+	err := q.QueryRow(ctx, `select coalesce(claimed_by ->> 'kind', ''), coalesce(claimed_by ->> 'id', '') from issues where key = $1`, issue).Scan(&kind, &id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the claim of %s: %w", issue, err)
+	}
+	return kind != "" && !goingHeldBy(goingplan.Holder{Kind: kind, ID: id}, login), nil
+}
+
+func goingHeldBy(holder goingplan.Holder, login string) bool {
+	return holder.Kind == "user" && model.CanonicalLogin(holder.ID) == model.CanonicalLogin(login)
+}
+
+func goingHolderWords(holder goingplan.Holder) string {
+	switch holder.Kind {
+	case "user":
+		return "the person " + holder.ID
+	case "session":
+		return "the agent session " + holder.ID
+	}
+	return "the " + holder.Kind + " " + holder.ID
+}
+
 func (s *Server) autoReviewHeard(ctx context.Context, subjects []string) bool {
 	if len(subjects) == 0 {
 		return false
@@ -555,7 +587,7 @@ func (s *Server) autoReviewHeard(ctx context.Context, subjects []string) bool {
 	return false
 }
 
-func goingRowWords(row goingplan.Row, titles map[string]string) string {
+func goingRowWords(row goingplan.Row, titles map[string]string, login string) string {
 	named := row.Item
 	if title := titles[row.Item]; title != "" {
 		named = fmt.Sprintf("%s (%q)", row.Item, title)
@@ -564,8 +596,17 @@ func goingRowWords(row goingplan.Row, titles map[string]string) string {
 	case goingtools.CreatePlain:
 		return fmt.Sprintf("create a new issue in project %s with %s", row.Item, row.After)
 	case goingtools.Claim:
+		release := false
 		if call, err := goingapi.ParseCall(row.Arguments); err == nil && call.Method == http.MethodDelete {
-			return fmt.Sprintf("the person who wrote `request` releases their own claim on issue %s, not the claim of another person or a team", named)
+			release = true
+		}
+		switch {
+		case release && row.Claim != nil && !goingHeldBy(*row.Claim, login):
+			return fmt.Sprintf("the person who wrote `request` releases the claim that %s holds on issue %s, a claim that is not their own", goingHolderWords(*row.Claim), named)
+		case release:
+			return fmt.Sprintf("the person who wrote `request` releases their own claim on issue %s", named)
+		case row.Claim != nil && !goingHeldBy(*row.Claim, login):
+			return fmt.Sprintf("the person who wrote `request` claims issue %s for themselves, taking it from %s", named, goingHolderWords(*row.Claim))
 		}
 		return fmt.Sprintf("the person who wrote `request` claims issue %s for themselves, not for another person or a team", named)
 	case goingtools.Call:
@@ -600,10 +641,10 @@ const goingAutoReviewReading = "The person's words are `request`. `earlier` hold
 	"and those words and `request` together are one request. The assistant's replies are left out: only the person's own " +
 	"words can ask for a change. `opened_on` is the item the person had open. The words may ask for several changes."
 
-func goingAutoReviewQuestions(plan goingplan.Plan, candidates []int) map[string]agentloop.Question {
+func goingAutoReviewQuestions(plan goingplan.Plan, candidates []int, login string) map[string]agentloop.Question {
 	questions := make(map[string]agentloop.Question, 4*len(candidates))
 	for _, index := range candidates {
-		words := goingRowWords(plan.Rows[index], plan.Titles)
+		words := goingRowWords(plan.Rows[index], plan.Titles, login)
 		id := fmt.Sprintf("row_%d", index)
 		questions[id] = agentloop.Question{Type: "choice", Instructions: fmt.Sprintf("%s The change: %s. Is it one of the "+
 			"changes the words ask for: the same item (named, or one of a set the words describe), the same action and "+
@@ -687,7 +728,7 @@ func goingAutoReviewWords(ctx context.Context, q store.Queryer, run goingrun.Run
 	return json.Marshal(state)
 }
 
-func (a *AgentListener) autoReviewAnswers(ctx context.Context, request agentwire.CallRequest, state json.RawMessage, plan goingplan.Plan, candidates []int) map[string]agentloop.Decision {
+func (a *AgentListener) autoReviewAnswers(ctx context.Context, request agentwire.CallRequest, login string, state json.RawMessage, plan goingplan.Plan, candidates []int) map[string]agentloop.Decision {
 	if len(candidates) == 0 || a.S.Deps.Decider == nil {
 		return nil
 	}
@@ -695,7 +736,7 @@ func (a *AgentListener) autoReviewAnswers(ctx context.Context, request agentwire
 		a.S.Log().Warn("dispatch: Auto-review could not reserve its decision", "run", request.Run, "error", err)
 		return nil
 	}
-	questions := goingAutoReviewQuestions(plan, candidates)
+	questions := goingAutoReviewQuestions(plan, candidates, login)
 	decider := *a.S.Deps.Decider
 	if a.DecisionTime != 0 {
 		decider.Timeout = a.DecisionTime
@@ -771,7 +812,7 @@ func (a *AgentListener) autoReview(ctx context.Context, request agentwire.CallRe
 		}
 		candidates = append(candidates, i)
 	}
-	answers := a.autoReviewAnswers(ctx, request, words, *plan, candidates)
+	answers := a.autoReviewAnswers(ctx, request, lease.Login, words, *plan, candidates)
 	for _, i := range candidates {
 		switch verdict := goingAutoReviewVerdict(answers, i); verdict {
 		case reviewAsked:
@@ -900,6 +941,12 @@ func (a *AgentListener) autoReviewWaitsAgain(ctx context.Context, req agentwire.
 	}
 	if err != nil {
 		return a.S.GoingWorkerError(agentwire.CallCall, req.Run, err)
+	}
+	switch reason {
+	case reviewOtherHolder:
+		return GoingAgentRefusal(apicode.AgentRowWaits, "another holder now has the issue's claim; review the plan")
+	case reviewUnsure:
+		return GoingAgentRefusal(apicode.AgentRowWaits, "the change waits for the person's review")
 	}
 	return GoingAgentRefusal(apicode.AgentRowWaits, "an agent session now holds the change's item or would be told of it; review the plan")
 }
