@@ -368,6 +368,8 @@ function undefinedOnUnparseable(error: unknown): undefined {
   throw error
 }
 
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
+
 const sameRole = (role: string, other: string | undefined): boolean =>
   other !== undefined && listenerRoleKey(role) === listenerRoleKey(other)
 
@@ -4350,7 +4352,9 @@ function installRoleRecord(
   }
 
   const leaveClaimStanding = async (role: string, older: string): Promise<void> => {
-    if (running?.sessionID === older && sameRole(running.role, role)) running.isLeftStanding = true
+    if (running?.sessionID === older && sameRole(running.role, role)) {
+      running.isLeftStanding = !takesOut("standing-given")
+    }
     const left = await readLeft()
     const others = left.filter((each) => !sameRole(each.role, role) || each.session_id !== older)
     if (others.length < left.length) await writeLeft(others)
@@ -4368,9 +4372,11 @@ function installRoleRecord(
         clientInstanceID,
       })
     const answer = await ask(record?.session_id)
-    if (answer.claimed || vars.shuttingDown || answer.holder === UNNAMED_HOLDER) return answer
+    if (answer.claimed || vars.shuttingDown) return answer
+    if (answer.holder === UNNAMED_HOLDER && !takesOut("hidden-asked")) return answer
     if (answer.holder === sessionID || answer.holder === record?.session_id) return answer
     const { holder, client_instance_id: heldBy } = await client.getRole(role)
+    if (holder !== answer.holder && takesOut("refusal-believed")) return answer
     const standing: SetRoleResult = { claimed: false, holder }
     if (vars.shuttingDown || holder === sessionID || !heldBy) return standing
     if (heldBy !== clientInstanceID && heldBy !== record?.client_instance_id) return standing

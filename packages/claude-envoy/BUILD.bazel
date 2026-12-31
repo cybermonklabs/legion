@@ -879,3 +879,48 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_role_hidden_asked",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'where the listener hides that session'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "hidden-asked"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_refusal_believed",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'takes the role back just after a heartbeat is refused it'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "refusal-believed"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_role_standing_given",
+    size = "small",
+    srcs = ["tests/envoy-role-claim.test.ts"],
+    bun_args = [
+        "-t",
+        "'answered only after the loss'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "standing-given"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
