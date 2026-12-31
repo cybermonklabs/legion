@@ -486,13 +486,23 @@ func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record
 	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
+	for i, entry := range entries {
 		if entry.issue == nil {
 			continue
 		}
 		own, err := w.sessionOwnTodo(ctx, *recorded, *entry.issue, entry.seq)
 		if err != nil {
 			return err
+		}
+		if own != "" && parkLeftBehind(entries[i+1:]) {
+			// The listing applies only the newest status after this todo, so a replayed todo would lose
+			// a park between them that a later move leaves behind, and the child would work though the
+			// delivered events hold it at that park. The listing ends the session's stop and takes those
+			// parks in their movers' names instead, without starting work.
+			if err := w.holdLeftParks(ctx, recorded, own, entry.seq, events[i+1:], entries[i+1:]); err != nil {
+				return err
+			}
+			continue
 		}
 		if own == "" && !workflow.StoppedTodoEvent(*recorded, *entry.issue) {
 			continue
@@ -540,23 +550,145 @@ func (w *workflowRuntime) applyStoppedTodo(ctx context.Context, recorded *record
 // event). A listing that missed that todo replays it, so the session's stop does not outlive it and
 // stand in the way of a later park and its own todo. It is empty for any other fact.
 func (w *workflowRuntime) sessionOwnTodo(ctx context.Context, recorded record.Issue, fact intake.DispatchIssue, seq int64) (string, error) {
-	if recorded.Parent == nil || recorded.StoppedBy != recorded.Key || recorded.StopSeq >= seq || fact.Status != "todo" ||
-		!fact.StatusChanged || fact.Observed || fact.DaemonActor || fact.ActorSession == "" || fact.PersonActor != "" ||
-		fact.ControllerStatusMove || fact.StatusRole == claim.RoleController {
+	actor := sessionTodoActor(recorded, fact, seq)
+	if actor == "" {
 		return "", nil
 	}
-	actor := record.StopActorOf("session", fact.ActorSession, false)
-	held, err := store.ReadOnly(ctx, w.pool, "read the stop a listed session's todo may clear", func(ctx context.Context, tx pgx.Tx) (string, error) {
-		by, actor, err := w.records.IssueStop(ctx, tx, recorded.Key)
-		if by != recorded.Key {
-			actor = ""
-		}
-		return actor, err
-	})
+	held, err := w.ownStopActor(ctx, recorded.Key)
 	if err != nil || held != actor {
 		return "", err
 	}
 	return actor, nil
+}
+
+// sessionTodoActor is the stop actor of a session whose own move of the child recorded to todo, at
+// seq, may clear that session's own stop of it: a child of a tree, as the issue worker resumes only
+// a child bound to a task of its parent's plan (sessionResumesOwnStop), held by itself at a stop
+// older than the move. It is empty for any other fact, a person's or the controller's move included.
+func sessionTodoActor(recorded record.Issue, fact intake.DispatchIssue, seq int64) string {
+	if recorded.Parent == nil || claim.IsTreeRoot(recorded.Key, recorded.Tree) || recorded.StoppedBy != recorded.Key || recorded.StopSeq >= seq {
+		return ""
+	}
+	return sessionTodoMover(fact)
+}
+
+// sessionTodoMover is the stop actor of the session that moved fact to todo; it is empty for any
+// other fact, a person's, the controller's or the daemon's move included.
+func sessionTodoMover(fact intake.DispatchIssue) string {
+	if fact.Status != "todo" || !fact.StatusChanged || fact.Observed || fact.DaemonActor ||
+		fact.ActorSession == "" || fact.PersonActor != "" || fact.ControllerStatusMove || fact.StatusRole == claim.RoleController {
+		return ""
+	}
+	return record.StopActorOf("session", fact.ActorSession, false)
+}
+
+// ownStopActor reads who made the stop that holds key, where key's own stop holds it.
+func (w *workflowRuntime) ownStopActor(ctx context.Context, key string) (string, error) {
+	return store.ReadOnly(ctx, w.pool, "read the stop a listed session's todo may clear", func(ctx context.Context, tx pgx.Tx) (string, error) {
+		by, actor, err := w.records.IssueStop(ctx, tx, key)
+		if by != key {
+			actor = ""
+		}
+		return actor, err
+	})
+}
+
+// parkLeftBehind reports whether entries, the issue's events after a move to todo up to its listing,
+// hold a park that a later status move leaves: the listing would apply only that later status.
+func parkLeftBehind(entries []eventLogEntry) bool {
+	parked, newest := false, ""
+	for _, entry := range entries {
+		if entry.issue == nil || !entry.issue.StatusChanged {
+			continue
+		}
+		newest = entry.issue.Status
+		parked = parked || intake.TaskIssueParked(newest)
+	}
+	return parked && !intake.TaskIssueParked(newest)
+}
+
+// holdLeftParks takes the parks after a session's own todo of recorded at todo onto its stop, as the
+// delivered events give them: the todo ends that session's own stop (record.ResumeOwnStop), and each
+// park after it stops the child in its mover's name by the custody write the issue worker makes for
+// it (applyTaskLifecycle). It stops at a todo that clears the stop those parks leave, and at a
+// person's or the controller's todo: the listing applies that todo at its own event. The writes share
+// one transaction, so the child is never unheld and starts no work between them.
+func (w *workflowRuntime) holdLeftParks(ctx context.Context, recorded *record.Issue, own string, todo int64, events []json.RawMessage, entries []eventLogEntry) error {
+	type park struct {
+		actor string
+		seq   int64
+	}
+	var parks []park
+	held := "" // the actor of the stop the events leave after the session's todo
+scan:
+	for j, entry := range entries {
+		switch {
+		case entry.issue == nil || !entry.issue.StatusChanged:
+			continue
+		case entry.issue.Status == "todo":
+			if mover := sessionTodoMover(*entry.issue); mover == "" || mover == held {
+				break scan
+			}
+			continue
+		case !intake.TaskIssueParked(entry.issue.Status):
+			continue
+		}
+		var head struct {
+			Type string `json:"type"`
+		}
+		raw := events[j]
+		if err := json.Unmarshal(raw, &head); err != nil {
+			return fmt.Errorf("read the park %d of %s: %w", entry.seq, recorded.Key, err)
+		}
+		change, _, err := intake.ReadTaskIssueLifecycle(ctx, func(context.Context, string, int64) (json.RawMessage, bool, error) { return raw, true, nil },
+			intake.IssueHint{Issue: recorded.Key, Kind: head.Type, Event: entry.id, Revision: entry.seq, Lifecycle: true})
+		if err != nil {
+			return fmt.Errorf("decode the park %d of %s: %w", entry.seq, recorded.Key, err)
+		}
+		if !change.Parked {
+			continue
+		}
+		parks = append(parks, park{actor: change.Actor, seq: entry.seq})
+		// As record.MarkStoppedBy: a stop by anyone else takes a session's name off the stop.
+		switch {
+		case held == "":
+			held = change.Actor
+		case record.SessionStop(held) && held != change.Actor && record.SessionStop(change.Actor):
+			held = record.StopActorDispatch
+		case record.SessionStop(held) && held != change.Actor:
+			held = change.Actor
+		}
+	}
+	if len(parks) == 0 {
+		return nil
+	}
+	key := recorded.Key
+	if err := store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := w.records.ResumeOwnStop(ctx, tx, key, own, todo); err != nil {
+			return err
+		}
+		for _, p := range parks {
+			if _, err := w.records.MarkStoppedBy(ctx, tx, []string{key}, key, p.actor); err != nil {
+				return err
+			}
+			if _, err := w.records.HoldStopSeq(ctx, tx, key, key, p.seq); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("hold %s at the parks after a session's todo: %w", key, err)
+	}
+	fresh, err := w.recordOf(ctx, key)
+	if err != nil {
+		return err
+	}
+	if fresh != nil {
+		*recorded = *fresh
+	}
+	w.log.Info("workflow: the listing took the parks after a session's todo of a stopped issue onto its stop, as the delivered events hold it",
+		"issue", key, "todo", todo, "stop_seq", recorded.StopSeq, "stop_actor_was", own)
+	return nil
 }
 
 func (w *workflowRuntime) listedEvents(ctx context.Context, recorded record.Issue, after int64) ([]json.RawMessage, error) {
