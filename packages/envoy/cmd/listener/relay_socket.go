@@ -173,7 +173,7 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		wake:         make(chan struct{}, 1),
 	}
 	if status, refusal := s.admit(socket); status != 0 {
-		writeJSONError(w, status, refusal)
+		writeJSON(w, status, refusal)
 		return
 	}
 	defer func() { s.records.testHooks().socketLeft(socket.pairing) }()
