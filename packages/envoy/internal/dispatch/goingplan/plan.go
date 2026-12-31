@@ -73,7 +73,7 @@ const (
 // that needs it waits for. A plan of a run in Ask has none.
 type RowReview struct {
 	Outcome  string `json:"outcome" enum:"passed,waits"`
-	Reason   string `json:"reason" enum:"asked,not_asked,unsure,needs,always_waits,agent_session,text"`
+	Reason   string `json:"reason" enum:"asked,not_asked,unsure,needs,always_waits,agent_session,text,another_holder"`
 	NeedsRow *int   `json:"needs_row,omitempty"`
 }
 
