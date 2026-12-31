@@ -16,12 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Provision creates, on the test's own server at uri, every bucket a listener copies and the
-// marker that says the server is a fixture's (bustest.Provision), at the copies the listener's
-// environment env asks for (ENVOY_NATS_REPLICAS, else one), as the operator's `envoy-infra
-// buckets` does before a deployment's first listener starts: no listener creates one, and a
-// listener started without them waits at its start. It acts once per server, so a test that
-// deletes a bucket and starts a listener again on the same server finds the bucket still missing.
+// Provision creates the operator-managed buckets and the fixture marker (bustest.Provision) on
+// the test's server at uri, at the copies env asks for (ENVOY_NATS_REPLICAS, else one).
+// It acts once per server, so a test that deletes a bucket and starts a listener again on the
+// same server still finds the bucket missing.
 // It connects as the listener does, with the nkey seed env names (NATS_NKEY_SEED) when it names
 // one, and closes that connection before it returns, so the listener finds the server's
 // connections as the test left them.
@@ -52,7 +50,7 @@ func Provision(t testing.TB, uri string, env []string) {
 	}
 	defer conn.Close()
 	if err := bustest.Provision(conn, replicas); err != nil {
-		t.Fatalf("provision the listener's NATS server %s with the buckets it copies: %v", uri, err)
+		t.Fatalf("provision the listener's NATS server %s with the operator-managed buckets: %v", uri, err)
 	}
 }
 

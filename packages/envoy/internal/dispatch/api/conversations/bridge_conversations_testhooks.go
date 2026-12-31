@@ -117,13 +117,13 @@ type ResolvedDeliveryFieldsForTest struct {
 
 func ResolvedDeliveryFrameForTest(v *resolvedDelivery) *[]byte { return &v.frame }
 
-type ResolvedDeliveryForTest = resolvedDelivery
-
 func ResolvedMentionRedirectForTest(v *ResolvedMention) *handoffRedirect[ResolvedMention] {
 	return v.redirect
 }
 
 func SendOutcomeKeptForTest(v *SendOutcome) bool { return v.kept }
+
+func SendOutcomeNotSentForTest(v *SendOutcome) bool { return v.notSent }
 
 var SendOutcomeObserveDeliveredForTest = SendOutcome.observeDelivered
 

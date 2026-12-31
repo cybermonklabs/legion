@@ -48,6 +48,7 @@ type overrides struct {
 	environ                 []string
 	orphanSweep             time.Duration
 	outboxSweep             time.Duration
+	outboxNow               func() time.Time
 	podLoadSettle           time.Duration
 	releaseTiming           projectReleaseTiming
 	controllerRetry         time.Duration
@@ -131,6 +132,7 @@ type plan struct {
 	knownIdentity            func(app appauth.AppRole) (runtime.GitIdentity, bool)
 	repository               func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
 	launchRepository         func(ctx context.Context, issue string) (launchRepository, error)
+	currentRepository        func(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository
 	recordedRepository       func(ctx context.Context, issue string) (string, error)
 	ensureWorkspace          func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	provisionTask            func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error)

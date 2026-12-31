@@ -183,8 +183,9 @@ func (c *Credential) IsPerson() bool {
 // that token and never from a request body. It is nil for every other
 // credential and for a token whose scope names no single project. A token that
 // names a project writes every project's objects that a credential naming none
-// may write, a private project it does not name excepted. A target that
-// resolves to no project or to nothing is refused it (api/project_scope.go).
+// may write, except a private project that it does not name or that the person
+// it acts for does not see. A target that resolves to no project or to nothing
+// is refused it (api/project_scope.go).
 type Actor struct {
 	Kind       string       `json:"kind"`
 	ID         string       `json:"id"`
@@ -257,6 +258,8 @@ var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
+// Issued is every project that a broker token was issued for, where it may not reach each of them any
+// more, and nil otherwise: Lists leaves out what the token lost.
 // AtOwnSignIn is a person at their own sign-in (access.AtOwnSignIn): what is shown to the person who
 // made it is shown to this viewer alone, and not to an agent or a personal token of that person. It
 // is false for the viewer of a stored row's author (access.RecordedViewer), whom no request proves.
@@ -269,6 +272,7 @@ type Viewer struct {
 	Sees            []string
 	AnyPrivate      bool
 	Lists           []string
+	Issued          []string
 }
 
 // Reads says that the viewer reads the project with the key.

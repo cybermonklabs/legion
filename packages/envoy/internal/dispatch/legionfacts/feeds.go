@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -572,17 +573,20 @@ func resetSinceRead(ctx context.Context, tx pgx.Tx, page pageRead) (bool, error)
 	if committed != page.committed || !sameCursors(now, page.from) {
 		return true, nil
 	}
-	if page.committed {
-		return false, nil
-	}
-	var events, observations int64
-	if err := tx.QueryRow(ctx, `
-		select coalesce((select max(id) from events), 0), coalesce((select max(id) from legion_observations), 0)
-	`).Scan(&events, &observations); err != nil {
+	var newest, observations int64
+	var log string
+	if err := tx.QueryRow(ctx, newestIDsQuery).Scan(&newest, &observations, &log); err != nil {
 		return false, fmt.Errorf("read the newest ids of the logs the Legion facts' feeds page: %w", err)
 	}
-	return page.to.events > events || page.to.observations.through > observations || page.to.observations.ahead > observations, nil
+	if log != page.log {
+		return true, nil
+	}
+	return !page.committed && (page.to.events > newest || page.to.observations.through > observations || page.to.observations.ahead > observations), nil
 }
+
+var newestIDsQuery = events.OnLog(`
+	select coalesce(max(id), 0) as id, (select coalesce(max(id), 0) from legion_observations) as observation from events
+`)
 
 func sameCursors(a, b feedCursors) bool {
 	return a.events == b.events &&
