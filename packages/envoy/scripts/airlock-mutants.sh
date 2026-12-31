@@ -24,10 +24,10 @@ NATS_MUTANT_PACKAGES=(
 	internal/cipher/oauth
 	internal/cipher/projectaccess
 	internal/ciphertoken
+	internal/visible
 	internal/cipherclient
 	natscred
 	internal/bus
-	internal/visible
 	scripts/testdata/revocation-probe
 	infra/core
 	infra/gcp
@@ -71,7 +71,7 @@ line in a policy-*.patch or requests-*.patch. The PASS line says which runs caug
 A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayout/reviewed,
 natslayout/verify, natscensus, natsproof, internal/cipher/natscallout, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/api, internal/cipher/oauth,
-internal/cipher/projectaccess, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/visible, scripts/testdata/revocation-probe, infra/core,
+internal/cipher/projectaccess, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, scripts/testdata/revocation-probe, infra/core,
 infra/gcp, infra/barrierread, infra/census or infra/hubfile.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
@@ -93,6 +93,7 @@ infra module; ./infra/core/'s tests get the calloutd built from their own tree, 
 ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natslive, and those that
 render the hub with Helm take the program that CLUSTERED_HUB_HELM names, else the pinned Helm, which
 the script downloads; without either, a mutant that names such a test is UNKNOWN and the others run.
+A nats-*.patch also lives in the testdata/mutants of internal/visible.
 
   --skip-database-mutants   choose not to run the requests-*, nats-session-path-*,
                             nats-session-list-* and nats-daemon-projects-* mutants when
