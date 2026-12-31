@@ -10,19 +10,22 @@
 //
 // With ENVOY_AGENT_SOCKET, the local tools (Tool.Local) go to the agent socket, and the others go
 // to the listener as the session that the socket names. Without it, the server starts no receiver
-// and registers nothing: the local tools refuse with NO_SOCKET and send nothing, and the others
-// call only the listener routes POST /v1/messages/send, POST /v1/messages/publish, GET /v1/sessions
-// and GET /v1/roles/<role>, with the caller's bearer or broker credential.
+// and registers nothing: the local tools refuse with NO_SOCKET and send nothing, envoy_whoami
+// gives the session that the session predicate finds, with the machine and directory that the
+// environment names, and sends nothing, and the others call only the listener routes
+// POST /v1/messages/send, POST /v1/messages/publish, GET /v1/sessions and GET /v1/roles/<role>,
+// with the caller's bearer or broker credential.
 //
 // With Envoy off, the server lists no tool and answers every tool call with the JSON-RPC error
 // "Envoy is off for this session: <why>".
 //
 // A result is one text item that holds compact JSON. A failure is an error result whose one text
-// item is the command's problem in its text form (clikit/problem). Arguments the tool does not name
-// are ignored; arguments that do not fit refuse the call before any request, with one line for
-// each problem. A call without arguments reads them as {}, except envoy_unsubscribe, where {}
-// removes every topic, which refuses it; null arguments refuse every call. The package links no
-// command framework.
+// item is the command's problem in its text form (clikit/problem). A call to a tool that the
+// catalogue does not hold is the MCP SDK's JSON-RPC error for an unknown tool. Arguments the tool
+// does not name are ignored; arguments that do not fit refuse the call before any request, with
+// one line for each problem. A call without arguments reads them as {}, except envoy_unsubscribe,
+// where {} removes every topic, which refuses it; null arguments refuse every call. The package
+// links no command framework.
 package envoytools
 
 import (
@@ -30,6 +33,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -57,79 +61,21 @@ type Tool struct {
 	Input       json.RawMessage
 }
 
-// Tools is the catalogue, in a fixed order, as the zero Choices gives it.
+// Tools is the catalogue, in a fixed order.
 func Tools() []Tool {
-	zero := shapeOf(Choices{})
 	out := make([]Tool, 0, len(catalogue))
 	for _, s := range catalogue {
-		if !zero.hidden[s.name] {
-			out = append(out, s.tool(zero))
-		}
+		out = append(out, s.tool())
 	}
 	return out
 }
 
 // Options is what a server needs besides MCP: the caller's environment for the operations, the
-// environment slack_post posts with, the version the server gives MCP clients, and the result
-// forms it gives.
+// environment slack_post posts with, and the version the server gives MCP clients.
 type Options struct {
 	Config  envoyops.Config
 	Slack   slackpost.Environment
 	Version string
-	Choices Choices
-}
-
-// Choices picks one outcome of each proposal of the spec that changes the tools: rows P1 to P10
-// of R17 other than P7, which is a fix with no vote, with P3 in two parts and P6 and P8 in three
-// parts each, and R15, R18, R41 and R42's updated_at rule. The zero value is every yes. A field
-// set to true is that proposal's no, which keeps today's form where today has one, with the
-// tool's description in today's words:
-//   - DeclineP1: envoy_subscribe gives today's members, the listener's interest record of the
-//     session, with warnings and the same refused as the change.
-//   - DeclineP2: envoy_list gives the listener's interest record, with its topics merged with the
-//     topics the socket follows, and no refused or registrationError.
-//   - DeclineP3a: envoy_inbox gives the session ID alone in from for a message from a session.
-//   - DeclineP3b: envoy_inbox gives event_id, at, from and summary only.
-//   - DeclineP4: envoy_role_set gives the listener's interest record with warnings and no role or
-//     released.
-//   - DeclineP5: envoy_whoami gives the owner session, not the reply address the socket names.
-//   - DeclineP6a: refused arguments give zod's JSON issues, absent arguments are such an issue,
-//     null arguments are a JSON-RPC error that holds the issue, an empty topics list changes
-//     nothing, and a failed operation gives one message line with no code, applied or key lines;
-//     for slack_post, the poster's message alone.
-//   - DeclineP6b: envoy_send sends an idempotency_key that is not a lower-case UUID to the
-//     listener, whose answer decides.
-//   - DeclineP6c: a call to an unknown tool is the JSON-RPC error "Unsupported Envoy tool: <name>".
-//   - DeclineP8a, DeclineP8b, DeclineP8c: the server has no envoy_session_get, envoy_config_get
-//     or envoy_config_check, and a call to it is a call to an unknown tool.
-//   - DeclineP9: envoy_whoami without a socket gives the session that the session predicate finds.
-//   - DeclineP10: envoy_unsubscribe gives an empty kept, whatever the socket kept.
-//   - DeclineR15: the envoy_broadcast preview (dry_run) gives only its filters and reads nothing.
-//   - DeclineR18: the server has no envoy_broadcast, and a call to it is a call to an unknown tool.
-//   - DeclineR41: without a socket, envoy_subscribe, envoy_unsubscribe, envoy_list and
-//     envoy_role_set use the listener's interest and role routes under the session's login;
-//     envoy_inbox still refuses.
-//   - DeclineR42: each result of envoy_subscribe, envoy_list and envoy_role_set that comes from
-//     the socket adds updated_at from the listener's interest record.
-type Choices struct {
-	DeclineP1  bool
-	DeclineP2  bool
-	DeclineP3a bool
-	DeclineP3b bool
-	DeclineP4  bool
-	DeclineP5  bool
-	DeclineP6a bool
-	DeclineP6b bool
-	DeclineP6c bool
-	DeclineP8a bool
-	DeclineP8b bool
-	DeclineP8c bool
-	DeclineP9  bool
-	DeclineP10 bool
-	DeclineR15 bool
-	DeclineR18 bool
-	DeclineR41 bool
-	DeclineR42 bool
 }
 
 // NewServer makes the server for the caller that options.Config describes. Its error is
@@ -156,31 +102,11 @@ func NewServer(options Options) (*mcp.Server, error) {
 		return server, nil
 	}
 	detection := ops.Detection()
-	c := &caller{ops: ops, config: options.Config, slack: options.Slack, shape: shapeOf(options.Choices), socket: detection.Socket != "", named: detection.Socket != "" || detection.Session != "", reason: detection.Reason}
-	served := map[string]bool{}
+	c := &caller{ops: ops, config: options.Config, slack: options.Slack, socket: detection.Socket != "", named: detection.Socket != "" || detection.Session != "", reason: detection.Reason}
 	for _, s := range catalogue {
-		if c.shape.hidden[s.name] {
-			continue
-		}
-		tool := s.tool(c.shape)
-		served[tool.Name] = true
+		tool := s.tool()
 		server.AddTool(&mcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.Input}, c.handler(s))
 	}
-	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
-		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			call, ok := req.(*mcp.CallToolRequest)
-			if !ok || method != "tools/call" || call.Params == nil {
-				return next(ctx, method, req)
-			}
-			if c.shape.render.null && string(bytes.TrimSpace(call.Params.Arguments)) == "null" {
-				return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: zodText([]issue{{path: []any{"params", "arguments"}, code: invalidType, expected: "record", input: call.Params.Arguments}})}
-			}
-			if !served[call.Params.Name] && c.shape.unknown != nil {
-				return nil, c.shape.unknown(call.Params.Name)
-			}
-			return next(ctx, method, req)
-		}
-	})
 	return server, nil
 }
 
@@ -199,8 +125,6 @@ type spec struct {
 	name          string
 	command       []string
 	local         bool
-	today         bool
-	addition      bool
 	description   string
 	fields        []field
 	absentRefusal string
@@ -209,19 +133,14 @@ type spec struct {
 	call          func(context.Context, *caller, arguments) (any, error)
 }
 
-func (s spec) tool(sh shape) Tool {
-	description := s.description
-	for _, w := range sh.wordings[s.name] {
-		description = strings.Replace(description, w.change, w.today, 1)
-	}
-	return Tool{Name: s.name, Command: slices.Clone(s.command), Local: s.local, Description: description, Input: schema(s.fields)}
+func (s spec) tool() Tool {
+	return Tool{Name: s.name, Command: slices.Clone(s.command), Local: s.local, Description: s.description, Input: schema(s.fields)}
 }
 
 type caller struct {
 	ops    *envoyops.Ops
 	config envoyops.Config
 	slack  slackpost.Environment
-	shape  shape
 	socket bool
 	named  bool
 	reason string
@@ -233,28 +152,24 @@ func (c *caller) handler(s spec) mcp.ToolHandler {
 		if req != nil && req.Params != nil {
 			raw = req.Params.Arguments
 		}
-		render := c.shape.render
-		if render.absent && len(bytes.TrimSpace(raw)) == 0 {
-			return failure(render.input(s.name, []issue{{path: []any{}, code: invalidType, expected: "object"}})), nil
-		}
 		args, issues := decode(s, raw)
-		if len(issues) == 0 && s.check != nil && (render.ownChecks || !s.today) {
+		if len(issues) == 0 && s.check != nil {
 			issues = checked(s.check(args))
 		}
-		if len(issues) == 0 && s.keyed && c.shape.keys != nil && args.has("idempotency_key") {
-			problems, err := c.shape.keys(ctx, c, args.text("idempotency_key"))
+		if len(issues) == 0 && s.keyed && args.has("idempotency_key") {
+			problems, err := repeatableKey(ctx, c, args.text("idempotency_key"))
 			if err != nil {
-				return c.problemResult(s, args, envoyops.Problem(err)), nil
+				return c.problemResult(s, envoyops.Problem(err)), nil
 			}
 			for _, p := range problems {
 				issues = append(issues, issue{path: []any{"idempotency_key"}, code: custom, message: p})
 			}
 		}
 		if len(issues) > 0 {
-			return failure(render.input(s.name, issues)), nil
+			return failure(inputText(s.name, issues)), nil
 		}
 		if s.local && !c.socket {
-			return c.problemResult(s, args, envoyops.Problem(&envoyops.Error{
+			return c.problemResult(s, envoyops.Problem(&envoyops.Error{
 				Code:    envoyops.CodeNoSocket,
 				Detail:  "the tool " + s.name + " needs this session's local registration, and " + agentsession.SocketVar + " names no agent socket, so it sent nothing: " + c.reason,
 				Applied: listenerclient.AppliedNo,
@@ -264,11 +179,11 @@ func (c *caller) handler(s spec) mcp.ToolHandler {
 		var refusal problemError
 		switch {
 		case errors.As(err, &refusal):
-			return c.problemResult(s, args, refusal.Problem), nil
+			return c.problemResult(s, refusal.Problem), nil
 		case err != nil && ctx.Err() != nil:
-			return c.problemResult(s, args, cancelled(envoyops.Problem(err))), nil
+			return c.problemResult(s, cancelled(envoyops.Problem(err))), nil
 		case err != nil:
-			return c.problemResult(s, args, envoyops.Problem(err)), nil
+			return c.problemResult(s, envoyops.Problem(err)), nil
 		}
 		return success(value), nil
 	}
@@ -281,8 +196,11 @@ func cancelled(p problem.Problem) problem.Problem {
 		InvocationID: p.InvocationID, Steps: p.Steps, Hint: p.Hint}
 }
 
-func (c *caller) problemResult(s spec, a arguments, p problem.Problem) *mcp.CallToolResult {
-	return failure(c.shape.render.problem(s.name, a, p))
+func (c *caller) problemResult(s spec, p problem.Problem) *mcp.CallToolResult {
+	if s.name == "envoy_publish" && p.Applied == problem.AppliedUnknown {
+		p.Hint = uncertainPublish
+	}
+	return failure(problemText(p))
 }
 
 type problemError struct{ problem.Problem }
@@ -316,10 +234,24 @@ func message(a arguments, key string) envoyops.Message {
 	}
 }
 
-var (
-	sendKey  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	grantKey = regexp.MustCompile(`^[0-9a-f]{32}$`)
-)
+var sendKey = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func repeatableKey(ctx context.Context, c *caller, key string) ([]string, error) {
+	if sendKey.MatchString(key) {
+		return nil, nil
+	}
+	if c.socket {
+		self, err := c.ops.ViewSelf(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if self.Socket != nil && self.Socket.ReplyGrant != nil && key == agentsocket.GrantIdempotencyKey(*self.Socket.ReplyGrant) {
+			return nil, nil
+		}
+	}
+	value, _ := json.Marshal(key)
+	return []string{"idempotency_key must be a lower-case UUID, or the key of this turn's reply grant; got " + string(value)}, nil
+}
 
 func checkTopics(a arguments) []string {
 	if a.has("topics") && len(a.texts("topics")) == 0 {
@@ -353,13 +285,6 @@ func checkBroadcast(a arguments) []string {
 }
 
 func callSubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
-	if len(a.texts("topics")) == 0 {
-		self, err := c.ops.ViewSelf(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return rowOf(self.Socket), nil
-	}
 	result, err := c.ops.Follow(ctx, a.texts("topics"))
 	if err != nil {
 		return nil, err
@@ -373,18 +298,15 @@ func callSubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
 	}
 	row := rowOf(result.Session, answer.Added...)
 	row.Topics = slices.DeleteFunc(row.Topics, refused)
-	return c.shape.subscribed(subscribed{interestRow: row, Warnings: answer.Warnings, Refused: answer.Refused}), nil
+	return subscribed{interestRow: row, Warnings: answer.Warnings, Refused: answer.Refused}, nil
 }
 
 func callUnsubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
-	if a.has("topics") && len(a.texts("topics")) == 0 {
-		return unsubscribed{Removed: []string{}, Kept: []string{}}, nil
-	}
 	result, err := c.ops.Unfollow(ctx, envoyops.UnfollowInput{Topics: a.texts("topics"), All: !a.has("topics")})
 	if err != nil {
 		return nil, err
 	}
-	return unsubscribed{Removed: list(result.Answer.Removed), Kept: c.shape.kept(list(result.Answer.Kept)), RegistrationError: result.Answer.RegistrationError}, nil
+	return unsubscribed{Removed: list(result.Answer.Removed), Kept: list(result.Answer.Kept), RegistrationError: result.Answer.RegistrationError}, nil
 }
 
 func callList(ctx context.Context, c *caller, _ arguments) (any, error) {
@@ -398,7 +320,7 @@ func callList(ctx context.Context, c *caller, _ arguments) (any, error) {
 		out.Refused = self.Socket.Refused
 		out.RegistrationError = self.Socket.RegistrationError
 	}
-	return c.shape.listed(out), nil
+	return out, nil
 }
 
 func callInbox(ctx context.Context, c *caller, _ arguments) (any, error) {
@@ -408,7 +330,7 @@ func callInbox(ctx context.Context, c *caller, _ arguments) (any, error) {
 	}
 	var out []any
 	for _, m := range answer.Messages {
-		out = append(out, c.shape.item(delivery{EventID: m.ID, At: m.At, From: c.shape.from(m.From), Summary: m.Text, Topic: m.Topic, State: m.State}))
+		out = append(out, delivery{EventID: m.ID, At: m.At, From: m.From, Summary: m.Text, Topic: m.Topic, State: m.State})
 	}
 	return list(out), nil
 }
@@ -469,7 +391,7 @@ func callRoleSet(ctx context.Context, c *caller, a arguments) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.shape.claimed(claimed{interestRow: rowOf(result.Session), Role: result.Answer.Role, Released: result.Answer.Released, Warnings: result.Answer.Warnings}), nil
+	return claimed{interestRow: rowOf(result.Session), Role: result.Answer.Role, Released: result.Answer.Released, Warnings: result.Answer.Warnings}, nil
 }
 
 func callRoleGet(ctx context.Context, c *caller, a arguments) (any, error) {
@@ -484,15 +406,49 @@ func callRoleGet(ctx context.Context, c *caller, a arguments) (any, error) {
 }
 
 func callWhoami(ctx context.Context, c *caller, _ arguments) (any, error) {
+	if !c.socket {
+		return c.detectedSelf(ctx)
+	}
 	self, err := c.ops.ViewSelf(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := whoami{SessionID: c.shape.whoamiID(self)}
+	out := whoami{SessionID: self.ReplyAddress}
 	if self.Socket != nil {
 		out.MachineID, out.Dir = self.Socket.MachineID, self.Socket.Dir
 	}
 	return out, nil
+}
+
+func (c *caller) detectedSelf(ctx context.Context) (any, error) {
+	session := c.ops.Detection().Session
+	if session == "" {
+		_, err := c.ops.ViewSelf(ctx)
+		return nil, err
+	}
+	return whoami{SessionID: session, MachineID: c.machine(), Dir: c.dir()}, nil
+}
+
+func (c *caller) machine() string {
+	for _, name := range []string{"ENVOY_MACHINE_ID", "AGENTBOX_HOST"} {
+		if value, _ := c.config.Lookup(name); value != "" {
+			return value
+		}
+	}
+	hostname := c.config.Hostname
+	if hostname == nil {
+		hostname = os.Hostname
+	}
+	name, _ := hostname()
+	return name
+}
+
+func (c *caller) dir() string {
+	if value, _ := c.config.Lookup("CLAUDE_PROJECT_DIR"); strings.TrimSpace(value) != "" {
+		return value
+	}
+	dir, _ := os.Getwd()
+	return dir
 }
 
 func callSessions(ctx context.Context, c *caller, a arguments) (any, error) {
@@ -537,38 +493,4 @@ func callBroadcast(ctx context.Context, c *caller, a arguments) (any, error) {
 		return c.ops.PreviewBroadcast(ctx, broadcastInput(a))
 	}
 	return c.ops.Broadcast(ctx, broadcastInput(a))
-}
-
-func callSessionGet(ctx context.Context, c *caller, a arguments) (any, error) {
-	found, err := c.ops.ViewSession(ctx, a.text("session_id"))
-	if err != nil {
-		return nil, err
-	}
-	return found.Raw, nil
-}
-
-func (c *caller) configNamed(a arguments) envoyops.Config {
-	config := c.config
-	if a.has("config") {
-		config.SettingsPath = a.text("config")
-	}
-	return config
-}
-
-func callConfigGet(_ context.Context, c *caller, a arguments) (any, error) {
-	return envoyops.ViewConfig(c.configNamed(a))
-}
-
-func callConfigCheck(_ context.Context, c *caller, a arguments) (any, error) {
-	checked, err := envoyops.CheckConfig(c.configNamed(a))
-	if err != nil {
-		return nil, err
-	}
-	if !checked.Passed {
-		return nil, problemError{problem.Problem{
-			Code: "CONFIG_INVALID", Detail: "The settings file " + checked.Path + " did not pass its checks.",
-			Applied: problem.AppliedNo, Problems: checked.Reasons,
-		}}
-	}
-	return checked, nil
 }

@@ -100,11 +100,9 @@ func filterFields() []field {
 	}
 }
 
-var configField = field{name: "config", kind: text, description: "Read this one settings file in place of the settings chain."}
-
 var catalogue = []spec{
 	{
-		name: "envoy_subscribe", today: true, command: []string{"topic", "follow"}, local: true,
+		name: "envoy_subscribe", command: []string{"topic", "follow"}, local: true,
 		description: "Subscribe this session to Envoy topics. Read warnings and refusals. A registered topic receives nothing until a stream captures it. " +
 			"On a returned `registrationError`, the change is saved and the session retries registration until it works. " +
 			"Envoy can refuse single topics; `refused` names each with Envoy's reason, and the other topics stay. " +
@@ -116,7 +114,7 @@ var catalogue = []spec{
 		call:   callSubscribe,
 	},
 	{
-		name: "envoy_unsubscribe", today: true, command: []string{"topic", "unfollow"}, local: true,
+		name: "envoy_unsubscribe", command: []string{"topic", "unfollow"}, local: true,
 		description: "Remove subscriptions from this session. Use the same topic forms as `envoy_subscribe`. " +
 			"Omit `topics` to remove all subscriptions you can remove. `kept` lists what must stay: this session's own inbox and what belongs to its role." + localOnly,
 		fields:        []field{{name: "topics", kind: texts}},
@@ -125,18 +123,18 @@ var catalogue = []spec{
 		call:          callUnsubscribe,
 	},
 	{
-		name: "envoy_list", today: true, command: []string{"topic", "list"}, local: true,
+		name: "envoy_list", command: []string{"topic", "list"}, local: true,
 		description: "List this session's Envoy topic subscriptions and where each came from: `registry` (only Envoy lists it), `live` (only this session's program follows it) or `both`." + localOnly,
 		call:        callList,
 	},
 	{
-		name: "envoy_inbox", today: true, command: []string{"inbox", "view"}, local: true,
+		name: "envoy_inbox", command: []string{"inbox", "view"}, local: true,
 		description: "Read up to 50 recent Envoy deliveries for this session, newest first, of what came since its local program started. " +
 			"`from` is `agent:<session>`, `person:<email>` only when Dispatch confirms the person, or the service. `state` is `waiting` or `saved`." + localOnly,
 		call: callInbox,
 	},
 	{
-		name: "envoy_send", today: true, command: []string{"session", "send"},
+		name: "envoy_send", command: []string{"session", "send"},
 		description: "Send a direct message to one Envoy session. Check `recipient` in the result. " +
 			fmt.Sprintf("Envoy queues the message for up to %d hours if `state` is ", duplicateWindowHours) +
 			"`stopped` (no receiving connection found) or `no_receiver` (the session advertises no way to receive messages in its conversation). " +
@@ -157,7 +155,7 @@ var catalogue = []spec{
 		call:  callSend,
 	},
 	{
-		name: "envoy_publish", today: true, command: []string{"topic", "publish"},
+		name: "envoy_publish", command: []string{"topic", "publish"},
 		description: "Publish to a full `notifications.` topic. Use `notifications.team.<name>.all` for a team's subscribers. " +
 			"Use `notifications.role.<role>` for a role holder.\n" +
 			"- Team or other stored topic: reach sessions subscribed when you publish. " + publishCounts + "\n" +
@@ -174,7 +172,7 @@ var catalogue = []spec{
 		call:   callPublish,
 	},
 	{
-		name: "envoy_role_set", today: true, command: []string{"role", "claim"}, local: true,
+		name: "envoy_role_set", command: []string{"role", "claim"}, local: true,
 		description: "Claim a named role for this session. Envoy routes `notifications.role.<role>` messages to the holder. " +
 			"A role replaces this session's earlier one, which the result names in `released`; taking the same role again is safe. " +
 			"A role that another session holds moves to this one, and that session is told; to leave a holder alone, look first with `envoy_role_get`. " +
@@ -183,7 +181,7 @@ var catalogue = []spec{
 		call:   callRoleSet,
 	},
 	{
-		name: "envoy_role_get", today: true, command: []string{"role", "view"},
+		name: "envoy_role_get", command: []string{"role", "view"},
 		description: "Find a role's holder. Read `holder_state` and `last_seen` when Envoy returns them. " +
 			"A refusal may name a holder that is not live. Envoy can report `unclaimed` if you cannot see the holder. " +
 			"A lookup never releases a claim. " + sessionStateGuide,
@@ -191,19 +189,21 @@ var catalogue = []spec{
 		call:   callRoleGet,
 	},
 	{
-		name: "envoy_whoami", today: true, command: []string{"session", "view"}, local: true,
-		description: "Get this session's reply address, machine and directory. Share a nonempty `session_id` for replies." + localOnly,
-		call:        callWhoami,
+		name: "envoy_whoami", command: []string{"session", "view"},
+		description: "Get this session's reply address, machine and directory. Share a nonempty `session_id` for replies. " +
+			"Without ENVOY_AGENT_SOCKET, it gives the session that the environment names, with `machine_id` from ENVOY_MACHINE_ID, else AGENTBOX_HOST, " +
+			"else the host name, and `dir` from CLAUDE_PROJECT_DIR, else the working directory, and sends nothing.",
+		call: callWhoami,
 	},
 	{
-		name: "envoy_sessions", today: true, command: []string{"session", "list"},
+		name: "envoy_sessions", command: []string{"session", "list"},
 		description: "List live or unresponsive Envoy sessions. Filter by `machine`, `dir` or `title`, or omit the filters. " +
 			"The list omits gone sessions. `last_seen` is in Unix milliseconds. " + sessionStateGuide,
 		fields: []field{{name: "machine", kind: text}, {name: "dir", kind: text}, {name: "title", kind: text}},
 		call:   callSessions,
 	},
 	{
-		name: "slack_post", today: true, command: []string{"slack", "message", "send"},
+		name: "slack_post", command: []string{"slack", "message", "send"},
 		description: "Post to Slack as the bot whose token is the secrets broker secret that `SLACK_POST_SECRET_NAME` names. The session's deployment sets that variable. " +
 			"Where it is unset, empty or not an uppercase broker secret name, the tool posts nothing and asks the broker nothing; post with the Slack tool your deployment's instructions name. " +
 			"The tool requests the token from the secrets broker. The session never receives the token. " +
@@ -237,27 +237,5 @@ var catalogue = []spec{
 			field{name: "invocation_id", kind: text, description: "UUID from which each recipient's key is derived; omit it for a new broadcast."}),
 		check: checkBroadcast,
 		call:  callBroadcast,
-	},
-	{
-		name: "envoy_session_get", addition: true, command: []string{"session", "view"},
-		description: "Read one session as the listener lists it, unresponsive sessions included. A session the listener does not list is SESSION_NOT_FOUND. " +
-			"Use `envoy_sessions` to search, and `envoy_whoami` for this session.",
-		fields: []field{{name: "session_id", kind: text, required: true, description: "The session's Envoy address."}},
-		call:   callSessionGet,
-	},
-	{
-		name: "envoy_config_get", addition: true, command: []string{"config", "view"},
-		description: "Show the Envoy settings this server uses and why: the settings file, whether Envoy is on, the listener URL, " +
-			"where the bearer comes from and its kind (never its value), the NATS seed's kind, and which session this process names. " +
-			"It reads no socket, makes no request and runs no settings command.",
-		fields: []field{configField},
-		call:   callConfigGet,
-	},
-	{
-		name: "envoy_config_check", addition: true, command: []string{"config", "check"},
-		description: "Check the selected Envoy settings file without a listener request or a credential trade. " +
-			"A file that passes returns `passed` and `reasons`; a failed check returns an error that lists each reason as `field: reason`.",
-		fields: []field{configField},
-		call:   callConfigCheck,
 	},
 }

@@ -7,8 +7,6 @@ go_library(
         "envoytools.go",
         "input.go",
         "results.go",
-        "rows.go",
-        "today.go",
     ],
     importpath = "github.com/sjawhar/envoy/envoytools",
     visibility = ["//visibility:public"],

@@ -320,13 +320,6 @@ func roleHolderOf(h listenerwire.RoleHolder) roleHolder {
 	return out
 }
 
-type todaysDelivery struct {
-	EventID string `json:"event_id"`
-	At      string `json:"at"`
-	From    string `json:"from"`
-	Summary string `json:"summary"`
-}
-
 type sessionItem struct {
 	SessionID      string   `json:"session_id"`
 	MachineID      string   `json:"machine_id"`

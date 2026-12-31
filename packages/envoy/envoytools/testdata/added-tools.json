@@ -1,5 +1,5 @@
 {
-  "source": "c-mcp part (2): envoy_broadcast has its own fixture written from the spec's Design section 'Envoy tool map' and R18: an input schema, a valid call and a bad call. The schema leaves out descriptions, which the spec does not give. The three P8 tools are not served (live spec-v58 verification.md c-mcp part (3) row P8, spec round 10 decision 88 (5) (delta D7 of the round-4 fix): a call to each of envoy_session_get, envoy_config_get and envoy_config_check gets the JSON-RPC error of R17 row P6 (c), and part (1) gives twelve tools).",
+  "source": "verification v56 verification.md line 125, check c-mcp part (2): envoy_broadcast has its own fixture written from the spec's Design section 'Envoy tool map' and R18: an input schema, a valid call and a bad call. The schema leaves out descriptions, which the spec does not give.",
   "tools": [
     {
       "name": "envoy_broadcast",
