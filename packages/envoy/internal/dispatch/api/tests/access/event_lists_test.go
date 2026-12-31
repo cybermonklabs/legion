@@ -58,7 +58,7 @@ func plantEvents(t *testing.T, f *testserver.SightFixture, events []plantedEvent
 	testserver.SettleServed(t, f.Rig.Served)
 }
 
-func plantQuestion(t *testing.T, f *testserver.SightFixture, document string) string {
+func plantDocumentQuestion(t *testing.T, f *testserver.SightFixture, document string) string {
 	t.Helper()
 	id := uuid.NewString()
 	apitest.SeedExec(t, f.Rig.Database, "ask a question on a document", `insert into asks (id, artifact_id, author, question)
@@ -385,7 +385,7 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 			"in_reply_to": message, "reply_body": words, "reply_block": map[string]any{"node": "message/" + message, "block_id": "b1", "text": words, "removed": false},
 		}}, hidden, append(kept, "An answer", message), instead}
 	}
-	question := plantQuestion(t, f, f.Hidden.Document)
+	question := plantDocumentQuestion(t, f, f.Hidden.Document)
 	hiddenRole, seenRole := "legion-"+strings.ToLower(f.Hidden.Key)+"-controller", "legion-"+strings.ToLower(f.Seen.Key)+"-controller"
 	rows = []namingEvent{
 		{plantedEvent{name: "an issue that a text names", kind: "references.published", payload: cited}, []string{f.Hidden.Issue}, nil, ""},
@@ -804,7 +804,7 @@ func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 	cites := func(document, session, file string) []map[string]any {
 		address := "dispatch://agent/" + session + "/artifact/a-file"
 		return []map[string]any{
-			{"kind": "ask", "id": plantQuestion(t, f, document), "artifact_id": document},
+			{"kind": "ask", "id": plantDocumentQuestion(t, f, document), "artifact_id": document},
 			{"kind": "artifact", "id": file, "ref": address},
 			{"kind": "block", "id": file + "#b-part", "ref": address + "#b-part", "artifact_id": file},
 		}
