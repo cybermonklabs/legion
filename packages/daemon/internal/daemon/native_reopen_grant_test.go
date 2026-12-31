@@ -144,7 +144,9 @@ func TestANativeReopenGrantsOnlyTheRequestedImplementation(t *testing.T) {
 	setDispatchStatus(t, board.base, issue, "in_progress")
 	runnable := readTypedPlan(t, client, issue)
 	done, requested := typedPlanSlot(t, runnable, "a"), typedPlanSlot(t, runnable, "x")
-	if done.Ready || done.LaunchReady || !requested.Ready || requested.Attempt != "" || len(requested.DependencyInputs) != 0 {
+	if done.Ready || done.LaunchReady || !requested.Ready || requested.Attempt != "" || !slices.ContainsFunc(requested.DependencyInputs, func(input dispatch.WorkflowDependencyInput) bool {
+			return input.Issue == issue && input.TaskKey == aKey && input.Attempt == attempt
+		}) {
 		t.Fatalf("after admission, want a still complete and x ready with no external dependency evidence: a %+v, x %+v", done, requested)
 	}
 	for _, slot := range runnable.Tasks {
