@@ -119,6 +119,7 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 		seen, err := window.runtime.Probe(t.Context(), *loc)
 		return err == nil && (seen.Kind == runtime.Gone || seen.Kind == runtime.NotRecordedProcess)
 	})
+	rig.board.openHistory(issue.key)
 	dispatchAPI := dispatch.New(rig.board.url, api.DaemonAPIVersion(), nil)
 	page, err := dispatchAPI.EventsPage(t.Context(), issue.key, stop.seq-1)
 	if err != nil || len(page.Events) != 1 || string(page.Events[0]) != string(stop.raw) {

@@ -84,6 +84,7 @@ type liveDispatch struct {
 	refusesWorkflow   map[string]bool
 	refusesListings   bool
 	historyAfterRead  map[string]int64
+	historyRead       map[string]bool
 	storedPlansOnly   bool
 	selectedPlans     map[string]dispatch.WorkflowPlan
 }
@@ -122,6 +123,7 @@ func (b *liveDispatch) showsWorkflow(key string) bool {
 
 func (b *liveDispatch) serveWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
+	delete(b.historyRead, key)
 	if b.refusesWorkflow[key] {
 		b.mu.Unlock()
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -1437,6 +1439,9 @@ func (b *liveDispatch) readEvent(key string, req *http.Request, w http.ResponseW
 	}
 	b.mu.Lock()
 	b.idReads = append(b.idReads, liveDispatchIDRead{Issue: key, ID: id})
+	if b.historyAfterRead[key] == id {
+		b.historyRead[key] = true
+	}
 	stored, ok := b.events[key][id]
 	if !ok {
 		stored, ok = b.filledEventLocked(key, id)
@@ -1685,14 +1690,21 @@ func (b *liveDispatch) refuseProjectListings(refuse bool) {
 
 func (b *liveDispatch) refuseHistoryUntilReadLocked(key string, id int64) {
 	if b.historyAfterRead == nil {
-		b.historyAfterRead = map[string]int64{}
+		b.historyAfterRead, b.historyRead = map[string]int64{}, map[string]bool{}
 	}
 	b.historyAfterRead[key] = id
+	delete(b.historyRead, key)
 }
 
 func (b *liveDispatch) historyRefusedLocked(key string) bool {
-	id, gated := b.historyAfterRead[key]
-	return gated && !slices.Contains(b.idReads, liveDispatchIDRead{Issue: key, ID: id})
+	_, gated := b.historyAfterRead[key]
+	return gated && !b.historyRead[key]
+}
+
+func (b *liveDispatch) openHistory(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.historyAfterRead, key)
 }
 
 // liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT
@@ -1883,6 +1895,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //     holds that event; no approvals, asks, waits or notices, which the board holds none of. asks likewise.
 func (b *liveDispatch) answerWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
+	delete(b.historyRead, key)
 	if b.refusesWorkflow[key] {
 		b.mu.Unlock()
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
