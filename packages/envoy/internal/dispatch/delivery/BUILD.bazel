@@ -17,6 +17,7 @@ WALL_CLOCK = [
 WINDOW_CENSUS = ["TestGitHubReadinessCensusFitsItsBudget"]
 
 # gazelle:build_tags testhooks
+# gazelle:build_tags twobuild
 
 go_library(
     name = "delivery",
