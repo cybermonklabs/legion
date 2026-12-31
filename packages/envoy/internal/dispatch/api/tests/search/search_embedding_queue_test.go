@@ -272,7 +272,7 @@ func TestBothCoverageRoutesKeepTheAgeOfAStoreWithTriggersOff(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	go func() {
 		defer close(done)
-		embedqueue.RunUpkeepRecount(recountCtx, embedqueue.CountsDeps{Store: db, Serving: serving, Clock: clock})
+		embedqueue.RunUpkeepRecount(recountCtx, embedqueue.CountsDeps{Store: db, Serving: serving, Clock: clock, Logger: apitest.TestServerLogger(t)})
 	}()
 	defer func() { cancel(); testwait.Receive(t, "the recount to stop", done) }()
 	clock.AwaitArmed(t, "the wait before the first recount", 1)
