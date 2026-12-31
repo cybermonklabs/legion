@@ -66,19 +66,19 @@ test("a mark stands beside the middle of its label's first line", async ({ page 
   }
 });
 
-test("the arrow keys move the choice, and the mark shows the shared focus outline", async ({
+test("the mark shows the shared focus outline, and the arrow keys move the choice", async ({
   page,
 }) => {
   await open(page);
   const radio = marks(page, "One answer");
   await radio.nth(0).focus();
-  await page.keyboard.press("ArrowDown");
-  await expect(radio.nth(1)).toBeFocused();
-  await expect(radio.nth(1)).toBeChecked();
-  await expect(radio.nth(1)).toHaveCSS(
+  await expect(radio.nth(0)).toHaveCSS(
     "outline-color",
     String((await expectedRoles(page, "light"))["focus"])
   );
+  await page.keyboard.press("ArrowDown");
+  await expect(radio.nth(1)).toBeFocused();
+  await expect(radio.nth(1)).toBeChecked();
 });
 
 test("under forced colours the browser draws the mark", async ({ browserName, page }) => {
