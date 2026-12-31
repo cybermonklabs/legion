@@ -2442,11 +2442,13 @@ func (m *Machine) askTaskStart(asked askedTaskStart) {
 }
 
 // AnswerTaskStart takes the task roster's answer to the start this machine asked it for (askTaskStart): served
-// says that a slot of the roster's pass serves the claim, so the pass starts it. The machine makes a start it was
-// asked for that no slot serves, as it did before the roster owned task process starts: a start row's start of a
-// worker whose attempt's report Dispatch holds, say. It makes none for a claim that is failed, over, stopped,
-// launching or running, or that holds a task launch's delivery or a relaunch notice, whose start is the roster's.
-// The ask lives in the machine's memory, so a daemon restart or a rebuild of the machine drops it.
+// says that a slot the roster's pass launched serves the claim, so the pass starts it. The machine makes a start it
+// was asked for that no slot serves, as it did before the roster owned task process starts: a start row's start of a
+// worker whose attempt's report Dispatch holds, say. It also makes it for a claim that holds a task of its own (an
+// operator's, the workflow's or a start row's), whatever the answer: the roster's pass starts no worker that holds such
+// a task (runSelectedTask). It makes none for a claim that is failed, over, stopped, launching or running, or that
+// holds a task launch's delivery or a relaunch notice, whose start is the roster's. The ask lives in the machine's
+// memory, so a daemon restart or a rebuild of the machine drops it.
 func (m *Machine) AnswerTaskStart(ctx context.Context, served bool) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -2460,12 +2462,12 @@ func (m *Machine) AnswerTaskStart(ctx context.Context, served bool) error {
 	asked := m.taskStartAsked
 	m.taskStartAsked = nil
 	c := m.claim
-	if asked == nil || served || c.State == StateFailed || ClaimOver(&c) || c.StopHolds() || c.UnfinishedLaunch() ||
+	if asked == nil || served && c.Pending == nil || c.State == StateFailed || ClaimOver(&c) || c.StopHolds() || c.UnfinishedLaunch() ||
 		c.Locator != nil && c.ProcessEndedAt().IsZero() || c.Pending != nil && !holdsMachineTask(c.Pending) {
 		return nil
 	}
-	m.log.Info("supervise: no slot of the task roster's pass serves the start this task claim was asked for; the machine starts it",
-		"cause", asked.cause, "state", c.State, "pending", pendingID(c.Pending))
+	m.log.Info("supervise: the task roster's pass starts no process for the start this task claim was asked for; the machine starts it",
+		"cause", asked.cause, "served", served, "state", c.State, "pending", pendingID(c.Pending))
 	return m.launchPastTaskGate(ctx, asked.charged, asked.exempt, asked.requested, nil, asked.cause, asked.retryingEnded, true)
 }
 

@@ -107,10 +107,10 @@ func (a *rosterAsks) answer(rig *readyWorkerRig, stage string) int {
 	}
 }
 
-// rosterPass runs the task roster's pass over the tester's issue as applyTaskSnapshot runs it: it settles the task
-// deliveries, which answers each start the tester's machine asked for (answerTaskStarts), then launches each slot the
-// task graph's decision over the issue's facts launches (taskGraphInputs, taskgraph.Decide, launchSelectedTask). The
-// releases that decision makes are Dispatch's to apply, and start nothing.
+// rosterPass runs the task roster's pass over the tester's issue as applyTaskSnapshot runs it: it takes the starts
+// the tester's machine asked for, settles the task deliveries, launches each slot the task graph's decision over the
+// issue's facts launches (taskGraphInputs, taskgraph.Decide, launchSelectedTask), then answers each start it took by
+// those slots (answerTaskStarts). The releases that decision makes are Dispatch's to apply, and start nothing.
 func (r *readyWorkerRig) rosterPass(stage string) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -118,6 +118,8 @@ func (r *readyWorkerRig) rosterPass(stage string) {
 	if len(snapshot.Tasks) == 0 {
 		snapshot.Tasks = []dispatch.WorkflowTaskSlot{r.slot}
 	}
+	starts := r.tasks.takeTaskStartAsks(snapshot.Issue)
+	defer r.tasks.keepUnanswered(starts)
 	if err := r.tasks.settleTaskDeliveries(ctx, snapshot); err != nil {
 		r.t.Fatalf("%s: settle the task deliveries: %v", stage, err)
 	}
@@ -134,9 +136,13 @@ func (r *readyWorkerRig) rosterPass(stage string) {
 		if action.Kind != taskgraph.Launch {
 			continue
 		}
+		starts.launched = append(starts.launched, slots[action.Task])
 		if err := r.tasks.launchSelectedTask(ctx, snapshot, slots[action.Task]); err != nil {
 			r.t.Fatalf("%s: launch %s: %v", stage, action.Task, err)
 		}
+	}
+	if err := r.tasks.answerTaskStarts(ctx, snapshot, starts); err != nil {
+		r.t.Fatalf("%s: answer the starts the tester's machine asked for: %v", stage, err)
 	}
 	r.follow()
 	if r.machine != nil {
