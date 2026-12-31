@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/heard_errors.go
 +++ b/packages/envoy/internal/bus/heard_errors.go
-@@ -145,7 +145,7 @@
+@@ -142,7 +142,7 @@
  				refusal = last.err
  			}
  		}

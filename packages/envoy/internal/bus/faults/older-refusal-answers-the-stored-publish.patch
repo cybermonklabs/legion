@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/heard_errors.go
 +++ b/packages/envoy/internal/bus/heard_errors.go
-@@ -79,7 +79,7 @@
+@@ -76,7 +76,7 @@
  	end()
  	_, handled, unheard := sent.oldest.refusalBetween(heardOnly, sent.conn, nil, sent.lastError, func(error) bool { return false })
  	if unheard != nil {

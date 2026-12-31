@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/heard_errors.go
 +++ b/packages/envoy/internal/bus/heard_errors.go
-@@ -169,7 +169,7 @@
+@@ -166,7 +166,7 @@
  	}
  	refuses := func(err error) bool {
  		refused, ok := readSubscriptionRefusal(err)

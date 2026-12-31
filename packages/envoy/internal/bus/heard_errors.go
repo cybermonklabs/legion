@@ -68,9 +68,6 @@ func (h *heardErrors) markSend(conn *nats.Conn) *sendMark {
 	return &sendMark{conn: conn, at: time.Now(), lastError: lastError, oldest: h.oldest}
 }
 
-// refusalsFrom is the time from which the client heard this send's own refusals. It is not known
-// while the client has yet to handle the connection's last error from before the send: until then,
-// each refusal that it handles is older than the send.
 func (sent *sendMark) refusalsFrom() (from time.Time, known bool) {
 	if sent.lastError == nil {
 		return sent.at, true

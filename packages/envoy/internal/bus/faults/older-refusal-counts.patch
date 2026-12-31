@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/heard_errors.go
 +++ b/packages/envoy/internal/bus/heard_errors.go
-@@ -110,7 +110,7 @@
+@@ -107,7 +107,7 @@
  			return nil, nil, unheard
  		}
  		switch {
