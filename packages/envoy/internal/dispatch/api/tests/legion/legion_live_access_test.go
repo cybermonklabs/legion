@@ -127,7 +127,7 @@ func TestAReaderWhoLosesAnIssuesProjectWhileNothingListensIsRefusedOnTheReconnec
 // which neither view shows, changes its owner. The hub is held as it begins the check that this change
 // owes, and OTHER changes its owner ten times more. While it is held the hub still takes the event of
 // each change. Released, it ends that check and runs one more for the ten, and each check reads the
-// projects of its two callers once. Control: call recheckLegionViews from receive as well and the hub
+// projects of its two callers once. Control: call recheckViews from receive as well and the hub
 // reads them once more for each event.
 func TestABurstOfAccessChangesOwesTheHubOneMoreCheck(t *testing.T) {
 	t.Parallel()
@@ -178,8 +178,8 @@ func TestABurstOfAccessChangesOwesTheHubOneMoreCheck(t *testing.T) {
 // TestALegionViewChecksItsOwnReadersWhereTheCheckOfAnAccessChangeFails: bob sees LIVE-1 through a group
 // that is written without him, and the check that this change owes loses its database connection. No
 // event marks his view, so only the failed check can have it read again: once the view's quiet period has
-// passed, its own check refuses him NOT_FOUND. Control: drop recheckLegionViews's call of
-// dirtyLegionViews and he is sent nothing.
+// passed, its own check refuses him NOT_FOUND. Control: drop recheckViews's call of
+// dirtyAllLocked and he is sent nothing.
 func TestALegionViewChecksItsOwnReadersWhereTheCheckOfAnAccessChangeFails(t *testing.T) {
 	t.Parallel()
 	gate := storetest.NewStatementGate()
@@ -206,7 +206,7 @@ func TestALegionViewChecksItsOwnReadersWhereTheCheckOfAnAccessChangeFails(t *tes
 // TestABoardsReaderToldThatItsDaemonIsMissingIsToldTheLossOfItsProject: bob's live view of VAULT's board
 // is refused LEGION_NOT_CONFIGURED, since VAULT names no daemon, and stays subscribed. The board is read
 // again with the same answer, which he is not told twice. VAULT becomes private, and his next frame is
-// PROJECT_NOT_FOUND. Control: have holdLegionSubsLocked send a refusal only to a subscriber who was told
+// PROJECT_NOT_FOUND. Control: have holdSubsLocked send a refusal only to a subscriber who was told
 // none and he is sent nothing.
 func TestABoardsReaderToldThatItsDaemonIsMissingIsToldTheLossOfItsProject(t *testing.T) {
 	t.Parallel()
@@ -364,7 +364,7 @@ func TestASubscriptionThatMissedARunningCheckIsReadWithItsPresentAccess(t *testi
 // TestASlowCheckKeepsAReaderWhoHasTheProjectAgain: bob and carol see LIVE-1 through a group. The group is
 // written without them, and the check that this change owes is held once it has read that the first of
 // the two sees LIVE no more. The group is written with both again. Released, the check refuses neither:
-// LIVE-1 changes its phase and each is sent it. Control: have legionViewers return its first answer and
+// LIVE-1 changes its phase and each is sent it. Control: have subViewers return its first answer and
 // the one who was read first is refused NOT_FOUND.
 func TestASlowCheckKeepsAReaderWhoHasTheProjectAgain(t *testing.T) {
 	t.Parallel()
@@ -414,8 +414,8 @@ func TestASlowCheckKeepsAReaderWhoHasTheProjectAgain(t *testing.T) {
 // that he sees LIVE no more. He is then named on LIVE by a statement that is not announced, as where the
 // notification is still on its way, and his second tab opens the same view with the access that he has
 // now. Released, the check says nothing to the second tab and has the view read again for it, and the
-// tab is sent LIVE-1's next phase. Controls: have holdLegionSubsLocked take the answer of any listed
-// subscription of the same caller and the second tab is refused NOT_FOUND; drop holdLegionSubs's call of
+// tab is sent LIVE-1's next phase. Controls: have holdSubsLocked take the answer of any listed
+// subscription of the same caller and the second tab is refused NOT_FOUND; drop holdSubs's call of
 // joinedUncheckedLocked and the view is not read again.
 func TestAnOldCheckLeavesASubscriptionThatItDidNotList(t *testing.T) {
 	t.Parallel()
@@ -454,7 +454,7 @@ func TestAnOldCheckLeavesASubscriptionThatItDidNotList(t *testing.T) {
 // TestALossIsToldWhileAccessKeepsChanging: bob sees LIVE-1 through a group that is written without him,
 // and access changes again during each read of a caller's projects, so no answer of the check is still
 // the present one when it ends. Bob is refused NOT_FOUND all the same. Control: drop the bound of
-// legionViewers and the check never ends, so he is sent nothing.
+// subViewers and the check never ends, so he is sent nothing.
 func TestALossIsToldWhileAccessKeepsChanging(t *testing.T) {
 	t.Parallel()
 	gate := storetest.NewStatementGate()
