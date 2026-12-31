@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -128,6 +129,58 @@ func TestARunOnAnotherDefaultBranchOwesTheRepositoryARead(t *testing.T) {
 	pass("a pass after a newer read answered the run's branch", 3, "main")
 }
 
+func TestAnOwedReadKeepsItsNewestRunAndOutlivesAReadThatBeganBeforeIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo = "acme/widgets"
+	broker := events.NewBroker()
+	start := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Microsecond)
+	at := func(minutes int) time.Time { return start.Add(time.Duration(minutes) * time.Minute) }
+	read := func(minutes int) {
+		t.Helper()
+		if err := recordRepositoryBranch(ctx, pool, broker, repo, "main", at(minutes)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owe := func(target, branch string, minutes int) {
+		t.Helper()
+		if err := oweRepositoryRead(ctx, pool, target, branch, at(minutes)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(what string, minutes int) {
+		t.Helper()
+		var owed *time.Time
+		if err := pool.QueryRow(ctx, `select read_owed_at from repository_default_branches where repo = $1`, repo).Scan(&owed); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case minutes < 0 && owed != nil:
+			t.Fatalf("%s: the read is owed from %s, want none owed", what, owed)
+		case minutes >= 0 && (owed == nil || !owed.Equal(at(minutes))):
+			t.Fatalf("%s: the read is owed from %v, want %s", what, owed, at(minutes))
+		}
+	}
+
+	read(0)
+	want("the first read", -1)
+	owe("Acme/Widgets", "trunk", 120)
+	want("a run on another branch, its repository named in another case", 120)
+	owe(repo, "trunk", 60)
+	want("an older run delivered late", 120)
+	owe(repo, "main", 150)
+	want("a run on the recorded branch", 120)
+	read(90)
+	want("a read that began before the run", 120)
+	read(150)
+	want("a read that began after the run", -1)
+	owe("acme/absent", "trunk", 160)
+	var rows int
+	if err := pool.QueryRow(ctx, `select count(*) from repository_default_branches where repo = 'acme/absent'`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("a run on a repository with no recorded branch left %d rows (%v), want none", rows, err)
+	}
+}
+
 type branchRequests struct {
 	reads, notModified, all int
 }
@@ -193,6 +246,10 @@ func TestRepositoryBranchReadsStayWithinMainsOnEveryPath(t *testing.T) {
 		{
 			name: "reads that fail after the first answer and a run on another branch before each pass", run: runsFrom(0, "trunk"),
 			answer: answeringAfter(1, answering("main"), refusing(http.StatusInternalServerError)), main: branchRequests{139, 0, 141},
+		},
+		{
+			name: "reads that fail from step 13, just after main's hourly read, and a run on another branch before each pass from then",
+			run:  runsFrom(13, "trunk"), answer: answeringAfter(13, answering("main"), refusing(http.StatusInternalServerError)), main: branchRequests{134, 1, 136},
 		},
 		{name: "a repository first named at step 100", namedAt: 100, answer: answering("main"), main: branchRequests{16, 15, 18}},
 	} {

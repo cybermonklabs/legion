@@ -40,7 +40,7 @@ const repositoryBranchesQuery = `
 		union
 		select lower(repo) from delivery_pull_requests where issue_key is not null
 	)
-	select repositories.repo, read.due from repositories
+	select repositories.repo, read.due, read.owed from repositories
 	cross join lateral (
 		select exists (
 			select from (select key, default_repo from projects union select project_key, repo from issues) n(project, repo)
@@ -52,7 +52,8 @@ const repositoryBranchesQuery = `
 	cross join lateral (
 		select (b.read_at is null or b.read_at <= statement_timestamp() - $1::interval or id.missing
 				or b.read_owed_at is not null and b.read_at <= statement_timestamp() - $3::interval)
-			and (retry.retry_at is null or retry.retry_at <= statement_timestamp()) as due
+			and (retry.retry_at is null or retry.retry_at <= statement_timestamp()) as due,
+		coalesce(b.read_at > statement_timestamp() - $1::interval, false) and not id.missing as owed
 	) read
 	where (read.due or b.corrections_after is not null)
 		and ($2::text = '' or repositories.repo = $2)
@@ -65,11 +66,12 @@ const repositoryBranchesQuery = `
 // It lasts at most repositoryBranchPassLimit, and at most repositoryBranchDelayLimit more for the
 // last wait that it stores. A repository with no recorded id goes first until it fails, and then the
 // one that has waited longest. One whose read fails, or the write of what that read answered, waits
-// before its next read. A newer record of the branch by another process ends the wait of a failed
-// read, since the App then sees the repository, and leaves that of a failed write. Where the time of
-// the pass is over, only its first repository stores that wait: the end of the pass says nothing
-// about a later one, which keeps its place, so no repository can be the first of every pass and none
-// loses its turn to the ones before it.
+// before its next read: an hour where only a run made the read due, so runs during a GitHub outage
+// cost no more reads than the hourly reads did. A newer record of the branch by another process ends
+// the wait of a failed read, since the App then sees the repository, and leaves that of a failed
+// write. Where the time of the pass is over, only its first repository stores that wait: the end of
+// the pass says nothing about a later one, which keeps its place, so no repository can be the first
+// of every pass and none loses its turn to the ones before it.
 //
 // The corrections that a repository still owes need no answer of GitHub, so neither a failed read nor
 // its wait holds them back. Where one of them fails, the next pass tries it again.
@@ -92,6 +94,7 @@ func refreshRepositoryBranchesIn(ctx, pass context.Context, pool *store.Pool, br
 	repositories, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct {
 		Repo    string
 		ReadDue bool
+		Owed    bool
 	}])
 	if err != nil {
 		return fmt.Errorf("list the repositories Dispatch resolves: %w", err)
@@ -102,7 +105,11 @@ func refreshRepositoryBranchesIn(ctx, pass context.Context, pool *store.Pool, br
 			return errors.Join(append(failures, err)...)
 		}
 		if due.ReadDue {
-			retry, err := recordRepositoryFromGitHub(pass, pool, broker, client, due.Repo)
+			retryAfter := repositoryBranchRetryAfter
+			if due.Owed {
+				retryAfter = repositoryBranchOwedAfter
+			}
+			retry, err := recordRepositoryFromGitHub(pass, pool, broker, client, due.Repo, retryAfter)
 			if err != nil && !cannotSeeRepository(err) {
 				failures = append(failures, err)
 			}
@@ -124,9 +131,10 @@ type repositoryRetry struct {
 	writeFailed bool
 }
 
-func recordRepositoryFromGitHub(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repo string) (repositoryRetry, error) {
+func recordRepositoryFromGitHub(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repo string,
+	retryAfter time.Duration) (repositoryRetry, error) {
 	readAt := time.Now()
-	retry := repositoryRetry{at: readAt.Add(repositoryBranchRetryAfter)}
+	retry := repositoryRetry{at: readAt.Add(retryAfter)}
 	readCtx, cancelRead := context.WithTimeout(ctx, repositoryBranchReadLimit)
 	answer, err := readRepository(readCtx, client, repo)
 	cancelRead()
@@ -218,7 +226,7 @@ func recordProjectRepositoryIDs(ctx context.Context, pool *store.Pool, repo stri
 // project that names repo, GitHub's id of it, so a project's id is recorded at its setup. Where it
 // fails, it stores no wait, so the next branch pass tries the repository again.
 func RecordProjectRepository(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repo string) error {
-	_, err := recordRepositoryFromGitHub(githubrate.WithCaller(ctx, "repository_branches"), pool, broker, client, repo)
+	_, err := recordRepositoryFromGitHub(githubrate.WithCaller(ctx, "repository_branches"), pool, broker, client, repo, repositoryBranchRetryAfter)
 	return err
 }
 
