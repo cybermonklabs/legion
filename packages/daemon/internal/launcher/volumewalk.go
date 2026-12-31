@@ -1,10 +1,12 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
 	"io/fs"
+	"iter"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,12 +29,12 @@ type walkResult struct {
 	Sizes          []shimwire.LauncherVolumeSize
 	SizesOmitted   int
 	PartlyOmitted  int
-	CutOmitted     int
 	At             time.Time
 	Partial        bool
 	Missing        []shimwire.LauncherVolumeMissing
 	MissingOmitted int
 	freeable       int
+	listed         []walkTarget
 }
 
 func (r *walkResult) miss(path, reason string) {
@@ -49,13 +51,13 @@ func (r *walkResult) keep(size shimwire.LauncherVolumeSize) {
 		return
 	}
 	least := r.freeable
-	for at := r.freeable; at < len(r.Sizes); at++ {
-		if r.Sizes[at].Bytes <= r.Sizes[least].Bytes {
+	for at := least + 1; at < len(r.Sizes); at++ {
+		if bySize(r.Sizes[at], r.Sizes[least]) < 0 {
 			least = at
 		}
 	}
 	dropped := size
-	if size.Bytes > r.Sizes[least].Bytes {
+	if bySize(size, r.Sizes[least]) > 0 {
 		dropped = r.Sizes[least]
 		r.Sizes = append(slices.Delete(r.Sizes, least, least+1), size)
 	}
@@ -63,9 +65,17 @@ func (r *walkResult) keep(size shimwire.LauncherVolumeSize) {
 	if dropped.Refused != "" {
 		r.PartlyOmitted++
 	}
-	if dropped.Cut {
-		r.CutOmitted++
+}
+
+func bySize(a, b shimwire.LauncherVolumeSize) int {
+	aCut, bCut := strings.HasPrefix(a.Refused, restUncounted), strings.HasPrefix(b.Refused, restUncounted)
+	switch {
+	case aCut && !bCut:
+		return 1
+	case bCut && !aCut:
+		return -1
 	}
+	return cmp.Compare(a.Bytes, b.Bytes)
 }
 
 type measured struct {
@@ -83,13 +93,59 @@ type walkTarget struct {
 	inside string
 }
 
+type walkTurn struct {
+	context.Context
+	of    *measuring
+	yield func(struct{}) bool
+}
+
+func (t walkTurn) rest() {
+	if t.of == nil {
+		return
+	}
+	select {
+	case <-t.of.share.Done():
+		t.yield(struct{}{})
+	default:
+	}
+}
+
+type measuring struct {
+	target walkTarget
+	share  context.Context
+	next   func() (struct{}, bool)
+	stop   func()
+	out    measured
+	err    error
+}
+
+func measuringEach(targets []walkTarget) []*measuring {
+	all := make([]*measuring, len(targets))
+	for at, target := range targets {
+		all[at] = &measuring{target: target}
+	}
+	return all
+}
+
+func (m *measuring) end() {
+	if m.stop != nil {
+		m.stop()
+	}
+}
+
+func endEach(all []*measuring) {
+	for _, m := range all {
+		m.end()
+	}
+}
+
 type sizeWalk struct {
 	root     string
 	freeable []walkTarget
 	now      func() time.Time
 	after    func(time.Duration) (<-chan time.Time, func())
 	budget   time.Duration
-	measure  func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured
+	measure  func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured
 }
 
 func freeableTargets(volumeRoot string, roots []ReclaimableRoot) []walkTarget {
@@ -116,9 +172,18 @@ func (w sizeWalk) run(ctx context.Context) walkResult {
 		return result
 	}
 	defer func() { _ = handle.Close() }()
-	w.measureEach(ctx, handle, w.freeableThere(handle, &result), 1, &result)
+	freeable := measuringEach(w.freeableThere(handle, &result))
+	defer endEach(freeable)
+	resting := w.round(ctx, handle, freeable, 1, &result)
+	others := measuringEach(w.targets(ctx, handle, &result))
+	defer endEach(others)
+	resting = append(resting, w.round(ctx, handle, others, 0, &result)...)
+	for len(resting) > 0 && ctx.Err() == nil {
+		resting = w.round(ctx, handle, resting, 0, &result)
+	}
+	w.keepEach(freeable, &result)
 	result.freeable = len(result.Sizes)
-	w.measureEach(ctx, handle, w.targets(ctx, handle, &result), 0, &result)
+	w.keepEach(others, &result)
 	return result
 }
 
@@ -148,10 +213,12 @@ func (w sizeWalk) freeableThere(handle *dirHandle, result *walkResult) []walkTar
 		case errors.Is(err, fs.ErrNotExist):
 		case err != nil:
 			result.miss(w.pathOf(target), unreadReason(err))
+			result.listed = append(result.listed, target)
 		case info.IsDir():
 			there = append(there, target)
 		}
 	}
+	result.listed = append(result.listed, there...)
 	return there
 }
 
@@ -164,38 +231,66 @@ func lstatInside(root *dirHandle, target walkTarget) (os.FileInfo, error) {
 	return child.Lstat(target.inside)
 }
 
-func (w sizeWalk) measureEach(ctx context.Context, handle *dirHandle, targets []walkTarget, others int, result *walkResult) {
-	for at, target := range targets {
+func (w sizeWalk) round(ctx context.Context, root *dirHandle, going []*measuring, others int, result *walkResult) []*measuring {
+	var resting []*measuring
+	for at, m := range going {
 		if ctx.Err() != nil {
-			w.cut(result, targets[at:])
-			return
+			if m.next == nil {
+				w.cut(result, targetsOf(going[at:]))
+			}
+			return nil
 		}
-		one, err := w.measureTarget(ctx, handle, target, len(targets)-at+others, result.At)
-		if err != nil {
-			result.miss(w.pathOf(target), unreadReason(err))
-			continue
+		switch whole := w.turn(ctx, root, m, len(going)-at+others, result.At); {
+		case whole && m.err != nil:
+			result.miss(w.pathOf(m.target), unreadReason(m.err))
+		case whole && m.out.unread != "":
+			result.miss(w.pathOf(m.target), m.out.unread)
+		case whole:
+		case len(resting) < shimwire.VolumeReportSizes:
+			resting = append(resting, m)
+		default:
+			m.end()
 		}
-		if one.unread != "" {
-			result.miss(w.pathOf(target), one.unread)
-			continue
-		}
-		one.size.Path = w.pathOf(target)
-		one.size.Cut = one.cut
-		if one.refused > 0 {
-			one.size.Refused = refusedPath(one.size.Path, one.refusedName, one.refusedDepth)
-			one.size.Refusals = one.refused
-		}
-		result.keep(one.size)
 	}
+	return resting
 }
 
-func (w sizeWalk) measureTarget(ctx context.Context, root *dirHandle, target walkTarget, shares int, at time.Time) (measured, error) {
+func targetsOf(all []*measuring) []walkTarget {
+	targets := make([]walkTarget, len(all))
+	for at, m := range all {
+		targets[at] = m.target
+	}
+	return targets
+}
+
+func (w sizeWalk) turn(ctx context.Context, root *dirHandle, m *measuring, shares int, at time.Time) (whole bool) {
+	m.share = ctx
 	if shares > 1 {
 		left := w.budget - w.now().Sub(at)
 		share, stop := w.limit(ctx, max(left/time.Duration(shares), time.Nanosecond))
 		defer stop()
-		ctx = share
+		m.share = share
 	}
+	if m.next == nil {
+		w.begin(ctx, root, m, at)
+	}
+	_, rests := m.next()
+	return !rests
+}
+
+func (w sizeWalk) begin(ctx context.Context, root *dirHandle, m *measuring, at time.Time) {
+	ctx, cancel := context.WithCancel(ctx)
+	next, stop := iter.Pull(func(yield func(struct{}) bool) {
+		m.out, m.err = w.measureTarget(walkTurn{Context: ctx, of: m, yield: yield}, root, m.target, at)
+	})
+	m.next = next
+	m.stop = func() {
+		cancel()
+		stop()
+	}
+}
+
+func (w sizeWalk) measureTarget(ctx walkTurn, root *dirHandle, target walkTarget, at time.Time) (measured, error) {
 	if target.inside == "" {
 		return w.measure(ctx, root, target.child, at), nil
 	}
@@ -205,6 +300,30 @@ func (w sizeWalk) measureTarget(ctx context.Context, root *dirHandle, target wal
 	}
 	defer func() { _ = child.Close() }()
 	return w.measure(ctx, child, target.inside, at), nil
+}
+
+const restUncounted = "what was left when its time was over"
+
+func (w sizeWalk) keepEach(all []*measuring, result *walkResult) {
+	endEach(all)
+	for _, m := range all {
+		if m.next == nil || m.err != nil || m.out.unread != "" {
+			continue
+		}
+		size := m.out.size
+		size.Path = w.pathOf(m.target)
+		if m.out.refused > 0 {
+			size.Refused, size.Refusals = refusedPath(size.Path, m.out.refusedName, m.out.refusedDepth), m.out.refused
+		}
+		if m.out.cut {
+			size.Refusals++
+			if size.Refused != "" {
+				size.Refused = ", and " + size.Refused
+			}
+			size.Refused = restUncounted + size.Refused
+		}
+		result.keep(size)
+	}
 }
 
 func (w sizeWalk) pathOf(target walkTarget) string {
@@ -294,7 +413,7 @@ func (w sizeWalk) targets(ctx context.Context, handle *dirHandle, result *walkRe
 		}
 		for _, entry := range inside {
 			target := walkTarget{child: child.Name(), inside: entry.Name()}
-			if (entry.IsDir() || entry.Type().IsRegular()) && !slices.Contains(w.freeable, target) {
+			if (entry.IsDir() || entry.Type().IsRegular()) && !slices.Contains(result.listed, target) {
 				targets = append(targets, target)
 			}
 		}
@@ -333,7 +452,7 @@ func readBatched(ctx context.Context, dir *dirHandle) (entries []os.DirEntry, cu
 	}
 }
 
-func measureTree(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+func measureTree(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 	out := measured{}
 	hour, day := at.Add(-volumeSizeHour), at.Add(-volumeSizeDay)
 	info, err := dir.Lstat(name)
@@ -349,7 +468,7 @@ func measureTree(ctx context.Context, dir *dirHandle, name string, at time.Time)
 	return out
 }
 
-func measureUnder(ctx context.Context, dir *dirHandle, name string, hour, day time.Time, out *measured) {
+func measureUnder(ctx walkTurn, dir *dirHandle, name string, hour, day time.Time, out *measured) {
 	under, err := dir.open(name)
 	if err != nil {
 		out.fail(err, name)
@@ -365,6 +484,7 @@ func measureUnder(ctx context.Context, dir *dirHandle, name string, hour, day ti
 	for {
 		entries, read := nextBatch(listing)
 		for _, entry := range entries {
+			ctx.rest()
 			select {
 			case <-ctx.Done():
 				out.cut = true

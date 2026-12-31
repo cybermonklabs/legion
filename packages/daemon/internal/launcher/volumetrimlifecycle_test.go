@@ -365,7 +365,7 @@ func TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTh
 	trims := useLauncherTrimmer(t, f, func(trim *trimmer) {
 		measure := trim.measure
 		calls := 0
-		trim.measure = func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+		trim.measure = func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 			if !armed.Load() {
 				return measure(ctx, dir, name, at)
 			}
@@ -424,7 +424,7 @@ func TestTheContainersStopCutsTheSizeWalkDropsTheHeldReportAndRunReturnsInsideTh
 		t.Fatalf("the trimmer holds no report, want the one its connection could not take when the container stopped: %q", f.linesWritten())
 	case !held.SizesPartial:
 		t.Errorf("the held report's walk is not partial, want the walk the container's stop cut: %+v", held.Sizes)
-	case len(held.Sizes) != blockAt || !held.Sizes[blockAt-1].Cut || filepath.Base(held.Sizes[blockAt-1].Path) != blocked:
+	case len(held.Sizes) != blockAt || !strings.HasPrefix(held.Sizes[blockAt-1].Refused, restUncounted) || filepath.Base(held.Sizes[blockAt-1].Path) != blocked:
 		t.Errorf("the held report carries %+v, want the %d sizes the walk measured before the stop and %s, the target it was in, cut short", held.Sizes, blockAt-1, blocked)
 	case len(held.SizesMissing) == 0:
 		t.Error("the held report names nothing as unmeasured, want what the walk had not reached when the stop came")
@@ -729,7 +729,7 @@ func TestAReportIsNeverWrittenOnAConnectionWhoseAnswerCarriesNoSettings(t *testi
 			releaseWalk := sync.OnceFunc(func() { close(release) })
 			trims := useLauncherTrimmer(t, f, func(trim *trimmer) {
 				measure := trim.measure
-				trim.measure = func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+				trim.measure = func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 					reached()
 					<-release
 					return measure(ctx, dir, name, at)

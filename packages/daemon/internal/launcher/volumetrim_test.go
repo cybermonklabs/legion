@@ -3176,7 +3176,7 @@ func TestTheSwitchedOffReportTriggersNoSizeWalk(t *testing.T) {
 	tr := f.trimmer()
 	var measuredTargets atomic.Int32
 	measure := tr.measure
-	tr.measure = func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+	tr.measure = func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 		measuredTargets.Add(1)
 		return measure(ctx, dir, name, at)
 	}
@@ -5272,7 +5272,7 @@ func TestASweepWhoseWalkPanicsLeavesItsRefusedReadsForTheNextReport(t *testing.T
 	measure := tr.measure
 	var walking atomic.Bool
 	walking.Store(true)
-	tr.measure = func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+	tr.measure = func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 		if walking.Load() {
 			panic("the walk fell over measuring a target")
 		}
@@ -5450,7 +5450,7 @@ func TestAPanicInTheListingOrAWalkMeasurementLeavesNoHandleOpen(t *testing.T) {
 		root := realRoot(t, f)
 		scratch := filepath.Join(root, "scratch")
 		var atPanic []string
-		tr.measure = func(context.Context, *dirHandle, string, time.Time) measured {
+		tr.measure = func(walkTurn, *dirHandle, string, time.Time) measured {
 			atPanic = descriptorsUnder(t, root)
 			panic("the walk fell over measuring a target")
 		}
@@ -5575,7 +5575,7 @@ func TestAReportOfAVolumeHoldingThousandsOfDirectoriesIsOneTheConnectionTakes(t 
 	tr := f.trimmer()
 	const walkedTargets = planted / 2
 	walked := 0
-	tr.measure = func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+	tr.measure = func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 		walked++
 		if walked > walkedTargets {
 			return f.endWalk(ctx)

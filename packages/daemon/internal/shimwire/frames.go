@@ -288,7 +288,6 @@ type LauncherVolumeSize struct {
 	Bytes         int64  `json:"bytes"`
 	BytesOverHour int64  `json:"bytesOverHour"`
 	BytesOverDay  int64  `json:"bytesOverDay"`
-	Cut           bool   `json:"cut,omitempty"`
 	Refused       string `json:"refused,omitempty"`
 	Refusals      int    `json:"refusals,omitempty"`
 }

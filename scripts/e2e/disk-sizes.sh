@@ -24,22 +24,21 @@ judge() {
   jq -rn --slurpfile planted "$1/planted.json" --slurpfile volume "$1/volume.json" '
     $planted[0] as $p | $volume[0] as $v |
     def shown: .path as $path | first($v.sizes[]? | select(.path == $path)) // null;
+    def cut: (.refused // "") | startswith("what was left when its time was over");
     ($p.large | shown) as $large |
     if ($v | type) != "object" or ($v.sizes | type) != "array" then "UNKNOWN the report has no list of sizes"
     elif ($p.free | length) != 4 or ([$p.large, $p.free[], $p.others[]] | length) != 13 then "UNKNOWN the disk does not have the 13 paths"
     elif any($p.free[], $p.others[]; .path < $p.large.path) then "UNKNOWN the name of the large path is not the first"
-    elif $large != null and ($large.cut | not) then "UNKNOWN the large path was measured whole"
+    elif $large != null and ($large | cut | not) then "UNKNOWN the large path was measured whole"
     else [
       ($p.free[] | shown as $s | if $s == null then "\(.path) can be freed and has no size"
-        elif $s.cut then "\(.path) can be freed and is cut short"
+        elif ($s | cut) then "\(.path) can be freed and is cut short"
         elif $s.bytes < .bytes then "\(.path) can be freed and shows \($s.bytes) bytes of \(.bytes)" else empty end),
       (if $large == null then "\($p.large.path) is too large to measure and shows no bytes"
         elif $large.bytes <= 0 then "\($p.large.path) is cut short and shows \($large.bytes) bytes" else empty end),
       ($p.others[] | shown as $s | if $s == null then "\(.path) has no size and is not cut short"
-        elif ($s.cut | not) and $s.bytes < .bytes then "\(.path) shows \($s.bytes) bytes of \(.bytes)" else empty end)
-    ] | if . != [] then .[]
-      elif $large.bytes * 10 > $p.large.bytes then "UNKNOWN the large path is too small: the walk counted \($large.bytes) of its \($p.large.bytes) bytes in its share of the time"
-      else empty end
+        elif ($s | cut | not) and $s.bytes < .bytes then "\(.path) shows \($s.bytes) bytes of \(.bytes)" else empty end)
+    ] | .[]
     end'
 }
 
@@ -47,11 +46,12 @@ self_test() {
   local faults=0
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
+  local cut='{refused: "what was left when its time was over", refusals: 1}'
   jq -n '{large: {path: "/legion/aaa/large", bytes: 1000}, free: [range(4) | {path: "/legion/f/\(.)", bytes: 7}], others: [range(8) | {path: "/legion/o/\(.)", bytes: 5}]}' >"$work/planted.json"
   # expect WANTED-WORDS CHANGE [CHANGE-OF-THE-DISK]: the judge says the words of a good report after CHANGE, or nothing.
   expect() {
     local said
-    jq "{sizes: [(.free[], .others[]), (.large | .bytes = 20 | .cut = true)]} | $2" "$work/planted.json" >"$work/volume.json"
+    jq "{sizes: [(.free[], .others[]), (.large | .bytes = 20 | . += $cut)]} | $2" "$work/planted.json" >"$work/volume.json"
     cp "$work/planted.json" "$work/whole.json"
     jq "${3:-.}" "$work/whole.json" >"$work/planted.json"
     said=$(judge "$work")
@@ -63,18 +63,20 @@ self_test() {
   }
   expect "" .
   expect "" '.sizes[0].bytes = 9'
-  expect "" '.sizes[5] += {bytes: 1, cut: true}'
+  expect "" ".sizes[5] += ({bytes: 1} + $cut)"
+  expect "" '.sizes[12].refused += ", and /legion/aaa/large/x"'
   expect "/legion/f/0 can be freed and has no size" '.sizes = []'
   expect "/legion/aaa/large is too large to measure and shows no bytes" '.sizes = []'
   expect "/legion/f/3 can be freed and has no size" 'del(.sizes[3])'
-  expect "/legion/f/1 can be freed and is cut short" '.sizes[1].cut = true'
+  expect "/legion/f/1 can be freed and is cut short" ".sizes[1] += $cut"
   expect "/legion/f/1 can be freed and shows 6 bytes of 7" '.sizes[1].bytes = 6'
   expect "/legion/o/0 has no size" 'del(.sizes[4])'
   expect "/legion/o/1 shows 4 bytes of 5" '.sizes[5].bytes = 4'
   expect "cut short and shows 0 bytes" '.sizes[12].bytes = 0'
   expect "/legion/f/2 can be freed and has no size" '.sizes[12].bytes = 900 | del(.sizes[2])'
-  expect "UNKNOWN the large path is too small" '.sizes[12].bytes = 101'
-  expect "UNKNOWN the large path was measured whole" '.sizes[12] |= (.bytes = 1000 | del(.cut))'
+  expect "UNKNOWN the large path was measured whole" '.sizes[12] |= (.bytes = 1000 | del(.refused))'
+  expect "UNKNOWN the large path was measured whole" '.sizes[12] |= (.bytes = 1000 | .refused = "/legion/aaa/large/x")'
+  expect "/legion/o/7 shows 5 bytes of 90" . '.others[7].bytes = 90'
   expect "UNKNOWN the report has no list" 'null'
   expect "UNKNOWN the disk does not have the 13 paths" . 'del(.others[0])'
   expect "UNKNOWN the name of the large path" . '.large.path = "/legion/zzz"'
@@ -94,7 +96,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$dir" ] && [ -r "$spec" ] || unknown "--spec-file and --run-dir are needed"
 [ -x "${DISK_SIZES_POD:-}" ] || unknown "DISK_SIZES_POD names no executable"
-dirs=${DISK_SIZES_DIRS:-1000000} percent=${DISK_SIZES_PERCENT:-92}
+dirs=${DISK_SIZES_DIRS:-1000000} links=20 percent=${DISK_SIZES_PERCENT:-92}
 [[ $dirs =~ ^[1-9][0-9]*$ && $percent =~ ^[1-9][0-9]$ ]] || unknown "DISK_SIZES_DIRS or DISK_SIZES_PERCENT is no number that fits"
 
 self_test >/dev/null || unknown "the judge does not see its own faults"
@@ -113,6 +115,7 @@ within() {
   printf '   %s %s\n' "$(date -u +%FT%TZ)" "$what"
 }
 runs() { [ "$(echo 'echo here' | pod run)" = here ]; }
+# plant prints how many bytes the last of the other paths holds beside its probe.
 # The walk measures what lies two levels below /legion. A sweep frees none of the files that this puts there.
 plant() {
   pod run <<EOF
@@ -128,19 +131,20 @@ bun -e '
     const shard = large + "/" + Math.floor(at / 1000);
     if (at % 1000 === 0) { mkdirSync(shard); writeFileSync(shard + "/file", Buffer.alloc(4096)); }
     mkdirSync(shard + "/" + at);
-    linkSync(shard + "/file", shard + "/" + at + "/file");
+    for (let link = 0; link < $links; link++) linkSync(shard + "/file", shard + "/" + at + "/" + link);
   }
 '
 read -r size used < <(df -B1 --output=size,used /legion | tail -1)
 more=\$((size / 100 * $percent - used))
-if [ "\$more" -gt 0 ]; then fallocate -l "\$more" /legion/zzz-disk-sizes/8/fill; fi
+if [ "\$more" -gt 0 ]; then fallocate -l "\$more" /legion/zzz-disk-sizes/8/fill; else more=0; fi
+echo "\$more"
 EOF
 }
 planted() {
-  jq -n --argjson dirs "$dirs" '{
-    large: {path: "/legion/aaa-disk-sizes/large", bytes: (4096 * ($dirs + ($dirs / 1000 | ceil)))},
+  jq -n --argjson dirs "$dirs" --argjson links "$links" --argjson fill "$1" '{
+    large: {path: "/legion/aaa-disk-sizes/large", bytes: (4096 * ($dirs * $links + ($dirs / 1000 | ceil)))},
     free: ["scratch/tmp", "go/build", "scratch/cache", "scratch/bun" | {path: "/legion/\(.)", bytes: 1048576}],
-    others: [range(1; 9) | {path: "/legion/zzz-disk-sizes/\(.)", bytes: 1048576}]}'
+    others: [range(1; 9) | {path: "/legion/zzz-disk-sizes/\(.)", bytes: (1048576 + if . == 8 then $fill else 0 end)}]}'
 }
 # The report counts only when its sizes were measured after the disk was full.
 told() {
@@ -170,8 +174,8 @@ issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
 runner start || unknown "the issue was not started"
 within 1800 "the pod runs" runs || unknown "no pod of the issue runs"
 full=yes
-plant || unknown "the disk was not filled"
-planted >"$dir/planted.json"
+fill=$(plant) || unknown "the disk was not filled"
+planted "$fill" >"$dir/planted.json" || unknown "the bytes of the fill are no number: $fill"
 within 3600 "the report came" told "$(date -u +%FT%TZ)" || unknown "no report came after the disk was full"
 
 wrong=$(judge "$dir") || unknown "the report cannot be read"

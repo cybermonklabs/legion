@@ -38,7 +38,7 @@ func walkTree(t *testing.T, at time.Time) string {
 	return root
 }
 
-func walkOf(root string, clock *fakeClock, ticks *fakeTicks, measure func(context.Context, *dirHandle, string, time.Time) measured) sizeWalk {
+func walkOf(root string, clock *fakeClock, ticks *fakeTicks, measure func(walkTurn, *dirHandle, string, time.Time) measured) sizeWalk {
 	return sizeWalk{root: root, freeable: freeableTargets(root, rebasedRoots(root)), now: clock.now, after: ticks.make, budget: volumeWalkBudget, measure: measure}
 }
 
@@ -94,6 +94,26 @@ func TestTheWalkMeasuresTwoLevelsUnderTheRootInItsOwnOrder(t *testing.T) {
 	}
 }
 
+func endShare(t *testing.T, clock *fakeClock, ticks *fakeTicks, ctx walkTurn) {
+	t.Helper()
+	newest := ticks.count() - 1
+	clock.advance(ticks.periodOf(newest))
+	if !ticks.offer(t, newest, waitBound(t)) {
+		t.Error("the walk is not waiting on the time of the path it measures: nothing took the tick")
+	}
+	awaitClosed(t, ctx.of.share.Done(), "the end of the path's share")
+	ctx.rest()
+}
+
+func wholeSizes(root string) []shimwire.LauncherVolumeSize {
+	var sizes []shimwire.LauncherVolumeSize
+	for _, path := range []string{"scratch/tmp", "go/build", "scratch/cache", "scratch/bun",
+		"archive", "go/mod", "lost+found.txt", "uv/cache", "uv/python", "workspaces/cybermonklabs"} {
+		sizes = append(sizes, shimwire.LauncherVolumeSize{Path: filepath.Join(root, path), Bytes: 1, BytesOverHour: 1})
+	}
+	return sizes
+}
+
 func TestWhatASweepCanFreeHasItsSizeWhenAnotherPathTakesMoreThanTheWholeBudget(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, slow string }{
@@ -108,28 +128,23 @@ func TestWhatASweepCanFreeHasItsSizeWhenAnotherPathTakesMoreThanTheWholeBudget(t
 			mkdirFixture(t, slow)
 			writeAged(t, filepath.Join(slow, "one"), clock.at.Add(-2*time.Hour))
 			ticks := &fakeTicks{}
-			result := walkOf(root, clock, ticks, func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+			result := walkOf(root, clock, ticks, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 				out := measureTree(ctx, dir, name, at)
 				if name != filepath.Base(slow) {
 					return out
 				}
-				newest := ticks.count() - 1
-				clock.advance(ticks.periodOf(newest))
-				if !ticks.offer(t, newest, waitBound(t)) {
-					t.Error("the walk is not waiting on the time of its slow path: nothing took the tick")
+				endShare(t, clock, ticks, ctx)
+				if !ticks.offer(t, 0, waitBound(t)) {
+					t.Error("the walk is not waiting on its budget: nothing took the tick")
 				}
 				<-ctx.Done()
 				out.cut = true
 				return out
 			}).run(context.Background())
 
-			var want []shimwire.LauncherVolumeSize
-			for _, path := range []string{"scratch/tmp", "go/build", "scratch/cache", "scratch/bun",
-				"archive", "go/mod", "lost+found.txt", "uv/cache", "uv/python", "workspaces/cybermonklabs"} {
-				want = append(want, shimwire.LauncherVolumeSize{Path: filepath.Join(root, path), Bytes: 1, BytesOverHour: 1})
-			}
+			want := wholeSizes(root)
 			at := slices.IndexFunc(want[4:], func(size shimwire.LauncherVolumeSize) bool { return size.Path > slow }) + 4
-			want = slices.Insert(want, at, shimwire.LauncherVolumeSize{Path: slow, Bytes: 1, BytesOverHour: 1, Cut: true})
+			want = slices.Insert(want, at, shimwire.LauncherVolumeSize{Path: slow, Bytes: 1, BytesOverHour: 1, Refused: restUncounted, Refusals: 1})
 			if !slices.Equal(result.Sizes, want) {
 				t.Errorf("the walk measured\n%+v\nwant each path whole but the slow one, which is cut short with the bytes it had counted:\n%+v", result.Sizes, want)
 			}
@@ -137,6 +152,102 @@ func TestWhatASweepCanFreeHasItsSizeWhenAnotherPathTakesMoreThanTheWholeBudget(t
 				t.Errorf("the walk is partial (%t) and names %+v as unmeasured, want neither: it reached every path", result.Partial, result.Missing)
 			}
 		})
+	}
+}
+
+func TestAPathGoesOnInTheTimeThatIsLeftWhereItsShareEnded(t *testing.T) {
+	t.Parallel()
+	for _, slow := range []string{"scratch/tmp", "archive"} {
+		t.Run(slow, func(t *testing.T) {
+			t.Parallel()
+			clock := newFakeClock()
+			root := walkTree(t, clock.at.Add(-2*time.Hour))
+			ticks := &fakeTicks{}
+			var order []string
+			result := walkOf(root, clock, ticks, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
+				order = append(order, name)
+				out := measureTree(ctx, dir, name, at)
+				if name == filepath.Base(slow) {
+					endShare(t, clock, ticks, ctx)
+					order = append(order, name+" goes on")
+				}
+				return out
+			}).run(context.Background())
+
+			if want := wholeSizes(root); !slices.Equal(result.Sizes, want) || result.Partial || len(result.Missing) != 0 {
+				t.Errorf("the walk is partial (%t), names %+v as unmeasured and measured\n%+v\nwant each path whole:\n%+v", result.Partial, result.Missing, result.Sizes, want)
+			}
+			if len(order) != 11 || order[10] != filepath.Base(slow)+" goes on" {
+				t.Errorf("the walk measured in the order %q, want each path once and then the rest of %s", order, slow)
+			}
+		})
+	}
+}
+
+func TestMeasuringGoesOnWithTheEntryAfterTheLastOneCounted(t *testing.T) {
+	t.Parallel()
+	const files = 5
+	root := t.TempDir()
+	for at := range files {
+		sizedFile(t, filepath.Join(root, "uv", "cache", strconv.Itoa(at)), 1, time.Now())
+	}
+	held, err := openVolumeDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	over, end := context.WithCancel(context.Background())
+	end()
+	m := &measuring{target: walkTarget{child: "uv", inside: "cache"}, share: over}
+	sizeWalk{root: root, measure: measureTree}.begin(context.Background(), held, m, time.Now())
+	t.Cleanup(m.end)
+
+	rests := 0
+	for _, more := m.next(); more; _, more = m.next() {
+		rests++
+	}
+
+	if rests != files || m.out.size.Bytes != files || m.out.cut {
+		t.Errorf("a path of %d files whose share is always over rested %d times and holds %+v, want a rest before each file and each file counted once", files, rests, m.out)
+	}
+}
+
+func TestAPathThatIsCutShortStaysInTheReportBesideFiftyLargerOnes(t *testing.T) {
+	t.Parallel()
+	var result walkResult
+	cut := shimwire.LauncherVolumeSize{Path: "/legion/cut", Bytes: 1, Refused: restUncounted, Refusals: 1}
+	result.keep(cut)
+	for at := range shimwire.VolumeReportSizes + 5 {
+		result.keep(shimwire.LauncherVolumeSize{Path: "/legion/" + strconv.Itoa(at), Bytes: int64(100 + at)})
+	}
+	if len(result.Sizes) != shimwire.VolumeReportSizes || result.Sizes[0] != cut || result.PartlyOmitted != 0 || result.SizesOmitted != 6 {
+		t.Errorf("the walk keeps %d sizes and leaves %d out, %d of them read in part; the first is %+v, want the one that was cut short", len(result.Sizes), result.SizesOmitted, result.PartlyOmitted, result.Sizes[0])
+	}
+}
+
+func TestAPathASweepCanFreeThatAppearsDuringTheWalkHasItsSize(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	root := walkTree(t, clock.at.Add(-2*time.Hour))
+	build, moved := filepath.Join(root, "go", "build"), filepath.Join(root, "moved")
+	if err := os.Rename(build, moved); err != nil {
+		t.Fatal(err)
+	}
+	result := walkOf(root, clock, &fakeTicks{}, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
+		if name == "tmp" {
+			if err := os.Rename(moved, build); err != nil {
+				t.Error(err)
+			}
+		}
+		return measureTree(ctx, dir, name, at)
+	}).run(context.Background())
+
+	paths := pathsOf(result.Sizes)
+	slices.Sort(paths)
+	want := pathsOf(wholeSizes(root))
+	slices.Sort(want)
+	if !slices.Equal(paths, want) || len(result.Missing) != 0 {
+		t.Errorf("the walk measured %v and names %+v as unmeasured, want the build cache that came back among %v", paths, result.Missing, want)
 	}
 }
 
@@ -163,7 +274,7 @@ func TestEachPathHasAnEqualShareOfTheTimeThatIsLeft(t *testing.T) {
 			clock := newFakeClock()
 			root := walkTree(t, clock.at.Add(-2*time.Hour))
 			ticks := &fakeTicks{}
-			walkOf(root, clock, ticks, func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+			walkOf(root, clock, ticks, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 				if name == "tmp" {
 					clock.advance(tc.spent)
 				}
@@ -247,27 +358,14 @@ func TestAMeasurementThatIsCutKeepsTheBytesItCounted(t *testing.T) {
 	defer cancel()
 	asked := 0
 
-	out := measureTree(askedContext{Context: ctx, asked: func() {
+	out := measureTree(walkTurn{Context: askedContext{Context: ctx, asked: func() {
 		if asked++; asked > counted {
 			cancel()
 		}
-	}}, held, "target", time.Now())
+	}}}, held, "target", time.Now())
 
 	if !out.cut || out.size.Bytes != counted {
 		t.Errorf("the measurement cut after %d of %d files answers %+v, want it cut with their %d bytes", counted, files, out, counted)
-	}
-}
-
-func TestTheLineOfAWalkNamesWhatWasCutShortBesideWhatWasRefused(t *testing.T) {
-	t.Parallel()
-	got := walkShortfall(walkResult{
-		Sizes:        []shimwire.LauncherVolumeSize{{Path: "/legion/a", Cut: true}, {Path: "/legion/b", Refused: "/legion/b/x"}},
-		SizesOmitted: 3, CutOmitted: 2, PartlyOmitted: 1,
-	})
-	want := `the size walk measured 5 sizes, 3 of them cut short when their time was over ("/legion/a", and 2 more), ` +
-		`2 of them only in part, a read under each refused by the kernel or deeper than the walk descends ("/legion/b" at "/legion/b/x", and 1 more)`
-	if got != want {
-		t.Errorf("the walk's line is\n%s\nwant\n%s", got, want)
 	}
 }
 
@@ -367,7 +465,7 @@ func TestTheWalkEndsOnItsBudgetAgainstAWalkerThatBlocks(t *testing.T) {
 	ticks := &fakeTicks{}
 	reached := make(chan struct{})
 	calls := 0
-	measure := func(ctx context.Context, _ *dirHandle, _ string, _ time.Time) measured {
+	measure := func(ctx walkTurn, _ *dirHandle, _ string, _ time.Time) measured {
 		calls++
 		if calls <= 2 {
 			return measured{size: shimwire.LauncherVolumeSize{Bytes: int64(calls)}}
@@ -414,7 +512,7 @@ func TestTheWalkEndsOnItsBudgetAgainstAWalkerThatBlocks(t *testing.T) {
 	want := []shimwire.LauncherVolumeSize{
 		{Path: filepath.Join(root, "scratch", "tmp"), Bytes: 1},
 		{Path: filepath.Join(root, "go", "build"), Bytes: 2},
-		{Path: cache, Bytes: 3, Cut: true},
+		{Path: cache, Bytes: 3, Refused: restUncounted, Refusals: 1},
 	}
 	if !slices.Equal(result.Sizes, want) {
 		t.Errorf("the walk produced %+v, want the first two of its own order whole and the one it was cut in with the bytes it had counted: %+v", result.Sizes, want)
@@ -556,7 +654,7 @@ func TestTheWalksBudgetCutsTheListingOfItsTargets(t *testing.T) {
 			close(spent)
 			return spent, func() {}
 		},
-		measure: func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+		measure: func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 			measurements++
 			return measureTree(ctx, dir, name, at)
 		},
@@ -665,7 +763,7 @@ func TestTheWalkListsEveryBatchOfAChildItIsNotCutIn(t *testing.T) {
 		want = append(want, name)
 	}
 	var got []string
-	result := walkOf(root, clock, &fakeTicks{}, func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+	result := walkOf(root, clock, &fakeTicks{}, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 		got = append(got, name)
 		return measureTree(ctx, dir, name, at)
 	}).run(context.Background())
@@ -729,7 +827,7 @@ func TestTheWalkMeasuresNothingThroughAChildSwappedForARelativeLinkCrossingAnAbs
 
 	swapped := filepath.Join(root, "scratch")
 	swaps := 0
-	measure := func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+	measure := func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 		if swaps == 0 {
 			swaps++
 			if err := os.Rename(swapped, swapped+".moved"); err != nil {
@@ -787,7 +885,7 @@ func TestNoSecondWalkIsMadeInsideTheHour(t *testing.T) {
 	f := newTrimFixture(t, 1)
 	tr := f.trimmer()
 	calls := 0
-	tr.measure = func(_ context.Context, _ *dirHandle, _ string, _ time.Time) measured {
+	tr.measure = func(_ walkTurn, _ *dirHandle, _ string, _ time.Time) measured {
 		calls++
 		return measured{size: shimwire.LauncherVolumeSize{Bytes: int64(calls)}}
 	}
@@ -828,7 +926,7 @@ func TestAWalkAnHourOldIsMadeAgainAndOneASecondYoungerIsNot(t *testing.T) {
 	f := newTrimFixture(t, 1)
 	tr := f.trimmer()
 	calls := 0
-	tr.measure = func(_ context.Context, _ *dirHandle, _ string, _ time.Time) measured {
+	tr.measure = func(_ walkTurn, _ *dirHandle, _ string, _ time.Time) measured {
 		calls++
 		return measured{size: shimwire.LauncherVolumeSize{Bytes: int64(calls)}}
 	}
@@ -940,7 +1038,7 @@ func TestAWalkThatWasCutSaysSoWithWhatItDidNotReach(t *testing.T) {
 	f := newTrimFixture(t, 1)
 	tr := f.trimmer()
 	calls := 0
-	tr.measure = func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+	tr.measure = func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 		calls++
 		if calls > 2 {
 			return f.endWalk(ctx)
@@ -950,7 +1048,7 @@ func TestAWalkThatWasCutSaysSoWithWhatItDidNotReach(t *testing.T) {
 
 	report := tr.report(context.Background(), sweepOutcome{reason: "the sweep this walk's report goes with"})
 
-	if !report.SizesPartial || len(report.Sizes) != 3 || !report.Sizes[2].Cut || len(report.SizesMissing) == 0 {
+	if !report.SizesPartial || len(report.Sizes) != 3 || report.Sizes[2].Refused != restUncounted || len(report.SizesMissing) == 0 {
 		t.Fatalf("the report of a walk cut at its third target is partial %t with sizes %+v and %q unmeasured, want partial, the two it measured, the third cut short and the rest named",
 			report.SizesPartial, report.Sizes, report.SizesMissing)
 	}
@@ -959,13 +1057,10 @@ func TestAWalkThatWasCutSaysSoWithWhatItDidNotReach(t *testing.T) {
 		t.Fatalf("the trimmer wrote %d lines of the walk, want one: %q", len(lines), f.linesWritten())
 	}
 	for _, want := range []string{"was cut by its budget or the container's stop before it reached every target",
-		"measured 3 sizes, 1 of them cut short when their time was over (" + strconv.Quote(report.Sizes[2].Path) + "), and left", fmt.Sprintf("left %d unmeasured", len(report.SizesMissing)), strconv.Quote(report.SizesMissing[0].Path)} {
+		"measured 3 sizes, 1 of them only in part", strconv.Quote(report.Sizes[2].Path) + " at " + strconv.Quote(restUncounted) + "), and left", fmt.Sprintf("left %d unmeasured", len(report.SizesMissing)), strconv.Quote(report.SizesMissing[0].Path)} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("the walk's line does not say %q: %s", want, lines[0])
 		}
-	}
-	if strings.Contains(lines[0], "only in part") {
-		t.Errorf("the walk's line says a directory was read in part, and no read was refused: %s", lines[0])
 	}
 }
 
@@ -1110,12 +1205,12 @@ func TestTheSizeWalkHoldsABatchOfALevelsNamesAndNotAllOfThem(t *testing.T) {
 	}
 	before := live()
 	asked, peak := 0, before
-	ctx := askedContext{Context: context.Background(), asked: func() {
+	ctx := walkTurn{Context: askedContext{Context: context.Background(), asked: func() {
 		asked++
 		if asked%sample == 0 {
 			peak = max(peak, live())
 		}
-	}}
+	}}}
 	out := measureTree(ctx, held, "target", time.Now())
 	if out.unread != "" || out.refused != 0 || out.cut || out.size.Bytes != names {
 		t.Fatalf("the walk read %+v, want the %d bytes of the %d files whole", out, names, names)
