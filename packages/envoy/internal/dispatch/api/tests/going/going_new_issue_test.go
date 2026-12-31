@@ -397,7 +397,7 @@ func TestAFilingRunApprovesAtOnceOnlyItsFirstPlainNewIssueAndEveryOtherPlanWaits
 		{"another change beside the new issue", []agentwire.PlanChange{fileIssueCall(t, wanted), apitest.GoingClose(t, other)}},
 		{"two new issues", []agentwire.PlanChange{fileIssueCall(t, wanted), fileIssueCall(t, second)}},
 		{"a new issue with labels of the agent's own", []agentwire.PlanChange{fileIssueCall(t, map[string]any{"title": newIssueTitle, "project": apitest.CommandWitnessProject, "labels": []string{"urgent"}})}},
-		{"a new issue that needs another change", []agentwire.PlanChange{needed}},
+		{"a new issue that needs another change", []agentwire.PlanChange{apitest.GoingClose(t, other), needed}},
 	} {
 		waits(tc.name, lease(filing(newIssueWords+", "+tc.name)), agentwire.PlanProposal{Summary: "File one issue", Changes: tc.changes, Filed: true})
 	}
