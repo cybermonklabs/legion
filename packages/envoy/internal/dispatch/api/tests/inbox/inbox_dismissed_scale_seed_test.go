@@ -24,6 +24,9 @@ func seedDismissedScale(t *testing.T, name string, replies, agents int) *apitest
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("seed a private project the reader cannot see: %d rows, error %v", tag.RowsAffected(), err)
 	}
+	apitest.SeedExec(t, database, "the session's project", `insert into session_projects (session_id, project_key) values ($1, 'SCALE') on conflict do nothing`, apitest.DismissedScaleSession)
+	apitest.SeedExec(t, database, "the session's person", `insert into session_owners (session_id, login) values ($1, 'carol') on conflict do nothing`, apitest.DismissedScaleSession)
+	apitest.SeedExec(t, database, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
 	shape := &apitest.DismissedScaleShape{
 		Name: name, Handler: handler, Database: database, Trace: trace, Issue: issue.Key,
 		DismissedReplies: replies, DismissedAgents: agents,
