@@ -549,6 +549,21 @@ export const NAMED_CASES: readonly NamedCase[] = [
   },
   {
     group: "failed read, target",
+    name: "the first page fails, its Retry fails too, and the next Details, which starts at one page, reads no more than its own window",
+    prefix: [
+      "open",
+      "fail page@0",
+      "retry",
+      "fail page@0",
+      "unmount",
+      "mount",
+      "open",
+      "answer page@0",
+    ],
+    setup: setupNamed("Details, 53 rows, window 40, pages evicted"),
+  },
+  {
+    group: "failed read, target",
     name: "the Retry of a failed press reads the pages that left the cache, an edit replaces its second page's read, and that read fails",
     prefix: [
       "press",

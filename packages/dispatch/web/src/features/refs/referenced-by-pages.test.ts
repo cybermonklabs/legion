@@ -132,6 +132,29 @@ test("the owner takes a page read that fails while the Retry of a refresh's fail
   expect(list.state()).toMatchObject({ failed: { window: 20 }, pressing: false, window: 20 });
 });
 
+test("a list that closes beside another one whose page read failed sends no read, and the Retry of the list that stays open reads that page", async () => {
+  const reads = stubReads();
+  const page = reads.hold(20);
+  const client = observed("details", reads);
+  const read = referencedByRead(client, REFERENCE, "details");
+  const list = read.list({ rows: 40 });
+  stops.push(list.open());
+  const close = read.list(referencedByWindow()).open();
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
+  page.reject(new Error("the pages are down"));
+  await waitFor(() => expect(list.state().failed).toEqual({ again: undefined, window: 40 }));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+
+  close();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(reads.offsets()).toEqual([0, 20]);
+  expect(list.state().failed).toEqual({ again: undefined, window: 40 });
+
+  expect(await list.retry()).toBe(true);
+  expect(reads.offsets()).toEqual([0, 20, 20]);
+  expect(list.state()).toMatchObject({ failed: undefined, window: 40 });
+});
+
 test("a list that Details opens again over the same window while its press is out draws the window that press widens", async () => {
   const reads = stubReads();
   const client = observed("details", reads);
