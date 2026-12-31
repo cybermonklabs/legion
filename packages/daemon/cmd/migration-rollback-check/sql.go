@@ -757,12 +757,46 @@ func classifyStatement(node *pgquery.Node) (migration, error) {
 	if index := node.GetIndexStmt(); index != nil {
 		return classifyIndex(index)
 	}
+	// The daemon's store sets no search_path, so its sessions use PostgreSQL's default, "$user",
+	// public, and a deployment's connection string can put other schemas before public. A schema
+	// there that has a relation or type a new migration creates hides a relation or type of public
+	// that the previous release names without a schema. The check cannot know the role or the
+	// connection string, so each CREATE SCHEMA refuses, and so does each CREATE TABLE, VIEW or TYPE
+	// that names a schema other than public or pg_temp, which only the migration's own session
+	// searches. Each refusal has a finding that a record can accept after an audit. Its other
+	// findings stay.
 	changes, known := classifyDDL(node)
 	result := migration{changes: changes}
+	if node.GetCreateSchemaStmt() != nil {
+		return result, errors.New("creates a schema, which can come before public on the search path \"$user\", public and take a name that the previous release writes without a schema")
+	}
+	if schema, name := createdIn(node); schema != "" && schema != "public" && schema != "pg_temp" {
+		return result, fmt.Errorf("creates %s.%s in a schema other than public, which can come before public on the search path \"$user\", public and take a name that the previous release writes without a schema", schema, name)
+	}
 	if !known {
 		return result, errors.New("cannot classify migration statement")
 	}
 	return result, nil
+}
+
+// createdIn returns the schema and the name of the relation or type that a CREATE TABLE, CREATE
+// VIEW or CREATE TYPE creates, where the statement names a schema. A quoted name that holds a dot
+// names no schema.
+func createdIn(node *pgquery.Node) (schema, name string) {
+	switch typed := node.GetNode().(type) {
+	case *pgquery.Node_CreateStmt:
+		return typed.CreateStmt.GetRelation().GetSchemaname(), typed.CreateStmt.GetRelation().GetRelname()
+	case *pgquery.Node_ViewStmt:
+		return typed.ViewStmt.GetView().GetSchemaname(), typed.ViewStmt.GetView().GetRelname()
+	case *pgquery.Node_CompositeTypeStmt:
+		return typed.CompositeTypeStmt.GetTypevar().GetSchemaname(), typed.CompositeTypeStmt.GetTypevar().GetRelname()
+	case *pgquery.Node_CreateEnumStmt:
+		names := typed.CreateEnumStmt.GetTypeName()
+		if len(names) >= 2 {
+			return names[len(names)-2].GetString_().GetSval(), names[len(names)-1].GetString_().GetSval()
+		}
+	}
+	return "", ""
 }
 
 func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
@@ -818,8 +852,6 @@ func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
 		return classifyCreatedTable(typed.CreateStmt)
 	case *pgquery.Node_ViewStmt:
 		return nil, !typed.ViewStmt.GetReplace()
-	case *pgquery.Node_CreateSchemaStmt:
-		return nil, len(typed.CreateSchemaStmt.GetSchemaElts()) == 0
 	case *pgquery.Node_CreateEnumStmt, *pgquery.Node_CompositeTypeStmt, *pgquery.Node_CommentStmt:
 		return nil, true
 	}

@@ -154,6 +154,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The check compares the selected source with the previous published `legion-v*` release and refuses an image built without that release's history.
   A manual run whose source lacks that release names the newest published release that the source contains in `rollback_target`; the check then compares with that one alone.
   Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
+  It refuses each `CREATE SCHEMA`, and each `CREATE TABLE`, `CREATE VIEW` or `CREATE TYPE` that names a schema other than `public` or `pg_temp`.
+  The daemon's sessions use PostgreSQL's default search path, `"$user", public`, so a schema named for the role the daemon connects as comes before `public`, also when it already exists, and a table, view or type in it takes the name of one that the previous build uses without a schema.
+  A record's audit of such a statement checks that the schema cannot come before `public` on a daemon's search path, or that nothing in it takes such a name.
   It reports the migration and affected object, earlier query, or unsupported statement.
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.
   It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
