@@ -174,6 +174,12 @@ func Wait(ctx context.Context, wait func() error) error {
 	return err
 }
 
+// Outside is ctx for work that goes on after the calling run has returned: Wait gives back no place
+// for it and takes none.
+func Outside(ctx context.Context) context.Context {
+	return context.WithValue(ctx, activeRunKey{}, (*activeRun)(nil))
+}
+
 func (q *Queue[K, W]) run(ctx context.Context, key K) {
 	q.mu.Lock()
 	held := q.entries[key]

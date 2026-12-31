@@ -296,6 +296,18 @@ func keptClosedEditSource(t *testing.T, service *Service, artifactID string) *mo
 	return &kept
 }
 
+func TestAStoppedSettlementOfAClosedIssueKeepsTheKeptEditor(t *testing.T) {
+	t.Parallel()
+	service, artifactID, alice := settleEditWhileClosed(t)
+	_, limit := service.limitSettlement(t.Context())
+	defer limit.close()
+	st := &settlement{service: service, parent: t.Context(), room: artifactID, state: service.room(artifactID), limit: limit}
+	st.noteStop(errors.New("test: the settlement was stopped"))
+	if owed, named, err := readOwedSettlement(t.Context(), service.store.Pool, artifactID); err != nil || !owed || named == nil || !named.SameAs(alice) {
+		t.Fatalf("after the stop the document owes %t naming %+v (%v), want it owed naming alice", owed, named, err)
+	}
+}
+
 func TestAReopenForgetsTheKeptEditorOfADocumentThatOwesNothing(t *testing.T) {
 	t.Parallel()
 	service, artifactID, _ := settleEditWhileClosed(t)

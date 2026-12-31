@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -202,6 +203,31 @@ func TestACloseForADeleteClosesTheRoomOfADocumentStillDeleted(t *testing.T) {
 			}
 			awaitServerClose(t, connection, "the browser of the deleted document's room")
 		})
+	}
+}
+
+func TestTheCloseOfADeletedDocumentsRoomWaitsForItsTurnWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service, server := newTestServiceInstance(t, database)
+	artifactID := documentOfIssue(t, database, service, 1)
+	connection := admitSocket(t, server.URL, artifactID, "the browser that holds the room when the delete commits")
+	markDocumentDeleted(t, database, "DOC-1", artifactID)
+	var closes atomic.Int64
+	counted := service.srv.afterClose
+	service.srv.afterClose = func(room string) {
+		closes.Add(1)
+		counted(room)
+	}
+	storetest.RequireWaitWithoutConnection(t, database, store.IssueOwner("DOC-1"), "the close of the room", func(ctx context.Context) error {
+		return service.CloseDeletedRoom(poolguard.WithTransactionTracking(ctx), artifactID)
+	})
+	awaitServerClose(t, connection, "the browser of the deleted document's room")
+	if service.srv.GetDoc(artifactID) != nil {
+		t.Errorf("the room of %s is resident after its close", artifactID)
+	}
+	if closed := closes.Load(); closed != 1 {
+		t.Errorf("the room closed %d times, want once", closed)
 	}
 }
 

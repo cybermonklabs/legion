@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A document that people edit without a pause now gets a stored version about once a minute. Before, Dispatch stored one only after a pause in the edits. At most four documents of a process are settled at one time. A settlement that waits for a busy issue holds no database connection, and lets comments and other writes go first for 10 s. One that takes too long before it changes the document stops, leaves the document open and runs again about a minute later with more time. After three stops in a row, an error in the log names the document. The close of a deleted document's editor waits without a connection too, in its place among the writes. The series `envoy_dispatch_background_*` count settlements under the step `settlement`.
+time: 2026-12-29T09:15:00Z
+custom:
+  Issue: INFRA-7423

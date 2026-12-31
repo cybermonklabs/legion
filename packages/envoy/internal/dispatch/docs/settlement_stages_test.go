@@ -22,11 +22,7 @@ func stageSettlement(t *testing.T, service *Service, artifactID string) *settlem
 	state.mu.Lock()
 	generation := state.roomGeneration
 	state.mu.Unlock()
-	settle := &settlement{service: service, room: artifactID, state: state, generation: generation}
-	settle.stoppedShort = func(err error) settleOutcome {
-		return settleOutcome{next: settleRetry, err: err, generation: settle.generation}
-	}
-	return settle
+	return &settlement{service: service, room: artifactID, state: state, generation: generation}
 }
 
 func openStageTransaction(t *testing.T, settle *settlement, parent context.Context) context.Context {
