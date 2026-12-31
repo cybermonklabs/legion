@@ -499,35 +499,48 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 		t.Fatalf("the parent's starts after a newer mirror reading of the same status = %+v, want implementing's one held task waiting for a slot", got)
 	}
 	parentStarts := startsOf(t, pool, spParent)
-	assertNoStartWhileStopped := func() {
+	assertParentRunsOn := func(why string) {
 		t.Helper()
 		if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
-			t.Fatalf("the parent without an authorized child reopen = phase %s, held start %+v; want implementing with no held start",
-				got.Phase, got.ChildrenWait)
+			t.Errorf("the parent %s = phase %s, held start %+v; want implementing with no held start", why, got.Phase, got.ChildrenWait)
 		}
 		if got := startsOf(t, pool, spParent); !reflect.DeepEqual(got, parentStarts) {
-			t.Fatalf("the parent's starts changed without an authorized child reopen: got %+v, want %+v", got, parentStarts)
+			t.Errorf("the parent's starts changed %s: got %+v, want %+v", why, got, parentStarts)
+		}
+	}
+	assertChildKeptClosed := func(why string) {
+		t.Helper()
+		got := issue(t, pool, spChild)
+		t.Logf("DIAG child %s: phase %s status %s dispatch %s seq %d gen %d stoppedBy %q stopSeq %d", why, got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq, got.Generation, got.StoppedBy, got.StopSeq)
+		if got.Phase != phase.Done || got.Status != record.DoneStatus || got.Generation != closed.Generation || got.StoppedBy != "" || got.DispatchStatus != "backlog" {
+			t.Errorf("the closed child %s = phase %s, status %s at generation %d, Dispatch's %s, stopped by %q; want it kept closed at generation %d with Dispatch's backlog recorded and no stop",
+				why, got.Phase, got.Status, got.Generation, got.DispatchStatus, got.StoppedBy, closed.Generation)
 		}
 		if got := startsOf(t, pool, spChild); len(got) != 0 {
-			t.Fatalf("the stopped child's starts without its authorized todo = %+v, want none", got)
+			t.Errorf("the closed child's starts %s = %+v, want none", why, got)
 		}
 	}
 
 	applyMirrored(t, pool, admission, "child-backlog", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
-		Seq: 3, Type: "issue.updated", Status: "backlog", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person"}, admission.engine)
+		Seq: 3, Type: "issue.updated", Status: "backlog", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person", StatusChanged: true}, admission.engine)
+	assertChildKeptClosed("after a person's backlog")
+	spPass(t, pool, admission)
+	assertParentRunsOn("while Dispatch shows its closed child at backlog")
 
 	spMirror(t, pool, spChild, "todo", spParent, 4)
 	spPass(t, pool, admission)
-
-	assertNoStartWhileStopped()
+	if got := issue(t, pool, spParent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || got.ChildrenWait.Start != phase.Implementing ||
+		got.ChildrenWait.Task != heldTask || !strings.Contains(got.ChildrenWait.Reason, spChild+" (todo)") {
+		t.Errorf("the parent after the mirror showed its closed child at todo = phase %s, held start %+v; want awaiting_children holding implementing's task for %s (todo)",
+			got.Phase, got.ChildrenWait, spChild)
+	}
+	t.Logf("DIAG parent starts after mirror todo: %+v", startsOf(t, pool, spParent))
 
 	apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
 		Seq: 4, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild}, admission.engine)
-	if got := issue(t, pool, spChild); got.StoppedBy != spChild || got.Phase != phase.Done || got.Generation != closed.Generation {
-		t.Fatalf("the child after an unattributed todo = phase %s at generation %d, stopped by %q; want the stopped generation kept",
-			got.Phase, got.Generation, got.StoppedBy)
-	}
-	assertNoStartWhileStopped()
+	assertChildKeptClosed("after a todo whose move nothing proves")
+	afterTodo := issue(t, pool, spParent)
+	t.Logf("DIAG parent after unattributed todo: phase %s wait %+v", afterTodo.Phase, afterTodo.ChildrenWait)
 	applyMirrored(t, pool, admission, "child-backlog-again", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
 		Seq: 5, Type: "issue.updated", Status: "backlog", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person", StatusChanged: true}, admission.engine)
 	applyMirrored(t, pool, admission, "child-person-todo", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",

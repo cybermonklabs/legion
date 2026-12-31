@@ -908,12 +908,22 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 		})
 		rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
 		rig.takeMerge(ownerChild, 42)
-		rig.write(ownerChild, record.DoneStatus, "")
+		rig.moveBy(ownerChild, record.DoneStatus, false, "person")
 		if got, check := issue(t, rig.pool, ownerChild), rig.check(ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || check == nil || !check.Open() {
 			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
 		}
+		closedRows := effects(t, rig.pool)
+		t.Logf("DIAG session %q: rows after the done: %#v", session, closedRows)
 		before := effects(t, rig.pool)
-		rig.write(ownerChild, "backlog", session)
+		recorded := issue(t, rig.pool, ownerChild)
+		park := intake.DispatchIssue{Key: ownerChild, ResolvedRepo: recorded.Repo, Seq: rig.nextSeq(ownerChild), Type: "issue.updated", Status: "backlog",
+			Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent), HandedOver: recorded.HandedOver, StatusChanged: true}
+		if session == "" {
+			park.PersonActor = "smoke"
+		} else {
+			park.ActorSession = session
+		}
+		rig.applyEvent(fmt.Sprintf("%s-%d-backlog-by-%q", ownerChild, park.Seq, session), park)
 		rows := effects(t, rig.pool)
 		check := rig.check(ownerChild)
 		lookID := check.LookID
@@ -924,15 +934,18 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 				rows[i].payload = start
 			}
 		}
-		return outcome{child: withoutMovement(issue(t, rig.pool, ownerChild)), check: check, rows: rows}, rows[len(before):]
+		got := issue(t, rig.pool, ownerChild)
+		t.Logf("DIAG session %q: child after park: phase %s status %s dispatch %s seq %d stoppedBy %q; check %+v", session, got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq, got.StoppedBy, check)
+		t.Logf("DIAG session %q: rows the park added: %#v", session, rows[len(before):])
+		return outcome{child: withoutMovement(got), check: check, rows: rows}, rows[len(before):]
 	}
 	person, added := move("")
 	if ended := rolesOf(rowsFor(added, ownerChild), "end_session"); !slices.Contains(ended, claim.RoleImplementer) || slices.Contains(ended, claim.RoleTester) ||
 		len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 0 {
-		t.Fatalf("the rows a person's backlog on %s added = %#v, want the implementer's session ended, the tester's claim kept for its running check and no "+
+		t.Errorf("the rows a person's backlog on %s added = %#v, want the implementer's session ended, the tester's claim kept for its running check and no "+
 			"release of the pod: the comparison would be of two writes that did nothing", ownerChild, added)
 	}
 	if owner, _ := move(rootArchitect); !reflect.DeepEqual(owner, person) {
-		t.Fatalf("the owning architect's backlog on %s, which a person closed after its merge before its checks closed it, left %+v, want what a person's left, %+v", ownerChild, owner, person)
+		t.Errorf("the owning architect's backlog on %s, which a person closed after its merge before its checks closed it, left %+v, want what a person's left, %+v", ownerChild, owner, person)
 	}
 }
