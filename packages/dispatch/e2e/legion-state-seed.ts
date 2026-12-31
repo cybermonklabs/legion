@@ -65,7 +65,13 @@ export async function seedLegionState(key: string, legion: LegionStateSeed): Pro
          FROM found
          FULL JOIN newest ON newest.issue_key = found.issue_key AND newest.field = found.field
         WHERE coalesce(newest.value, 'null'::jsonb) IS DISTINCT FROM coalesce(found.value, 'null'::jsonb)
-       RETURNING 1
+       RETURNING project, issue_key, field, value, observed_at
+     ), projected AS (
+       INSERT INTO legion_current AS kept (project, issue_key, field, value, observed_at, changed_at)
+       SELECT project, issue_key, field, value, observed_at, observed_at FROM written
+       ON CONFLICT (project, issue_key, field) DO UPDATE
+         SET value = excluded.value, observed_at = excluded.observed_at, changed_at = excluded.changed_at
+       WHERE excluded.observed_at > kept.observed_at
      )
      INSERT INTO legion_reads (project, read_at, ok, error, bytes)
      VALUES (${projectLiteral}, now() + ${READ_AHEAD}, ${read.ok}, ${

@@ -121,6 +121,7 @@ func ChangeLogTurns(t testing.TB, database *store.Store) []ChangeLogTurn {
 		from pg_locks lock join pg_stat_activity session using (pid)
 		where lock.locktype = 'advisory' and lock.classid = 6900 and lock.objid = 0 and not lock.granted
 			and lock.database = (select oid from pg_database where datname = current_database())
+			and session.xact_start is not null
 		order by lock.pid`)
 	if err != nil {
 		t.Fatalf("read who waits for the change log's lock: %v", err)
