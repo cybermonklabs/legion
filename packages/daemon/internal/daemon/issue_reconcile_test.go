@@ -74,10 +74,10 @@ func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Iss
 	if at < 0 {
 		return dispatch.Issue{}, &dispatch.Error{Status: 404, Code: "NOT_FOUND", Message: "no issue " + key}
 	}
-	summary := d.listed[at]
-	return dispatch.Issue{Key: summary.Key, Project: "CAPTURE", Title: summary.Title, Status: summary.Status, Parent: summary.Parent, Rank: summary.Rank,
-		Labels: summary.Labels, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq, ResolvedRepo: summary.ResolvedRepo,
-		Links: slices.Clone(d.links[key]), LinksKnown: true}, nil
+	// Dispatch's row carries each field of the listing's summary (dispatch's issueResponse), and its links.
+	issue := d.listed[at].Issue()
+	issue.Project, issue.Links, issue.LinksKnown = "CAPTURE", slices.Clone(d.links[key]), true
+	return issue, nil
 }
 
 func (d *droppingDispatch) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
