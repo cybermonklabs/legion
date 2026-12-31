@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -92,6 +93,40 @@ func TestARefusedEvictionKeepsTheRoundAndEachRetryNamesTheOriginalPod(t *testing
 		t.Fatalf("the round ended after %d evictions, the same as the %d refused ones, want it to end only on an accepted one", len(accepted), len(refused))
 	}
 	wantEvictedOriginal(t, accepted, rig.tokens[role])
+}
+
+// The holds of a planned replacement do not delay a Backlog stop. The round's pod is held by the
+// implementer's turn and by the tester's background work, and a Backlog stop of the implementer still
+// cuts its turn and ends its process at once. The stop is no eviction: the held pod stays.
+func TestABacklogStopEndsAnAgentAtOnceWhileTheRoundsHoldsKeepItsPod(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t,
+		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateWorking, session: true, inPod: true, contract: api.DaemonAPIVersion()},
+		readyWorker(claim.RoleTester))
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+	rig.awaitRound(claim.RoleTester, podUpdateRound)
+	rig.reportsBackgroundWork(claim.RoleTester, "subagent")
+	rig.sweepSettled()
+	if calls := rig.replacements(); len(calls) != 0 {
+		t.Fatalf("the pod was replaced %d times while a turn and background work held it", len(calls))
+	}
+	stops := len(rig.rt.CallsOf("Stop"))
+
+	token := rig.tokens[claim.RoleImplementer]
+	stop := mustOutboxRow(t, podUpdateIssue, record.SuperviseRequest{Op: "end_session", Tree: podUpdateIssue, Role: claim.RoleImplementer, Claim: token,
+		Generation: 1, CutsTurn: true, Reason: podUpdateIssue + " moved to Backlog"}, time.Now())
+	if err := rig.lane.execute(rig.ctx, stop); err != nil {
+		t.Fatalf("the Backlog stop of the implementer in a held round = %v, want it to end the implementer at once", err)
+	}
+	ended := rig.awaitClaim(claim.RoleImplementer, "the Backlog stop to end it in its turn", func(c supervise.Claim) bool { return c.State == supervise.StateQueued })
+	if !ended.EndedWork.Turn || len(rig.rt.CallsOf("Stop")) != stops+1 {
+		t.Fatalf("the implementer after the Backlog stop has ended work %+v and %d new stops, want its turn cut and one stop", ended.EndedWork, len(rig.rt.CallsOf("Stop"))-stops)
+	}
+	if calls := rig.replacements(); len(calls) != 0 {
+		t.Fatalf("the Backlog stop evicted the pod %d times, want the tester's background work to keep it", len(calls))
+	}
 }
 
 func wantEvictedOriginal(t *testing.T, calls []fake.Call, token claim.Token) {
