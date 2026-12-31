@@ -150,7 +150,7 @@ func (m *Machine) repairFailed(method string, err error) {
 }
 
 func (m *Machine) armPauseOwedRetry() {
-	if m.owedWrite == nil || m.pauseOwed == 0 {
+	if !m.pauseRetryOwed() {
 		return
 	}
 	if a, armed := m.timers[TimerPause]; armed {
@@ -159,6 +159,13 @@ func (m *Machine) armPauseOwedRetry() {
 		}
 	}
 	m.arm(TimerPause, m.deps.Timeouts.Probe, "")
+}
+
+func (m *Machine) pauseRetryOwed() bool {
+	if m.owedWrite != nil && m.pauseOwed != 0 {
+		return true
+	}
+	return m.cutShortEnd != nil && m.endCutStartShort(*m.cutShortEnd)
 }
 
 func (m *Machine) dropOwedWrite(method string, err error) {
