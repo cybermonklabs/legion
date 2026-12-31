@@ -668,6 +668,13 @@ func TestARunIsVoidForWhatTheCheckNames(t *testing.T) {
 				d.samples[i].MachineCPU *= 1.1
 			}
 		}, false, "outside the run used"},
+		{"work outside a trial on a shared machine", func(d *overloadData) {
+			quiet(d)
+			d.shared = true
+			for i := range d.samples {
+				d.samples[i].MachineCPU *= 1.1
+			}
+		}, false, ""},
 		{"writes outside the run", func(d *overloadData) {
 			quiet(d)
 			for i := range d.samples {

@@ -24,7 +24,8 @@
 #   OVERLOAD_CPUS          CPUs of each part (default "server=9 worker=4 postgres=32 generator=16 address=4 proxy=4 rest=4")
 #   OVERLOAD_MEMORY_GIB    memory limit of each server (default 24)
 #   OVERLOAD_WORKER_MEMORY_GIB  memory limit of the worker (default 47)
-#   OVERLOAD_MINUTE_SCALE  1 for the check's own lengths; a trial may shorten each to one minute (default 1)
+#   OVERLOAD_MINUTE_SCALE  1 for the check's own lengths; a trial may shorten each to one minute (default 1).
+#                          A trial may share its machine: work outside it is then told and voids no run
 #   OVERLOAD_WARMUP        the load before each run that does not count (default 5m)
 #   OVERLOAD_FIRST_RATE    the search's first rate (default 4)
 #   OVERLOAD_PG_MEMORY     directory in memory that holds Postgres's data and log (default /dev/shm/overload-pg)
@@ -136,7 +137,18 @@ start_parts() {
   if [ -f "$OV/secrets/introspections.json" ]; then
     background broker "${CPU_LIST[rest]}" "$OV/broker.log" "$LOADGEN" stub-broker -listen "127.0.0.1:$(port envoy_proxy)" -token-file "$OV/secrets/broker-account-token" \
       -introspections "$OV/secrets/introspections.json" -no-record "made-up rows of the overload check" -latency 5ms
+    wait_port "$(port envoy_proxy)" broker
   fi
+  wait_port "$(port proxy)" proxy
+}
+wait_port() {
+  local i
+  for i in $(seq 1 300); do
+    ! (: <"/dev/tcp/127.0.0.1/$1") 2>/dev/null || return 0
+    sleep 0.1
+  done
+  tail -n 5 "$OV/$2.log" >&2
+  die "the $2 did not listen on port $1 within 30 s"
 }
 
 # The servers' environment is the one that stack.sh gives Dispatch, with ports and CPUs of their own.
@@ -396,7 +408,7 @@ pool_waits() {
 }
 
 cmd_run() {
-  local name=$1 rate=$2 steps=$3 dir build rc=0 worker_from warmup=${RUN_WARMUP:-$WARMUP}
+  local name=$1 rate=$2 steps=$3 dir build rc=0 worker_from shared="" warmup=${RUN_WARMUP:-$WARMUP}
   shift 3
   build=$(state .installed) || die "no build is installed"
   dir=$RUNS/$name
@@ -420,7 +432,9 @@ cmd_run() {
   read_metrics "$dir" after
   tail -c "+$((worker_from + 1))" "$OV/servers-$build/worker.log" | grep -aoE '"(message|msg)": ?"[^"]*"|msg="[^"]*"' | sed -E 's/^[^"]*"(message|msg)": ?"|^msg="//; s/"$//' | sort | uniq -c | sort -rn | head -n 25 >"$dir/worker-work.txt" || true
   pool_waits "$dir" >"$dir/pool-waits.txt"
-  taskset -c "${CPU_LIST[generator]}" "$LOADGEN" overload-judge -run "$dir" -pods-events "$OV/pods-events.jsonl" -samples "$OV/samples.jsonl" \
+  [ "$SCALE" = 1 ] || shared=-shared-machine
+  # shellcheck disable=SC2086 # empty, or one flag
+  taskset -c "${CPU_LIST[generator]}" "$LOADGEN" overload-judge $shared -run "$dir" -pods-events "$OV/pods-events.jsonl" -samples "$OV/samples.jsonl" \
     -logs "$OV/servers-$build/server-0.log,$OV/servers-$build/server-1.log" -left-out "@$OV/left-out.txt" -failures-alone "$(state '.failures_alone // ""' || true)" \
     -cpus "server=$((2 * CPU_COUNT[server])),worker=${CPU_COUNT[worker]},postgres=${CPU_COUNT[postgres]},generator=${CPU_COUNT[generator]},address=${CPU_COUNT[address]},proxy=${CPU_COUNT[proxy]},rest=${CPU_COUNT[rest]}" \
     >"$dir/judge.log" 2>&1 || rc=$?

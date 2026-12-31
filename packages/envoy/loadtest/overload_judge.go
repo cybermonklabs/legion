@@ -101,6 +101,7 @@ type overloadData struct {
 	unnamed  []mixLeftOut
 	perDay   float64
 	failOnly map[string]bool
+	shared   bool
 }
 
 type tryKey struct {
@@ -872,6 +873,9 @@ func (d *overloadData) void(minutes []overloadMinute, cpus map[string]float64, f
 				out = append(out, fmt.Sprintf("%s: the %s used %.1f of its %g CPUs", at, part, used, given))
 			}
 		}
+		if d.shared {
+			continue
+		}
 		if own > 0 && m.OutsideCPU > overloadOutsideCPU*own {
 			out = append(out, fmt.Sprintf("%s: work outside the run used %.1f CPUs", at, m.OutsideCPU))
 		}
@@ -998,6 +1002,9 @@ func (d *overloadData) verdict(cpus map[string]float64) overloadVerdict {
 	if unread > 0 {
 		out.NotRead = append(out.NotRead, fmt.Sprintf("%d readings of Postgres's sessions failed, so the sessions in use are those of the others", unread))
 	}
+	if d.shared {
+		out.NotRead = append(out.NotRead, "a trial on a shared machine: work outside the run voids nothing here")
+	}
 	if len(cpus) == 0 {
 		out.NotRead = append(out.NotRead, "without -cpus nothing says whether the generator, the address, the proxy or work outside the run was too busy")
 	}
@@ -1100,6 +1107,7 @@ func runOverloadJudge(args []string) error {
 	logs := fs.String("logs", "", "the servers' logs, comma-separated, in the order of the pods (required)")
 	leftOut := fs.String("left-out", "", "entries of the mix named before the first run, as <METHOD> <route>, separated by commas, or @<file> with one on each line: no line counts them")
 	failOnly := fs.String("failures-alone", "", "families that the base misses at the lowest step, as <family> <read|write> or search, separated by commas: judged on failures alone")
+	shared := fs.Bool("shared-machine", false, "for a trial: work outside the run voids nothing")
 	cpuText := fs.String("cpus", "", "the CPUs given to each part, generator=16,address=4,proxy=4,...: above 80 % of them in a minute the run is void")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
@@ -1123,6 +1131,7 @@ func runOverloadJudge(args []string) error {
 	if err != nil {
 		return err
 	}
+	d.shared = *shared
 	if len(d.steps) == 0 || len(d.tries) == 0 {
 		return fmt.Errorf("%s holds no step or no try", p.run)
 	}
