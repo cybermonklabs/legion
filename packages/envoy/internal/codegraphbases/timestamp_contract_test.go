@@ -217,6 +217,71 @@ func TestIndexGoldenPublishedAtSchema(t *testing.T) {
 	}
 }
 
+func TestIndexSchemaTypesRetiredPublicationIdentity(t *testing.T) {
+	body, err := os.ReadFile(filepath.Join("testdata", "index.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document any
+	if err := json.Unmarshal(body, &document); err != nil {
+		t.Fatal(err)
+	}
+	const location = "https://example.test/index.schema.json"
+	compiler := jsonschema.NewCompiler()
+	compiler.AssertFormat()
+	if err := compiler.AddResource(location, document); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := compiler.Compile(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden := readObjectGolden(t, "index")
+	for _, tc := range []struct {
+		name   string
+		member string
+		value  any
+		valid  bool
+	}{
+		{name: "legacy", valid: true},
+		{name: "run", member: "run", value: "d63667f7-34fb-4249-a705-23ca11d93397", valid: true},
+		{name: "commit", member: "commit", value: "0123456789abcdef0123456789abcdef01234567", valid: true},
+		{name: "numeric_run", member: "run", value: float64(7)},
+		{name: "numeric_commit", member: "commit", value: float64(7)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var index map[string]any
+			if err := json.Unmarshal(golden, &index); err != nil {
+				t.Fatal(err)
+			}
+			retired, ok := index["retired"].([]any)
+			if !ok || len(retired) == 0 {
+				t.Fatal("index golden must contain at least one retired entry")
+			}
+			entry, ok := retired[0].(map[string]any)
+			if !ok {
+				t.Fatal("the first retired golden entry must be an object")
+			}
+			if tc.member != "" {
+				entry[tc.member] = tc.value
+			}
+			err := schema.Validate(index)
+			if tc.valid {
+				if err != nil {
+					t.Fatalf("index schema rejected a valid retired entry: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("index schema accepted retired %s %v", tc.member, tc.value)
+			}
+			if !strings.Contains(err.Error(), "/retired/0/"+tc.member) {
+				t.Fatalf("index schema rejected the fixture for another reason: %v", err)
+			}
+		})
+	}
+}
+
 func TestPublishGenerationStampsSuccessfulIndexWrite(t *testing.T) {
 	fake, store := newObjectTestStore(t)
 	sealed, entry := objectTestSealed(t)
