@@ -19,8 +19,5 @@ const (
 	bodyNone = core.BodyNone
 
 	//go:fix inline
-	projectPathMarkedDocument = core.ProjectPathMarkedDocument
-
-	//go:fix inline
 	sightUnset = core.SightUnset
 )
