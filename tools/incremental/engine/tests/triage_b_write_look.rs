@@ -74,7 +74,9 @@ fn triage_b_what_somebody_writes_beside_an_output_as_it_comes_back_is_not_the_en
         let now = World::new(scratch.path("")).answer(&others).unwrap();
         let ran_now = ran.take();
         let decided_on = scratch.read("listed");
-        eprintln!("{case}: rounds {count}, ran {ran_now:?}, first {listed}, decided on {decided_on}, now {now:?}, {ends:?}");
+        eprintln!(
+            "{case}: rounds {count}, ran {ran_now:?}, first {listed}, decided on {decided_on}, now {now:?}, {ends:?}"
+        );
         if decided_on != format!("{now:?}") {
             // One more run, in which nothing changes: does it decide `lists` on what is there?
             ran.take();

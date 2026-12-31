@@ -310,6 +310,9 @@ pub struct Engine<'a> {
     /// What each unit that ran in this run wrote first where no output of it is ([`Ran::touched`]). `None` where nobody said
     /// when the run began ([`Engine::begin_run`]).
     wrote_first: Option<HashMap<String, PathBuf>>,
+    /// Where the engine put back an output of a unit in this run, by each path of it without a link on the way: of which units
+    /// and when ([`Engine::note_put`]).
+    put_in_run: BTreeMap<PathBuf, Vec<(String, SystemTime)>>,
     /// The units that failed in this run and do not start again in it ([`Engine::ran_already`]).
     stay_failed: BTreeSet<String>,
     /// How often each unit was started in this run: the one count, whatever sent the unit back and however it ended. What was
@@ -840,6 +843,7 @@ impl<'a> Engine<'a> {
             looked_back: 0,
             ended_by: HashMap::new(),
             wrote_first: None,
+            put_in_run: BTreeMap::new(),
             stay_failed: BTreeSet::new(),
             starts: HashMap::new(),
             stay: BTreeSet::new(),
@@ -1120,6 +1124,7 @@ impl<'a> Engine<'a> {
         self.struck.clear();
         self.raced.clear();
         self.wrote_first = Some(HashMap::new());
+        self.put_in_run.clear();
         if let Some(read) = &self.read_in_run {
             *read.lock().unwrap_or_else(PoisonError::into_inner) = Stamps::default();
         }
@@ -1298,6 +1303,11 @@ impl<'a> Engine<'a> {
     /// So it is where another unit wrote over an output of it while it ran ([`Gap::WrittenOver`]): what the record holds there
     /// can be what that one wrote, and no look can tell, as the record and the output then agree.
     ///
+    /// So it is where the engine put back an output of another unit after this one was decided, at the place of what it asked
+    /// about itself, above it or below it, and that is another one now ([`Engine::note_put`]). That is the engine's own write:
+    /// what the plug-in or somebody else writes beside an output as the plug-in hears that it comes back counts as a part of
+    /// it ([`Engine::place`]), so no look of the run names anybody else for it.
+    ///
     /// For all else that is wrong with its record, from before its end or after, the unit stays as it ended, and the run says
     /// so ([`Engine::note_later`]). So it does where the unit had its second start already, as two units that read what the
     /// other makes would start each other for ever. The next run decides by the record as it is.
@@ -1323,13 +1333,25 @@ impl<'a> Engine<'a> {
             let mut read = self.loaded.iter().filter(|read| is_of_content(&read.question));
             read.any(|read| read.at.as_ref().is_some_and(is_at_theirs))
         };
-        let mut others_make = |number: QuestionNo| match facts.questions.get(number) {
+        // What the engine put back for another unit after this one was decided, with all that came as it did. It counts for a
+        // question that the unit asked itself, of which the engine finds whether it rests on what a result left; that is not
+        // known of what an answer of the plug-in rests on, so an older record that rests on such a file could be taken.
+        let decided = self.held.get(unit).map(|held| held.seen_by);
+        let is_put_back_since = |at: &At| {
+            decided.is_some_and(|since| at.places().any(|(place, below)| self.is_put_since(unit, place, below, since)))
+        };
+        let mut others_make = |number: QuestionNo, itself: bool| match facts.questions.get(number) {
             Question::Output(..) => is_output(number),
             Question::View(_) => self.lists.has(number, is_output),
             // This names no unit, so nobody can say that it is only this one.
             Question::Made(()) => true,
             Question::Load(_) => *of_load.get_or_init(is_load_of_theirs),
-            question if is_of_content(question) => ways.of(question).is_some_and(|at| is_at_theirs(&at)),
+            question if is_of_content(question) || itself && !self.put_in_run.is_empty() => {
+                ways.of(question).is_some_and(|at| {
+                    is_of_content(question) && is_at_theirs(&at)
+                        || itself && !self.is_written_there(unit, question) && is_put_back_since(&at)
+                })
+            }
             _ => false,
         };
         // An answer of the plug-in is another one with what others make where it rests on that.
@@ -1337,8 +1359,8 @@ impl<'a> Engine<'a> {
         let mut is_of_others = |note: &NoteNo| {
             let number = facts.notes.get(*note).question;
             match facts.questions.get(number) {
-                Question::Own(..) => grounds.have(number, &mut others_make),
-                _ => others_make(number),
+                Question::Own(..) => grounds.have(number, |number| others_make(number, false)),
+                _ => others_make(number, true),
             }
         };
         // What changed while it ran counts where it is an output that came since the unit began. An older one is what the unit
@@ -1366,6 +1388,16 @@ impl<'a> Engine<'a> {
         // Who vouches for it is not told: the unit is one that ran.
         let observed_by = record.observed_by.or(Some(Observer::PlugIn));
         Some(Rc::new(Record { notes, sees, observed_by, complete, ..Record::clone(&record) }))
+    }
+
+    /// Whether the engine put back an output of another unit than this one after this time, at this place, above it, or below
+    /// it where `below` says that what is below it counts ([`Engine::note_put`]).
+    fn is_put_since(&self, unit: &str, place: &Path, below: bool, since: SystemTime) -> bool {
+        let is_of_another = |puts: &Vec<(String, SystemTime)>| puts.iter().any(|(of, at)| of != unit && *at > since);
+        let is_at_or_above = place.ancestors().any(|path| self.put_in_run.get(path).is_some_and(is_of_another));
+        let under = self.put_in_run.range::<Path, _>((Bound::Excluded(place), Bound::Unbounded));
+        is_at_or_above
+            || below && under.take_while(|(path, _)| path.starts_with(place)).any(|(_, puts)| is_of_another(puts))
     }
 
     /// Whether this unit made or wrote what is at this path or below it, by what it said. A directory that it made says nothing of
@@ -4843,7 +4875,7 @@ impl<'a> Engine<'a> {
             {
                 return Ok(Err(Err(why)));
             }
-            self.note_put(unit, &at);
+            self.note_put(unit, &at, true);
             if let Some(dir) = chmod {
                 // It stays writable, as the host's own restore left it before the engine.
                 let made = fs::metadata(&dir).and_then(|there| {
@@ -5580,7 +5612,7 @@ impl<'a> Engine<'a> {
         let mut aside = Vec::new();
         for (unit, goes) in &left.goes {
             for one in goes {
-                self.note_put(unit, &one.at);
+                self.note_put(unit, &one.at, false);
                 let did = match one.whole {
                     Some(_) => self.clear_whole(one),
                     None => self.set_aside(one).map(|to| {
@@ -5883,11 +5915,22 @@ impl<'a> Engine<'a> {
         !inputs.is_empty() && (is_one(at) || real().is_some_and(|at| is_one(&at)))
     }
 
-    /// Notes that the engine changes what is at this path for this unit, for whoever runs now and looks there ([`Races`]).
-    fn note_put(&mut self, unit: &str, at: &Path) {
-        if self.races.is_open() {
-            let at = Ways::new(&self.world).of_output(at.to_owned());
-            at.without_links().for_each(|at| self.races.puts(unit, at));
+    /// Notes that the engine changes what is at this path for this unit, for whoever runs now and looks there ([`Races`]). Where
+    /// it puts an output back in a run, also for whoever read there before in this run ([`Engine::ran_already`]). What a result
+    /// left and goes is not noted so: whoever ran on that stays as it ended, as for any path that nobody declared.
+    fn note_put(&mut self, unit: &str, at: &Path, comes_back: bool) {
+        let is_noted = comes_back && self.wrote_first.is_some();
+        if !self.races.is_open() && !is_noted {
+            return;
+        }
+        let (at, now) = (Ways::new(&self.world).of_output(at.to_owned()), SystemTime::now());
+        for at in at.without_links() {
+            if self.races.is_open() {
+                self.races.puts(unit, at);
+            }
+            if is_noted {
+                self.put_in_run.entry(at.to_owned()).or_default().push((unit.to_owned(), now));
+            }
         }
     }
 
