@@ -125,7 +125,8 @@ func (in ClaimInput) grant() ClaimDecision {
 func (in ClaimInput) keep() ClaimDecision {
 	d := in.won(in.Lease.Epoch)
 	h, principal, sight := *in.Lease.Holder, in.principal(), in.By.sight()
-	if h.Principal == principal && h.Context == in.By.Context && h.Sees.Known == sight.Known && slices.Equal(h.Sees.Projects, sight.Projects) {
+	if h.Principal == principal && h.Context == in.By.Context && h.Sees.Known == sight.Known && h.Sees.Limited == sight.Limited &&
+		slices.Equal(h.Sees.Projects, sight.Projects) {
 		return d
 	}
 	h.Principal, h.Context, h.Sees = principal, in.By.Context, sight

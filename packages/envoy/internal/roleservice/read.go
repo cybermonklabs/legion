@@ -102,8 +102,8 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 	sure = true
 	read := frameprojects.Read(body)
 	seesEvery := func() bool {
-		if r.by.SeesAll {
-			return true
+		if r.by.SeesAll || r.by.Limited {
+			return r.by.SeesAll
 		}
 		list := r.private(ctx)
 		return list.known && !slices.ContainsFunc(list.projects, func(project string) bool { return !slices.Contains(r.by.Projects, project) })
@@ -121,7 +121,7 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 		},
 		KeepsUnsourced: r.by.SeesAll,
 	})
-	if err != nil || !bytes.Equal(text, body) {
+	if !r.by.Limited && (err != nil || !bytes.Equal(text, body)) {
 		switch list := r.private(ctx); {
 		case !list.known:
 			return nil, false, nil

@@ -131,6 +131,9 @@ func TestAClaimNeedsTheRolesProject(t *testing.T) {
 		{"the project is public", session("s2"), everyoneSees, native.RoleClaimAnswer{Result: "held", HolderEpoch: uint64(now.UnixMicro())}},
 		{"the project is private", session("s2", "CORE"), private, native.RoleClaimAnswer{Result: "refused", Reason: "not_allowed"}},
 		{"nobody can say", session("s2", "CORE"), nobodyKnows, native.RoleClaimAnswer{Result: "unavailable", RetryAfterMs: 5000}},
+		{"the project is public, and the session limited", limited("s2", "CORE"), everyoneSees, native.RoleClaimAnswer{Result: "refused", Reason: "not_allowed"}},
+		{"nobody can say, and the session is limited", limited("s2", "CORE"), nobodyKnows, native.RoleClaimAnswer{Result: "refused", Reason: "not_allowed"}},
+		{"the token of a limited session names it", limited("s2", "ACME"), nobodyKnows, native.RoleClaimAnswer{Result: "held", HolderEpoch: uint64(now.UnixMicro())}},
 	} {
 		d := rolelease.Claim(rolelease.ClaimInput{Facts: facts(heldBy()), By: row.by, Public: row.public, Ask: native.RoleClaimRequest{ClientInstanceID: "p2", Mode: soft}})
 		if !reflect.DeepEqual(d.Answer, row.want) || (d.Next != nil) != (row.want.Result == "held") {
@@ -302,6 +305,11 @@ func TestEpochRisesOnlyWithTheHolder(t *testing.T) {
 		if h := next.Holder; h.Context != ctxA || !reflect.DeepEqual(h.Sees, seeing("ACME", "CORE")) || !h.ClaimedAt.Equal(first.Holder.ClaimedAt) {
 			t.Errorf("a new context leaves the holder as %+v", h)
 		}
+	}
+	if next := claim(at(*first, 1), limited("s1", "ACME"), "p1", soft).Next; next == nil {
+		t.Error("that the holder is limited now is not written")
+	} else {
+		stays["a session that is limited now"] = *next
 	}
 	if d := claim(at(*first, 1), session("s1", "ACME"), "p1", soft); d.Next != nil {
 		t.Errorf("a repeat writes %+v", d.Next)

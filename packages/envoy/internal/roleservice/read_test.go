@@ -59,21 +59,25 @@ func TestAPageHoldsWhatItsReaderMaySee(t *testing.T) {
 func TestAnEventIsCutForItsReader(t *testing.T) {
 	const blockers = `{"blocked_by":["SECRET-7","ACME-1"]}`
 	for _, row := range []struct {
-		what   string
-		secret rolelease.Answer
-		sees   []string
-		copies int
-		hidden bool
+		what    string
+		secret  rolelease.Answer
+		sees    []string
+		limited bool
+		copies  int
+		hidden  bool
 	}{
-		{"a reader without the project", rolelease.No, []string{"ACME"}, 1, true},
-		{"a reader with it", rolelease.No, []string{"ACME", "SECRET"}, 1, false},
-		{"a project that is public", rolelease.Yes, []string{"ACME"}, 1, false},
-		{"a project that nobody can judge", rolelease.Unknown, []string{"ACME"}, 0, true},
+		{"a reader without the project", rolelease.No, []string{"ACME"}, false, 1, true},
+		{"a reader with it", rolelease.No, []string{"ACME", "SECRET"}, false, 1, false},
+		{"a project that is public", rolelease.Yes, []string{"ACME"}, false, 1, false},
+		{"a project that nobody can judge", rolelease.Unknown, []string{"ACME"}, false, 0, true},
+		{"a public project, and a limited reader without it", rolelease.Yes, []string{"ACME"}, true, 1, true},
+		{"a project that nobody can judge, and a limited reader without it", rolelease.Unknown, []string{"ACME"}, true, 1, true},
+		{"a limited reader with the project", rolelease.No, []string{"ACME", "SECRET"}, true, 1, false},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			s := plainScene(t)
 			by := agent(sessionA)
-			by.Projects = row.sees
+			by.Projects, by.Limited = row.sees, row.limited
 			s.holds(by)
 			s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "issue.updated", blockers))
 			s.world.Private("SECRET", row.secret)
@@ -110,6 +114,7 @@ func TestWhatNamesNoProjectIsReadAsFarAsNoPrivateProjectIsHidden(t *testing.T) {
 		private  map[string]rolelease.Answer
 		names    []string
 		unlisted bool
+		limited  bool
 		want     []string
 	}{
 		{what: "no project was ever private", names: []string{"ACME"}, want: whole},
@@ -120,10 +125,12 @@ func TestWhatNamesNoProjectIsReadAsFarAsNoPrivateProjectIsHidden(t *testing.T) {
 		{what: "one of two projects is private", private: map[string]rolelease.Answer{"SECRET": rolelease.No, "OTHER": rolelease.Yes}, names: []string{"ACME"}, want: cut},
 		{what: "nobody can judge a project", private: map[string]rolelease.Answer{"SECRET": rolelease.Unknown}, names: []string{"ACME"}},
 		{what: "nobody can say which projects are private", private: hidden, names: []string{"ACME"}, unlisted: true},
+		{what: "no project was ever private, and the holder is limited", names: []string{"ACME"}, limited: true, want: cut},
+		{what: "nobody can say which projects are private, and the holder is limited", private: hidden, names: []string{"ACME"}, unlisted: true, limited: true, want: cut},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			s, a := plainScene(t), agent(sessionA)
-			a.Projects = row.names
+			a.Projects, a.Limited = row.names, row.limited
 			s.holds(a)
 			for project, public := range row.private {
 				s.world.Private(project, public)
