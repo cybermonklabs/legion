@@ -61,9 +61,7 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 		if err != nil {
 			return 0, 0, err
 		}
-		if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
-			return 0, 0, err
-		}
+		_ = start // control: the repair queues no start of the look
 		e.logOnCommit(ctx, "workflow: the boot gave an open production check look an id of its own and a new task", "issue", issue.Key,
 			"mergeCommit", check.MergeSHA, "look", check.Looks, "role", check.Role, "last", check.Last, "why", why, "unread", unread)
 	}
