@@ -1055,6 +1055,144 @@
       "inputs": []
     },
     {
+      "id": "role-move",
+      "kind": "quint",
+      "protocol": "This model covers how a group of Envoy's roles moves between the listener and the role service, or stays when the move is given up, so that no message is lost, comes late or goes to a former holder, and no role gets two holders, whoever stands still.",
+      "owner": "INFRA-8535",
+      "dir": "tests/models/role-move",
+      "code": ["packages/envoy/rolelease"],
+      "quint": {
+        "main": "role_move_checks.qnt",
+        "module": "role_move_ci",
+        "tests": ["role_move_test.qnt"]
+      },
+      "properties": [
+        { "name": "noMessageIsLost", "kind": "hold" },
+        { "name": "noMessageComesLate", "kind": "hold" },
+        { "name": "oneHolder", "kind": "hold" },
+        { "name": "noMessageAtAFormerHolder", "kind": "hold" },
+        { "name": "noMessageEndsAndGoesOn", "kind": "hold" },
+        { "name": "noMessageEndsDuringAMove", "kind": "hold" },
+        { "name": "moved", "kind": "witness" },
+        { "name": "cameBack", "kind": "witness" },
+        { "name": "newHolder", "kind": "witness" },
+        { "name": "toldOfAnEnd", "kind": "witness" }
+      ],
+      "faults": [
+        {
+          "name": "send-without-its-condition",
+          "patch": "tests/models/role-move/faults/send-without-its-condition.patch",
+          "violates": "noMessageIsLost"
+        },
+        {
+          "name": "no-look",
+          "patch": "tests/models/role-move/faults/no-look.patch",
+          "violates": "oneHolder",
+          "tests": ["slowClaimTest"]
+        },
+        {
+          "name": "look-without-the-note",
+          "patch": "tests/models/role-move/faults/look-without-the-note.patch",
+          "violates": "oneHolder",
+          "tests": ["slowClaimAfterALossTest"]
+        },
+        {
+          "name": "no-cutoffs-on-the-receiving-side",
+          "patch": "tests/models/role-move/faults/no-cutoffs-on-the-receiving-side.patch",
+          "violates": "noMessageIsLost",
+          "tests": ["slowEmptyingTest"]
+        },
+        {
+          "name": "copy-before-the-cutoffs",
+          "patch": "tests/models/role-move/faults/copy-before-the-cutoffs.patch",
+          "violates": "noMessageIsLost",
+          "tests": ["slowSendTest"]
+        },
+        {
+          "name": "no-number-of-its-own",
+          "patch": "tests/models/role-move/faults/no-number-of-its-own.patch",
+          "violates": "noMessageIsLost",
+          "tests": ["slowCutoffTest"]
+        },
+        {
+          "name": "no-look-at-the-note",
+          "patch": "tests/models/role-move/faults/no-look-at-the-note.patch",
+          "violates": "noMessageAtAFormerHolder",
+          "tests": ["slowMoverAfterALossTest"]
+        },
+        {
+          "name": "foreign-empty-cutoff-taken-over",
+          "patch": "tests/models/role-move/faults/foreign-empty-cutoff-taken-over.patch",
+          "violates": "noMessageAtAFormerHolder",
+          "tests": ["foreignEmptyCutoffTest"]
+        },
+        {
+          "name": "emptying-without-its-limit",
+          "patch": "tests/models/role-move/faults/emptying-without-its-limit.patch",
+          "violates": "noMessageIsLost",
+          "tests": ["slowEmptyingTest"]
+        },
+        {
+          "name": "holder-written-by-its-revision",
+          "patch": "tests/models/role-move/faults/holder-written-by-its-revision.patch",
+          "violates": "oneHolder",
+          "tests": ["slowCopyOfTheHolderTest"]
+        },
+        {
+          "name": "side-in-place-of-the-place",
+          "patch": "tests/models/role-move/faults/side-in-place-of-the-place.patch",
+          "violates": "noMessageIsLost"
+        },
+        {
+          "name": "void-copies-not-named",
+          "patch": "tests/models/role-move/faults/void-copies-not-named.patch",
+          "violates": "noMessageComesLate",
+          "tests": ["endAfterTheCopyTest"]
+        },
+        {
+          "name": "notice-without-its-condition",
+          "patch": "tests/models/role-move/faults/notice-without-its-condition.patch",
+          "violates": "noMessageEndsAndGoesOn"
+        },
+        {
+          "name": "given-out-without-the-test",
+          "patch": "tests/models/role-move/faults/given-out-without-the-test.patch",
+          "violates": "noMessageAtAFormerHolder"
+        },
+        {
+          "name": "copies-of-the-service-in-one-queue",
+          "patch": "tests/models/role-move/faults/copies-of-the-service-in-one-queue.patch",
+          "violates": "noMessageIsLost"
+        },
+        {
+          "name": "send-past-the-lane",
+          "patch": "tests/models/role-move/faults/send-past-the-lane.patch",
+          "violates": "noMessageComesLate",
+          "tests": ["newMessageAfterAWayBackTest"]
+        },
+        {
+          "name": "end-during-a-move",
+          "patch": "tests/models/role-move/faults/end-during-a-move.patch",
+          "violates": "noMessageEndsDuringAMove"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "4m30s",
+          "legs": [
+            { "name": "tests", "stages": ["typecheck", "test"] },
+            { "name": "searches", "stages": ["typecheck", "simulate", "exhaustive"] }
+          ],
+          "simulate": { "seed": "0x8535", "samples": 20000, "steps": 45 },
+          "exhaustive": { "workers": 8, "heap": "6G", "view": "view" }
+        },
+        "deep": {
+          "simulate": { "samples": 100000, "steps": 90, "module": "role_move_deep" }
+        }
+      },
+      "inputs": []
+    },
+    {
       "id": "way-a-takeover-1",
       "kind": "quint",
       "protocol": "Two fan-out processes own each slice of the log in turn, and a takeover never loses, repeats or reorders a session's mail. Part 1 of 4 of its scripted runs.",

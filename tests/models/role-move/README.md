@@ -1,0 +1,157 @@
+# Role move model
+
+This model states the rules by which a group of roles moves between the two sides that can serve it, the listener and the role service, and by which a move is given up.
+It covers the note that says who serves, the cutoffs that keep late writes out, the steps of the mover, and the acts of both sides for messages and holders.
+How the role service keeps a role and its messages without a move is the matter of [role-service](../role-service/).
+
+## What stands for what
+
+One role stands for the group.
+
+- **Late writes.**
+  An act reads first, and writes at any later moment.
+  Nothing relies on a time.
+  A process that dies is one that takes no further step, and so is a mover that dies.
+
+- **Old notes.**
+  An act goes by the note that stands, or by any older one that named its side.
+  `last` keeps only the newest of those for each side, since a higher number never helps a rule to refuse.
+  Until a cutoff is lost, a read of the note at the leader can be old too, so the cutoffs alone have to hold.
+
+- **Old cutoffs.**
+  A claim, a renewal or a release goes by the cutoff that stands or by none.
+  One that can never stand again has the number `GONE`, whatever it was.
+  A write that the store would refuse is left out in the step that writes the cutoff.
+
+- **The records of the holders** have no revision.
+  A write takes the chance to write from each act that has read the record before it.
+  `heard` says that the caller has heard of its act.
+
+- **A place in a store** is the number of the cutoff before it.
+  So "up to the mover's own cutoff" and "done by the place" compare two numbers.
+  The step that opens a side takes out what is done, and the listener takes no other message out without a word.
+
+- **The lane and the subjects.**
+  At the listener a message lies in the lane of the role or on the subject of one session.
+  If the listener takes it over for another holder, it lies in the new place alone, since the record of the takeover shows that the old one is done.
+
+- **A message that was read** leaves each store at once.
+  What is left of it could only come a second time.
+
+- **An end at the listener** is a mark in the lane and then the notice, as two steps.
+  At the service it is one step.
+
+- **A lost answer.**
+  A sender can hear nothing of a message that was stored.
+  Such a message can move or stay, and no property asks for it.
+
+- **`said`** is what the look of the last step said, or the side that gave a message out.
+  It is for a person who reads a trace and for the replay.
+  No rule and no property reads it, and the checker's view leaves it out.
+
+## Properties
+
+| Property | Claim |
+| --- | --- |
+| `noMessageIsLost` | Each message whose sender heard `stored` was read, or its sender heard of its end, or it stands on the side that serves, and in a stop on the side that the group leaves. It never waits there behind something that cannot go out. |
+| `noMessageComesLate` | No message comes for the first time after a newer one. A message is newer than another one if its first send began after the sender of the other one had heard `stored`, or if it was stored behind it in the same place. The mail of a former holder is left out. |
+| `oneHolder` | The session that last heard that it holds the role is the holder on the side that serves. |
+| `noMessageAtAFormerHolder` | No message goes to a session after another one has heard that it holds the role, or after its own release. |
+| `noMessageEndsAndGoesOn` | No message of which the sender heard an unread end lies on the side that serves. |
+| `noMessageEndsDuringAMove` | No end begins by a note with a start time. |
+
+## Settings
+
+`SETTINGS` bounds one behaviour: the acts that begin, the tries of a mover, and the stores that can lose their cutoff.
+Give-ups, receipts, and the steps of what has begun have no bound.
+
+**`ci`** visits every state of these settings.
+Each has two movers, and starts at the side where its messages lie.
+
+| Setting | What begins | What it is for |
+| --- | --- | --- |
+| `messages` | Two sends | A send that stands still, a copy of an earlier try, and the order of two messages |
+| `claims` | Three claims of two sessions | Two sessions that claim beside a holder, on both sides |
+| `releases and renewals` | Three claims, renewals or releases | A holder that releases its role or renews it while a mover copies the record |
+| `a message and a claim` | Three sends, claims or releases | A message on the subject of a session, a takeover by another one, and a release with a message unread |
+| `a way back` | Two ends, with two messages in the mailbox | The lane after a way back, and a copy whose message ends at the service meanwhile |
+| `a way back with a send` | Two sends, with one message in the mailbox | A new message behind the copies in the lane |
+| `ends` | Two ends, with two messages in the lane | An end that has begun when the stop comes |
+| `copies of the service` | One claim, with two messages in the mailbox | Copies for a holder with today's client beside the listener's own messages |
+| `a lost cutoff, two claims` | Two claims or renewals, one lost cutoff of the holders | The look where no cutoff stands |
+| `a lost cutoff, a message` | A send and a claim, one lost cutoff of the holders | A message that is given out where no cutoff stands |
+| `a lost cutoff of messages` | Two sends, one lost cutoff of the messages | A move after such a loss |
+
+**`deep`** takes samples of two settings that hold all of it at once, one that starts at each side, with three movers and six acts.
+
+## Planted faults
+
+Each patch in `faults/` leaves out one rule, and breaks the property that the [manifest](../manifest.json) names for it.
+
+| Rule that the patch leaves out | Patch |
+| --- | --- |
+| A message carries the condition on the cutoff | `send-without-its-condition` |
+| A claim, a renewal and a release are followed by the look | `no-look` |
+| The look of a claim reads the note too | `look-without-the-note` |
+| The receiving side gets cutoffs too | `no-cutoffs-on-the-receiving-side` |
+| The leaving side is cut off before the mover copies the rest | `copy-before-the-cutoffs` |
+| Each try takes a number of its own | `no-number-of-its-own` |
+| The mover reads the note after its first cutoffs | `no-look-at-the-note` |
+| It empties the receiving side only up to its own cutoff | `emptying-without-its-limit` |
+| It writes a holder on its own cutoff, and not on what the record said before | `holder-written-by-its-revision` |
+| The listener passes over a message by the place, and not by the name of the side | `side-in-place-of-the-place` |
+| On a way back the place names the void copies | `void-copies-not-named` |
+| The notice of an end carries the condition on the cutoff | `notice-without-its-condition` |
+| Nobody gives a message out without the test of the note and the cutoff | `given-out-without-the-test` |
+| A copy of the service and a message of the listener never wait for each other | `copies-of-the-service-in-one-queue` |
+| A new message goes behind what waits in the lane | `send-past-the-lane` |
+| No message ends for its age while the note has a start time | `end-during-a-move` |
+
+The simulator finds a counterexample for each patch that `role_move_test.qnt` does not name.
+For the others that file holds the order of steps as a scripted run, since chance seldom meets it.
+The run passes on the model, and on the patched model it ends with the broken property.
+
+## The rules follow the model
+
+`TestTheRulesFollowTheModel` in [`modelreplay/rolemove`](../../../packages/envoy/modelreplay/rolemove/) takes traces of `role_move_replay`.
+It gives the state before each step to the function of [`rolelease`](../../../packages/envoy/rolelease/) that decides such a step, and compares the decision with what the model did.
+No store and no server runs.
+A step shows only what a rule allows.
+So `role_move_replay` also asks single rules about any note and any cutoff between the steps, and the test compares each answer.
+
+| Step | Function |
+| --- | --- |
+| An act begins, or a message is given out | `MayGoOn` |
+| The look after a claim, a renewal or a release | `Look` |
+| A mover opens a side, and messages at the listener are done | `Place.Done` |
+| An end begins | `MayEndForAge` |
+| A replica gives a stop up | `GiveUpStop` |
+
+The model has no call that one side passes on to the other.
+The test asks `RouteCall` only where its answer follows from that of `MayGoOn`: serve, keep, read the leader, and unknown.
+The replay leaves the rest to the tables of `rolelease`: receipts, refusals and heartbeats, a store that cannot be read, the second after which a stop is given up, and the clocks and the lower place of `Place`.
+
+## What the model leaves out
+
+- **Step 10,** the second look ten minutes after the switch.
+  It is for the two cases that the design accepts: a cutoff of messages that is lost while a write is under way, and a lost cutoff together with an old note at the leader.
+
+- **Receipts as acts of their own.**
+  One that arrives during the stop or after it can bring a message a second time.
+
+- **The confirmations and the marks of the log** that say what was read at the listener.
+  A message that was read is gone here.
+
+- **An edge listener,** which cannot write a lane, and the hand-off to a daemon.
+
+- **Epochs, refusals, and the condition of a claim on a revision.**
+  The model of the role service has the first two.
+
+- **The two stores of the note,** and the three values that the leases keep of a cutoff.
+  The mover counts a step once each of them has it.
+
+- **An end at the service whose notice is out while its copy still stands.**
+  The model takes the two as one step.
+
+- **Texts, projects, principals, ids and sizes.**
+  None of them can break one of these properties.
