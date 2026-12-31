@@ -150,8 +150,9 @@ The central list is not a test input, and one case-cap edit does not change unre
 A test split into public shards or parts named `<target>_shard_<n>` keeps one set of rows and one fragment under `<target>`, which every shard declares: a case keeps its cap in whichever shard runs it, and a row is stale only when no shard of `<target>` has the case.
 The exception's `from` field records where its cap came from, not where the case runs now.
 
-To locate a case in a sharded Go suite, find its one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
+To locate a `Test…` function in a sharded Go suite, find its one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
 The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
+Each shard receives the full list of `Fuzz…` and `Example…` functions.
 Shard 1 uses the suite's base label, such as `dispatch_test`.
 Shard N uses `<target>_shard_N`.
 The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.
@@ -161,7 +162,7 @@ Where a `go_test_part` takes those cases, run them under that part instead. For 
 
 A case can be in another shard at another commit.
 The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.
-To compare a slow or failing case at two commits, find its shard at each commit and compare the two unfiltered runs.
+To compare a slow or failing test at two commits, compare the unfiltered runs of the shard that contains it at each commit.
 
 Remove stale rows when deleting statically enumerated cases.
 Without an explicit run filter, a tag-selected Go census accepts the tag alone or `tag && testhooks`.
