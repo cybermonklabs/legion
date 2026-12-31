@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -164,15 +165,19 @@ func TestAMoveOnThreeServers(t *testing.T) {
 func TestAMoveSkipsNoMessageThatAServersCopyLacks(t *testing.T) {
 	t.Parallel()
 	cluster, s := standOnThreeServers(t)
-	const tries = 4
-	for try := 1; !movesPastACopyHeldBack(t, s, cluster, try); try++ {
-		if try == tries {
-			t.Fatalf("in %d tries the server that leads the consumer never lacked the message while the place was read", tries)
+	const tries = 3
+	for try := 1; ; try++ {
+		held, found := movesPastACopyHeldBack(t, s, cluster, try)
+		switch {
+		case held:
+			return
+		case try == tries:
+			t.Fatalf("in %d tries the server that leads the consumer never lacked the message while the place was read; the last try found %s", tries, found)
 		}
 	}
 }
 
-func movesPastACopyHeldBack(t *testing.T, s *stand, cluster *testnats.Cluster, try int) (held bool) {
+func movesPastACopyHeldBack(t *testing.T, s *stand, cluster *testnats.Cluster, try int) (held bool, found string) {
 	t.Helper()
 	m := s.mover(t, fmt.Sprintf("has a copy held back %d", try))
 	m.isServed(t, listenertest.Done, m.Follows)
@@ -184,6 +189,18 @@ func movesPastACopyHeldBack(t *testing.T, s *stand, cluster *testnats.Cluster, t
 	cluster.MoveStreamLeader(t, bus.Stream, stores)
 	there := livetest.Open(t, cluster.Servers[between].URL())
 	m.servers = cluster.Servers[between].URL()
+	permitted := make(chan struct{})
+	permit := sync.OnceFunc(func() { close(permitted) })
+	if _, err := there.Admin.Subscribe(recordSubject+m.ID, func(msg *nats.Msg) {
+		if record, err := native.DecodeTransfer(msg.Data); err == nil && record.Delete {
+			permit()
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := there.Admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
 
 	const shorterThanAnElection = 3 * time.Second
 	var missed uint64
@@ -200,21 +217,25 @@ func movesPastACopyHeldBack(t *testing.T, s *stand, cluster *testnats.Cluster, t
 		missed = ack.Sequence
 	}
 	run := m.start(t)
-	m.awaitPermission(t)
+	testwait.Receive(t, "the command to permit the delete, heard where the command writes", permitted)
 	info, err := there.JS.ConsumerInfo(bus.Stream, stood.Name)
-	held = err == nil && info.Cluster.Leader == stood.Cluster.Leader && info.NumPending == 0 && info.Delivered.Stream < missed && frozen.Stop()
+	inTime := frozen.Stop()
 	thaw()
-	if !held {
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inTime || info.Cluster.Leader != stood.Cluster.Leader || info.NumPending != 0 || info.Delivered.Stream >= missed {
 		m.kill()
 		run.end(t)
-		return false
+		return false, fmt.Sprintf("the servers apart until then %t, the consumer led by %s and before by %s, %d messages pending and message %d delivered, message %d being the one held back",
+			inTime, info.Cluster.Leader, stood.Cluster.Leader, info.NumPending, info.Delivered.Stream, missed)
 	}
 	if result, code := run.end(t); code != sessionmove.ExitDone {
 		t.Fatalf("the move ended with %d and\n%s", code, result)
 	}
 	m.requireStart(t, started{source: native.StartSourceServer, from: first, below: missed, topics: []string{m.Follows}})
 	m.requireHandedOver(t, stood)
-	return true
+	return true, ""
 }
 
 func (m *mover) requireMoved(t *testing.T, tc moveCase) {
