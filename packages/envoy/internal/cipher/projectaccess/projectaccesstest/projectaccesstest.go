@@ -14,14 +14,17 @@ import (
 )
 
 const (
-	membershipPrefix   = "/api/v1/projects/"
+	membershipPrefix   = "/api/v2/projects/"
 	membershipSuffix   = "/membership"
 	repositoriesPath   = "/api/v2/access/projects/"
 	repositoriesSuffix = "/repositories"
-	personPath         = "/api/v1/access/person"
+	personPath         = "/api/v2/access/person"
 )
 
-const releasedProjectPrefix = "/api/v1/access/projects/"
+const (
+	releasedPrefix        = "/api/v1/"
+	releasedProjectPrefix = releasedPrefix + "access/projects/"
+)
 
 type Row struct {
 	Visibility        string
@@ -67,8 +70,8 @@ func NewServer(t testing.TB, rows map[string]Row, people map[string]string) *Ser
 	return newServer(t, rows, people, false)
 }
 
-// NewReleasedServer supports released brokers that still use the old project-access
-// route; current-tree tests must use NewServer to catch obsolete requests.
+// NewReleasedServer supports released brokers that still use an old project-access
+// route or /api/v1; current-tree tests must use NewServer to catch obsolete requests.
 func NewReleasedServer(t testing.TB, rows map[string]Row, people map[string]string) *Server {
 	t.Helper()
 	return newServer(t, rows, people, true)
@@ -189,8 +192,12 @@ func (s *Server) SetRow(key string, row Row) {
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
-	if key, old := strings.CutPrefix(path, releasedProjectPrefix); old && s.released {
-		path = membershipPrefix + key + membershipSuffix
+	if s.released {
+		if key, old := strings.CutPrefix(path, releasedProjectPrefix); old {
+			path = membershipPrefix + key + membershipSuffix
+		} else if route, old := strings.CutPrefix(path, releasedPrefix); old {
+			path = "/api/v2/" + route
+		}
 	}
 	s.mu.Lock()
 	s.calls++

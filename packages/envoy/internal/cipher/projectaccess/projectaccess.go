@@ -57,9 +57,9 @@ const maxAnswerBytes = 64 << 10
 const maxCached = 4096
 
 const (
-	projectPath         = "/api/v1/projects/"
+	projectPath         = "/api/v2/projects/"
 	membershipSuffix    = "/membership"
-	personPath          = "/api/v1/access/person"
+	personPath          = "/api/v2/access/person"
 	projectNotFoundCode = "PROJECT_NOT_FOUND"
 )
 

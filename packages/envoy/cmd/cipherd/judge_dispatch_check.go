@@ -211,9 +211,9 @@ func (t judgeCheckReporter) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	resource := "issue"
 	switch {
-	case strings.HasSuffix(r.URL.Path, "/artifacts/spec/text"):
+	case strings.HasSuffix(r.URL.Path, "/artifacts"):
 		resource = "spec"
-	case strings.HasPrefix(r.URL.Path, "/api/v1/asks/"):
+	case strings.HasPrefix(r.URL.Path, judge.AskPath("")):
 		resource = "ask"
 	}
 	t.report(resource, status)
@@ -287,10 +287,10 @@ func checkJudgeAccessAccount(ctx context.Context, base, issue, ask string, accou
 		name, path string
 		want       int
 	}{
-		{"issue", "/api/v1/issues/" + issue, http.StatusUnauthorized},
-		{"spec", "/api/v1/issues/" + issue + "/artifacts/spec/text", http.StatusUnauthorized},
-		{"ask", "/api/v1/asks/" + ask, http.StatusUnauthorized},
-		{"membership", "/api/v1/projects/" + project + "/membership", http.StatusOK},
+		{"issue", judge.IssuePath(issue), http.StatusUnauthorized},
+		{"spec", judge.SpecPath(issue), http.StatusUnauthorized},
+		{"ask", judge.AskPath(ask), http.StatusUnauthorized},
+		{"membership", "/api/v2/projects/" + project + "/membership", http.StatusOK},
 	} {
 		status, unauthorized := judgeAccessAccountStatus(ctx, client, base+row.path, token)
 		slog.Info(judgeDispatchCheckCommand, "credential", "access-account", "resource", row.name, "status", status)
