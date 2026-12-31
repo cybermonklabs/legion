@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -16,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -364,7 +364,7 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 	if event.item, err = envelope(event.event, event.slug, nil); err != nil {
 		return nil, false, err
 	}
-	event.item.Topic = contracts.RoleTopic(held.role)
+	event.item.Topic = subjectnames.RoleTopic(held.role)
 	event.item.DedupeKey = held.dedupeKey
 	if !carriesMentionIntents(event.event) {
 		return event, false, nil

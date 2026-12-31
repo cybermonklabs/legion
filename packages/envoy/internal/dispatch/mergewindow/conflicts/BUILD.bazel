@@ -4,6 +4,7 @@ go_library(
     name = "conflicts",
     srcs = [
         "client.go",
+        "gitcommand.go",
         "gitrepo.go",
         "method.go",
         "packs.go",

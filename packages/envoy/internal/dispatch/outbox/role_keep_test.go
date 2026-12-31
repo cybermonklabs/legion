@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -243,7 +244,7 @@ func TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder(t *testing.T) {
 		attempts, failure, _ := eventState(t, rig.database, event.ID)
 		t.Fatalf("the event of an unheld role was not published: attempt_count %d, publish_error %v", attempts, failure)
 	}
-	if _, _, destinations := eventState(t, rig.database, event.ID); !strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix+role) {
+	if _, _, destinations := eventState(t, rig.database, event.ID); !slices.Contains(destinations, subjectnamestest.RoleTopic(role)) {
 		t.Fatalf("published_destinations %v, want the kept role route recorded reached", destinations)
 	}
 	kept := keptCopies(t, rig.client, role)
@@ -251,7 +252,7 @@ func TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder(t *testing.T) {
 		t.Fatalf("role %s's kept lane holds %d copies, want the one the outbox kept", role, len(kept))
 	}
 	key := fmt.Sprintf("dispatch-%d", event.ID)
-	if kept[0].Topic != contracts.RoleTopicPrefix+role || kept[0].DedupeKey != key || kept[0].EventID != key {
+	if kept[0].Topic != subjectnamestest.RoleTopic(role) || kept[0].DedupeKey != key || kept[0].EventID != key {
 		t.Fatalf("the kept copy is topic %q dedupe key %q event id %q, want the envelope as its sender sent it under %q",
 			kept[0].Topic, kept[0].DedupeKey, kept[0].EventID, key)
 	}
@@ -411,7 +412,7 @@ func requireNothingKeptForNoRole(t *testing.T, sender rolesend.Sender) {
 		_, failure, _ := eventState(t, database, event.ID)
 		t.Fatalf("the event of a role token no claim can name was not published: publish_error %v", failure)
 	}
-	if _, _, destinations := eventState(t, database, event.ID); !strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix+role) {
+	if _, _, destinations := eventState(t, database, event.ID); !slices.Contains(destinations, subjectnamestest.RoleTopic(role)) {
 		t.Fatalf("published_destinations %v, want the skipped role route recorded reached", destinations)
 	}
 	if batch.published != 1 || batch.sent != 0 {
@@ -445,7 +446,7 @@ func TestAKeptRoleRouteIsPublishedOnTheRolesKeptLaneUnderTheKeptMsgID(t *testing
 		t.Fatalf("the keep went to %q under %q, want %q under %q",
 			kept[0].subject, kept[0].msgID, envoybustest.KeptRoleSubject(role), envoybustest.KeptMsgID(key, role))
 	}
-	if kept[0].item.Topic != contracts.RoleTopicPrefix+role || kept[0].item.DedupeKey != key {
+	if kept[0].item.Topic != subjectnamestest.RoleTopic(role) || kept[0].item.DedupeKey != key {
 		t.Fatalf("the kept envelope is topic %q dedupe key %q, want the message as its sender sent it under %q",
 			kept[0].item.Topic, kept[0].item.DedupeKey, key)
 	}

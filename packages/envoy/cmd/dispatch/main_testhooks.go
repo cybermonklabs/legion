@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -111,12 +112,19 @@ func repairTestHooks(deps *core.Deps) {
 	deps.TestHooks.Enabled = true
 }
 
-const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ended"
-
-func logDeferredIndexBuildDone() {
-	if !testHooksOff {
-		slog.Info(deferredIndexBuildDoneLine)
+func logOutsideTurns() {
+	if testHooksOff {
+		return
 	}
+	var logged sync.Map
+	store.WatchOwnerLocksForTest(func(seen store.TurnSighting) {
+		if seen.InTurn {
+			return
+		}
+		if _, known := logged.LoadOrStore(seen.Opener, true); !known {
+			slog.Info(outsideTurnLine, "opener", seen.Opener, "what", seen.What)
+		}
+	})
 }
 
 func applyMigrateRetryBudget(database *store.Store, boot bootConfig) {

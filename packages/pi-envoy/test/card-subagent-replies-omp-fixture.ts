@@ -1,6 +1,8 @@
 import { expect } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import { EnvelopeSchema } from "@legion/contracts";
 import {
   call,
   newestMessage,
@@ -10,7 +12,12 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
-import { createCardDeliveryFixture, type Turn, text } from "./card-delivery-fixture";
+import {
+  createCardDeliveryFixture,
+  subagentNoticeFile,
+  type Turn,
+  text,
+} from "./card-delivery-fixture";
 
 const { cleanupRow, skip, startSession } = createCardDeliveryFixture();
 
@@ -18,6 +25,91 @@ export { cleanupRow, skip };
 
 function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
+}
+
+export async function noticesToSubagent(): Promise<void> {
+  const session = await startSession({
+    answerNonToolCalls: true,
+    subagentDirect: true,
+    showsSubagentNotices: true,
+  });
+  const assignment = "Look up your Envoy address.";
+  const parentPrompt = "Start the worker that looks up its address.";
+  const childTurn = (turn: Turn) => {
+    const messages = conversation(turn.request);
+    return messages.includes(assignment) && !messages.includes(parentPrompt);
+  };
+
+  await session.command({ type: "prompt", message: parentPrompt });
+  const first = await session.nextTurn("the parent's first model request");
+  first.reply([
+    call("task", {
+      i: "Starting worker",
+      context: "The worker has its own conversation.",
+      tasks: [{ name: "Worker", task: assignment, solutionSpace: "Use Envoy." }],
+    }),
+  ]);
+  const child = await session.nextTurn(
+    "the worker starts with the write tool",
+    (turn) => childTurn(turn) && JSON.stringify(turn.request.body.tools ?? []).includes('"write"')
+  );
+  child.reply([pluginCall(child.request, "envoy_whoami", {})]);
+  const identified = await session.nextTurn("the worker reads its Envoy address", childTurn);
+  const whoami = toolResultsIn(identified.request).at(-1);
+  if (whoami === undefined || whoami.is_error) {
+    throw new Error(newestMessage(identified.request.body));
+  }
+  const { session_id: address } = z
+    .object({ session_id: z.string().min(1) })
+    .parse(JSON.parse(whoami.text));
+  const worker = address.split("~").at(-1) ?? "";
+
+  const show = async (state: "idle" | "working", step: "sent" | "written"): Promise<string> => {
+    const notice = `Envoy inbound unavailable while ${state}: ${randomUUID()}`;
+    const asked = subagentNoticeFile(session.root, state, worker);
+    await writeFile(asked, notice);
+    await session.until(`the notice to be ${step} while the worker is ${state}`, async () =>
+      (await Bun.file(`${asked}-${step}`).exists()) ? true : undefined
+    );
+    return notice;
+  };
+
+  const whileWorking = await show("working", "sent");
+  identified.reply([pluginCall(identified.request, "envoy_whoami", {})]);
+  const told = await session.nextTurn("the worker's next request in that turn", childTurn);
+  expect(conversation(told.request)).toContain(whileWorking);
+  const parentTurn = (turn: Turn) => !childTurn(turn);
+  const started = await session.nextTurn("the parent goes on beside the worker", parentTurn);
+  started.reply([text("The worker runs.")]);
+  told.reply([text("I know my address.")]);
+  const parent = await session.nextTurn("the parent sees the task result", parentTurn);
+  expect(conversation(parent.request)).toContain("I know my address.");
+  parent.reply([text("Done.")]);
+
+  const earlier = session.turns.filter(childTurn).length;
+  const whileIdle = await show("idle", "written");
+  const message = `Go on with the address. ${randomUUID()}`;
+  const eventID = randomUUID();
+  await session.agentFrame(
+    EnvelopeSchema.parse({
+      event_id: eventID,
+      source: "agent",
+      source_event_id: eventID,
+      source_session: "ses_peer",
+      topic: `notifications.agent.${address}`,
+      dedupe_key: `agent.${address}.${eventID}`,
+      issued_at: Date.now(),
+      payload_summary: message,
+      payload: message,
+      trace_id: eventID,
+    })
+  );
+  const woken = await session.nextTurn("the worker reads the message", childTurn);
+  expect(conversation(woken.request)).toContain(message);
+  expect(conversation(woken.request)).toContain(whileIdle);
+  expect(session.turns.filter(childTurn)).toHaveLength(earlier + 1);
+  woken.reply([text("I read both.")]);
+  await session.settled();
 }
 
 export async function directReply(
@@ -236,6 +328,9 @@ export async function directReply(
   if (!parked) sent.reply([text("I sent the question.")]);
   const delivered = await session.nextTurn("the worker reads the reply", childTurn);
   expect(conversation(delivered.request)).toContain(answer);
+  const handled = async () =>
+    JSON.stringify(await session.journal()).includes("a task subagent took this message");
+  expect(await handled()).toBe(false);
   if (parkedWorker) {
     if (workerSessionId === undefined) {
       throw new Error("the worker's original session id was not recorded");
@@ -253,6 +348,9 @@ export async function directReply(
   } else {
     delivered.reply([text("I received the reply.")]);
   }
+  await session.until("the parent to record that the worker answered the reply", async () =>
+    (await handled()) ? true : undefined
+  );
 
   const parent = await session.nextTurn("the parent sees the task result", parentTurn);
   expect(conversation(parent.request)).not.toContain(answer);

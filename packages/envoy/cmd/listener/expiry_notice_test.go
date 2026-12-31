@@ -32,7 +32,7 @@ import (
 
 func privateExpiryRig(t *testing.T) (*privateRig, *expiryRig) {
 	t.Helper()
-	access := newPrivateRigWith(t, privateRigOptions{clock: newAheadClock()})
+	access := newPrivateRigWith(t, privateRigOptions{url: expiryURL(t), clock: newAheadClock()})
 	access.relays.setOwned(false)
 	rig := expiryRigOn(t, access.relayRig)
 	token := access.namedToken(privIntruder, "INFRA")
@@ -183,7 +183,8 @@ func TestARegistrationThatConfirmsTheFrontsGapIsNotToldItAgain(t *testing.T) {
 		rig := newExpiryRig(t)
 		back := expiryReturn{resume: &rig.resume}
 		rig.attach(t, answerDone)
-		rig.requireNoLoss(t, "before any mail left", back)
+		rig.requireNoLoss(t, "at the first registration under the term, before any mail left", back)
+		rig.requireNoLoss(t, "at the one that the listener keeps, before any mail left", back)
 		_, generation := rig.deps.consumers.registrations.get(rig.sessionID)
 		gone, streamID := rig.loseUnseen(t), rig.streamID(t)
 		told := lossKey{StreamID: "a-frame's-report", Sequence: 1}
@@ -206,14 +207,14 @@ func TestAFrontGapFoundByTheConsumersCreateIsNamedByThatRead(t *testing.T) {
 	t.Parallel()
 	var reads atomic.Int64
 	var expire atomic.Pointer[func()]
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	streamReads := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream, func(request []byte) ([]byte, error) {
 		if between := expire.Load(); between != nil && reads.Add(1) == 2 {
 			(*between)()
 		}
 		return request, nil
 	})
-	relay := newRelayRigUnownedOn(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), streamReads.URL(), relayPauseFirst, relayPauseMax)
+	relay := newRelayRigUnownedOn(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), before(t, url, streamReads.URL()), relayPauseFirst, relayPauseMax)
 	relay.url = url
 	rig := expiryRigOn(t, relay)
 	rig.join(t, expirySession)
@@ -252,7 +253,8 @@ func TestAFrontGapWhoseNoticeCouldNotBeKeptIsToldByTheNextAnswer(t *testing.T) {
 			back := expiryReturn{resume: &rig.resume}
 			if unchanged {
 				rig.attach(t, answerDone)
-				rig.requireNoLoss(t, "before any mail left", back)
+				rig.requireNoLoss(t, "at the first registration under the term, before any mail left", back)
+				rig.requireNoLoss(t, "at the one that the listener keeps, before any mail left", back)
 			}
 			_, generation := rig.deps.consumers.registrations.get(rig.sessionID)
 			gone := rig.loseUnseen(t)
@@ -417,7 +419,7 @@ func TestALossForbiddenWhileItsReportIsToldAgainIsToldOnceItMayBeRead(t *testing
 			rig.relays.setOwned(false)
 		}},
 		{"before a frame that is sent again", func(t *testing.T, access *privateRig, rig *expiryRig, lost []session.ExpiryKey) {
-			fake := clocktest.New(time.Now())
+			fake := clocktest.New(rig.now())
 			rig.relays.clock = fake
 			standIn := rig.attach(t, func(relayedFrame) []string { return nil })
 			rig.awaitReport(t)
@@ -505,7 +507,9 @@ func TestAResentFrameCarriesNoNoticeItsSessionHasConfirmed(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			relay, fake := newRelayRigUnownedOnFakeClock(t)
+			relay, fake := expiryRelay(t), clocktest.New(time.Now().Truncate(time.Millisecond))
+			relay.relays.clock = fake
+			holdRouteBounds(relay.deps)
 			rig := expiryRigOn(t, relay)
 			rig.join(t, expirySession)
 			rig.requireNoLoss(t, "before the loss", expiryReturn{})
@@ -611,12 +615,12 @@ func TestANoticeOfExpiredMailWritesOneGapLineOfItsSession(t *testing.T) {
 
 func TestARecordTheWalkCouldNotReadTellsItsSessionOnce(t *testing.T) {
 	t.Parallel()
-	client, url := recordSizeBus(t, 0)
-	rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax))
+	_, url := recordSizeBus(t, 0)
+	rig := expiryRigOn(t, expiryRelayOn(t, timedURL(t, url)))
 	wide := wideTopics(recordTestTopicCount, recordTestLongToken, "legion-controller")
 	wide = wide[:len(wide)-1]
 	rig.join(t, expirySession, wide...)
-	kv, err := client.JS().KeyValue(bus.KnownSessionBucket)
+	kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
 	if err != nil {
 		t.Fatalf("open the known-session bucket: %v", err)
 	}
@@ -688,6 +692,7 @@ func TestARelayThatStartsBeforeTheAnswerKnowsItsNewHostsWord(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, for a host that confirms: %t", row.name, confirms), func(t *testing.T) {
 				t.Parallel()
 				rig := newExpiryRig(t)
+				rig.relays.receiptWait = time.Hour
 				if !confirms {
 					rig.requireNoLoss(t, "from the old host, which confirms", expiryReturn{})
 				}
@@ -863,7 +868,7 @@ func TestAListenerWhoseCopyOfTheEntryIsOldClearsNoLossOfAHostThatConfirms(t *tes
 
 func TestATellingClearsNothingWhereTheLeaderHasNoAnswer(t *testing.T) {
 	t.Parallel()
-	url := testnats.URL(t)
+	url := expiryURL(t)
 	leader := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
 	client := relayRigClient(t, leader.URL(), bus.WithKeepInterval(backgroundReadsHeld))
 	rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax))
@@ -927,7 +932,7 @@ func TestAPositionReadAcrossAReplacedStreamSettlesNothing(t *testing.T) {
 	for _, before := range []int32{1, 2} {
 		t.Run(fmt.Sprintf("replaced before read %d of the stream", before), func(t *testing.T) {
 			t.Parallel()
-			url := testnats.URL(t)
+			url := expiryURL(t)
 			js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("open JetStream beside the listener's connections: %v", err)

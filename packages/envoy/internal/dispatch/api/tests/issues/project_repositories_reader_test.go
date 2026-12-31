@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 func TestServiceTokenRoutingLeavesAdmissionToTheListedRoutes(t *testing.T) {
@@ -131,7 +132,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 					} else {
 						target = walkTarget(route.Pattern)
 					}
-					status, want := serviceTokenListRefusal(name)
+					status, want := serviceTokenListRefusal(name, core.ApiRouteRefusalFormForTest(route))
 					if slices.Contains(admitted, name) {
 						status, want = http.StatusOK, ""
 					}
@@ -165,13 +166,14 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	}
 }
 
-func serviceTokenListRefusal(route string) (int, string) {
+func serviceTokenListRefusal(route string, form apirefusal.Form) (int, string) {
 	switch {
 	case route == walkRepositoriesRoute:
 		return http.StatusForbidden, apicode.ProjectRepositoryReaderRequired.Name()
 	case slices.Contains(walkAccessAnswerRoutes, route):
 		return http.StatusForbidden, apicode.AccessAccountRequired.Name()
 	default:
-		return http.StatusUnauthorized, apicode.Unauthorized.Name()
+		want, _, _ := apirefusal.VersionPair(form, apicode.Unauthorized)
+		return http.StatusUnauthorized, want
 	}
 }

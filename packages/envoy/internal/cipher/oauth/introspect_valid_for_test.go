@@ -42,8 +42,8 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answer := f.introspected(t, row.token)
-			if !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 8 {
-				t.Fatalf("a newly minted %s token = %+v, want active with valid_for 8", row.name, answer)
+			if !answer.Active || answer.ValidFor == nil || *answer.ValidFor != 6 {
+				t.Fatalf("a newly minted %s token = %+v, want active with valid_for 6", row.name, answer)
 			}
 		})
 	}
@@ -65,8 +65,8 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 
 	d.hold(person)
 	answer = f.introspected(t, machine)
-	if !answer.Active || !answer.Held || answer.Thumbprint != thumbprint(t, key) || answer.ValidFor == nil || *answer.ValidFor != 8 {
-		t.Fatalf("a held machine token = %+v, want active, held, its original key and valid_for 8: a hold revokes nothing", answer)
+	if !answer.Active || !answer.Held || answer.Thumbprint != thumbprint(t, key) || answer.ValidFor == nil || *answer.ValidFor != 6 {
+		t.Fatalf("a held machine token = %+v, want active, held, its original key and valid_for 6: a hold revokes nothing", answer)
 	}
 	d.refuseAccount()
 	answer, err := f.provider.IntrospectAs(context.Background(), machine, testReader)
@@ -75,8 +75,8 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 		t.Fatalf("an uncheckable hold = %+v, %v, want an empty answer and HoldUncheckableError", answer, err)
 	}
 	answer = f.introspected(t, read)
-	if !answer.Active || answer.Person != "" || answer.Service != readService || answer.ValidFor == nil || *answer.ValidFor != 8 {
-		t.Fatalf("the personless control while Dispatch refuses the broker = %+v, want its live service identity and valid_for 8", answer)
+	if !answer.Active || answer.Person != "" || answer.Service != readService || answer.ValidFor == nil || *answer.ValidFor != 6 {
+		t.Fatalf("the personless control while Dispatch refuses the broker = %+v, want its live service identity and valid_for 6", answer)
 	}
 }
 
@@ -125,7 +125,7 @@ func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
 	}{
 		{"ada, served until 2.8 s on", ada, "2"},
 		{"bob's token expiring 5.6 s on", expiring, "4"},
-		{"bob's token expiring an hour on", capped, "8"},
+		{"bob's token expiring an hour on", capped, "6"},
 		{"ada again", ada, "2"},
 		{"a token the broker never issued", "not-issued", "none"},
 	}
@@ -264,5 +264,44 @@ func TestIntrospectionHonorsATimelyReleaseWhileItsSaveWaits(t *testing.T) {
 	restarted.Keep(dispatch.store, nil, nil)
 	if got := hold.New(hold.Config{Access: restarted, Clock: clk, Now: clk.Now}).Decide(ctx, person); got.Kind != hold.Held {
 		t.Fatalf("after restart with the release unwritten and Dispatch down: %v, want the durable hold", got)
+	}
+}
+
+func TestLiveIntrospectionEmitsAtMostSixSeconds(t *testing.T) {
+	t.Parallel()
+	moment := time.Now().Add(time.Hour).Truncate(time.Second)
+	d := newHoldDispatch(t, nil, person)
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		d.configure(c)
+		c.IntrospectionNow = func() time.Time { return moment }
+	})
+	token := f.devBoxToken(t, newKey(t), person)
+	_, signature, _ := strings.Cut(token, ".")
+	for _, row := range []struct {
+		name         string
+		expires      time.Time
+		holdDeadline time.Time
+		want         int64
+	}{
+		{"unconstrained", moment.Add(time.Hour), time.Time{}, 6},
+		{"expiry", moment.Add(5 * time.Second), time.Time{}, 4},
+		{"hold", moment.Add(time.Hour), moment.Add(3 * time.Second), 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if tag, err := f.pool.Exec(t.Context(), `update oauth_access_tokens set expires_at = $2,
+				request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb($2::timestamptz))
+				where signature = $1`, signature, row.expires); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("set the token's stored expiry: %v", err)
+			}
+			d.standIn.SetNotHeldUntil(person, row.holdDeadline)
+			d.pastCache()
+			answer, err := f.provider.IntrospectAs(t.Context(), token, testReader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !answer.Active || answer.ValidFor == nil || *answer.ValidFor != row.want {
+				t.Fatalf("live %s introspection = %+v, want valid_for %d", row.name, answer, row.want)
+			}
+		})
 	}
 }

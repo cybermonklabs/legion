@@ -124,7 +124,7 @@ func (startup *startupState) configureRuntime() {
 	hedge, keepWarm := newQueryHedge(boot.Embedder, embedder), newKeepWarmTarget(boot.Embedder, embedder)
 
 	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
-	answerer, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
+	answerer, changeWriter, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
 	if err != nil {
 		slog.Error("dispatch: build the answerer", "error", err)
 		startup.exitBoot()
@@ -188,6 +188,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	if answerer != nil {
 		built.Answerer = answerer
+		built.ChangeWriter = changeWriter
 		built.AnswerModel = boot.Writing.CommandBarModel.Deployment
 	}
 	if boot.PodView.Enabled() {
@@ -206,6 +207,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	built.BrokerTokens = brokerTokens
 	database.Pool.RegisterGitHubGraphQLMetrics(met)
+	database.Pool.RegisterTurnMetrics(met)
 	registerStreamMetric(met, startup.presence)
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
@@ -292,6 +294,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.InvocationsDeclared = boot.InvocationsDeclared
+	built.ConversationTreeOff = boot.ConversationTreeOff
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.AllowOmittedArchitectSession = !boot.RequireOutsideTaskSession
 	built.OutageIssueProjects = boot.OutageIssueProjects

@@ -1,4 +1,4 @@
-# nats-vm-hub-conf-sets-feature-flag: the VM hub's nats-server.conf sets feature_flags { js_ack_fc_v2: true }, so production's VM hub writes the second flow-control form.
+# nats-vm-hub-conf-sets-feature-flag: the VM hub's nats-server.conf sets feature_flags { js_ack_fc_v2: true }, so a VM hub writes the second flow-control form.
 # package: ./infra/gcp/
 # must fail: TestProductionRenderSetsNoFeatureFlag/vm-hub
 --- a/packages/envoy/infra/gcp/natshub.go

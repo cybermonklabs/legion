@@ -105,6 +105,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/attributiontext",
+        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
@@ -185,6 +186,7 @@ go_test(
         "changes_test.go",
         "check_constraints_test.go",
         "ci_ack_outcome_test.go",
+        "ci_dedicated_rig_test.go",
         "ci_event_intake_age_test.go",
         "ci_event_intake_apply_test.go",
         "ci_event_intake_dedicated_test.go",
@@ -203,6 +205,7 @@ go_test(
         "ci_prefix_recovery_test.go",
         "ci_read_whole_test.go",
         "ci_record_marks_test.go",
+        "ci_refused_record_test.go",
         "ci_repair_rig_test.go",
         "ci_results_repair_harness_test.go",
         "ci_results_repair_sweep_test.go",
@@ -338,12 +341,14 @@ go_test(
         "takeover_fallback_test.go",
         "takeover_start_test.go",
         "task_pull_evidence_test.go",
+        "task_pull_read_inputs_test.go",
         "tester_continuation_failures_test.go",
         "tester_incomplete_reviews_test.go",
         "uncredited_identity_test.go",
         "unique_strings_test.go",
         "unowned_test.go",
         "waiting_rule_test.go",
+        "waits_backoff_test.go",
         "window_acceptance_test.go",
         "window_approval_check_test.go",
         "window_boot_test.go",
@@ -411,7 +416,7 @@ go_test(
     embed = [":delivery"],
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 16,  # keep
+    shards = 32,  # keep
     tags = [
         "cpu:3",
         "resources:memory:1600",

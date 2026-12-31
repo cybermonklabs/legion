@@ -128,7 +128,7 @@ func TestADocumentSocketOpenedByItsCookieClosesOnceTheCookieEnds(t *testing.T) {
 // (decideDocumentSocketCaller), since its proof is spent: on a request whose upgrade decided no
 // caller, a token the broker still holds live is refused. The control asks the broker alone
 // (callerStillResolves), which keeps the token.
-func TestADocumentSocketHeartbeatRefusesABrokerTokenNoAdmissionRecorded(t *testing.T) {
+func TestADocumentSocketHeartbeatRefusesABrokerTokenWithNoDecidedCaller(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
 	caller := testserver.NewBrokerCaller(t)
@@ -327,11 +327,11 @@ func TestASocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *testing
 			rig.Logins.Looked.Store(0)
 
 			next := opened.Add(time.Duration(socket.liveChecks+1) * heartbeat)
-			testserver.SocketChecksResolve(t, rig.Served, fake, rig.VerifierClock, opened.Add(heartbeat), next, heartbeat, func() bool { isOpen, _ := open(); return isOpen }, socket.name)
+			testserver.SocketChecksResolve(t, rig.Served, fake, rig.VerifierClock, opened.Add(heartbeat), next, heartbeat, open, socket.name)
 			serves(t)
 
 			rig.Broker.Says(token, ciphertoken.Introspection{Active: false})
-			testserver.SocketChecksResolve(t, rig.Served, fake, rig.VerifierClock, next, lapsed, heartbeat, func() bool { isOpen, _ := open(); return isOpen }, socket.name)
+			testserver.SocketChecksResolve(t, rig.Served, fake, rig.VerifierClock, next, lapsed, heartbeat, open, socket.name)
 			apitest.SocketClosesAtNext(t, rig.VerifierClock, lapsed, socket.name, open)
 			refused(t)
 			if introspections := rig.Broker.Count() - asked; introspections != 1 {
@@ -355,7 +355,7 @@ func TestADocumentSocketsHeartbeatPresentsNoSpentProof(t *testing.T) {
 	peer := rig.OpenDocument(t, rig.ArtifactID, false, testserver.PresentingAt(t, caller, rig.ArtifactID, token))
 
 	open := apitest.DocumentSocketOpen(peer)
-	testserver.SocketChecksResolve(t, rig.Served, fake, rig.VerifierClock, opened.Add(heartbeat), opened.Add(5*heartbeat), heartbeat, func() bool { isOpen, _ := open(); return isOpen }, "the document socket")
+	testserver.SocketChecksResolve(t, rig.Served, fake, rig.VerifierClock, opened.Add(heartbeat), opened.Add(5*heartbeat), heartbeat, open, "the document socket")
 	peer.Barrier(t)
 }
 

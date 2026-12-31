@@ -79,8 +79,9 @@ var oldClientProfiles = policytest.KindsFile(
 
 type gitHubAppFieldServer struct {
 	*testServer
-	mu     sync.Mutex
-	minted []secrets.MintRequest
+	mu sync.Mutex
+	// minted is each request the minter was given, and read each the metadata reader was.
+	minted, read []secrets.MintRequest
 }
 
 func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
@@ -130,11 +131,14 @@ func (s *gitHubAppFieldServer) mint(_ context.Context, req secrets.MintRequest) 
 }
 
 func (s *gitHubAppFieldServer) metadata(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
+	s.mu.Lock()
+	s.read = append(s.read, req)
+	s.mu.Unlock()
 	var installations []secrets.Installation
 	for i, account := range req.GitHub.Accounts {
 		installations = append(installations, secrets.Installation{Account: account, ID: int64(7 + i)})
 	}
-	return secrets.Metadata{Installations: installations, Accounts: req.GitHub.Accounts, CheckMints: len(req.GitHub.Repositories) > 0}, nil
+	return secrets.Metadata{Installations: installations, Accounts: req.GitHub.Accounts}, nil
 }
 func (s *gitHubAppFieldServer) take() []secrets.MintRequest {
 	s.mu.Lock()
@@ -551,7 +555,6 @@ func TestATargetRequestIsTheSameWithTheFieldOnAndOff(t *testing.T) {
 		s := newGitHubAppFieldServer(t, off)
 		pod := s.legionPod(t, "claim-target", "")
 		created := s.requestTargeted(t, pod, "GITHUB_READ", "https://github.com/acme/widgets")
-		s.take()
 		status, raw := s.session(t, pod.key, pod.id, http.MethodPost, "/v1/grants/"+*created.GrantID+"/values", nil)
 		answer := decode[struct {
 			Values    map[string]string `json:"values"`
@@ -565,9 +568,11 @@ func TestATargetRequestIsTheSameWithTheFieldOnAndOff(t *testing.T) {
 			!slices.Equal(answer.Locations, []string{"https://github.com/acme/widgets"}) || answer.GitHubApp != nil {
 			t.Fatalf("off=%v: POST values = %d %s, want GITHUB_READ behind the airlock at acme/widgets", off, status, raw)
 		}
-		minted := s.take()
-		if len(minted) != 1 || minted[0].GitHub.Value != githubname.ValueToken || !slices.Equal(minted[0].GitHub.Repositories, []string{"acme/widgets"}) || len(minted[0].GitHub.Permissions) != 8 {
-			t.Fatalf("off=%v: the mint was %+v, want GITHUB_READ's bare token of acme/widgets with its eight permissions", off, minted)
+		s.mu.Lock()
+		minted, read := s.minted, s.read
+		s.mu.Unlock()
+		if len(minted) != 0 || len(read) != 1 || read[0].GitHub.Value != githubname.ValueToken || !slices.Equal(read[0].GitHub.Repositories, []string{"acme/widgets"}) || len(read[0].GitHub.Permissions) != 8 {
+			t.Fatalf("off=%v: the release minted %+v and read the metadata of %+v, want no mint and GITHUB_READ's bare token of acme/widgets with its eight permissions", off, minted, read)
 		}
 	}
 }

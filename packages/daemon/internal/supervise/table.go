@@ -1544,7 +1544,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	if m.resultPending() {
 		return nil
 	}
-	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil {
+	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil || m.agentRun() {
 		m.report(m.current(), StateIdle)
 	}
 	return m.afterTurn(ctx)

@@ -54,12 +54,13 @@ const TrailingLineEndingRemovedMessage = "broker: a stored value's trailing line
 // NarrowingRefusedMessage is logged, at WARN, each time a GitHub profile's scope is refused for
 // what it names (secrets.ErrMintNarrowingRefused: its permissions cut to what an installation
 // holds leave none, or GitHub's 422 to its token request), which happens in two places. A
-// release's refusal is one (422 PROFILE_MINT_REFUSED), which carries grant=, enrollment=,
-// name=<the profile's name> and error=. Create's check before an approval is the other
-// (profile_check.go): every refusal it makes before anybody is asked to approve the request,
-// which carries enrollment=, name= and error= and no grant= key at all, since no grant exists and
-// the refusal is why none will. Neither case holds a value or a token in any key. A refused
-// scope the profiles file or the caller fixes, not a mint failure the operator acts on in the App.
+// release's refusal is one, which the session is answered 422 PROFILE_MINT_REFUSED and a call
+// through the airlock's proxy 403 PROFILE_MINT_REFUSED: it carries grant=, enrollment=, name=<the
+// profile's name> and error=. Create's check before an approval is the other (profile_check.go):
+// every refusal it makes before anybody is asked to approve the request, which carries
+// enrollment=, name= and error= and no grant= key at all, since no grant exists and the refusal is
+// why none will. Neither case holds a value or a token in any key. A refused scope the profiles
+// file or the caller fixes, not a mint failure the operator acts on in the App.
 const NarrowingRefusedMessage = "broker: narrowing refused"
 
 // ProfilePermissionLeftOutMessage is logged, at WARN, when a release of a GitHub profile starts
@@ -557,15 +558,10 @@ func (m *Machine) endJudgedGrant(ctx context.Context, tx *fencedTx, grantID stri
 // stored one is read as every other name's is, which is what says the value exists and which of
 // its document's fields fill slots. A minted one calls no minter: its slots come from its type and
 // the non-secret metadata its type's reader answers (airlockSlots, Machine.Minters), and the
-// proxy mints the value itself when it first carries a call of the grant (AirlockValues). The one
-// minted name a release mints is one whose provider check its metadata cannot answer
-// (secrets.Metadata.CheckMints), which for a value-token GitHub profile is its scope's token,
-// minted or served (mintBehindAirlock, scope_tokens.go); that value is handed to this pod's proxy
-// as the grant's first value generation there once the release is recorded (handOff), rather than
-// discarded, so the grant costs no second mint on this pod. Such a name is left out of Values
-// altogether — a CLI from before the airlock finds it missing and runs nothing, rather than
-// running the command with a placeholder it does not understand — and what the session needs to
-// reach it is Release.Airlock.
+// proxy mints the value itself when it first carries a call of the grant (AirlockValues). Such a
+// name is left out of Values altogether — a CLI from before the airlock finds it missing and runs
+// nothing, rather than running the command with a placeholder it does not understand — and what
+// the session needs to reach it is Release.Airlock.
 //
 // call is what the session says of this release: the command it starts and the reason its own
 // call gave. The release records both, with the reason of the grant's request, in its grant.used
@@ -673,9 +669,6 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 		m.giveBack(ctx, read)
 		return Release{}, err
 	}
-	// A value the release minted for a check that must mint goes to this pod's proxy as the
-	// grant's next value generation, and back to its upstream where no proxy takes it.
-	m.handOff(grantID, checked, read)
 	if narrowing != nil {
 		m.logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, m.principalOf(checked.enr), checked.enr, *narrowing, "grant", grantID)
 	}
@@ -994,9 +987,9 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	if err := m.azureApproval(g, served, secretType); err != nil {
 		return secrets.Minted{}, mintedFrom{}, err
 	}
-	mint, err := m.minterOf(g.name, secretType)
-	if err != nil {
-		return secrets.Minted{}, mintedFrom{}, err
+	mint := m.Minters[secretType].Mint
+	if mint == nil {
+		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("secret %s is a minted type %q, but this broker has no token minter for it", g.name, secretType)
 	}
 	request, scope, version, err := m.typeRequest(ctx, g, served, secretType, source, person)
 	if err != nil {
@@ -1005,29 +998,19 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	return m.mintWith(ctx, mint, g.name, request, scope, version, airlock)
 }
 
-// minterOf is this broker's minter of secretType, for a release of name, and an error naming both
-// where it has none.
-func (m *Machine) minterOf(name, secretType string) (Minter, error) {
-	mint := m.Minters[secretType].Mint
-	if mint == nil {
-		return nil, fmt.Errorf("secret %s is a minted type %q, but this broker has no token minter for it", name, secretType)
-	}
-	return mint, nil
-}
-
 // mintWith is one release's mint of name with mint, the minter of request's type: the token it
 // answered and what it was minted from (mintedFromOf), with each entry the cut of scope left out
 // noted (noteLeftOut), or the minter's failure as a release answers it (typeRefused), version being
 // the value version request's stored value was read at (typeRequest).
 //
-// airlock says the airlock holds name back, its value going to the proxy or to nobody. Such a
-// release of a github-app or github-app-kms secret's value-token profile (scopeKeyOf) is served the
-// token of its scope that an earlier release minted, while at least MintAgainBefore of it is
-// left, and else mints the token later releases of the scope are served (scopeTokens.serve),
-// counted by ScopeTokenReleases: the release's own checks have all run by now, and only its mint
-// is shared.
+// airlock says the airlock holds name back, so its value goes to the airlock's proxy alone
+// (AirlockValues). Such a read of a github-app or github-app-kms secret's value-token profile
+// (scopeKeyOf) is served the token of its scope that an earlier read minted, while at least
+// MintAgainBefore of it is left, and else mints the token later reads of the scope are served
+// (scopeTokens.serve), counted by ScopeTokenReleases: the read's own checks have all run by now, and
+// only its mint is shared.
 // The token is held for name and for the stored secret request reads (request.Source), a reread
-// of either of which drops it. Its mintedFrom says whether other releases hold its token
+// of either of which drops it. Its mintedFrom says whether other reads hold its token
 // (mintedFrom.scope), and such a token is never given back. Every other release mints a value of
 // its own.
 func (m *Machine) mintWith(ctx context.Context, mint Minter, name string, request secrets.MintRequest, scope *secrets.GitHubScope, version string, airlock bool) (secrets.Minted, mintedFrom, error) {
@@ -1046,7 +1029,7 @@ func (m *Machine) mintWith(ctx context.Context, mint Minter, name string, reques
 		case shared:
 			from.scope, outcome = scopeMinted, "miss"
 		default:
-			// Minted for the scope, but neither held for it nor waited for: this release's
+			// Minted for the scope, but neither held for it nor waited for: this read's
 			// alone, which it gives back as any value it minted.
 			outcome = "miss"
 		}
@@ -2419,9 +2402,9 @@ func checkReplaced(ctx context.Context, q rowQuerier, enrollmentID, replaces str
 // Create is exempt from the age bound alone). It then takes the request's locks: the names'
 // (lockPendingNames), then the live enrollment's (lockLiveEnrollment). For a successor request it
 // then reads, on that transaction alone, whether replaces is still a live grant of the caller's
-// own (ErrReplacedGrantUnknown where it is not). For every request it then looks for a grant of
-// the same session that the earlier reuse read missed, such as an approval while a profile check
-// was running. It releases its locks before checking the candidate's chain.
+// own (ErrReplacedGrantUnknown where it is not). For a request that can reuse a grant it then
+// looks for a grant of the same session that the earlier reuse read missed, such as an approval
+// while a profile check was running. It releases its locks before checking the candidate's chain.
 func (m *Machine) lockForInsert(ctx context.Context, set *policy.Set, scope requestScope, sorted []string, lifetime *int, named bool, target record.Target, narrowing *GitHubAppNarrowing, replaces string, read []liveMatch) (*fencedTx, error) {
 	tx, err := m.beginFenced(ctx, set, false)
 	if err != nil {
@@ -2450,6 +2433,9 @@ func lockedForInsert(ctx context.Context, tx pgx.Tx, scope requestScope, sorted 
 		if _, _, err := replacedGrant(ctx, tx, enrollmentID, replaces); err != nil {
 			return false, err
 		}
+	}
+	if scope.freshGrant {
+		return true, nil
 	}
 	query, args := scope.grantLookup(lifetime, named, replaces)
 	matches, err := matchingRequests(ctx, tx, query, sorted, args...)

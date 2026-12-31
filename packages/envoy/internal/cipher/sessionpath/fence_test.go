@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -15,7 +16,7 @@ func asRead(t *testing.T, s Store, r ChangeRequest) ChangeRequest {
 		return r
 	}
 	if r.After = read(t, s, r.Session).Link; r.After == "" {
-		r.After = newLink()
+		r.After = logindb.NewID()
 	}
 	return r
 }
@@ -394,7 +395,7 @@ func TestTheLinkOfALapsedRowMovesNoSession(t *testing.T) {
 	const session = "example-session"
 	s := fixture(t)
 	lapsed := connect(t, s, session, Legacy).Link
-	away(t, s, session, "32 days")
+	away(t, s, session, "34 days")
 	refuseExactly(t, s, offered, forANewLink(session, Legacy, lapsed), RefusedNoPath)
 	present := connect(t, s, session, Legacy).Link
 	late := change(session, 1, Legacy, Native)
@@ -411,6 +412,6 @@ func TestAnotherLinkIsJudgedBeforeAnOpenMove(t *testing.T) {
 	connect(t, s, session, Legacy)
 	move(t, s, offered, change(session, 1, Legacy, Native))
 	late := change(session, 2, Native, Legacy)
-	late.After = newLink()
+	late.After = logindb.NewID()
 	requireOtherLink(t, refuseChange(t, s, offered, late, RefusedOtherPath))
 }

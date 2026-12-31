@@ -1043,16 +1043,25 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
+	return currentPlanTasks(ctx, tx, "every issue of "+project, "issues.project = $1", project)
+}
+
+// PlanTasksOfIssue reads the plan tasks of one issue at its present generation.
+func (s *Postgres) PlanTasksOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]PlanTask, error) {
+	return currentPlanTasks(ctx, tx, issue, "issues.key = $1", issue)
+}
+
+func currentPlanTasks(ctx context.Context, tx pgx.Tx, what, of, arg string) ([]PlanTask, error) {
 	rows, err := tx.Query(ctx, `select `+planTaskColumns+` from plan_tasks
 		join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
-		where issues.project = $1
-		order by plan_tasks.issue, plan_tasks.task`, project)
+		where `+of+`
+		order by plan_tasks.issue, plan_tasks.task`, arg)
 	if err != nil {
-		return nil, fmt.Errorf("read the plan tasks of every issue of %s: %w", project, err)
+		return nil, fmt.Errorf("read the plan tasks of %s: %w", what, err)
 	}
 	tasks, err := scanPlanTasks(rows)
 	if err != nil {
-		return nil, fmt.Errorf("read the plan tasks of every issue of %s: %w", project, err)
+		return nil, fmt.Errorf("read the plan tasks of %s: %w", what, err)
 	}
 	return tasks, nil
 }
