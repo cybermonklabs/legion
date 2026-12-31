@@ -90,6 +90,7 @@ func TestWhileDispatchCannotBeAskedARowIsShownByTheKeptProjectAnswer(t *testing.
 	m.Projects = newKeptProcess(dispatch, m.Store).client
 	requireListed(insider, "while Dispatch answers", []string{team, priv, hashed, plain}, nil)
 	requireListed(outsider, "while Dispatch answers", []string{team, hashed, plain}, []string{priv})
+	awaitKept(t, m)
 	dispatch.SetDown(true)
 	t.Cleanup(func() { dispatch.SetDown(false) })
 	other := ask("pod-k-other", "OTHER-3: a project nobody asked about")
@@ -119,6 +120,7 @@ func TestWhileDispatchCannotBeAskedARowIsShownByTheKeptProjectAnswer(t *testing.
 	dispatch.SetDown(false)
 	m.Projects = newKeptProcess(dispatch, m.Store).client
 	requireListed(insider, "once Dispatch answers TEAM private", []string{hashed, plain}, []string{team})
+	awaitKept(t, m)
 	dispatch.SetDown(true)
 	m.Projects = newKeptProcess(dispatch, m.Store).client
 	requireListed(insider, "while Dispatch is down again", []string{hashed, plain}, []string{team})
@@ -165,6 +167,7 @@ func TestAKeptNoSuchProjectShowsNoRowOnceTheProjectIsMade(t *testing.T) {
 	m.Projects = newKeptProcess(dispatch, m.Store).client
 	listed(insider, "while Dispatch answers, before ACME is made", true)
 	listed(outsider, "while Dispatch answers, before ACME is made", true)
+	awaitKept(t, m)
 	dispatch.SetDown(true)
 	t.Cleanup(func() { dispatch.SetDown(false) })
 	m.Projects = newKeptProcess(dispatch, m.Store).client
@@ -174,6 +177,7 @@ func TestAKeptNoSuchProjectShowsNoRowOnceTheProjectIsMade(t *testing.T) {
 	dispatch.SetRow("ACME", projectaccesstest.Row{Visibility: "private", Owner: otherPerson, Listed: []string{insider}})
 	m.Projects = newKeptProcess(dispatch, m.Store).client
 	listed(insider, "once ACME is made", true)
+	awaitKept(t, m)
 	dispatch.SetDown(true)
 	after := newKeptProcess(dispatch, m.Store)
 	m.Projects = after.client
@@ -232,6 +236,7 @@ func TestAKeptPublicShowsNoRowOnceTheProjectIsMadePrivate(t *testing.T) {
 	m.Projects = newKeptProcess(dispatch, m.Store).client
 	listed(insider, "while Dispatch answers, PUBP public", true)
 	listed(outsider, "while Dispatch answers, PUBP public", true)
+	awaitKept(t, m)
 	dispatch.SetDown(true)
 	t.Cleanup(func() { dispatch.SetDown(false) })
 	m.Projects = newKeptProcess(dispatch, m.Store).client
@@ -241,6 +246,7 @@ func TestAKeptPublicShowsNoRowOnceTheProjectIsMadePrivate(t *testing.T) {
 	dispatch.SetRow("PUBP", projectaccesstest.Row{Visibility: "private", Owner: otherPerson, Listed: []string{insider}})
 	m.Projects = newKeptProcess(dispatch, m.Store).client
 	listed(insider, "once PUBP is made private", true)
+	awaitKept(t, m)
 	dispatch.SetDown(true)
 	after := newKeptProcess(dispatch, m.Store)
 	m.Projects = after.client

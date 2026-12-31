@@ -281,7 +281,7 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := core.LockProjectIssueDependenciesForTest(ctx, gate, "CORE"); err != nil {
+	if err := core.LockIssueTreeForTest(ctx, gate, issue); err != nil {
 		t.Fatal(err)
 	}
 	writes := []map[string]any{
@@ -300,7 +300,7 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 			answered <- response
 		}()
 		if response, early := storetest.WaitForQueuedBehind(t, gate, pid, answered); early {
-			t.Fatalf("the write %v answered %d %s before it queued behind CORE's dependency lock", body, response.Code, response.Body.String())
+			t.Fatalf("the write %v answered %d %s before it queued behind the issue's tree", body, response.Code, response.Body.String())
 		}
 		answers[index] = answered
 	}
@@ -352,7 +352,7 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 	}
 }
 
-func TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock(t *testing.T) {
+func TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheTreeLock(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	keys := apitest.CreateListedIssues(t, handler, "CORE", 22)
@@ -366,7 +366,7 @@ func TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock(t *tes
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := core.LockProjectIssueDependenciesForTest(ctx, gate, "CORE"); err != nil {
+	if err := core.LockIssueTreeForTest(ctx, gate, issue); err != nil {
 		t.Fatal(err)
 	}
 	answers := make([]<-chan *httptest.ResponseRecorder, len(adds))
@@ -380,7 +380,7 @@ func TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock(t *tes
 			answered <- response
 		}()
 		if response, early := storetest.WaitForQueuedBehind(t, gate, pid, answered); early {
-			t.Fatalf("the add of %s answered %d %s before it queued behind CORE's dependency lock", add, response.Code, response.Body.String())
+			t.Fatalf("the add of %s answered %d %s before it queued behind the issue's tree", add, response.Code, response.Body.String())
 		}
 		answers[index] = answered
 	}
@@ -426,7 +426,7 @@ func TestAFullBlockerListCountsTheLinksReadUnderTheDependencyLock(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := core.LockProjectIssueDependenciesForTest(ctx, gate, "CORE"); err != nil {
+	if err := core.LockIssueTreeForTest(ctx, gate, issue); err != nil {
 		t.Fatal(err)
 	}
 	writeHandler, pid := testserver.OneConnectionHandler(t, deps)
@@ -438,7 +438,7 @@ func TestAFullBlockerListCountsTheLinksReadUnderTheDependencyLock(t *testing.T) 
 		answered <- response
 	}()
 	if response, early := storetest.WaitForQueuedBehind(t, gate, pid, answered); early {
-		t.Fatalf("the full list answered %d %s before it queued behind CORE's dependency lock", response.Code, response.Body.String())
+		t.Fatalf("the full list answered %d %s before it queued behind the issue's tree", response.Code, response.Body.String())
 	}
 	if _, err := gate.Exec(ctx, `delete from issue_links where issue_key = $1 and target_key = $2`, issue, held[0]); err != nil {
 		t.Fatal(err)

@@ -5,17 +5,11 @@ import { appQueryClient } from "../__tests__/app-query-client";
 import { settle } from "../__tests__/fake-clock";
 import { api } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
-import {
-  asksWaitingCountQuery,
-  myRepliesKey,
-  projectAsksWaitingCountQuery,
-  sessionAskCountsQuery,
-} from "./queries";
+import { myRepliesKey, projectAsksWaitingCountQuery, sessionAskCountsQuery } from "./queries";
 import { refreshQueries } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
 const COUNT_KEYS = [
-  asksWaitingCountQuery().queryKey,
   projectAsksWaitingCountQuery("CORE").queryKey,
   sessionAskCountsQuery().queryKey,
 ];
@@ -228,41 +222,38 @@ test("a focus after 30 s and the feed's start after a gap read the count reads a
   const client = appQueryClient();
   client.mount();
   const now = spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-06T12:00:00Z"));
-  const waiting = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const project = spyOn(api, "getProjectAsksWaitingCount").mockResolvedValue({ count: 1 });
   const sessions = spyOn(api, "getSessionAskCounts").mockResolvedValue({ sessions: [] });
   const observers = [
-    new QueryObserver(client, asksWaitingCountQuery()),
     new QueryObserver(client, projectAsksWaitingCountQuery("CORE")),
     new QueryObserver(client, sessionAskCountsQuery()),
   ];
   const unsubscribes = observers.map((observer) => observer.subscribe(() => {}));
-  const reads = () => [waiting, project, sessions].map((read) => read.mock.calls.length);
+  const reads = () => [project, sessions].map((read) => read.mock.calls.length);
   try {
     await settle();
-    expect(reads()).toEqual([1, 1, 1]);
+    expect(reads()).toEqual([1, 1]);
 
     focusManager.setFocused(false);
     focusManager.setFocused(true);
     await settle();
-    expect(reads()).toEqual([1, 1, 1]);
+    expect(reads()).toEqual([1, 1]);
     now.mockReturnValue(Date.parse("2026-12-06T12:00:31Z"));
     focusManager.setFocused(false);
     focusManager.setFocused(true);
     await settle();
-    expect(reads()).toEqual([2, 2, 2]);
+    expect(reads()).toEqual([2, 2]);
 
     now.mockReturnValue(Date.parse("2026-12-06T12:00:40Z"));
     refreshQueries(client);
     await settle();
-    expect(reads()).toEqual([3, 3, 3]);
+    expect(reads()).toEqual([3, 3]);
   } finally {
     for (const unsubscribe of unsubscribes) unsubscribe();
     focusManager.setFocused(undefined);
     client.unmount();
     client.clear();
     now.mockRestore();
-    waiting.mockRestore();
     project.mockRestore();
     sessions.mockRestore();
   }

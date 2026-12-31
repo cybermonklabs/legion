@@ -22,6 +22,8 @@ func TestTwoCallersShareAKeyOnlyWhereTheyResolveAlike(t *testing.T) {
 		"alice's token acting for a person":  {Kind: "session", Owner: &alice, Act: &model.ActorAct{}, Credential: &model.Credential{TokenID: "one"}},
 		"a pod":                              {Kind: "session", Service: &pod, Credential: &model.Credential{}},
 		"alice's name with no credential":    {Kind: "session", Owner: &alice},
+		"alice's command bar":                {Kind: "user", ID: alice, Act: &model.ActorAct{Agent: model.ActAgentCommandBar}, Credential: &model.Credential{}},
+		"alice's token acting as her":        {Kind: "user", ID: alice, Act: &model.ActorAct{TokenID: "one"}, Credential: &model.Credential{TokenID: "one"}},
 	}
 	shared := 0
 	for one, a := range callers {

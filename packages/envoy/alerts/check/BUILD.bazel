@@ -26,6 +26,18 @@ go_module_proxy(
     srcs = ["go.sum"],
 )
 
+filegroup(
+    name = "module_files",
+    srcs = [
+        "go.mod",
+        "go.sum",
+    ],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "@go_module_proxy_graph//:__pkg__",
+    ],
+)
+
 alert_check_binary(
     name = "check_binary",
     testonly = True,

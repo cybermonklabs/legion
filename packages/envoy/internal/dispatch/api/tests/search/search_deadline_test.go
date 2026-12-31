@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -85,7 +86,7 @@ func TestAHeldSearchReadEndsAtItsOwnBoundAfterThePage(t *testing.T) {
 	(*api.ServerBeforeSearchAskStatesForTest(served)) = take
 	testcleanup.Add(t, func() { (*api.ServerBeforeSearchAskStatesForTest(served)) = nil })
 	api.ServerDetachedForTest(served).Wait()
-	before := database.Pool.Stat().AcquiredConns()
+	before := storetest.AcquiredConns(database)
 
 	answers := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -104,7 +105,7 @@ func TestAHeldSearchReadEndsAtItsOwnBoundAfterThePage(t *testing.T) {
 		t.Fatalf("the search answered %d %s before it read %s, so no read of it waited", answer.Code, answer.Body.String(), table)
 	}
 	api.ServerDetachedForTest(served).Wait()
-	if after := database.Pool.Stat().AcquiredConns(); after != before {
+	if after := storetest.AcquiredConns(database); after != before {
 		t.Errorf("the pool holds %d connections once the search answered, with the lock on %s still held, want the %d it held before the search: "+
 			"a statement of the search still holds one", after, table, before)
 	}
@@ -127,7 +128,10 @@ func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T)
 	var ahead atomic.Int64
 	start := time.Now()
 	still := clocktest.WithNow(clock.Real(), func() time.Time { return start.Add(time.Duration(ahead.Load())) })
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: still})
+	const treeRead = "the display trees"
+	bounds := &readBounds{pageEndsPastTheDeadline: &pageEndsPastTheDeadline{}, reads: map[string]string{treeRead: texttrees.ReadStatement}}
+	bounds.forget()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: still, Tracer: bounds})
 	issue := apitest.CreateInteractionIssue(t, handler, "TREES", "Lighthouse keeper roster", "The keeper logs the tide.")
 	ask := apitest.CreateSearchAsk(t, handler, issue.Key, "Does the lighthouse lamp need a new wick?")
 	apitest.AnswerSearchAsk(t, handler, ask, map[string]any{"text": "It needs a **new** wick."})
@@ -142,13 +146,7 @@ func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T)
 	testserver.EndSearchStatementsAt(t, served, bound)
 	*api.ServerSearchFallbackBudgetForTest(served) = fallback
 	api.ServerDetachedForTest(served).Wait()
-	for _, conn := range database.Pool.AcquireAllIdle(t.Context()) {
-		_, err := texttrees.ReadKeysOn(t.Context(), conn, []texttrees.Key{{Mode: pmdoc.DisplayLatest}})
-		conn.Release()
-		if err != nil {
-			t.Fatalf("prepare the read of the display trees: %v", err)
-		}
-	}
+	prepareTheTreeReadOnEveryIdleConnection(t, database)
 
 	var held atomic.Pointer[tableHold]
 	release := func() {
@@ -162,6 +160,7 @@ func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T)
 		if err == nil {
 			held.Store(hold)
 			ahead.Store(int64(passed))
+			bounds.forget()
 		}
 		return err
 	}
@@ -206,6 +205,26 @@ func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T)
 		return hit.Kind == "ask" && hit.ID == ask && hit.Ask.Answer.TextTree.Type == "doc"
 	}) {
 		t.Errorf("the search answered %s, want the ask %s with the tree of its answer", answer.Body.String(), ask)
+	}
+	bounds.mu.Lock()
+	defer bounds.mu.Unlock()
+	if tree, sent := bounds.sent[treeRead]; !sent || tree.timeout <= 0 || tree.timeout > left {
+		t.Errorf("the read of the held display trees was sent = %t under a limit of %s, want it sent under more than 0 and at most the %s left", sent, tree.timeout, left)
+	}
+}
+
+func prepareTheTreeReadOnEveryIdleConnection(t *testing.T, database *store.Store) {
+	t.Helper()
+	idle := database.Pool.AcquireAllIdle(t.Context())
+	defer func() {
+		for _, conn := range idle {
+			conn.Release()
+		}
+	}()
+	for _, conn := range idle {
+		if _, err := texttrees.ReadKeysOn(t.Context(), conn, []texttrees.Key{{Mode: pmdoc.DisplayLatest}}); err != nil {
+			t.Fatalf("prepare the read of the display trees: %v", err)
+		}
 	}
 }
 
@@ -286,10 +305,19 @@ type batchSettings struct {
 	readOnly bool
 }
 
-type planReadBounds struct {
+// readBounds records, for each statement that holds one of the fragments in reads, the
+// statement_timeout that its batch sets before it.
+type readBounds struct {
 	*pageEndsPastTheDeadline
-	mu   sync.Mutex
-	sent map[string]batchSettings
+	reads map[string]string
+	mu    sync.Mutex
+	sent  map[string]batchSettings
+}
+
+func (p *readBounds) forget() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sent = map[string]batchSettings{}
 }
 
 var planHitReads = map[string]string{
@@ -297,11 +325,11 @@ var planHitReads = map[string]string{
 	"the redrawn headline":        core.ProjectedSearchSnippetSQLForTest,
 }
 
-func (p *planReadBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+func (p *readBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
 	return context.WithValue(ctx, batchSettingsKey{}, &batchSettings{})
 }
 
-func (p *planReadBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+func (p *readBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
 	settings, _ := ctx.Value(batchSettingsKey{}).(*batchSettings)
 	if settings == nil {
 		return
@@ -314,7 +342,7 @@ func (p *planReadBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data 
 			settings.timeout = time.Duration(ms) * time.Millisecond
 		}
 	}
-	for name, fragment := range planHitReads {
+	for name, fragment := range p.reads {
 		if strings.Contains(data.SQL, fragment) {
 			p.mu.Lock()
 			p.sent[name] = *settings
@@ -323,7 +351,7 @@ func (p *planReadBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data 
 	}
 }
 
-func (p *planReadBounds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (p *readBounds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // A plan hit takes two reads after its page: which of the plan's needs its reader sees, and the
 // headline of the text he may read. Each is sent under a statement_timeout of at most
@@ -334,7 +362,7 @@ func (p *planReadBounds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatc
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
 func TestAPlanHitsReadsAfterItsPageAreBounded(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
-	reads := &planReadBounds{pageEndsPastTheDeadline: &pageEndsPastTheDeadline{}}
+	reads := &readBounds{pageEndsPastTheDeadline: &pageEndsPastTheDeadline{}, reads: planHitReads}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
 		Settle: time.Hour, Clock: clocktest.WithNow(clock.Real(), reads.now), Tracer: reads,
 	})
@@ -360,7 +388,7 @@ func TestAPlanHitsReadsAfterItsPageAreBounded(t *testing.T) {
 	}{{"now", path, false}, {"at a past time", testserver.WithAsOf(t, path, cut), true}} {
 		t.Run(at.name, func(t *testing.T) {
 			reads.ahead.Store(0)
-			reads.sent = map[string]batchSettings{}
+			reads.forget()
 			reads.armed.Store(true)
 			response := rig.Serve(rig.Caller.Presenting(t, http.MethodGet, at.path, apitest.ScopedToken, nil))
 			reads.armed.Store(false)

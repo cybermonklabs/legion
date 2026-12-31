@@ -31,22 +31,27 @@ var wholeUUID = regexp.MustCompile(`([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 
 func TestEveryV1ReadGoesByTheGrantsOfItsSnapshot(t *testing.T) {
 	t.Parallel()
-	loseAProjectBeforeTheSnapshot(t, false, apitest.HiddenAncestorsProject)
+	loseAProjectBeforeTheSnapshot(t, false, apitest.HiddenAncestorsProject, 0, 2)
+}
+
+func TestEveryV1ReadGoesByTheGrantsOfItsSnapshotPart2(t *testing.T) {
+	t.Parallel()
+	loseAProjectBeforeTheSnapshot(t, false, apitest.HiddenAncestorsProject, 1, 2)
 }
 
 func TestEveryV2ReadGoesByTheGrantsOfItsSnapshot(t *testing.T) {
 	t.Parallel()
-	loseAProjectBeforeTheSnapshot(t, true, apitest.HiddenAncestorsProject)
+	loseAProjectBeforeTheSnapshot(t, true, apitest.HiddenAncestorsProject, 0, 1)
 }
 
 func TestEveryV1ReadOfALostProjectGoesByTheGrantsOfItsSnapshot(t *testing.T) {
 	t.Parallel()
-	loseAProjectBeforeTheSnapshot(t, false, apitest.DriveProject)
+	loseAProjectBeforeTheSnapshot(t, false, apitest.DriveProject, 0, 1)
 }
 
 func TestEveryV2ReadOfALostProjectGoesByTheGrantsOfItsSnapshot(t *testing.T) {
 	t.Parallel()
-	loseAProjectBeforeTheSnapshot(t, true, apitest.DriveProject)
+	loseAProjectBeforeTheSnapshot(t, true, apitest.DriveProject, 0, 1)
 }
 
 func keptListLinks(t *testing.T, database *store.Store, answer *httptest.ResponseRecorder) []string {
@@ -64,7 +69,7 @@ func keptListLinks(t *testing.T, database *store.Store, answer *httptest.Respons
 	return links
 }
 
-func loseAProjectBeforeTheSnapshot(t *testing.T, v2 bool, lost string) {
+func loseAProjectBeforeTheSnapshot(t *testing.T, v2 bool, lost string, part, parts int) {
 	world := testserver.NewWorldBelowAnotherProject(t)
 	hook := &testserver.AfterTheViewerRead{}
 	server := testserver.NewAllPublicPairOn(t, world.Rig.Deps, storetest.TracedStore(t, world.Raw, hook)).Request
@@ -90,10 +95,14 @@ func loseAProjectBeforeTheSnapshot(t *testing.T, v2 bool, lost string) {
 	drives := maps.Clone(testserver.ReadRowDrives)
 	maps.Copy(drives, apitest.GetWriteDrives)
 	senders := []apitest.DriveSend{world.BrokerSend("a session's token", world.Writer), testserver.PersonalSend("a person's token", world.PersonalWriter)}
-	snapshots, unread := 0, map[string]bool{}
+	at, snapshots, unread := 0, 0, map[string]bool{}
 	for _, route := range api.ServerRoutesForTest(server.Served) {
 		name := route.Method + " " + route.Pattern
 		if route.Method != http.MethodGet || strings.HasPrefix(route.Pattern, "/api/v2/") != v2 {
+			continue
+		}
+		at++
+		if at%parts != part {
 			continue
 		}
 		drive, driven := drives[name]

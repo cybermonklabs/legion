@@ -132,7 +132,8 @@ func (startup *startupState) startGitHubLoops() func() {
 		window := delivery.NewWindowReconcile(database.Pool, readGitHub, cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
 			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow).WithRepositoryBranchRefresh(boot.ResultsGitHubRepository)
+			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow).WithRepositoryBranchRefresh(boot.ResultsGitHubRepository).
+			WithFileListBaseWorker(appCtx.ConflictWorker())
 		if natsClient != nil && len(mergeWindow) > 0 {
 			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
 		}
@@ -185,6 +186,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			return evaluator.LeasedPass(ctx, leases.jobs[jobMergeWindow], pass)
 		}
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
+			"running_holder_limits", boot.MergeWindowRunningHolderLimits,
 			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,
 			"ci_gate", boot.MergeWindowCIGate, "worker", redact.URL(boot.MergeWindowWorkerURL))
 		startMergeBotLoop(bot, mergeWindow, func() { runner.startJob(jobMergeBot, func() { bot.Run(ctx) }) })
@@ -210,7 +212,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	startup.waitMergeReads = func() { waitForJob(mergeReadsStopped) }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
-	appCtx.Architecture().ScheduledLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	appCtx.Architecture().ScheduledLog = slog.New(slog.NewJSONHandler(startup.log, nil))
 	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
 	runner.startJob(jobArchitectureImport, func() {
 		architecture.Run(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.ArchitectureImportAtStart || boot.LeaseInterval > 0, cmp.Or(boot.LeaseInterval, architecture.SyncInterval))

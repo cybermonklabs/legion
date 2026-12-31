@@ -58,10 +58,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
 			"that sequence. A parent that would make the issue its own ancestor, and a parent or dependency in needs or blocked_by that would "+
-			"make it wait on itself, are 409 ISSUE_CYCLE. In a project that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, "+
+			"make it wait on itself, or whose check would read the issues under more than 1,024 top issues, are 409 ISSUE_CYCLE. In a project that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, "+
 			"a close while an issue below is open, and a move of an open issue under a closed issue "+
 			"that is, or has above it, a closed issue of such a project, are 409 PARENT_STATUS_CONFLICT; a reopen "+
 			"moves each closed issue above it of such a project to in_progress in the same write. "+
+			dependencyConflictText+
 			childReopenRuleText+
 			acceptanceUndoRuleText+childStatusRightsText+legionLabelRightsText+
 			"Without status-change options, answers the issue with advice; a patch that "+
@@ -137,7 +138,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		ProjectOf: core.ProjectPathIssueForAPI,
 		KeyedFor:  (&server{Server: s}).patchIssueKeyedFor(),
 		Refusals: core.DocumentRefusals(issueFieldRefusals(
-			core.IssueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, core.IssueClosedRefusal,
+			core.IssueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, graphMovedRefusal, core.IssueClosedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},

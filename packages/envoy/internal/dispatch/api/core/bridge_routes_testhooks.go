@@ -194,6 +194,8 @@ func LazyViewerViewerForTest(v *LazyViewer) model.Viewer { return v.Viewer }
 
 var MarkCISupersessionForTest = markCISupersession
 
+const ModuleAPIForTest = ModuleAPI
+
 const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
 
 func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *CallerKindFacts {
@@ -220,11 +222,13 @@ func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
 	return NewPage[T](items, total, query)
 }
 
+func NewRouteRefForTest(f RouteRefFieldsForTest) *RouteRef {
+	return &RouteRef{Module: f.Module, Row: f.Row}
+}
+
 const NotCIResultRoleForTest = notCIResultRole
 
 var PastAnswerServeForTest = (*PastAnswer).Serve
-
-const PersonMarksLockNamespaceForTest = personMarksLockNamespace
 
 var PersonNodeTitleTreesForTest = PersonNodeTitleTrees
 
@@ -246,8 +250,6 @@ func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
 
 func RequestKeyClaimLoginForTest(v *RequestKeyClaim) string { return v.Login }
 
-var RequestWithViewerForTest = RequestWithViewer
-
 func ResolvedCallerErrForTest(v *ResolvedCaller) error { return v.Err }
 
 func ResolvedCallerHumanForTest(v *ResolvedCaller) bool { return v.Human }
@@ -259,6 +261,11 @@ var ResolvesForTest = Resolves
 const ReviewerHasTesterForTest = reviewerHasTester
 
 type RouteIndexV2EntryForTest = RouteIndexV2Entry
+
+type RouteRefFieldsForTest struct {
+	Module string
+	Row    bool
+}
 
 func RouteRefIndexForTest(v *RouteRef) int { return v.Index }
 
@@ -273,6 +280,10 @@ var RouteRegistryDeclarationsForTest = (*routeRegistry).declarations
 func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { return &v.rows }
 
 type RunReportRecoveryForTest = RunReportRecovery
+
+type CommentRecoveryForTest = commentRecovery
+
+type UploadRecoveryForTest = uploadRecovery
 
 type SeenDocumentKeyForTest = seenDocumentKey
 
@@ -299,8 +310,6 @@ type SuccessorValuesForTest = SuccessorValues
 type SuccessorValuesKeyForTest = SuccessorValuesKey
 
 func SuccessorValuesValuesForTest(v *SuccessorValues) map[string][]string { return v.Values }
-
-type UserIssueStateForTest = UserIssueState
 
 var V2AsOfForTest = v2AsOf
 

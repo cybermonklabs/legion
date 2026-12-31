@@ -32,7 +32,7 @@ var (
 	SearchRecordNotFound = both("SEARCH_RECORD_NOT_FOUND", http.StatusNotFound, "No search record has the id: no search made it, its record is not stored yet, or it passed the 90 days records are kept. A record not stored yet takes an opened hit sent again a second later, under a new Idempotency-Key.")
 	SearchRecordNotYours = both("SEARCH_RECORD_NOT_YOURS", http.StatusForbidden, "The search record is another caller's search; a hit is recorded only for the caller's own search.")
 
-	OpenedHitNotAtRank = both("OPENED_HIT_NOT_AT_RANK", http.StatusConflict, "The search record holds no result of the hit's kind and id at the hit's rank.")
+	OpenedHitNotAtRank = both("OPENED_HIT_NOT_AT_RANK", http.StatusConflict, "The search record holds no result of the hit's kind and id at the hit's rank that the caller may see now.")
 
 	SearchRecordsWindowOver24Hours = both("SEARCH_RECORDS_WINDOW_OVER_24_HOURS", http.StatusBadRequest, "A read of the search records names no from or no to, or a window wider than 24 hours.")
 )

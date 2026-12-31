@@ -19,7 +19,7 @@ func TestRaisingEventIDsPublishesAfterRepeatedDatabaseRestores(t *testing.T) {
 	appendOne := func(label string) model.Event {
 		return appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"key": "T-1", "title": label},
+			Payload: model.IssueEventPayload{Issue: model.Issue{Key: "T-1", Title: label}},
 		})
 	}
 	publishOne := func(event model.Event, duplicate bool) uint64 {

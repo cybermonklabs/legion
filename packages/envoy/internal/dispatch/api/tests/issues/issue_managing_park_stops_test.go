@@ -216,28 +216,32 @@ func TestManagingArchitectCanAdmitANeverRunChildAfterBacklogPlacement(t *testing
 func TestAnInheritedStopKeepsAnotherTeamsExactTaskLaunch(t *testing.T) {
 	t.Parallel()
 	source, taker, team, take := testserver.ManualOutsideTask(t)
+	contract := testserver.NewTourContract(t)
+	issuePatch := source.RequireMounted(t, http.MethodPatch, "/issues/{key}")
+	launchConfirm := source.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/launches/{number}")
+	launchRead := source.RequireMounted(t, http.MethodGet, "/issues/{key}/runs/{run}/launches/{number}")
 	parent := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the ancestor in the source project",
 		apitest.DispatchRequest(t, source.Handler, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": core.LegionProjectOfForTest(source.Issue.Key), "title": "Parent of the task source", "labels": []string{"legion"}, "force": true}, "alice"),
 		http.StatusCreated))
 	apitest.SetIssueStatus(t, source.Handler, parent.Key, "in_progress")
-	apitest.WantStatus(t, "place the backlogged source under the ancestor",
-		source.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{"parent": parent.Key}), http.StatusOK)
+	contract.Hold(t, issuePatch, apitest.WantStatus(t, "place the backlogged source under the ancestor",
+		source.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{"parent": parent.Key}), http.StatusOK))
 	attempt := take()
 	worker := taker.Worker(t, "session-working-outside-before-inherited-stop")
 	binding := uuid.NewString()
 	launch := "/runs/" + attempt + "/launches/1"
-	apitest.WantStatus(t, "confirm the exact outside launch",
+	contract.Hold(t, launchConfirm, apitest.WantStatus(t, "confirm the exact outside launch",
 		source.Call(t, http.MethodPut, launch, taker.Daemon, map[string]any{
 			"team_run": team, "session": worker.Token, "binding_id": binding, "readiness_revision": source.LaunchRevision(t, attempt),
-		}), http.StatusOK)
-	apitest.WantStatus(t, "the outside worker reads the launch before the stop",
-		source.Call(t, http.MethodGet, launch+"?task=work", worker, nil), http.StatusOK)
+		}), http.StatusOK))
+	contract.Hold(t, launchRead, apitest.WantStatus(t, "the outside worker reads the launch before the stop",
+		source.Call(t, http.MethodGet, launch+"?task=work", worker, nil), http.StatusOK))
 
-	apitest.WantStatus(t, "a person stops the ancestor",
+	contract.Hold(t, issuePatch, apitest.WantStatus(t, "a person stops the ancestor",
 		apitest.DispatchRequest(t, source.Handler, http.MethodPatch, "/api/v2/issues/"+parent.Key,
-			map[string]any{"status": "backlog", "include_children": true}, "alice"), http.StatusOK)
-	notice := apitest.NewestEventPayload[core.StopNoticeForTest](t, source.Database, contracts.DispatchIssueStopped, source.Issue.Key)
+			map[string]any{"status": "backlog", "include_children": true}, "alice"), http.StatusOK))
+	notice := apitest.NewestEventPayload[model.IssueStoppedEventPayload](t, source.Database, contracts.DispatchIssueStopped, source.Issue.Key)
 	if notice.By != parent.Key || notice.Cause != contracts.DispatchStopCauseBacklog {
 		t.Fatalf("the source did not receive its ancestor's backlog stop: %+v", notice)
 	}
@@ -248,10 +252,10 @@ func TestAnInheritedStopKeepsAnotherTeamsExactTaskLaunch(t *testing.T) {
 		!held.Current || held.TeamIssue != taker.Issue.Key || held.LatestLaunch() == nil || held.LatestLaunch().Session != worker.Token {
 		t.Fatalf("the ancestor stop changed the other team's task or launch: slot=%+v attempt=%+v", slot, held)
 	}
-	apitest.WantStatus(t, "the outside worker still reads the exact launch after the inherited stop",
-		source.Call(t, http.MethodGet, launch+"?task=work", worker, nil), http.StatusOK)
-	apitest.WantStatus(t, "a person stops the executing team's own issue",
-		taker.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{"status": "backlog"}), http.StatusOK)
+	contract.Hold(t, launchRead, apitest.WantStatus(t, "the outside worker still reads the exact launch after the inherited stop",
+		source.Call(t, http.MethodGet, launch+"?task=work", worker, nil), http.StatusOK))
+	contract.Hold(t, issuePatch, apitest.WantStatus(t, "a person stops the executing team's own issue",
+		taker.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{"status": "backlog"}), http.StatusOK))
 	apitest.RequireRefused(t, source.Call(t, http.MethodGet, launch+"?task=work", worker, nil),
 		http.StatusConflict, "RUN_REPORT_CONFLICT")
 }
@@ -279,7 +283,7 @@ func TestAnArchitectsLaterParkCannotClearARecordedStop(t *testing.T) {
 						case "ancestor":
 							apitest.RequireTaken(t, "stop the parent without rewriting the child's status",
 								patch.Write(t, rig, stopper, parent, "backlog", false), http.StatusOK)
-							if notice := apitest.NewestEventPayload[core.StopNoticeForTest](t, rig.Database, contracts.DispatchIssueStopped, child); notice.By != parent {
+							if notice := apitest.NewestEventPayload[model.IssueStoppedEventPayload](t, rig.Database, contracts.DispatchIssueStopped, child); notice.By != parent {
 								t.Fatalf("the stop of %s did not reach %s: %+v", parent, child, notice)
 							}
 							reason = "ancestor"
@@ -465,7 +469,7 @@ func TestManagingArchitectCascadeParkKeepsItsProvenance(t *testing.T) {
 						architect.Send(t, http.MethodPatch, "/api/v2/issues/"+parent,
 							map[string]any{"status": "backlog", "include_children": scenario.includeChildren}), http.StatusOK)
 					stored.RequireIssue(t, parent, "backlog", root)
-					notice := apitest.NewestEventPayload[core.StopNoticeForTest](t, rig.Database, contracts.DispatchIssueStopped, child)
+					notice := apitest.NewestEventPayload[model.IssueStoppedEventPayload](t, rig.Database, contracts.DispatchIssueStopped, child)
 					if notice.By != parent || notice.Cause != contracts.DispatchStopCauseBacklog {
 						t.Fatalf("the child's stop notice is %+v, want the parent's backlog stop", notice)
 					}
@@ -487,7 +491,7 @@ func TestManagingArchitectCascadeParkKeepsItsProvenance(t *testing.T) {
 								"/api/v2/issues/"+parent, map[string]any{"status": status}), http.StatusOK)
 							stored.RequireIssue(t, child, "backlog", parent)
 						}
-						stop := apitest.NewestEventPayload[core.StopNoticeForTest](t, rig.Database, contracts.DispatchIssueStopped, child)
+						stop := apitest.NewestEventPayload[model.IssueStoppedEventPayload](t, rig.Database, contracts.DispatchIssueStopped, child)
 						if stop.By != parent || stop.BySeq <= notice.BySeq {
 							t.Fatalf("the later person stop %+v did not supersede the architect's %+v", stop, notice)
 						}
@@ -582,7 +586,7 @@ func TestAnArchitectCannotMaskAnEarlierParkByAnotherWriter(t *testing.T) {
 					if scenario.name == "inherited park" {
 						apitest.RequireTaken(t, "the original architect parks the parent without moving the child",
 							patch.Write(t, rig, original, parent, "backlog", false), http.StatusOK)
-						if notice := apitest.NewestEventPayload[core.StopNoticeForTest](t, rig.Database, contracts.DispatchIssueStopped, child); notice.By != parent {
+						if notice := apitest.NewestEventPayload[model.IssueStoppedEventPayload](t, rig.Database, contracts.DispatchIssueStopped, child); notice.By != parent {
 							t.Fatalf("the child received %+v, want a notice from %s", notice, parent)
 						}
 					} else {

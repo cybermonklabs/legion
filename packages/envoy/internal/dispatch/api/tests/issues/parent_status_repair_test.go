@@ -340,6 +340,10 @@ func TestTheRepairWritesWhatAReopenWrites(t *testing.T) {
 		case "child.status":
 			fields = []string{"child_key", "from", "to"}
 		}
+		if event.kind != "issue.updated" && len(event.payload) != len(fields) {
+			t.Errorf("the stored %s of %s holds the members %v, want %v and no other",
+				event.kind, event.issue, slices.Sorted(maps.Keys(event.payload)), fields)
+		}
 		line := event.kind + " " + event.issue
 		for _, field := range fields {
 			compact := string(event.payload[field])

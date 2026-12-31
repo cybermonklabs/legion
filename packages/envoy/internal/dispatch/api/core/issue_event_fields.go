@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -109,14 +108,17 @@ func (s *Server) OwnerIssueRead(ctx context.Context, q store.Queryer, issue mode
 	return recorded, err
 }
 
-func (s *Server) queueIssueChangeEvent(ledger *docs.Ledger, kind string, actor model.Actor, payload model.IssueEventPayload, logins *events.Logins) (*model.Event, error) {
-	return s.QueueLoggedEvent(ledger, IssueOwner(payload.Key).Event(kind, actor, payload), logins, "", "")
+func (s *Server) queueIssueChangeEvent(
+	ledger *docs.Ledger, kind model.EventPayload[model.IssueEventPayload], actor model.Actor, payload model.IssueEventPayload, logins *events.Logins,
+) (*model.Event, error) {
+	return s.QueueLoggedEvent(ledger, kind.New(IssueOwner(payload.Key).Event("", actor, nil), actor, payload), logins, "", "")
 }
 
 func (s *Server) queueChildStatusEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
-	return s.queueDerivedIssueEvent(ctx, tx, ledger, IssueOwner(*after.Parent).Event(contracts.DispatchChildStatus, actor, map[string]any{
-		contracts.DispatchChildKeyField: after.Key, "from": previousStatus, "to": after.Status,
-	}))
+	return s.queueDerivedIssueEvent(ctx, tx, ledger, model.ChildStatus.New(
+		IssueOwner(*after.Parent).Event("", actor, nil), actor,
+		model.ChildStatusEventPayload{ChildKey: after.Key, From: previousStatus, To: after.Status},
+	))
 }
 
 func (s *Server) queueDerivedIssueEvent(ctx context.Context, q store.Queryer, ledger *docs.Ledger, event model.Event) (*model.Event, error) {

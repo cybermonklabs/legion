@@ -54,7 +54,9 @@ func (s *Server) ReadsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	if !ok {
 		return false
 	}
+	stop := AuthTimeOf(r.Context()).Span()
 	project, _, err := resolve(r.Context(), s.Deps.Store.Pool, r)
+	stop()
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return false
@@ -83,7 +85,7 @@ func (s *Server) RequestCredentialArgument(r *http.Request) ([]byte, error) {
 }
 
 func (s *Server) ViewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {
-	return access.Resolve(asof.WithoutCut(ctx), s.Deps.System.Pool, caller)
+	return access.Resolve(asof.WithoutCut(ctx), s.SystemDatabase(), caller)
 }
 
 func (s *Server) ViewerAt(ctx context.Context, caller model.Actor) (model.Viewer, error) {

@@ -105,7 +105,7 @@ func compatibilityLegacyExtraSetup(route core.ApiRouteForTest) func(*testing.T, 
 			} else {
 				body["generation"] = "2026-12-21T14:25:00.123456789Z"
 			}
-			return testserver.TourRequest{Body: body, As: testserver.TourBearer(tour.ServiceTokens.MintAs(t, sessionMoveWatch))}
+			return testserver.TourRequest{Body: body, As: testserver.TourBearer(tour.ServiceTokens.MintAs(t, apitest.SessionMoveWatch))}
 		}
 	case "PUT /api/v1/settings/delivery", "PUT /api/v2/settings/delivery":
 		return func(t *testing.T, tour *testserver.RouteTour) testserver.TourRequest {
@@ -241,12 +241,12 @@ func compatibilityLegacySessionMove(t *testing.T, tour *testserver.RouteTour) (t
 		}
 		core.WriteJSON(w, http.StatusOK, map[string]string{
 			"session_id": session, "registration_principal": "person:alice",
-			"proof_hash": moveProofHash(proof), "key_thumbprint": caller.Jkt,
+			"proof_hash": apitest.MoveProofHash(proof), "key_thumbprint": caller.Jkt,
 		})
 	}))
 	originalEnvoy, originalConsumers := api.ServerDepsForTest(tour.Served).Envoy, api.ServerDepsForTest(tour.Served).SessionMoveConsumers
 	api.ServerDepsForTest(tour.Served).Envoy = dispatchenvoy.New(listener.URL)
-	api.ServerDepsForTest(tour.Served).SessionMoveConsumers = []core.ServiceSubject{{Subject: sessionMoveWatch}}
+	api.ServerDepsForTest(tour.Served).SessionMoveConsumers = []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}}
 	t.Cleanup(func() {
 		testserver.AwaitBackgroundWrites(t, tour.Served)
 		api.ServerDepsForTest(tour.Served).Envoy, api.ServerDepsForTest(tour.Served).SessionMoveConsumers = originalEnvoy, originalConsumers

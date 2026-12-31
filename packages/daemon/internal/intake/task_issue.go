@@ -23,6 +23,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// IssueHint names an issue to read again and what asked for the read. Revision is the least revision
+// that the read must show, and 0 where none is known: the seq of a task dependency wake is no
+// revision of Issue.
 type IssueHint struct {
 	Issue         string
 	Revision      int64
@@ -989,10 +992,10 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 		}
 		expected := "notifications.dispatch.issue." + dependency.Project + "." + dependency.IssueKey + "." + report.TaskDependencyChangedEvent
 		if !projectIssueKey(key, dependency.Project) || dependency.Type != report.TaskDependencyChangedEvent ||
-			event.Seq != 0 || subject != expected || intakeSubject(project, envelope.Topic) != expected {
+			event.Seq != 0 && event.Seq != 1 || subject != expected || intakeSubject(project, envelope.Topic) != expected {
 			return IssueHint{}, true, fmt.Errorf("the Dispatch dependency notification does not name the affected issue %s", key)
 		}
-		hint.Reload = true
+		hint.Revision, hint.Reload = 0, true
 		return hint, true, nil
 	}
 	if event.Type == "" || event.Seq <= 0 {
@@ -1063,103 +1066,6 @@ func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetst
 	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }
 
-type taskStreamGaps struct {
-	mu          sync.Mutex
-	first, last uint64
-	wake        chan struct{}
-}
-
-func (g *taskStreamGaps) enqueue(first, last uint64) {
-	g.mu.Lock()
-	if g.first == 0 {
-		g.first = first
-	}
-	g.last = last
-	g.mu.Unlock()
-	select {
-	case g.wake <- struct{}{}:
-	default:
-	}
-}
-
-func (c *Consumers) watchTaskStreamGaps(ctx context.Context, closed <-chan struct{}, gaps *taskStreamGaps) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-closed:
-			return
-		case <-gaps.wake:
-		}
-		gaps.mu.Lock()
-		first, last := gaps.first, gaps.last
-		gaps.first, gaps.last = 0, 0
-		gaps.mu.Unlock()
-		if first == 0 {
-			continue
-		}
-		missing, err := c.taskStreamSequenceMissing(ctx, first, last)
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			c.spec.Logger.Warn("intake: could not check for missing Dispatch stream sequences", "first", first, "last", last, "error", err)
-		}
-		if missing || err != nil {
-			c.spec.DispatchGap()
-		}
-	}
-}
-
-func (c *Consumers) taskStreamSequenceMissing(ctx context.Context, first, last uint64) (bool, error) {
-	stream, err := readNotificationStream(ctx, c.js)
-	if err != nil {
-		return false, err
-	}
-	state := stream.CachedInfo().State
-	if state.FirstSeq > first {
-		return true, nil
-	}
-	// A subject filter skips stored messages. Only missing stream sequences require a roster read.
-	if state.NumDeleted == 0 {
-		return false, nil
-	}
-	state, err = readDeletedSequences(ctx, stream)
-	if err != nil {
-		return false, err
-	}
-	return state.FirstSeq > first || state.NumDeleted > len(state.Deleted) ||
-		slices.ContainsFunc(state.Deleted, func(sequence uint64) bool { return first <= sequence && sequence <= last }), nil
-}
-
-func (c *Consumers) checkTaskDispatchPosition(ctx context.Context) {
-	if c.spec.HandoffIssue == nil || c.spec.DispatchGap == nil {
-		return
-	}
-	stream, err := readNotificationStream(ctx, c.js)
-	if err != nil {
-		if ctx.Err() == nil {
-			c.spec.Logger.Warn("intake: could not read the stream for the Dispatch consumers", "error", err)
-		}
-	} else {
-		tail := stream.CachedInfo().State.LastSeq
-		for i := range c.lanes {
-			lane := &c.lanes[i]
-			if !lane.dispatch {
-				continue
-			}
-			name := lane.progress.name
-			info, err := c.consumerInfo(ctx, name)
-			if err != nil && ctx.Err() == nil {
-				c.spec.Logger.Warn("intake: could not compare the Dispatch consumer with the stream", "consumer", name, "error", err)
-			} else if err == nil && info.Delivered.Stream > tail {
-				c.spec.Logger.Warn("intake: the Dispatch consumer position is beyond the stream", "consumer", name, "delivered", info.Delivered.Stream, "last", tail)
-			}
-		}
-	}
-	c.spec.DispatchGap()
-}
-
 func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
 	connections := map[*nats.Conn]bool{c.js.Conn(): true}
 	if names, ok := c.names.(*durableNames); ok {
@@ -1191,12 +1097,12 @@ func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
 					if !open || state == nats.CLOSED {
 						return
 					}
-					c.checkTaskDispatchPosition(ctx)
+					c.spec.DispatchGap()
 				}
 			}
 		})
 	}
-	c.checkTaskDispatchPosition(ctx)
+	c.spec.DispatchGap()
 	watchers.Wait()
 }
 

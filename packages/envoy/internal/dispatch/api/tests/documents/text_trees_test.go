@@ -215,18 +215,15 @@ func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 		answer      = "Shipping, as the event says."
 	)
 	served := testserver.DirectServer(deps)
-	api.ServerStoreEventDisplayTreesForTest(served, context.Background(), []model.Event{{
-		Type: "ask.edited",
-		Payload: map[string]any{
-			"question": question,
-			"options":  []map[string]string{{"label": label}},
-			"previous": map[string]any{
-				"question": previous,
-				"options":  []map[string]string{{"label": previousTwo}},
-			},
-			"previous_answer": map[string]string{"text": answer},
-		},
-	}})
+	api.ServerStoreEventDisplayTreesForTest(served, context.Background(), []model.Event{
+		model.AskEdited.New(model.Event{}, model.Actor{}, model.AskEditEventPayload{
+			Ask:      model.Ask{Question: question, Options: []model.AskOption{{Label: label}}},
+			Previous: model.AskEditPrevious{Question: previous, Options: []model.AskOption{{Label: previousTwo}}},
+		}),
+		model.AskAnswered.New(model.Event{}, model.Actor{}, model.AskAnsweredEventPayload{
+			PreviousAnswer: &model.AskAnswer{Text: new(answer)},
+		}),
+	})
 	api.ServerDetachedForTest(served).Wait()
 	for what, text := range map[string]string{
 		"the question an event carries":         question,

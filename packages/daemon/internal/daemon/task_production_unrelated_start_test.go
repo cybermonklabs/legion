@@ -58,7 +58,6 @@ func TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending(t *testing.T
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			// The confirmation names the durable report route the daemon asked for (dispatch.ConfirmTaskLaunch).
 			writeOutsideTaskTestJSON(t, w, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
 				Workspace: "issue", PlaceKey: custodyTestIssue,
 			}})

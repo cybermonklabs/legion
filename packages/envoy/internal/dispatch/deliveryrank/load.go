@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -63,7 +64,8 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 		}
 	}
 	var found int
-	var seq, revision int64
+	var seq int64
+	var revision *int64
 	err := tx.QueryRow(ctx, `
 		with `+readableProjects+`
 		select p.last_seq, `+store.ProjectRankRevisionOf("p.key")+`,
@@ -73,14 +75,15 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
+	// The revision is null where the transaction's reader does not see a project that readable names.
+	if errors.Is(err, pgx.ErrNoRows) || revision == nil {
 		return unread(RankInputMissing, "the requested project was not found"), nil
 	}
 	if found != len(keys) {
 		return unread(RankInputMissing, "one or more requested issues were not found in the requested project"), nil
 	}
 	data := newLoaded()
-	data.readProject(project, seq, revision)
+	data.readProject(project, seq, *revision)
 	return data.rank(ctx, tx, keys, readable, closureLimit)
 }
 
@@ -93,11 +96,14 @@ func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable
 		return Loaded{}, ErrTooManyCandidates
 	}
 	var found int
-	if err := tx.QueryRow(ctx, `
+	end := access.Span(ctx)
+	err := tx.QueryRow(ctx, `
 		with `+readableProjects+`
 		select count(*) from issues i join readable_projects p on p.key = i.project_key
 		where i.key = any($3)
-	`, readable.args(keys)...).Scan(&found); err != nil {
+	`, readable.args(keys)...).Scan(&found)
+	end()
+	if err != nil {
 		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
 	}
 	if found != len(keys) {
@@ -105,7 +111,7 @@ func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable
 	}
 	data := newLoaded()
 	data.explanation = &rankExplanation{}
-	data, err := data.rank(ctx, tx, keys, readable, closureLimit)
+	data, err = data.rank(ctx, tx, keys, readable, closureLimit)
 	if err != nil || data.Unread != nil || len(keys) == 0 {
 		return data, err
 	}

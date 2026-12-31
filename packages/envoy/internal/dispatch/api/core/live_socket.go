@@ -45,7 +45,6 @@ type LiveSocket struct {
 	Stream       chan LiveStreamFrame `json:"-" dispatch:"private"`
 	Full         chan struct{}        `json:"-" dispatch:"private"`
 	fullOnce     sync.Once
-	discarding   map[string]bool
 	Shut         LiveSocketShut `json:"-" dispatch:"private"`
 	Closed       chan struct{}  `json:"-" dispatch:"private"`
 	deadline     sync.Mutex
@@ -70,6 +69,13 @@ func (socket *LiveSocket) holds(scope string) bool {
 type LiveSocketRead struct {
 	Epoch  <-chan struct{} `json:"-" dispatch:"private"`
 	Viewer *model.Viewer   `json:"-" dispatch:"private"`
+}
+
+// ForgetReader makes the socket's next read of its reader ask the database.
+func (socket *LiveSocket) ForgetReader() {
+	socket.ReadMu.Lock()
+	defer socket.ReadMu.Unlock()
+	socket.Read = LiveSocketRead{}
 }
 
 func (socket *LiveSocket) Send(frame any) bool {
@@ -263,12 +269,6 @@ func (socket *LiveSocket) Write(ctx context.Context, lifetime <-chan struct{}, p
 				continue
 			}
 			if !socket.writeStreamFrame(ctx, queued) {
-				return
-			}
-			continue
-		}
-		if queued, ok := frame.(queuedDeliveryFrame); ok {
-			if !socket.writeDeliveryFrame(ctx, queued) {
 				return
 			}
 			continue

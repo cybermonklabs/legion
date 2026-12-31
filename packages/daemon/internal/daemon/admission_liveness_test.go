@@ -74,7 +74,7 @@ func newLivenessRig(t *testing.T, capacity int, latency, longest time.Duration, 
 	a.UseOwedPassTimer(r.w.owedPasses)
 	r.w.useRankWake()
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := a.Reconcile(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
+		_, err := a.Reconcile(ctx, tx, nil, intake.NoBarrier(), intake.DispatchConsumerPosition{})
 		return err
 	}); err != nil {
 		t.Fatalf("boot the liveness rig: %v", err)

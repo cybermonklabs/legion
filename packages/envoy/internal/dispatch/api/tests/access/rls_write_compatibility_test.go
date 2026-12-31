@@ -730,7 +730,7 @@ func compatibilitySessionRequest(t *testing.T, tour *testserver.RouteTour, route
 	}
 	accepts := compatibilityHasActor(reflect.TypeOf(shape))
 	for _, arm := range route.Body.Arms {
-		accepts = accepts || compatibilityHasActor(reflect.TypeOf(arm))
+		accepts = accepts || compatibilityHasActor(arm)
 	}
 	if !accepts {
 		return sent
@@ -884,6 +884,28 @@ func TestEveryWriteCompatibilityDriveHasExactlyOnePartPerMode(t *testing.T) {
 	if parts != listedWriteParts {
 		t.Errorf("the listed writes have %d entry functions for %d parts", parts, listedWriteParts)
 	}
+	missing := map[string]bool{
+		"PATCH /api/v2/me/marks/{kind}/{id}":                   true,
+		"PUT /api/v2/asks/{id}/state":                          true,
+		"PUT /api/v2/comments/{id}/state":                      true,
+		"PUT /api/v2/issues/{key}/state":                       true,
+		"PUT /api/v2/messages/{id}/deliveries/{attempt}/state": true,
+		"PUT /api/v2/results/{id}/state":                       true,
+	}
+	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		if !slices.ContainsFunc(slices.Collect(maps.Values(route.Body.Arms)), compatibilityHasActor) {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		delete(missing, name)
+		sent := compatibilitySessionRequest(t, nil, route, testserver.TourRequest{Body: map[string]any{}}, testserver.TourCaller{})
+		if !reflect.DeepEqual(compatibilityBody(t, sent.Body)["actor"], any(apitest.SessionActor())) {
+			t.Errorf("%s is compared without the session's actor: %v", name, sent.Body)
+		}
+	}
+	if len(missing) > 0 {
+		t.Errorf("no arm of these routes takes an actor: %v", slices.Sorted(maps.Keys(missing)))
+	}
 }
 
 func (world *compatibilityWorld) Serve(t *testing.T, route core.ApiRouteForTest, sent testserver.TourRequest) *httptest.ResponseRecorder {
@@ -893,6 +915,24 @@ func (world *compatibilityWorld) Serve(t *testing.T, route core.ApiRouteForTest,
 		defer restore()
 	}
 	return world.server.Serve(t, world.tour.Request(t, route, sent, ""))
+}
+
+func (world *compatibilityWorld) setUp(t *testing.T, drive compatibilityDrive, private bool) testserver.TourRequest {
+	t.Helper()
+	sent := drive.setup(t, world.tour)
+	if !private {
+		return sent
+	}
+	session := sent.Path["session_id"]
+	switch drive.route.Pattern {
+	case "/api/v1/messages/{id}/deliveries/{attempt}/accept", "/api/v2/messages/{id}/deliveries/{attempt}/state":
+		actor, _ := compatibilityBody(t, sent.Body)["actor"].(map[string]any)
+		session, _ = actor["id"].(string)
+	}
+	if session != "" {
+		world.authorizeSession(t, session)
+	}
+	return sent
 }
 
 func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
@@ -965,18 +1005,7 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 								if caller == "restricted-member" {
 									previousProjects = world.projects(t, private)
 								}
-								sent := drive.setup(t, world.tour)
-								if private {
-									session := sent.Path["session_id"]
-									switch drive.route.Pattern {
-									case "/api/v1/messages/{id}/deliveries/{attempt}/accept", "/api/v2/messages/{id}/deliveries/{attempt}/state":
-										actor, _ := compatibilityBody(t, sent.Body)["actor"].(map[string]any)
-										session, _ = actor["id"].(string)
-									}
-									if session != "" {
-										world.authorizeSession(t, session)
-									}
-								}
+								sent := world.setUp(t, drive, private)
 								fixtureProjects[index] = world.projects(t, private)
 								route := drive.route
 								if caller == "restricted-member" {

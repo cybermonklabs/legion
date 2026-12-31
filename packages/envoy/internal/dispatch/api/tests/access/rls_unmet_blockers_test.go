@@ -212,7 +212,7 @@ func TestAnIssueEventIsJudgedInADeclaredOwnerOperationAlone(t *testing.T) {
 	}
 	t.Run("outside an owner operation", func(t *testing.T) {
 		var refusals atomic.Int64
-		ctx := context.WithValue(t.Context(), apitest.ExpectsUndeclaredRules{}, &refusals)
+		ctx := testserver.ExpectUndeclaredRules(t.Context(), &refusals)
 		ctx = store.WithOwnerRules(ctx, "POST /pull-request-heads", []store.OwnerRule{store.OwnerStoresPullRequestHeads})
 		ctx = store.WithViewer(ctx, store.Viewer{Person: apitest.SightOutsider, Sees: []string{apitest.SightSeen}})
 		tx, err := request.Begin(ctx)
@@ -272,7 +272,7 @@ func TestAnIssueEventIsJudgedInADeclaredOwnerOperationAlone(t *testing.T) {
 			t.Run(fmt.Sprintf("unrelated operation queued %t, allowed operation only declared %t", queue, inactiveAllowed), func(t *testing.T) {
 				before := stored(t)
 				var refusals atomic.Int64
-				ctx := context.WithValue(t.Context(), apitest.ExpectsUndeclaredRules{}, &refusals)
+				ctx := testserver.ExpectUndeclaredRules(t.Context(), &refusals)
 				rules := []store.OwnerRule{store.OwnerFiltersIssueKeys}
 				if inactiveAllowed {
 					rules = append(rules, store.OwnerDerivesIssueEvents, store.OwnerRepairsIssueTree, store.OwnerStoresPullRequestHeads)
@@ -343,7 +343,7 @@ func TestAnIssueEventIsJudgedInADeclaredOwnerOperationAlone(t *testing.T) {
 	for _, callbackFails := range []bool{false, true} {
 		t.Run(fmt.Sprintf("transaction authority ends after callback failure %t", callbackFails), func(t *testing.T) {
 			var refusals atomic.Int64
-			ctx := context.WithValue(t.Context(), apitest.ExpectsUndeclaredRules{}, &refusals)
+			ctx := testserver.ExpectUndeclaredRules(t.Context(), &refusals)
 			ctx = store.WithOwnerRules(ctx, "POST /authorized-owner-operation", []store.OwnerRule{store.OwnerStoresPullRequestHeads})
 			ctx = store.WithViewer(ctx, store.Viewer{Person: apitest.SightOutsider, Sees: []string{apitest.SightSeen}})
 			tx, err := request.Begin(ctx)
@@ -382,7 +382,7 @@ func TestAnIssueEventIsJudgedInADeclaredOwnerOperationAlone(t *testing.T) {
 	} {
 		t.Run(nested.name, func(t *testing.T) {
 			var refusals atomic.Int64
-			ctx := context.WithValue(t.Context(), apitest.ExpectsUndeclaredRules{}, &refusals)
+			ctx := testserver.ExpectUndeclaredRules(t.Context(), &refusals)
 			ctx = store.WithOwnerRules(ctx, "POST /nested-owner-operations", []store.OwnerRule{nested.outer, nested.inner})
 			ctx = store.WithViewer(ctx, store.Viewer{Person: apitest.SightOutsider, Sees: []string{apitest.SightSeen}})
 			tx, err := request.Begin(ctx)
@@ -415,7 +415,7 @@ func TestAnIssueEventIsJudgedInADeclaredOwnerOperationAlone(t *testing.T) {
 	t.Run("queue authority ends with its callback", func(t *testing.T) {
 		before := stored(t)
 		var refusals atomic.Int64
-		ctx := context.WithValue(t.Context(), apitest.ExpectsUndeclaredRules{}, &refusals)
+		ctx := testserver.ExpectUndeclaredRules(t.Context(), &refusals)
 		ctx = store.WithOwnerRules(ctx, "POST /authorized-owner-operation", []store.OwnerRule{store.OwnerDerivesIssueEvents})
 		ctx = store.WithViewer(ctx, store.Viewer{Person: apitest.SightOutsider, Sees: []string{apitest.SightSeen}})
 		tx, err := request.Begin(ctx)

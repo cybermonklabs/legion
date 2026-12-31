@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -189,7 +190,13 @@ func WaitListening(t *testing.T, database *store.Store, what string, dials *List
 	})
 }
 
-func Acquires(database *store.Store) int64 { return database.Pool.Stat().AcquireCount() }
+func Acquires(database *store.Store) int64 {
+	var acquires int64
+	for _, pool := range storetest.SharedPoolStats(database) {
+		acquires += pool.AcquireCount()
+	}
+	return acquires
+}
 
 func LegionBodyProject(t *testing.T, body json.RawMessage) string {
 	t.Helper()

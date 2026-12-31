@@ -3188,12 +3188,12 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			compareAsks: 3,
 			stored:      apitest.StoredRows{Heads: 1, Branches: 4, Events: 2},
 		})
-		var finalized delivery.PullRequestFinalizedEventPayload
+		var finalized model.PullRequestFinalizedEventPayload
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select payload from events
 			where issue_key = $1 and type = 'pull_request.finalized'`, issue.Key).Scan(&finalized); err != nil {
 			t.Fatalf("read the finalized event from the writer's results read: %v", err)
 		}
-		wantFinalized := delivery.PullRequestFinalizedEventPayload{Repository: "acme/widgets", Number: 50,
+		wantFinalized := model.PullRequestFinalizedEventPayload{Repository: "acme/widgets", Number: 50,
 			Head: apitest.HeadCommit, Merge: apitest.BaseMergeCommit, State: "merged", Base: "integration/x"}
 		if finalized != wantFinalized {
 			t.Fatalf("the writer's results read appended %+v, want %+v", finalized, wantFinalized)

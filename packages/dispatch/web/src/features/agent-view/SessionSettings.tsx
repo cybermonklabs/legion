@@ -1,23 +1,24 @@
 import type { AgentStreamSettingsReported } from "@legion/contracts";
 import {
-  type ChangeEvent,
-  type KeyboardEvent,
-  type ReactNode,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+  Icon,
+  Select,
+  SelectGroup,
+  SelectGroupLabel,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "@legion/design/ui";
+import { type ReactNode, useMemo, useState } from "react";
+import { flushSync } from "react-dom";
 import { pillClassName } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { inputClasses } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { SessionSettingsView } from "./conversation";
 import type { SwitchRequest, SwitchStatus } from "./use-session-switch";
-
-const selectClasses = `min-h-8 max-w-56 min-w-0 shrink-0 truncate rounded-lg px-2 py-1 text-xs refused:opacity-50 ${inputClasses(false)}`;
 
 function withCurrent(list: readonly string[], current: string | undefined): readonly string[] {
   return current === undefined || list.includes(current) ? list : [...list, current];
@@ -44,57 +45,73 @@ function modelOptions(
   return { groups, loose };
 }
 
-function choice(value: string, selected: string | undefined, testId: string): ReactNode {
+function choice(value: string): ReactNode {
   return (
-    <option data-testid={value === selected ? testId : undefined} key={value} value={value}>
+    <SelectItem key={value} value={value}>
       {value}
-    </option>
+    </SelectItem>
   );
 }
 
-function useKeySteps(
-  reported: string,
-  held: boolean,
-  pick: (value: string) => void
-): {
-  "aria-disabled": true | undefined;
-  onBlur: () => void;
-  onChange: (event: ChangeEvent<HTMLSelectElement>) => void;
-  onKeyDown: (event: KeyboardEvent<HTMLSelectElement>) => void;
-  onKeyPress: () => void;
-  value: string;
-} {
-  const [step, setStep] = useState<{ from: string; value: string }>();
-  const movedByKeyboard = useRef(false);
-  const markKeyStep = () => {
-    movedByKeyboard.current = true;
-    setTimeout(() => {
-      movedByKeyboard.current = false;
-    }, 0);
-  };
-  const take = (value: string) => {
-    if (held) return;
-    setStep(undefined);
-    if (value !== reported) pick(value);
-  };
-  return {
-    "aria-disabled": held || undefined,
-    onBlur: () => setStep(undefined),
-    onChange: (event) => {
-      if (movedByKeyboard.current) setStep({ from: reported, value: event.target.value });
-      else take(event.target.value);
-    },
-    onKeyDown: (event) => {
-      if (event.key !== "Enter") {
-        markKeyStep();
-        return;
-      }
-      event.preventDefault();
-      take(event.currentTarget.value);
-    },
-    onKeyPress: markKeyStep,
-    value: step !== undefined && step.from === reported ? step.value : reported,
-  };
+function Picker({
+  children,
+  label,
+  onPick,
+  pending,
+  placeholder,
+  shownTestId,
+  testId,
+  value,
+}: {
+  children: ReactNode;
+  label: string;
+  onPick: (value: string) => void;
+  pending: boolean;
+  placeholder: string;
+  shownTestId: string;
+  testId: string;
+  value: string | null;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  return (
+    <Select<string>
+      onOpenChange={setOpen}
+      onValueChange={(picked, details) => {
+        if (details.reason !== "item-press") {
+          details.cancel();
+          return;
+        }
+        if (picked !== null && picked !== value) onPick(picked);
+      }}
+      open={open}
+      readOnly={pending && open}
+      value={value}
+    >
+      <SelectTrigger
+        aria-disabled={pending || undefined}
+        aria-label={label}
+        className="max-w-56 shrink-0"
+        data-testid={testId}
+        onKeyDown={(event) => {
+          if (open || event.key.length !== 1 || event.key === " ") return;
+          if (event.ctrlKey || event.metaKey || event.altKey) return;
+          flushSync(() => setOpen(true));
+        }}
+        sizing="content"
+        title={value ?? undefined}
+      >
+        <SelectValue
+          className="min-w-0 truncate"
+          data-testid={shownTestId}
+          placeholder={placeholder}
+        />
+        <Icon name="chevron-down" />
+      </SelectTrigger>
+      <SelectPopup align="start" aria-label={label}>
+        {children}
+      </SelectPopup>
+    </Select>
+  );
 }
 
 export function SessionSettings({
@@ -193,27 +210,24 @@ function ModelPicker({
   pending: boolean;
 }): ReactNode {
   const { groups, loose } = useMemo(() => modelOptions(models, current), [models, current]);
-  const keySteps = useKeySteps(current ?? "", pending, (value) => onPick({ kind: "model", value }));
   return (
-    <select
-      aria-label="Model"
-      className={selectClasses}
-      data-testid="agent-model-picker"
-      {...keySteps}
-      title={current}
+    <Picker
+      label="Model"
+      onPick={(value) => onPick({ kind: "model", value })}
+      pending={pending}
+      placeholder="no model selected"
+      shownTestId="agent-session-model"
+      testId="agent-model-picker"
+      value={current ?? null}
     >
-      {current === undefined ? (
-        <option disabled value="">
-          no model selected
-        </option>
-      ) : null}
-      {loose.map((id) => choice(id, current, "agent-session-model"))}
+      {loose.map(choice)}
       {[...groups].map(([provider, ids]) => (
-        <optgroup key={provider} label={provider}>
-          {ids.map((id) => choice(id, current, "agent-session-model"))}
-        </optgroup>
+        <SelectGroup key={provider}>
+          <SelectGroupLabel>{provider}</SelectGroupLabel>
+          {ids.map(choice)}
+        </SelectGroup>
       ))}
-    </select>
+    </Picker>
   );
 }
 
@@ -228,9 +242,6 @@ function ThinkingControl({
   pending: boolean;
   thinking: AgentStreamSettingsReported["thinking"];
 }): ReactNode {
-  const keySteps = useKeySteps(thinking?.level ?? "", pending, (value) =>
-    onPick({ kind: "thinking", value })
-  );
   if (thinking === null) {
     return (
       <span
@@ -252,22 +263,17 @@ function ThinkingControl({
       </span>
     );
   }
-  const current = thinking.level ?? undefined;
   return (
-    <select
-      aria-label="Thinking level"
-      className={selectClasses}
-      data-testid="agent-thinking-picker"
-      {...keySteps}
+    <Picker
+      label="Thinking level"
+      onPick={(value) => onPick({ kind: "thinking", value })}
+      pending={pending}
+      placeholder="model default"
+      shownTestId="agent-session-thinking"
+      testId="agent-thinking-picker"
+      value={thinking.level}
     >
-      {thinking.level === null ? (
-        <option data-testid="agent-session-thinking" disabled value="">
-          model default
-        </option>
-      ) : null}
-      {withCurrent(thinking.levels, current).map((level) =>
-        choice(level, current, "agent-session-thinking")
-      )}
-    </select>
+      {withCurrent(thinking.levels, thinking.level ?? undefined).map(choice)}
+    </Picker>
   );
 }

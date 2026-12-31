@@ -28,7 +28,7 @@ var (
 )
 
 func (input *patchIssueV2Input) dependencyMembers() core.IssueDependencyMembers {
-	return core.IssueDependencyMembers{Needs: input.Needs, BlockedBy: input.BlockedBy, Owner: "patchIssueV2Input"}
+	return core.IssueDependencyMembers{Needs: input.Needs, BlockedBy: input.BlockedBy}
 }
 
 func (input *patchIssueV2Input) ValidateJSONBody(body []byte) error {

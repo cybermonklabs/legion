@@ -136,6 +136,7 @@ type treeCommentPosition struct {
 }
 
 func issueTreeRoot(ctx context.Context, q store.Queryer, key string, who model.Actor, viewer model.Viewer) (title string, found bool, err error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	err = q.QueryRow(ctx, `select i.title from issues i where i.key=$1 and `+visibleTreeIssue("i"),
 		key, refs.VisibilityArg(who), access.VisibilityArgument(viewer)).Scan(&title)
 	switch {
@@ -215,7 +216,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if asked.view == conversationView {
-		s.writeIssueConversation(w, r, tx, who, key, source, asked)
+		s.writeIssueConversation(w, r, tx, key, source, asked)
 		return
 	}
 	position := issuetree.Position{Kind: "issue", ID: key}

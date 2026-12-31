@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -20,7 +21,7 @@ func (e *RefusedError) Error() string {
 
 // CutArgument is the timestamp a statement gives a function that reads history itself. It is null
 // in a read of the present, and Bind writes the cut in its place.
-const CutArgument = "nullif('dispatch_read_cut', 'dispatch_read_cut')::timestamptz"
+const CutArgument = store.CutArgument
 
 // Bind puts the shadows at cut (Shadows) of the tables that sql names in front of sql, so that
 // each of those tables reads as it stood at the cut.
@@ -31,7 +32,7 @@ const CutArgument = "nullif('dispatch_read_cut', 'dispatch_read_cut')::timestamp
 //     table that sql reads only inside a function or a view is not named, and reads as it is now.
 //   - The shadows keep the order of the shadows list, whatever order sql names them in.
 //   - A statement that names no shadowed table gets no WITH list: Bind returns it with the cut in
-//     place of each CutArgument, and otherwise unchanged.
+//     place of each store.CutArgument, and otherwise unchanged.
 //   - Leading whitespace and comments stay where they are, in front of the WITH list.
 //   - A statement with its own leading WITH or WITH RECURSIVE list gets the shadows as the first
 //     members of that list, and RECURSIVE stays. Its own members can then read the shadows.
@@ -67,7 +68,7 @@ const CutArgument = "nullif('dispatch_read_cut', 'dispatch_read_cut')::timestamp
 // that scan.l refuses, such as a literal or a comment it does not close, $1events or e'\uD800',
 // rather than send it unbound, and the refusal names the byte of sql where scan.l refuses it.
 func Bind(sql string, cut Cut) (string, error) {
-	sql = strings.ReplaceAll(sql, CutArgument, cut.Literal())
+	sql = strings.ReplaceAll(sql, store.CutArgument, cut.Literal())
 	r := reader{sql: sql, tokens: pgmigrate.Tokens(sql)}
 	first := r.next()
 	head := r.head(first)

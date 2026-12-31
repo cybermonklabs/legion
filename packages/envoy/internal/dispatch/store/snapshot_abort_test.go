@@ -1,13 +1,18 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"net"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestASnapshotReadKeepsItsConnectionWhenItsClientLeavesDuringAStatement(t *testing.T) {
@@ -120,6 +125,51 @@ func requestPoolOfOne(t *testing.T, database *Store) *Pool {
 		t.Fatalf("open the request pool of one connection: %v", err)
 	}
 	return requests
+}
+
+type slowRollback struct {
+	net.Conn
+	t      *testing.T
+	slowed *atomic.Bool
+}
+
+func (c slowRollback) Write(sent []byte) (int, error) {
+	if bytes.Contains(sent, []byte("rollback")) {
+		c.slowed.Store(true)
+		testwait.Span(c.t, 1500*time.Millisecond, "the bound of a snapshot's rollback is a real deadline on its connection, which no fake clock moves and no state shows before it passes, so the rollback itself must take longer than a second")
+	}
+	return c.Conn.Write(sent)
+}
+
+//nolint:paralleltest // its rollback takes 1.5 s of the 3 s that AbortedStatementBound gives it, a wall-clock bound parallel tests' load could push past.
+func TestASnapshotKeepsItsConnectionWhenItsRollbackTakesLongerThanASecond(t *testing.T) {
+	database := openEmptyTestStore(t)
+	var slowed atomic.Bool
+	pool := abortPool(t, database, func(config *pgxpool.Config) {
+		config.MaxConns = 1
+		dial := config.ConnConfig.DialFunc
+		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			return slowRollback{Conn: conn, t: t, slowed: &slowed}, nil
+		}
+	})
+	warmConnections(t, pool.pool, 1)
+	before := pool.pool.Stat().NewConnsCount()
+	var backend uint32
+	first := &pgx.Batch{}
+	first.Queue("select pg_backend_pid()").QueryRow(func(r pgx.Row) error { return r.Scan(&backend) })
+	snapshot, err := pool.ReadSnapshot(t.Context(), first)
+	if err != nil {
+		t.Fatalf("open the snapshot: %v", err)
+	}
+	snapshot.Rollback(t.Context())
+	if !slowed.Load() {
+		t.Fatal("no rollback was held for longer than a second, so this test reads nothing")
+	}
+	requireNextOutsideTheSnapshot(t, pool.pool, backend, before)
 }
 
 func batchOf(statements ...string) *pgx.Batch {

@@ -125,8 +125,16 @@ func (f *timelineFixture) ask(issue, kind, when string, actor model.Actor, id, s
 func (f *timelineFixture) record(issue, when string, payload map[string]any) {
 	f.t.Helper()
 	f.event++
-	item, _, err := outbox.Envelope(model.Event{ID: f.event, IssueKey: &issue, Project: timelineProject, Type: "step.recorded",
-		Actor: daemon, CreatedAt: f.at(when), Payload: payload}, "")
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	stored, err := model.DecodeEventPayload(model.StepRecordedEventType, raw)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	item, _, err := outbox.Envelope(model.Event{ID: f.event, IssueKey: &issue, Project: timelineProject, Type: model.StepRecordedEventType,
+		Actor: daemon, CreatedAt: f.at(when), Payload: stored}, "")
 	if err != nil {
 		f.t.Fatal(err)
 	}

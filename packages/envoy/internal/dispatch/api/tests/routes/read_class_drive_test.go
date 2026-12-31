@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 const driveRowsVariable = "DISPATCH_READ_DRIVE_ROWS"
@@ -35,7 +36,7 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	}
 	var rows, missing []string
 	drives := map[string]apitest.RowDrive{}
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		if route.Method != http.MethodGet || route.Read.Writes != class {
 			continue
@@ -154,7 +155,7 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 		for first := range worlds {
 			running.Go(func() {
 				t.Run(fmt.Sprintf("world %d of %d", first+1, worlds), func(t *testing.T) {
-					world := testserver.NewDriveWorld(t)
+					world := testserver.NewDriveWorldServing(t, apptest.RegisterModules)
 					world.Calibrate(t)
 					world.Precheck(t)
 					tally := apitest.DriveTally{Writes: map[string]int{}}
@@ -204,7 +205,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		version, _, _ := strings.Cut(strings.TrimPrefix(name, "GET /api/"), "/")
 		world := worlds[version]
 		if world == nil {
-			world = testserver.NewDriveRig(t)
+			world = testserver.NewDriveRigServing(t, apptest.RegisterModules)
 			world.SeedWrites(t)
 			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world)
 			worlds[version] = world

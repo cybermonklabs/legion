@@ -1,0 +1,5 @@
+-- The stored keys of events are stamped from here on. One table alone can wait for its writers.
+set local lock_timeout = '1500ms';
+create or replace trigger zz_row_security_stamp before insert or update of "actor", "artifact_id", "copied_owner_required", "copied_parties", "copied_project_keys", "issue_key", "owner", "parties", "payload", "project_key", "recipient_project", "subject_project", "target_owner_required", "target_parties", "target_project_keys", "type", "writer_decides", "writer_origin", "writer_person", "writer_project", "writer_project_known", "writer_recorded" on public.events for each row execute function public.events_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.events for each row when (((old.subject_project is null and old.owner is null) or old.target_project_keys is null) and ((new.subject_project is null and new.owner is null) or new.target_project_keys is null)) execute function public.events_row_security_stamp();
+create or replace trigger zz_row_security_propagate after insert or update on public.events for each row execute function public.events_row_security_propagate();

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 type HeldSnapshot struct {
@@ -28,8 +29,12 @@ func (*HeldSnapshot) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.Tra
 
 var heldInboxStatement = AskStatementFor(asks.Reader{Snoozes: "alice"}, asks.Waiting(nil, "", nil, false))
 
+var heldStatements = map[string]bool{
+	heldInboxStatement: true, refs.ReadPastHiddenParents(heldInboxStatement): true, asks.SnapshotTime: true,
+}
+
 func (h *HeldSnapshot) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if (data.SQL == heldInboxStatement || data.SQL == asks.SnapshotTime) && h.Armed.CompareAndSwap(true, false) {
+	if heldStatements[data.SQL] && h.Armed.CompareAndSwap(true, false) {
 		h.Act()
 	}
 }

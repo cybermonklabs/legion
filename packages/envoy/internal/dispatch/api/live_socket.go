@@ -39,7 +39,7 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 	ctx, cancel := context.WithCancel(ctx)
 	socket := &core.LiveSocket{
 		Conn:       conn,
-		Ctx:        ctx,
+		Ctx:        accesslog.EndsWithItsClient(ctx),
 		Cancel:     cancel,
 		Credential: credential,
 		Queue:      make(chan any, core.LiveSocketQueue),
@@ -64,12 +64,28 @@ func (s *server) liveSocketViewerOf(r *http.Request) (*http.Request, model.Viewe
 	return r, viewer, resolved, err
 }
 
+func (s *server) liveSocketReader(ctx context.Context, socket *core.LiveSocket) (model.Actor, <-chan struct{}, error) {
+	socket.ReadMu.Lock()
+	defer socket.ReadMu.Unlock()
+	epoch := s.SocketAccess.Epoch()
+	caller := socket.Caller
+	if socket.Read.Epoch != epoch {
+		viewer, err := s.ViewerOf(ctx, caller)
+		if err != nil {
+			return model.Actor{}, nil, err
+		}
+		socket.Read = core.LiveSocketRead{Epoch: epoch, Viewer: &viewer}
+	}
+	caller.Viewer = socket.Read.Viewer
+	return caller, epoch, nil
+}
+
 func (s *server) socketViewContext(ctx context.Context, stream core.LiveStreamer) (context.Context, <-chan struct{}, error) {
 	socketStream, ok := stream.(*core.LiveSubscriptionStream)
 	if !ok {
 		return ctx, nil, nil
 	}
-	reader, epoch, err := s.LiveSocketReader(ctx, socketStream.Socket)
+	reader, epoch, err := s.liveSocketReader(ctx, socketStream.Socket)
 	if err != nil {
 		return ctx, nil, err
 	}
@@ -105,8 +121,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	live, retired, err := s.retiredBuild(r.Context(), build)
-	if ended := socketCheckEndOf(r); ended != nil {
-		s.WriteAuthenticationError(w, r, socketCheckRefusal(ended))
+	if s.refusedBySocketCheck(w, r) {
 		return
 	}
 	if err != nil {
@@ -184,7 +199,7 @@ func (s *server) liveSocketFrame(socket *core.LiveSocket, data []byte) {
 		Sub  string `json:"sub"`
 	}
 	if err := json.Unmarshal(data, &head); err != nil {
-		socket.Send(core.LiveRefusal("", apicode.InvalidFrame, "a frame is one JSON object with a string type and sub: "+err.Error()))
+		socket.Send(core.LiveRefusal("", apicode.InvalidFrame, "a frame is one JSON object with a string type and sub: "+core.JSONFaultText(err)))
 		return
 	}
 	sub := head.Sub
@@ -202,7 +217,7 @@ func (s *server) liveSocketFrame(socket *core.LiveSocket, data []byte) {
 	case "subscribe":
 		var frame LiveSubscribe
 		if err := decodeSocketClientFrame(data, &frame); err != nil {
-			socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "a subscribe frame: "+err.Error()))
+			socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "a subscribe frame: "+core.JSONFaultText(err)))
 			return
 		}
 		if frame.View.Query != nil {
@@ -215,7 +230,7 @@ func (s *server) liveSocketFrame(socket *core.LiveSocket, data []byte) {
 	case "unsubscribe":
 		var frame LiveUnsubscribe
 		if err := decodeSocketClientFrame(data, &frame); err != nil {
-			socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "an unsubscribe frame: "+err.Error()))
+			socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "an unsubscribe frame: "+core.JSONFaultText(err)))
 			return
 		}
 		if frame.Sub == "" {

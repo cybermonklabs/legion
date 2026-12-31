@@ -180,7 +180,7 @@ func (r *HubRig) observeHub() {
 	}
 }
 
-func (r *HubRig) HubAcquires() int64 { return r.hubStore.Pool.Stat().AcquireCount() }
+func (r *HubRig) HubAcquires() int64 { return apitest.Acquires(r.hubStore) }
 
 func (r *HubRig) ChangeCursor() int64 {
 	core.DeliveryHubMuForTest(r.Hub).Lock()
@@ -257,36 +257,13 @@ func (r *HubRig) waitNothingOwed(t *testing.T, latest int64) {
 	})
 }
 
-// Owing answers each view that owes work now or whose body was made for an access that has ended, but for the views whose
-// key holds without.
-func (r *HubRig) Owing(without string) []string {
-	now := r.Clock.Now()
-	core.DeliveryHubMuForTest(r.Hub).Lock()
-	defer core.DeliveryHubMuForTest(r.Hub).Unlock()
-	var owing []string
-	for key, view := range core.HubGenerationViewsForTest(core.DeliveryHubGenerationForTest(r.Hub)) {
-		if without != "" && strings.Contains(key, without) {
-			continue
-		}
-		if what := viewOwes(view, now, true); what != "" {
-			owing = append(owing, key+": "+what)
-		} else if core.DeliveryViewStaleEpochForTest(view) {
-			owing = append(owing, key+": made for an access that has ended")
-		}
-	}
-	return owing
-}
-
 func viewOwes(view *core.DeliveryViewForTest, now time.Time, still bool) string {
 	if core.DeliveryViewComputingForTest(view) {
 		return "computing"
 	}
-	if core.DeliveryViewOwesReaderForTest(view, now) {
-		return "the present access of a reader"
-	}
 	at, _, due := core.DeliveryViewDueAtForTest(view)
 	switch {
-	case !due || !core.DeliveryViewHasPresentReaderForTest(view):
+	case !due:
 		return ""
 	case core.DeliveryViewDirtyForTest(view) && !still:
 		return "dirty"
@@ -343,8 +320,12 @@ func (r *HubRig) IntakeOwes() string {
 		return "a catch-up of the change log"
 	case len(core.HubGenerationConnectedForTest(generation)) > 0:
 		return "the catch-up a connected listener is owed"
+	case len(core.HubGenerationWakeFreshnessForTest(generation)) > 0:
+		return "a read of the freshness row"
 	case r.Count(0, seeded) == 0:
 		return "the relay's feed, whose apply marks every view dirty"
+	case len(api.ServerAccessWakeForTest(api.DeliveryHubServerForTest(r.Hub))) > 0, r.Count(0, NoteIs("access check begin")) > r.Count(0, NoteIs("access checked")):
+		return "the check of the Legion views' subscribers that an access change woke"
 	}
 	return ""
 }

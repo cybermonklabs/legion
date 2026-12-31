@@ -88,7 +88,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	}
 	request := (&Pool{
 		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
-		request: &requestPart{system: system, form: form},
+		turns: system.turns, request: &requestPart{system: system, form: form},
 	}).under(system.decorators)
 	if err := system.adopt(request); err != nil {
 		opened.Close()
@@ -329,7 +329,7 @@ func endStatement(ctx context.Context, tx pgx.Tx, failed error) error {
 	}
 	commit, cancel := context.WithTimeout(ctx, statementCommitTimeout)
 	defer cancel()
-	return tx.Commit(commit)
+	return Commit(commit, tx)
 }
 
 func (p *Pool) queryViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) (pgx.Rows, error) {

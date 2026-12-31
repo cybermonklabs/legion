@@ -305,7 +305,7 @@ func TestTaskLaunchLifecycleMigrationCompatibility(t *testing.T) {
 		// A database that recorded the first text, whose statements no file now holds, boots too.
 		execFixture(t, ctx, before, "record the first text", `update schema_migrations set applied_checksum = $1 where version = $2`,
 			file.Replaces[0].Checksum, launchLifecycleVersion)
-		if err := before.MigrateForServing(ctx); err != nil {
+		if err := before.Migrate(ctx); err != nil {
 			t.Errorf("boot this build on a database that recorded the first text: %v", err)
 		}
 	})

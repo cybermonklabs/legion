@@ -14,8 +14,6 @@ of its own below it, and what those packages' Go targets read besides (`go_tree_
 The checksum check uses `go_import_tree`: Go sources including tests, and every `go.mod`.
 Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark module boundaries.
 
-The sleep list test reads `//:go_sleeps_tree`, the `go_sleeps.txt` files beside BUILD files.
-
 Every package calls all_files() (bazel/go/all_files.bzl), through these rules or in its BUILD
 file. A consumer that reads a directory tree declares workspace_sources() at that tree's root; it
 joins the package filegroups directly without a target on each intermediate package.
@@ -49,8 +47,6 @@ inner under bazel/tools/race_memory.py, through bazel/tools/with-tools.sh after 
 resolved, and fails when the largest process of the inner's tree passes the cap, also when every
 test passed (race_memory_attributes). With services, the servers are svcinit's children, outside
 that tree. The cap is per target, as tools are: a part takes none from its base.
-
-go_analysis_test runs the tests of one analyzer package.
 
 Each public go_test runs its `<name>_inner` through wrapper.sh. The inner is an
 executable, not a Bazel test target.
@@ -205,9 +201,19 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     control_sources = True lets a go_control_run_test (bazel/controls.bzl) whose library is this
     test patch its srcs and embedsrcs, as one whose library is a go_library patches the library's;
     its parts and tagged tests, which compile those sources, take the same patch. A test without it
-    keeps its sources as given."""
+    keeps its sources as given.
+
+    glob_test_srcs = True compiles every `*_test.go` file of the package's folder, so a new test
+    file there edits no BUILD file. The test's srcs, kept with `# keep` so that Gazelle adds no
+    line to them, may still name the folder's test files and add none: each name must be a
+    `*_test.go` file name of the folder, and a name whose file is gone is read no more."""
     if shard_check_tags and not shards:
         fail("%s: shard_check_tags requires shards" % name)
+    if kwargs.pop("glob_test_srcs", False):
+        odd = [src for src in kwargs.get("srcs", []) if "/" in src or ":" in src or not src.endswith("_test.go")]
+        if odd:
+            fail("%s: glob_test_srcs takes the folder's *_test.go files, and srcs names %s" % (name, ", ".join(odd)))
+        kwargs["srcs"] = native.glob(["*_test.go"])
     all_files()
     kwargs = _cgo_cdeps(name, kwargs)
     vet_twin(name, kwargs)
@@ -239,12 +245,6 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         shard_check_tags = shard_check_tags,
         shards = shards,
     )
-
-def go_analysis_test(name, tools = [], **kwargs):
-    """Use the declared Go SDK for analyzer tests with fixture packages."""
-    if native.glob(["testdata/**"], allow_empty = True) and "go" not in tools:
-        tools = tools + ["go"]
-    go_test(name = name, tools = tools, **kwargs)
 
 _PUBLIC_ATTRS = ["env", "env_inherit", "size", "timeout", "shard_count", "flaky", "local", "visibility"]
 _SHARED_ATTRS = ["env", "visibility"]
@@ -403,7 +403,7 @@ def _inherit(attrs, public, build, cacheable):
                 value = [tag for tag in value if not tag.startswith(IMAGE_TAG) and not (service and tag == "block-network") and not (cacheable and tag == "external" and not service)]
             attrs[attr] = value
 
-def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shared = False, shared_inner = False, race_memory_limit_kb = None, case_caps = None, fixture_binary = False, **kwargs):
+def go_test_part(name, of, args, data = None, deadline = None, check = None, tools = [], cacheable = False, services = None, images = None, shared = False, shared_inner = False, race_memory_limit_kb = None, case_caps = None, fixture_binary = False, shards = None, **kwargs):
     """A part of of's Go test: its sources, dependencies and embedded library with its own args.
 
     Read build attributes, data and the user's env from the inner of a wrapper, and run
@@ -420,7 +420,10 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     under a public test of the part's own with the part's args, check, tools and images
     (_shared_part). A shared part or a part with deadline = 0 runs no memory cap.
     shared_inner, as go_test's, leaves the args off this part's own inner, on its public test
-    alone, so that parts shared with this part run its binary with their own args."""
+    alone, so that parts shared with this part run its binary with their own args.
+    A part with its own test binary can set shards, as in go_test."""
+    if shards != None and (shared or fixture_binary):
+        fail("%s: shared parts and fixture binaries cannot declare shards" % name)
     public, build = _of(name, of)
     if fixture_binary and (deadline != 0 or case_caps != None or shared or shared_inner or check or tools or race_memory_limit_kb != None):
         fail("%s: fixture_binary needs deadline = 0 and no test-run attributes" % name)
@@ -480,6 +483,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         services = given_services,
         images = given_images,
         inherited = inherited,
+        shards = shards,
         attrs = common,
         keep_inner_args = not shared_inner,
         race_memory_limit_kb = race_memory_limit_kb,

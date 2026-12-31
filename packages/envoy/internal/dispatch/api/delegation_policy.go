@@ -127,7 +127,7 @@ func (s *server) gateDelegatedWrite(route core.ApiRoute, decoder *v2Decoder, nex
 				s.writeV2DecodeError(w, r, err)
 				return
 			}
-			decoded, found, decodeErr, err := s.delegatedWriteRefusal(r.Context(), s.Deps.Store.Pool, covers, actor.ID, &route, r, data)
+			decoded, found, decodeErr, err := s.delegatedWriteRefusal(r.Context(), s.Database(), covers, actor.ID, &route, r, data)
 			if decodeErr != nil {
 				s.writeV2DecodeError(w, r, decodeErr)
 				return
@@ -143,7 +143,7 @@ func (s *server) gateDelegatedWrite(route core.ApiRoute, decoder *v2Decoder, nex
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			if delivery, err = s.delegatedTargetRefusal(r.Context(), s.Deps.Store.Pool, covers, actor.ID, &route, r, body); err != nil {
+			if delivery, err = s.delegatedTargetRefusal(r.Context(), s.Database(), covers, actor.ID, &route, r, body); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -180,6 +180,7 @@ func readDelegatedV1Body(r *http.Request, route core.ApiRoute) (any, error) {
 }
 
 func (s *server) listenedReplierRefusal(r *http.Request, actor model.Actor, delivery delegatedDelivery) error {
+	defer core.AuthTimeOf(r.Context()).Span()()
 	target := core.MessageTarget(delivery.message.Target)
 	principal, err := s.callerPrincipal(r)
 	if err != nil {
@@ -234,6 +235,7 @@ type delegatedDelivery struct {
 }
 
 func (s *server) delegatedTargetRefusal(ctx context.Context, q core.Queryer, covers, subject string, route *core.ApiRoute, path core.PathValues, body any) (*delegatedDelivery, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	switch route.Delegation {
 	case core.DelegationIssueCommentForAPI, core.DelegationDocumentCommentForAPI:
 		return nil, s.delegatedCommentRefusal(ctx, q, covers, route.Delegation, path, body.(core.CommentInput))

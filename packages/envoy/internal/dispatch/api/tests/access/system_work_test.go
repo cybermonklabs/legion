@@ -5,6 +5,7 @@ package access_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -23,6 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type unaskedWriter struct{}
+
+func (unaskedWriter) Write(context.Context, string, string) (string, int, error) {
+	return "", 0, errors.New("a run that only asks needs no words written")
+}
 
 func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 	t.Parallel()
@@ -143,6 +150,42 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 			core.GitHubSnippetFilesMuForTest(cache).Unlock()
 			if kept {
 				return errors.New("the pass kept acme/gone, whose durable generation (none, 0) differs from the 7 recorded: its read of the durable generations failed")
+			}
+			return nil
+		}},
+		{"Background.RunRankOrders", func(t *testing.T) error {
+			const waiting = `select exists (select 1 from delivery_rank_order_wakes where project_key = 'SYSW' and advanced)`
+			apitest.SeedExec(t, database, "an order to publish", `insert into delivery_rank_order_wakes (project_key) values ('SYSW')`)
+			var waits bool
+			if err := database.Pool.QueryRow(t.Context(), waiting).Scan(&waits); err != nil || !waits {
+				return fmt.Errorf("the order of SYSW waits to be published: %t, %v; want true", waits, err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done, wake := make(chan struct{}), make(chan struct{}, 1)
+			go func() { defer close(done); background.RunRankOrders(ctx, wake) }()
+			wake <- struct{}{}
+			testwait.Eventually(t, "the order of SYSW to be published", func() bool {
+				if err := database.Pool.QueryRow(t.Context(), waiting).Scan(&waits); err != nil {
+					t.Fatal(err)
+				}
+				return !waits
+			})
+			cancel()
+			testwait.Receive(t, "the rank orders to stop", done)
+			return nil
+		}},
+		{"Background.RunChangePlanner", func(t *testing.T) error {
+			w := testserver.NewCommandWitness(t)
+			deps := api.ServerDepsForTest(w.Server)
+			deps.Decider, deps.ChangeWriter = core.NewDeciderForTest(core.DeciderFieldsForTest{}), unaskedWriter{}
+			path := w.Ask(t, api.GoingRunInputForTest{Words: "what changed this week?", Line: "ask"})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			api.ServerBackgroundForTest(w.Server).RunChangePlanner(ctx)
+			w.Reaches(t, path, "done")
+			if got := w.Replies(t, path); got != core.ChangeOnlyReplyForTest {
+				return fmt.Errorf("the planner replied %q, want %q", got, core.ChangeOnlyReplyForTest)
 			}
 			return nil
 		}},

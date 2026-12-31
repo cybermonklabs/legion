@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -34,4 +36,24 @@ func beside(t testing.TB, database *store.Store, open func(context.Context, *sto
 	}
 	atEnd(func() { closeAtTheSharedWait(t, "the request pool beside the test's database", pool) })
 	return database.RequestStore(pool)
+}
+
+// SharedPoolStats is the connection counts of database's system pool and of each request pool beside it.
+func SharedPoolStats(database *store.Store) []*pgxpool.Stat {
+	var stats []*pgxpool.Stat
+	for _, pool := range database.Pool.Stats() {
+		if pool.Name == "system" || pool.Name == "requests" {
+			stats = append(stats, pool.Stat)
+		}
+	}
+	return stats
+}
+
+// AcquiredConns is how many connections of the pools of SharedPoolStats are in use.
+func AcquiredConns(database *store.Store) int32 {
+	var acquired int32
+	for _, pool := range SharedPoolStats(database) {
+		acquired += pool.AcquiredConns()
+	}
+	return acquired
 }

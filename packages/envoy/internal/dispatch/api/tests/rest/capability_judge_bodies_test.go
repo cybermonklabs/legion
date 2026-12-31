@@ -84,7 +84,7 @@ func decodableBodies(body core.RequestBodyForTest) []any {
 		bodies = append(bodies, reflect.Zero(reflect.TypeOf(body.Type)).Interface())
 	}
 	for _, arm := range body.Arms {
-		bodies = append(bodies, reflect.Zero(reflect.TypeOf(arm)).Interface())
+		bodies = append(bodies, reflect.Zero(arm).Interface())
 	}
 	return bodies
 }
