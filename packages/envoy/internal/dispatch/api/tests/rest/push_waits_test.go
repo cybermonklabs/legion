@@ -76,6 +76,33 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 			if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, countResponse).Count; got != count {
 				t.Errorf("%s: Inbox count for %s = %d, want %d from the Inbox rows", step, login, got, count)
 			}
+			whole := apitest.DecodeBody[struct {
+				Items []struct {
+					Ask *struct {
+						ID string `json:"id"`
+						core.InboxCountRowForTest
+					} `json:"ask"`
+				} `json:"items"`
+				Counts api.MeInboxCountsForTest `json:"counts"`
+			}](t, personRequest(http.MethodGet, "/api/v2/me/inbox", nil, login, http.StatusOK))
+			listed, awakeInTheDatabase := 0, 0
+			for _, item := range whole.Items {
+				if item.Ask == nil || item.Ask.WaitingOn != "human" {
+					continue
+				}
+				if item.Ask.SnoozedUntil == nil || !item.Ask.SnoozedUntil.After(time.Now()) {
+					awakeInTheDatabase++
+				}
+				if item.Ask.SnoozedUntil == nil || !item.Ask.SnoozedUntil.After(now) {
+					listed++
+					if !want[key{item.Ask.ID, login}] {
+						t.Errorf("%s: the whole Inbox of %s lists ask %s, which GET /api/v1/inbox does not", step, login, item.Ask.ID)
+					}
+				}
+			}
+			if listed != count || whole.Counts.AsksWaiting != awakeInTheDatabase {
+				t.Errorf("%s: the whole Inbox of %s lists %d asks and counts %d, want %d and %d", step, login, listed, whole.Counts.AsksWaiting, count, awakeInTheDatabase)
+			}
 			if waits := want[key{askID, login}]; waits != (login == wantLogin) {
 				t.Errorf("%s: Inbox says ask %s waits on %s = %t, want %t", step, askID, login, waits, login == wantLogin)
 			}
@@ -233,6 +260,14 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("recipient cannot read the private project", privateAsk, "")
+	asked := apitest.DecodeBody[model.Ask](t, personRequest(http.MethodPost, "/api/v1/issues/"+privateIssue.Key+"/asks", map[string]any{
+		"question": "May the notes go out today?", "asked_of": "bob",
+	}, "alice", http.StatusCreated)).ID
+	check("asked of a person who cannot read the project", asked, "")
+	apitest.SeedExec(t, database, "list bob on the private project",
+		`insert into project_access (project_key, principal_kind, principal, added_by) values ($1, 'person', 'bob', '{"kind":"user","id":"alice"}')`, privateProject)
+	check("the person asked is on the project's list", asked, "bob")
+	check("the assignee is on the project's list", privateAsk, "bob")
 }
 
 func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
