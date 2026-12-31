@@ -1690,7 +1690,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestPauseStateTxReadsThePauseThroughTheStatesSnapshot"]	300	["//packages/daemon/internal/api:api_test_shard_10","go",["TestPauseStateTxReadsThePauseThroughTheStatesSnapshot"]]
 //packages/daemon/internal/api:api_test	go	["TestPlanRatingCasesGolden"]	300	["//packages/daemon/internal/api:api_test_shard_2","go",["TestPlanRatingCasesGolden"]]
 //packages/daemon/internal/api:api_test	go	["TestPluginSourceOfMasksOnlyTheURLForm"]	300	["//packages/daemon/internal/api:api_test_shard_12","go",["TestPluginSourceOfMasksOnlyTheURLForm"]]
-//packages/daemon/internal/api:api_test	go	["TestProjectReleaseHandsAnAnswerToItsRoundToTheRelease"]	300	["//packages/daemon/internal/api:api_test_shard_6","go",["TestProjectReleaseHandsAnAnswerToItsRoundToTheRelease"]]
 //packages/daemon/internal/api:api_test	go	["TestProjectReleaseOverlapsControllerRetry"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestProjectReleaseOverlapsControllerRetry"]]
 //packages/daemon/internal/api:api_test	go	["TestProjectReleaseRefusalContractBoundary"]	300	["//packages/daemon/internal/api:api_test_shard_11","go",["TestProjectReleaseRefusalContractBoundary"]]
 //packages/daemon/internal/api:api_test	go	["TestProjectReleaseRefusesEveryStartAndPromptOfARole"]	300	["//packages/daemon/internal/api:api_test_shard_8","go",["TestProjectReleaseRefusesEveryStartAndPromptOfARole"]]
@@ -1705,6 +1704,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestProjectReleaseWordsGolden"]	300	-
 //packages/daemon/internal/api:api_test	go	["TestReadyAndExitRefuseWhatTheyCannotAuthenticateOrFence"]	300	["//packages/daemon/internal/api:api_test_shard_9","go",["TestReadyAndExitRefuseWhatTheyCannotAuthenticateOrFence"]]
 //packages/daemon/internal/api:api_test	go	["TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing"]	300	["//packages/daemon/internal/api:api_test_shard_9","go",["TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing"]]
+//packages/daemon/internal/api:api_test	go	["TestReadyForUpdateOfAProjectReleaseRoundReachesTheMachine"]	300	["//packages/daemon/internal/api:api_test","go",["TestProjectReleaseHandsAnAnswerToItsRoundToTheRelease"]]
 //packages/daemon/internal/api:api_test	go	["TestReadyForUpdateRequestGolden"]	300	["//packages/daemon/internal/api:api_test_shard_11","go",["TestReadyForUpdateRequestGolden"]]
 //packages/daemon/internal/api:api_test	go	["TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother"]	300	["//packages/daemon/internal/api:api_test_shard_8","go",["TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother"]]
 //packages/daemon/internal/api:api_test	go	["TestReadyHandsTheCapabilityReportAContextTheAgentsDisconnectDoesNotCancel"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestReadyHandsTheCapabilityReportAContextTheAgentsDisconnectDoesNotCancel"]]
