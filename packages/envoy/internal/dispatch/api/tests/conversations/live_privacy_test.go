@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -129,10 +129,10 @@ func (rig *privacyRig) awaitQueued(t *testing.T, frames int) {
 func (rig *privacyRig) openAgentView(t *testing.T, client *testserver.SocketClient, agent string) {
 	t.Helper()
 	client.SubscribeAgent(t, "agent", agent)
-	if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventResponderForTest); got != responding {
+	if got := client.AgentFrame(t, "agent", apiaccess.AgentEventResponderForTest); got != responding {
 		t.Fatalf("the view opened with %s, want %s", got, responding)
 	}
-	client.AgentFrame(t, "agent", apiMoveAccess.AgentEventReplayForTest)
+	client.AgentFrame(t, "agent", apiaccess.AgentEventReplayForTest)
 }
 
 func (rig *privacyRig) passQuietCheck(t *testing.T) {
@@ -439,13 +439,13 @@ func TestAHiddenAgentAnswersAsOneThatDoesNotExist(t *testing.T) {
 		t.Helper()
 		client := rig.DialBuild(t, "dev", apitest.AsUser(login))
 		client.SubscribeAgent(t, "agent", agent)
-		got := []string{client.AgentFrame(t, "agent", apiMoveAccess.AgentEventResponderForTest)}
+		got := []string{client.AgentFrame(t, "agent", apiaccess.AgentEventResponderForTest)}
 		if got[0] == responding {
-			got = append(got, client.AgentFrame(t, "agent", apiMoveAccess.AgentEventReplayForTest))
+			got = append(got, client.AgentFrame(t, "agent", apiaccess.AgentEventReplayForTest))
 		}
 		rig.source.Publish(agent, agentstream.Frame(vaultFrame))
 		if got[0] == responding {
-			got = append(got, client.AgentFrame(t, "agent", apiMoveAccess.AgentEventFrameForTest))
+			got = append(got, client.AgentFrame(t, "agent", apiaccess.AgentEventFrameForTest))
 		}
 		for _, version := range []string{"/api/v1", "/api/v2"} {
 			for _, read := range [][]string{{"cursor"}, {"probe"}, {"probe", "true"}} {
@@ -454,7 +454,7 @@ func TestAHiddenAgentAnswersAsOneThatDoesNotExist(t *testing.T) {
 			}
 		}
 		client.SubscribeAgent(t, "next", absentAgent)
-		return append(got, client.AgentFrame(t, "next", apiMoveAccess.AgentEventResponderForTest))
+		return append(got, client.AgentFrame(t, "next", apiaccess.AgentEventResponderForTest))
 	}
 
 	hidden, absent := answers(carol, vaultAgent), answers(carol, absentAgent)
@@ -485,7 +485,7 @@ func TestAPersonalTokenReadsItsPersonsAgentOnlyWhereItListsTheProject(t *testing
 		answers := map[string][]string{}
 		for _, agent := range []string{absentAgent, vaultAgent} {
 			client.SubscribeAgent(t, agent, agent)
-			got := []string{client.AgentFrame(t, agent, apiMoveAccess.AgentEventResponderForTest)}
+			got := []string{client.AgentFrame(t, agent, apiaccess.AgentEventResponderForTest)}
 			for _, version := range []string{"/api/v1", "/api/v2"} {
 				for _, before := range []string{"cursor", "probe"} {
 					response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, version+"/agents/"+agent+"/stream/history?before="+before, nil, token)
@@ -537,20 +537,20 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 			}
 			asked, watches := rig.asked.Load(), rig.source.Watches(tc.agent)
 			rig.held.Release()
-			if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventFrameForTest); got != first {
+			if got := client.AgentFrame(t, "agent", apiaccess.AgentEventFrameForTest); got != first {
 				t.Fatalf("the frame that was being written = %s, want %s", got, first)
 			}
 			if tc.keeps {
-				if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventFrameForTest); got != vaultFrame {
+				if got := client.AgentFrame(t, "agent", apiaccess.AgentEventFrameForTest); got != vaultFrame {
 					t.Fatalf("the queued frame = %s, want %s", got, vaultFrame)
 				}
 				return
 			}
-			if reason := client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedBehindForTest {
-				t.Fatalf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedBehindForTest)
+			if reason := client.EndedAs(t, "agent"); reason != apiaccess.LiveEndedBehindForTest {
+				t.Fatalf("the view ended as %q, want %q", reason, apiaccess.LiveEndedBehindForTest)
 			}
 			client.SubscribeAgent(t, "agent", tc.agent)
-			if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventResponderForTest); got != noResponder {
+			if got := client.AgentFrame(t, "agent", apiaccess.AgentEventResponderForTest); got != noResponder {
 				t.Errorf("the view opened again with %s, want %s", got, noResponder)
 			}
 			if response := rig.history(t, tc.login, "/api/v2", tc.agent, "cursor"); response.Code != http.StatusConflict {
@@ -575,15 +575,15 @@ func TestAnAgentViewThatEndsByItselfKeepsItsQueuedFramesBack(t *testing.T) {
 		rig.source.Publish(vaultAgent, agentstream.Frame(vaultFrame))
 	}
 	rig.awaitQueued(t, queued)
-	rig.source.Publish(vaultAgent, paddedFrame(0, apiMoveAccess.AgentStreamBufferBytesForTest+1))
+	rig.source.Publish(vaultAgent, paddedFrame(0, apiaccess.AgentStreamBufferBytesForTest+1))
 	rig.awaitQueued(t, queued+1)
 	rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.unlist(t, access.PrincipalPerson, bob) })
 	rig.held.Release()
-	if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventFrameForTest); got != first {
+	if got := client.AgentFrame(t, "agent", apiaccess.AgentEventFrameForTest); got != first {
 		t.Fatalf("the frame that was being written = %s, want %s", got, first)
 	}
-	if reason := client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedBehindForTest {
-		t.Errorf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedBehindForTest)
+	if reason := client.EndedAs(t, "agent"); reason != apiaccess.LiveEndedBehindForTest {
+		t.Errorf("the view ended as %q, want %q", reason, apiaccess.LiveEndedBehindForTest)
 	}
 }
 
@@ -607,15 +607,15 @@ func TestAHiddenAgentOpensOnceItsReaderMaySeeIt(t *testing.T) {
 			rig.source.SetReplay(tc.agent, agentstream.Frame(vaultFrame))
 			client := rig.DialBuild(t, "dev", apitest.AsUser(carol))
 			client.SubscribeAgent(t, "agent", tc.agent)
-			if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventResponderForTest); got != noResponder {
+			if got := client.AgentFrame(t, "agent", apiaccess.AgentEventResponderForTest); got != noResponder {
 				t.Fatalf("the view opened with %s, want %s", got, noResponder)
 			}
 			tc.change(t, rig)
-			if reason := client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedBehindForTest {
-				t.Fatalf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedBehindForTest)
+			if reason := client.EndedAs(t, "agent"); reason != apiaccess.LiveEndedBehindForTest {
+				t.Fatalf("the view ended as %q, want %q", reason, apiaccess.LiveEndedBehindForTest)
 			}
 			client.SubscribeAgent(t, "agent", tc.agent)
-			if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventResponderForTest); got != responding {
+			if got := client.AgentFrame(t, "agent", apiaccess.AgentEventResponderForTest); got != responding {
 				t.Errorf("the view opened again with %s, want %s", got, responding)
 			}
 		})
@@ -639,15 +639,15 @@ func TestAnAgentViewEndsWhenItsQuestionGetsNoAnswer(t *testing.T) {
 	}{
 		{"the check of open sockets' access", api.SocketAccessRefreshIntervalForTest},
 		{"the limit of that check", 2 * api.SocketAccessRefreshIntervalForTest},
-		{"the limit of the view's question", 2*api.SocketAccessRefreshIntervalForTest + apiMoveAccess.AgentStreamSightTimeoutForTest},
+		{"the limit of the view's question", 2*api.SocketAccessRefreshIntervalForTest + apiaccess.AgentStreamSightTimeoutForTest},
 	} {
 		due := lost.Add(step.after)
 		rig.fake.AwaitArmedAt(t, step.what, due)
 		client.SentNothingUnread(t, "before "+step.what)
 		rig.fake.Set(due)
 	}
-	if reason := client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedDroppedForTest {
-		t.Errorf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedDroppedForTest)
+	if reason := client.EndedAs(t, "agent"); reason != apiaccess.LiveEndedDroppedForTest {
+		t.Errorf("the view ended as %q, want %q", reason, apiaccess.LiveEndedDroppedForTest)
 	}
 }
 
@@ -665,8 +665,8 @@ func TestAnAgentViewComesBackAfterAnOutageOfTheDatabase(t *testing.T) {
 		if again > 0 {
 			client.SubscribeAgent(t, "agent", vaultAgent)
 		}
-		if reason := client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedDroppedForTest {
-			t.Fatalf("%s ended as %q, want %q", view, reason, apiMoveAccess.LiveEndedDroppedForTest)
+		if reason := client.EndedAs(t, "agent"); reason != apiaccess.LiveEndedDroppedForTest {
+			t.Fatalf("%s ended as %q, want %q", view, reason, apiaccess.LiveEndedDroppedForTest)
 		}
 	}
 	database.broken.Store(false)
@@ -689,11 +689,11 @@ func TestAnAgentViewEndsInTimeWhileAnotherViewReadsTheirReader(t *testing.T) {
 	rig.list(t, access.PrincipalPerson, carol)
 	testwait.Receive(t, "the events view's read of its reader", reading)
 	rig.passAccessRefresh(t)
-	limit := rig.fake.Now().Add(apiMoveAccess.AgentStreamSightTimeoutForTest)
+	limit := rig.fake.Now().Add(apiaccess.AgentStreamSightTimeoutForTest)
 	rig.fake.AwaitArmedAt(t, "the limit of the agent view's question", limit)
 	rig.fake.Set(limit)
-	if reason := page.client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedDroppedForTest {
-		t.Errorf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedDroppedForTest)
+	if reason := page.client.EndedAs(t, "agent"); reason != apiaccess.LiveEndedDroppedForTest {
+		t.Errorf("the view ended as %q, want %q", reason, apiaccess.LiveEndedDroppedForTest)
 	}
 	apitest.WaitUntil(t, "the view to leave the agent's frames", func() bool { return rig.source.Viewers(vaultAgent) == 0 })
 }
@@ -731,13 +731,13 @@ func TestOpenPagesHearThatTheLastRestrictionEnded(t *testing.T) {
 				page.subscribe(t, nil)
 				page.forget()
 				watcher.SubscribeAgent(t, "agent", vaultAgent)
-				if got := watcher.AgentFrame(t, "agent", apiMoveAccess.AgentEventResponderForTest); got != noResponder {
+				if got := watcher.AgentFrame(t, "agent", apiaccess.AgentEventResponderForTest); got != noResponder {
 					t.Fatalf("the view opened with %s, want %s", got, noResponder)
 				}
 				tc.free(t, rig)
 				rig.passAccessRefresh(t)
-				if reason := watcher.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedBehindForTest {
-					t.Fatalf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedBehindForTest)
+				if reason := watcher.EndedAs(t, "agent"); reason != apiaccess.LiveEndedBehindForTest {
+					t.Fatalf("the view ended as %q, want %q", reason, apiaccess.LiveEndedBehindForTest)
 				}
 				rig.openAgentView(t, watcher, vaultAgent)
 				want := apitest.SeedEvents(t, rig.Database, rig.vault, 1, 0)

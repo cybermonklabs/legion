@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -488,7 +488,7 @@ func (tour *RouteTour) searchRecord(t *testing.T) (string, displaymodel.SearchRe
 	if response.Code != http.StatusOK {
 		t.Fatalf("search the toured issues: %d %s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+	answer := apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
 	if answer.SearchID == "" || len(answer.Items) == 0 {
 		t.Fatalf("the search of the toured issues answered search_id %q and %d hits, want an id and a hit", answer.SearchID, len(answer.Items))
 	}

@@ -20,8 +20,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"configured steps in order, or one line for the issue's primary document when no steps apply. " +
 		"Each line has step when configured, artifact_id and the document's approval. A missing document " +
 		"has null artifact_id and approval.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&server{Server: apiMoveServer}).listInbox(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: s}).listInbox(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/asks?state=open"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the route lists the asks open at the cut, on an issue open then or on a project document, that waited on the person at the cut by the same three steps. Snoozes keep no history, so the answer leaves out snoozed_until. An ask whose person is a project default that the records at the cut do not give matches no ?assignee=."},

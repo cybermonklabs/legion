@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -122,12 +122,12 @@ func requireOwnDismissalClears(t *testing.T) {
 	f.RequireInboxThread(t, ask.ID)
 	apitest.AnswerAskForChange(t, f.Handler, ask.ID, "alice", "Ship", nil)
 	testserver.RequireOwnDismissal(t, f, f.AnsweredWrite(t, ask.ID))
-	if changed := testserver.DismissRows(t, f.Handler, f.Database, "carol", apiMoveInbox.InboxDismissReplyPrefixForTest+ask.ID); changed != 1 {
+	if changed := testserver.DismissRows(t, f.Handler, f.Database, "carol", apiinbox.InboxDismissReplyPrefixForTest+ask.ID); changed != 1 {
 		t.Fatalf("carol's dismissal changed %d threads, want 1", changed)
 	}
 	root, _ := apitest.AgentThread(t, f.Handler, "btw", "Can you look at the build?", "Looking now.")
 	f.RequireInboxThread(t, root.ID)
-	if changed := testserver.DismissRows(t, f.Handler, f.Database, "alice", apiMoveInbox.InboxDismissAgentPrefixForTest+root.ID); changed != 1 {
+	if changed := testserver.DismissRows(t, f.Handler, f.Database, "alice", apiinbox.InboxDismissAgentPrefixForTest+root.ID); changed != 1 {
 		t.Fatalf("alice's dismissal of her Agent row changed %d threads, want 1", changed)
 	}
 	agent := apitest.OwnWrite{Person: "alice", RootID: root.ID, Agent: true}
@@ -209,7 +209,7 @@ func TestAnOwnWriteOnAThreadTheInboxDoesNotListWritesNoDismissal(t *testing.T) {
 			root, comments, replyField := test.own(t)
 			written := apitest.OwnWrite{Person: "alice", RootID: root}
 			testserver.RequireNoOwnDismissal(t, f, written)
-			if slices.Contains(apitest.ThreadsInState(t, f.Handler, "alice", apiMoveInbox.MyRepliesStateInboxForTest), root) {
+			if slices.Contains(apitest.ThreadsInState(t, f.Handler, "alice", apiinbox.MyRepliesStateInboxForTest), root) {
 				t.Errorf("alice's Inbox lists %s before someone else replied", root)
 			}
 			apitest.OwnDismissComment(t, f.Handler, comments, map[string]any{"body": "Thanks.", replyField: root}, "bob")

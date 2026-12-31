@@ -18,8 +18,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Description: "List a document's asks." +
 		" The state query accepts all, open or answered. Omit it to select all states. The document must not " +
 		"belong to an issue or to an agent conversation.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&server{Server: apiMoveServer}).listDocumentAsks(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: s}).listDocumentAsks(arg0, arg1)
 	},
 	Successor:    core.SuccessorIs(http.MethodGet, "/artifacts/{id}/asks"),
 	ID:           &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

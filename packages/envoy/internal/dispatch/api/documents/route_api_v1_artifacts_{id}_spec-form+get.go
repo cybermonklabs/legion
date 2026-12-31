@@ -38,8 +38,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		". An invalid version " +
 		"parameter returns 400 INVALID_QUERY. Without a version parameter, a document with no settled version " +
 		"returns 409 NO_VERSION.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getArtifactSpecForm(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getArtifactSpecForm(arg0, arg1)
 	},
 	ID:   &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read: core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},

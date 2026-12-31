@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 )
@@ -134,7 +133,7 @@ func podReadTime(at time.Time) *string {
 
 var agentPodsDescription = "The pod of each named session that runs in one, for the Agents page: each session whose id an id " +
 	"parameter names, 1 to " + strconv.Itoa(contracts.KnownSessionsMax) + " values, that the copy of the Envoy listener's session list " +
-	"GET /api/v1/agents lists for the caller. " + apiMoveCore.AgentRosterScope + " The protected Sandbox metric must record " +
+	"GET /api/v1/agents lists for the caller. " + core.AgentRosterScope + " The protected Sandbox metric must record " +
 	"that exact session id and name one pod in DISPATCH_POD_VIEW_LOCATIONS. " +
 	"A missing, ambiguous or unreadable-to-the-caller session has no item. Items are ordered by session_id. " +
 	"Each item holds session_id, pod and state, one of running, restarting " +

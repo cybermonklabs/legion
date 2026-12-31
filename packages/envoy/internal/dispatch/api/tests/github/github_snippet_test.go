@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
+	apigithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -31,7 +31,7 @@ func newSnippetRig(t *testing.T) *testserver.SnippetRig {
 	return testserver.SnippetRigOn(t, testserver.TestServerOptions{})
 }
 
-func requireLines(t *testing.T, answer apiMoveGithub.GitHubSnippetAnswerForTest, commit string, from, to int) {
+func requireLines(t *testing.T, answer apigithub.GitHubSnippetAnswerForTest, commit string, from, to int) {
 	t.Helper()
 	if answer.Snippet == nil {
 		t.Fatalf("the answer holds no snippet, want lines %d to %d at %s", from, to, commit)
@@ -45,7 +45,7 @@ func requireLines(t *testing.T, answer apiMoveGithub.GitHubSnippetAnswerForTest,
 	}
 }
 
-func requireNoSnippet(t *testing.T, what string, answer apiMoveGithub.GitHubSnippetAnswerForTest, body string) {
+func requireNoSnippet(t *testing.T, what string, answer apigithub.GitHubSnippetAnswerForTest, body string) {
 	t.Helper()
 	if answer.Snippet != nil || strings.Contains(body, "lines") || strings.Contains(body, "line ") {
 		t.Fatalf("%s: the answer is %s, want {\"snippet\":null} with no line", what, body)

@@ -73,13 +73,13 @@ var RoutePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		"settlement saves them, moves the request and carries the approval instead. "+issueRankText+core.IssueCloseChecksText,
 		contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers, contracts.MaxIssueAdvances,
 	),
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).patchIssue(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).patchIssue(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodPatch, "/issues/{key}"),
 	WriteClass: core.ScopeProjectForAPI,
-	Replay: func(apiMoveServer *core.Server) core.KeyedReplay {
-		return issueAdmissionReplay((&Server{Server: apiMoveServer}).Server)
+	Replay: func(s *core.Server) core.KeyedReplay {
+		return issueAdmissionReplay((&Server{Server: s}).Server)
 	},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Request: core.UpdateIssueInput{}, Advice: displaymodel.WriteAdvice{},
