@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -921,7 +922,7 @@ func (o *Outbox) nextRetry(ctx context.Context, again bool) (time.Duration, bool
 		select (extract(epoch from min(next_attempt_at) - now()) * 1000000)::bigint
 		from events
 		where published_at is null
-		  and next_attempt_at is not null
+		  and next_attempt_at is not null and not `+model.EventParkedSQL+`
 		  and (payload ->> 'pending') is distinct from 'true'
 	`).Scan(&micros); err != nil {
 		if ctx.Err() == nil {

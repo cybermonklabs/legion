@@ -89,6 +89,7 @@ type roleForward struct {
 	// makes again (keepExpiredCopiesAgain). Every other forward ignores it.
 	keepAttempt int
 	service     *serviceSend
+	unclaimed   bool
 }
 
 // errStaleRoleResolution is a forward whose resolution was roles.ForwardFenceAge old or older when
@@ -128,6 +129,7 @@ func eventRoleForward(deps Deps, event *batchEvent, role string, result roleReso
 		forward.keptFor = ""
 		forward.heldState = heldControllerVacant
 		forward.err = errControllerVacant
+		forward.unclaimed = result.err == nil && result.resolution.State == roles.Unclaimed
 	}
 	if deps.RoleSender != nil {
 		return throughRoleService(event.event, role, forward)

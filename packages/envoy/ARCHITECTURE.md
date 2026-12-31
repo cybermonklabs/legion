@@ -1259,7 +1259,9 @@ The four share one module, which pins their dependency versions, and one image; 
   It publishes no copy on an owner topic, issue route or follower's subject.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
   Each project's feeds use an outbox owner key apart from its ordinary events, so a vacancy cannot hold up those events.
-  A new claim wakes that project's pending feeds; the outbox's ordinary retries still run if the claim wake is missed.
+  While no session claims the role, the outbox parks the project's feeds: it counts no attempt, times no retry, and leaves them out of `envoy_dispatch_outbox_oldest_unsent_seconds`.
+  A feed whose claim names a session that is gone or not answering, or whose claim cannot be read, waits on the outbox's back-off instead.
+  A new claim releases that project's parked and pending feeds, which then go in the order of their writes.
   An unread takeover copy that the listener reports expired waits in Dispatch under its takeover key, not a second expiring keep.
 
 - Dispatch interprets the daemon's queued notices at a dedicated authenticated route, using the same source-party recognizer that the public `dispatchbody` package exposes to the daemon for acceptance.

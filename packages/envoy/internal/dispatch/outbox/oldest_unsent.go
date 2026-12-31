@@ -14,7 +14,9 @@ import (
 // OldestUnsentMetric is the gauge of the age, in whole seconds, of the oldest thing the outbox
 // still owes: a committed event it has not published, a pending delivery intent, or a role's
 // expired copy it has yet to keep again. The last two can outlast their event, so each counts from
-// its own row. An intent that a later release sends is not owed here (model.LaterReleaseIntentSQL).
+// its own row. An intent that a later release sends is not owed here (model.LaterReleaseIntentSQL),
+// and neither is an event the outbox parked until its controller role is claimed
+// (model.EventParkedSQL).
 // The process that holds the publisher hold alone serves it.
 const OldestUnsentMetric = "envoy_dispatch_outbox_oldest_unsent_seconds"
 
@@ -29,7 +31,7 @@ var readOldestUnsentSQL = `
 		 where published_at is null and next_attempt_at is null
 		   and (payload ->> 'pending') is distinct from 'true'),
 		(select min(created_at) from events
-		 where published_at is null and next_attempt_at is not null
+		 where published_at is null and next_attempt_at is not null and not ` + model.EventParkedSQL + `
 		   and (payload ->> 'pending') is distinct from 'true'),
 		(select min(d.created_at) from delivery_intents d where d.state = 'pending'
 		   and not ` + model.LaterReleaseIntentSQL("d") + `),

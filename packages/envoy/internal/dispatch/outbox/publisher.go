@@ -801,6 +801,7 @@ const (
 	// (model.MentionCopyHolderSQL); this record ends that hold, naming the destination the event
 	// gained, which then holds the copy as it holds the owner's later events.
 	owedAgain outcomeState = "owed_again"
+	parked    outcomeState = "parked"
 )
 
 type outcome struct {
@@ -1029,12 +1030,18 @@ func (d Deps) backOff(result outcome, item pendingEvent, what string, cause erro
 }
 
 // waitForHolders reports an event every failure of which is a role forward its holder's
-// resolution held pending, and backs it off exactly as backOff does. Nothing was sent and nothing
+// resolution held pending, and backs it off exactly as backOff does, or parks it with no attempt
+// counted when every such role has no claim (roleForward.unclaimed). Nothing was sent and nothing
 // failed: the event is waiting for each holder to answer, so the line is below ERROR and names
 // the holders and the states they were held on, and an operator who greps ERROR or alerts on the
 // publish-failure counter is not paged for an agent that stopped typing (dispatch://INFRA-392).
 // An event with one hold and one real failure is a failure and goes through backOff.
 func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleForward, cause error) outcome {
+	if !slices.ContainsFunc(holds, func(hold *roleForward) bool { return !hold.unclaimed }) {
+		d.log().Info("dispatch outbox: event parked until a session claims its controller role", "event_id", item.event.ID, "error", cause)
+		result.state, result.failure = parked, cause.Error()
+		return result
+	}
 	holders := make([]string, 0, len(holds))
 	states := make([]string, 0, len(holds))
 	for _, hold := range holds {
@@ -1063,13 +1070,15 @@ func (d Deps) backOffAttempt(result outcome, item pendingEvent, cause error) out
 
 // holdBack returns result blocked on blockers: due when the earliest of them is, so that it is read
 // again beside its blocker and sent after it, rather than read at every wake while the blocker
-// waits out a back-off. A blocker of the same batch that was released releases it too. Every
-// blocker that carries an event is an earlier event of the same owner, settled before this one
-// in the owner's own id order (publishBatch), and never the held event itself (planChains), so
-// the outcome read of it is one the batch has written: an event's own unwritten outcome would
-// read released here, on its zero state.
+// waits out a back-off. A blocker of the same batch that was released releases it too, and a
+// parked blocker parks it unless another blocker falls due. Every blocker that carries an event is
+// an earlier event of the same owner, settled before this one in the owner's own id order
+// (publishBatch), and never the held event itself (planChains), so the outcome read of it is one
+// the batch has written: an event's own unwritten outcome would read released here, on its zero
+// state.
 func holdBack(result outcome, blockers []blocker) outcome {
 	result.state = blocked
+	behindParked := false
 	earlierDelay := func(delay *time.Duration) {
 		if delay != nil && (result.delay == nil || *delay < *result.delay) {
 			result.delay = delay
@@ -1082,6 +1091,7 @@ func holdBack(result outcome, blockers []blocker) outcome {
 	}
 	for _, by := range blockers {
 		if by.event == nil {
+			behindParked = behindParked || by.parked
 			earlierUntil(by.until)
 			continue
 		}
@@ -1089,6 +1099,8 @@ func holdBack(result outcome, blockers []blocker) outcome {
 		case backedOff, blocked:
 			earlierDelay(by.event.outcome.delay)
 			earlierUntil(by.event.outcome.until)
+		case parked:
+			behindParked = true
 		default:
 			result.state, result.delay, result.until = released, nil, nil
 			return result
@@ -1096,6 +1108,9 @@ func holdBack(result outcome, blockers []blocker) outcome {
 	}
 	if result.delay == nil && result.until == nil {
 		result.state = released
+		if behindParked {
+			result.state = parked
+		}
 	}
 	return result
 }
@@ -1103,14 +1118,15 @@ func holdBack(result outcome, blockers []blocker) outcome {
 // deferPastWindow returns the outcomes of the due events a batch chose but did not read: those of
 // an owner with more than batchSize unpublished events whose first batchSize, every one read, are
 // none of them due. Such an event waits on the earliest back-off of that window, the first moment
-// the owner's window can move, rather than leave its owner chosen at every wake with nothing to
-// send. An owner whose window the batch's cap cut short is left alone: the rest of its window is
-// the next batch's.
+// the owner's window can move, or is parked when every wait of the window is parked, rather than
+// leave its owner chosen at every wake with nothing to send. An owner whose window the batch's cap
+// cut short is left alone: the rest of its window is the next batch's.
 func deferPastWindow(events []*batchEvent) []outcome {
 	type window struct {
 		read       map[int64]struct{}
 		size       int
 		due        bool
+		parked     bool
 		earliest   *time.Time
 		candidates []int64
 	}
@@ -1127,21 +1143,29 @@ func deferPastWindow(events []*batchEvent) []outcome {
 			owners = append(owners, event.owner)
 		}
 		w.read[event.event.ID] = struct{}{}
-		if event.due {
+		switch {
+		case event.due:
 			w.due = true
-		} else if event.nextAttempt != nil && (w.earliest == nil || event.nextAttempt.Before(*w.earliest)) {
+		case event.parked:
+			w.parked = true
+		case event.nextAttempt != nil && (w.earliest == nil || event.nextAttempt.Before(*w.earliest)):
 			w.earliest = event.nextAttempt
 		}
 	}
 	var past []outcome
 	for _, owner := range owners {
 		w := windows[owner]
-		if w.due || w.earliest == nil || len(w.read) < w.size {
+		if w.due || w.earliest == nil && !w.parked || len(w.read) < w.size {
 			continue
 		}
 		for _, id := range w.candidates {
-			if _, ok := w.read[id]; !ok {
+			if _, ok := w.read[id]; ok {
+				continue
+			}
+			if w.earliest != nil {
 				past = append(past, outcome{id: id, state: blocked, until: w.earliest})
+			} else {
+				past = append(past, outcome{id: id, state: parked})
 			}
 		}
 	}
@@ -1159,9 +1183,10 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // refused at every destination is marked published, its publish_error cleared. A destination a fast
 // batch's answer covered (outcome.batched) is added, and an event that holds one marked, only while
 // that take holds the hold and it has not lapsed: the next take sends the event again, alone. A
-// back-off (next_attempt_at on the database's clock, the attempt count and publish_error), a
-// hold-back (next_attempt_at alone, the earlier of its delay out and its until), a release, and what
-// the event still owes (owed_keys, from outcome.owed, and beside it owed_seq, the owner's last_seq
+// back-off (next_attempt_at on the database's clock, the attempt count and publish_error), a park
+// (next_attempt_at infinity, model.EventParkedSQL, and publish_error), a hold-back
+// (next_attempt_at alone, the earlier of its delay out and its until), a release, and what the
+// event still owes (owed_keys, from outcome.owed, and beside it owed_seq, the owner's last_seq
 // the batch read, from outcome.owedSeq) are written only while that take holds it too,
 // checked in the same statement, so a process that lost the hold mid-batch schedules nothing
 // beside the holder that took it and leaves the owed keys to that holder's record: a record it
@@ -1212,8 +1237,11 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		states = append(states, string(result.state))
 		var attempt *int32
 		var failure *string
-		if result.state == backedOff {
+		switch {
+		case result.state == backedOff:
 			attempt, failure = new(int32(result.attempts)), new(result.failure)
+		case result.state == parked && result.failure != "":
+			failure = new(result.failure)
 		}
 		attempts = append(attempts, attempt)
 		failures = append(failures, failure)
@@ -1308,7 +1336,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 				published_at = case when o.marked then now() end,
 				publish_error = case
 					when o.marked then null
-					when o.state = 'backed_off' and h.mine then o.failure
+					when o.state in ('backed_off', 'parked') and h.mine then coalesce(o.failure, e.publish_error)
 					else e.publish_error
 				end,
 				attempt_count = case when o.state = 'backed_off' and h.mine then o.attempts else e.attempt_count end,
@@ -1318,6 +1346,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 					when o.state = 'backed_off' then now() + make_interval(secs => o.delay)
 					when o.state = 'blocked' then least(now() + make_interval(secs => o.delay), o.until)
 					when o.state = 'owed_again' then e.next_attempt_at
+					when o.state = 'parked' then 'infinity'::timestamptz
 					else null
 				end,
 				owed_keys = case when o.owed_known and h.mine then coalesce(w.keys, '{}') else e.owed_keys end,

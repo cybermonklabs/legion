@@ -21,6 +21,7 @@ type pendingEvent struct {
 	owner         string
 	due           bool
 	nextAttempt   *time.Time
+	parked        bool
 	attempts      int
 	destinations  []string
 	refused       map[string]string
@@ -127,7 +128,8 @@ const readBatchSQL = `
 	       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, e.attempt_count,
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
-	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
+	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due,
+	       nullif(r.next_attempt_at, 'infinity'::timestamptz), coalesce(r.next_attempt_at = 'infinity'::timestamptz, false), r.candidates,
 	       r.window_size, ri.key, ri.project_key, ` + access.AnyPrivateProjectSQL + `
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
@@ -182,6 +184,7 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 			&owner,
 			&item.due,
 			&item.nextAttempt,
+			&item.parked,
 			&item.candidates,
 			&item.windowSize,
 			&recordKey,
