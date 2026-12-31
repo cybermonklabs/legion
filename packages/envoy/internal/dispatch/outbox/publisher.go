@@ -92,9 +92,6 @@ type Deps struct {
 	Listen             func(ctx context.Context) (*pgx.Conn, error)
 	RunRankOrders      func(context.Context, <-chan struct{})
 	TaskPlanDependents func(ctx context.Context, q store.Queryer, source string) ([]string, error)
-	// StoodBy runs each time a standby tries to take the publisher hold and finds it
-	// held by another process. Nil calls nothing.
-	StoodBy func()
 	// RoleClaims and Sessions are where a role route's holder is resolved (roles.ResolveHolder,
 	// resolveRoleHolders): role claims read from the role bucket and holders read from the
 	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
@@ -207,18 +204,7 @@ type Deps struct {
 	// on a kept copy (roleForward.keep). Nil uses time.Now. A test can move it
 	// past the forward's fence or acknowledgement window while the forward waits.
 	clock func() time.Time
-	// holdRead, when set, runs inside a holder transaction right after its first, unlocked read of
-	// the publisher hold found the hold this process's (inHolderTransaction), before the
-	// transaction writes anything. A test takes the hold over there, so the transaction's final
-	// lock (lockPublisherHold) must see the takeover and roll back; it is unexported, and nil in
-	// cmd/dispatch.
-	holdRead func()
-	// holdLocked, when set, runs inside a holder transaction right after its final lock of the
-	// publisher hold's row found the hold this process's (lockPublisherHold, inHolderTransaction),
-	// and holds the transaction there, before its commit, until it returns. A test opens a
-	// takeover of the hold while a transaction holds that lock, which no test could time
-	// otherwise; it is unexported, and nil in cmd/dispatch.
-	holdLocked func()
+	depsHooks
 	// holdDeadline is the publisher hold's deadline, for a send that waits before it leaves
 	// (rolesend.Request.Deadline, model.Fence.Deadline). Whoever runs a batch, a lane or the expiry
 	// pass under a hold sets it in its own copy of Deps.
@@ -233,9 +219,6 @@ type Deps struct {
 	// relays an intent the other relays. New makes it; a batch run with none - one by itself,
 	// as this package's tests run it - guards nothing.
 	relaying *relayingIntents
-	// afterIntentSend and afterIntentSettle mirror Outbox's kill seams into the batch's Deps copy.
-	afterIntentSend   func(model.DeliveryIntent)
-	afterIntentSettle func(model.DeliveryIntent)
 	// wakeIntents wakes the holder's intent pass (Outbox.signalIntents): a batch calls it once
 	// it has recorded, whatever it recorded (publishBatch, whose doc holds what such a record
 	// frees for the pass). A batch run with none - one by itself, as this package's tests run
@@ -2440,33 +2423,6 @@ func commentedDocument(event model.Event) string {
 		document = *event.ArtifactID
 	}
 	return document
-}
-
-// Envelope is the envelope the outbox publishes event under and each subject it publishes it on
-// for whoever follows its owner (ownerSubjects), slug naming the document of a document's event.
-// A reader of the bus that must be handed what the outbox sends, the event store's tests
-// (internal/dispatch/telemetry), builds both here rather than copy the outbox's rule. event is as
-// the bus carries it: a Legion record (a type of model.RecordEventTypes) names the issue its
-// payload names and that issue's project, which its row leaves null and readBatchSQL joins, so
-// Envelope takes them off as the row holds them. A record that names no issue has no envelope, as
-// a row whose issue the join cannot find has none.
-// An unsubscribe request, a subscription.remove_requested without pending: true, goes out as
-// subscription.removed, the form in which a session's program takes it.
-func Envelope(event model.Event, slug string) (contracts.Envelope, []string, error) {
-	event, _ = asPublished(event)
-	var record *recordIssue
-	if slices.Contains(model.RecordEventTypes, event.Type) {
-		if event.IssueKey == nil {
-			return contracts.Envelope{}, nil, fmt.Errorf("a %s names no issue, which its envelope carries", event.Type)
-		}
-		record = &recordIssue{key: *event.IssueKey, project: event.Project}
-		event.IssueKey, event.Project = nil, ""
-	}
-	item, err := envelope(event, slug, record)
-	if err != nil {
-		return contracts.Envelope{}, nil, err
-	}
-	return item, ownerSubjects(event, item), nil
 }
 
 func asPublished(event model.Event) (published model.Event, asksUnfollow bool) {
