@@ -71,6 +71,7 @@ type taskIssueQueue struct {
 	// retryAdmissions are the issues whose admission the issue reconcile decides again once the paced
 	// retry is due (deferAdmissionRead).
 	retryAdmissions map[string]bool
+	waitingNotices  map[string][]intake.TaskStopNotice
 
 	// The notice composition offers delivery only while this exact parent task owns the remedy.
 	offerClosedChildCheckNotice func(context.Context, pgx.Tx, string, record.ClosedChildCheckNotice) error
@@ -81,8 +82,12 @@ func newTaskIssueQueue(w *workflowRuntime, client dispatch.TaskIssueClient, appl
 	if err != nil {
 		return nil, err
 	}
-	return &taskIssueQueue{engine: workers, work: w, client: client, apply: apply, issues: make(map[string]*pendingTaskIssue),
-		outside: make(taskIssueLinks), teamSources: make(taskIssueLinks), room: make(chan struct{}), roster: make(chan struct{}, 1)}, nil
+	q := &taskIssueQueue{engine: workers, work: w, client: client, apply: apply, issues: make(map[string]*pendingTaskIssue),
+		outside: make(taskIssueLinks), teamSources: make(taskIssueLinks), room: make(chan struct{}), roster: make(chan struct{}, 1)}
+	if watched, ok := w.records.(dispatchCursorWatch); ok {
+		watched.WatchDispatchCursor(q.cursorMoved)
+	}
+	return q, nil
 }
 
 func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
@@ -199,7 +204,7 @@ func (q *taskIssueQueue) reconcileEventReader() taskIssueEventRead {
 	}
 }
 
-func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) (err error) {
+func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) error {
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
@@ -239,11 +244,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) (
 			before = hint.Revision - 1
 		}
 		var scan missedStopScan
-		defer func() {
-			if err != nil {
-				q.oweWaitingNotices(hint, scan.waiting)
-			}
-		}()
 		if snapshot.Open {
 			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan); err != nil {
 				return err
@@ -452,8 +452,13 @@ var errStopNoticeWaits = errors.New("the stop notice waits for a move of its don
 func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact intake.StopReached) (bool, error) {
 	id := intake.DispatchEventID(event)
 	taken, err := intake.Applied(ctx, q.work.pool, "dispatch", []string{id})
-	if err != nil || taken[id] {
+	if err != nil {
 		return false, err
+	}
+	notice := intake.TaskStopNotice{Event: event, Fact: fact}
+	if taken[id] {
+		q.noteWaitingNotice(notice, false)
+		return false, nil
 	}
 	recipient, err := q.readTaskIssue(ctx, "read the recipient of a stop notice", fact.Issue)
 	if err != nil {
@@ -494,10 +499,15 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	if errors.Is(err, errStopNoticeWaits) {
 		q.work.log.Info("issue worker: a stop notice after a move of a done issue that its record has not taken waits for that move",
 			"issue", fact.Issue, "event_id", id, "seq", fact.Seq, "by", fact.By, "move", moved, "recorded", recipient.LastDispatchSeq)
+		q.noteWaitingNotice(notice, true)
 		return true, nil
 	}
-	if err != nil || recipient == nil || result.Duplicate {
+	if err != nil {
 		return false, err
+	}
+	q.noteWaitingNotice(notice, false)
+	if recipient == nil || result.Duplicate {
+		return false, nil
 	}
 	return false, q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
 }
@@ -1094,38 +1104,62 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 type missedStopScan struct {
 	through int64
 	took    bool
-	waiting []intake.TaskStopNotice
 }
 
-func (q *taskIssueQueue) retryWaitingNotices(ctx context.Context, scan *missedStopScan) error {
-	waiting := scan.waiting
-	scan.waiting = nil
-	for i, notice := range waiting {
-		waits, err := q.applyStopNotice(ctx, notice.Event, notice.Fact)
-		if err != nil {
-			scan.waiting = append(scan.waiting, waiting[i:]...)
+func (q *taskIssueQueue) noteWaitingNotice(notice intake.TaskStopNotice, waits bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	waiting := q.waitingNotices[notice.Fact.Issue]
+	i := slices.IndexFunc(waiting, func(held intake.TaskStopNotice) bool { return held.Event == notice.Event })
+	switch {
+	case waits && i < 0:
+		waiting = append(slices.Clone(waiting), notice)
+	case !waits && i >= 0:
+		waiting = slices.Delete(slices.Clone(waiting), i, i+1)
+	default:
+		return
+	}
+	if len(waiting) == 0 {
+		delete(q.waitingNotices, notice.Fact.Issue)
+		return
+	}
+	if q.waitingNotices == nil {
+		q.waitingNotices = make(map[string][]intake.TaskStopNotice)
+	}
+	q.waitingNotices[notice.Fact.Issue] = waiting
+}
+
+func (q *taskIssueQueue) retryWaitingNotices(ctx context.Context, issue string) error {
+	q.mu.Lock()
+	waiting := q.waitingNotices[issue]
+	q.mu.Unlock()
+	for _, notice := range waiting {
+		if _, err := q.applyStopNotice(ctx, notice.Event, notice.Fact); err != nil {
 			return err
-		}
-		if waits {
-			scan.waiting = append(scan.waiting, notice)
 		}
 	}
 	return nil
 }
 
-func (q *taskIssueQueue) oweWaitingNotices(hint intake.IssueHint, waiting []intake.TaskStopNotice) {
-	events := make([]intake.IssueHint, 0, len(waiting))
-	for _, notice := range waiting {
-		events = append(events, intake.IssueHint{Issue: hint.Issue, Kind: intake.StopReachedEventType, Event: notice.Event, Revision: notice.Fact.Seq})
+func (q *taskIssueQueue) cursorMoved(issue string) {
+	q.mu.Lock()
+	waiting := len(q.waitingNotices[issue]) != 0
+	q.mu.Unlock()
+	if !waiting {
+		return
 	}
-	q.deferReplay(events, hint)
+	if q.life == nil {
+		q.deferRead(intake.IssueHint{Issue: issue, Reload: true})
+		return
+	}
+	q.wakeLifecycleIssue(q.life, issue)
 }
 
 func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan) error {
 	if q.work.records == nil {
 		return nil
 	}
-	if err := q.retryWaitingNotices(ctx, scan); err != nil {
+	if err := q.retryWaitingNotices(ctx, snapshot.Issue); err != nil {
 		return err
 	}
 	local, err := q.readTaskIssue(ctx, "read the issue before recovering a stop it missed", snapshot.Issue)
@@ -1156,12 +1190,8 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			q.work.log.Info("issue worker: a stop notice the worker missed is applied at its own event", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(notice.Event), "seq", notice.Fact.Seq, "by", notice.Fact.By, "bySeq", notice.Fact.BySeq,
 				"recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
-			waits, err := q.applyStopNotice(ctx, notice.Event, notice.Fact)
-			if err != nil {
+			if _, err := q.applyStopNotice(ctx, notice.Event, notice.Fact); err != nil {
 				return err
-			}
-			if waits {
-				scan.waiting = append(scan.waiting, *notice)
 			}
 			if err := settle(); err != nil {
 				return err
@@ -1189,7 +1219,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			if _, err := q.applyLifecycleEventShown(ctx, missedEventSnapshot(snapshot, life.Issue), snapshot, life.Hint, life.Change, life.Issue); err != nil {
 				return err
 			}
-			if err := q.retryWaitingNotices(ctx, scan); err != nil {
+			if err := q.retryWaitingNotices(ctx, snapshot.Issue); err != nil {
 				return err
 			}
 			if err := settle(); err != nil {
@@ -1576,9 +1606,7 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 	if snapshot.Project != q.work.dispatchProject || fact.Key != snapshot.Issue || fact.Seq != snapshot.Revision || fact.Status != snapshot.Status {
 		return false, nil
 	}
-	var scan missedStopScan
-	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &scan); err != nil {
-		q.oweWaitingNotices(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision}, scan.waiting)
+	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}); err != nil {
 		return false, err
 	}
 	local, err := q.recordedForStop(ctx, snapshot.Issue)
