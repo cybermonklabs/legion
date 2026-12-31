@@ -88,14 +88,18 @@ func (s *Server) relatedBounds(ctx context.Context) (context.Context, context.Ca
 }
 
 func (s *Server) relatedCheckNotRun(ctx context.Context, input RelatedInput, reason, text string) *displaymodel.Suggestions {
-	suggestions := notMadeSuggestions(text)
+	row := notRunRelatedCheck(input, reason, text)
 	if input.record {
-		s.recordRelatedChecks(ctx, relatedCheckRecord{
-			source: input.source, suggestions: suggestions,
-			record: relatedRecord{project: input.Project, reason: reason, terms: []string{}},
-		})
+		s.recordRelatedChecks(ctx, row)
 	}
-	return suggestions
+	return row.suggestions
+}
+
+func notRunRelatedCheck(input RelatedInput, reason, text string) relatedCheckRecord {
+	return relatedCheckRecord{
+		source: input.source, suggestions: notMadeSuggestions(text),
+		record: relatedRecord{project: input.Project, reason: reason, terms: []string{}},
+	}
 }
 
 func notMadeSuggestions(text string) *displaymodel.Suggestions {
@@ -1036,6 +1040,19 @@ type relatedCheckRecord struct {
 	record      relatedRecord
 }
 
+func (row relatedCheckRecord) stored() asks.RelatedCheck {
+	source, record, suggestions := row.source, row.record, row.suggestions
+	if source.issueKey != "" {
+		source.artifactID = ""
+	}
+	return asks.RelatedCheck{
+		ID: uuid.New(), Project: record.project, Source: storedSource(source),
+		Outcome: suggestions.Outcome, Search: suggestions.Search, Reason: record.reason, Terms: record.terms,
+		KeywordMS: record.keywordMS, MeaningMS: record.meaningMS, TotalMS: record.totalMS, Related: len(suggestions.Related),
+		CrossProject: record.crossProject,
+	}
+}
+
 func (s *Server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRecord) {
 	ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(ctx), relatedRecordTimeout)
 	defer cancel()
@@ -1048,18 +1065,7 @@ func (s *Server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 		if record.project == "" || (source.issueKey == "" && source.artifactID == "") {
 			continue
 		}
-		artifactID := source.artifactID
-		if source.issueKey != "" {
-			artifactID = ""
-		}
-		stored := storedSource(source)
-		stored.ArtifactID = artifactID
-		checks = append(checks, asks.RelatedCheck{
-			ID: uuid.New(), Project: record.project, Source: stored,
-			Outcome: suggestions.Outcome, Search: suggestions.Search, Reason: record.reason, Terms: record.terms,
-			KeywordMS: record.keywordMS, MeaningMS: record.meaningMS, TotalMS: record.totalMS, Related: len(suggestions.Related),
-			CrossProject: record.crossProject,
-		})
+		checks = append(checks, row.stored())
 	}
 	if len(checks) == 0 {
 		return

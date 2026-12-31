@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 )
@@ -97,7 +98,7 @@ func TestAProjectCreateCarriesItsVisibilityOnItsEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	routes := []struct{ path, suffix string }{{"/api/v1/projects", "1"}, {"/api/v2/projects", "2"}}
-	contract, v2Route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/projects")
+	contract, v2Route := testserver.NewTourContract(t), apptest.TableRoute(t, "POST /api/v2/projects")
 	created := func(path, key, want string) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]string{"key": key, "name": key}, "alice")

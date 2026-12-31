@@ -38,7 +38,7 @@ type CommandWitness struct {
 
 func NewCommandWitness(t *testing.T) CommandWitness {
 	t.Helper()
-	return NewCookieCommandWitness(t, storetest.Open(t), false)
+	return newCookieCommandWitnessOn(t, TestServerOptions{Store: storetest.Open(t)})
 }
 
 func NewCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) CommandWitness {

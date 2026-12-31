@@ -79,7 +79,7 @@ func TestTheLastEventIDFollowsAResetOfTheEventLog(t *testing.T) {
 				t.Fatalf("after the reset %s reads last_event_id %d, want null (the old log's newest was %d)", item.Key, *item.LastEventID, old)
 			}
 		}
-		if page := read("/api/v2/issues?changed_after=0").changed(); len(page.Items) != 0 || !page.ChangedComplete {
+		if page := read("/api/v2/issues?changed_after=0").Changed(); len(page.Items) != 0 || !page.ChangedComplete {
 			t.Fatalf("after the reset changed_after=0 answered %v changed_complete=%v, want nothing and true", page.Keys(), page.ChangedComplete)
 		}
 
@@ -87,7 +87,7 @@ func TestTheLastEventIDFollowsAResetOfTheEventLog(t *testing.T) {
 		if first != 1 {
 			t.Fatalf("the new log's first event has id %d, want 1", first)
 		}
-		page := read("/api/v2/issues?changed_after=0").changed()
+		page := read("/api/v2/issues?changed_after=0").Changed()
 		if !slices.Equal(page.Keys(), []string{"P01-1"}) || *page.Items[0].LastEventID != 1 {
 			t.Fatalf("after the new log's first event changed_after=0 answered %s, want P01-1 at last_event_id 1", changedItemsText(page))
 		}
@@ -102,7 +102,7 @@ func TestTheLastEventIDFollowsAResetOfTheEventLog(t *testing.T) {
 				t.Fatalf("after the delete of its newest event %d, P01-1 reads last_event_id %v, want the event before it, %d", newest, item.LastEventID, first)
 			}
 		}
-		if page := read("/api/v2/issues?changed_after=0").changed(); !slices.Equal(page.Keys(), []string{"P01-1", "P01-2"}) {
+		if page := read("/api/v2/issues?changed_after=0").Changed(); !slices.Equal(page.Keys(), []string{"P01-1", "P01-2"}) {
 			t.Fatalf("after the delete changed_after=0 answered %s, want P01-1 at %d, then P01-2", changedItemsText(page), first)
 		}
 	})
@@ -122,7 +122,7 @@ func TestTheLastEventIDFollowsAResetOfTheEventLog(t *testing.T) {
 		if first := fixture.change("P01-1")["P01-1"]; first != 1 {
 			t.Fatalf("control: the new log's first event has id %d, want 1", first)
 		}
-		page := read("/api/v2/issues?changed_after=0").changed()
+		page := read("/api/v2/issues?changed_after=0").Changed()
 		if slices.Contains(page.Keys(), "P01-1") {
 			t.Fatalf("control: changed_after=0 answered %s; without the truncate trigger P01-1 keeps %d, above the new log's horizon, and should be left out", changedItemsText(page), old)
 		}
@@ -144,7 +144,7 @@ func (r *v2IssueListPageReader) Page() apitest.V2IssueListTestPage {
 	return apitest.DecodeV2IssueListPage(r.t, r.response)
 }
 
-func (r *v2IssueListPageReader) changed() v2ChangedAfterTestPage {
+func (r *v2IssueListPageReader) Changed() v2ChangedAfterTestPage {
 	r.t.Helper()
 	return decodeChangedAfterPage(r.t, r.response)
 }

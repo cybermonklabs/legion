@@ -50,7 +50,7 @@ func v2AnswersRows() map[string]core.RouteDeclForTest {
 }
 
 func RowAnswersAsOf(route core.ApiRouteForTest) bool {
-	return route.Method == http.MethodGet && DeclaredClass(route).AsOf == core.AsOfAnswersForTest
+	return route.Method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForTest
 }
 
 func AsOfProbe(route core.ApiRouteForTest, query, reader string) *http.Request {

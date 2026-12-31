@@ -102,7 +102,7 @@ func TestAListenerFailureOfARoleHolderLookupNamesNoneOfItsWords(t *testing.T) {
 		t.Fatalf("the listener's failure reads %v, want it to carry the canary", err)
 	}
 	for _, pattern := range []string{"/api/v1/messages/{id}", "/api/v2/messages/{id}"} {
-		route := testserver.TableRoute(t, http.MethodGet+" "+pattern)
+		route := apptest.TableRoute(t, http.MethodGet+" "+pattern)
 		for _, lookup := range lookups {
 			t.Run(lookup.name+" on "+pattern, func(t *testing.T) {
 				before := asked.Load()
@@ -143,7 +143,7 @@ func TestAnUnreadCIRecordOfAnAbsentJobResultNamesNoneOfItsWords(t *testing.T) {
 	subject := *core.NewCheckStateSubjectForTest(core.CheckStateSubjectFieldsForTest{Repo: "acme/widgets", Head: strings.Repeat("ab", 20)})
 	for _, pattern := range []string{"/api/v1/issues/{key}/results", "/api/v2/issues/{key}/results"} {
 		t.Run(pattern, func(t *testing.T) {
-			holdPlantedRefusal(t, logged, testserver.TableRoute(t, http.MethodPost+" "+pattern), canary,
+			holdPlantedRefusal(t, logged, apptest.TableRoute(t, http.MethodPost+" "+pattern), canary,
 				"dispatch: read the CI record for an absent-job result", apicode.CheckProvedByCI,
 				func(w http.ResponseWriter, r *http.Request) {
 					api.ServerWriteHandlerErrorForTest(s, w, r, api.ServerRequireCIAbsenceForTest(s, r.Context(), check, subject))
@@ -178,7 +178,7 @@ func TestAnUnreadListenerCIRecordOfAnAbsentJobResultNamesNoneOfItsWords(t *testi
 	}
 	for _, pattern := range []string{"/api/v1/issues/{key}/results", "/api/v2/issues/{key}/results"} {
 		t.Run(pattern, func(t *testing.T) {
-			holdPlantedRefusal(t, logged, testserver.TableRoute(t, http.MethodPost+" "+pattern), canary,
+			holdPlantedRefusal(t, logged, apptest.TableRoute(t, http.MethodPost+" "+pattern), canary,
 				"dispatch: read the listener's CI record for an absent-job result", apicode.CheckProvedByCI,
 				func(w http.ResponseWriter, r *http.Request) {
 					api.ServerWriteHandlerErrorForTest(s, w, r, api.ServerRequireCIAbsenceForTest(s, r.Context(), check, subject))
