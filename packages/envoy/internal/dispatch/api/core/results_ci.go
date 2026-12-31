@@ -768,7 +768,7 @@ func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, is
 	for index, record := range records {
 		heads[index] = record.NewestHead
 	}
-	reads := s.readCIHeads(ctx, heads, asked, ciMaps, ordinaryHeads)
+	reads := reader.readCIHeads(ctx, heads, asked, ciMaps, ordinaryHeads)
 	var wholeReads []delivery.CIWholeRead
 	primaryReads := make(map[ciHeadKey]bool)
 	for index, head := range heads {
@@ -1469,6 +1469,27 @@ type ciHeadRead struct {
 	runs []cichecks.Run
 	byID map[int64]*CiRun
 	err  error
+}
+
+func (c *ComparisonReader) readCIHeads(ctx context.Context, heads []delivery.NewestHead, asked []string, ciMaps map[string]cichecks.Map, ordinaryHeads map[ciHeadKey]bool) []ciHeadRead {
+	keys := make([]string, len(heads))
+	unread := maps.Clone(ordinaryHeads)
+	for index, head := range heads {
+		names := slices.Sorted(maps.Keys(ciMaps[refs.RepoKey(head.CommitRepo())].RunNames(asked)))
+		keys[index] = strings.Join(append([]string{refs.RepoKey(head.CommitRepo()), head.HeadSHA}, names...), "\n")
+		if _, held := c.ciRuns[keys[index]]; held {
+			delete(unread, ciHeadKeyOf(head.CommitRepo(), head.HeadSHA))
+		}
+	}
+	reads := c.server.readCIHeads(ctx, heads, asked, ciMaps, unread)
+	for index, head := range heads {
+		if unread[ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)] {
+			c.ciRuns[keys[index]] = reads[index]
+		} else if held, ok := c.ciRuns[keys[index]]; ok {
+			reads[index] = held
+		}
+	}
+	return reads
 }
 
 func (s *Server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, asked []string, ciMaps map[string]cichecks.Map, ordinaryHeads map[ciHeadKey]bool) []ciHeadRead {

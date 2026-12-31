@@ -462,7 +462,7 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 	if err != nil {
 		return err
 	}
-	unread, rejudged, err := listStaleHeadHalves(ctx, r.pool, PullRequestHeadBatch)
+	unread, rejudged, err := listStaleHeadHalves(ctx, r.pool, PullRequestHeadBatch, now.Add(-r.tickInterval()/2))
 	if err != nil {
 		return err
 	}

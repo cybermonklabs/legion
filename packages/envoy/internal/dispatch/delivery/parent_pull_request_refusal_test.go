@@ -45,7 +45,7 @@ func TestReviewAMoveThatSeesAnotherRepositoryIdRemovesTheCredit(t *testing.T) {
 			if stored.refusedID != arm.refusedID {
 				t.Errorf("the move stored refused repository ID %d, want %d", stored.refusedID, arm.refusedID)
 			}
-			_, rejudged, err := listStaleHeadHalves(r.ctx, r.pool, 100)
+			_, rejudged, err := listStaleHeadHalves(r.ctx, r.pool, 100, time.Now().Add(-ReconcileInterval/2))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -917,7 +917,7 @@ func TestIssueReferencesRowsCarryTheTreeOfTheirNamesUnderTheHeader(t *testing.T)
 			t.Fatalf("under the header, the %s row named %q carries no name_tree: %s", list.name, row.Name, response.Body.String())
 		}
 		got := apitest.SameShape(t, json.RawMessage(row.NameTree))
-		wantTree := apitest.SameShape(t, pmdoc.DisplayJSON(row.Name, pmdoc.DisplayLatest))
+		wantTree := apitest.SameShape(t, pmdoc.DisplayJSONWithout(row.Name, pmdoc.DisplayLatest, nil))
 		if !bytes.Equal(got, wantTree) {
 			t.Errorf("the %s row's name_tree is\n\t%s\nwant the tree of its name %q\n\t%s", list.name, got, row.Name, wantTree)
 		}
@@ -1293,10 +1293,8 @@ func mentionOutOfOrder(t *testing.T, handler http.Handler, database *store.Store
 		}); err != nil {
 			t.Fatalf("index comment %s: %v", commentID, err)
 		}
-		event, err := broker.Append(ctx, tx, model.Event{
-			IssueKey: new(issueKey), Type: "comment.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"comment_id": commentID},
-		})
+		event, err := broker.Append(ctx, tx, model.CommentEdited.New(
+			model.Event{IssueKey: new(issueKey)}, model.Actor{Kind: "user", ID: "alice"}, model.CommentEventPayload{Comment: model.Comment{ID: commentID}}))
 		if err != nil {
 			t.Fatalf("append comment %s's event: %v", commentID, err)
 		}
@@ -1513,7 +1511,7 @@ func TestReferencesExcerptsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 			if excerpt.Text != row.text {
 				t.Fatalf("the %s excerpt = %q, want %q", row.kind, excerpt.Text, row.text)
 			}
-			want := apitest.SameShape(t, pmdoc.DisplayJSON(excerpt.Text, pmdoc.DisplayLatest))
+			want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(excerpt.Text, pmdoc.DisplayLatest, nil))
 			if excerpt.TextTree == nil {
 				t.Fatalf("under the header, the %s excerpt %q carries no tree", row.kind, excerpt.Text)
 			}

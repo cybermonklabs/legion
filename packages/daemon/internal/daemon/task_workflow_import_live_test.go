@@ -57,15 +57,34 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	if input.Server.Commit == input.Client.Commit || input.Old != nil || input.ViaSupport || input.Controls["twoTree"] != "" || input.Controls["rollback"] != "" {
 		t.Fatal("this case needs the pinned earlier writer and a separate candidate")
 	}
+	if input.Server.Ref == "legion-v35.2.2" {
+		t.Run("open_turn", func(t *testing.T) {
+			runTaskWorkflowImport(t, input, true)
+		})
+		return
+	}
+	runTaskWorkflowImport(t, input, false)
+}
+
+func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool) {
+	t.Helper()
 	writerInput := *input
 	writerInput.Old = &writerInput.Server
 	r := newLateCompletionLive(t, runtime.BackendOmp, &writerInput, "task-import", "")
 	worker := r.token(claim.RoleImplementer)
 	tester := r.token(claim.RoleTester)
+	var continuation *paneCall
+	if keepTurnOpen {
+		// Hold the model's next response so staging the report does not end the worker's turn.
+		continuation = r.implementerCall.then(map[string]any{"op": "look"}, true)
+	}
 	r.heldTurn(claim.RoleImplementer, phase.Implementing, r.implementerCall)
 	original := r.twoTree.pane(worker)
 	if original.Claim.PluginContract != input.Server.Contract {
 		t.Fatalf("the original implementer uses contract %d, want the released writer's %d", original.Claim.PluginContract, input.Server.Contract)
+	}
+	if original.Claim.Generation != 1 {
+		t.Fatalf("the released writer started implementation at launch %d, want 1", original.Claim.Generation)
 	}
 	originalWorkspace := taskImportWorkspace(t, original)
 	workspaceIdentity, err := os.Stat(originalWorkspace)
@@ -107,11 +126,21 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 		})
 	}
 	proxy := httputil.NewSingleHostReverseProxy(origin)
+	workflowPath := "/api/v2/issues/" + r.key + "/workflow"
+	reportPath := "/api/v2/issues/" + r.key + "/runs/" + run + "/reports"
+	direct := proxy.Director
+	proxy.Director = func(req *http.Request) {
+		direct(req)
+		// The relay inspects these replies before the daemon's HTTP client can decode them.
+		if req.URL.Path == workflowPath || req.URL.Path == reportPath {
+			req.Header.Set("Accept-Encoding", "identity")
+		}
+	}
 	isImport := func(req *http.Request) bool {
 		return req.Method == http.MethodPut && req.URL.Path == "/api/v2/issues/"+r.key+"/workflow/import"
 	}
 	proxy.ModifyResponse = func(reply *http.Response) error {
-		if reply.Request.Method == http.MethodGet && reply.Request.URL.Path == "/api/v2/issues/"+r.key+"/workflow" && reply.StatusCode == http.StatusOK {
+		if reply.Request.Method == http.MethodGet && reply.Request.URL.Path == workflowPath && reply.StatusCode == http.StatusOK {
 			body, err := io.ReadAll(reply.Body)
 			_ = reply.Body.Close()
 			if err != nil {
@@ -129,6 +158,15 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 			}
 			return nil
 		}
+		if reply.Request.URL.Path == reportPath && reply.Request.Method == http.MethodPut && reply.StatusCode >= http.StatusBadRequest {
+			body, err := io.ReadAll(reply.Body)
+			_ = reply.Body.Close()
+			if err != nil {
+				return err
+			}
+			t.Logf("Dispatch refused the retained report with HTTP %d: %s", reply.StatusCode, body)
+			reply.Body = io.NopCloser(bytes.NewReader(body))
+		}
 		if reply.Request.Method != http.MethodPut || reply.StatusCode != http.StatusOK {
 			return nil
 		}
@@ -136,7 +174,7 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 		switch {
 		case isImport(reply.Request) && holdImportReply.Load():
 			held = afterCommit
-		case reply.Request.URL.Path == "/api/v2/issues/"+r.key+"/runs/"+run+"/reports" && holdReportReply.Load():
+		case reply.Request.URL.Path == reportPath && holdReportReply.Load():
 			held = afterReport
 		default:
 			return nil
@@ -166,31 +204,51 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	previousDispatch := r.dispatch.binary
 	candidateDispatch := os.Getenv("LEGION_E2E_TASK_UPGRADE_DISPATCH")
 	oldDigest, newDigest := twoTreeDigest(t, previousDispatch), twoTreeDigest(t, candidateDispatch)
-	if oldDigest == newDigest || !r.dispatch.stop() {
-		t.Fatal("the earlier Dispatch writer did not stop before changing to the candidate binary")
+	if oldDigest == newDigest {
+		t.Fatal("the old and new Dispatch binaries are identical")
 	}
-	r.dispatch.binary = candidateDispatch
-	r.dispatch.start()
 	earlierHead := strings.Repeat("a", len(r.head))
 	if earlierHead == r.head {
 		t.Fatal("the recorded earlier head must differ from the synchronized head")
 	}
-	earlierAt := time.Now().UTC().Truncate(time.Microsecond)
+	earlierAt := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 	provider, err := pgx.Connect(t.Context(), r.dispatch.database)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = provider.Close(testwait.Context(t)) })
-	// The release harness runs Dispatch without a delivery consumer.
+	// Reproduce the release's fresh pull-head insert before the newer schema adds identity columns.
 	if _, err := provider.Exec(t.Context(), `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
-			attribution_source, attribution_complete, title, url, event_at, checked_at,
-			verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
-		values ($1, $2, $3, $4, 'main', 'open', $5, 'title_body', true, $6, $7, $8, $8, $1, $3, $8)`,
-		liveRepo, r.number, earlierHead, claim.IssueBranch(r.key), r.key, r.title,
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+			title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, head_before_sha,
+			attribution_complete, read_via)
+		values ($1, $2, $3, $4, 'main', 'open', $5, 'title_body', $6, $7, $8, $8, 18, '', null, null, true, null)`,
+		liveRepo, r.number, earlierHead, claim.IssueBranch(r.key), r.key, r.key+" "+r.title,
 		fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, r.number), earlierAt); err != nil {
 		t.Fatal(err)
 	}
+	if input.Server.Ref == "legion-v35.2.2" {
+		if _, err := provider.Exec(t.Context(), `
+			update pull_request_heads set facts_at = checked_at where repo = $1 and number = $2`, liveRepo, r.number); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readPull := make(chan struct{})
+	const repositoryID = int64(81)
+	pullID := int64(810000 + r.number)
+	github := taskImportGitHub(t, r, checkoutHead, earlierAt, repositoryID, pullID, readPull)
+	if !r.dispatch.stop() {
+		t.Fatal("the earlier Dispatch writer did not stop before changing to the candidate binary")
+	}
+	r.dispatch.binary = candidateDispatch
+	r.dispatch.env = append(r.dispatch.env,
+		"DISPATCH_GITHUB_API_BASE="+github,
+		"DISPATCH_APP_CLIENT_ID=Iv1.scratch",
+		"DISPATCH_APP_PEM_B64="+scratchAppKey(t),
+		"DISPATCH_TEST_HOOKS=1",
+		"DISPATCH_TEST_RECONCILE_AT_START=1",
+	)
+	r.dispatch.acceptProofsAt(relay.URL)
 	h.cfg.DispatchURL = relay.URL
 	boot := func() { r.d = h.boot(input.Client, input.Client, nil) }
 	read := func() dispatch.WorkflowSnapshot {
@@ -198,14 +256,17 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 		r.dispatch.user(http.MethodGet, "/api/v2/issues/"+r.key+"/workflow", nil, http.StatusOK, &snapshot)
 		return snapshot
 	}
+	hasNativeAttempts := func(snapshot dispatch.WorkflowSnapshot) bool {
+		return slices.ContainsFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.TaskKey != "" })
+	}
 	startedTester := func() bool {
 		return slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == tester && c.Session != "" })
 	}
 	dispatchTxnBlocked, releaseDispatchTxn := holdTaskImportAtCommit(t, r.dispatch.database, r.key)
 	boot()
 	r.await("Dispatch to reach the import transaction's commit", time.Minute, func() bool { return dispatchTxnBlocked() })
-	if got := read(); len(got.Attempts) != 0 || startedTester() || !sameRollbackPane(original, h.pane(worker)) {
-		t.Fatalf("candidate made work or replaced the original process before import: %+v", got.Attempts)
+	if got := read(); hasNativeAttempts(got) || startedTester() || !sameRollbackPane(original, h.pane(worker)) {
+		t.Fatalf("candidate made native work or replaced the original process before import: %+v", got.Attempts)
 	}
 	if got := read(); !hasPullHead(got, earlierHead) {
 		t.Fatalf("Dispatch did not read the earlier head %s before synchronization: %+v", earlierHead, got.PullRequests)
@@ -213,7 +274,6 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	if got := taskImportWorkspace(t, h.pane(worker)); got != originalWorkspace {
 		t.Fatalf("before Dispatch commit the original workspace was %q, now %q", originalWorkspace, got)
 	}
-	sourceAt := time.Now().UTC().Truncate(time.Microsecond)
 	changed, err := r.st.Pool().Exec(t.Context(), `update pull_requests set head_sha = $4, head_updated_at = $5
 		where issue = $1 and repo = $2 and number = $3 and head_sha = $6`,
 		r.key, liveRepo, r.number, earlierHead, earlierAt, r.head)
@@ -230,14 +290,18 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 			t.Fatalf("local pull head is %s at %s, want the earlier head %s at %s: %v", head, at, earlierHead, earlierAt, err)
 		}
 	}
-	observed, err := provider.Exec(t.Context(), `update pull_request_heads
-		set head_sha = $4, event_at = $5, checked_at = $5, verified_repository_head_sha = $4, verified_repository_event_at = $5
-		where repo = $1 and number = $2 and issue_key = $3 and head_sha = $6 and event_at = $7`,
-		liveRepo, r.number, r.key, r.head, sourceAt, earlierHead, earlierAt)
-	if err != nil || observed.RowsAffected() != 1 {
-		t.Fatalf("record the synchronized head in Dispatch: rows %d, error %v", observed.RowsAffected(), err)
-	}
-	if got := read(); !hasPullHead(got, r.head) || len(got.Attempts) != 0 {
+	close(readPull)
+	r.await("the delivery reconcile to store the current pull head and its GitHub IDs", time.Minute, func() bool {
+		var observed bool
+		if err := provider.QueryRow(t.Context(), `select exists (
+			select from pull_request_heads where repo = $1 and number = $2 and head_sha = $3
+				and pull_repository_id = $4 and pull_request_id = $5
+		)`, liveRepo, r.number, r.head, repositoryID, pullID).Scan(&observed); err != nil {
+			t.Fatal(err)
+		}
+		return observed
+	})
+	if got := read(); !hasPullHead(got, r.head) || hasNativeAttempts(got) {
 		t.Fatalf("Dispatch did not read the synchronized head %s during the blocked import: pulls %+v, attempts %+v", r.head, got.PullRequests, got.Attempts)
 	}
 	assertLocalHeadStaysStale()
@@ -250,6 +314,12 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	if result := r.implementerCall.awaitResult(t, time.Minute); result.isError {
 		t.Fatalf("the original worker could not retain its report: %s", result.text)
 	}
+	if continuation != nil {
+		continuation.awaitReached(t, time.Minute)
+		r.await("the original implementer's turn to stay open after staging the report", time.Minute, func() bool {
+			return r.claim(worker).InTurn
+		})
+	}
 	staged, err := store.ReadTaskWorkflowReports(t.Context(), r.st.Pool(), r.key)
 	if err != nil || len(staged) != 1 || staged[0].Attempt != run || staged[0].Session != original.Session || staged[0].Launch != original.Claim.Generation {
 		t.Fatalf("report staged under another attempt or session: %+v, error %v", staged, err)
@@ -259,8 +329,8 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	}
 	firstDaemon := killTaskImportDaemon(t, h)
 	r.await("the killed daemon's Dispatch transaction to roll back", time.Minute, func() bool { return !dispatchTxnBlocked() })
-	if got := read(); len(got.Attempts) != 0 {
-		t.Fatalf("the interrupted Dispatch transaction left attempts: %+v", got.Attempts)
+	if got := read(); hasNativeAttempts(got) {
+		t.Fatalf("the interrupted Dispatch transaction left native attempts: %+v", got.Attempts)
 	}
 	releaseDispatchTxn()
 	holdImportReply.Store(true)
@@ -270,6 +340,9 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	attempt := assertImportedWriterPlacement(t, committed, run, original, wantPlacement)
 	if attempt.Report != nil || startedTester() {
 		t.Fatalf("the committed import did work before applying the original writer's report: %+v", committed.Attempts)
+	}
+	if keepTurnOpen && !r.claim(worker).InTurn {
+		t.Fatal("the original implementer's turn ended before import committed")
 	}
 	if current := h.pane(worker); !sameRollbackPane(original, current) || taskImportWorkspace(t, current) != originalWorkspace {
 		t.Fatal("the first daemon crash changed the original worker or its workspace")
@@ -333,6 +406,7 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	if err != nil || !os.SameFile(workspaceIdentity, heldWorkspace) {
 		t.Fatalf("the recovered daemon replaced workspace %q: %v", originalWorkspace, err)
 	}
+	wantPlacement.RepositoryID, wantPlacement.PullID = repositoryID, pullID
 	recoveredAttempt := assertImportedWriterPlacement(t, read(), run, original, wantPlacement)
 	if got := taskImportCheckoutHead(r, originalWorkspace); got != checkoutHead {
 		t.Fatalf("importing the report moved the original checkout from %s to %s", checkoutHead, got)
@@ -349,6 +423,41 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 	writeTaskImportEvidence(t, out, "task-import-retained.json", evidence)
 	evidence["complete"] = true
 	writeTaskImportEvidence(t, out, "task-import-complete.json", evidence)
+}
+
+func taskImportGitHub(t *testing.T, r *lateCompletionLive, base string, opened time.Time, repositoryID, pullID int64, readPull <-chan struct{}) string {
+	t.Helper()
+	repoPath := "/repos/" + liveRepo
+	pullPath := fmt.Sprintf("%s/pulls/%d", repoPath, r.number)
+	routes := http.NewServeMux()
+	github := newRigGitHubCore(t, base)
+	github.registerRoutes(routes, repoPath)
+	repository := map[string]any{"id": repositoryID, "full_name": liveRepo, "default_branch": "main"}
+	routes.HandleFunc("GET "+repoPath, func(w http.ResponseWriter, _ *http.Request) {
+		github.write(w, http.StatusOK, repository)
+	})
+	routes.HandleFunc("GET "+pullPath, func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case <-readPull:
+		case <-req.Context().Done():
+			return
+		case <-t.Context().Done():
+			return
+		}
+		pull := rigGitHubPull{number: r.number, branch: claim.IssueBranch(r.key), head: r.head, base: "main",
+			openedAt: opened, updatedAt: time.Now().UTC(), repository: liveRepo}
+		answer := pull.answer(r.key+" "+r.title, nil)
+		answer["id"] = pullID
+		answer["base"] = map[string]any{"ref": "main", "sha": base, "repo": repository}
+		answer["head"].(map[string]any)["repo"] = repository
+		github.write(w, http.StatusOK, answer)
+	})
+	routes.HandleFunc("GET "+pullPath+"/commits", func(w http.ResponseWriter, _ *http.Request) {
+		github.write(w, http.StatusOK, []any{})
+	})
+	server := httptest.NewServer(routes)
+	t.Cleanup(server.Close)
+	return server.URL
 }
 
 func writeTaskImportEvidence(t *testing.T, out, name string, evidence map[string]any) {
@@ -400,6 +509,9 @@ func assertImportedWriterPlacement(t *testing.T, snapshot dispatch.WorkflowSnaps
 	attempt, found := taskAttemptOf(snapshot, run)
 	if !found {
 		t.Fatalf("Dispatch did not retain the original attempt %s", run)
+	}
+	if len(attempt.Launches) != 1 {
+		t.Fatalf("the original attempt %s has %d launches, want one: %+v", run, len(attempt.Launches), attempt.Launches)
 	}
 	if !slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
 		return launch.Number == original.Claim.Generation && launch.Session == original.Session &&

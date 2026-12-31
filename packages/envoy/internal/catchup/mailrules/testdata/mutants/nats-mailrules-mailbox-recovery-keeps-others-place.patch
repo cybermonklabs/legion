@@ -1,0 +1,14 @@
+# nats-mailrules-mailbox-recovery-keeps-others-place: another reader skips retained unread copies.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTwoMailboxRecoveryPartsUseTheirLowestProvenBoundary
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -80,7 +80,7 @@
+ 	through := mailboxRecoveryThrough(f.Parts)
+ 	out.MailboxID = f.MailboxID
+ 	out.Place = clipMailboxPlace(record.Place, through)
+-	out.OthersPlace = clipMailboxPlace(record.OthersPlace, through)
++	out.OthersPlace = record.OthersPlace
+ 	out.Refused = nil
+ 	for _, refusal := range record.Refused {
+ 		if refusal.Seq <= through {
