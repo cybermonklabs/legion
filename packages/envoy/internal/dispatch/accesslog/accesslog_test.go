@@ -1918,10 +1918,15 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"stream_hold_start_ms", number}, member{"stream_hold_ms", number}, member{"stream_fetches", number},
 		member{"first_byte_ms", number}, member{"stream_end", text}, member{"aborted", truth},
 	)
+	edited := append(slices.Clip(every),
+		member{"edit_queue_wait_ms", number}, member{"edit_lock_wait_ms", number}, member{"edit_lock_held_ms", number},
+		member{"edit_load_ms", number}, member{"edit_servers_wait_ms", number},
+		member{"edit_document_open", truth}, member{"edit_history_bytes", number},
+	)
 	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
 	t.Run("no field of the line is missing from these lists", func(t *testing.T) {
-		listed := slices.Concat(every, aborted, answered, streamed, continued, memberOf)
+		listed := slices.Concat(every, aborted, answered, streamed, edited, continued, memberOf)
 		for _, field := range lineFields(t) {
 			if !slices.ContainsFunc(listed, func(row member) bool { return row.key == field }) {
 				t.Errorf("no request of this test writes the line's field %q", field)
@@ -2021,6 +2026,20 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 			})
 		})
 		check(t, got, streamed)
+	})
+	t.Run("a document edit that reached every step", func(t *testing.T) {
+		logged := capture(t)
+		Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			edit := StartEdit(r.Context())
+			edit.AwaitTurn()()
+			edit.ReadHistory(7)
+			edit.AwaitLock()(true)
+			edit.FoundDocument(true)
+			edit.Load()()
+			edit.AskServers()()
+			edit.ReleaseLock()
+		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
+		check(t, line(t, logged), edited)
 	})
 	t.Run("a later page of a continued list", func(t *testing.T) {
 		logged := capture(t)
