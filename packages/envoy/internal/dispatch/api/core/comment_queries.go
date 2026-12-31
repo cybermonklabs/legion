@@ -514,8 +514,9 @@ type commentScopes struct {
 const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::text, null::text, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
 
 var scopedCommentSideTablesQuery = `
+	with attempts as materialized (select * from comment_deliveries)
 	select ` + inboxsql.CommentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound
-	from comment_deliveries
+	from attempts
 	where comment_id = any($1::uuid[])
 	union all
 	select ` + inboxsql.CommentMentionColumns + `, true, null::text, null::text, null::boolean
