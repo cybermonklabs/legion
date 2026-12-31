@@ -32,10 +32,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -52,7 +52,7 @@ var unscopedListenerChecks = apitest.CheckStatesBlock("un", apitest.CiCheckOrdin
 
 var (
 	unscopedListenerCIPass   = stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}
-	unscopedListenerCIFail   = stateAt{state: "no", reason: "fail", ciCase: api.CiCaseFailureForTest}
+	unscopedListenerCIFail   = stateAt{state: "no", reason: "fail", ciCase: apiMoveDelivery.CiCaseFailureForTest}
 	unscopedListenerFallback = stateAt{state: "yes", roles: []string{"tester"}}
 )
 

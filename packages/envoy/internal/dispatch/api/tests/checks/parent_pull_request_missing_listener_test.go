@@ -26,9 +26,9 @@ import (
 
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -128,7 +128,7 @@ type missingParentRig struct {
 	*testserver.CheckStatesRig
 	records *missingParentRecords
 	route   http.Handler
-	gate    *api.GateReader
+	gate    *apiMoveDelivery.GateReader
 }
 
 // newMissingParentRig seeds the row as installed (readVia "", head_repo the fork where the column
@@ -143,7 +143,7 @@ func newMissingParentRig(t *testing.T, readVia string) *missingParentRig {
 	options.GithubAPIBase = github.URL()
 	options.StagedCI, options.CiRecords = true, records
 	route, _, deps, _ := testserver.NewRegisteredTestServer(t, options)
-	r := &missingParentRig{CheckStatesRig: rig, records: records, route: route, gate: api.NewGateReader(deps, nil)}
+	r := &missingParentRig{CheckStatesRig: rig, records: records, route: route, gate: apiMoveDelivery.NewGateReader(deps, nil)}
 	testserver.SetDefaultRepository(t, rig.Handler, apitest.CiJobProject, missingParentFork)
 	rig.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
 		rig.Issue, "https://github.com/"+missingParentParent+"/pull/70")

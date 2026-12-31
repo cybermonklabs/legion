@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 )
 
 type parentEachHeadAnswer struct {
@@ -60,14 +61,14 @@ type parentMatrixRig struct {
 	*testserver.CheckStatesRig
 	route  http.Handler
 	served *api.ServerForTest
-	gate   *api.GateReader
+	gate   *apiMoveDelivery.GateReader
 }
 
 func newParentMatrixRig(t *testing.T, verification string) *parentMatrixRig {
 	t.Helper()
 	rig := testserver.NewCheckStatesRig(t, verification)
 	route, served := newRouteServerServed(t, rig)
-	return &parentMatrixRig{CheckStatesRig: rig, route: route, served: served, gate: api.NewGateReader(*api.ServerDepsForTest(served), nil)}
+	return &parentMatrixRig{CheckStatesRig: rig, route: route, served: served, gate: apiMoveDelivery.NewGateReader(*api.ServerDepsForTest(served), nil)}
 }
 
 type matrixShape struct {
@@ -237,7 +238,7 @@ func matrixHeldState(shape matrixShape, holder matrixHolder, result matrixResult
 	if result.ci {
 		switch {
 		case shape.installed() && scope.ciRepo == matrixFork:
-			return stateAt{state: "no", reason: "fail", ciCase: api.CiCaseFailureForTest}
+			return stateAt{state: "no", reason: "fail", ciCase: apiMoveDelivery.CiCaseFailureForTest}
 		case !shape.installed() && scope.ciRepo == matrixParent:
 			return stateAt{state: "unknown", reason: "read_failed", ciCase: string(core.CiCaseReadFailed)}
 		}
@@ -367,7 +368,7 @@ func TestEveryReaderAgreesAtAParentPullRequestsHeadInItsOtherShapes(t *testing.T
 	t.Parallel()
 	ciCheck := apitest.CiCheckOrdinary + ` ci_check="` + apitest.CheckStatesJob + `"`
 	success := stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}
-	failure := stateAt{state: "no", reason: "fail", ciCase: api.CiCaseFailureForTest}
+	failure := stateAt{state: "no", reason: "fail", ciCase: apiMoveDelivery.CiCaseFailureForTest}
 	seedTwo := func(t *testing.T, rig *parentMatrixRig, low int) {
 		t.Helper()
 		testserver.SetDefaultRepository(t, rig.Handler, apitest.CiJobProject, matrixFork)

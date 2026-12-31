@@ -67,6 +67,22 @@ func CiAbsenceRepos(commitRepo, record string) []string {
 	return repos
 }
 
+// CiScopedRowRepo is the repository, as its row spells it, that a pull request at subject is keyed
+// under where the check's ci_repo (scope) names it and it is not subject's commit repository: a
+// parent's, whose CI record the check reads at subject. It is "" where scope names no
+// repository, names subject's, or names none of its pull requests' keys.
+func CiScopedRowRepo(subject CheckStateSubject, scope string) string {
+	if scope == "" || strings.EqualFold(scope, subject.Repo) {
+		return ""
+	}
+	for _, pr := range subject.PullRequests {
+		if strings.EqualFold(pr.RowRepo, scope) {
+			return pr.RowRepo
+		}
+	}
+	return ""
+}
+
 func (d Deps) StoredCIEvidence() bool {
 	switch d.CIEvidence.(type) {
 	case nil, cievents.StoreReader, *cievents.StoreReader:

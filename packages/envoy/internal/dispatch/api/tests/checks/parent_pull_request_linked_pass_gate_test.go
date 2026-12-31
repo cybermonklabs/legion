@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 )
 
 // TestAnUnlinkedParentRowOrAThirdRepositoryAtTheLinkedHeadTakesNoPassAtTheGate: the issue resolves
@@ -36,7 +37,7 @@ func TestAnUnlinkedParentRowOrAThirdRepositoryAtTheLinkedHeadTakesNoPassAtTheGat
 	t.Parallel()
 	r := newLinkedPassRig(t, linkedPassThird)
 	linkedPassHead(t, r.CheckStatesRig, 71, r.Issue)
-	gate := api.NewGateReader(*api.ServerDepsForTest(r.Served), nil)
+	gate := apiMoveDelivery.NewGateReader(*api.ServerDepsForTest(r.Served), nil)
 	for _, tc := range []struct {
 		number  int
 		failing map[string]bool
