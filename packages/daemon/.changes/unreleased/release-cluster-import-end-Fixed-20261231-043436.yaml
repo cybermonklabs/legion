@@ -3,8 +3,9 @@ body: |-
     A task workflow import no longer waits for ever for the end of a released root architect's captured process
     after the documented recovery of a left pod: a boot ends the release that left the pod, a person retries some of
     its claims, and a later release in the same cluster deletes the pod. A later release's delete of the issue's
-    Sandbox now counts as that process's end where both releases ran in the same cluster and namespace; a release in
-    another cluster or namespace, or one an earlier daemon recorded, counts only where no role of the issue started
+    Sandbox now counts as that process's end where both releases ran in the same cluster and namespace, and never where
+    the later ran in another cluster or namespace than the one where the first read the pod; a release an earlier daemon
+    recorded, or one after a first release that read no pod of the issue, counts only where no role of the issue started
     after the first release. Nor does it wait for ever after a release that could not stop the architect in time and
     listed it still working: the next release that lists the claim, stops it and deletes the pod ends the process.
     Store migration `20261231015014_project_release_cluster` adds the column
