@@ -311,7 +311,8 @@ func (m *sessionRelays) recordOwed(ctx context.Context, sessionID string, next s
 
 // oweShown records in one write the mail of frames that the session could lose without a word, before the relay shows
 // any of them: each message that is due a mark, and any other that losesSilently, except one that the session has
-// answered here. Other mail costs no write.
+// answered here. Other mail costs no write. A store that is not open can stay so for long, and the mail does not wait
+// for it: the relay shows it, and its marks are late.
 func (m *sessionRelays) oweShown(ctx context.Context, run *relayRun, streamID string, frames []readyFrame) error {
 	record, held := m.cfg.known.Get(run.sessionID)
 	var mail []shownMail
@@ -344,11 +345,38 @@ func (m *sessionRelays) oweShown(ctx context.Context, run *relayRun, streamID st
 			}
 		}
 		return nil
-	}); err != nil {
+	}); errors.Is(err, session.ErrKnownSessionsUnavailable) {
+		m.expiryMarked(run, streamID, mail, session.ExpiryMarkLate)
+		return nil
+	} else if err != nil {
 		return fmt.Errorf("record that %s is owed the messages that it is about to be shown, %d of them: %w", run.sessionID, len(mail), err)
 	}
-	m.expiryMarked(run, streamID, mail)
+	m.expiryMarked(run, streamID, mail, session.ExpiryMarkWritten)
 	return nil
+}
+
+// oweLate writes the late marks of the relays here once the store is open. They go the way of the session's answers, so
+// an answer that comes meanwhile is written after them.
+func (m *sessionRelays) oweLate(ctx context.Context) {
+	if !m.cfg.known.Opened() {
+		return
+	}
+	writes := map[*answerWrite]struct{}{}
+	m.framesMu.Lock()
+	for record := range m.records {
+		if record.ended || m.repliesClosed {
+			continue
+		}
+		for _, shown := range record.expiry.progress.Late() {
+			writes[m.queueAnswerLocked(record.sessionID, owedAnswer{key: shown.Key(), shown: &shown})] = struct{}{}
+		}
+	}
+	m.framesMu.Unlock()
+	for write := range writes {
+		if !closedWithin(ctx, write.ended) {
+			return
+		}
+	}
 }
 
 // losesSilently reports whether shown could be lost without a word though no mark is due: the expiry walk has passed it
@@ -543,7 +571,7 @@ type answerWrite struct {
 // owedAnswer is the session's answer to the message under key. Where withheld names a delivery, it is the word that the
 // session was not shown that delivery. owed is whether the record held the message when that word came. The walk can
 // record it while the write is on its way, and another listener can have shown it before that, with no mark. Where shown
-// is set, it is the word that the host has that message, which a socket had withheld.
+// is set, the host has that message, and the record has to owe it: a socket had withheld it, or its mark is late.
 type owedAnswer struct {
 	key      session.ExpiryKey
 	withheld *session.ExpiryDelivery
@@ -609,7 +637,7 @@ func (m *sessionRelays) writeAnswers(sessionID string, write *answerWrite) {
 				m.warnUnsettled(sessionID, answer.key, write.err)
 				continue
 			}
-			m.logger.Warn("session relay could not record as owed a message that the host received and a socket withheld; if it expires with no answer, the session is not told",
+			m.logger.Warn("session relay could not record as owed a message that the host has; if it expires with no answer, the session can be left untold",
 				slog.String("session_id", sessionID), slog.Uint64("stream_seq", answer.key.Sequence), slog.String("error", write.err.Error()))
 		}
 		return
@@ -619,6 +647,11 @@ func (m *sessionRelays) writeAnswers(sessionID string, write *answerWrite) {
 	}
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
+	for _, answer := range write.answers {
+		if answer.shown != nil {
+			m.lateMarkWrittenLocked(sessionID, answer.key)
+		}
+	}
 	for _, held := range m.heldAnswers[sessionID] {
 		held.waitsUntil = time.Time{}
 	}

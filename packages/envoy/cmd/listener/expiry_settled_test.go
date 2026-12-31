@@ -173,18 +173,28 @@ func (r *expiryRig) endRelay(t *testing.T) {
 
 func endRelayUnserved(t *testing.T, rig *expiryRig, _ relayRead) {
 	t.Helper()
-	release := make(chan struct{})
-	serve := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(serve)
-	replaceWatcher(t, rig.deps.known, "watcher", "known session store", func(kv jetstream.KeyValue) jetstream.KeyValue {
-		return heldScanKV{KeyValue: kv, release: release}
-	})
-	if rig.deps.known.Opened() {
-		t.Fatal("UNKNOWN: the known-session store serves before its first read has completed")
-	}
+	serve := rig.closeRecords(t)
 	rig.endRelay(t)
 	serve()
-	testwait.Eventually(t, "the known-session store to serve again", rig.deps.known.Opened)
+}
+
+// closeRecords has the listener's known-session store serve nothing until serve is called.
+func (r *expiryRig) closeRecords(t *testing.T) (serve func()) {
+	t.Helper()
+	release := make(chan struct{})
+	complete := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(complete)
+	replaceWatcher(t, r.deps.known, "watcher", "known session store", func(kv jetstream.KeyValue) jetstream.KeyValue {
+		return heldScanKV{KeyValue: kv, release: release}
+	})
+	if r.deps.known.Opened() {
+		t.Fatal("UNKNOWN: the known-session store serves before its first read has completed")
+	}
+	return func() {
+		t.Helper()
+		complete()
+		testwait.Eventually(t, "the known-session store to serve again", r.deps.known.Opened)
+	}
 }
 
 func withheldUnsaved(t *testing.T) (*privateRig, *expiryRig, *sessionStandIn, uint64) {
@@ -1186,6 +1196,105 @@ func TestMailHandedOutBeforeWaitsForItsMark(t *testing.T) {
 			finish()
 			requireSequences(t, shown.receive(t, len(mail)+1), append(mail, behind)...)
 		})
+	}
+}
+
+const unmarkedMailLine = "session relay could not record as owed to the session the messages that it is about to show again; restarting at the ack floor"
+
+// shownUnserved has the session's next listener show it two messages that it was handed before and one behind them while
+// the known-session store is not open. The session answers the first one. serve opens the store.
+func shownUnserved(t *testing.T) (next *expiryRig, shown *sessionStandIn, frames []relayedFrame, serve func()) {
+	t.Helper()
+	rig := newExpiryRig(t)
+	standIn := rig.attach(t, answerReceived)
+	mail := []uint64{rig.store(t, rig.inbox()), rig.store(t, rig.inbox())}
+	standIn.receive(t, len(mail))
+	rig.awaitStartJudged(t)
+	standIn.close()
+	rig.endRelay(t)
+	mail = append(mail, rig.store(t, rig.inbox()))
+
+	next = rig.nextListener(t)
+	next.relays.nakDelay = 20 * time.Millisecond
+	next.comeBack(t, expiryReturn{resume: &rig.resume})
+	serve = next.closeRecords(t)
+	shown = next.attach(t, answerReceived)
+	testwait.Eventually(t, "the session's mail to go out, or its relay to hold it back", func() bool {
+		for len(shown.frames) > 0 {
+			frames = append(frames, <-shown.frames)
+		}
+		return len(frames) >= len(mail) || len(linesIn(next.harness.logs.String(), unmarkedMailLine, nil)) > 0
+	})
+	requireSequences(t, frames, mail...)
+	next.awaitStartJudged(t)
+	shown.reply(frames[0], bus.RelayReplyDone)
+	awaitAckState(t, next.consumers, next.sessionID, len(mail)-1, mail[0])
+	return next, shown, frames, serve
+}
+
+func TestMailShownWhileTheRecordsAreNotOpenIsOwedOnceTheyAre(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		writes func(t *testing.T, next *expiryRig, shown *sessionStandIn, frame relayedFrame)
+	}{
+		{"by its next delivery", func(t *testing.T, _ *expiryRig, shown *sessionStandIn, frame relayedFrame) {
+			shown.reply(frame, bus.RelayReplyNak)
+			requireSequences(t, shown.receive(t, 1), frame.seq)
+		}},
+		{"by the next cycle", func(t *testing.T, next *expiryRig, _ *sessionStandIn, _ relayedFrame) {
+			next.pass(t, 0)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			next, shown, frames, serve := shownUnserved(t)
+			waits := frames[1]
+			serve()
+			row.writes(t, next, shown, waits)
+			if owed := next.readExpiry(t, next.sessionID).Owed; len(owed) != 1 || owed[0].Sequence != waits.seq || owed[0].Shown == nil {
+				t.Fatalf("with the store open again the record owes %+v, want the message at %d alone, as one that was shown again", owed, waits.seq)
+			}
+			if late := next.lateMail(); len(late) != 0 {
+				t.Fatalf("with its mark on the record the relay still has to write the marks of %v, want none", late)
+			}
+		})
+	}
+}
+
+func (r *expiryRig) lateMail() []uint64 {
+	r.relays.framesMu.Lock()
+	defer r.relays.framesMu.Unlock()
+	var late []uint64
+	for record := range r.relays.records {
+		late = append(late, expirySequences(record.expiry.progress.Late())...)
+	}
+	return late
+}
+
+func TestAnAnswerTakesAMessageWithALateMarkOffForGood(t *testing.T) {
+	t.Parallel()
+	next, shown, frames, serve := shownUnserved(t)
+	serve()
+	next.pass(t, 0)
+	next.requireOwed(t, "in the first cycle with the store open", frames[1].seq)
+	shown.reply(frames[1], bus.RelayReplyDone)
+	awaitAckState(t, next.consumers, next.sessionID, 1, frames[1].seq)
+	next.requireOwed(t, "once the session has answered the message")
+	next.pass(t, 0)
+	next.requireOwed(t, "in the cycle after the answer")
+}
+
+func TestAMessageThatExpiresWhileTheRecordsAreNotOpenIsLostOnceTheyAre(t *testing.T) {
+	t.Parallel()
+	next, _, frames, serve := shownUnserved(t)
+	expires := frames[1].seq
+	next.ageOut(t, expires)
+	serve()
+	next.pass(t, 0)
+	lost := expirySequences(next.readExpiry(t, next.sessionID).Lost)
+	if slices.Sort(lost); !slices.Equal(slices.Compact(lost), []uint64{expires}) {
+		t.Fatalf("with the store open again the record holds the losses at %v, want the message at %d alone", lost, expires)
 	}
 }
 

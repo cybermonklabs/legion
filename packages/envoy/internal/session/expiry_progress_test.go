@@ -351,3 +351,18 @@ func TestAMessagesMarkLastsUntilItIsSettled(t *testing.T) {
 		t.Fatal("a message that left the stream kept its mark")
 	}
 }
+
+func TestALateMarkIsOfTheLastDelivery(t *testing.T) {
+	t.Parallel()
+	p := startedProgress(bus.SessionPosition{})
+	for sequence, mark := range map[uint64]ExpiryMark{1: ExpiryMarkLate, 2: ExpiryMarkNone, 3: ExpiryMarkDue, 4: ExpiryMarkWritten, 5: ExpiryMarkLate} {
+		p.Take(takenMail(sequence, time.Hour), sequence)
+		p.SetMark(sequence, mark)
+	}
+	p.Take(takenMail(1, time.Hour), 6)
+	p.Answer(5)
+	late := p.Late()
+	if len(late) != 1 || late[0].Sequence != 1 || late[0].Shown == nil || *late[0].Shown != p.Delivery(6) {
+		t.Fatalf("the messages with a late mark are %+v, want the one at 1 alone, shown last as delivery 6", late)
+	}
+}

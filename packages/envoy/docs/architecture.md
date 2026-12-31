@@ -1599,6 +1599,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   So before a relay shows a message that was handed out before, it writes on the session's record that the session is owed it, with that delivery as its mark (`ExpiryCandidate.Shown`, `sessionRelays.oweShown`).
   Mail that comes together shares one write, and mail that is handed out for the first time costs none, except where the walk has passed it with nothing on the record that would tell its loss, or where an earlier consumer can have handed it out.
   While the record takes no write, that mail and the mail behind it wait.
+  Where the listener's known-session store is not open, they do not wait, since it can stay so for long: the relay shows them, and the mark is written late, by the message's next delivery or by the first presence cycle with the store open (`sessionRelays.oweLate`).
+  Until then only the relay's own memory says that such a message is owed: the session is not told of its loss where that relay ends first and a late word about an earlier delivery ends the consumer's wait.
   Only the session's answer takes such a message off the record, or a withholding of that delivery or a later one; the consumer's position does not.
   A withholding speaks for one sending of one delivery: a relay numbers a frame that it sends again in `Envoy-Relay-Sending`, from 2 on, and a socket's withheld answer names the sending.
   The host's own `received` or `done` outranks a socket's withheld answer to the same sending, whichever comes first.

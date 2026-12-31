@@ -48,12 +48,14 @@ type ExpiryProgress struct {
 type deliveryRun struct{ first, last uint64 }
 
 // ExpiryMark says whether a message that waits for its answer has to stand on the session's record, by its delivery
-// (ExpiryCandidate.Shown), before the relay shows it.
+// (ExpiryCandidate.Shown), before the relay shows it. A late mark is one that the relay shows the message without, since
+// the store was not open: the record still has to take it.
 type ExpiryMark uint8
 
 const (
 	ExpiryMarkNone ExpiryMark = iota
 	ExpiryMarkDue
+	ExpiryMarkLate
 	ExpiryMarkWritten
 )
 
@@ -141,6 +143,22 @@ func (p *ExpiryProgress) SetMark(sequence uint64, mark ExpiryMark) {
 		held.mark = mark
 		p.unanswered[sequence] = held
 	}
+}
+
+// Late is each message that waits for its answer with a late mark, with its last delivery as Shown.
+func (p *ExpiryProgress) Late() []ExpiryCandidate {
+	if p == nil {
+		return nil
+	}
+	var late []ExpiryCandidate
+	for _, message := range p.unanswered {
+		if message.mark == ExpiryMarkLate {
+			shown, delivery := message.ExpiryCandidate, p.Delivery(message.delivery)
+			shown.Shown = &delivery
+			late = append(late, shown)
+		}
+	}
+	return late
 }
 
 // TakenAfter reports whether the message at sequence waits for its answer from a delivery after the given one.

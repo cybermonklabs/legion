@@ -96,8 +96,9 @@ type shownMail struct {
 
 // takeExpiry notes that the relay has taken msg, which again says can have been handed out before. A late word about
 // that delivery can end the consumer's wait for the message, so it is due a mark. A message that waited here already is
-// not: this relay knows its earlier deliveries. One that this relay withheld is, since that word ended its wait. An
-// earlier consumer can also have handed out mail from before this one was made, which is for oweShown to judge.
+// not: this relay knows its earlier deliveries. One that this relay withheld is, since that word ended its wait, and so
+// is one that it showed without its mark. An earlier consumer can also have handed out mail from before this one was
+// made, which is for oweShown to judge.
 func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, refusal string, again bool) shownMail {
 	if unchecked := checked.Refusal(); unchecked != "" {
 		refusal = unchecked
@@ -131,7 +132,7 @@ func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.Sessi
 		progress.Answer(msg.StreamSeq)
 		return shownMail{}
 	}
-	if marks {
+	if marks || progress.Mark(msg.StreamSeq) == session.ExpiryMarkLate {
 		progress.SetMark(msg.StreamSeq, session.ExpiryMarkDue)
 	}
 	delivery, mark := progress.Delivery(msg.ConsumerSeq), progress.Mark(msg.StreamSeq)
@@ -142,7 +143,7 @@ func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.Sessi
 	return shownMail{ExpiryCandidate: message, due: due}
 }
 
-func (m *sessionRelays) expiryMarked(run *relayRun, streamID string, mail []shownMail) {
+func (m *sessionRelays) expiryMarked(run *relayRun, streamID string, mail []shownMail, mark session.ExpiryMark) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	if run.relay == nil || run.relay.expiry.streamID != streamID {
@@ -150,7 +151,15 @@ func (m *sessionRelays) expiryMarked(run *relayRun, streamID string, mail []show
 	}
 	for _, shown := range mail {
 		if shown.Shown != nil {
-			run.relay.expiry.progress.SetMark(shown.Sequence, session.ExpiryMarkWritten)
+			run.relay.expiry.progress.SetMark(shown.Sequence, mark)
+		}
+	}
+}
+
+func (m *sessionRelays) lateMarkWrittenLocked(sessionID string, key session.ExpiryKey) {
+	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
+		if record.expiry.progress.Mark(key.Sequence) == session.ExpiryMarkLate {
+			record.expiry.progress.SetMark(key.Sequence, session.ExpiryMarkWritten)
 		}
 	}
 }

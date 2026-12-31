@@ -261,6 +261,7 @@ func (m *sessionRelays) walkExpiry(ctx context.Context, now time.Time) error {
 	m.pruneLeftAnswers()
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryWalkBudget)
 	defer cancel()
+	m.oweLate(ctx)
 	place, walkErr := m.moveExpiryPlace(ctx, c)
 	if place.StreamID == "" {
 		place, _ = known.CachedExpiryWalk()
