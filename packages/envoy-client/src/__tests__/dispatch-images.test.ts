@@ -272,8 +272,8 @@ describe("sending pictures", () => {
     });
   });
 
-  test("an older v1 server receives an ask's reference in its question", async () => {
-    const route = "/api/v1/issues/DSP-41/asks";
+  test("an older server receives an ask's reference in its question", async () => {
+    const route = "/api/v2/issues/DSP-41/asks";
     const question = "Which route takes us to the ridge? 🧭";
     const ref = "dispatch://DSP-41/artifact/route-notes-md";
     const server = dispatch((pathname, init) => {
@@ -289,7 +289,7 @@ describe("sending pictures", () => {
   });
 
   test("names every committed picture version when the ask is refused after preflight", async () => {
-    const route = "/api/v1/issues/DSP-41/asks";
+    const route = "/api/v2/issues/DSP-41/asks";
     const server = dispatch((pathname, init) => {
       if (pathname === "/api/v2") {
         return json({ items: [{ method: "POST", path: "/api/v2/issues/{key}/asks/preflight" }] });
@@ -318,9 +318,10 @@ describe("sending pictures", () => {
     expect(error.message).toContain("dispatch://DSP-41/artifact/ridge-south-png@v1");
   });
 
-  test("an older v1 server receives a replacement reference with an explicit reword", async () => {
+  test("an older server receives a replacement reference with an explicit reword", async () => {
     const id = "a5c42000-0000-4000-8000-000000000042";
-    const route = `/api/v1/asks/${id}`;
+    const readPath = `/api/v1/asks/${id}`;
+    const writePath = `/api/v2/asks/${id}`;
     const ref = "dispatch://DSP-42/artifact/southern-route-md";
     const question = `Will the route in ${ref}-draft stay open after dusk?`;
     const original = {
@@ -330,7 +331,7 @@ describe("sending pictures", () => {
       state: "open",
     };
     const server = dispatch((pathname, init) => {
-      if (pathname !== route) return undefined;
+      if (pathname !== (init.method === "PATCH" ? writePath : readPath)) return undefined;
       if (init.method === "PATCH") {
         const { question } = JSON.parse(String(init.body)) as { question?: string };
         return json({ ...original, question: question ?? original.question });
@@ -343,13 +344,14 @@ describe("sending pictures", () => {
     expect(result.text).toContain(`${question}\n\nRef: ${ref}`);
   });
 
-  test("a reference reword cannot write its footer into a block on an older v1 server", async () => {
+  test("a reference reword cannot write its footer into a block on an older server", async () => {
     const id = "a5c42000-0000-4000-8000-000000000042";
-    const route = `/api/v1/asks/${id}`;
+    const readPath = `/api/v1/asks/${id}`;
+    const writePath = `/api/v2/asks/${id}`;
     const original = "Which route is open now?";
     let storedQuestion = original;
     const server = dispatch((pathname, init) => {
-      if (pathname !== route) return undefined;
+      if (pathname !== (init.method === "PATCH" ? writePath : readPath)) return undefined;
       if (init.method === "PATCH") {
         const body = JSON.parse(String(init.body)) as { question: string };
         storedQuestion = body.question;
@@ -383,17 +385,18 @@ describe("sending pictures", () => {
     );
 
     expect(failure).toBeInstanceOf(ToolInputError);
-    expect(server.requests).toEqual([`GET ${route}`]);
+    expect(server.requests).toEqual([`GET ${readPath}`]);
     expect(storedQuestion).toBe(original);
   });
 
-  test("a reference-only edit for an older v1 server is refused before any write", async () => {
+  test("a reference-only edit for an older server is refused before any write", async () => {
     const id = "a5c42000-0000-4000-8000-000000000042";
-    const route = `/api/v1/asks/${id}`;
+    const readPath = `/api/v1/asks/${id}`;
+    const writePath = `/api/v2/asks/${id}`;
     const ref = "dispatch://DSP-42/artifact/southern-route-md";
     const ask = { id, issue_key: "DSP-41", question: "Which route is open now?", state: "open" };
     const server = dispatch((pathname, init) => {
-      if (pathname !== route) return undefined;
+      if (pathname !== (init.method === "PATCH" ? writePath : readPath)) return undefined;
       if (init.method === "PATCH") {
         const { question } = JSON.parse(String(init.body)) as { question?: string };
         return question === undefined
@@ -417,17 +420,18 @@ describe("sending pictures", () => {
     "a server with no edit preflight gets no mixed reference %s, and its options stay",
     async (_, ref) => {
       const id = "a5c42000-0000-4000-8000-000000000042";
-      const route = `/api/v1/asks/${id}`;
+      const readPath = `/api/v1/asks/${id}`;
+      const writePath = `/api/v2/asks/${id}`;
       const oldOptions = [{ label: "Ridge" }];
       let options = oldOptions;
       const question = "Which route is open now?\n\nRef: dispatch://DSP-41/artifact/old-route-md";
       const server = dispatch((pathname, init) => {
-        if (pathname === route && init.method === "PATCH") {
+        if (pathname === writePath && init.method === "PATCH") {
           const body = JSON.parse(String(init.body)) as { options?: typeof oldOptions };
           options = body.options ?? options;
           return json({ id, issue_key: "DSP-41", question, state: "open", options });
         }
-        if (pathname !== route) return undefined;
+        if (pathname !== readPath) return undefined;
         return json({
           ask: { id, issue_key: "DSP-41", question, state: "open", options },
           replies: [],
@@ -444,7 +448,7 @@ describe("sending pictures", () => {
       );
 
       expect(failure).toBeInstanceOf(ToolInputError);
-      expect(server.requests).toEqual([`GET ${route}`, "GET /api/v2"]);
+      expect(server.requests).toEqual([`GET ${readPath}`, "GET /api/v2"]);
       expect(server.patched).toEqual([]);
       expect(options).toEqual(oldOptions);
     }
@@ -461,17 +465,18 @@ describe("sending pictures", () => {
     "a server with the edit preflight gets a mixed edit, %s, as one PATCH",
     async (_, change, sent) => {
       const id = "a5c42000-0000-4000-8000-000000000042";
-      const route = `/api/v1/asks/${id}`;
+      const readPath = `/api/v1/asks/${id}`;
+      const writePath = `/api/v2/asks/${id}`;
       const ask = { id, issue_key: "DSP-41", question: "Which route is open now?", state: "open" };
       const server = dispatch((pathname, init) => {
         if (pathname === "/api/v2") return json({ items: [EDIT_PREFLIGHT_ROUTE] });
-        if (pathname !== route) return undefined;
+        if (pathname !== (init.method === "PATCH" ? writePath : readPath)) return undefined;
         return init.method === "PATCH" ? json(ask) : json({ ask, replies: [], answers: [] });
       });
 
       await run("dispatch_edit_ask", { ask: id, ...change }, server.fetchImpl);
 
-      expect(server.requests).toEqual([`GET ${route}`, "GET /api/v2", `PATCH ${route}`]);
+      expect(server.requests).toEqual([`GET ${readPath}`, "GET /api/v2", `PATCH ${writePath}`]);
       expect(server.patched).toHaveLength(1);
       expect(server.patched[0]).toMatchObject(sent);
       expect(server.patched[0]).not.toHaveProperty("question");
@@ -950,9 +955,11 @@ describe("sending pictures", () => {
 });
 
 const ASK_ID = "a5c42000-0000-4000-8000-000000000042";
-const ASK_ROUTE = `/api/v1/asks/${ASK_ID}`;
-const ISSUE_ASKS = "/api/v1/issues/DSP-41/asks";
-const ISSUE_UPLOADS = "/api/v1/issues/DSP-41/artifacts";
+const ASK_READ = `/api/v1/asks/${ASK_ID}`;
+const ASK_WRITE = `/api/v2/asks/${ASK_ID}`;
+const ISSUE_ASKS = "/api/v2/issues/DSP-41/asks";
+const ISSUE_UPLOADS = "/api/v2/issues/DSP-41/artifacts";
+const ISSUE_ARTIFACTS = "/api/v1/issues/DSP-41/artifacts";
 const CREATE_PREFLIGHT = "/api/v2/issues/DSP-41/asks/preflight";
 const EDIT_PREFLIGHT = `/api/v2/asks/${ASK_ID}/preflight`;
 const OLD_REF = "dispatch://DSP-41/artifact/old-route-md";
@@ -996,8 +1003,10 @@ function editDispatch(
     if (pathname === EDIT_PREFLIGHT && init.method === "POST") {
       return new Response(null, { status: 204 });
     }
-    if (pathname !== ASK_ROUTE) return undefined;
-    if (init.method !== "PATCH") return json({ ask, replies: [], answers: [] });
+    if (pathname === ASK_READ && init.method !== "PATCH") {
+      return json({ ask, replies: [], answers: [] });
+    }
+    if (pathname !== ASK_WRITE || init.method !== "PATCH") return undefined;
     if (patch !== undefined) return patch;
     const sent = JSON.parse(String(init.body)) as { question?: string };
     return json({ ...ask, question: sent.question ?? ask.question });
@@ -1078,7 +1087,7 @@ describe("asks check their pictures before any upload", () => {
     ];
     // Other reads may come between them; these come in this order.
     expect(server.requests.filter((request) => order.includes(request))).toEqual(order);
-    expect(server.requests).not.toContain(`GET ${ISSUE_UPLOADS}`);
+    expect(server.requests).not.toContain(`GET ${ISSUE_ARTIFACTS}`);
     const [planned, created] = server.posted;
     expect(planned).toMatchObject({
       authored_question: question,
@@ -1202,11 +1211,11 @@ describe("asks check their pictures before any upload", () => {
     );
 
     expect(server.requests).toEqual([
-      `GET ${ASK_ROUTE}`,
+      `GET ${ASK_READ}`,
       "GET /api/v2",
       `POST ${EDIT_PREFLIGHT}`,
       `POST ${ISSUE_UPLOADS}`,
-      `PATCH ${ASK_ROUTE}`,
+      `PATCH ${ASK_WRITE}`,
     ]);
     expect(server.posted).toHaveLength(1);
     expect(server.posted[0]).toMatchObject({
@@ -1264,7 +1273,7 @@ describe("asks check their pictures before any upload", () => {
       expect(failure).toBeInstanceOf(ToolInputError);
       expect(verdict.kind === "refused" ? verdict.refusal : verdict).toBeInstanceOf(ToolInputError);
       for (const server of [edited, dry]) {
-        expect(server.requests).toEqual([`GET ${ASK_ROUTE}`, "GET /api/v2"]);
+        expect(server.requests).toEqual([`GET ${ASK_READ}`, "GET /api/v2"]);
         expect(server.uploads).toEqual([]);
         expect(server.patched).toEqual([]);
       }
@@ -1278,7 +1287,7 @@ describe("asks check their pictures before any upload", () => {
 
     await run("dispatch_edit_ask", { ask: ASK_ID, images: null }, server.fetchImpl);
 
-    expect(server.requests).toEqual([`GET ${ASK_ROUTE}`, "GET /api/v2", `PATCH ${ASK_ROUTE}`]);
+    expect(server.requests).toEqual([`GET ${ASK_READ}`, "GET /api/v2", `PATCH ${ASK_WRITE}`]);
     expect(server.patched).toHaveLength(1);
     expect(server.patched[0]?.pictures).toEqual([]);
     expect(server.patched[0]).not.toHaveProperty("question");
@@ -1303,7 +1312,7 @@ describe("asks check their pictures before any upload", () => {
 
     expect(failure).toBeInstanceOf(ToolInputError);
     expect((failure as ToolInputError).problems[0]).toStartWith("ASK_BLOCK_TEXT:");
-    expect(server.requests).toEqual([`GET ${ASK_ROUTE}`]);
+    expect(server.requests).toEqual([`GET ${ASK_READ}`]);
     expect(server.uploads).toEqual([]);
   });
 
@@ -1324,7 +1333,7 @@ describe("asks check their pictures before any upload", () => {
       expect((refused as ToolInputError).problems[0]).toStartWith("ASK_BLOCK_TEXT:");
     }
     for (const server of [called, dry]) {
-      expect(server.requests).toEqual([`GET ${ASK_ROUTE}`]);
+      expect(server.requests).toEqual([`GET ${ASK_READ}`]);
       expect(server.patched).toEqual([]);
     }
   });
@@ -1341,7 +1350,7 @@ describe("asks check their pictures before any upload", () => {
     );
 
     expect(verdict).toEqual({ kind: "passed" });
-    expect(server.requests).toEqual([`GET ${ASK_ROUTE}`, "GET /api/v2", `POST ${EDIT_PREFLIGHT}`]);
+    expect(server.requests).toEqual([`GET ${ASK_READ}`, "GET /api/v2", `POST ${EDIT_PREFLIGHT}`]);
     expect(server.posted).toMatchObject([{ uploads: [{ name: "south.png" }] }]);
     expect(server.uploads).toEqual([]);
     expect(server.patched).toEqual([]);
@@ -1359,7 +1368,7 @@ describe("asks check their pictures before any upload", () => {
     );
 
     expect(verdict).toEqual({ kind: "passed" });
-    expect(server.requests).toEqual([`GET ${ASK_ROUTE}`, "GET /api/v2", `POST ${EDIT_PREFLIGHT}`]);
+    expect(server.requests).toEqual([`GET ${ASK_READ}`, "GET /api/v2", `POST ${EDIT_PREFLIGHT}`]);
     expect(server.posted).toHaveLength(1);
     expect(server.posted[0]?.pictures).toEqual([]);
     expect(server.posted[0]).not.toHaveProperty("uploads");
@@ -1373,7 +1382,7 @@ describe("asks check their pictures before any upload", () => {
 
     await run("dispatch_edit_ask", { ask: ASK_ID, question: REWORDED }, server.fetchImpl);
 
-    expect(server.requests).toEqual([`GET ${ASK_ROUTE}`, `PATCH ${ASK_ROUTE}`]);
+    expect(server.requests).toEqual([`GET ${ASK_READ}`, `PATCH ${ASK_WRITE}`]);
     expect(server.patched).toHaveLength(1);
     expect(server.patched[0]).not.toHaveProperty("pictures");
     expect(server.patched[0]?.question).toBe(`${REWORDED}\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`);
@@ -1389,7 +1398,7 @@ describe("asks check their pictures before any upload", () => {
       server.fetchImpl
     );
 
-    expect(server.requests).toEqual([`GET ${ASK_ROUTE}`, `PATCH ${ASK_ROUTE}`]);
+    expect(server.requests).toEqual([`GET ${ASK_READ}`, `PATCH ${ASK_WRITE}`]);
     expect(server.patched).toMatchObject([
       { question: `${REWORDED}\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`, delete_count: 0 },
     ]);
