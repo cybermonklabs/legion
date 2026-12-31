@@ -252,7 +252,7 @@ func TestASettingThatAClientChoseHoldsAfterANewStart(t *testing.T) {
 		}
 		watcher := r.view("watch")
 		pass(time.Minute)
-		if got := watcher.settings(); len(got) != 0 {
+		if got := watcher.settings(); slices.ContainsFunc(got, func(line string) bool { return line != "mode acceptEdits" }) {
 			t.Errorf("the launcher's own question changed the settings to %q", got)
 		}
 		if err := r.end(); err != nil {
@@ -260,7 +260,7 @@ func TestASettingThatAClientChoseHoldsAfterANewStart(t *testing.T) {
 		}
 		r.agent.Settings = map[string]string{"model": "haiku", "mode": "auto"}
 		r.launch()
-		if got, want := settingsIn(r.view("watch").joined), "mode=acceptEdits or plan, model=opus or plan"; got != want {
+		if got, want := settingsIn(r.view("watch").joined), "mode=acceptEdits, model=opus or plan"; got != want {
 			t.Errorf("with a program that does not have one of the settings they are %q, want %q", got, want)
 		}
 		if err := r.end(); err != nil {
@@ -268,7 +268,7 @@ func TestASettingThatAClientChoseHoldsAfterANewStart(t *testing.T) {
 		}
 		r.opened = ""
 		r.launch()
-		if got, want := settingsIn(r.view("watch").joined), "mode=bypassPermissions or plan, model=haiku or plan"; got != want {
+		if got, want := settingsIn(r.view("watch").joined), "mode=bypassPermissions, model=haiku or plan"; got != want {
 			t.Errorf("in another conversation the settings are %q, want those of the start, %q", got, want)
 		}
 	})

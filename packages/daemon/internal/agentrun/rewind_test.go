@@ -770,7 +770,7 @@ func TestAMessageThatTheDeadLauncherDidNotFindIsNamedWhenItGoes(t *testing.T) {
 		}
 		writer.earlier()
 		pass(time.Minute)
-		other.wantStates("m-3", "saved")
+		other.wantStates("m-3")
 		writer.gets(writer.takesBack("m-2"), rewound)
 		other.isTakenBack("m-3")
 	})
