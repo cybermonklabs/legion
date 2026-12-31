@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -421,17 +422,56 @@ type markStale struct {
 
 func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
 
-// (markHiddenMarkTargets, by the rule withinSeenDocument and withinSeenTarget state).
-func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
+func (s *Server) requireMarkTargets(w http.ResponseWriter, r *http.Request, writes []markWrite) (*http.Request, bool) {
 	r, err := s.markHiddenMarkTargets(r, writes)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return 0, false
+		return r, false
 	}
 	for _, write := range writes {
 		if !s.requireMarkTarget(w, r, write.kind, write.id) {
-			return 0, false
+			return r, false
 		}
+	}
+	return r, true
+}
+
+func (s *Server) authorizeStoredMark(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	return s.authorizeStoredMarkTargets(w, r, []markWrite{{kind: r.PathValue("kind"), id: r.PathValue("id")}})
+}
+
+func (s *Server) authorizeStoredMarks(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	var writes []markWrite
+	for _, item := range core.V2Body[marksPatchV2Input](r).Items {
+		writes = append(writes, markWrite{kind: item.Kind, id: markTargetID(item.Kind, item.ID)})
+	}
+	return s.authorizeStoredMarkTargets(w, r, writes)
+}
+
+func (s *Server) authorizeStoredMarkTargets(w http.ResponseWriter, r *http.Request, writes []markWrite) bool {
+	if !core.ViewerHidesRows(r.Context()) {
+		return true
+	}
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	if _, seen := s.requireMarkTargets(w, r, writes); !seen {
+		return false
+	}
+	for _, write := range writes {
+		if write.kind != "agent" {
+			continue
+		}
+		if err := requireMarkableSession(r.Context(), s.Database(), write.id); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
+	r, held := s.requireMarkTargets(w, r, writes)
+	if !held {
+		return 0, false
 	}
 	dismissals := markDismissals{
 		dismiss: inboxDismissRows{seenVersions: map[string]int64{}, seenNewest: map[string]string{}},
