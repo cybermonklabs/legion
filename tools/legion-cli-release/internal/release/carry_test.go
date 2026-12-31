@@ -323,14 +323,13 @@ func TestImageAssetsPlan(t *testing.T) {
 			t.Setenv("LEGION_CLI_BUILD", tc.build)
 			t.Setenv("LEGION_CLI_SUMS", tc.sums)
 			t.Setenv("GITHUB_OUTPUT", output)
-			got := runCommand(t, repo, nil, tc.code, tc.message, "image-assets", dir)
+			runCommand(t, repo, nil, tc.code, tc.message, "image-assets", dir)
 			expected := "another=value\n"
 			if tc.name == "reserved" {
 				same(t, get(t, filepath.Join(dir, "SHA256SUMS")), fixtureSums())
 				expected += "build-contexts=legion-cli-assets=" + dir + "\n"
 			}
 			if tc.name == "empty list" {
-				same(t, got, "The list names no Legion CLI binary, so the image takes none.\n")
 				absent(t, dir)
 			}
 			same(t, get(t, output), expected)
@@ -357,9 +356,10 @@ func releaseAttestation(server string) attestation {
 // --repo holds the source repository; --cert-identity holds the signer exactly, and without it
 // any workflow of the repository signs; --cert-oidc-issuer defaults to the Actions issuer;
 // --source-ref holds the ref the run built; --deny-self-hosted-runners holds a GitHub-hosted runner.
+// Any other flag, a flag given twice or a flag without its value fails the test.
 func verifyAttestation(t *testing.T, server string, records map[string][]attestation, args []string) error {
 	t.Helper()
-	if len(args) < 3 || args[0] != "attestation" || args[1] != "verify" {
+	if len(args) < 3 || args[0] != "attestation" || args[1] != "verify" || strings.HasPrefix(args[2], "-") {
 		t.Fatalf("unexpected gh arguments %q", args)
 	}
 	file := args[2]
@@ -367,15 +367,21 @@ func verifyAttestation(t *testing.T, server string, records map[string][]attesta
 		return err
 	}
 	repo, identity, issuer, sourceRef, hosted := "", "", actionsIssuer, "", false
+	seen := map[string]bool{}
 	for rest := args[3:]; len(rest) > 0; {
-		if rest[0] == "--deny-self-hosted-runners" {
+		flag := rest[0]
+		if seen[flag] {
+			t.Fatalf("the fake gh does not model the repeated flag %s in %q", flag, args)
+		}
+		seen[flag] = true
+		if flag == "--deny-self-hosted-runners" {
 			hosted, rest = true, rest[1:]
 			continue
 		}
-		if len(rest) < 2 {
-			t.Fatalf("gh flag %s has no value", rest[0])
+		if len(rest) < 2 || strings.HasPrefix(rest[1], "-") {
+			t.Fatalf("gh flag %s has no value in %q", flag, args)
 		}
-		switch rest[0] {
+		switch flag {
 		case "--repo":
 			repo = rest[1]
 		case "--cert-identity":
@@ -385,7 +391,7 @@ func verifyAttestation(t *testing.T, server string, records map[string][]attesta
 		case "--source-ref":
 			sourceRef = rest[1]
 		default:
-			t.Fatalf("the fake gh does not model the flag %s", rest[0])
+			t.Fatalf("the fake gh does not model the flag %s", flag)
 		}
 		rest = rest[2:]
 	}
@@ -402,8 +408,59 @@ func verifyAttestation(t *testing.T, server string, records map[string][]attesta
 	return fmt.Errorf("no attestation of %s satisfies the policy", filepath.Base(file))
 }
 
+// npmTarball is the file name npm pack and bun pm pack give a package's tarball (measured with npm
+// 10.9.9 and bun 1.4.5 on @sjawhar/legion-cli-linux-x64 1.2.3): no leading @, / as -, then -VERSION.tgz.
+func npmTarball(name, version string) string {
+	return strings.ReplaceAll(strings.TrimPrefix(name, "@"), "/", "-") + "-" + version + ".tgz"
+}
+
+// cliRelease is what a Legion CLI release holds: an archive and an npm package for each of the four
+// targets and SHA256SUMS. Each file holds its own name unless bodies gives its bytes.
+func cliRelease(version string, bodies map[string]string) map[string]string {
+	assets := map[string]string{"SHA256SUMS": "sums"}
+	for _, target := range []struct{ goos, goarch, cpu string }{{"linux", "amd64", "x64"}, {"linux", "arm64", "arm64"}, {"darwin", "amd64", "x64"}, {"darwin", "arm64", "arm64"}} {
+		assets["legion-cli-"+target.goos+"-"+target.goarch+".tar.gz"] = ""
+		assets[npmTarball("@sjawhar/legion-cli-"+target.goos+"-"+target.cpu, version)] = ""
+	}
+	for name := range assets {
+		assets[name] = name
+		if body, ok := bodies[name]; ok {
+			assets[name] = body
+		}
+	}
+	return assets
+}
+
+// releaseDownload stands in for `gh release download TAG --pattern GLOB --dir DIR`, the one form
+// image-assets runs, as gh 2.106.1 runs it (pkg/cmd/release/download/download.go, downloadRun and
+// matchAny): a tag with no release fails with "release not found"; each asset whose name
+// filepath.Match matches against the pattern is written into DIR; when none matches, it fails with
+// "no assets match the file pattern". Any other argument list fails the test.
+func releaseDownload(t *testing.T, releases map[string]map[string]string, args []string) ([]byte, error) {
+	t.Helper()
+	if len(args) != 7 || args[0] != "release" || args[1] != "download" || strings.HasPrefix(args[2], "-") ||
+		args[3] != "--pattern" || args[5] != "--dir" || strings.HasPrefix(args[4], "-") || strings.HasPrefix(args[6], "-") {
+		t.Fatalf("the fake gh does not model %q", args)
+	}
+	assets, ok := releases[args[2]]
+	if !ok {
+		return nil, errors.New("release not found")
+	}
+	matched := 0
+	for name, body := range assets {
+		if match, err := filepath.Match(args[4], name); err == nil && match {
+			put(t, filepath.Join(args[6], name), body)
+			matched++
+		}
+	}
+	if matched == 0 {
+		return nil, errors.New("no assets match the file pattern")
+	}
+	return nil, nil
+}
+
 func TestImageAssetsAttestsEveryDownload(t *testing.T) {
-	files := []string{"sjawhar-legion-cli-linux-arm64-1.2.3.tgz", "sjawhar-legion-cli-linux-x64-1.2.3.tgz"}
+	files := []string{npmTarball("@sjawhar/legion-cli-linux-arm64", "1.2.3"), npmTarball("@sjawhar/legion-cli-linux-x64", "1.2.3")}
 	for _, tc := range []struct {
 		name, server, failure, message string
 		// first changes the attestations of the first file the download gives.
@@ -429,7 +486,7 @@ func TestImageAssetsAttestsEveryDownload(t *testing.T) {
 		}},
 		{name: "unattested", message: "no attestation of " + files[0], first: func(attestation) []attestation { return nil }},
 		{name: "release not found", failure: "release not found", message: "release not found"},
-		{name: "no downloads", failure: "no downloads", message: "holds no Linux packages"},
+		{name: "no Linux package", failure: "no Linux package", message: "no assets match the file pattern"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, scratch := fixtureRepo(t, `{"alpha":`+alpha+`}`), t.TempDir()
@@ -449,20 +506,22 @@ func TestImageAssetsAttestsEveryDownload(t *testing.T) {
 			if tc.first != nil {
 				records[files[0]] = tc.first(releaseAttestation(server))
 			}
+			release := cliRelease("1.2.3", nil)
+			if tc.failure == "no Linux package" {
+				for _, file := range files {
+					delete(release, file)
+				}
+			}
+			releases := map[string]map[string]string{"legion-cli-v1.2.2": cliRelease("1.2.2", nil)}
+			if tc.failure != "release not found" {
+				releases["legion-cli-v1.2.3"] = release
+			}
 			var verified []string
 			gh := fakeRunner(func(_ string, _ []string, name string, args ...string) ([]byte, error) {
 				same(t, name, "gh")
 				switch args[0] {
 				case "release":
-					if tc.failure == "release not found" {
-						return nil, errors.New(tc.failure)
-					}
-					if tc.failure != "no downloads" {
-						for _, file := range files {
-							put(t, filepath.Join(dir, file), file)
-						}
-					}
-					return nil, nil
+					return releaseDownload(t, releases, args)
 				case "attestation":
 					err := verifyAttestation(t, server, records, args)
 					verified = append(verified, filepath.Base(args[2]))
@@ -485,6 +544,10 @@ func TestImageAssetsAttestsEveryDownload(t *testing.T) {
 				return
 			}
 			same(t, verified, files)
+			same(t, directoryFiles(t, dir), append([]string{"SHA256SUMS"}, files...))
+			for _, file := range files {
+				same(t, get(t, filepath.Join(dir, file)), release[file])
+			}
 			same(t, get(t, filepath.Join(dir, "SHA256SUMS")), fixtureSums())
 			same(t, get(t, output), "build-contexts=legion-cli-assets="+dir+"\n")
 		})

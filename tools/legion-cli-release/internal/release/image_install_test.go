@@ -163,12 +163,14 @@ func TestImageStagedReleaseInstalls(t *testing.T) {
 	t.Setenv("RELEASE_PLAN", plan("skipped", imageVersion, get(t, filepath.Join(source, "SHA256SUMS"))))
 	t.Setenv("GITHUB_REPOSITORY", "example/legion")
 	t.Setenv("GITHUB_OUTPUT", filepath.Join(dir, "output"))
+	releases := map[string]map[string]string{"legion-cli-v" + imageVersion: cliRelease(imageVersion, map[string]string{imageAMD64: get(t, filepath.Join(source, imageAMD64))})}
+	records := map[string][]attestation{imageAMD64: {releaseAttestation("https://github.com")}, imageARM64: {releaseAttestation("https://github.com")}}
 	gh := fakeRunner(func(_ string, _ []string, name string, args ...string) ([]byte, error) {
 		same(t, name, "gh")
 		if args[0] == "release" {
-			put(t, filepath.Join(staged, imageAMD64), get(t, filepath.Join(source, imageAMD64)))
+			return releaseDownload(t, releases, args)
 		}
-		return nil, nil
+		return nil, verifyAttestation(t, "https://github.com", records, args)
 	})
 	runCommand(t, repo, gh, 0, "", "image-assets", staged)
 	t.Setenv("TARGETARCH", "amd64")
