@@ -261,12 +261,12 @@ func writeLegionAgentError(w http.ResponseWriter, err error) {
 	writeJSON(w, status, listenerwire.APIError{Code: code, Error: message})
 }
 
-func refuseRegistryWrite(w http.ResponseWriter, r *http.Request, logger *logging.Logger) (project string, refused bool) {
+func (d *listenerDeps) refuseRegistryWrite(w http.ResponseWriter, r *http.Request, logger *logging.Logger) (project string, refused bool) {
 	if refusal := edgeLegionWriteRefusal(r); refusal != nil {
 		refusal.write(w)
 		return "", true
 	}
-	refusal, project := registryWriteRule(r, logger)
+	refusal, project := registryWriteRule(r, d.legionKeyPolicy, logger)
 	if refusal != "" {
 		writeJSONError(w, http.StatusForbidden, refusal)
 		return "", true
@@ -352,7 +352,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			}
 			writeJSON(w, http.StatusOK, answerLegionAgent(d.sessions, agent, answering))
 		case http.MethodPut:
-			project, refused := refuseRegistryWrite(w, r, logger)
+			project, refused := d.refuseRegistryWrite(w, r, logger)
 			if refused {
 				return
 			}
@@ -479,7 +479,7 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			}
 			writeJSON(w, http.StatusOK, list)
 		case http.MethodPut:
-			project, refused := refuseRegistryWrite(w, r, logger)
+			project, refused := d.refuseRegistryWrite(w, r, logger)
 			if refused {
 				return
 			}
@@ -518,7 +518,7 @@ func legionProjectHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		writable, refused := refuseRegistryWrite(w, r, logger)
+		writable, refused := d.refuseRegistryWrite(w, r, logger)
 		if refused {
 			return
 		}
