@@ -467,3 +467,16 @@ func TestAnUnkeptLetterKeepsItsIdentityOffTheNoticeLane(t *testing.T) {
 		})
 	}
 }
+
+func retireStreamSubject(t *testing.T, js nats.JetStreamContext, subject string) {
+	t.Helper()
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	config := info.Config
+	config.Subjects = slices.DeleteFunc(slices.Clone(config.Subjects), func(kept string) bool { return kept == subject })
+	if _, err := js.UpdateStream(&config); err != nil {
+		t.Fatalf("retire %s: %v", subject, err)
+	}
+}
