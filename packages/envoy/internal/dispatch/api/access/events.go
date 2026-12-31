@@ -33,6 +33,8 @@ func workflowRecordVisibilitySQL(parameter string) string {
 var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
 	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, `(select arg from record_visibility)`) + `)`
 
+const notControllerFeedSQL = `e.type <> '` + model.ControllerFeedEventType + `'`
+
 func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.ActingReader(w, r)
 	if !ok {
@@ -81,17 +83,18 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 // /api/v2/events) adds to its statement for caller: prefix before the statement, with the query
 // record_visibility that core.EventLogSelect reads, and condition after its where. A workflow
 // record follows the project of its issue (workflowRecordVisibleSQL), and an event of a direct
-// conversation the person rule of the conversation's read (directConversationEventVisibleSQL). A
-// caller neither judges adds no condition.
+// conversation the person rule of the conversation's read (directConversationEventVisibleSQL). No
+// caller reads a controller.feed event (notControllerFeedSQL).
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
-	prefix, args = core.NoRecordVisibility, arguments
+	prefix, condition, args = core.NoRecordVisibility, ` and `+notControllerFeedSQL, arguments
 	if viewer, held := core.ViewerFrom(ctx); caller.Credential != nil || held && !viewer.All {
 		credential, err := access.CredentialArgument(caller)
 		if err != nil {
 			return "", "", nil, err
 		}
 		args = append(args, credential)
-		prefix, condition = workflowRecordVisibilitySQL("$"+strconv.Itoa(len(args))), ` and `+workflowRecordVisibleSQL
+		prefix = workflowRecordVisibilitySQL("$" + strconv.Itoa(len(args)))
+		condition += ` and ` + workflowRecordVisibleSQL
 	}
 	if person, judged := directConversationEventVisibleSQL(caller, &args); judged {
 		condition += ` and ` + person
