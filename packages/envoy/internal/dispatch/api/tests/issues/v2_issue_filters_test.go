@@ -543,7 +543,7 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 		{"project PA", "/api/v2/projects/" + corpus.PublicProject + "/issues", func(m apitest.StoredIssueMeta) bool { return m.Project == corpus.PublicProject }},
 	}
 
-	run, wait := sideBySide(t)
+	run, wait := apitest.SideBySide(t)
 	for _, route := range routes {
 		run("advances-through-a-hidden-issue/"+route.name+"/"+reader.name, func(t *testing.T) {
 			for _, row := range []struct {
@@ -893,22 +893,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 			}
 		}
 	})
-}
-
-// sideBySide returns a t.Run that starts each subtest beside the others, four at a time, and a
-// function that waits for them all. A subtest that calls t.Parallel waits behind every parallel
-// test of the binary that is ready to run, and the time of the test above it counts that wait.
-func sideBySide(t *testing.T) (run func(name string, test func(*testing.T)), wait func()) {
-	t.Helper()
-	var running sync.WaitGroup
-	slots := make(chan struct{}, 4)
-	return func(name string, test func(*testing.T)) {
-		slots <- struct{}{}
-		running.Go(func() {
-			defer func() { <-slots }()
-			t.Run(name, test)
-		})
-	}, running.Wait
 }
 
 // TestTheKeyFilterAnswersExactlyTheReadableIssuesItNames verifies `key=`, repeated, on both
@@ -2265,7 +2249,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					t.Errorf("inventory row %q (%s) never executed builder text %q", row.name, row.target, row.name)
 				}
 			}()
-			run, wait := sideBySide(t)
+			run, wait := apitest.SideBySide(t)
 			defer wait()
 			for _, cred := range creds {
 				if !cred.sight && !row.everyCred {
