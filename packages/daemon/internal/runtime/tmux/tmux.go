@@ -238,7 +238,6 @@ func New(opts Options) (*Runtime, error) {
 		}
 	}
 	markers, agents := agentMarkers(opts.Launchers)
-	markers = append(markers, launcherMarker)
 	r := &Runtime{
 		socket:                  "legion-" + opts.Project,
 		stateDir:                opts.StateDir,
@@ -573,8 +572,8 @@ func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
 	if err != nil {
 		return fmt.Errorf("stop %s: %w", loc.Claim, err)
 	}
-	if inc.launcher && (v.verified() || v.reason == reasonListingFailed) {
-		return r.stopLauncherPane(ctx, loc, pane, inc)
+	if inc.launcher && (v.verified() || v.launcherRuns) {
+		return r.stopLauncherPane(ctx, loc, pane, inc, v)
 	}
 	if !v.verified() {
 		return r.settleUnverified(loc, pane, inc, v)

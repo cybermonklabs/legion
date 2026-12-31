@@ -95,6 +95,8 @@ type verdict struct {
 	observedPid   int
 	observedTicks uint64
 	detail        string
+	// launcherRuns says that the recorded launcher lives and the pane is not its own any more.
+	launcherRuns bool
 }
 
 func (v verdict) verified() bool { return v.reason == reasonVerified }
@@ -119,7 +121,26 @@ func describeVerdict(pane string, recorded incarnation, v verdict) string {
 	}
 }
 
+// verifyPane tells whether a pane runs its recorded process. A launcher outlives its pane while it ends
+// what runs below it, and the id of the pane can by then be another agent's. So only the end of the
+// recorded process shows that a launcher has ended.
 func (r *Runtime) verifyPane(ctx context.Context, pane string, recorded incarnation) (verdict, error) {
+	v, err := r.readPane(ctx, pane, recorded)
+	if err != nil || !recorded.launcher || v.verified() || v.reason == reasonListingFailed {
+		return v, err
+	}
+	ticks, alive, err := r.startTicks(recorded.pid)
+	if err != nil {
+		return verdict{}, err
+	}
+	if alive && ticks == recorded.ticks {
+		return verdict{reason: reasonListingFailed, launcherRuns: true,
+			detail: fmt.Sprintf("its launcher %d still runs, and %s", recorded.pid, describeVerdict(pane, recorded, v))}, nil
+	}
+	return v, nil
+}
+
+func (r *Runtime) readPane(ctx context.Context, pane string, recorded incarnation) (verdict, error) {
 	res, err := r.run(ctx, listPaneArgv(r.socket, pane))
 	if err != nil {
 		return verdict{}, err
@@ -129,15 +150,6 @@ func (r *Runtime) verifyPane(ctx context.Context, pane string, recorded incarnat
 	case paneLookupFailed:
 		return verdict{reason: reasonListingFailed, detail: lookup.detail}, nil
 	case paneAbsent:
-		if recorded.launcher {
-			ticks, alive, err := r.startTicks(recorded.pid)
-			if err != nil {
-				return verdict{}, err
-			}
-			if alive && ticks == recorded.ticks {
-				return verdict{reason: reasonListingFailed, detail: fmt.Sprintf("it is closed, and its launcher %d still ends what runs below it", recorded.pid)}, nil
-			}
-		}
 		return verdict{reason: reasonPaneGone}, nil
 	}
 	if lookup.pid != recorded.pid {
@@ -152,6 +164,9 @@ func (r *Runtime) verifyPane(ctx context.Context, pane string, recorded incarnat
 	}
 	if ticks != recorded.ticks {
 		return verdict{reason: reasonStartMismatch, observedPid: lookup.pid, observedTicks: ticks}, nil
+	}
+	if recorded.launcher {
+		return verdict{reason: reasonVerified}, nil
 	}
 	agent, err := r.runsAgent(lookup.pid)
 	if err != nil {

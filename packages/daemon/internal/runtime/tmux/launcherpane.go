@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -25,8 +26,7 @@ import (
 )
 
 const (
-	launcherMarker     = " launcher --connect "
-	launcherRecordFile = "launcher.json"
+	launcherRecordsDir = "launchers"
 	launcherStartBound = 2 * time.Minute
 )
 
@@ -36,7 +36,7 @@ func launcherTokenFlag(path string) string { return " --token-file " + shellpref
 // program when the daemon orders it, and ends everything below it with the pane. It runs in the
 // workspace of the agent, by which VerifyTaskWorktree knows the pane.
 func launcherShellCommand(c shimCommand, loc runtime.Locator, role claim.Role, stopGrace time.Duration) string {
-	return "cd " + shellprefix.Word(c.workspace) + " && " + paneExec(c) + launcherMarker + shellprefix.Word(c.streamAddress) + launcherTokenFlag(c.bootTokenFile) +
+	return "cd " + shellprefix.Word(c.workspace) + " && " + paneExec(c) + " worker-shim launcher --connect " + shellprefix.Word(c.streamAddress) + launcherTokenFlag(c.bootTokenFile) +
 		"--role " + shellprefix.Word(string(role)) + " --sandbox " + shellprefix.Word(c.socket) +
 		" --pod-uid " + shellprefix.Word(loc.LauncherID()) + " --" + shimwire.ReapOrphansFlag + " --stop-grace " + stopGrace.String()
 }
@@ -82,19 +82,27 @@ func (r *Runtime) startInPane(ctx context.Context, loc runtime.Locator, command 
 }
 
 // recordLauncher keeps on the disk which process is the launcher of the claim's run, before that gets its
-// first order. The launcher can outlive its pane, and a start that fails gives the daemon no locator.
+// first order. The launcher can outlive its pane, and a start that fails gives the daemon no locator. The
+// records stand beside the secret files, because the boot deletes those of a claim that has no locator.
 func (r *Runtime) recordLauncher(loc runtime.Locator) error {
 	raw, err := json.Marshal(loc)
 	if err != nil {
 		return err
 	}
-	_, err = runtime.WriteSecretFile(r.stateDir, runtime.ClaimFile(loc.Claim, launcherRecordFile), "the launcher of the pane", string(raw), r.pane.Modes())
-	return err
+	path, own := r.launcherRecord(loc.Claim), paneuser.Modes{}
+	if err := own.MakeDir(filepath.Dir(path), own.Dir()); err != nil {
+		return err
+	}
+	return own.WriteFile(path, own.File(), string(raw))
+}
+
+func (r *Runtime) launcherRecord(token claim.Token) string {
+	return filepath.Join(r.stateDir, launcherRecordsDir, string(token)+".json")
 }
 
 // recordedLauncher is the claim's launcher that was recorded last, if that process still runs.
 func (r *Runtime) recordedLauncher(token claim.Token) (loc runtime.Locator, runs bool, err error) {
-	raw, err := os.ReadFile(runtime.SecretFilePath(r.stateDir, runtime.ClaimFile(token, launcherRecordFile)))
+	raw, err := os.ReadFile(r.launcherRecord(token))
 	if errors.Is(err, fs.ErrNotExist) {
 		return runtime.Locator{}, false, nil
 	}
@@ -179,10 +187,13 @@ func (r *Runtime) orderStop(ctx context.Context, loc runtime.Locator) error {
 }
 
 // stopLauncherPane closes a pane. Its launcher gets the hangup and ends all that runs below it before
-// it ends itself, so the end of its process is the proof that no work of the agent is left.
-func (r *Runtime) stopLauncherPane(ctx context.Context, loc runtime.Locator, pane string, inc incarnation) error {
-	if err := r.killPane(ctx, loc, pane); err != nil {
-		return err
+// it ends itself, so the end of its process is the proof that no work of the agent is left. A pane that
+// is not the launcher's any more is left alone: the launcher had its hangup when it lost the pane.
+func (r *Runtime) stopLauncherPane(ctx context.Context, loc runtime.Locator, pane string, inc incarnation, v verdict) error {
+	if v.verified() {
+		if err := r.killPane(ctx, loc, pane); err != nil {
+			return err
+		}
 	}
 	v, err := r.awaitNotRunning(ctx, pane, inc, r.stopGrace)
 	switch {

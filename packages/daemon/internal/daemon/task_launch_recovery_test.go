@@ -90,6 +90,14 @@ type silentLauncher struct {
 	mu     sync.Mutex
 	asked  []runtime.Locator
 	answer error
+	unread error
+}
+
+func (r *silentLauncher) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	if r.unread != nil {
+		return runtime.Locator{}, false, r.unread
+	}
+	return r.Runtime.FindTaskProcess(ctx, token, generation)
 }
 
 func (r *silentLauncher) TaskScopeEnd(context.Context, runtime.Locator, uint64) (bool, error) {
@@ -348,6 +356,24 @@ func TestTheArchitectHearsOnceOfAnEndThatStaysUnproved(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTheArchitectHearsOnceOfAStartWhoseProcessCannotBeLookedUp(t *testing.T) {
+	t.Parallel()
+	r := newOutsideStart(t, supervise.StateLaunching, 1)
+	if err := r.st.BindTaskProcess(t.Context(), r.launch, 1); err != nil {
+		t.Fatal(err)
+	}
+	r.launcher.unread = errors.New("the record of the launcher is broken")
+	told, last := r.passesOver(time.Now().UTC(), taskPass(t.Context()))
+	if want := []int{0, 1, 1}; !slices.Equal(told, want) {
+		t.Fatalf("the architect has %v notices short of ten minutes, after ten and after twenty, want %v", told, want)
+	}
+	for _, want := range []string{r.launch.Task + " of " + r.launch.Issue, r.launcher.unread.Error()} {
+		if !strings.Contains(last, want) {
+			t.Errorf("the notice does not say %q: %s", want, last)
+		}
 	}
 }
 

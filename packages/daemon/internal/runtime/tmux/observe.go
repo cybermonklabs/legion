@@ -268,8 +268,7 @@ func readUnknownPanes(stdout, owner string, known map[string]bool) []ownedPane {
 		if len(fields) < 5 || !paneID.MatchString(fields[0]) || fields[1] == "" || known[fields[0]] || fields[2] != owner {
 			continue
 		}
-		command := strings.Join(fields[3:len(fields)-1], "\t")
-		if !strings.Contains(command, "worker-shim") && !strings.Contains(command, launcherMarker) {
+		if !strings.Contains(strings.Join(fields[3:len(fields)-1], "\t"), "worker-shim") {
 			continue
 		}
 		activity, ok := unixSeconds(fields[len(fields)-1])

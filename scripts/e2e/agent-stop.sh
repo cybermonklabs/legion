@@ -61,9 +61,11 @@ trap '[ ${#followers[@]} -eq 0 ] || kill "${followers[@]}" 2>/dev/null || true; 
 
 cluster() { kubectl --context "$context" --namespace "$namespace" "$@"; }
 
-# there runs a shell command where the agents run.
+# there runs a shell command where the agents run. It takes the place of its subshell, so that the end of
+# a follower ends what it runs.
 there() {
-  if [ -n "$pod" ]; then cluster exec "$pod" -c roles -- sh -c "$1" sh "${@:2}"; else sh -c "$1" sh "${@:2}"; fi
+  [ -z "$pod" ] || exec kubectl --context "$context" --namespace "$namespace" exec "$pod" -c roles -- sh -c "$1" sh "${@:2}"
+  exec sh -c "$1" sh "${@:2}"
 }
 
 pod_is_gone() {
@@ -72,9 +74,10 @@ pod_is_gone() {
 }
 
 # An agent and what it starts have the issue and a role in their environment. The launcher of a pod has
-# no role there.
+# no role there. Each listing first finds a process of its own, so that "none" never means "saw nothing".
 # shellcheck disable=SC2016
-list_processes='grep -slzx -e "LEGION_ISSUE=$1" /proc/[0-9]*/environ | xargs -r grep -slz "^LEGION_ROLE=" |
+list_processes='AGENT_STOP_LISTS=1 sh -c "grep -qsz ^AGENT_STOP_LISTS= /proc/[0-9]*/environ" || exit 3
+  grep -slzx -e "LEGION_ISSUE=$1" /proc/[0-9]*/environ | xargs -r grep -slz "^LEGION_ROLE=" |
   while read -r file; do
     each=${file%/environ}
     echo "${each#/proc/} $(tr "\0" " " <"$each/cmdline")"
@@ -111,6 +114,7 @@ done
 echo "before the stop: $(wc -l <"$evidence/processes-before") processes of $issue, and both files grow"
 
 stopped=$(there 'date +%s.%N')
+began=$(date +%s.%N)
 dispatch issue-update --issue "$issue" --status backlog
 echo "the person moved $issue to Backlog at $stopped"
 
@@ -120,13 +124,16 @@ while [ -z "$ended" ]; do
   now=$(date +%s.%N)
   if [ -z "$left" ]; then
     ended=$now
-  elif awk -v a="$stopped" -v b="$now" -v l="$((limit + 60))" 'BEGIN { exit !(b - a > l) }'; then
+  elif awk -v a="$began" -v b="$now" -v l="$((limit + 60))" 'BEGIN { exit !(b - a > l) }'; then
     printf '%s\n' "$left" >"$evidence/processes-left"
     break
   fi
   sleep 0.5
 done
 sleep 2
+for each in "${followers[@]}"; do
+  kill -0 "$each" 2>/dev/null || pod_is_gone || unknown "the script no longer follows both files; see $evidence/errors"
+done
 
 failed=''
 for name in turn job; do
@@ -138,7 +145,9 @@ done
 if [ -z "$ended" ]; then
   failed="$failed; $(wc -l <"$evidence/processes-left") processes of $issue are left"
 else
-  echo "no process of $issue was left $(awk -v a="$ended" -v b="$stopped" 'BEGIN { printf "%.1f", a - b }') seconds after the stop"
+  after=$(awk -v a="$ended" -v b="$began" 'BEGIN { printf "%.1f", a - b }')
+  echo "no process of $issue was left $after seconds after the stop"
+  awk -v a="$after" -v l="$limit" 'BEGIN { exit !(a > l) }' && failed="$failed; a process of $issue was left until $after seconds after the stop"
   until=$((SECONDS + quiet))
   while [ "$SECONDS" -lt "$until" ]; do
     started=$(processes)

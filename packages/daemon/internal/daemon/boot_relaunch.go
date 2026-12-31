@@ -218,6 +218,9 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		return true, unprovedEnd{errors.Join(readErr, fmt.Errorf("the launcher has not reported the bound outside process %s/%s", expected.Claim, expected.Incarnation)), launch}
 	}
 	if readErr != nil {
+		if i := slices.IndexFunc(launches, func(l store.SavedTaskLaunch) bool { return l.ProcessGeneration == c.Generation }); i >= 0 {
+			readErr = unprovedEnd{readErr, launches[i]}
+		}
 		return true, readErr
 	}
 	if found && recovering {

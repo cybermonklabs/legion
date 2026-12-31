@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -113,7 +115,7 @@ func newLauncherPaneRig(t *testing.T) *launcherPaneRig {
 	}
 	adapter := filepath.Join(l.dir, "adapter")
 	script := "#!/bin/sh\n" + shellprefix.Word(setsid) + " /bin/sh -c " + shellprefix.Word(
-		`trap '' HUP TERM; while :; do echo "$$" >>"$1"; sleep 0.05; done`) + ` sh "$LEGION_WORKSPACE/writes" </dev/null >/dev/null 2>&1 &` + "\n" +
+		`trap '' HUP TERM; while :; do echo "$$" >>"$1"; sleep 0.05; done`) + ` sh "$LEGION_WORKSPACE/writes-$LEGION_ROLE" </dev/null >/dev/null 2>&1 &` + "\n" +
 		"exec " + shellprefix.Word(self) + " " + agentProgramArgument + "\n"
 	if err := execfile.Write(adapter, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -156,15 +158,39 @@ func (l *launcherPaneRig) restart(t *testing.T) {
 func (l *launcherPaneRig) taskDir(name string) string { return filepath.Join(l.dir, "task-"+name) }
 
 func (l *launcherPaneRig) agentSpec(issue string) runtime.SpawnSpec {
-	spec := l.spec(issue, issue, claim.RoleImplementer)
+	return l.agentSpecOf(issue, claim.RoleImplementer)
+}
+
+func (l *launcherPaneRig) agentSpecOf(issue string, role claim.Role) runtime.SpawnSpec {
+	spec := l.spec(issue, issue, role)
 	spec.Backend, spec.AgentProgram, spec.Model = runtime.BackendClaude, shimwire.AgentProgramClaudeCode, agentruntest.Model
 	return spec
 }
 
-// writer is the pid of the background job, once it has written twice.
-func (l *launcherPaneRig) writer(t *testing.T, issue string) (pid int, lines func() int) {
+// within runs do while the runtime's clock goes on by a second at each look.
+func (l *launcherPaneRig) within(t *testing.T, what string, do func() error) error {
 	t.Helper()
-	path := filepath.Join(l.workspace(issue), "writes")
+	done := make(chan error, 1)
+	go func() { done <- do() }()
+	return testwait.Until(t, what, func() (error, bool) {
+		select {
+		case err := <-done:
+			return err, true
+		default:
+			l.clock.Advance(time.Second)
+			return nil, false
+		}
+	})
+}
+
+func (l *launcherPaneRig) writes(spec runtime.SpawnSpec) string {
+	return filepath.Join(l.workspace(spec.Issue), "writes-"+string(spec.Role))
+}
+
+// writer is the pid of the background job, once it has written twice.
+func (l *launcherPaneRig) writer(t *testing.T, spec runtime.SpawnSpec) (pid int, lines func() int) {
+	t.Helper()
+	path := l.writes(spec)
 	read := func() []string {
 		raw, _ := os.ReadFile(path)
 		return strings.Fields(string(raw))
@@ -217,7 +243,7 @@ func TestRealTmuxAStopEndsTheAgentOfALauncherAndItsBackgroundWork(t *testing.T) 
 			if loc.Tmux == nil || loc.Tmux.Generation != spec.Generation || l.runs.orderedUnder(spec.Claim) != loc.LauncherID() {
 				t.Fatalf("the launcher's pane is %+v and its run is ordered under %q, want generation %d and %q", loc.Tmux, l.runs.orderedUnder(spec.Claim), spec.Generation, loc.LauncherID())
 			}
-			job, lines := l.writer(t, "LEGION-20")
+			job, lines := l.writer(t, spec)
 			if obs := probe(t, l.rt, loc); obs.Kind != runtime.Alive {
 				t.Fatalf("the running agent reads %+v, want it alive", obs)
 			}
@@ -252,12 +278,13 @@ func TestRealTmuxTheLauncherOfAPaneRunsInTheWorkspaceOfItsTask(t *testing.T) {
 	}
 }
 
+// The two agents work in one working copy.
 func TestRealTmuxAStopEndsNoOtherAgentOfTheIssue(t *testing.T) {
 	t.Parallel()
 	l := newLauncherPaneRig(t)
 	ctx := testwait.Context(t)
 	stopped := l.agentSpec("LEGION-21")
-	other := l.agentSpec("LEGION-22")
+	other := l.agentSpecOf("LEGION-21", claim.RoleTester)
 	var locs [2]runtime.Locator
 	for i, spec := range []runtime.SpawnSpec{stopped, other} {
 		loc, err := l.rt.Spawn(ctx, spec)
@@ -266,8 +293,8 @@ func TestRealTmuxAStopEndsNoOtherAgentOfTheIssue(t *testing.T) {
 		}
 		locs[i] = loc
 	}
-	job, lines := l.writer(t, "LEGION-21")
-	_, others := l.writer(t, "LEGION-22")
+	job, lines := l.writer(t, stopped)
+	_, others := l.writer(t, other)
 	if err := l.rt.Stop(ctx, locs[0]); err != nil {
 		t.Fatal(err)
 	}
@@ -302,6 +329,57 @@ func TestRealTmuxALauncherThatOutlivesItsPaneIsNotGone(t *testing.T) {
 	awaitGone(t, l.rt, loc, "the end of the launcher")
 }
 
+// The id of a pane says nothing about the launcher: a tmux server that starts anew gives it to another
+// agent, and a person can start another program in the pane.
+func TestRealTmuxAStopOfALauncherEndsNoOtherProcessOfItsPane(t *testing.T) {
+	t.Parallel()
+	l := newLauncherPaneRig(t)
+	ctx := testwait.Context(t)
+	loc, err := l.rt.Spawn(ctx, l.agentSpec("LEGION-28"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := panePid(t, loc)
+	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGCONT) })
+	l.mustTmux("respawn-pane", "-k", "-t", loc.Tmux.Pane, "exec sleep 600")
+	other, err := strconv.Atoi(strings.TrimSpace(l.mustTmux("display-message", "-p", "-t", loc.Tmux.Pane, "#{pane_pid}")))
+	if err != nil || other == pid {
+		t.Fatalf("control: the pane runs process %d (%v), want another one than its launcher %d", other, err, pid)
+	}
+	if obs := probe(t, l.rt, loc); obs.Kind != runtime.Uncertain {
+		t.Errorf("the pane runs another process and the launcher lives, and the agent reads %+v, want uncertain", obs)
+	}
+	run := l.rt.run
+	l.rt.run = func(ctx context.Context, argv []string) (result, error) {
+		if slices.Contains(argv, "list-panes") {
+			return result{exitCode: 1, stderr: "server not responding"}, nil
+		}
+		return run(ctx, argv)
+	}
+	if err := l.within(t, "the stop while tmux lists no pane", func() error { return l.rt.Stop(ctx, loc) }); err == nil {
+		t.Error("tmux lists no pane and the launcher lives, and the stop was no error")
+	}
+	l.rt.run = run
+	if err := l.within(t, "the stop while the launcher stands still", func() error { return l.rt.Stop(ctx, loc) }); err == nil {
+		t.Error("the launcher lives, and the stop was no error")
+	}
+	if err := syscall.Kill(pid, syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.rt.Stop(ctx, loc); err != nil {
+		t.Error(err)
+	}
+	if _, alive, err := l.rt.startTicks(pid); err != nil || alive {
+		t.Errorf("the launcher lives after its stop: %t, %v", alive, err)
+	}
+	if _, alive, err := l.rt.startTicks(other); err != nil || !alive {
+		t.Errorf("the stop of the launcher ended the other process of its pane: alive %t, %v", alive, err)
+	}
+}
+
 func TestRealTmuxAnAgentThatEndedByItselfIsGone(t *testing.T) {
 	t.Parallel()
 	l := newLauncherPaneRig(t)
@@ -311,7 +389,7 @@ func TestRealTmuxAnAgentThatEndedByItselfIsGone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job, lines := l.writer(t, "LEGION-24")
+	job, lines := l.writer(t, spec)
 	conversation := testwait.Until(t, "the agent's conversation", func() (string, bool) { return l.runs.conversation(spec.Claim) })
 	self, err := os.Executable()
 	if err != nil {
@@ -381,7 +459,7 @@ func TestRealTmuxAFailedStartIsFoundUntilItsWorkHasEnded(t *testing.T) {
 	l := newLauncherPaneRig(t)
 	ctx := testwait.Context(t)
 	spec := l.agentSpec("LEGION-27")
-	writes, installer := filepath.Join(l.workspace("LEGION-27"), "writes"), filepath.Join(l.dir, "installer")
+	writes, installer := l.writes(spec), filepath.Join(l.dir, "installer")
 	script := `#!/bin/sh
 setsid /bin/sh -c 'trap "" HUP TERM; while :; do echo "$$" >>"$1"; sleep 0.05; done' sh ` + shellprefix.Word(writes) + ` </dev/null >/dev/null 2>&1 &
 until [ -s ` + shellprefix.Word(writes) + ` ]; do sleep 0.01; done
@@ -392,24 +470,10 @@ prlimit --pid "$PPID" --nofile=0: && exit 1
 	}
 	l.launch.SkillInstaller = installer
 	l.restart(t)
-	within := func(what string, do func() error) error {
-		t.Helper()
-		done := make(chan error, 1)
-		go func() { done <- do() }()
-		return testwait.Until(t, what, func() (error, bool) {
-			select {
-			case err := <-done:
-				return err, true
-			default:
-				l.clock.Advance(time.Second)
-				return nil, false
-			}
-		})
-	}
-	if err := within("the failed start", func() error { _, err := l.rt.Spawn(ctx, spec); return err }); err == nil {
+	if err := l.within(t, "the failed start", func() error { _, err := l.rt.Spawn(ctx, spec); return err }); err == nil {
 		t.Fatal("the start whose installer failed was no error, so this test shows nothing")
 	}
-	job, lines := l.writer(t, "LEGION-27")
+	job, lines := l.writer(t, spec)
 	var loc runtime.Locator
 	for _, when := range []string{"after the failed start", "after a restart of the daemon"} {
 		found, ok, err := l.rt.FindTaskProcess(ctx, spec.Claim, spec.Generation)
@@ -417,20 +481,24 @@ prlimit --pid "$PPID" --nofile=0: && exit 1
 			t.Fatalf("%s its job %d still writes, and the process of the run was found: %t (%v)", when, job, ok, err)
 		}
 		loc = found
+		// A daemon that starts deletes the secret files of each claim that has no process on record.
+		if err := os.RemoveAll(runtime.SecretsDir(l.rt.stateDir)); err != nil {
+			t.Fatal(err)
+		}
 		l.restart(t)
 	}
 	next := l.agentSpec("LEGION-27")
 	next.Generation = 2
-	if err := within("the next start", func() error { _, err := l.rt.Spawn(ctx, next); return err }); err == nil {
+	if err := l.within(t, "the next start", func() error { _, err := l.rt.Spawn(ctx, next); return err }); err == nil {
 		t.Error("the next run started beside the work of the failed one")
 	}
 	if _, ok, err := l.rt.FindTaskProcess(ctx, spec.Claim, next.Generation); err == nil && !ok {
 		t.Errorf("asked for the process of the refused start, the search says that nothing runs, and job %d of the start before still writes", job)
 	}
-	if err := within("the release of a claim with no locator", func() error { return l.rt.Release(ctx, runtime.Known{Claim: spec.Claim}) }); err == nil {
+	if err := l.within(t, "the release of a claim with no locator", func() error { return l.rt.Release(ctx, runtime.Known{Claim: spec.Claim}) }); err == nil {
 		t.Errorf("the release of the claim was no error, and job %d of its failed start still writes", job)
 	}
-	if err := within("the stop of what still runs", func() error { return l.rt.Stop(ctx, loc) }); err == nil {
+	if err := l.within(t, "the stop of what still runs", func() error { return l.rt.Stop(ctx, loc) }); err == nil {
 		t.Error("the stop was no error although the launcher still runs")
 	}
 	if said, err := exec.Command("prlimit", "--pid", fmt.Sprint(panePid(t, loc)), "--nofile=1024:").CombinedOutput(); err != nil {
@@ -447,6 +515,16 @@ prlimit --pid "$PPID" --nofile=0: && exit 1
 		if found, ok, err := l.rt.FindTaskProcess(ctx, spec.Claim, generation); err != nil || ok {
 			t.Errorf("nothing is left, and the process of run %d was found as %+v (%t, %v)", generation, found, ok, err)
 		}
+	}
+}
+
+// The one sudo rule that an operator writes for runtime.tmux.pane_user admits `legion worker-shim *`.
+func TestTheLauncherOfAPaneRunsUnderTheSudoRuleOfAWorkerShim(t *testing.T) {
+	t.Parallel()
+	command := launcherShellCommand(shimCommand{sudo: "/usr/bin/sudo", paneUser: "legion-pane", legion: "/usr/local/bin/legion", workspace: "/w"},
+		runtime.Locator{Claim: "legion-legion-1-implementer", Tmux: &runtime.TmuxLocator{Generation: 1}}, claim.RoleImplementer, time.Second)
+	if want := " -u legion-pane -- /usr/local/bin/legion worker-shim "; !strings.Contains(command, want) {
+		t.Errorf("the command of the pane is %q, want %q in it", command, want)
 	}
 }
 

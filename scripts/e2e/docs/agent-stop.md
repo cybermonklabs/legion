@@ -7,5 +7,5 @@
   The script moves the issue to Backlog with the person's `dispatch` login.
   Neither file may get a line later than the limit, 10 seconds, no process of the issue may be left, and no agent may start on it for ten minutes.
   It takes a process for one of the issue's when its environment names the issue and a role.
-  It answers UNKNOWN, with exit 2, when a file does not grow before the stop, when it does not see the processes that write, or when it can no longer list them and the pod is not gone.
+  It answers UNKNOWN, with exit 2, when a file does not grow before the stop, when it does not see the processes that write, or when it can no longer list them or follow the files and the pod is not gone.
   As a control, let the second agent be one of a role that `acp_roles` does not name: with tmux its job outlives the stop, and the script fails.
