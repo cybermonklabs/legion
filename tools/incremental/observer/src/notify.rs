@@ -159,6 +159,7 @@ impl Shared {
     fn answer(&self, call: &Notif) {
         let tid = call.pid.cast_signed();
         let mut answer = Answer { id: call.id, val: 0, error: 0, flags: CONTINUE };
+        let since = crate::locks::is_on().then(Instant::now);
         self.world.take(&Call { tid, nr: call.nr, arch: call.arch, args: call.args });
         if let Some(guard) = self.world.guard.get().filter(|guard| guard.is_on()) {
             self.lets_go(guard, call, &mut answer);
@@ -176,6 +177,7 @@ impl Shared {
         self.hand_over.answers();
         // ENOENT here: the caller died in the meantime, or a signal ended its wait, so its call never ran.
         let is_made = unsafe { ioctl(self.listener, SEND as _, &raw const answer) } == 0;
+        crate::locks::served(call.nr, since);
         if let Some(asks) = asks.filter(|_| is_made) {
             self.world.ended(&asks, told.as_ref().and_then(Told::gave));
         }

@@ -18,6 +18,7 @@ mod child;
 mod ends;
 mod filter;
 mod guard;
+mod locks;
 mod looks;
 mod mem;
 mod name;
