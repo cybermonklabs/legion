@@ -33,7 +33,7 @@ func (m *sessionRelays) privateCheckedWithholds(sessionID, origin string, frame 
 
 func privateFrameVerdict(held mailAccess, private visible.PrivateList, scope copyScope) frameVerdict {
 	verdict := visible.Judge(privateReader(scope.reader, held), private, scope.copied)
-	if verdict.Answer == visible.Cut || verdict.Answer == visible.NotNow && verdict.Data != nil && private.State == visible.ListWhole {
+	if verdict.Answer == visible.Cut {
 		projected := json.RawMessage(verdict.Data)
 		return frameVerdict{action: framePass, projected: &projected}
 	}
@@ -41,7 +41,10 @@ func privateFrameVerdict(held mailAccess, private visible.PrivateList, scope cop
 }
 
 func privateReader(sessionID string, held mailAccess) visible.Reader {
-	return visible.Reader{Session: sessionID, Projects: held.receives, RightsKnown: held.known, Member: visible.FullMember, ScopeOpensMail: true}
+	return visible.Reader{
+		Session: sessionID, Projects: held.receives, RightsKnown: held.known, Member: visible.FullMember, ScopeOpensMail: true,
+		TokenProjects: held.named, CheckTooOld: held.stale, NoToken: held.noToken,
+	}
 }
 
 func privateAnswerVerdict(answer visible.Answer, err error) frameVerdict {

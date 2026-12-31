@@ -1,7 +1,6 @@
 # nats-visible-fields-for-the-servers-shown: a text goes to its session with what the event holds for the servers alone.
 # package: ./internal/visible/
 # must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/fields-for-the-servers-no-project-private
-# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/fields-for-the-servers-beside-a-quote-that-cannot-be-judged
 # must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/fields-for-the-servers-that-cannot-be-taken-out
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go

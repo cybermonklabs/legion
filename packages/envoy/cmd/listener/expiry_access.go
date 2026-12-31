@@ -135,7 +135,7 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 	recorded := visible.RecordedFacts{
 		OriginFamily: visible.OriginFamily(facts.OriginFamily), Projects: facts.Projects, ProjectErr: recordedError(facts.Unread),
 		MentionedProjects: facts.Referenced, MentionErr: recordedError(facts.ReferencesUnread),
-		Unplaced: asks.Unplaced, Results: asks.Results, ResultErr: recordedError(asks.ResultsUnread), Undelivered: asks.Undelivered,
+		Unplaced: asks.Unplaced, Quote: asks.Quote, Results: asks.Results, ResultErr: recordedError(asks.ResultsUnread), Undelivered: asks.Undelivered,
 	}
 	if facts.PrivateRecord {
 		recorded.Private = &visible.PrivateName{Err: recorded.ProjectErr}

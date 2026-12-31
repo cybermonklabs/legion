@@ -497,9 +497,8 @@ func TestThePrivateRuleCutsWhatItsReaderMayNotSee(t *testing.T) {
 		"reply_block": model.ReplyBlock{Node: "comment/00000000-0000-4000-8000-000000000001#b2", BlockID: "b2", Text: "A quoted secret."},
 	}), replied, "")
 	reply := bus.SessionMessage{Subject: replied, Data: quoting}
-	verdict := relays.privateWithholds("ses_unrecorded", reply)
-	if seen := string(verdict.data(quoting)); verdict.action != framePass || !strings.Contains(seen, "This reply stays visible.") || strings.Contains(seen, "A quoted secret.") {
-		t.Errorf("without the session's rights, a reply in a public project: action %d, reason %q, frame %s", verdict.action, verdict.reason, seen)
+	if verdict := relays.privateWithholds("ses_unrecorded", reply); verdict != frameGivesBack() {
+		t.Errorf("without the session's rights, a reply in a public project: action %d, reason %q, want it given back", verdict.action, verdict.reason)
 	}
 	relays.private = newPrivateProjects(nil, nil)
 	if verdict := relays.privateWithholds("ses_without", reply); verdict != frameGivesBack() {

@@ -253,6 +253,8 @@ func TestJudge(t *testing.T) {
 			copied: plain(t, contracts.AgentSubject("PRIV", reads), "agent"), want: Whole},
 		{name: "direct-message", reader: full("INFRA"), list: listed, copied: on(ownSubject, directMessage(t, reads)), want: Whole},
 		{name: "direct-message-list-unread", reader: full("INFRA"), list: unlisted, copied: on(ownSubject, directMessage(t, reads)), want: Whole},
+		{name: "direct-message-for-a-reader-of-no-session", reader: Reader{RightsKnown: true, Member: FullMember, ScopeOpensMail: true}, list: listed,
+			copied: on(ownSubject, directMessage(t, reads)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
 		{name: "direct-post", reader: full("INFRA"), list: listed, copied: on(ownSubject, directPost(t, reads, nil)), want: Whole},
 		{name: "direct-post-with-the-command-that-answers-it", reader: full("INFRA"), list: listed,
 			copied: on(ownSubject, directPost(t, reads, map[string]any{"reply_with": map[string]any{"command": "dispatch message"}})), want: Whole},
@@ -301,7 +303,7 @@ func TestJudge(t *testing.T) {
 		{name: "event-that-cannot-be-read-no-project-private", reader: full("INFRA"), list: allPublic, copied: unreadable, want: Whole},
 		{name: "quote-of-an-unnamed-project", reader: full("INFRA"), list: listed, copied: quoting, want: Cut, keeps: "a plain reply", lacks: "a quoted secret"},
 		{name: "quote-of-an-unnamed-project-all-in-the-rights", reader: full("INFRA", "PRIV"), list: listed, copied: quoting, want: Whole},
-		{name: "quote-of-an-unnamed-project-list-unread", reader: full("INFRA"), list: unlisted, copied: quoting, want: NotNow, keeps: "a plain reply", lacks: "a quoted secret"},
+		{name: "quote-of-an-unnamed-project-list-unread", reader: full("INFRA"), list: unlisted, copied: quoting, want: NotNow},
 		{name: "quote-that-cannot-be-cut-rights-unread", reader: rightsUnread(), list: PrivateList{State: ListWhole, Projects: []string{"OTHER"}},
 			copied: doubled(quoting), want: NotNow, err: roleframe.ErrAmbiguousKey},
 		{name: "quote-of-an-unnamed-project-limited", reader: limited("INFRA"), list: unlisted, copied: quoting, want: Cut, keeps: "a plain reply", lacks: "a quoted secret"},
@@ -339,8 +341,8 @@ func TestJudge(t *testing.T) {
 		{name: "channel-list-unread", reader: full("INFRA"), list: unlisted, copied: slack, want: NotNow},
 		{name: "channel-list-partial", reader: full("INFRA"), list: partial, copied: slack, want: NotNow},
 		{name: "channel-list-absent", reader: full("INFRA"), list: absent, copied: slack, want: NotNow},
-		{name: "channel-list-unread-no-token", reader: full(), list: unlisted, copied: slack, want: NotNow},
-		{name: "channel-list-absent-no-token", reader: full(), list: absent, copied: slack, want: NotNow},
+		{name: "channel-list-unread-no-token", reader: withoutToken(), list: unlisted, copied: slack, want: NotNow},
+		{name: "channel-list-absent-no-token", reader: withoutToken(), list: absent, copied: slack, want: NotNow},
 		{name: "channel-in-the-rights-list-absent", reader: full("INFRA"), list: absent, copied: of(slack, "INFRA"), want: NotNow},
 		{name: "slack-origin-on-own-subject-list-absent", reader: full("INFRA"), list: absent, copied: from(slackLane, sent), want: NotNow},
 		{name: "slack-topic-on-own-subject", reader: full("INFRA"), list: listed, copied: about(slackLane), want: Whole},
@@ -459,11 +461,8 @@ func TestJudge(t *testing.T) {
 					t.Errorf("the text is %s, want %q in it and not %q", got.Data, row.keeps, row.lacks)
 				}
 			default:
-				if row.keeps == "" && got.Data != nil {
+				if got.Data != nil {
 					t.Errorf("a copy that does not go out has the text %s", got.Data)
-				}
-				if row.keeps != "" && (!bytes.Contains(got.Data, []byte(row.keeps)) || bytes.Contains(got.Data, []byte(row.lacks))) {
-					t.Errorf("the text for the listener is %s, want %q in it and not %q", got.Data, row.keeps, row.lacks)
 				}
 			}
 		})
@@ -518,8 +517,8 @@ func TestRecordedVisibility(t *testing.T) {
 		{"slack-list-unread", full("INFRA"), PrivateList{}, RecordedFacts{OriginFamily: SlackOrigin}, NotNow, nil},
 		{"slack-list-partial", full("INFRA"), partial, RecordedFacts{OriginFamily: SlackOrigin}, NotNow, nil},
 		{"slack-list-absent", full("INFRA"), absent, RecordedFacts{OriginFamily: SlackOrigin}, NotNow, nil},
-		{"slack-list-unread-no-token", full(), PrivateList{}, RecordedFacts{OriginFamily: SlackOrigin}, NotNow, nil},
-		{"slack-list-absent-no-token", full(), absent, RecordedFacts{OriginFamily: SlackOrigin}, NotNow, nil},
+		{"slack-list-unread-no-token", withoutToken(), PrivateList{}, RecordedFacts{OriginFamily: SlackOrigin}, NotNow, nil},
+		{"slack-list-absent-no-token", withoutToken(), absent, RecordedFacts{OriginFamily: SlackOrigin}, NotNow, nil},
 		{"slack", full("INFRA"), listed, RecordedFacts{OriginFamily: SlackOrigin}, Whole, nil},
 		{"origin-not-recorded-list-unread", full("INFRA"), PrivateList{}, RecordedFacts{}, NotNow, nil},
 		{"origin-not-recorded-list-absent", full("INFRA"), absent, RecordedFacts{}, NotNow, nil},
@@ -582,7 +581,7 @@ func TestRecordedUncuttableTextAgreesWithRelay(t *testing.T) {
 			_, facts.MentionErr = copied.text.Cut(frameprojects.Reader{Sees: func(project string) bool {
 				facts.MentionedProjects = append(facts.MentionedProjects, project)
 				return true
-			}, SeesUnknownQuote: func() bool { return true }})
+			}, SeesUnknownQuote: func() bool { return true }, SeesCutReferences: func() bool { return true }})
 			if !errors.Is(facts.MentionErr, roleframe.ErrAmbiguousKey) {
 				t.Fatalf("mention facts %+v, want an ambiguous-key error", facts)
 			}
@@ -609,7 +608,7 @@ func TestRecordedFactsDoNotCarryAConditionalCutFailure(t *testing.T) {
 	_, facts.MentionErr = copied.text.Cut(frameprojects.Reader{Sees: func(project string) bool {
 		facts.MentionedProjects = append(facts.MentionedProjects, project)
 		return true
-	}, SeesUnknownQuote: func() bool { return true }})
+	}, SeesUnknownQuote: func() bool { return true }, SeesCutReferences: func() bool { return true }})
 	if facts.MentionErr != nil || !slices.Contains(facts.MentionedProjects, "PUB") {
 		t.Fatalf("mention facts %+v, want PUB and no unconditional cut error", facts)
 	}
