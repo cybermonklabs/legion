@@ -138,7 +138,7 @@ Locally created side heads still count as unpublished work in both release reads
 The workspace guards refuse every symbolic link in the workspace layout (`workspace.GuardJJ`).
 So the launcher's read of unpushed work and its git lock sweep follow exactly that one link: a virtual workspace that is a link to the checkout of the same repository and issue on the issue volume is guarded and swept as that checkout (`fallbackCheckout`, `internal/launcher/virtual.go`).
 The read still runs jj on the virtual workspace's own path, since the shim makes each task's working copy beside the workspace its role was told.
-A link there to anywhere else is refused by the guards, and the daemon keeps the pod, as for any read that cannot be made.
+A link there to anywhere else is refused by the guards, so the read fails.
 
 ## File monitor
 

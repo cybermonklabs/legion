@@ -89,6 +89,22 @@ var parentDoneBreaches = []ruleBreach{
 			{leaf, "Backlog leaf", "backlog", "child", leaf + " (backlog) is a child of " + middle + " and is not done"},
 		}
 	}},
+	{"a parent closed over a child in work and a child on the backlog", func(t *testing.T, rig testserver.RuleRig) (apitest.RuleWrite, []ruleHolder) {
+		parent := rig.File(t, "Parent of two open children", "in_progress", "")
+		working := rig.File(t, "Child in work", "in_progress", parent)
+		waiting := rig.File(t, "Child on the backlog", "backlog", parent)
+		return apitest.PatchOf(parent, map[string]any{"status": "done"}), []ruleHolder{
+			{working, "Child in work", "in_progress", "child", working + " (in_progress) is a child of " + parent + " and is not done"},
+			{waiting, "Child on the backlog", "backlog", "child", waiting + " (backlog) is a child of " + parent + " and is not done"},
+		}
+	}},
+	{"a listed parent closed over its open child of an unlisted project", func(t *testing.T, rig testserver.RuleRig) (apitest.RuleWrite, []ruleHolder) {
+		parent := rig.File(t, "Listed parent over an unlisted child", "in_progress", "")
+		child := rig.FileIn(t, ruleUnlistedProject, "Unlisted child in work", "in_progress", parent)
+		return apitest.PatchOf(parent, map[string]any{"status": "done"}), []ruleHolder{
+			{child, "Unlisted child in work", "in_progress", "child", child + " (in_progress) is a child of " + parent + " and is not done"},
+		}
+	}},
 }
 
 var reparentAndCreateBreaches = []ruleBreach{
@@ -109,11 +125,16 @@ var reparentAndCreateBreaches = []ruleBreach{
 
 func requireRuleRefusals(t *testing.T, rig testserver.RuleRig, breaches []ruleBreach) {
 	t.Helper()
+	requireRuleRefusalsBy(t, rig, rig.Send, breaches)
+}
+
+func requireRuleRefusalsBy(t *testing.T, rig testserver.RuleRig, send func(*testing.T, apitest.RuleWrite) *httptest.ResponseRecorder, breaches []ruleBreach) {
+	t.Helper()
 	for _, breach := range breaches {
 		t.Run(breach.name, func(t *testing.T) {
 			t.Parallel()
 			write, holders := breach.seed(t, rig)
-			requireRuleRefusal(t, write.String(), rig.Send(t, write), holders)
+			requireRuleRefusal(t, write.String(), send(t, write), holders)
 		})
 	}
 }
@@ -157,7 +178,7 @@ func ruleRefusalBody(holders []ruleHolder) map[string]any {
 // child of it is done.
 func TestAParentIsDoneOnlyWhenEachChildIsDone(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewRuleRig(t, true)
+	rig := newListedRuleRig(t)
 	requireRuleRefusals(t, rig, parentDoneBreaches)
 	root := rig.File(t, "Root closed last", "in_progress", "")
 	middle := rig.File(t, "Middle closed second", "in_progress", root)
@@ -362,6 +383,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRuleRig(t, false)
+	apitest.CreateTestProject(t, rig.Handler, ruleUnlistedProject)
 	for _, breaches := range [][]ruleBreach{parentDoneBreaches, reparentAndCreateBreaches} {
 		for _, breach := range breaches {
 			t.Run(breach.name, func(t *testing.T) {
@@ -627,6 +649,59 @@ func ruleStatusEvents(t *testing.T, database *store.Store, key string, seq int) 
 		t.Fatalf("read the events of %s: %v", key, err)
 	}
 	return events
+}
+
+// TestAReopenThatFailsAfterItsAncestorsWriteLeavesTheChildAndEachAncestorDone: with the rule on, the
+// reopen of C under the done B and the done A fails after it wrote B's status, at the append of
+// B's issue.updated. C, B and A stay done, closed and linked, and the database holds nothing of
+// the write, because the reopen writes the three in one transaction. With the fault gone, the same
+// write takes C to todo and B and A to in_progress.
+func TestAReopenThatFailsAfterItsAncestorsWriteLeavesTheChildAndEachAncestorDone(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRuleRig(t, true)
+	root := rig.File(t, "A: the closed root", "in_progress", "")
+	middle := rig.File(t, "B: the closed middle", "in_progress", root)
+	leaf := rig.File(t, "C: the closed leaf", "done", middle)
+	apitest.SetIssueStatus(t, rig.Handler, middle, "done")
+	apitest.SetIssueStatus(t, rig.Handler, root, "done")
+	if _, err := rig.Database.Pool.Exec(context.Background(), fmt.Sprintf(`
+		create function fail_after_the_status_of_b() returns trigger language plpgsql as $$
+		begin
+			raise exception 'the test fails the reopen after the write of the status of %[1]s';
+		end $$;
+		create trigger fail_after_the_status_of_b before insert on events for each row
+		when (new.issue_key = '%[1]s' and new.type = 'issue.updated') execute function fail_after_the_status_of_b();
+	`, middle)); err != nil {
+		t.Fatalf("make the append of %s's issue.updated fail: %v", middle, err)
+	}
+	before := apitest.DatabaseFingerprint(t, rig.Database)
+	reopen := apitest.PatchOf(leaf, map[string]any{"status": "todo"})
+	if response := rig.Send(t, reopen); response.Code/100 == 2 {
+		t.Fatalf("%s with the fault after the write of %s answered %d %.400s, want it to fail", reopen, middle, response.Code, response.Body.String())
+	}
+	apitest.AssertUnchanged(t, "the failed reopen of "+leaf, before, apitest.DatabaseFingerprint(t, rig.Database))
+	rig.RequireIssue(t, leaf, "done", middle)
+	rig.RequireIssue(t, middle, "done", root)
+	rig.RequireIssue(t, root, "done", "")
+	var open []string
+	if err := rig.Database.Pool.QueryRow(context.Background(), `
+		select coalesce(array_agg(key order by key), '{}') from issues where key = any($1) and closed_at is null
+	`, []string{leaf, middle, root}).Scan(&open); err != nil {
+		t.Fatalf("read closed_at: %v", err)
+	}
+	if len(open) != 0 {
+		t.Errorf("%v hold no closed_at after the failed reopen, want each still closed", open)
+	}
+
+	if _, err := rig.Database.Pool.Exec(context.Background(), `drop trigger fail_after_the_status_of_b on events`); err != nil {
+		t.Fatalf("remove the fault: %v", err)
+	}
+	if response := rig.Send(t, reopen); response.Code != http.StatusOK {
+		t.Fatalf("%s with the fault gone: status=%d body=%.400s, want it taken", reopen, response.Code, response.Body.String())
+	}
+	rig.RequireIssue(t, leaf, "todo", middle)
+	rig.RequireIssue(t, middle, "in_progress", root)
+	rig.RequireIssue(t, root, "in_progress", "")
 }
 
 // TestAHoldOfAParentIsTakenAndChangesNoChild: with the rule on, a parent's move to a hold - backlog,

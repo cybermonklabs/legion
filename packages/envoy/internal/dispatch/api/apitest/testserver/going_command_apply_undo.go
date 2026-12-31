@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -42,10 +43,10 @@ func NewCommandWitness(t *testing.T) CommandWitness {
 
 func NewCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) CommandWitness {
 	t.Helper()
-	return newCookieCommandWitnessOn(t, TestServerOptions{Store: db, TestHooks: testHooks})
+	return NewCookieCommandWitnessOn(t, TestServerOptions{Store: db, TestHooks: testHooks})
 }
 
-func newCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandWitness {
+func NewCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandWitness {
 	t.Helper()
 	db := options.Store
 	people := peoplestore.NewPgPeopleStore(db.Pool, apitest.TestSigningKey, nil)
@@ -158,7 +159,7 @@ func (w CommandWitness) ReadPlan(t *testing.T, path string) goingplan.Plan {
 
 func (w CommandWitness) Propose(t *testing.T, words string, changes ...agentwire.PlanChange) (string, agentwire.Client) {
 	t.Helper()
-	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: words}, "")
+	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: words}, "")
 	apitest.RequireCommandStatus(t, "start command run", created, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, created).ID
 	client, request := E4Lease(t, w.Server, id)
