@@ -115,6 +115,7 @@ type Answer =
 interface ReadWait {
   readonly readAt: number;
   readonly again: boolean;
+  readonly madeAt?: string | undefined;
 }
 
 function isNotTheirSignIn(error: unknown): boolean {
@@ -224,7 +225,7 @@ function createStore(login: string, issueKey: string): HeldStore {
   >();
   const waits = new Map<string, ReadWait>();
   const storedAt = new Map<string, number>();
-  const readBefore = new Map<string, number>();
+  const replaced = new Map<string, readonly LineWords[]>();
   const leaving = new Map<string, ReadonlySet<unknown>>();
 
   const lines = () => shown.lines;
@@ -263,7 +264,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     again.clear();
     waits.clear();
     storedAt.clear();
-    readBefore.clear();
+    replaced.clear();
     leaving.clear();
     show({ ...shown, lines: [] });
   };
@@ -428,7 +429,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (keys.length === 0) return;
     for (const key of keys) {
       storedAt.delete(key);
-      readBefore.delete(key);
+      replaced.delete(key);
       leaving.delete(key);
     }
     commit((before) => {
@@ -466,7 +467,7 @@ function createStore(login: string, issueKey: string): HeldStore {
   const readShows = (line: Line, edit: FrozenEdit, row: TreeRow): "over" | "stored" | "other" => {
     const held = lineOf(line.key)?.clashed;
     const holds = (words: LineWords) => rowHolds(row, words, held);
-    if (edit.over.some(holds)) return "over";
+    if ([...edit.over, ...(replaced.get(line.key) ?? [])].some(holds)) return "over";
     const base = line.stored?.revision;
     if (base !== undefined && (row.node.revision === base || isOlder(row, base))) return "over";
     return holds(edit) ? "stored" : "other";
@@ -509,7 +510,6 @@ function createStore(login: string, issueKey: string): HeldStore {
 
   const isMoved = (line: Line, edit: FrozenEdit): boolean => {
     if (line.stored === undefined || !isPosted(line.stored)) return false;
-    if (readBefore.get(line.key) === page()?.readAt) return false;
     const row = treeOf().rows.get(storedRowId(line.stored));
     return row !== undefined && readShows(line, edit, row) === "other";
   };
@@ -716,7 +716,8 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (creating || (line?.stored !== undefined && !isPosted(line.stored))) {
         retries.delete(key);
         if (!creating) tookAsStored(key);
-        waits.set(key, { again: askedAgain, readAt: page()?.readAt ?? 0 });
+        const madeAt = line?.stored?.revision;
+        waits.set(key, { again: askedAgain, madeAt, readAt: page()?.readAt ?? 0 });
         patch(key, (now) =>
           now.stored === undefined
             ? { failed: undefined }
@@ -735,8 +736,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     else {
       retries.delete(key);
       tookAsStored(key);
-      const sentAfter = (frozen as FrozenEdit).readAt;
-      if (sentAfter !== undefined) readBefore.set(key, sentAfter);
+      replaced.set(key, [...(replaced.get(key) ?? []), ...(frozen as FrozenEdit).over]);
       const revision = "made" in answer ? answer.made?.revision : undefined;
       patch(key, (now) => ({
         ...storedWith(now, frozen),
@@ -759,7 +759,7 @@ function createStore(login: string, issueKey: string): HeldStore {
   const remove = (key: string) => {
     clashOnLeave.delete(key);
     storedAt.delete(key);
-    readBefore.delete(key);
+    replaced.delete(key);
     leaving.delete(key);
     window.clearTimeout(pauses.get(key));
     window.clearTimeout(retries.get(key)?.timer);
@@ -805,9 +805,21 @@ function createStore(login: string, issueKey: string): HeldStore {
     );
   };
 
+  const isFromBefore = (key: string, madeAt: string | undefined): boolean => {
+    const stored = lineOf(key)?.stored;
+    if (madeAt === undefined || stored === undefined) return false;
+    const row = treeOf().rows.get(storedRowId(stored));
+    return row !== undefined && (row.node.revision === madeAt || isOlder(row, madeAt));
+  };
+
   const treeRead = (readAt: number) => {
     if (pages.size === 0 || ended) return;
     takeUpEarlier();
+    for (const [key, words] of replaced) {
+      const stored = lineOf(key)?.stored;
+      const row = stored === undefined ? undefined : treeOf().rows.get(storedRowId(stored));
+      if (row !== undefined && !words.some((each) => rowHolds(row, each))) replaced.delete(key);
+    }
     for (const [key, liveThen] of leaving) {
       const line = lineOf(key);
       if (line !== undefined && unread(line)) continue;
@@ -837,7 +849,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (retry.freshAt !== undefined && readAt >= retry.freshAt) endIfStored(key);
     }
     for (const [key, wait] of waits) {
-      if (wait.readAt === readAt) continue;
+      if (wait.readAt === readAt || isFromBefore(key, wait.madeAt)) continue;
       waits.delete(key);
       const line = lineOf(key);
       if (line?.stored !== undefined) {

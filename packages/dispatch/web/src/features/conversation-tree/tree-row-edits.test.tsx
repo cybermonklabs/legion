@@ -1116,10 +1116,11 @@ for (const { kind, row: id } of EDITS) {
 }
 
 for (const { kind, row: id } of EDITS) {
-  test(`signing out asks about words of a saved ${kind} that are not saved: while the field is open, after a save without an answer and after a refusal, and not once they are saved`, () =>
+  test(`signing out asks about words of a saved ${kind} that are not saved: while the field is open, after a save without an answer and after a refusal, and not while their save is on its way or once they are saved`, () =>
     withServer(async (server) => {
       const asked = [{ key: expect.any(String), label: `Words in the conversation of ${KEY}` }];
-      server.reply = () => new Promise(() => undefined);
+      const held = Promise.withResolvers<never>();
+      server.reply = () => held.promise;
       const tree = await openTree();
       expect(unsentLines(READER.id)).toEqual([]);
       const field = await editRow(tree, id);
@@ -1129,6 +1130,8 @@ for (const { kind, row: id } of EDITS) {
       expect(unsentLines("bob"), "another person").toEqual([]);
       await tree.user.keyboard("{Escape}");
       await waitFor(() => expect(server.sent).toHaveLength(1));
+      expect(unsentLines(READER.id), "the save is on its way").toEqual([]);
+      await act(async () => held.reject(new SendStoppedError()));
       expect(unsentLines(READER.id), "without an answer").toEqual(asked);
 
       leavePage(tree);

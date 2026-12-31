@@ -36,8 +36,15 @@ export function keepEarlierEdit(login: string, issueKey: string, line: Line): bo
 
 const trimmed = (words: string | undefined) => (words ?? "").trim();
 
-function holdsUnsaved({ negative, savedNegative, savedText, text }: Line): boolean {
-  if (trimmed(text) === "" && trimmed(negative) === "") return false;
+function isOnItsWay({ create, edit, failed, negative, stored, text }: Line): boolean {
+  const out = stored === undefined ? create : edit;
+  if (failed !== undefined || out === undefined) return false;
+  return trimmed(text) === trimmed(out.text) && trimmed(negative) === trimmed(out.negative);
+}
+
+function holdsUnsaved(line: Line): boolean {
+  const { negative, savedNegative, savedText, text } = line;
+  if ((trimmed(text) === "" && trimmed(negative) === "") || isOnItsWay(line)) return false;
   return trimmed(text) !== trimmed(savedText) || trimmed(negative) !== trimmed(savedNegative);
 }
 

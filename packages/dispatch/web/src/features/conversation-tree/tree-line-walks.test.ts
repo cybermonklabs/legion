@@ -159,7 +159,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
   const due = new Set<Field>();
   let clashWhileOpen = false;
   let openedOn: string | undefined;
-  let beforeTheirs: AssembledTree | undefined;
+  let beforeChange: AssembledTree | undefined;
   const othersWords = new Set<string>();
 
   const addRow = (text: string, negative: string): Row => {
@@ -283,6 +283,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       if (landed.whole.has(asSent({ negative, text: text ?? "" }))) {
         faults.push("the same words were written as a second row");
       }
+      beforeChange = tree();
       return land(key, addRow(text ?? "", negative ?? ""));
     }
     const row = rowOf(lineNow()?.stored) ?? rows[0];
@@ -295,6 +296,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       return { error: new ApiError(409, changed) };
     }
     const isUnread = !isNode && drawn !== row.text;
+    beforeChange = tree();
     for (const [field, words] of [
       ["negative", negative],
       ["text", text],
@@ -342,10 +344,6 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       if (isAnswered) unanswered[field].delete(words);
       else unanswered[field].add(words);
     }
-    const isStored =
-      !("error" in outcome) ||
-      (outcome.error instanceof ApiError && outcome.error.code === "KEY_COMMITTED");
-    if (!isNode && isStored) beforeTheirs = undefined;
     if (!("error" in outcome)) refused = undefined;
     else if (outcome.error instanceof ApiError && outcome.error.code !== "KEY_COMMITTED") {
       const line = lineNow();
@@ -371,7 +369,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
   };
 
   const readTree = (current = tree()) => {
-    beforeTheirs = undefined;
+    beforeChange = undefined;
     readAt += 1;
     page.current = { ...page.current, readAt, treeNow: { current } };
   };
@@ -434,7 +432,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     others: () => {
       const row = rowOf(lineNow()?.stored);
       if (row === undefined) return;
-      beforeTheirs = tree();
+      beforeChange = tree();
       row.revision += 1;
       const field = kind === "check" && row.revision % 2 === 0 ? "negative" : "text";
       if (!isNode && row.text === `Other ${row.revision}`) return;
@@ -453,8 +451,8 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       store.treeRead(readAt);
     },
     readLate: () => {
-      if (beforeTheirs === undefined) return;
-      readTree(beforeTheirs);
+      if (beforeChange === undefined) return;
+      readTree(beforeChange);
       store.treeRead(readAt);
     },
     remount: () => {
@@ -1454,6 +1452,51 @@ const CASES: readonly {
       "type:T1 ",
     ],
     what: "an edit whose answer was lost stays held when the person empties the row back to its saved words, so a read that shows it stored is not taken for somebody else's change",
+  },
+  {
+    kind: "post",
+    row: { text: "T2" },
+    sent: [
+      { after: "dispatch://requirement/r", body: "T0", under: "dispatch://requirement/r" },
+      { body: "T1" },
+      { body: "T2" },
+    ],
+    start: "new",
+    steps: [
+      "type:T0",
+      "leave",
+      "reopen",
+      "type:T1",
+      "answer",
+      "read",
+      "type:T2",
+      "answer",
+      "readLate",
+      "leave",
+      "read",
+      "answer",
+    ],
+    what: "words typed on in a new post while its saves are answered all go out: a read from before the last save that comes after it is not taken for somebody else's change",
+  },
+  {
+    kind: "requirement",
+    row: { text: "T1" },
+    sent: [
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T2" }] },
+      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T1" }] },
+    ],
+    steps: [
+      "type:T2",
+      "leave",
+      "reopen",
+      "type:T1",
+      "leave",
+      "forget",
+      "readLate",
+      "read",
+      "answer",
+    ],
+    what: "a second edit of a requirement whose first one had landed waits past a read from before it and goes out at the revision of the first",
   },
 ];
 
