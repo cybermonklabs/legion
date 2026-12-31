@@ -127,7 +127,13 @@ func (w *workflowRuntime) recoverProjectTaskLocator(ctx context.Context, launch 
 	if held.Locator != nil {
 		return w.bootStore.BindTaskProcess(ctx, launch, held.Generation)
 	}
-	if !held.UnfinishedLaunch() && held.State != supervise.StateFailed {
+	clearLaunch := func(ctx context.Context, _ claim.Token, generation uint64) error {
+		return w.bootStore.ClearUnstartedTaskProcess(ctx, launch, generation)
+	}
+	if settled, err := machine.SettleCutStart(ctx, launch.ProcessGeneration, clearLaunch); settled || err != nil {
+		return err
+	}
+	if !held.UnfinishedLaunch() && held.State != supervise.StateFailed && !taskProcessSearchOwed(held, []store.SavedTaskLaunch{launch}) {
 		return fmt.Errorf("claim %s has no exact process evidence for launch %d", launch.Claim, launch.Launch)
 	}
 	s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
@@ -187,6 +193,7 @@ func (w *workflowRuntime) resumeProjectTaskReleases(ctx context.Context, client 
 }
 
 func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, issue string, tokens []claim.Token, reason string) (map[claim.Token]string, error) {
+	r.cutStartsShort(run, tokens, reason)
 	var pending map[claim.Token]string
 	err := r.inTaskIssueOrder(ctx, issue, func(ctx context.Context) error {
 		closed, err := r.closeIssueTasks(ctx, run, issue)
@@ -201,6 +208,30 @@ func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, issue
 		return r.openIssueTasks(ctx, closed)
 	})
 	return pending, err
+}
+
+func (r *projectReleaser) cutStartsShort(run *releaseRun, tokens []claim.Token, reason string) {
+	for _, c := range run.stop {
+		if !slices.Contains(tokens, c.Token) {
+			continue
+		}
+		m, ok := r.machines.Machine(c.Token)
+		if !ok {
+			continue
+		}
+		attempt, cut := m.CutStartShort(c.Generation, reason)
+		if !cut {
+			continue
+		}
+		run.mu.Lock()
+		if run.cutStarts == nil {
+			run.cutStarts = map[claim.Token]string{}
+		}
+		run.cutStarts[c.Token] = attempt
+		run.mu.Unlock()
+		r.log.Info("project release: cut short the start in flight of a claim it stops, so the issue's task order reaches its stop",
+			"release", run.id, "claim", c.Token, "generation", c.Generation, "reason", reason)
+	}
 }
 
 func (r *projectReleaser) settleHeldTaskReleases(ctx context.Context, run *releaseRun, pending map[claim.Token]string) {
@@ -269,7 +300,11 @@ func (r *projectReleaser) endClaims(ctx context.Context, run *releaseRun, tokens
 			refused.set(token, releaseNoMachine)
 			continue
 		}
-		go r.endClaim(pg.Worker(ctx, pg.ClassSupervise), m, token, request, refused)
+		each := request
+		run.mu.Lock()
+		each.StartAttempt = run.cutStarts[token]
+		run.mu.Unlock()
+		go r.endClaim(pg.Worker(ctx, pg.ClassSupervise), m, token, each, refused)
 	}
 	return refused
 }
@@ -473,6 +508,7 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		return leaves, nil
 	}
 	slices.Sort(keys)
+	acceptanceArchitects := map[claim.Token]record.Issue{}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issues, err := record.ReadIssuesAndTreeRoots(ctx, tx, r.records, r.dispatchProject, keys)
 		if err != nil {
@@ -500,6 +536,9 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 					return err
 				}
 				leaves[c.Token] = left
+				if !left && record.HeldAcceptanceArchitect(issue, c.Role) {
+					acceptanceArchitects[c.Token] = issue
+				}
 			default:
 				start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, c.Token, c.Role, r.now())
 				if err != nil {
@@ -511,6 +550,13 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read which claims the project release stopped the next boot leaves stopped: %w", err)
+	}
+	for token, issue := range acceptanceArchitects {
+		active, err := acceptanceArchitectInWorkflow(ctx, r.dispatch, issue)
+		if err != nil {
+			return nil, err
+		}
+		leaves[token] = !active
 	}
 	return leaves, nil
 }

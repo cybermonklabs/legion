@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "drop_legacy": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "drop_received": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "drop_sent": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "held": {
+      "type": "integer"
+    },
+    "hold": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "owner_closed": {
+      "type": "boolean"
+    },
+    "reread_off": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "held"
+  ],
+  "type": "object"
+}

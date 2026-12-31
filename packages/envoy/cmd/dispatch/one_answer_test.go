@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,8 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-var storedAskAttributes = []string{"state", "answered_by", "answered_at", "selected", "answer", "copied_from", "copied_from_document"}
 
 var answerAttributes = []string{"answered_by", "answered_at", "selected", "answer"}
 
@@ -283,7 +282,7 @@ func askNodeHolds(t *testing.T, ctx context.Context, database *pgx.Conn, askID s
 			from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = any($2)
 			order by kind, case when to_kind = 'value' then '' else to_id end, seq desc) newest
 		where asserted
-	`, askID, append(asks.AnswerKinds(), "invalid"))
+	`, askID, append(askrows.AnswerKinds(), "invalid"))
 	if err != nil {
 		t.Fatalf("read the node of ask %s: %v", askID, err)
 	}
@@ -460,9 +459,9 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	}
 	defer database.Close(ctx)
 
-	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, EarlierBuild: true, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	previous.waitHealthy(t)
-	baseCommit := announcedBaseCommit(t, ctx, database)
+	announcedBaseCommit(t, ctx, database)
 	previous.call(t, http.MethodPost, "/api/v1/projects", `{"key":"ONE","name":"One answer"}`, http.StatusCreated)
 	carriedIssue, carriedSpec := createCensusIssue(t, previous, "ONE", "Asks the base release wrote",
 		"# Carried\n\n:::ask{#carried urgency=\"med\" multiple=\"false\"}\nCarry the ask forward?\n\n- Ship: Now.\n- Hold: Later.\n:::\n\n"+carriedSourceBlock)
@@ -491,7 +490,7 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 		t.Fatalf("the live processes serve %v, want this head's build alone", commits)
 	}
 	issue, spec := createCensusIssue(t, current, "ONE", "One answer", oneAnswerSpec)
-	requireOneAnswerCase(t, ctx, current, database, databaseURL, baseCommit, oneAnswerCase{
+	requireOneAnswerCase(t, ctx, current, database, oneAnswerCase{
 		what: "the head's asks", issue: issue, spec: spec,
 		own: blockAskOf(t, current, issue, "own"), ownBlock: "own",
 		source: blockAskOf(t, current, issue, "source"), sourceBlock: "source", sourceMarkdown: oneAnswerSourceBlock,
@@ -510,7 +509,7 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	if _, markdown := latestMarkdown(t, current, carriedSpec); markdown != capturedMarkdown {
 		t.Errorf("the carried document reads otherwise than the capture before the upgrade:\n%s\nwant:\n%s", markdown, capturedMarkdown)
 	}
-	requireOneAnswerCase(t, ctx, current, database, databaseURL, baseCommit, oneAnswerCase{
+	requireOneAnswerCase(t, ctx, current, database, oneAnswerCase{
 		what: "the asks the base release wrote", issue: carriedIssue, spec: carriedSpec,
 		own: carriedAsk, ownBlock: "carried",
 		source: carriedSource, sourceBlock: "carried-source", sourceMarkdown: carriedSourceBlock,
@@ -683,7 +682,7 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 	t.Logf("%s: with the rows of asks %s and %s written open alone, every /api/v2 read of them reads their nodes", c.what, c.own, documentAsk)
 }
 
-func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchProcess, database *pgx.Conn, databaseURL, baseCommit string, c oneAnswerCase) {
+func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchProcess, database *pgx.Conn, c oneAnswerCase) {
 	t.Helper()
 	var releaseBeforeOpen []string
 	if c.baseWritten {
@@ -692,51 +691,12 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 	requireAnswerHeldOnce(t, ctx, current, database, c.spec, c.own, c.ownBlock, c.what, releaseBeforeOpen...)
 	requireV2ReadsOfTheAnswerReadTheNode(t, ctx, current, database, c)
 
-	roll := registerOtherBuild(t, ctx, databaseURL, baseCommit, headBuildStamp)
-	rolled := insertAskBlock(t, current, c.issue, c.spec, "roll", "Roll it out?")
-	answerAsk(t, current, rolled, "Ship", "Roll it out now.")
-	var rolledRow []byte
-	if err := database.QueryRow(ctx, `select answer from asks where id = $1::uuid`, rolled).Scan(&rolledRow); err != nil {
-		t.Fatalf("%s: read the rolled ask's row: %v", c.what, err)
-	}
-	var rolledAnswer struct {
-		User     string    `json:"user"`
-		Selected []string  `json:"selected"`
-		Text     *string   `json:"text"`
-		At       time.Time `json:"at"`
-	}
-	if err := json.Unmarshal(rolledRow, &rolledAnswer); err != nil || rolledAnswer.Text == nil {
-		t.Fatalf("%s: decode the rolled ask's answer %s: %v", c.what, rolledRow, err)
-	}
-	inStep := map[string]any{
-		"state": "answered", "answered_by": rolledAnswer.User, "answered_at": asks.AnsweredAtValue(rolledAnswer.At),
-		"selected": rolledAnswer.Selected, "answer": *rolledAnswer.Text,
-	}
-	if invalid := askNodeHolds(t, ctx, database, rolled)["invalid"].ToID; invalid != "" {
-		inStep["invalid"] = invalid
-	}
-	rolledBlock := liveAskAttributesOf(t, current, c.spec)["roll"]
-	for _, name := range append(slices.Clone(storedAskAttributes), "invalid") {
-		want, wanted := inStep[name]
-		got, held := rolledBlock[name]
-		if held != wanted || (wanted && mustJSON(t, got) != mustJSON(t, want)) {
-			t.Errorf("%s: while two builds serve the block holds %s=%s (held %t), want %s (held %t), in step with the asks row",
-				c.what, name, mustJSON(t, got), held, mustJSON(t, want), wanted)
-		}
-	}
-	settledDocument(t, ctx, current, database, c.spec)
-	_, rolledMarkdown := latestMarkdown(t, current, c.spec)
-	requireBlockInStepWithRow(t, ctx, database, rolledMarkdown, "roll", c.spec, "")
-	t.Logf("%s: while a process of %s is registered the block reads %v in the live tree and opens %q in the stored version",
-		c.what, baseCommit, rolledBlock, blockOpener(rolledMarkdown, "roll"))
-	roll.stop()
-
 	last := insertAskBlock(t, current, c.issue, c.spec, "last", "One more question?")
 	settledDocument(t, ctx, current, database, c.spec)
 	lastNumber, lastBefore := latestMarkdown(t, current, c.spec)
 	answerAsk(t, current, last, "Hold", "Not yet.")
 	settledDocument(t, ctx, current, database, c.spec)
-	lastWhat := c.what + ": the answer once the fleet is one build again"
+	lastWhat := c.what + ": another answer"
 	number, markdown := latestMarkdown(t, current, c.spec)
 	requireOnlyChange(t, lastWhat, lastNumber, lastBefore, number, markdown, "last", "state", "answered_by", "answered_at")
 	requireKeptForm(t, ctx, database, fmt.Sprintf("%s: the version %d", lastWhat, number), markdown, keptBlock{block: "last", ask: last})

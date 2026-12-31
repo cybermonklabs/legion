@@ -27,15 +27,13 @@ type stepData struct {
 }
 
 func runTables(args []string) error {
-	fs := flag.NewFlagSet("tables", flag.ExitOnError)
+	fs := newCommandFlagSet("tables", flag.ExitOnError)
 	out := fs.String("out", "", "TABLES.md path (default: <dir>/TABLES.md for one step directory, ./TABLES.md for several)")
 	bin := fs.String("bin", filepath.Join(loadtestRoot(), "bin", "envoy-dispatch"), "Dispatch binary the profiles came from (omitted when absent)")
 	tops := fs.Bool("tops", true, "write each step directory's pprof tops and goroutines.summary.txt")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen tables [-out TABLES.md] [-bin envoy-dispatch] [-tops=false] <step dir>...")
-		fs.PrintDefaults()
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
 	}
-	_ = fs.Parse(args)
 	dirs := fs.Args()
 	if len(dirs) == 0 {
 		fs.Usage()
@@ -73,8 +71,6 @@ func runTables(args []string) error {
 	return nil
 }
 
-// readStep reads a summary.json that holds the retired commit_order_lock all the same: it warns,
-// naming advisory_locks, with would_refuse=true.
 func readStep(dir string) (stepData, error) {
 	st := stepData{name: filepath.Base(filepath.Clean(dir))}
 	path := filepath.Join(dir, "summary.json")
@@ -895,7 +891,7 @@ func roomsTable(md *markdown, steps []stepData) {
 
 func routesTable(md *markdown, steps []stepData) {
 	md.line("\n## Requests by route\n")
-	md.line("p50 / p99 ms (failures, non-2xx or transport, / count; then the refusals among the failures, by code, when there were any).\n")
+	md.line("p50 / p99 ms (failures / count; then the refusals among the failures, by code, when there were any). A failure is a status outside 2xx, a transport error or an issue-list form's body that ended early; a tolerated answer, such as a 304 to a conditional read, is none.\n")
 	cells := []string{"route"}
 	routes := map[string]bool{}
 	for _, s := range steps {
@@ -1090,7 +1086,7 @@ func scaled(st stat, d float64) stat {
 
 func reconnectsTable(md *markdown, steps []stepData) {
 	md.line("\n## Live reconnects\n")
-	md.line("The reconnects of the resuming dashboard live sockets (-live-resume) whose dial started in the window, by the resume they subscribed with: all, last_id (the last event id received), stale (the event %d rows below the newest, at the restart), no_id (none). Replayed: the frames at or below the event log's max(id) read just before the dial. A reconnect whose events_start says `replay_complete: false` refetches the dashboard's routes once.\n", staleBacklog)
+	md.line("The reconnects of the resuming dashboard live sockets (-live-resume) whose dial started in the window, by the resume they subscribed with: all, last_id (the last event id received), stale (the event %d rows below the newest, at the restart), no_id (none). Replayed: the frames at or below the event log's max(id) read just before the dial. A reconnect whose events_start says `replay_complete: false` refetches eligible unconditional dashboard routes once when the mix has them.\n", staleBacklog)
 	cells := []string{"step", "kind", "reconnects (complete)", "after restart", "failed attempts", "gap s p50 / max",
 		"events_start ms p50 / max", "replayed frames per reconnect p50 / max", "replayed KiB per reconnect p50 / max",
 		"replayed KiB total", "replay ms p50 / max", "refetches", "refetch requests (failures)", "refetch KiB", "refetch ms p50 / p99"}
@@ -1190,7 +1186,7 @@ func replayTable(md *markdown, steps []stepData) {
 		return
 	}
 	md.line("\n## Replay\n")
-	md.line("F is the rate factor, rho the read actions per write, U the share of diff versions re-sent as uploads. Cores at full rate are Dispatch's CPU-seconds over the window divided by the window and by F; idle-corrected takes Dispatch's cores over the 30 s before the window off first. Substitutes are anchored quotes / version contents the client could not take from the log.\n")
+	md.line("F is the configured probability of selecting each whole issue; a replay key file further restricts the selection. Rho is the read actions per write. U is the configured probability of sending each named version event with a diff as a whole-document upload. F and U are configured probabilities, not observed shares. Cores at full rate are Dispatch's CPU-seconds over the window divided by the window and by F; with a key filter this extrapolates only the restricted workload. Idle-corrected takes Dispatch's cores over the 30 s before the window off first. Substitutes are anchored quotes / version contents the client could not take from the log.\n")
 	md.header("step", "F", "rho", "U", "window s", "Dispatch CPU s", "cores at full rate", "idle-corrected", "saturated",
 		"writes sent / planned", "failures", "substitutes quote / edit")
 	opt := func(p *float64, d int) string {
@@ -1286,7 +1282,7 @@ func goroutineSummary(step, dump string) string {
 			acq[head(mine, 0, 4)]++
 		case strings.Contains(joined, "events.(*Broker).Append"):
 			lock["["+state+"] "+head(mine, 1, 4)]++
-		case strings.Contains(joined, "api.") || strings.Contains(joined, "docs."):
+		case strings.Contains(joined, "api.") || strings.Contains(joined, "api/") || strings.Contains(joined, "docs."):
 			first := ""
 			if len(frames) > 0 {
 				first = frames[0]
@@ -1322,7 +1318,7 @@ func goroutineSummary(step, dump string) string {
 		}
 	}
 	section("waiting for a shared-pool connection (puddle Acquire)", acq, 15)
-	section("in events.(*Broker).Append (waiting for or holding an event owner's lock)", lock, 8)
+	section("in events.(*Broker).Append", lock, 8)
 	b.WriteString("\n## other request/document goroutines (top)\n")
 	section("", other, 15)
 	return b.String()

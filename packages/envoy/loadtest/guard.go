@@ -24,7 +24,7 @@ import (
 	"unicode"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
+	"github.com/sjawhar/envoy/listenerclient"
 )
 
 type stackFile struct {
@@ -96,8 +96,6 @@ func loadStack(path string) (*stackFile, error) {
 	return &st, nil
 }
 
-// warnRetiredStackKeys warns of ports.metrics, which a stack.json from before still records, naming
-// ports.dispatch, with would_refuse=true; loadStack reads the file all the same.
 func warnRetiredStackKeys(path string, st *stackFile) {
 	if st == nil || len(st.Ports.Metrics) == 0 {
 		return
@@ -132,20 +130,20 @@ type endpointFlags struct {
 
 func (f *endpointFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.stack, "stack", "", "stack.json path (default $LOADTEST_ROOT/stack.json)")
-	fs.StringVar(&f.url, "url", "", "Dispatch base URL (default: the stack's)")
-	fs.StringVar(&f.listener, "listener", "", "listener base URL (default: the stack's)")
-	fs.StringVar(&f.nats, "nats", "", "NATS URL (default: the stack's)")
-	fs.StringVar(&f.natsMon, "nats-mon", "", "NATS monitoring URL (default: the stack's)")
-	fs.StringVar(&f.pprof, "pprof", "", "Dispatch pprof base URL (default: the stack's)")
+	fs.StringVar(&f.url, "url", "", "Dispatch base URL (default: the stack's; required with -allow-foreign)")
+	fs.StringVar(&f.listener, "listener", "", "listener base URL (default: the stack's; required with -allow-foreign)")
+	fs.StringVar(&f.nats, "nats", "", "NATS URL (default: the stack's; required with -allow-foreign)")
+	fs.StringVar(&f.natsMon, "nats-mon", "", "NATS monitoring URL (default: the stack's; required with -allow-foreign)")
+	fs.StringVar(&f.pprof, "pprof", "", "Dispatch pprof base URL (default: the stack's; required with -allow-foreign)")
 	fs.StringVar(&f.metrics, "metrics", "", "Dispatch base URL that serves /metrics (default: the stack's Dispatch API; optional with -allow-foreign)")
-	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the dispatch database, with no password in it (default: the stack's)")
+	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the dispatch database, with no password in it (default: the stack's; required with -allow-foreign, or -pg-file)")
 	fs.StringVar(&f.pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
-	fs.StringVar(&f.tokenFile, "token-file", "", "file holding the Dispatch agent bearer (default: the stack's)")
-	fs.StringVar(&f.listenerTokenFile, "listener-token-file", "", "file holding the listener bearer (default: the stack's)")
+	fs.StringVar(&f.tokenFile, "token-file", "", "file holding the Dispatch agent bearer (default: the stack's; required with -allow-foreign)")
+	fs.StringVar(&f.listenerTokenFile, "listener-token-file", "", "file holding the listener bearer (default: the stack's; required with -allow-foreign)")
 	f.tokenGiven.register(fs, "token", "-token-file")
 	f.listenerTokenGiven.register(fs, "listener-token", "-listener-token-file")
 	fs.StringVar(&f.natsServerName, "nats-server-name", "", "with -allow-foreign: the NATS server_name to expect (empty skips the check)")
-	fs.BoolVar(&f.allowForeign, "allow-foreign", false, "allow endpoint flags that differ from stack.json (another stack, such as a cluster copy)")
+	fs.BoolVar(&f.allowForeign, "allow-foreign", false, "target another stack, such as a cluster copy: nothing then comes from stack.json, and each endpoint and token flag but -metrics is required")
 }
 
 type removedFlag struct {
@@ -208,7 +206,7 @@ type commandLineForm interface {
 }
 
 func parseArgs(fs *flag.FlagSet, args []string) error {
-	if err := fs.Parse(args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	var refused error
@@ -479,8 +477,6 @@ func (f endpointFlags) resolve() (endpoints, error) {
 	return e, err
 }
 
-// resolveEndpoints defaults -metrics, the base URL of the sampler's 5 s /metrics scrape, to the
-// stack's Dispatch API: the stack has no metrics port.
 func resolveEndpoints(f endpointFlags, st *stackFile) (endpoints, error) {
 	if st == nil && !f.allowForeign {
 		return endpoints{}, fmt.Errorf("no stack.json, and -allow-foreign is not set")
@@ -570,21 +566,24 @@ func checkStack(ctx context.Context, e endpoints) error {
 	if status != http.StatusOK {
 		return fmt.Errorf("guard: dispatch check failed: GET %s/api/v1/projects with the stack's agent token answered %d %s", redactURL(e.dispatch), status, trunc(body))
 	}
-	status, body, err = (&listenerclient.Client{URL: e.listener, Token: e.listenerToken, HTTP: client}).Sessions(ctx)
+	listener := newListenerClient(e.listener, e.listenerToken, client)
+	_, err = listener.Call(ctx, http.MethodGet, listenerSessionsRoute, nil, nil)
+	var refusal *listenerclient.Refusal
+	if errors.As(err, &refusal) {
+		return fmt.Errorf("guard: listener check failed: GET %s%s with the stack's listener token answered %d %s", redactURL(e.listener), listenerSessionsRoute, refusal.Status, trunc(refusal.Body))
+	}
 	if err != nil {
 		return fmt.Errorf("guard: listener check failed: %w", err)
-	}
-	if status != http.StatusOK {
-		return fmt.Errorf("guard: listener check failed: GET %s%s with the stack's listener token answered %d %s", redactURL(e.listener), listenerclient.SessionsRoute, status, trunc(body))
 	}
 	other := make([]byte, 16)
 	_, _ = rand.Read(other)
-	status, _, err = (&listenerclient.Client{URL: e.listener, Token: hex.EncodeToString(other), HTTP: client}).Sessions(ctx)
-	if err != nil {
-		return fmt.Errorf("guard: listener check failed: %w", err)
+	listener.Token = hex.EncodeToString(other)
+	status, err = listener.Call(ctx, http.MethodGet, listenerSessionsRoute, nil, nil)
+	if err == nil {
+		return fmt.Errorf("guard: listener check failed: %s%s answers %d to a token that is not the stack's, so it does not hold the stack's token", redactURL(e.listener), listenerSessionsRoute, status)
 	}
-	if status/100 == 2 {
-		return fmt.Errorf("guard: listener check failed: %s%s answers %d to a token that is not the stack's, so it does not hold the stack's token", redactURL(e.listener), listenerclient.SessionsRoute, status)
+	if !errors.As(err, &refusal) {
+		return fmt.Errorf("guard: listener check failed: %w", err)
 	}
 	return nil
 }

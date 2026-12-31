@@ -20,6 +20,8 @@ export interface WriteRoute {
   readonly method: DispatchApiMethod;
   readonly pattern: string;
   readonly commands: readonly string[];
+  readonly showAllProxyCommands?: true;
+  readonly fieldsNoCommandWrites?: readonly string[];
 }
 
 const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
@@ -93,6 +95,12 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/findings", commands: ["finding"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/risks", commands: ["risk"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/constraints", commands: ["constraint"] },
+  {
+    method: "POST",
+    pattern: "/api/v2/issues/{key}/node-operations",
+    commands: ["requirement", "check"],
+    showAllProxyCommands: true,
+  },
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/pointers", commands: ["pointer"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/state", commands: ["state"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/nodes/{id}/settle", commands: ["settle"] },
@@ -128,19 +136,41 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   },
 ];
 
+const READ_ONLY_PROJECT_FIELDS = Object.values(DISPATCH_SETTINGS).flatMap((entry) =>
+  entry.shape === "readonly" && "projectField" in entry ? [entry.projectField] : []
+);
+
 const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTINGS).flatMap(
   (entry) => {
     if (entry.shape === "readonly") return [];
-    const pattern = `/api/v1${entry.write}`;
     return dispatchSettingWriteMethods(entry).map((method) => ({
       method,
-      pattern,
+      pattern: entry.write,
       commands: ["config"],
+      ...("projectField" in entry ? { fieldsNoCommandWrites: READ_ONLY_PROJECT_FIELDS } : {}),
     }));
   }
 );
 
-export const WRITE_ROUTES: readonly WriteRoute[] = [...SETTING_WRITE_ROUTES, ...NAMED_WRITE_ROUTES];
+const V1_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
+  [
+    ["/api/v1/projects/{key}/default-assignee", ["PUT"]],
+    ["/api/v1/projects/{key}/default-repository", ["PUT"]],
+    ["/api/v1/projects/{key}/proven-sessions", ["PUT", "DELETE"]],
+    ["/api/v1/projects/{key}/legion/daemon", ["PUT", "DELETE"]],
+    ["/api/v1/projects/{key}/architecture-sources/{owner}/{repo}", ["PUT", "DELETE"]],
+    ["/api/v1/settings/new-issue", ["PUT", "DELETE"]],
+    ["/api/v1/settings/delivery", ["PUT"]],
+  ] as const
+).flatMap(([pattern, methods]) =>
+  methods.map((method) => ({ method, pattern, commands: ["config"] }))
+);
+
+export const WRITE_ROUTES: readonly WriteRoute[] = [
+  ...SETTING_WRITE_ROUTES,
+  ...V1_SETTING_WRITE_ROUTES,
+  ...NAMED_WRITE_ROUTES,
+];
 
 const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({ row, segments: row.pattern.split("/") }));
 

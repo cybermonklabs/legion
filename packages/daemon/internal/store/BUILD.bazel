@@ -41,13 +41,15 @@ go_library(
         "role_epochs.go",
         "role_holders.go",
         "scoped.go",
+        "selected_claims.go",
         "start_queued.go",
-        "state_events.go",
         "store.go",
         "task_custody.go",
+        "task_retry.go",
         "task_wait.go",
         "task_workflow_import.go",
         "task_workflow_prepared_basis.go",
+        "taskway.go",
         "tree_lifecycle.go",
         "update_asks.go",
         "volume_notices.go",
@@ -67,7 +69,7 @@ go_library(
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/runtime",
-        "//packages/daemon/internal/stateevent",
+        "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/noticelog",
         "//packages/daemon/internal/store/storetext",
@@ -95,7 +97,6 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/store/store_test.tsv",
     data = glob(["*_way_back.sql"]) + [
         "obsolete_holds_precheck.sql",
-        "//:docs/rollbacks/20261130141605_deployment_roles.md",
         "@daemon_migrations_base//:base",
     ] + glob(["testdata/**"]),  # keep
     embed = [":store"],
@@ -108,6 +109,7 @@ go_test(
         "resources:memory:1000",
         "x86_64",
     ],  # keep
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
@@ -121,6 +123,7 @@ go_test(
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/fake",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store/migrations",

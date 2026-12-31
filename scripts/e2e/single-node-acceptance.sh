@@ -953,9 +953,9 @@ relay_control_settled() {
 
 run_relay_control() {
   local log="$evidence/relay.jsonl"
-  "$bun_bin" "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix legion/ \
+  (exec "$bun_bin" "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix legion/ \
     --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" \
-    --log "$log" --probe-pull "$probe_pull" --probe-sha "$probe_sha"
+    --log "$log" --probe-pull "$probe_pull" --probe-sha "$probe_sha")
   jq -se --arg sha "$probe_sha" '
     [.[] | select(.status == 200 and .sha == $sha and
       (.delivered == "check_run" or .delivered == "check_suite" or .delivered == "workflow_run"))] |
@@ -1013,7 +1013,7 @@ fi
 write_role_apps
 bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
 if [ ! -r "$root/packages/dispatch/node_modules/@legion/contracts/package.json" ]; then
-  (cd "$root" && "$bun_bin" install --frozen-lockfile --ignore-scripts) >"$evidence/logs/driver-dependencies.log" 2>&1 ||
+  (cd "$root" && exec "$bun_bin" install --frozen-lockfile --ignore-scripts) >"$evidence/logs/driver-dependencies.log" 2>&1 ||
     fail "could not install the driver's Bun dependencies; see logs/driver-dependencies.log"
 fi
 if [ "$scenario" != relay-control ]; then
@@ -1096,7 +1096,7 @@ if [ "$scenario" = relay-control ]; then
   exit 0
 fi
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
-dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
+dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
 
 [ -d "$source_root/node_modules" ] || (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
 pin=$(<"$source_root/.omp-pin")

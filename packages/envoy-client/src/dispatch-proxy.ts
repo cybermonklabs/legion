@@ -12,6 +12,7 @@ import {
   API_ROUTE_PATTERN,
   DISPATCH_API_METHODS,
   isSessionMoveAPIPath,
+  isSessionMoveRoute,
 } from "@legion/contracts/dispatch-tools";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { brokerTokenFor } from "./broker-credential";
@@ -291,7 +292,7 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
   if (method === "GET") {
     return sendsTo(path)
       ? undefined
-      : `${SENDS} ${quoted} is neither under /api/ nor exactly /metrics. Read a route of /api/v1 with dispatch api --path <path>.`;
+      : `${SENDS} ${quoted} is neither under /api/ nor exactly /metrics. Read a route of /api/v1 or /api/v2 with dispatch api --path <path>.`;
   }
   if (method === "POST" && COMMENT_PATH.test(path)) {
     return (key ?? "").trim() !== ""
@@ -301,13 +302,21 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
   if ((DISPATCH_API_METHODS as readonly string[]).includes(method)) {
     const row = writeRoute(method, path);
     if (row !== undefined) {
-      return `${SENDS} ${method} ${quoted} is another write. Send it with dispatch ${row.commands[0]}.`;
+      const choices = row.showAllProxyCommands ? row.commands : row.commands.slice(0, 1);
+      const commands = choices.map((command) => `dispatch ${command}`).join(" or ");
+      const unwritten = row.fieldsNoCommandWrites ?? [];
+      const except =
+        unwritten.length === 0 ? "" : `, which does not write ${unwritten.join(" or ")}`;
+      return `${SENDS} ${method} ${quoted} is another write. Send it with ${commands}${except}.`;
     }
     if (method === "POST" && isSessionMoveAPIPath(path)) {
       return `${SENDS} Send this session move directly with dispatch api --method POST --path ${path} --body-file -.`;
     }
-    if (!API_ROUTE_PATTERN.test(path)) {
-      return `${SENDS} ${method} ${quoted} is another write, outside /api/v1, and no dispatch command sends it.`;
+    if (!API_ROUTE_PATTERN.test(path) || isSessionMoveRoute(path)) {
+      return `${SENDS} ${method} ${quoted} is another write, and no dispatch command sends it.`;
+    }
+    if (path.startsWith("/api/v2")) {
+      return `${SENDS} ${method} ${quoted} is another write. Send it with its own dispatch command, if dispatch --help lists one, or with dispatch api --method ${method} --path <path>, which sends no Idempotency-Key.`;
     }
     return `${SENDS} ${method} ${quoted} is another write, and no named dispatch command sends it. Send it with dispatch api --method ${method} --path <path>.`;
   }
@@ -451,6 +460,7 @@ async function serve(
       headers: { ...headers, ...presented },
       ...(body === undefined ? {} : { body }),
       redirect: "manual",
+      keepalive: false,
       decompress: false,
       signal: upstream.signal,
     });

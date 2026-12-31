@@ -224,6 +224,7 @@ function timeLinkAnchors(element: HTMLElement): ReferenceAnchor[] {
       address: false,
       anchor,
       host: anchor,
+      holdsPicture: false,
       key: `${reference}:time:${anchors.length}`,
       marked: [],
       reads: "name",
@@ -248,6 +249,7 @@ type MarkdownBodyProps = {
   keepsPlace?: boolean;
   markdown: string;
   namesScrollers?: boolean;
+  pictures?: "framed";
   onRendered?: () => void;
   onPaintFailed?: () => void;
   preservePaintedNodes?: boolean;
@@ -284,6 +286,7 @@ function PaintedBody({
   keepsPlace,
   markdown,
   namesScrollers = true,
+  pictures,
   onRendered,
   onPaintFailed,
   preservePaintedNodes = false,
@@ -333,7 +336,7 @@ function PaintedBody({
     const chips: IssueChip[] = [];
     const others: ReferenceAnchor[] = [];
     for (const reference of links) {
-      if (reference.route.kind !== "issue") {
+      if (reference.holdsPicture || reference.route.kind !== "issue") {
         others.push(reference);
       } else if (chipped.has(reference.route.key)) {
         if (reference.wordsKept) {
@@ -365,7 +368,7 @@ function PaintedBody({
     {
       decorate: !inline && retainBlocks ? markPreservedBlock : undefined,
       keepsPlace,
-      pictures: inline ? "inline" : "block",
+      pictures: inline ? "inline" : (pictures ?? "block"),
       onRendered: onRendered === undefined ? undefined : () => onRendered(),
       onPaintFailed,
       ...sliceOptions,

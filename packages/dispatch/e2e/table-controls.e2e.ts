@@ -49,7 +49,7 @@ import {
   putAgentState,
   replyToMessageDelivery,
 } from "./api";
-import { openAskRecipients } from "./ask-card";
+import { openCardRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { CONTROL_HEIGHT } from "./design-audits";
 import { seedDismissedThreads } from "./dismissed-seed";
@@ -104,6 +104,7 @@ import {
 } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
 import { keptWrites } from "./keyed-writes";
+import { inboxRead } from "./pick-writes";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
@@ -518,19 +519,28 @@ test("the project List, the Board and the Agents page open the rows their parame
 }) => {
   await page.setViewportSize({ height: 900, width: 1600 });
   await seedSurfaces();
-  const expectListed = async (address: string, expected: readonly string[], why: string) => {
-    await page.goto(address);
-    await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
-    await expect
-      .poll(
-        () =>
-          page
-            .locator("[data-issue-row]")
-            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-issue-row") ?? "")),
-        { message: why }
-      )
-      .toEqual(expected);
-  };
+  const expectRowsOf =
+    (ready: Locator, attribute: string, readyWithin?: { timeout: number }) =>
+    async (address: string, expected: readonly string[], why: string) => {
+      await page.goto(address);
+      await expect(ready).toBeVisible(readyWithin);
+      await expect
+        .poll(
+          () =>
+            page
+              .locator(`[${attribute}]`)
+              .evaluateAll(
+                (nodes, name) => nodes.map((node) => node.getAttribute(name) ?? ""),
+                attribute
+              ),
+          { message: why }
+        )
+        .toEqual(expected);
+    };
+  const expectListed = expectRowsOf(
+    page.getByRole("table", { name: "Project issues table" }),
+    "data-issue-row"
+  );
   const every = ["CORE-1", "CORE-2", "CORE-3", "CORE-4", "CORE-5", "CORE-6"];
   await expectListed(
     "/projects/CORE/issues?sort=-key",
@@ -574,23 +584,11 @@ test("the project List, the Board and the Agents page open the rows their parame
     "?group= bands the table"
   ).toBeVisible();
 
-  const expectCarded = async (address: string, expected: readonly string[], why: string) => {
-    await page.goto(address);
-    await expect(page.getByRole("region", { exact: true, name: "Project board" })).toBeVisible({
-      timeout: 0,
-    });
-    await expect
-      .poll(
-        () =>
-          page
-            .locator("[data-board-card]")
-            .evaluateAll((nodes) =>
-              nodes.map((node) => node.getAttribute("data-board-card") ?? "")
-            ),
-        { message: why }
-      )
-      .toEqual(expected);
-  };
+  const expectCarded = expectRowsOf(
+    page.getByRole("region", { exact: true, name: "Project board" }),
+    "data-board-card",
+    { timeout: 0 }
+  );
   await openIssuesTab(page, "CORE", "Board");
   await expectCarded(
     "/projects/CORE/issues?label=backend",
@@ -824,7 +822,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.goto("/?assignee=everyone&group=none");
   for (const sort of ["newest", "priority", "urgency", "type", "project", "assignee"] as const) {
     const menu = await openDisplayMenu(page, "View", main);
-    await menu.getByRole("group", { name: "Sort by" }).locator(`input[value="${sort}"]`).click();
+    await displayChoice(menu, "Sort by", sort).click();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     expect(await drawnIds(page), `the ${sort} sort`).toEqual(sortedIds(rows, sort, at));
   }
@@ -839,7 +837,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     "none",
   ] as const) {
     const menu = await openDisplayMenu(page, "View", main);
-    await menu.getByRole("group", { name: "Group by" }).locator(`input[value="${group}"]`).click();
+    await displayChoice(menu, "Group by", group).click();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
     const expected =
       group === "none"
@@ -858,10 +856,12 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await pressDone(page, "inbox");
   await expect(page).not.toHaveURL(/[?&]show=/);
   const menu = await openDisplayMenu(page, "View", main);
-  await menu.getByRole("group", { name: "Thread order" }).locator("input").last().click();
-  await expect(
-    menu.getByRole("group", { name: "Thread order" }).locator("input").last()
-  ).toBeChecked();
+  const lastOrder = menu
+    .getByRole("radiogroup", { name: "Thread order" })
+    .getByRole("radio")
+    .last();
+  await lastOrder.click();
+  await expect(lastOrder).toBeChecked();
   await page.keyboard.press("Escape");
 
   await page.goto("/?assignee=everyone&group=type");
@@ -952,13 +952,15 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     readingViewOf(page, ledger.id).locator("[data-inbox-snooze]"),
     "the h key"
   ).toBeFocused();
-  const readingMore = view.getByRole("button", { exact: true, name: "More" });
-  await expect(readingMore).toHaveAttribute("aria-expanded", "true");
+  const readingMore = readingViewOf(page, ledger.id).locator(
+    "[data-ask-card-head] [data-ask-more]"
+  );
+  await expect(readingMore, "the card head draws Snooze itself: h opens no More").toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
   await page.keyboard.press("Escape");
-  await expect(readingMore, "Escape closes More and returns focus to its trigger").toBeFocused();
-  await expect(readingMore).toHaveAttribute("aria-expanded", "false");
-  await page.keyboard.press("Escape");
-  await expect(ask).toBeFocused();
+  await expect(ask, "Escape on the head's closed Snooze goes back to the row").toBeFocused();
   await page.keyboard.press("y");
   await expect
     .poll(async () => (await copied()).join(" "), { message: "the y key" })
@@ -1053,7 +1055,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   await expect(page).toHaveURL(/[?&]size=100/);
 
   const menu = await openDisplayMenu(page, "View", main);
-  await menu.getByRole("group", { name: "Group by" }).locator('input[value="status"]').click();
+  await displayChoice(menu, "Group by", "status").click();
   await expect(page).toHaveURL(/[?&]group=status/);
   await page.keyboard.press("Escape");
 
@@ -1235,7 +1237,7 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await expect(rows).toHaveCount(3);
 
   const menu = await openDisplayMenu(page, "View", table);
-  await menu.getByRole("group", { name: "Group by" }).locator('input[value="owner"]').click();
+  await displayChoice(menu, "Group by", "owner").click();
   await expect(page).toHaveURL(/[?&]p\.group=owner/);
   await page.keyboard.press("Escape");
   await expect(
@@ -1284,7 +1286,7 @@ test("k-keep: the priorities page keeps its search, column filter and chip, grou
   await expect(statusChip).toHaveCount(0);
   await expect(workChips, "the Status filter's chip stayed in the bar").toHaveCount(0);
   const workMenu = await openDisplayMenu(page, "View", main);
-  await workMenu.getByRole("group", { name: "Group by" }).locator('input[value="status"]').click();
+  await displayChoice(workMenu, "Group by", "status").click();
   await expect(page).toHaveURL(/[?&]w\.group=status/);
   await page.keyboard.press("Escape");
   await control(work, CONTROL.columnsMenu).click();
@@ -1855,11 +1857,11 @@ test("the Artifacts tab's words round-trip through ?q=, a reload, a link and Bac
 
   await filter.fill("lan");
   await expect(rows, "lan narrows to the plan").toHaveCount(1);
-  expect(q(), "the typed words in ?q=").toBe("lan");
+  await expect.poll(q, "the typed words in ?q=").toBe("lan");
   await filter.press("Home");
   await filter.pressSequentially("p");
   await expect(filter, "a key typed at the caret").toHaveValue("plan");
-  expect(q()).toBe("plan");
+  await expect.poll(q, "the longer words in ?q=").toBe("plan");
   await filter.pressSequentially("x");
   await expect(filter, "the caret after the typed key").toHaveValue("pxlan");
   await filter.press("Backspace");
@@ -1872,13 +1874,13 @@ test("the Artifacts tab's words round-trip through ?q=, a reload, a link and Bac
 
   const odd = "a&b #c%25+d";
   await filter.fill(odd);
-  expect(q(), "encoded words").toBe(odd);
+  await expect.poll(q, "encoded words").toBe(odd);
   await page.reload();
   await expect(filter, "encoded words after a reload").toHaveValue(odd);
   await expect(main.getByText("No artifacts match this filter.", { exact: true })).toBeVisible();
 
   await filter.fill("");
-  expect(q(), "an empty box leaves the address").toBeNull();
+  await expect.poll(q, "an empty box leaves the address").toBeNull();
   await expect(rows).toHaveCount(all);
 
   await page.goto(`/issues/${issue.key}/artifacts?q=NOTES`);
@@ -2001,11 +2003,8 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
     ],
     [
       "Author",
-      filters.getByRole("searchbox", { name: "Author" }),
-      async () => {
-        await filters.getByRole("searchbox", { name: "Author" }).fill("bob");
-        await page.keyboard.press("Enter");
-      },
+      filters.getByRole("button", { exact: true, name: "Author" }),
+      () => pick("Author", "bob"),
       ["CORE-3: Harbour pilot", "OPS-1: Harbour crane"],
     ],
     [
@@ -2117,12 +2116,7 @@ async function shutDisplay(root: Locator): Promise<void> {
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
 }
 
-// SLOW(>=2s): eleven seeded rows worked through every field, sort, grouping, key and bulk action.
-// If this test fails because it is brittle, delete it.
-test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had @phone", async ({
-  page,
-}, testInfo) => {
-  const phone = isPhoneProject(testInfo);
+async function openSeededDrawer(page: Page, phone: boolean) {
   if (!phone) await page.setViewportSize({ height: 900, width: 1440 });
   const copied = await recordClipboard(page);
   const { rows, at } = await test.step("Inbox drawer seed", async () => ({
@@ -2134,7 +2128,6 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   const chips = page
     .getByRole("dialog", { name: "Filter" })
     .getByRole("button", { name: REMOVE_CHIP });
-  const lineChips = control(controlRow(peek), CONTROL.chip);
   const drawerTrigger = control(controlRow(peek), CONTROL.panelTrigger);
   const rowOf = (id: string) => peek.locator(`[data-inbox-row="${id}"]`);
   const idsOf = (match: (row: ViewRow) => boolean) =>
@@ -2148,6 +2141,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     return found;
   };
   const alices = idsOf((row) => row.assignee === "alice");
+  const bar = control(peek, CONTROL.selectionBar);
+  const search = peek.getByRole("searchbox", { name: "Search asks" });
 
   await holdReadMarks(page);
 
@@ -2171,18 +2166,45 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await assignee.click();
   const people = assigneeOptions(page);
   await expect(
-    people.getByRole("option", { exact: true, name: "bob, 1 rows" }),
-    "the count beside a person"
+    people.getByRole("option", { exact: true, name: "bob" }),
+    "no count beside a person the reader's own list does not hold"
   ).toHaveCount(1);
   await people
     .getByRole("option", { exact: true, name: `alice, you, ${alices.length} rows` })
     .click();
+  await expect(
+    people.getByRole("option", { exact: true, name: "bob, 1 rows" }),
+    "the count beside a person"
+  ).toHaveCount(1);
   await assignee.click();
   await closeControlPanel(peek);
   await expect(listed, "the assignee control").toHaveCount(rows.length);
   await openFilterPanel(page, peek);
   await expect(chips.filter({ hasText: "Assignee: everyone" })).toHaveCount(1);
   await closeControlPanel(peek);
+  return {
+    at,
+    bar,
+    chips,
+    copied,
+    drawerTrigger,
+    idsOf,
+    listed,
+    peek,
+    rowOf,
+    rows,
+    search,
+    seeded,
+  };
+}
+
+// SLOW(>=2s): eleven seeded rows worked through every field, sort, grouping and key.
+// If this test fails because it is brittle, delete it.
+test("k-keep: the Inbox drawer keeps every field, sort, grouping, count and key it had @phone", async ({
+  page,
+}, testInfo) => {
+  const { at, bar, chips, copied, idsOf, listed, peek, rowOf, rows, search, seeded } =
+    await openSeededDrawer(page, isPhoneProject(testInfo));
 
   for (const [field, value, chip, matches] of [
     ["type", /^Question,/, "Type: Question", (row: ViewRow) => row.type === "question"],
@@ -2258,7 +2280,6 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.mouse.move(0, 0);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   const order = sortedIds(rows, "newest", at);
-  const search = peek.getByRole("searchbox", { name: "Search asks" });
   await page.keyboard.press("f");
   await expect(search, "the f key").toBeFocused();
   await page.keyboard.press("Escape");
@@ -2295,7 +2316,6 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.keyboard.press("1");
   await expect(decision.locator("[data-ask-option]").first(), "the 1 key").toBeChecked();
 
-  const bar = control(peek, CONTROL.selectionBar);
   await ask.focus();
   await page.keyboard.press("x");
   await expect(bar, "the x key").toContainText("1 selected");
@@ -2319,6 +2339,20 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.keyboard.press("Escape");
   await expect(compose).toHaveCount(0);
   await expect(peek).toBeVisible();
+});
+
+// SLOW(>=2s): eleven seeded rows worked through every bulk action, view and stored choice.
+// If this test fails because it is brittle, delete it.
+test("k-keep: the Inbox drawer keeps every view, bulk action, Blocked on you, Clear filters and stored choice it had, and its e and o keys @phone", async ({
+  page,
+}, testInfo) => {
+  const { bar, chips, drawerTrigger, listed, peek, rowOf, search, seeded } = await openSeededDrawer(
+    page,
+    isPhoneProject(testInfo)
+  );
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Group by", "none").click();
+  await displayChoice(await openDisplayMenu(page, "View", peek), "Sort by", "newest").click();
+  await shutDisplay(peek);
 
   const more = controlRow(peek).getByRole("button", { exact: true, name: "More" });
   const markAll = page
@@ -2404,8 +2438,8 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
   await page.setViewportSize({ height: 900, width: 720 });
   await expect(
     control(controlRow(peek), CONTROL.displayMenu),
-    "View in the bar's line"
-  ).toBeVisible();
+    "View in More where the drawer is 720 px wide"
+  ).toHaveCount(0);
   await search.fill("rule");
   const menu = await openDisplayMenu(page, "View", peek);
   for (const [section, value] of [
@@ -2415,8 +2449,17 @@ test("k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, b
     await displayChoice(menu, section, value).click();
   }
   await shutDisplay(peek);
-  await controlRow(peek).getByRole("button", { exact: true, name: "Clear filters" }).click();
-  await expect(lineChips, "Clear filters left a narrowing on").toHaveCount(0);
+  await openFilterPanel(page, peek);
+  await expect(chips, "the narrowing Clear filters is to take off").toHaveText([/Type: Question/]);
+  await closeControlPanel(peek);
+  await more.click();
+  await page
+    .getByRole("menu", { name: "More" })
+    .getByRole("menuitem", { exact: true, name: "Clear filters" })
+    .click();
+  await openFilterPanel(page, peek);
+  await expect(chips, "Clear filters left a narrowing on").toHaveCount(0);
+  await closeControlPanel(peek);
   await expect(drawerTrigger, "Clear filters left a narrowing on").toHaveAccessibleName("Filter");
   await expect(search, "Clear filters took the words").toHaveValue("rule");
   await expect(blocked, "Clear filters took Blocked on you off").toHaveAttribute(
@@ -2474,6 +2517,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
+  await holdReadMarks(page);
   await createProject({ key: "CORE", name: "Core" });
   const mine: { id: string; issue: string }[] = [];
   for (const title of ["Ledger rollout", "Mirror retries", "Clock drift"]) {
@@ -2867,7 +2911,7 @@ test("a bulk action that takes the marked rows out of the project List's view ha
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         const above = Math.max(0, frame.top);
@@ -3213,7 +3257,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         const above = Math.max(0, frame.top);
@@ -3230,7 +3274,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
   const landing = (marked: string) =>
     page.evaluate((key) => {
       const frame = document.querySelector<HTMLElement>('[data-testid="issues-table-scroll"]');
-      const mark = document.querySelector(`[data-issue-row="${key}"] input[type="checkbox"]`);
+      const mark = document.querySelector(`[data-issue-row="${key}"] [role="checkbox"]`);
       const markTop = mark === null ? null : Math.round(mark.getBoundingClientRect().top);
       const scrollTop = Math.round(frame?.scrollTop ?? 0);
       const scrollY = Math.round(window.scrollY);
@@ -3242,8 +3286,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
       const clip = frame?.getBoundingClientRect();
       const top = Math.max(0, clip?.top ?? 0);
       const bottom = Math.min(window.innerHeight, clip?.bottom ?? window.innerHeight);
-      const kind =
-        focused instanceof HTMLInputElement ? focused.type : focused.tagName.toLowerCase();
+      const kind = focused.getAttribute("role") ?? focused.tagName.toLowerCase();
       const label =
         focused.getAttribute("aria-label") ||
         (focused as HTMLInputElement).labels?.[0]?.textContent?.trim() ||
@@ -3264,8 +3307,7 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
     page.evaluate(() => {
       const named = (element: Element | null) => {
         if (element === null || element === document.body) return "the body";
-        const kind =
-          element instanceof HTMLInputElement ? element.type : element.tagName.toLowerCase();
+        const kind = element.getAttribute("role") ?? element.tagName.toLowerCase();
         const label =
           element.getAttribute("aria-label") ||
           (element as HTMLInputElement).labels?.[0]?.textContent?.trim() ||
@@ -3485,12 +3527,15 @@ test("the Inbox's Type list draws no count for any type while the thread read is
     await closeControlPanel(main);
     return names;
   };
-  const threadRead = (url: URL) =>
-    url.pathname === "/api/v1/me/replies" && url.searchParams.get("state") === "inbox";
   const wrong: string[] = [];
   try {
     for (const how of ["held", "refused"] as const) {
-      await page.route(threadRead, async (route) => {
+      const asksRead = page.waitForResponse(
+        (response) => inboxRead(new URL(response.url())) && response.ok()
+      );
+      await page.goto("/?show=dismissed");
+      await asksRead;
+      await page.route(inboxRead, async (route) => {
         if (how === "refused") {
           await route.fulfill({
             body: '{"error":{"code":"TEST_REFUSED","message":"test refusal"}}',
@@ -3499,7 +3544,7 @@ test("the Inbox's Type list draws no count for any type while the thread read is
           });
         }
       });
-      await page.goto("/");
+      await navigateInApp(page, "/");
       await expect(rows).toHaveCount(2);
       const names = await typeOptions();
       wrong.push(
@@ -3941,12 +3986,12 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
     await page.goto("/");
     await expect(inboxRow(page, ask.id)).toBeVisible();
     const card = await askCard(page, ask.id);
-    const heading = (await openAskRecipients(card)).getByRole("heading", {
+    const reaches = (await openCardRecipients(card)).getByRole("button", {
       name: /^(?:Reaches|Recipients)\b/u,
     });
-    await expect(heading).toBeVisible();
+    await expect(reaches).toBeVisible();
     await expect.poll(() => held.length).toBeGreaterThan(0);
-    const whileOut = (await heading.textContent()) ?? "";
+    const whileOut = (await reaches.textContent()) ?? "";
     wrong.push(
       ...[whileOut]
         .filter((label) => /^Reaches \d/u.test(label))
@@ -3957,7 +4002,7 @@ test("an Inbox card's Reaches draws no count while the subscribers it counts are
     );
     holding = false;
     for (const route of held.splice(0)) await route.continue();
-    await expect(heading).toHaveText(/^Reaches 3\b/u);
+    await expect(reaches).toHaveText(/^Reaches 3\b/u);
   }
   expect(wrong, wrong.join("; ")).toEqual([]);
 });
@@ -4073,7 +4118,7 @@ test("a double click or two clicks on a marked row's held Start next while Take 
         .slice(0, 40);
       const row = focused.closest("[data-issue-row]")?.getAttribute("data-issue-row");
       const control = row == null ? words : words.replace(row, "").trim();
-      const name = `${focused.tagName.toLowerCase()} "${control}"`;
+      const name = `${focused.getAttribute("role") ?? focused.tagName.toLowerCase()} "${control}"`;
       if (row === undefined || row === null) return `${name} in no row`;
       return `${name} in ${slots[row] ?? `row ${row}`}`;
     }, slots);
@@ -4186,7 +4231,7 @@ test("a double click or two clicks on a marked row's held Start next while Take 
         body: JSON.stringify({ size, press, above, upper, lower, after, landing }),
         contentType: "application/json",
       });
-      if (landing !== 'input "Select" in the row after the marked two') {
+      if (landing !== 'checkbox "Select" in the row after the marked two') {
         wrongSuccessors.push(`${where}: focus did not land on the successor ${after} (${landing})`);
       }
       expect(capturedWrites(), `${where}: the held press later sent another write`).toEqual(
@@ -4231,7 +4276,7 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         const above = Math.max(0, frame.top);
@@ -4250,7 +4295,7 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
       const element =
         key === null
           ? document.activeElement
-          : document.querySelector(`[data-issue-row="${CSS.escape(key)}"] input[type="checkbox"]`);
+          : document.querySelector(`[data-issue-row="${CSS.escape(key)}"] [role="checkbox"]`);
       if (!(element instanceof HTMLElement) || element === document.body) {
         return { text: "the body", whole: false };
       }
@@ -4867,7 +4912,7 @@ test("Take out of epic with the row now at the place of the row marked last cut 
       const topOf = (row: HTMLElement) => row.getBoundingClientRect().top;
       listed.sort((one, other) => topOf(one) - topOf(other));
       const seen = (row: HTMLElement) => {
-        const mark = row.querySelector('input[type="checkbox"]');
+        const mark = row.querySelector('[role="checkbox"]');
         if (mark === null || frame === undefined) return false;
         const own = mark.getBoundingClientRect();
         return (
@@ -5082,6 +5127,69 @@ test("with the agent list refused, the project List's header filters keep each c
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
 
+  // SLOW(>=2s): a View menu opened by touch, each of its rows measured and one tapped.
+  test("at 390 px each choice of a View menu is 44 px high with a 16 px mark, and a tap at its far end chooses it", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 664, width: 390 });
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "One issue" });
+    await page.goto("/projects/CORE/issues");
+    const menu = await openDisplayMenu(page, "View");
+    const choices = menu.getByRole("radio");
+    await expect(choices.first()).toBeVisible();
+    const sizes = await choices.evaluateAll((marks) =>
+      marks.map((mark) => {
+        const box = mark.getBoundingClientRect();
+        return `${box.width}x${box.height} in ${mark.closest("label")?.getBoundingClientRect().height}`;
+      })
+    );
+    expect(new Set(sizes)).toEqual(new Set(["16x16 in 44"]));
+    const other = menu
+      .locator("label")
+      .filter({ has: page.getByRole("radio", { checked: false }) });
+    const row = other.first();
+    const name = (await row.textContent()) ?? "";
+    const box = await row.boundingBox();
+    if (box === null) throw new Error(`the choice ${name} is not drawn`);
+    await page.touchscreen.tap(box.x + box.width - 4, box.y + 2);
+    await expect(menu.getByRole("radio", { exact: true, name })).toBeChecked();
+  });
+
+  // SLOW(>=2s): the project List opened twice, its View menu opened in a tall and a short window.
+  test("a View menu whose chosen option lies below its edge opens with that option wholly in sight and focused", async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "One issue" });
+    const cut: string[] = [];
+    for (const height of [900, 360]) {
+      await page.setViewportSize({ height, width: 1440 });
+      await page.goto("/projects/CORE/issues?group=updated");
+      const menu = await openDisplayMenu(page, "View");
+      const chosen = displayChoice(menu, "Group by", "updated");
+      await expect(chosen).toBeChecked();
+      await expect(chosen).toBeFocused();
+      const { below, panel, row } = await chosen.evaluate((mark) => {
+        const box = mark.closest("[role='dialog']");
+        if (box === null) throw new Error("the option is in no menu");
+        const panel = box.getBoundingClientRect();
+        const row = mark.getBoundingClientRect();
+        return {
+          below: box.scrollHeight - box.clientHeight,
+          panel: { bottom: panel.bottom, top: panel.top },
+          row: { bottom: row.bottom, top: row.top },
+        };
+      });
+      expect(below, "UNKNOWN: the menu holds every option without a scroll").toBeGreaterThan(0);
+      if (row.top < panel.top || row.bottom > panel.bottom)
+        cut.push(
+          `${height} px high: the option at ${row.top} to ${row.bottom}, the menu at ${panel.top} to ${panel.bottom}`
+        );
+    }
+    expect(cut).toEqual([]);
+  });
+
   // SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read once the box settles.
   // If this test fails because it is brittle, delete it.
   test("at 390 Take out of epic with the rows marked last far below the view and not drawn lands the focus on a checkbox wholly in the box's sight, or on the table, by no more than the least scroll @webkit", async ({
@@ -5137,7 +5245,7 @@ test.describe("with touch on, as on a phone", () => {
         const head = node?.querySelector("thead")?.getBoundingClientRect();
         const marks: Record<string, { bottom: number; top: number }> = {};
         for (const row of document.querySelectorAll<HTMLElement>("[data-issue-row]")) {
-          const own = row.querySelector('input[type="checkbox"]')?.getBoundingClientRect();
+          const own = row.querySelector('[role="checkbox"]')?.getBoundingClientRect();
           if (own !== undefined)
             marks[row.getAttribute("data-issue-row") ?? ""] = { bottom: own.bottom, top: own.top };
         }
@@ -5145,10 +5253,9 @@ test.describe("with touch on, as on a phone", () => {
         return {
           bottom: Math.min(window.innerHeight, frame?.bottom ?? 0),
           boxScroll: node?.scrollTop ?? 0,
-          focusedRow:
-            focused instanceof HTMLInputElement && focused.type === "checkbox"
-              ? (focused.closest("[data-issue-row]")?.getAttribute("data-issue-row") ?? null)
-              : null,
+          focusedRow: focused?.matches('[role="checkbox"]')
+            ? (focused.closest("[data-issue-row]")?.getAttribute("data-issue-row") ?? null)
+            : null,
           onTable: focused !== null && focused === node?.querySelector("table"),
           focusedName: focused?.getAttribute("aria-label") ?? focused?.tagName ?? "nothing",
           marks,
@@ -5321,8 +5428,7 @@ test("after Take out of epic with the rows marked last far above the view lands,
       if (
         record.landed === null &&
         barGone &&
-        active instanceof HTMLInputElement &&
-        active.type === "checkbox" &&
+        active?.matches('[role="checkbox"]') === true &&
         node.contains(active)
       ) {
         record.landed = active;

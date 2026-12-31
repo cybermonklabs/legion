@@ -28,7 +28,7 @@ The client runs the query in Bazel's batch mode with its output base under `TMPD
 For a timed service test, it follows the evaluated `service` label to the executable that declares the environment and services.
 It refuses the request if that referenced rule is missing.
 A test runs on the pg_stat server when an evaluated rule sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
-For a step with several packages, the client runs `go test -list` with the Job's race setting to find which test binaries contain each requested name.
+For a step with several packages, the client runs `go test -list` with the Job's race setting and nats-server stamp to find which test binaries contain each requested name.
 It refuses a name absent from all the packages.
 Only the packages that contain a test receive that name.
 If the test binary cannot build or list its tests, the client prints Go's diagnostics and names the failed package before removing its temporary checkout.
@@ -107,7 +107,7 @@ TMPDIR=/path/to/scratch scripts/e2e/daemon-go-job.sh --ref HEAD \
 Repeat `--step` to run steps in order in one pod.
 Each Go step is `<working directory>:<comma-separated packages>:<comma-separated top-level test names>`; a script step is `script:scripts/e2e/<name>.sh` ([Script steps](#script-steps)).
 A named step is one argument, which Linux caps at 128 KiB, so a longer explicit list must be split across steps.
-To run a whole package, use a quoted step such as `--step 'packages/envoy:./internal/dispatch/api:*'`.
+To run a whole package, use a quoted step such as `--step 'packages/envoy:./internal/dispatch/api/tests/issues:*'`.
 This form names one package, not a package pattern.
 The Job reads the inventory of tests, fuzz seeds and examples that `go test -list` reports on the tested checkout.
 It does not run benchmarks.
@@ -117,7 +117,7 @@ The directory is relative to the repository root; optional `.` and empty path co
 Package queries and test-name discovery use the nearest `go.work` inside that checkout, or `GOWORK=off` when it has none; a workspace above the checkout does not govern the run.
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
-It also builds the change-base migration fixtures of the Dispatch store (`DISPATCH_MIGRATION_BASE_STATE`) and the daemon store (`DAEMON_MIGRATION_BASE_STATE`), and the Legion executable declared by the stream tests.
+It also builds the change-base migration fixture of the daemon store (`DAEMON_MIGRATION_BASE_STATE`) and the Legion executable declared by the stream tests.
 The runner sets three declared Bazel runfile variables itself: `LEGION_PREPUSH_STRACE` (above), `LEGION_TEST_NATS_IMAGE_HELPER` (below), and `TESTNATS_SERVER_<release>` for the staged nats-server release (below).
 The fixture builder leaves unsupported runfile variables unset unless the caller supplies them with `--env`.
 If the Job cannot supply a required fixture variable, it names the variable and its Bazel label and stops the affected step without a Go test result.
@@ -190,7 +190,7 @@ The bundled helper gives each request a separate loopback server, configuration 
 It appends to a supplied log path, uses a private log when that path is empty, and refuses a release other than the staged one without invoking Docker.
 Steps of Envoy's packages can use the tested tree's Go helper if it supports running a staged binary as a process (`packages/envoy/internal/testnats/cmd/natsimage/process.go`).
 The runner sets `LEGION_TEST_NATS_IMAGE_HELPER` to that helper and `TESTNATS_SERVER_<release>` to the absolute path of the staged binary.
-The NATS server is the client's build of the nats-server the selected tree's nearest owning `go.mod` for `packages/envoy` names (below), which it keeps under `out/builds/<project>/nats-server/<key>/`, one per build: the key hashes all that shapes the build, which is the text of the client's `daemon_go_nats_copy` and the runner's `daemon_go_nats_build`, the Go release the build selects in that tree (`go env GOVERSION` there with `GOWORK=off`, so the `toolchain` line of `go.mod` and the client's own Go both count), and that `go.mod` and `go.sum`.
+The NATS server is the client's build of the nats-server the selected tree's nearest owning `go.mod` for `packages/envoy` names (below), which it keeps under `out/builds/<project>/nats-server/<key>/`, one per build: the key hashes all that shapes the build, which is the text of the client's `daemon_go_nats_copy` and the runner's `daemon_go_nats_build`, the Go release the build selects in that tree (`go env GOVERSION` there with `GOWORK=off`, so the `toolchain` line of `go.mod` and the client's own Go both count), that `go.mod` and `go.sum`, and, where the tree holds them, `packages/envoy/scripts/nats-server-stamp.sh` and the `bazel/go/nats_server_stamp.bzl` it reads.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the jj row; the build uses `CGO_ENABLED=0`, so the binary runs on the worker image whatever its C library.
 Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against the digest the client selected.
 The client sets Cloud Storage Custom-Time when it uploads or reuses a snapshot or Go module archive, so the bucket can expire objects by last use instead of creation.
@@ -211,11 +211,13 @@ The run's own inputs (its pack, tools, configuration and patch) and its outputs 
 
 `--race` enables the Go race detector; it is off by default.
 The runner enables cgo for Go tests.
+It gives them the flags that the commit's `packages/envoy/scripts/nats-server-stamp.sh` prints; a commit without that script gets none.
 When NATS is enabled, the runner passes `-p 1` to each Go test step because packages share one server.
 The NATS server is the nats-server that the commit's nearest owning `go.mod` for `packages/envoy` names: the module and version its `replace` gives where it has one, or else the version its `require` gives.
 Where that `go.mod` has the `replace`, it names the nats-server fork whose release the nats-hub image (`//bazel/images/nats-hub`) runs.
 A commit without it gets the release its `require` names, or v2.15.4, the daemon's NATS test release, where that release is older, as semantic versioning orders them (v2.9.29 and v2.15.4-RC.1 come before v2.15.4), or where its `go.mod` requires no nats-server: an older `require` can be below the oldest server the daemon's NATS test pool accepts, and with no `require` the build would take whatever release the module proxy calls newest.
 `lib/daemon-go-job-run.sh`'s `daemon_go_nats_build` builds the server with `go build -modfile` on a copy of that `go.mod` and its `go.sum`, under `CGO_ENABLED=0`, `GOWORK=off` and `GOFLAGS=-mod=mod`; it raises or adds the `require` in the copy with `go mod edit`, the build may add sums the commit's `go.sum` lacks, and the checkout's files do not change.
+The build takes the same stamp flags, except where it raised or added the `require`: the stamp then names another nats-server than the one it builds.
 The client runs it before it uploads the run's inputs, where the bucket holds no copy of that build, and a node that is not x86_64 runs it before the first step.
 It prints the server's version, the module it was built from, and the `require` it raised or added where it did; the runner prints the copy's object where it fetched one.
 A server that does not build stops the client with exit 2 before it uploads the run's inputs, or the Job before the first step.
@@ -276,6 +278,37 @@ The output directory holds the Job manifest, `config.json` (the configuration th
 The same run data, except the manifest, is copied to the run's bucket.
 The Job copies a step's `step-<n>.log` and `step-<n>.stderr.log` to the bucket once the step, and for an Envoy step the `database-skips.sh` checker below, have written them, before it reads the step's results.
 When the Job stops sooner, as when Go's output does not parse or Go cannot list a package's tests, it copies them as it exits, so each step it began leaves both logs there.
+`step-<n>.log` holds each `go test -json` event on a line of its own.
+The test container's standard output, which the cluster's log store keeps, holds the same events in batches: one JSON object per line, `{"daemon_go_batch":[...]}`, whose list holds the events of at most about one second.
+A batch line is at most 15,000 bytes long before its newline: `daemon_go_run_tests` gives the batcher that limit, and the batcher writes a batch before a line would take it past the limit.
+The key `daemon_go_batch` marks a batch, and no other line of standard output has it: `daemon_go_batch_program` in `scripts/e2e/lib/daemon-go-job-run.sh` is the one place that writes it.
+The cluster's log store keeps a batch as a `jsonPayload` whose one field is `daemon_go_batch`.
+A line that `go test` printed that is not a JSON object is a string in the list.
+A line that does not fit in a batch of 15,000 bytes on its own goes to standard output on its own and unchanged, as each line did before batching.
+The batcher caps its limit at 16,383 bytes, so the container runtime, which splits a log line of 16 KiB or more, never splits a batch.
+A line that the batcher cannot parse as JSON, such as one nested deeper than Python's recursion limit or one that holds `NaN`, is a string in the list.
+When the batcher cannot start, the Job writes each line of `step-<n>.log` to standard output unchanged, as before batching, and prints one warning.
+When the pod is stopped, the Job sends SIGTERM to `go test`, and from then on writes each line to standard output as soon as it reads it, so a line that reaches `step-<n>.log` reaches standard output too unless the pod is killed in the same instant.
+The Job then waits until `go test` and every process that holds its output have ended, and exits on the signal.
+When the pod is stopped before the runner starts, the Job ends the bootstrap's processes at once and copies `bootstrap.log` to the bucket as it exits.
+When the pod is stopped once the runner has started, the Job also uploads a copy of `bootstrap.log` as it stands, while the runner stops its step and uploads the step's logs, so that the bucket holds `bootstrap.log` even if the kubelet's SIGKILL comes before the Job ends.
+The copy is only a fallback: it is uploaded only if no `bootstrap.log` is in the bucket yet, so it never replaces the whole log, nor the log of an earlier pod of the same Job.
+After a stop, the Job ends what is left of the runner's processes, such as a script step, so that none of them keeps the log open, and then uploads the whole `bootstrap.log`, without waiting for the copy.
+A stop that comes once the Job has begun that last upload changes nothing.
+The runner, each step and `go test` start with SIGINT and SIGQUIT at their defaults, so a step can stop a child with SIGINT, as `lib/daemon-go-job-fixtures.py` stops a Bazel build that runs past its timeout.
+To read a pod's events back from the log store, read the pod's entries in timestamp order, oldest first, and unpack the batches, where `$project` is the project of the cluster that ran the pod and `$pod` is the pod's name:
+
+```sh
+gcloud logging read --project="$project" --order=asc --format=json \
+  "resource.type=\"k8s_container\" AND resource.labels.pod_name=\"$pod\" AND resource.labels.container_name=\"test\"" |
+  jq -c '.[] | select(.resource.labels.container_name == "test") | (.jsonPayload.daemon_go_batch | arrays | .[] | fromjson? // .) // (.textPayload // .jsonPayload | fromjson? // .)'
+```
+
+It prints one line for each line that `go test` printed, the same whether the store keeps that line in a batch or in an entry of its own, and one line for each other entry of the container, as before batching.
+It unpacks only a `jsonPayload` whose field `daemon_go_batch` is a list, so a `textPayload` that looks like a batch stays one line.
+Without `--order=asc`, `gcloud logging read` prints the newest entry first, and the jq then prints each batch's lines in order but the batches in reverse.
+With `--order=asc`, `gcloud` sets no `--freshness` bound, so the read finds a pod of any day that the log store keeps, not only of the last day.
+
 The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packages> skipped_subtests=<count>` for each name of a Go step, `PASS script:<path>` or `FAIL script:<path> exit <status>, its output in <out>/step-<n>.log` for each script step, and a final `VERDICT pass|fail|skip`.
 For a script step whose evidence archive is missing, it also prints `NO-EVIDENCE script:<path>: no <out>/artifacts/step-<n>/evidence.tgz; see <out>/step-<n>.log and <out>/step-<n>.stderr.log`.
 `run.json` records nonzero subtest skip counts by step and test.

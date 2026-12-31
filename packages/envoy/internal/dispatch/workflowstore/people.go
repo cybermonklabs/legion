@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewbasis"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore/reviewbasis"
 )
 
 // WorkflowPeople is the people, waits and outstanding notices in one issue snapshot.
@@ -63,7 +63,7 @@ type WorkflowPeopleSource struct {
 
 // WorkflowStatus keeps the current issue status beside the event that set it.
 type WorkflowStatus struct {
-	Value         string                `json:"value"`
+	Value         string                `json:"value" closedset:"issue_status"`
 	IssueRevision int                   `json:"issue_revision"`
 	Changed       *WorkflowPeopleSource `json:"changed"`
 	WriteID       *string               `json:"write_id,omitempty"`

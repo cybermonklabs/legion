@@ -26,7 +26,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
-  myRepliesCountQuery,
+  myInboxCountQuery,
   myRepliesKey,
   whoAmIQuery,
 } from "../../api/queries";
@@ -399,6 +399,9 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toBe(dismissRefusalText(1, false, "not found"));
   expect(dismissRefusalText(1, false, "not found")).toBe("Could not dismiss 1 thread: not found.");
+  expect(dismissRefusalText(1, false, "It is gone.")).toBe(
+    "Could not dismiss 1 thread: It is gone."
+  );
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
 
@@ -547,7 +550,7 @@ test("a read of either view or the count asked while a dismiss is out waits for 
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const { result } = renderHook(
     () => ({
-      count: useQuery(myRepliesCountQuery()).data,
+      count: useQuery(myInboxCountQuery()).data?.threads_unread,
       dismiss: useInboxDismiss(),
       dismissedThreads: useInfiniteQuery(dismissedThreadsQuery()).data?.pages.flatMap(
         (page) => page.rows?.map((row) => row.thread_id) ?? []
@@ -675,7 +678,7 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const { result } = renderHook(
     () => ({
-      count: useQuery(myRepliesCountQuery()).data,
+      count: useQuery(myInboxCountQuery()).data?.threads_unread,
       dismiss: useInboxDismiss(),
       dismissedThreads: useInfiniteQuery(dismissedThreadsQuery()).data?.pages.flatMap(
         (page) => page.rows?.map((row) => row.thread_id) ?? []
@@ -1009,7 +1012,7 @@ test("the bulk bar offers Snooze for the asks among the selection and Dismiss fo
   expect(screen.queryByLabelText("Snooze selected asks")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Dismiss selected threads" })).toBeTruthy();
 
-  const asksMark = [...document.querySelectorAll<HTMLElement>('input[type="checkbox"]')].find(
+  const asksMark = [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')].find(
     (box) => box.getAttribute("aria-label")?.startsWith("Select Root") !== true
   );
   await user.click(asksMark as HTMLElement);
@@ -1396,7 +1399,7 @@ test("a bulk snooze the reader stopped says it may have been saved, not that it 
   try {
     await screen.findByText("Which approach?");
     const user = userEvent.setup();
-    const asksMark = [...document.querySelectorAll<HTMLElement>('input[type="checkbox"]')][0];
+    const asksMark = [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')][0];
     await user.click(asksMark as HTMLElement);
     await screen.findByText("1 selected");
     jest.useFakeTimers();

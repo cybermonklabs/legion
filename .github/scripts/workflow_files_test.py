@@ -1,6 +1,10 @@
-"""Each action a workflow or a composite action uses is pinned, and no workflow file is too large."""
+"""Check workflow and action pins, workflow file sizes, and safe use of background steps."""
 
+import json
+import os
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +14,11 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_BYTES = 64_000
 PINNED = re.compile(r"\./\.github/(?!.*\.\.).+|docker://.+@sha256:[0-9a-f]{64}|[^@:]+@[0-9a-f]{40}")
+# A shell write to a file the runner reads after the step: GitHub applies a background step's
+# writes to these only at the wait that names it.
+RUNNER_FILE = r"GITHUB_(?:ENV|PATH|OUTPUT)"
+RUNNER_FILE_WRITE = re.compile(r'(?:>|\btee\b[^\n]*)[ \t]*"?\$(?:' + RUNNER_FILE + r'\b|\{' + RUNNER_FILE + r'[}:?])')
+BEP_DIR_WRITE = re.compile(r'\bBEP_DIR=.*(?:>|\btee\b[^\n]*)[ \t]*"?\$(?:GITHUB_ENV\b|\{GITHUB_ENV[}:?])')
 RULES = f"""
 Pin each action and reusable workflow to a full commit (owner/name@<40 hex characters>) and each
 image to its digest (docker://name@sha256:<64 hex characters>). A local path starts with ./.github/
@@ -76,6 +85,16 @@ class WorkflowFilesTest(unittest.TestCase):
         self.assertTrue(actions(ROOT))
         self.assertEqual([], findings(ROOT), RULES)
 
+    def test_stalled_checkouts_return_to_the_action_for_retry(self):
+        for filename in ("ci.yaml", "main-cache.yaml"):
+            workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
+            for job, settings in workflow["jobs"].items():
+                for step in settings["steps"]:
+                    if step.get("uses", "").startswith("actions/checkout@"):
+                        with self.subTest(filename=filename, job=job, path=step["with"].get("path")):
+                            self.assertEqual("1048576", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_LIMIT"))
+                            self.assertEqual("120", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_TIME"))
+
     def test_an_unpinned_use_is_refused(self):
         for uses in (
             "docker/login-action@master",
@@ -122,3 +141,195 @@ class WorkflowFilesTest(unittest.TestCase):
         path = ".github/workflows/a.yaml"
         self.assertEqual([], self.findings_of(path, "##" + "é" * 31_999))
         self.assertEqual([(f"{path}:2", "64001 bytes")], self.findings_of(path, "#\n#" + "é" * 31_999))
+
+
+# A step that runs a step script (workflow-lint.sh) is read as the script it runs.
+STEP_SCRIPT = re.compile(r"exec bash -e (\.github/scripts/ci-steps/[\w.-]+\.sh)")
+
+
+def shell_run(step):
+    run = step.get("run", "")
+    if called := STEP_SCRIPT.fullmatch(run.strip()):
+        run = (ROOT / called[1]).read_text()
+    return run.replace("\\\n", "")
+
+
+STOP_RECORD = "Record why the job stopped"
+NOTE_RECORD = "Note the cancellation"
+UPLOADS = (
+    (".github/workflows/test-target-run.yaml", "test-target", "Upload commit-bound evidence"),
+    (".github/workflows/test-target.yaml", "trust", "Upload the request and the decision"),
+)
+
+
+class StopRecordTest(unittest.TestCase):
+    """A cancelled exact-target job must leave a record, so the run says why it stopped."""
+
+    def steps_of(self, path, job):
+        return yaml.safe_load((ROOT / path).read_bytes())["jobs"][job]["steps"]
+
+    def test_each_exact_target_job_records_a_cancellation_before_it_uploads(self):
+        for path, job, upload_name in UPLOADS:
+            with self.subTest(path=path, job=job):
+                steps = self.steps_of(path, job)
+                names = [step.get("name") for step in steps]
+                self.assertEqual(1, names.count(STOP_RECORD), f"expected one step named {STOP_RECORD!r}")
+                record = steps[names.index(STOP_RECORD)]
+                upload = steps[names.index(upload_name)]
+                self.assertLess(names.index(STOP_RECORD), names.index(upload_name),
+                                "the record must be written before the upload reads the directory")
+                self.assertEqual("cancelled()", record.get("if"),
+                                 "the record step runs on cancellation alone")
+                self.assertEqual("always()", upload.get("if"))
+                self.assertEqual("error", upload["with"]["if-no-files-found"],
+                                 "the upload still refuses a run that reached no evidence at all")
+                directory = record["env"]["STOP_DIR"]
+                self.assertEqual(upload["with"]["path"].rstrip("/"), directory,
+                                 "the record must land in the directory the upload takes")
+                self.assertEqual("${{ toJSON(steps) }}", record["env"]["STOP_STEPS"],
+                                 "the record needs the outcome of each step that ran")
+
+    def test_the_cancellation_record_needs_nothing_the_job_may_not_have_reached(self):
+        for path, job, _ in UPLOADS:
+            with self.subTest(path=path, job=job):
+                steps = self.steps_of(path, job)
+                names = [step.get("name") for step in steps]
+                script = shell_run(steps[names.index(STOP_RECORD)])
+                first, guard = script.index("stop-reason.txt"), script.index('[[ ! -f "$runner" ]]')
+                self.assertLess(first, guard,
+                                "a file must reach the directory before the step tests the checkout")
+                self.assertLess(script.index("mkdir -p"), first, "the directory may not exist yet")
+                self.assertIn("stop-steps.json", script[guard:],
+                              "the record keeps the step outcomes when the checkout is missing")
+                self.assertNotIn("$GITHUB_WORKSPACE", script,
+                                 "the tested checkout may never have happened")
+                self.assertIn('runner="$RUNNER_TEMP/test-target-runner/.github/scripts/test-target.py"', script)
+                self.assertIn('python3 "$runner" stopped --reason=cancelled --steps-env=STOP_STEPS', script,
+                              "the step must call the collector's stopped command by its own name")
+                self.assertIn('--output "$STOP_DIR"', script,
+                              "the record must be written where the upload reads")
+
+    def test_a_cancellation_is_noted_before_teardown_can_use_up_the_cancellation_window(self):
+        path, job = UPLOADS[0][0], UPLOADS[0][1]
+        steps = self.steps_of(path, job)
+        names = [step.get("name") for step in steps]
+        self.assertEqual(1, names.count(NOTE_RECORD), f"expected one step named {NOTE_RECORD!r}")
+        note = steps[names.index(NOTE_RECORD)]
+        self.assertEqual("cancelled()", note.get("if"))
+        self.assertEqual(1, note.get("timeout-minutes"), "the note must not take time the record needs")
+        self.assertLess(names.index(NOTE_RECORD), names.index("Stop isolated test Docker"),
+                        "Docker teardown and evidence collection can use the whole cancellation window")
+        self.assertLess(names.index("Test exact labels"), names.index(NOTE_RECORD))
+        script = shell_run(note)
+        self.assertIn("stop-reason.txt", script)
+        self.assertNotIn("python3", script, "the note may not need the workflow checkout")
+        self.assertEqual(
+            steps[names.index(STOP_RECORD)]["env"]["STOP_DIR"], note["env"]["STOP_DIR"],
+            "the note and the record must land in the same directory",
+        )
+        for name in ("Stop isolated test Docker", "Collect and verify test evidence"):
+            self.assertTrue(steps[names.index(name)].get("id"),
+                            f"{name} needs an id so the record can name its outcome")
+
+    def run_step(self, step, runner_temp):
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash, "the recorder runs under bash")
+        stop_dir = runner_temp / "bazel-bep"
+        self.assertEqual("${{ runner.temp }}/bazel-bep", step["env"]["STOP_DIR"])
+        environment = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": str(runner_temp),
+            "STOP_DIR": str(stop_dir), "GITHUB_RUN_ID": "52571754081", "GITHUB_RUN_ATTEMPT": "2",
+            "STOP_STEPS": json.dumps({"checkout-runner": {"outcome": "cancelled", "conclusion": "cancelled"}}),
+            "WORKFLOW_SHA": "a" * 40, "TESTED_SHA": "b" * 40, "BASE_SHA": "",
+            "REQUESTED_LABELS": "//example:proof_test", "REQUEST_ID": "r", "EVIDENCE": "target-exit",
+        }
+        done = subprocess.run([bash, "-c", step["run"]], env=environment, capture_output=True, text=True,
+                              timeout=30)
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        return stop_dir
+
+    def test_a_job_cancelled_before_its_workflow_checkout_leaves_a_whole_record(self):
+        for path, job, _ in UPLOADS:
+            with self.subTest(path=path, job=job), tempfile.TemporaryDirectory() as temp:
+                steps = self.steps_of(path, job)
+                names = [step.get("name") for step in steps]
+                stop_dir = self.run_step(steps[names.index(STOP_RECORD)], Path(temp))
+                self.assertEqual(["stop-reason.txt", "stop-steps.json"], sorted(p.name for p in stop_dir.iterdir()))
+                text = (stop_dir / "stop-reason.txt").read_text()
+                self.assertRegex(text, r"^cancel[^\n]* at 20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z in run 52571754081 attempt 2\n$")
+                self.assertEqual("cancelled", json.loads((stop_dir / "stop-steps.json").read_text())
+                                 ["checkout-runner"]["outcome"])
+                self.assertEqual([], [p.name for p in Path(temp).glob("*.part")])
+
+    def test_the_early_note_names_the_cancellation_and_the_record_adds_to_it(self):
+        path, job = UPLOADS[0][0], UPLOADS[0][1]
+        steps = self.steps_of(path, job)
+        names = [step.get("name") for step in steps]
+        with tempfile.TemporaryDirectory() as temp:
+            stop_dir = self.run_step(steps[names.index(NOTE_RECORD)], Path(temp))
+            self.run_step(steps[names.index(STOP_RECORD)], Path(temp))
+            lines = (stop_dir / "stop-reason.txt").read_text().splitlines()
+        self.assertEqual(2, len(lines), lines)
+        self.assertTrue(lines[0].startswith("cancellation seen at "), lines[0])
+        self.assertTrue(lines[1].startswith("cancellation record written at "), lines[1])
+
+
+class BackgroundStepsTest(unittest.TestCase):
+    def test_exact_targets_wait_for_background_disk_cleanup_before_testing(self):
+        path = ROOT / ".github/workflows/test-target-run.yaml"
+        steps = yaml.safe_load(path.read_bytes())["jobs"]["test-target"]["steps"]
+        cleanup = [
+            i for i, step in enumerate(steps)
+            if step.get("id") == "free-disk" and step.get("background") is True
+        ]
+        self.assertEqual(1, len(cleanup), "expected one background step with id free-disk")
+        self.assertNotIn("if", steps[cleanup[0]], "free-disk must run in every job")
+        deleting = [i for i, step in enumerate(steps) if re.search(r"\bsudo rm\b", shell_run(step))]
+        self.assertEqual(cleanup, deleting, "the disk clean's sudo rm must run in free-disk alone")
+        waits = [i for i, step in enumerate(steps) if step.get("wait") == "free-disk"]
+        self.assertEqual(1, len(waits), "expected one wait for free-disk")
+        names = [step.get("name") for step in steps]
+        self.assertLess(cleanup[0], waits[0], "wait must follow free-disk")
+        self.assertLess(cleanup[0], names.index("Check out workflow runner"), "free-disk must start before checkout")
+        self.assertLess(names.index("Set up tested tools and configuration"), waits[0])
+        self.assertLess(names.index("Start isolated test Docker"), waits[0], "wait must follow Docker startup")
+        self.assertLess(waits[0], names.index("Test exact labels"))
+        self.assertTrue(
+            any(
+                "if" not in step and step.get("background") is not True and BEP_DIR_WRITE.search(shell_run(step))
+                for step in steps[:names.index("Validate exact request")]
+            ),
+            "a foreground step with no if: must write BEP_DIR to $GITHUB_ENV before request validation",
+        )
+
+    def test_background_steps_have_ids_and_later_waits_and_write_no_runner_file(self):
+        for path in workflows(ROOT):
+            jobs = yaml.safe_load(path.read_bytes())["jobs"]
+            for job_id, job in jobs.items():
+                steps = job.get("steps", [])
+                for i, step in enumerate(steps):
+                    if step.get("background") is not True:
+                        continue
+                    with self.subTest(path=path.name, job=job_id, step=step.get("name", i + 1)):
+                        step_id = step.get("id")
+                        self.assertTrue(step_id, "background step needs an id")
+                        later_steps = steps[i + 1:]
+                        waits = [later.get("wait") for later in later_steps]
+                        self.assertTrue(
+                            any(
+                                wait == step_id or (isinstance(wait, list) and step_id in wait)
+                                for wait in waits
+                            )
+                            or any("wait-all" in later and (later["wait-all"] is None or later["wait-all"] is True)
+                                   for later in later_steps),
+                            f"background step {step_id} needs a later wait",
+                        )
+                        self.assertNotRegex(
+                            shell_run(step), RUNNER_FILE_WRITE,
+                            "background step must not write to $GITHUB_ENV, $GITHUB_PATH or $GITHUB_OUTPUT",
+                        )
+
+    def test_the_guards_read_the_script_a_step_runs(self):
+        # The selection step writes $GITHUB_ENV in its script, so the guard above refuses it as a background step.
+        step = {"run": "exec bash -e .github/scripts/ci-steps/select-affected-targets.sh\n"}
+        self.assertRegex(shell_run(step), RUNNER_FILE_WRITE)

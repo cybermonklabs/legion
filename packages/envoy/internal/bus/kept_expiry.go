@@ -74,13 +74,15 @@ func KeepOf(subject string, header nats.Header) Keep {
 	if keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader)); ok {
 		keep.For, keep.Key = keepFor, header.Get(KeptKeepKeyHeader)
 	}
-	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && originHeaderTrusted(subject) {
+	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && OriginHeaderTrusted(subject) {
 		keep.Origin = origin
 	}
 	return keep
 }
 
-func originHeaderTrusted(subject string) bool {
+// OriginHeaderTrusted reports whether KeepOf takes the origin of a message stored on subject from
+// its header: on the three-token agent subject and the listener's own lanes.
+func OriginHeaderTrusted(subject string) bool {
 	if session, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix); agent {
 		return session != "" && !strings.Contains(session, ".")
 	}
@@ -133,6 +135,8 @@ func ParseKeepFor(raw string) (time.Duration, bool) {
 
 const KeptExpiredSubjectPrefix = KeptTopicPrefix + "expired."
 
+// KeptExpiredSubject names the lane of the notices that a kept message of role expired, or that lane
+// of every role for role ">".
 func KeptExpiredSubject(role string) string {
 	return KeptExpiredSubjectPrefix + role
 }
@@ -223,6 +227,24 @@ func KeptAttemptMsgID(dedupeKey, role string, attempt int) string {
 		return id
 	}
 	return id + keptAttemptSeparator + strconv.Itoa(attempt)
+}
+
+// CutKeptMsgID splits an id that KeptAttemptMsgID made for role, whatever its attempt, into its
+// dedupe key and what was put behind the id.
+func CutKeptMsgID(msgID, role string) (dedupeKey, rest string, ok bool) {
+	lane := KeptMsgID("", role)
+	at := strings.LastIndex(msgID, lane)
+	if at < 0 {
+		return "", "", false
+	}
+	rest = msgID[at+len(lane):]
+	if attempt, again := strings.CutPrefix(rest, keptAttemptSeparator); again {
+		rest = strings.TrimLeft(attempt, "0123456789")
+		if rest == attempt {
+			return "", "", false
+		}
+	}
+	return msgID[:at], rest, true
 }
 
 func KeptCopyAttempt(msgID, dedupeKey, role string) int {

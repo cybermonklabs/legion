@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The delivery lock helpers wait past the role's default statement_timeout and restore it
-// before the transaction continues. The head upsert takes both a shared repository lock and
-// a pull request head lock. Head writers share the repository lock, and a default-branch
-// write takes it exclusively. A park waits behind the pull request head lock the upsert holds.
-//
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	database := storetest.Open(t)
@@ -26,6 +21,13 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into pull_request_window_facts (repo, number, head_sha) values ('example/wait', 7, 'head-7')`); err != nil {
 		t.Fatalf("seed the facts row the facts lock holds: %v", err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into pull_request_heads (repo, number, head_sha, base_ref, state, attribution_source,
+			checked_at, attribution_rule, attribution_complete, read_inputs_digest)
+		values ('example/wait', 7, 'head-7', 'main', 'open', 'commit_message', now(), $1, true, 'kept-inputs')`,
+		AttributionRuleVersion); err != nil {
+		t.Fatalf("seed the head row whose read is kept: %v", err)
 	}
 	deploys := func(ctx context.Context, tx pgx.Tx) error {
 		return lockDeployProgram(ctx, tx, "example/wait", "renderer")
@@ -50,7 +52,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return err
 	}
 	repositoryHeadWrites := func(ctx context.Context, tx pgx.Tx) error {
-		return lockRepositoryHeadWrites(ctx, tx, []string{repo})
+		return LockRepositoryHeadWrites(ctx, tx, []string{repo})
 	}
 	exclusiveRepositoryLock := func(ctx context.Context, tx pgx.Tx) error {
 		_, err := advisorystore.LockRepositoryDefaultBranch(repo).Exec(ctx, tx)
@@ -81,6 +83,16 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	readinessPolicyRead := func(ctx context.Context, tx pgx.Tx) error {
 		return lockReadinessPolicyShared(ctx, tx, "example/wait")
 	}
+	keptHead := func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := readKeptHead(ctx, tx, "example/wait", 7, "head-7", "main", keptRead{digest: "kept-inputs"})
+		if err != nil {
+			return err
+		}
+		if stored == nil || stored.issueKey != nil || stored.source != "commit_message" || !stored.complete || stored.checkedAt == nil {
+			return fmt.Errorf("the kept head read = %+v, want its complete commit attribution with no issue and a read time", stored)
+		}
+		return nil
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a program's deploys (lockDeployProgram)", Hold: deploys, Wait: deploys},
 		{Name: "a close's check of a repository's deploys behind a deploy write (LockCheckedDeploys)", Hold: deploys, Wait: checkedProgramSet},
@@ -89,7 +101,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "the change log (queueLockChanges)", Hold: changes, Wait: changes},
 		{Name: "a pull request's link read (lockHeadLinkReadOf)", Hold: headLinkRead, Wait: headLinkRead},
 		{Name: "a pull request's head upsert (upsertPullRequestHeadInTx)", Hold: exclusiveRepositoryLock, Wait: headUpsert},
-		{Name: "a repository's head writers (lockRepositoryHeadWrites)", Hold: exclusiveRepositoryLock, Wait: repositoryHeadWrites},
+		{Name: "a repository's head writers (LockRepositoryHeadWrites)", Hold: exclusiveRepositoryLock, Wait: repositoryHeadWrites},
 		{Name: "the park's link reads behind a head write (lockParkableLinkReadsOf)", Hold: headUpsert, Wait: parks},
 		{Name: "a merged head's kept CI runs (lockMergedHeadCI)", Hold: mergedHeadCI, Wait: mergedHeadCI},
 		{Name: "the stored pull requests' heads (advisorystore.LockPullRequestLinkReadPairs)", Hold: storedHeads, Wait: storedHeads},
@@ -98,6 +110,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a commit's readiness check runs (lockReadinessChecks)", Hold: readinessChecks, Wait: readinessChecks},
 		{Name: "a repository's readiness policy (lockReadinessPolicy)", Hold: readinessPolicy, Wait: readinessPolicy},
 		{Name: "a readiness read behind a policy write (lockReadinessPolicyShared)", Hold: readinessPolicy, Wait: readinessPolicyRead},
+		{Name: "a pull request's kept attribution (readKeptHead)", Hold: keptHead, Wait: keptHead},
 	})
 	t.Run("a repository's default-branch write (writeRepositoryBranch)", func(t *testing.T) {
 		requireRepositoryBranchWriteWait(t, database.Pool, repo)
@@ -131,7 +144,7 @@ func requireRepositoryBranchWriteWait(t *testing.T, pool *store.Pool, repo strin
 		t.Fatal(err)
 	}
 	defer rollbackOnItsOwnContext(ctx, holder)
-	if err := lockRepositoryHeadWrites(ctx, holder, []string{repo}); err != nil {
+	if err := LockRepositoryHeadWrites(ctx, holder, []string{repo}); err != nil {
 		t.Fatalf("hold the shared repository lock: %v", err)
 	}
 	written := make(chan error, 1)
@@ -145,5 +158,75 @@ func requireRepositoryBranchWriteWait(t *testing.T, pool *store.Pool, repo strin
 	}
 	if err := testwait.Receive(t, "the branch write that waited past the role default", written); err != nil {
 		t.Fatalf("the branch write answered %v after the shared lock was released, want nil", err)
+	}
+}
+
+func TestKeptHeadReadsRestoreTheBoundAndRejectOtherInputs(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	seedIssues(t, ctx, database.Pool, "KEPT", []issueSeed{{key: "KEPT-1"}})
+	seedProjectRepository(t, ctx, database.Pool, "KEPT", "Kept attribution", "example/kept")
+	seedProjectRepositoryID(t, ctx, database.Pool, "KEPT", "example/kept", 31)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, base_ref, state, issue_key, attribution_source,
+			checked_at, attribution_rule, attribution_complete, read_inputs_digest)
+		values
+			('example/kept', 7, 'head-7', 'main', 'open', null, 'commit_message', now(), $1, true, 'kept-inputs'),
+			('example/kept', 8, 'head-7', 'main', 'open', 'KEPT-1', 'commit_message', now(), $1, true, 'kept-inputs')`,
+		AttributionRuleVersion); err != nil {
+		t.Fatalf("seed the complete head attribution: %v", err)
+	}
+	tx := storetest.BoundedTransaction(t, database, 3*time.Second)
+	for _, reader := range []struct {
+		name string
+		read func(number int, head string, kept keptRead) (*keptAttribution, error)
+		q    storetest.RowQuerier
+	}{
+		{name: "pool", q: database.Pool, read: func(number int, head string, kept keptRead) (*keptAttribution, error) {
+			return readKeptHeadAlone(ctx, database.Pool, "example/kept", number, head, "main", kept)
+		}},
+		{name: "transaction", q: tx, read: func(number int, head string, kept keptRead) (*keptAttribution, error) {
+			return readKeptHead(ctx, tx, "example/kept", number, head, "main", kept)
+		}},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			before := storetest.StatementTimeoutIn(t, reader.q, "before the kept head reads")
+			for _, input := range []struct {
+				name, head, digest string
+				number             int
+				heldID             int64
+				want               bool
+				wantIssue          string
+			}{
+				{name: "matching inputs", number: 7, head: "head-7", digest: "kept-inputs", want: true},
+				{name: "another head", number: 7, head: "head-8", digest: "kept-inputs"},
+				{name: "another digest", number: 7, head: "head-7", digest: "other-inputs"},
+				{name: "credited matching repository ID", number: 8, head: "head-7", digest: "kept-inputs", heldID: 31, want: true, wantIssue: "KEPT-1"},
+				{name: "credited mismatched repository ID", number: 8, head: "head-7", digest: "kept-inputs", heldID: 32},
+				{name: "credited unknown repository ID", number: 8, head: "head-7", digest: "kept-inputs"},
+			} {
+				t.Run(input.name, func(t *testing.T) {
+					stored, err := reader.read(input.number, input.head, keptRead{digest: input.digest, heldID: input.heldID})
+					if err != nil {
+						t.Fatalf("read the kept attribution: %v", err)
+					}
+					if (stored != nil) != input.want {
+						t.Fatalf("the kept attribution = %+v, want present %v", stored, input.want)
+					}
+					if stored != nil {
+						if input.wantIssue == "" && stored.issueKey != nil || input.wantIssue != "" && (stored.issueKey == nil || *stored.issueKey != input.wantIssue) {
+							t.Errorf("the kept attribution = %+v, want issue %q and no issue pointer when empty", stored, input.wantIssue)
+						}
+						if stored.source != "commit_message" || !stored.complete || stored.checkedAt == nil {
+							t.Errorf("the kept attribution = %+v, want the complete commit attribution and a read time", stored)
+						}
+					}
+					if after := storetest.StatementTimeoutIn(t, reader.q, "after the kept head read"); after != before {
+						t.Errorf("statement_timeout after the read = %s, want the preceding %s", after, before)
+					}
+				})
+			}
+		})
 	}
 }

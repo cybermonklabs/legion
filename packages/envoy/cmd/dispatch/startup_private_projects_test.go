@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,16 +26,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
 	privateStartOwner  = "olga@example.com"
 	privateStartAdmin  = "ada@example.com"
 	privateStartMember = "mia@example.com"
+)
 
-	comparedLine    = `msg="dispatch: compared the list of private projects with the database before serving"`
-	notComparedLine = `level=WARN msg="dispatch: serving without having compared the list of private projects with the database"`
+var (
+	comparedLine    = logLine("dispatch: compared the list of private projects with the database before serving")
+	notComparedLine = logLine("dispatch: serving without having compared the list of private projects with the database").at("WARNING")
 )
 
 type restoredStart struct {
@@ -56,17 +60,17 @@ func newRestoredStart(t *testing.T, keys ...string) restoredStart {
 	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('ONE', 'One', $1)`, privateStartOwner); err != nil {
 		t.Fatalf("seed the project: %v", err)
 	}
-	grant := natsgrant.Dispatch("example-dispatch")
+	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
 	server := testnats.StartGrantedAnonymously(t, testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: append(grant.Publish, natsgrant.PrivateProjectsWrite()...), Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
 	})
-	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{})
 	_, js := streamCheckBus(t, server.AdminURL)
-	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
+	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
 		t.Fatalf("provision the private-projects bucket: %v", err)
 	}
-	bucket, err := js.KeyValue(bus.PrivateProjectsBucket)
+	bucket, err := js.KeyValue(topology.PrivateProjectsBucket)
 	if err != nil {
 		t.Fatalf("open the private-projects bucket: %v", err)
 	}
@@ -107,7 +111,7 @@ func (first firstRequest) require(t *testing.T, process *dispatchProcess, status
 		if answer.status != status {
 			t.Fatalf("the first answer to a full member is %d %s, want %d:\n%s", answer.status, answer.body, status, process.Output.String())
 		}
-		t.Log("Dispatch logged:\n" + strings.Join(process.logLines("private project"), "\n"))
+		t.Log("Dispatch logged:\n" + process.Output.Lines("private project"))
 	case err := <-first.failed:
 		t.Fatalf("the first request: %v:\n%s", err, process.Output.String())
 	case <-process.Exited:
@@ -125,23 +129,22 @@ func (p *dispatchProcess) requireReadsAsMissing(t *testing.T, key string) {
 	}
 }
 
-func (p *dispatchProcess) waited(t *testing.T, line string) time.Duration {
+func (p *dispatchProcess) waited(t *testing.T, want lineWant) time.Duration {
 	t.Helper()
-	lines := p.logLines(line)
+	p.awaitLoggedLine(t, want)
+	lines := p.linesMatching(want)
 	if len(lines) != 1 {
-		t.Fatalf("the process logged %d lines holding %q, want one:\n%s", len(lines), line, p.Output.String())
+		t.Fatalf("the process logged %d lines of %s, want one:\n%s", len(lines), want, p.Output.String())
 	}
-	for _, attribute := range logAttribute.FindAllStringSubmatch(lines[0], -1) {
-		if attribute[1] == "waited_ms" {
-			waited, err := strconv.ParseInt(attribute[2], 10, 64)
-			if err != nil {
-				t.Fatalf("read %q: %v", lines[0], err)
-			}
-			return time.Duration(waited) * time.Millisecond
-		}
+	value, found := lines[0].Field("waited_ms")
+	if !found {
+		t.Fatalf("no waited_ms on %q", lines[0].Raw)
 	}
-	t.Fatalf("no waited_ms on %q", lines[0])
-	return 0
+	waited, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		t.Fatalf("read %q: %v", lines[0].Raw, err)
+	}
+	return time.Duration(waited) * time.Millisecond
 }
 
 func (s restoredStart) awaitRegistered(t *testing.T) {
@@ -164,8 +167,9 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		first.require(t, process, http.StatusNotFound)
 		process.requireReadsAsMissing(t, "ONE")
 		process.waited(t, comparedLine)
-		if at, listening := process.loggedAt(t, comparedLine), process.loggedAt(t, process.listeningLine()); listening.Before(at) {
-			t.Errorf("Dispatch listened at %s, before the comparison ended at %s", listening, at)
+		process.awaitLoggedLine(t, process.listeningWant())
+		if compared, listening := process.logIndex(comparedLine), process.logIndex(process.listeningWant()); listening < compared {
+			t.Errorf("Dispatch logged that it listens at line %d, before the comparison's line %d:\n%s", listening, compared, process.Output.String())
 		}
 	})
 	t.Run("a process of the api role alone", func(t *testing.T) {
@@ -243,9 +247,9 @@ func TestAStartThatCannotCompareThePrivateProjectsServes(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			restored := newRestoredStart(t)
-			restored.env = map[string]string{bus.StreamsOperatorMadeEnvVar: row.operatorMade}
+			restored.env = map[string]string{envoybus.StreamsOperatorMadeEnvVar: row.operatorMade}
 			_, js := streamCheckBus(t, restored.admin)
-			if err := js.DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+			if err := js.DeleteKeyValue(topology.PrivateProjectsBucket); err != nil {
 				t.Fatalf("delete the bucket: %v", err)
 			}
 			process, first := restored.start(t, restored.nats)
@@ -298,13 +302,13 @@ func TestAStartStoppedDuringTheComparisonServesNothing(t *testing.T) {
 				t.Fatalf("stop Dispatch: %v", err)
 			}
 			<-process.Exited
-			for _, line := range []string{comparedLine, notComparedLine} {
-				if lines := process.logLines(line); len(lines) != 0 {
-					t.Fatalf("control: the stop came after the wait:\n%s", strings.Join(lines, "\n"))
+			for _, want := range []lineWant{comparedLine, notComparedLine} {
+				if lines := process.linesMatching(want); len(lines) != 0 {
+					t.Fatalf("control: the stop came after the wait:\n%s", rawLines(lines))
 				}
 			}
-			if lines := process.logLines(row.serving); len(lines) != 0 {
-				t.Errorf("Dispatch served without the comparison and without its line:\n%s", strings.Join(lines, "\n"))
+			if lines := process.linesMatching(logLine(row.serving)); len(lines) != 0 {
+				t.Errorf("Dispatch served without the comparison and without its line:\n%s", rawLines(lines))
 			}
 			select {
 			case answer := <-first.answered:

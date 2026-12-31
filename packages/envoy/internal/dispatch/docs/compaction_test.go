@@ -1,11 +1,11 @@
+//go:build testhooks
+
 package docs
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
-	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -232,7 +232,7 @@ func TestACompactionDropsItsFoldWhenARebuildRunsInsideIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
 		}
-		if _, err := versioned.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, newProofHistory(t, 303).write("rebuilt\n")); err != nil {
+		if _, err := versioned.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, newProofHistory(t, 303).write("rebuilt\n"), judged(t, versioned, tx, artifactID)); err != nil {
 			t.Fatalf("rebuild the document: %v", err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -271,7 +271,7 @@ func TestACompactionDropsItsFoldWhenAnotherProcessCompactsInsideIt(t *testing.T)
 	reading := storedReading(t, versioned, artifactID)
 	var left []updateRow
 	duringCompactionFold(versioned, artifactID, func() {
-		other := NewPgVersioned(database)
+		other := newTakingProcess(database)
 		if result := compactUnderTail(t, other, artifactID); result.outcome != compactCompacted {
 			t.Fatalf("the other process's compaction = %+v, want it compacted", result)
 		}
@@ -292,8 +292,8 @@ func TestACompactionDropsItsFoldWhenAnOlderBuildCompactsInsideIt(t *testing.T) {
 	reading := storedReading(t, versioned, artifactID)
 	var left []updateRow
 	duringCompactionFold(versioned, artifactID, func() {
-		if deleted, err := NewPgVersioned(database).Compact(context.Background(), artifactID, 1); err != nil || deleted != 4 {
-			t.Fatalf("the older build's compaction deleted %d rows (%v), want 4", deleted, err)
+		if deleted := compactAsTheBuildBefore(t, database, artifactID); deleted != 4 {
+			t.Fatalf("the older build's compaction deleted %d rows, want 4", deleted)
 		}
 		left = storedRows(t, database, artifactID)
 	})
@@ -489,8 +489,8 @@ func TestACompactionHoldsNoSharedOrRoomsConnection(t *testing.T) {
 	if after.InUse != 0 || after.Returned != before.Returned {
 		t.Fatalf("shared and rooms pools went from %+v to %+v across the compaction, want no connection handed out", before, after)
 	}
-	if taken := compactionPool.Stat().AcquireCount() - compactionAcquires; taken != 2 {
-		t.Fatalf("the compaction took %d compaction-pool connections, want its read's and its write's", taken)
+	if taken := compactionPool.Stat().AcquireCount() - compactionAcquires; taken != 6 {
+		t.Fatalf("the compaction took %d compaction-pool connections, want those of its two judgements, its read, its take, its write and its give-up", taken)
 	}
 }
 
@@ -577,32 +577,6 @@ func TestAWaitingCompactionWhoseReadFailedStillWaitsForTheRoomsLock(t *testing.T
 	}
 }
 
-func newHeldCompactionDocument(t *testing.T) (*store.Store, *PgVersioned, string) {
-	t.Helper()
-	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
-	artifactID := createDocument(t, database, "one")
-	writer := newProofHistory(t, 101)
-	appendUpdates(t, versioned, artifactID,
-		writer.write("one\n"), writer.write("one\n\ntwo\n"), writer.write("three\n"),
-		writer.write("three\n\nfour\n"), writer.write("five\n"))
-	ageUpdatesThrough(t, database, artifactID, 4, time.Hour)
-	return database, versioned, artifactID
-}
-
-func writeRoomRows(t *testing.T, service *Service, artifactID string) int64 {
-	t.Helper()
-	seedServiceText(t, service, artifactID, "First.\n")
-	editLiveTree(t, service, artifactID, appendBlocks(t, "Second.\n"))
-	editLiveTree(t, service, artifactID, appendBlocks(t, "Third.\n"))
-	waitForLandedAppends(t, service, artifactID)
-	rows := storedRows(t, service.store, artifactID)
-	if len(rows) < 3 {
-		t.Fatalf("the room stored %d rows, want at least the seed and two edits", len(rows))
-	}
-	return rows[len(rows)-2].version
-}
-
 func duringCompactionFold(versioned *PgVersioned, artifactID string, interfere func()) {
 	var once sync.Once
 	versioned.duringCompactionFold = func(room string) {
@@ -612,38 +586,6 @@ func duringCompactionFold(versioned *PgVersioned, artifactID string, interfere f
 	}
 }
 
-const everyVersion int64 = math.MaxInt64
-
-func ageUpdatesThrough(t *testing.T, database *store.Store, artifactID string, through int64, age time.Duration) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		update doc_updates set created_at = now() - make_interval(secs => $3) where artifact_id = $1 and version <= $2
-	`, artifactID, through, age.Seconds()); err != nil {
-		t.Fatalf("age document updates: %v", err)
-	}
-}
-
-func compactUnderTail(t *testing.T, versioned *PgVersioned, artifactID string) compactResult {
-	t.Helper()
-	result, err := versioned.compactRoom(context.Background(), artifactID, tailRule, true)
-	if err != nil {
-		t.Fatalf("compact the document: %v", err)
-	}
-	return result
-}
-
-func compactAged(t *testing.T, versioned *PgVersioned, database *store.Store, artifactID string) compactResult {
-	t.Helper()
-	ageUpdatesThrough(t, database, artifactID, everyVersion, time.Hour)
-	return compactUnderTail(t, versioned, artifactID)
-}
-
-type compacted struct {
-	done   chan struct{}
-	result compactResult
-	err    error
-}
-
 func compactAside(versioned *PgVersioned, artifactID string, wait bool) *compacted {
 	run := &compacted{done: make(chan struct{})}
 	go func() {
@@ -651,20 +593,6 @@ func compactAside(versioned *PgVersioned, artifactID string, wait bool) *compact
 		close(run.done)
 	}()
 	return run
-}
-
-func (c *compacted) returned() bool {
-	select {
-	case <-c.done:
-		return true
-	default:
-		return false
-	}
-}
-
-func (c *compacted) await(t *testing.T, what string) {
-	t.Helper()
-	testwait.Receive(t, what, c.done)
 }
 
 func waitForRoomLockUsers(t *testing.T, versioned *PgVersioned, room string, want int) {
@@ -699,109 +627,6 @@ func renameDocUpdatesAway(t *testing.T, database *store.Store) {
 	})
 }
 
-type updateRow struct {
-	version        int64
-	xmin           string
-	update         []byte
-	contentChanged bool
-}
-
-func storedRows(t *testing.T, database *store.Store, artifactID string) []updateRow {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select version, xmin::text, update, content_changed from doc_updates where artifact_id = $1 order by version
-	`, artifactID)
-	if err != nil {
-		t.Fatalf("read document rows: %v", err)
-	}
-	defer rows.Close()
-	var stored []updateRow
-	for rows.Next() {
-		var row updateRow
-		if err := rows.Scan(&row.version, &row.xmin, &row.update, &row.contentChanged); err != nil {
-			t.Fatalf("scan document row: %v", err)
-		}
-		stored = append(stored, row)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read document rows: %v", err)
-	}
-	return stored
-}
-
-func requireRowsAsStored(t *testing.T, database *store.Store, artifactID string, want []updateRow) {
-	t.Helper()
-	got := storedRows(t, database, artifactID)
-	if len(got) != len(want) {
-		t.Fatalf("the document holds %d rows, want the %d stored", len(got), len(want))
-	}
-	for index := range want {
-		if !sameRow(got[index], want[index]) {
-			t.Fatalf("row %d is version %d under %s, want version %d under %s as stored", index, got[index].version, got[index].xmin, want[index].version, want[index].xmin)
-		}
-	}
-}
-
-func requireCompactedFrom(t *testing.T, database *store.Store, artifactID string, before []updateRow, foldPoint, cursor int64) []updateRow {
-	t.Helper()
-	contentChanged := false
-	var newer []updateRow
-	for _, row := range before {
-		if row.version <= foldPoint {
-			contentChanged = contentChanged || (row.version > cursor && row.contentChanged)
-		} else {
-			newer = append(newer, row)
-		}
-	}
-	got := storedRows(t, database, artifactID)
-	if len(got) != 1+len(newer) || got[0].version != foldPoint {
-		t.Fatalf("the document holds rows %v, want the fold point %d and the %d rows above it", rowVersions(got), foldPoint, len(newer))
-	}
-	if got[0].contentChanged != contentChanged {
-		t.Fatalf("the folded row's content_changed = %v, want %v for cursor %d", got[0].contentChanged, contentChanged, cursor)
-	}
-	for index, row := range newer {
-		if !sameRow(got[index+1], row) {
-			t.Fatalf("row %d was rewritten: version %d under %s, want version %d under %s as written", row.version, got[index+1].version, got[index+1].xmin, row.version, row.xmin)
-		}
-	}
-	return got
-}
-
-func sameRow(a, b updateRow) bool {
-	return a.version == b.version && a.xmin == b.xmin && a.contentChanged == b.contentChanged && bytes.Equal(a.update, b.update)
-}
-
-func rowVersions(rows []updateRow) []int64 {
-	versions := make([]int64, 0, len(rows))
-	for _, row := range rows {
-		versions = append(versions, row.version)
-	}
-	return versions
-}
-
-func storedReading(t *testing.T, versioned *PgVersioned, artifactID string) string {
-	t.Helper()
-	loaded := loadDocument(t, versioned, artifactID)
-	if loaded.Doc == nil {
-		return ""
-	}
-	return docMarkdown(loaded.Doc) + "\n" + rawReading(t, loaded.Doc)
-}
-
-func settlementCursor(t *testing.T, database *store.Store, artifactID string) int64 {
-	t.Helper()
-	var cursor int64
-	if err := database.Pool.QueryRow(context.Background(), `
-		select coalesce((
-			select doc_update_version from artifact_versions where artifact_id = $1 order by number desc limit 1
-		), 0)
-	`, artifactID).Scan(&cursor); err != nil {
-		t.Fatalf("read the settlement cursor: %v", err)
-	}
-	return cursor
-}
-
 func setSettlementCursor(t *testing.T, database *store.Store, artifactID string, version int64) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -810,25 +635,4 @@ func setSettlementCursor(t *testing.T, database *store.Store, artifactID string,
 	`, artifactID, version); err != nil {
 		t.Fatalf("set the settlement cursor: %v", err)
 	}
-}
-
-func holdDocumentLock(t testing.TB, database *store.Store, artifactID string) (unlock func()) {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the connection that holds the document's lock: %v", err)
-	}
-	if _, err := conn.Exec(ctx, `select pg_advisory_lock(hashtext($1))`, artifactID); err != nil {
-		conn.Release()
-		t.Fatalf("take the document's session lock: %v", err)
-	}
-	unlock = sync.OnceFunc(func() {
-		defer conn.Release()
-		if _, err := conn.Exec(ctx, `select pg_advisory_unlock(hashtext($1))`, artifactID); err != nil {
-			t.Errorf("release the document's session lock: %v", err)
-		}
-	})
-	testcleanup.Add(t, unlock)
-	return unlock
 }

@@ -1,3 +1,4 @@
+import { CONTROL_GAP, ToolbarButton } from "@legion/design/ui";
 import {
   createContext,
   type FocusEvent,
@@ -14,32 +15,41 @@ import {
 import { focusOnDocument } from "../../features/shell/roving";
 import { observeStrip } from "../../hooks/observe-strip";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
-import { borderDefault, borderTransparent, card } from "../../theme/shell-classes";
-import { AnchoredPanel } from "../AnchoredPanel";
+import { borderDefault, borderTransparent } from "../../theme/shell-classes";
 import { BarAction, type BarActionProps } from "../BarAction";
-import { barButton, FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "../bar-look";
 import { Chip } from "../Chip";
-import { ColumnsMenu, type ColumnsMenuProps } from "../ColumnsMenu";
+import type { ColumnsMenu, ColumnsMenuProps } from "../ColumnsMenu";
+import {
+  type ControlRowScope,
+  DISPLAY_IN_MORE,
+  keepHandBack,
+  useControlRowKeys,
+} from "../control-keys";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "../control-names";
 import { DisplayMenu, type DisplayMenuProps } from "../DisplayMenu";
 import { type FilterChip, filterChips } from "../filter-chips";
-import { ARM_ON_PRESS, landWhole, useFocusPlace } from "../focus-place";
+import { ARM_ON_PRESS, focusNoScroll, landWhole, useFocusPlace } from "../focus-place";
 import { MoreMenu } from "../MoreMenu";
 import { useNarrowBar } from "../narrow-bar";
+import { PanelPopover } from "../PanelPopover";
 import { PANEL_FRAME, PanelTrigger } from "../PanelTrigger";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "../SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../SegmentedControl";
-import { ViewPanel, type ViewPanelProps } from "../ViewPanel";
+import { ViewPanel, type ViewPanelOptions } from "../ViewPanel";
 
-const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${card}`;
+const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2`;
 
-export type FilterTriggerProps = Omit<ViewPanelProps, "label">;
+export type FilterTriggerProps = Omit<ViewPanelOptions, "label">;
 
 const FILTER_WORD = "Filter";
 
-const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3 text-sm ${card}`;
+const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3`;
+
+const STACK = `flex flex-col items-start ${CONTROL_GAP}`;
 
 const SLACK_PX = 0.5;
+
+const CHIPS_ROOM = "min-w-24 flex-1";
 
 function Slot({
   children,
@@ -51,7 +61,7 @@ function Slot({
   if (children === undefined || children === null) return null;
   return (
     <div
-      className={`flex shrink-0 gap-2 ${stacked ? "flex-col items-start" : "flex-nowrap items-center"}`}
+      className={`shrink-0 ${stacked ? STACK : "flex flex-nowrap items-center gap-2"}`}
       data-row-slot=""
     >
       {children}
@@ -60,13 +70,14 @@ function Slot({
 }
 
 interface LineLayout {
+  readonly byReader: boolean;
   readonly room: number;
   readonly gap: number;
   readonly more: number;
   readonly widths: ReadonlyMap<string, number>;
 }
 
-type LineReading = Omit<LineLayout, "more"> & { readonly more: number | undefined };
+type LineReading = Omit<LineLayout, "byReader" | "more"> & { readonly more: number | undefined };
 
 function chipRoom(box: HTMLElement, row: HTMLElement): number {
   const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
@@ -75,8 +86,9 @@ function chipRoom(box: HTMLElement, row: HTMLElement): number {
   for (const item of items) {
     if (item === box) continue;
     if (item.hasAttribute("data-row-search")) {
-      const widths = Array.from(item.querySelectorAll("[data-row-search-floor]"), (floor) =>
-        floor.getBoundingClientRect().width
+      const widths = Array.from(
+        item.querySelectorAll("[data-row-search-floor]"),
+        (floor) => floor.getBoundingClientRect().width
       );
       room -= Math.ceil(Math.max(0, ...widths)) + 2;
     } else {
@@ -94,8 +106,9 @@ function readLine(
 ): LineReading | null {
   const width = box.getBoundingClientRect().width;
   const strip = box.firstElementChild;
-  if (width === 0 || !(strip instanceof HTMLElement)) return null;
   const row = box.parentElement;
+  if (!(strip instanceof HTMLElement)) return null;
+  if (width === 0 && (row === null || row.getBoundingClientRect().width === 0)) return null;
   const room = searchGivesWay && row !== null ? chipRoom(box, row) : width;
   const gap = Number.parseFloat(getComputedStyle(strip).columnGap) || 0;
   const moreWidth = more?.getBoundingClientRect().width;
@@ -114,7 +127,8 @@ function readLine(
 function merged(
   before: LineLayout | null,
   reading: LineReading | null,
-  keys: readonly string[]
+  keys: readonly string[],
+  byReader: boolean
 ): LineLayout | null {
   if (reading === null) return null;
   const widths = new Map<string, number>();
@@ -130,7 +144,7 @@ function merged(
     before.more === more &&
     before.widths.size === widths.size &&
     [...widths].every(([key, width]) => before.widths.get(key) === width);
-  return same ? before : { gap: reading.gap, more, room: reading.room, widths };
+  return same ? before : { byReader, gap: reading.gap, more, room: reading.room, widths };
 }
 
 function chipsThatFit(keys: readonly string[], line: LineLayout, probe: boolean): number {
@@ -216,10 +230,9 @@ function keptInMore(action: BarActionProps): boolean {
   return action.more === true || action.checked !== undefined;
 }
 
-function forgetOnBlur(noted: RefObject<Element | null>, event: FocusEvent): void {
-  if (event.target !== noted.current) return;
-  if (event.relatedTarget === null && document.activeElement === event.target) return;
-  noted.current = null;
+function focusLeaves(noted: Element | undefined, event: FocusEvent): boolean {
+  if (event.target !== noted) return false;
+  return event.relatedTarget !== null || document.activeElement !== event.target;
 }
 
 const NO_ACTIONS: readonly BarActionProps[] = [];
@@ -279,9 +292,10 @@ export interface ControlRowProps<TData = unknown> {
   readonly chips?: readonly FilterChip[];
   readonly className?: string;
   readonly clear?: () => void;
-  readonly columns?: ColumnsMenuProps<TData>;
+  readonly columns?: ColumnsMenuProps<TData> & { readonly Menu: typeof ColumnsMenu };
   readonly display?: DisplayMenuProps;
-  readonly hint?: ViewPanelProps;
+  readonly hint?: ViewPanelOptions & { readonly label: string };
+  readonly keyScope?: ControlRowScope;
   readonly main?: BarActionProps;
   readonly narrowClearInMore?: boolean;
   readonly narrowDisplayInMore?: boolean;
@@ -302,6 +316,7 @@ export function ControlRow<TData = unknown>({
   columns,
   display,
   hint,
+  keyScope,
   main,
   narrowClearInMore = false,
   narrowDisplayInMore = false,
@@ -313,16 +328,19 @@ export function ControlRow<TData = unknown>({
   trigger,
 }: ControlRowProps<TData>): ReactNode {
   const rowRef = useRef<HTMLDivElement>(null);
+  useControlRowKeys(keyScope, rowRef);
   const handOff = useLeavingWatch<HandOff>();
   const boxRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<LineLayout | null>(null);
   const [open, setOpen] = useState(false);
-  const focusedAction = useRef<Element | null>(null);
+  const focused = useRef<{ element: Element; from: "action" | "chips" } | null>(null);
   const focusedDisplay = useRef<Element | null>(null);
+  const layoutBefore = useRef(layout);
 
-  const [narrowBar, narrowedByReader] = useNarrowBar(rowRef);
+  const [narrowWidth, narrowedByReader, byReader] = useNarrowBar(rowRef);
+  const narrowBar = narrowWidth || (chips !== undefined && search === undefined);
   const inPhone = phone !== undefined;
   const narrowControls = !inPhone && narrowBar;
 
@@ -353,22 +371,24 @@ export function ControlRow<TData = unknown>({
   const clearInMore = narrowClearInMore && (narrowBar || inPhone);
   const moreActions =
     clearInMore && clear !== undefined && trigger !== undefined
-      ? [...inMore, { icon: null, label: "Clear filters", onPress: clear }]
+      ? [...inMore, { label: "Clear filters", onPress: clear }]
       : inMore;
   const inBar = narrowControls ? NO_ACTIONS : actions.filter((action) => !goesInMore(action));
   const displayInMore = narrowControls && narrowDisplayInMore && display !== undefined;
   const displayNow = useRef(display);
   displayNow.current = display;
 
-  const measure = useRef(() => {});
+  const causedByReader = () =>
+    layout === layoutBefore.current ? byReader.current() : layout?.byReader === true;
+  const measure = useRef((_byReader: boolean) => {});
   const measuredFor = useRef("");
   useLayoutEffect(() => {
     const drawn = keys.slice(0, shown);
-    measure.current = () => {
+    measure.current = (caused) => {
       const box = boxRef.current;
       if (box === null) return;
       const reading = readLine(box, moreRef.current, drawn, searchGivesWay);
-      setLayout((before) => merged(before, reading, keys));
+      setLayout((before) => merged(before, reading, keys, caused));
     };
     if (boxRef.current === null) {
       measuredFor.current = "";
@@ -377,21 +397,21 @@ export function ControlRow<TData = unknown>({
     const drawing = JSON.stringify([inPanel.length, drawn, searchGivesWay ? search?.value : null]);
     if (drawing === measuredFor.current) return;
     measuredFor.current = drawing;
-    measure.current();
+    measure.current(causedByReader());
   });
   useLayoutEffect(() => {
     if (inPhone) return;
     const box = boxRef.current;
     if (box === null) return;
-    const stopBox = observeStrip(box, () => measure.current(), { childList: true });
+    const read = () => measure.current(byReader.current());
+    const stopBox = observeStrip(box, read, { childList: true });
     const row = searchGivesWay ? rowRef.current : null;
-    const stopRow =
-      row === null ? undefined : observeStrip(row, () => measure.current(), { childList: true });
+    const stopRow = row === null ? undefined : observeStrip(row, read, { childList: true });
     return () => {
       stopBox();
       stopRow?.();
     };
-  }, [inPhone, searchGivesWay]);
+  }, [byReader, inPhone, searchGivesWay]);
   useLayoutEffect(() => {
     const pending = handOff.held();
     if (pending === undefined || pending.from.isConnected) return;
@@ -410,29 +430,37 @@ export function ControlRow<TData = unknown>({
   });
   const wasNarrow = useRef(narrowBar);
   useLayoutEffect(() => {
+    const refitted = causedByReader();
+    layoutBefore.current = layout;
     const narrowed = narrowBar && !wasNarrow.current;
     wasNarrow.current = narrowBar;
-    const held = focusedAction.current;
-    if (held === null || held.isConnected) return;
-    focusedAction.current = null;
-    if (!narrowed || !narrowedByReader.current || !focusOnDocument() || rowRef.current === null) {
-      return;
-    }
-    controlIn(rowRef.current, CONTROL.moreMenu)?.focus();
+    const held = focused.current;
+    if (held === null || held.element.isConnected) return;
+    focused.current = null;
+    const ofChips = held.from === "chips";
+    const byTheReader = narrowed ? narrowedByReader.current : ofChips && refitted;
+    if (!byTheReader || !focusOnDocument() || rowRef.current === null) return;
+    const lastChip = boxRef.current?.firstElementChild?.lastElementChild ?? null;
+    const next = ofChips
+      ? (moreRef.current ?? (lastChip === null ? triggerNow() : focusableOf(lastChip)))
+      : controlIn(rowRef.current, CONTROL.moreMenu);
+    if (next !== null) focusNoScroll(next);
   });
   const displayWasInMore = useRef(displayInMore);
   useLayoutEffect(() => {
-    const moved = displayInMore && !displayWasInMore.current;
+    const moved = displayInMore !== displayWasInMore.current;
     displayWasInMore.current = displayInMore;
     const held = focusedDisplay.current;
     const taken = held !== null && !held.isConnected;
     if (taken) focusedDisplay.current = null;
     const menu = displayNow.current;
-    if (!moved || menu === undefined || !menu.open) return;
-    menu.onOpenChange(false);
-    if (taken && narrowedByReader.current && focusOnDocument() && rowRef.current !== null) {
-      controlIn(rowRef.current, CONTROL.moreMenu)?.focus();
-    }
+    const root = rowRef.current;
+    if (!moved || menu === undefined || !menu.open || root === null) return;
+    if (displayInMore) menu.onOpenChange(false);
+    if (keepHandBack(root) || !displayInMore) return;
+    if (!taken || !narrowedByReader.current || !focusOnDocument()) return;
+    const more = controlIn(root, CONTROL.moreMenu);
+    if (more !== null) focusNoScroll(more);
   });
   const noteFocus = useFocusPlace((element) => {
     const slot = element.closest("[data-row-slot]");
@@ -443,23 +471,27 @@ export function ControlRow<TData = unknown>({
   }, triggerNow);
   const onFocus = (event: FocusEvent<HTMLDivElement>) => {
     noteFocus(event);
-    const target = event.target;
-    focusedAction.current =
-      target instanceof Element && target.closest("[data-bar-actions]") !== null ? target : null;
+    const element = event.target;
+    if (boxRef.current?.contains(element) === true) focused.current = { element, from: "chips" };
+    else if (element.closest("[data-bar-actions]") !== null) {
+      focused.current = { element, from: "action" };
+    } else focused.current = null;
   };
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {
-    forgetOnBlur(focusedAction, event);
-    forgetOnBlur(focusedDisplay, event);
+    if (focusLeaves(focused.current?.element, event)) focused.current = null;
+    if (focusLeaves(focusedDisplay.current ?? undefined, event)) focusedDisplay.current = null;
   };
 
   const chipsBox = (
     <div
-      className={`flex min-w-0 flex-nowrap items-center gap-2 ${
+      className={`flex flex-nowrap items-center gap-2 ${
         narrowBar && inPanel.length > 0
-          ? "shrink-0"
+          ? "min-w-0 shrink-0"
           : searchGivesWay
-            ? "flex-auto [flex-shrink:0.001]"
-            : "flex-1"
+            ? "min-w-0 flex-auto [flex-shrink:0.001]"
+            : all.length > 0 && search !== undefined
+              ? CHIPS_ROOM
+              : "min-w-0 flex-1"
       }`}
       ref={boxRef}
     >
@@ -490,33 +522,31 @@ export function ControlRow<TData = unknown>({
           {searchGivesWay ? `+${inPanel.length}` : `+${inPanel.length} more`}
         </Chip>
       )}
-      {open ? (
-        <AnchoredPanel
-          anchorRef={moreRef}
-          className={MORE_PANEL_CLASS}
-          label={moreName}
-          onDismiss={() => setOpen(false)}
-          role="dialog"
+      <PanelPopover
+        anchorRef={moreRef}
+        className={MORE_PANEL_CLASS}
+        label={moreName}
+        onOpenChange={setOpen}
+        open={open}
+      >
+        {}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only act on a chip of the panel, which is a button or a link of its own: they note which chip a click takes off, and press the focused chip on Delete, so the list needs no role of its own. */}
+        <div
+          className="contents"
+          onClickCapture={(event) => {
+            const held = chipHolding(event.currentTarget, event.target);
+            if (held === null) return;
+            handOff.start(
+              { from: held.from, index: shown + held.index, panelPlace: held.index },
+              (into) => held.from.contains(into)
+            );
+          }}
+          onKeyDown={deleteChip}
+          ref={panelRef}
         >
-          {}
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only act on a chip of the panel, which is a button or a link of its own: they note which chip a click takes off, and press the focused chip on Delete, so the list needs no role of its own. */}
-          <div
-            className="contents"
-            onClickCapture={(event) => {
-              const held = chipHolding(event.currentTarget, event.target);
-              if (held === null) return;
-              handOff.start(
-                { from: held.from, index: shown + held.index, panelPlace: held.index },
-                (into) => held.from.contains(into)
-              );
-            }}
-            onKeyDown={deleteChip}
-            ref={panelRef}
-          >
-            {inPanel}
-          </div>
-        </AnchoredPanel>
-      ) : null}
+          {inPanel}
+        </div>
+      </PanelPopover>
     </div>
   );
 
@@ -562,7 +592,7 @@ export function ControlRow<TData = unknown>({
           {...trigger}
           appearance={{
             kind: "bar",
-            look: { icon: narrowControls ? FUNNEL_GLYPH : undefined, joined: clearShown },
+            look: { icon: narrowControls ? "funnel" : undefined, joined: clearShown },
           }}
           label={FILTER_WORD}
           size={size}
@@ -577,20 +607,19 @@ export function ControlRow<TData = unknown>({
           )}
         </PanelTrigger>
         {clearShown ? (
-          // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
-          <button
-            aria-label="Clear filters"
-            className={barButton(size, tinted ? "tint" : "quiet", true, "rounded-r-lg")}
+          <ToolbarButton
+            glyph={{ text: "×" }}
+            glyphOnly
+            joined="right"
+            label="Clear filters"
             onClick={(event) => {
               const from = event.currentTarget;
               handOff.start({ from, index: -1, panelPlace: null }, (into) => from.contains(into));
               clear();
             }}
-            title="Clear filters"
-            type="button"
-          >
-            <span aria-hidden="true">×</span>
-          </button>
+            size={size}
+            tone={tinted ? "tint" : "quiet"}
+          />
         ) : null}
       </div>
     );
@@ -610,16 +639,15 @@ export function ControlRow<TData = unknown>({
     end.push(
       <ViewPanel
         {...hint}
-        appearance={{ kind: "bar", look: { icon: INFO_GLYPH } }}
+        appearance={{ kind: "bar", look: { icon: "info" } }}
         key="hint"
         size={size}
       />
     );
   }
   if (columns !== undefined) {
-    end.push(
-      <ColumnsMenu {...columns} appearance={{ kind: "bar", look: {} }} key="columns" size={size} />
-    );
+    const { Menu, ...menu } = columns;
+    end.push(<Menu {...menu} appearance={{ kind: "bar", look: {} }} key="columns" size={size} />);
   }
   if (display !== undefined && !displayInMore) {
     end.push(
@@ -633,7 +661,7 @@ export function ControlRow<TData = unknown>({
       >
         <DisplayMenu
           {...display}
-          appearance={{ kind: "bar", look: { icon: narrowControls ? SLIDERS_GLYPH : undefined } }}
+          appearance={{ kind: "bar", look: { icon: narrowControls ? "sliders" : undefined } }}
           size={size}
         />
       </span>
@@ -690,6 +718,7 @@ export function ControlRow<TData = unknown>({
       className={className === undefined ? own : `${own} ${className}`}
       data-control={CONTROL.controlRow}
       data-list-part="controls"
+      {...(displayInMore ? { [DISPLAY_IN_MORE]: "" } : undefined)}
       {...ARM_ON_PRESS}
       onBlur={onBlur}
       onFocus={onFocus}
@@ -714,25 +743,25 @@ export function ControlRow<TData = unknown>({
       ) : (
         phoneBar
       )}
-      {phone !== undefined && optionsOpen ? (
-        <AnchoredPanel
+      {phone === undefined ? null : (
+        <PanelPopover
           align="right"
           anchorRef={optionsRef}
           className={OPTIONS_PANEL_CLASS}
           id={optionsId}
           label={phone.label}
-          onDismiss={() => setOptionsOpen(false)}
-          role="dialog"
+          onOpenChange={setOptionsOpen}
+          open={optionsOpen}
         >
           {children?.("lead")}
           {}
-          <div className="flex flex-col items-start gap-2" ref={lineRef}>
+          <div className={STACK} ref={lineRef}>
             {switchSlot}
             {triggerSlot}
             <Slot stacked>{endControls}</Slot>
           </div>
-        </AnchoredPanel>
-      ) : null}
+        </PanelPopover>
+      )}
     </div>
   );
 }

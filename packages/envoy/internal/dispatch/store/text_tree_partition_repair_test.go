@@ -459,7 +459,7 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 		finalizeErr = <-finalized
 	}
 	if !ReadSQLState(finalizeErr).Is(pgerrcode.LockNotAvailable) {
-		t.Errorf("the FINALIZE beside an older snapshot answered %v, want its lock timeout (55P03)", finalizeErr)
+		t.Errorf("the FINALIZE beside an older snapshot answered %v, want its lock timeout (%s)", finalizeErr, pgerrcode.LockNotAvailable)
 	}
 	if finalizeTook < textTreeDetachLockTimeout || finalizeTook >= textTreeDetachLockTimeout+5*time.Second {
 		t.Errorf("the FINALIZE ended after %s, want about its lock timeout %s", finalizeTook, textTreeDetachLockTimeout)
@@ -595,7 +595,7 @@ func TestARepairBehindAnOldSnapshotEndsWithItsLockTimeout(t *testing.T) {
 	err := EnsureTextTreePartition(ctx, otherProcessPool(t, store, 1), 12)
 	took := time.Since(began)
 	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Errorf("a repair behind a snapshot older than its FINALIZE answered %v after %s, want its lock timeout (55P03)", err, took)
+		t.Errorf("a repair behind a snapshot older than its FINALIZE answered %v after %s, want its lock timeout (%s)", err, took, pgerrcode.LockNotAvailable)
 	}
 	if took < textTreeDetachLockTimeout {
 		t.Errorf("the repair ended after %s, before its FINALIZE's lock timeout %s", took, textTreeDetachLockTimeout)

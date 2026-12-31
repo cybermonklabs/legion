@@ -20,18 +20,18 @@ import (
 )
 
 const (
-	bodyBound      = 4096
-	senderBound    = 128
-	roleCap        = 128
-	holderCap      = 128
-	sourceEventCap = 128
-	keyCap         = 256
-	sourceKeyCap   = 128
-	modeCap        = 64
-	noticeIDCap    = 192
-	mebibyte       = 1 << 20
-	pastEveryCap   = 1 << 10
-	sequence       = math.MaxUint64
+	serviceBodyBound  = 4096
+	listenerBodyBound = (16 << 10) - 1
+	senderBound       = 128
+	roleCap           = 128
+	sourceEventCap    = 128
+	keyCap            = 256
+	sourceKeyCap      = 128
+	modeCap           = 64
+	noticeIDCap       = 192
+	mebibyte          = 1 << 20
+	pastEveryCap      = 1 << 10
+	sequence          = math.MaxUint64
 )
 
 var (
@@ -80,8 +80,8 @@ func keyed(key string) string {
 }
 
 type inputs struct {
-	sender, role, eventID, summary, key, holder, mode, noticeID string
-	naming, postID, issueKey, projectKey, slug, reportTo        string
+	sender, role, eventID, summary, key, mode, noticeID  string
+	naming, postID, issueKey, projectKey, slug, reportTo string
 }
 
 var widestReport = "notifications.legion." + strings.Repeat("p", len("notifications.agent.")+senderBound-len("notifications.legion.")-len(".reports")) + ".reports"
@@ -90,7 +90,7 @@ func inputsOf(naming string, size int) inputs {
 	v := fill("<&\u2028\u0001", size)
 	return inputs{
 		sender: strings.Repeat("s", senderBound), role: v, eventID: v, summary: v, key: v,
-		holder: v, mode: v, noticeID: v, naming: naming,
+		mode: v, noticeID: v, naming: naming,
 		postID: v, issueKey: v, projectKey: v, slug: v, reportTo: widestReport,
 	}
 }
@@ -98,7 +98,7 @@ func inputsOf(naming string, size int) inputs {
 func largestInputs(naming string) inputs {
 	in := inputs{
 		sender: strings.Repeat("s", senderBound), role: ones, eventID: ones, summary: ones, key: ones,
-		holder: ones, mode: ones, noticeID: ones, naming: naming,
+		mode: ones, noticeID: ones, naming: naming,
 		reportTo: widestReport,
 	}
 	if naming == "issue" {
@@ -150,27 +150,41 @@ type built struct {
 	msgID   string
 }
 
-var reasons = []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge, rolenotice.RecipientRefused, "retired"}
+func (b built) bodyBound() int {
+	if b.service {
+		return serviceBodyBound
+	}
+	return listenerBodyBound
+}
+
+var reasons = []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge, rolenotice.ForgedSource, rolenotice.RecipientRefused, "retired"}
+
+func holders(reason rolenotice.Reason) []bool {
+	if reason == rolenotice.Expired {
+		return []bool{false, true}
+	}
+	return []bool{false}
+}
 
 func letters(in inputs) []built {
 	var out []built
 	n := in.notice(rolenotice.Drop{})
 	for _, reason := range reasons {
-		for _, holder := range []string{"", in.holder} {
+		for _, holder := range holders(reason) {
 			for _, forwarded := range []bool{false, true} {
 				for _, unreadable := range []bool{false, true} {
 					for _, mode := range []string{"", in.mode} {
-						name := fmt.Sprintf("listener %s holder=%t forwarded=%t unreadable=%t mode=%t", reason, holder != "", forwarded, unreadable, mode != "")
-						n.Drop = rolenotice.Drop{Reason: reason, Forwarded: forwarded, Unreadable: unreadable, Holder: holder, Mode: mode}
+						name := fmt.Sprintf("listener %s holder=%t forwarded=%t unreadable=%t mode=%t", reason, holder, forwarded, unreadable, mode != "")
+						n.Drop = rolenotice.Drop{Reason: reason, Forwarded: forwarded, Former: forwarded, Unreadable: unreadable, Holder: holder, Mode: mode}
 						letter, msgID := rolenotice.ListenerDeadLetter(n, sequence, in.reportTo)
 						out = append(out, built{name, false, letter, msgID})
 					}
 				}
 			}
-			n.Drop = rolenotice.Drop{Reason: reason, Holder: holder}
-			letter := rolenotice.ServiceDeadLetter(n, in.noticeID, in.noticeID)
-			out = append(out, built{fmt.Sprintf("service %s holder=%t", reason, holder != ""), true, letter, ""})
 		}
+		n.Drop = rolenotice.Drop{Reason: reason}
+		letter := rolenotice.ServiceDeadLetter(n, in.noticeID, in.noticeID)
+		out = append(out, built{fmt.Sprintf("service %s", reason), true, letter, ""})
 	}
 	return out
 }
@@ -198,7 +212,7 @@ func body(t testing.TB, letter contracts.Envelope) []byte {
 	return encoded
 }
 
-func TestEveryFieldAtOneMebibyteKeepsTheBodyWithin4096Bytes(t *testing.T) {
+func TestMebibyteFieldsKeepEachLettersBodyWithinItsBound(t *testing.T) {
 	t.Parallel()
 	for _, naming := range []string{"", "issue", "document"} {
 		t.Run("naming "+naming, func(t *testing.T) {
@@ -207,8 +221,8 @@ func TestEveryFieldAtOneMebibyteKeepsTheBodyWithin4096Bytes(t *testing.T) {
 			sum := sha256.Sum256([]byte(in.key))
 			mark := "…~sha256:" + hex.EncodeToString(sum[:])[:32]
 			for _, b := range letters(in) {
-				if n := len(body(t, b.letter)); n > bodyBound {
-					t.Errorf("%s: the body is %d bytes, want at most %d", b.name, n, bodyBound)
+				if n, bound := len(body(t, b.letter)), b.bodyBound(); n > bound {
+					t.Errorf("%s: the body is %d bytes, want at most %d", b.name, n, bound)
 				}
 				requireReport(t, b, in, func(key string) bool { return strings.HasSuffix(key, mark) && escaped(t, key) <= sourceKeyCap })
 			}
@@ -226,8 +240,8 @@ func TestEveryFieldAtOneMebibyteKeepsTheBodyWithin4096Bytes(t *testing.T) {
 			for _, b := range letters(in) {
 				n := len(body(t, b.letter))
 				largest = max(largest, n)
-				if n > bodyBound {
-					t.Errorf("%s: the body is %d bytes, want at most %d", b.name, n, bodyBound)
+				if bound := b.bodyBound(); n > bound {
+					t.Errorf("%s: the body is %d bytes, want at most %d", b.name, n, bound)
 				}
 				if !strings.Contains(b.letter.Payload, ref) {
 					t.Errorf("%s: the letter names no reference %s, the largest a line renders whole:\n%s", b.name, ref, b.letter.Payload)
@@ -241,16 +255,26 @@ func TestEveryFieldAtOneMebibyteKeepsTheBodyWithin4096Bytes(t *testing.T) {
 
 // A sender's id past 128 bytes lengthens the letter by what it adds and by nothing else, since the
 // topic is the sender's whole agent subject.
-func TestALongSendersBodyGrowsByItsIDAlone(t *testing.T) {
+func TestLongSendersAddOnlyTheirIDToEachLettersBody(t *testing.T) {
 	t.Parallel()
 	for name, sender := range longSenders() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			bound := bodyBound + max(0, escaped(t, sender)-senderBound)
 			in := inputsOf("", pastEveryCap)
-			in.sender, in.reportTo = sender, ""
-			for _, b := range letters(in) {
-				if size := len(body(t, b.letter)); size > bound {
+			in.reportTo = ""
+			baseline := letters(in)
+			in.sender = sender
+			for i, b := range letters(in) {
+				size := len(body(t, b.letter))
+				growth := escaped(t, sender) - senderBound
+				if want := len(body(t, baseline[i].letter)) + growth; size != want {
+					t.Errorf("%s: the body is %d bytes, want %d after changing only the sender", b.name, size, want)
+				}
+				bound := b.bodyBound()
+				if b.service {
+					bound += max(0, growth)
+				}
+				if size > bound {
 					t.Errorf("%s: the body is %d bytes, want at most %d", b.name, size, bound)
 				}
 				if want := in.agentSubject(); b.letter.Topic != want {
@@ -317,16 +341,15 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 				t.Fatalf("the summary %q names no role %q", listener.PayloadSummary, rendered)
 			}
 		}},
-		{"holder", holderCap, func(in *inputs, v string) { in.holder = v }, func(in inputs) rolenotice.Drop {
-			return rolenotice.Drop{Reason: rolenotice.RecipientRefused, Holder: in.holder}
-		}, bothTexts("Session %s, which held the role,")},
 		{"source event id", sourceEventCap, func(in *inputs, v string) { in.eventID = v }, expired, func(t *testing.T, in inputs, n rolenotice.Notice, rendered string) {
 			bothTexts("The event ID of the message is %s.\n")(t, in, n, rendered)
 			if letter := rolenotice.ServiceDeadLetter(n, in.noticeID, in.noticeID); letter.SourceEventID != rendered {
 				t.Fatalf("source_event_id is %q, want %q", letter.SourceEventID, rendered)
 			}
 		}},
-		{"key", keyCap, func(in *inputs, v string) { in.key = v }, expired, bothTexts("The key of the message is %s. ")},
+		{"service key", keyCap, func(in *inputs, v string) { in.key = v }, expired, func(t *testing.T, in inputs, n rolenotice.Notice, rendered string) {
+			holds(t, rolenotice.ServiceDeadLetter(n, in.noticeID, in.noticeID), fmt.Sprintf("The key of the message is %s. ", rendered))
+		}},
 		{"mode", modeCap, func(in *inputs, v string) { in.mode = v }, func(in inputs) rolenotice.Drop {
 			return rolenotice.Drop{Reason: rolenotice.DeliveryMode, Mode: in.mode}
 		}, listenerText("does not take the delivery mode %s.")},
@@ -436,83 +459,93 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 	})
 }
 
-// The listener's letter of every drop it makes, with a holder named or not, tells a forward Envoy
-// did not confirm (Drop.Forwarded): its text with the flag set is not its text without it, so a
-// sender learns that a session may hold the message.
+// The listener's letter of every drop it makes tells a forward Envoy did not confirm
+// (Drop.Forwarded): its text with the flag set is not its text without it, so a sender learns that
+// a session may hold the message. The summary of a message too large for the bus says that it is,
+// and tells the forward too.
 func TestEveryListenerDropTellsAForwardThatMayHaveReachedAHolder(t *testing.T) {
 	t.Parallel()
 	in := inputs{sender: "ses_sender", role: "INFRA/tester", eventID: "01a26a0e", summary: "the first line", key: "a key"}
-	for _, reason := range []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge} {
-		for _, holder := range []string{"", "ses_holder"} {
+	for _, reason := range []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge, rolenotice.ForgedSource} {
+		for _, holder := range holders(reason) {
 			told, _ := rolenotice.ListenerDeadLetter(in.notice(rolenotice.Drop{Reason: reason, Holder: holder, Forwarded: true}), sequence, "")
 			untold, _ := rolenotice.ListenerDeadLetter(in.notice(rolenotice.Drop{Reason: reason, Holder: holder}), sequence, "")
 			if told.Payload == untold.Payload {
-				t.Errorf("%s with holder %q: a forwarded drop's text is its unforwarded text:\n%s", reason, holder, told.Payload)
+				t.Errorf("%s with holder %t: a forwarded drop's text is its unforwarded text:\n%s", reason, holder, told.Payload)
+			}
+			if reason != rolenotice.TooLarge {
+				continue
+			}
+			for forwarded, summary := range map[bool]string{true: told.PayloadSummary, false: untold.PayloadSummary} {
+				if !strings.Contains(summary, "too large for the message bus") || strings.Contains(summary, "may have reached a holder") != forwarded {
+					t.Errorf("%s with holder %t, forwarded %t: the summary is %q", reason, holder, forwarded, summary)
+				}
 			}
 		}
 	}
 }
 
 // One message dropped for each of the role service's two reasons, told by the listener and by the
-// role service, with and without a known holder: every letter names the message, the role and the
-// time Envoy dropped it, and the two reasons read differently in the summary and in the text. The
-// role service's letter carries the event id and the dedupe key it was given whole, says that no
-// read was recorded where the message expired, and never speaks of the listener's hour nor of the
-// answer the listener gives a second send with the same key.
+// role service: every letter names the message, the role and the time Envoy dropped it, and the two
+// reasons read differently in the summary and in the text. The role service's letter carries the
+// event id and the dedupe key it was given whole, says that no read was recorded where the message
+// expired, and never speaks of the listener's hour nor of the answer the listener gives a second
+// send with the same key.
 func TestALetterShowsTheReasonItWasGiven(t *testing.T) {
 	t.Parallel()
 	const eventID, dedupeKey = "0f3c9e1b7a5d4826913be7c0d2f4a681", "notice.role.5d1e3a7c9b0f2468a7d40c2e91f3b658"
 	in := inputs{sender: "ses_sender", role: "legion-infra-infra-12-architect", eventID: "01a26a0e-7c41-7d2f-9b8e-000000004901", summary: "design-approved on INFRA-12", key: "a key"}
-	for _, holder := range []string{"", "ses_holder"} {
-		writers := []struct {
-			name    string
-			service bool
-			letter  func(rolenotice.Reason) contracts.Envelope
-		}{
-			{"the listener", false, func(reason rolenotice.Reason) contracts.Envelope {
-				letter, _ := rolenotice.ListenerDeadLetter(in.notice(rolenotice.Drop{Reason: reason, Holder: holder}), 9, "")
-				return letter
-			}},
-			{"the role service", true, func(reason rolenotice.Reason) contracts.Envelope {
-				return rolenotice.ServiceDeadLetter(in.notice(rolenotice.Drop{Reason: reason, Holder: holder}), eventID, dedupeKey)
-			}},
+	writers := []struct {
+		name    string
+		service bool
+		letter  func(rolenotice.Reason) contracts.Envelope
+	}{
+		{"the listener", false, func(reason rolenotice.Reason) contracts.Envelope {
+			letter, _ := rolenotice.ListenerDeadLetter(in.notice(rolenotice.Drop{Reason: reason}), 9, "")
+			return letter
+		}},
+		{"the role service", true, func(reason rolenotice.Reason) contracts.Envelope {
+			return rolenotice.ServiceDeadLetter(in.notice(rolenotice.Drop{Reason: reason}), eventID, dedupeKey)
+		}},
+	}
+	for _, w := range writers {
+		name := w.name + "'s letter"
+		expired, refused := w.letter(rolenotice.Expired), w.letter(rolenotice.RecipientRefused)
+		if !strings.Contains(refused.Payload, rolenotice.SendAgain(false, true)) {
+			t.Errorf("%s of a refusal omits the advice for a message a session received:\n%s", name, refused.Payload)
 		}
-		for _, w := range writers {
-			name := fmt.Sprintf("%s's letter with holder %q", w.name, holder)
-			expired, refused := w.letter(rolenotice.Expired), w.letter(rolenotice.RecipientRefused)
-			for reason, letter := range map[rolenotice.Reason]contracts.Envelope{rolenotice.Expired: expired, rolenotice.RecipientRefused: refused} {
-				if err := letter.Validate(); err != nil {
-					t.Errorf("%s of %s is no valid envelope: %v", name, reason, err)
-				}
-				for _, named := range []string{in.eventID, in.role, "The first line of the message is: " + in.summary, "Envoy dropped the message at 2026-12-20T10:00:00Z."} {
-					if !strings.Contains(letter.Payload, named) {
-						t.Errorf("%s of %s does not name %q:\n%s", name, reason, named, letter.Payload)
-					}
-				}
-				if !strings.Contains(letter.PayloadSummary, in.role) {
-					t.Errorf("the summary of %s of %s names no role: %q", name, reason, letter.PayloadSummary)
-				}
-				if answered := strings.Contains(letter.Payload, "as it answered the first send"); answered == w.service {
-					t.Errorf("%s of %s says that Envoy answers a second send as the first: %t, want %t:\n%s", name, reason, answered, !w.service, letter.Payload)
-				}
-				if !w.service {
-					continue
-				}
-				if letter.EventID != eventID || letter.DedupeKey != dedupeKey {
-					t.Errorf("%s of %s carries event_id %q and dedupe_key %q, want %q and %q whole", name, reason, letter.EventID, letter.DedupeKey, eventID, dedupeKey)
-				}
-				if said := strings.ToLower(letter.PayloadSummary + "\n" + letter.Payload); strings.Contains(said, "the hour") || strings.Contains(said, "its hour") {
-					t.Errorf("%s of %s speaks of the listener's hour:\n%s\n%s", name, reason, letter.PayloadSummary, letter.Payload)
+		for reason, letter := range map[rolenotice.Reason]contracts.Envelope{rolenotice.Expired: expired, rolenotice.RecipientRefused: refused} {
+			if err := letter.Validate(); err != nil {
+				t.Errorf("%s of %s is no valid envelope: %v", name, reason, err)
+			}
+			for _, named := range []string{in.eventID, in.role, "The first line of the message is: " + in.summary, "Envoy dropped the message at 2026-12-20T10:00:00Z."} {
+				if !strings.Contains(letter.Payload, named) {
+					t.Errorf("%s of %s does not name %q:\n%s", name, reason, named, letter.Payload)
 				}
 			}
-			if refused.PayloadSummary == expired.PayloadSummary || refused.Payload == expired.Payload {
-				t.Errorf("%s of a refusal reads as its letter of an expiry:\n%s\n%s", name, refused.PayloadSummary, refused.Payload)
+			if !strings.Contains(letter.PayloadSummary, in.role) {
+				t.Errorf("the summary of %s of %s names no role: %q", name, reason, letter.PayloadSummary)
 			}
-			if w.service {
-				for part, said := range map[string]string{"summary": expired.PayloadSummary, "text": expired.Payload} {
-					if !strings.Contains(strings.ToLower(said), "no read was recorded") {
-						t.Errorf("the %s of %s of an expiry does not say that no read was recorded:\n%s", part, name, said)
-					}
+			if answered := strings.Contains(letter.Payload, "as it answered the first send"); answered == w.service {
+				t.Errorf("%s of %s says that Envoy answers a second send as the first: %t, want %t:\n%s", name, reason, answered, !w.service, letter.Payload)
+			}
+			if !w.service {
+				continue
+			}
+			if letter.EventID != eventID || letter.DedupeKey != dedupeKey {
+				t.Errorf("%s of %s carries event_id %q and dedupe_key %q, want %q and %q whole", name, reason, letter.EventID, letter.DedupeKey, eventID, dedupeKey)
+			}
+			if said := strings.ToLower(letter.PayloadSummary + "\n" + letter.Payload); strings.Contains(said, "the hour") || strings.Contains(said, "its hour") {
+				t.Errorf("%s of %s speaks of the listener's hour:\n%s\n%s", name, reason, letter.PayloadSummary, letter.Payload)
+			}
+		}
+		if refused.PayloadSummary == expired.PayloadSummary || refused.Payload == expired.Payload {
+			t.Errorf("%s of a refusal reads as its letter of an expiry:\n%s\n%s", name, refused.PayloadSummary, refused.Payload)
+		}
+		if w.service {
+			for part, said := range map[string]string{"summary": expired.PayloadSummary, "text": expired.Payload} {
+				if !strings.Contains(strings.ToLower(said), "no read was recorded") {
+					t.Errorf("the %s of %s of an expiry does not say that no read was recorded:\n%s", part, name, said)
 				}
 			}
 		}

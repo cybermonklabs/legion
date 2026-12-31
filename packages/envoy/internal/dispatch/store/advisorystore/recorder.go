@@ -21,8 +21,8 @@ import (
 // line to <dir>/<test binary's base name>-<pid>.jsonl: the classes the statement took, with the
 // call site that took them, and each class the connection held at that moment, with the call site
 // that took it. The registry reads no environment, as no part of the server but its settings table
-// does (textcheck's TestNoReaderBypassesTheSettingsTable): a test binary hands it the variable's
-// value before its tests (RecordTo). No production configuration sets it.
+// does: a test binary hands it the variable's value before its tests (RecordTo). No production
+// configuration sets it.
 //
 // A class is a row's name. A take of a key that the transaction creates, marked by CreatedOwner or
 // CreatedRoom, has the row's name with " (created)" after it, which says where the key came from
@@ -49,7 +49,7 @@ const RecordEnv = "DISPATCH_LOCK_ORDER_RECORD"
 const createdSuffix = " (created)"
 
 // Taken is one class in a record and the call site that took it: the first frame outside this
-// package's non-test files, store/ownerlock.go and store/writebatch.go.
+// package's non-test files.
 type Taken struct {
 	Class string `json:"class"`
 	Site  string `json:"site"`
@@ -187,8 +187,7 @@ func callSite() string {
 	for {
 		frame, more := frames.Next()
 		file := filepath.ToSlash(frame.File)
-		wrapper := (strings.Contains(file, "/store/advisorystore/") && !strings.HasSuffix(file, "_test.go")) ||
-			strings.HasSuffix(file, "/store/ownerlock.go") || strings.HasSuffix(file, "/store/writebatch.go")
+		wrapper := strings.Contains(file, "/store/advisorystore/") && !strings.HasSuffix(file, "_test.go")
 		if !wrapper {
 			if i := strings.LastIndex(file, "/internal/"); i >= 0 {
 				file = file[i+1:]

@@ -7,7 +7,6 @@ owner-lock/artifact|tried|transaction|artifact=00000000-0000-4000-8000-000000000
 owner-lock/project|exclusive|transaction|project=ACME|advisory|1331121746|1885223476|2|ExclusiveLock
 owner-lock/project|shared|transaction|project=ACME|advisory|1331121746|1885223476|2|ShareLock
 owner-lock/project|tried|transaction|project=ACME|advisory|1331121746|1885223476|2|ExclusiveLock
-owner-lock-gate|tried|transaction||advisory|1331121735|0|2|ShareLock
 session-owner|exclusive|transaction|login=alice|advisory|4293638464|791529341|2|ExclusiveLock
 session-owner|shared|transaction|login=alice;session=fixture-session|advisory|4293638464|791529341|2|ShareLock
 machine-login-approvals|exclusive|transaction|email= Alice@Example.com |advisory|2678460301|3560590954|1|ExclusiveLock
@@ -154,10 +153,17 @@ deploy-program|shared|transaction|repo=example/acme;program=renderer|advisory|42
 repository-default-branch|shared|transaction|repo=example/acme|advisory|589489424|3069378071|1|ShareLock
 # captured at 993265ea (internal/dispatch/delivery/repository_branches.go:190)
 repository-default-branch|exclusive|transaction|repo=example/acme|advisory|589489424|3069378071|1|ExclusiveLock
-# captured at e54d6530 (internal/dispatch/store/ownerlock.go:22)
-deployment-delivery-evidence|exclusive|transaction||advisory|2007951838|0|2|ExclusiveLock
-# captured at e54d6530 (internal/dispatch/store/ownerlock.go:32)
-deployment-delivery-evidence|shared|transaction||advisory|2007951838|0|2|ShareLock
+# captured at eca6403d (internal/dispatch/access/store.go:739)
+session-tie|exclusive|transaction|session=fixture-session|advisory|2412497753|2927171115|2|ExclusiveLock
+# captured at 1baa9b820e920b4a1055433da5def41c98ac07cb (internal/dispatch/startup/started.go:430)
+build-announce|tried|session||advisory|1145130574|1330990659|1|ExclusiveLock
+# captured at 4a975a39f108 (source: internal/dispatch/api/core/issue_parent.go:120, which takes the key exclusive; standalone SQL capture on an isolated database)
+deployment-issue-dependencies|shared|transaction||advisory|3008382501|0|2|ShareLock
+# captured at 4a975a39f108 (standalone SQL capture on an isolated database)
+dependency-tree|exclusive|transaction|root=ACME-2|advisory|1414677829|4070100349|2|ExclusiveLock
+dependency-tree|shared|transaction|root=ACME-2|advisory|1414677829|4070100349|2|ShareLock
+# captured at 75581d57f00 (internal/dispatch/store/workflow_task_attempt_keys_fill.go:40)
+workflow-task-attempt-keys-fill|tried|session||advisory|1096045643|1163478604|1|ExclusiveLock
 # captured at e54d6530 (internal/dispatch/api/opening_pull_request.go:60)
 issue-create-external|exclusive|transaction|reference=example/acme#7|advisory|800143646|404343879|1|ExclusiveLock
 # captured at e54d6530 (internal/dispatch/store/event_recipients_catch_up.go:266)

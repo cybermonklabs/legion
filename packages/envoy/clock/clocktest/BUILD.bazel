@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "clocktest",
     srcs = [
+        "armed.go",
         "clocktest.go",
         "timeouts.go",
     ],
@@ -19,7 +20,10 @@ go_test(
     name = "clocktest_test",
     size = "small",
     timeout = "short",
-    srcs = ["clocktest_test.go"],
+    srcs = [
+        "armed_test.go",
+        "clocktest_test.go",
+    ],
     deps = [
         ":clocktest",
         "//packages/envoy/clock",

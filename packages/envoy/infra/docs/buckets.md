@@ -32,8 +32,8 @@ NATS_NKEY_SEED_FILE=buckets.seed envoy-infra buckets check --nats nats://<hub>:4
 
 The command reaches a hub on another machine: it sets `ENVOY_ALLOW_REMOTE_NATS=1` for its own
 connection, as `--nats` names the hub. It takes its replies under `--inbox-prefix`, by default
-`_INBOX_envoy_buckets`, the buckets user's. A listener's user subscribes `_INBOX.>` and no other
-reply prefix, so it runs the command with `--inbox-prefix _INBOX.`, as a Job running as the
+`_INBOX_envoy_buckets`, the buckets user's. A listener's user subscribes `_INBOX.>` and not that
+prefix, so it runs the command with `--inbox-prefix _INBOX.`, as a Job running as the
 clustered hub's `gke` user does, or with `create --break-glass`
 ([Until the cutover](#until-the-cutover-create---break-glass)). The buckets user is granted exactly
 what the command and the restore after `check` send, and nothing more (`buckets.Grant`):
@@ -199,8 +199,8 @@ Give every shared listener the same count.
 JetStream's stream update has no compare-and-swap, so a concurrent start can write back the count it read before another listener raised it.
 Dispatch requires the notification stream to be provisioned and uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
 More than 1 needs a clustered NATS: a single server, which is what `aws:NatsService` and
-`gcp:NatsHub` deploy, refuses it, and the listener's start then stops with an error naming
-`ENVOY_NATS_REPLICAS`.
+`gcp:NatsHub` deploy, refuses it: the listener stays up, not ready, and logs
+`start refused by the NATS cluster's state; retrying` with `ENVOY_NATS_REPLICAS=<n>` at each try.
 
 No listener creates the key-value buckets it keeps a copy of: `envoy_interests`, `envoy_roles`,
 `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state`, and nothing configures one to. A

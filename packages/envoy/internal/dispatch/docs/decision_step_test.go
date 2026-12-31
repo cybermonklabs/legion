@@ -58,6 +58,15 @@ func seedUnmarkedAsk(t *testing.T, database *store.Store, project string) (strin
 	return ask, issue
 }
 
+func askNodeStands(t *testing.T, database *store.Store, ask string) bool {
+	t.Helper()
+	var stands bool
+	if err := database.Pool.QueryRow(context.Background(), `select exists (select 1 from graph_nodes where kind = 'ask' and id = $1)`, ask).Scan(&stands); err != nil {
+		t.Fatalf("read whether ask %s has a node: %v", ask, err)
+	}
+	return stands
+}
+
 func askMarked(t *testing.T, database *store.Store, ask string) bool {
 	t.Helper()
 	var marked bool
@@ -81,7 +90,7 @@ func storeGatedProject(t *testing.T, database *store.Store, key string) {
 		t.Fatalf("store a list of gated steps holding decisions: %v", err)
 	}
 	if _, err := events.NewBroker().Append(ctx, tx, model.Event{
-		ProjectKey: &key, Type: "project.created", Actor: catchUpAlice, Payload: map[string]string{"key": key},
+		ProjectKey: &key, Type: "project.created", Actor: catchUpAlice, Payload: model.ProjectCreatedPayload{Project: model.Project{Key: key}},
 	}); err != nil {
 		t.Fatalf("append the project.created of %s: %v", key, err)
 	}
@@ -206,10 +215,10 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-boot urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
 	issue.answer(issue.spec, "q-boot", "The base release.")
 	issue.replace(issue.spec, "# Spec\n\nThe corpus.\n")
-	if _, err := graphcensus.BackfillAsks(ctx, issue.database); err != nil {
+	if _, err := graphcensus.BackfillObjects(ctx, issue.database); err != nil {
 		t.Fatalf("state the issue and its spec on their nodes: %v", err)
 	}
-	if owed, err := graphcensus.AsksOwed(ctx, issue.database); err != nil || owed {
+	if owed, err := graphcensus.ObjectsOwed(ctx, issue.database); err != nil || owed {
 		t.Fatalf("phase 1 owes a row %t (%v) after it ran, want none, so the pass the tick waits in on the issue is phase 3's", owed, err)
 	}
 	holder, err := issue.database.Pool.Begin(ctx)
@@ -226,7 +235,7 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	go func() { ticked <- step.Tick(ctx) }()
 	storetest.WaitForLockWaiters(t, holder, 1)
 	owedAsk, _ := seedUnmarkedAsk(t, issue.database, "OWED")
-	if owed, err := graphcensus.AsksOwed(ctx, issue.database); err != nil || !owed {
+	if owed, err := graphcensus.ObjectsOwed(ctx, issue.database); err != nil || !owed {
 		t.Fatalf("phase 1 owes a row %t (%v) once the release before wrote an ask, want one owed, so the boot takes the step's lock", owed, err)
 	}
 
@@ -238,8 +247,8 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 		t.Fatalf("a boot while a pass of phase 3 waits answered %v after %s, want it to wait for no part of that pass", err, time.Since(started))
 	}
 	t.Logf("the boot answered in %s while the pass of phase 3 waited on the issue", time.Since(started))
-	if !askMarked(t, issue.database, owedAsk) {
-		t.Fatal("the boot answered with the release before's ask unmarked, want its phase 1 to have marked it")
+	if !askNodeStands(t, issue.database, owedAsk) {
+		t.Fatal("the boot answered with no node for the release before's ask, want its phase 1 to have written it")
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("let the issue go: %v", err)
@@ -268,7 +277,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, advisorystore.DecisionStepKey); err != nil {
 		t.Fatalf("take the step's lock: %v", err)
 	}
-	if owed, err := graphcensus.AsksOwed(ctx, database); err != nil || owed {
+	if owed, err := graphcensus.ObjectsOwed(ctx, database); err != nil || owed {
 		t.Fatalf("phase 1 owes a row %t (%v) on an empty database, want nothing owed", owed, err)
 	}
 	started := time.Now()
@@ -278,7 +287,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	t.Logf("the boot with nothing owed answered in %s while another session held the step's lock", time.Since(started))
 
 	ask, issue := seedUnmarkedAsk(t, database, "OWED")
-	if owed, err := graphcensus.AsksOwed(ctx, database); err != nil || !owed {
+	if owed, err := graphcensus.ObjectsOwed(ctx, database); err != nil || !owed {
 		t.Fatalf("phase 1 owes a row %t (%v) once the release before wrote an ask, want one owed", owed, err)
 	}
 	owedCtx := testwait.Context(t)
@@ -317,10 +326,10 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 		t.Fatalf("the boot answered %v once the step's lock was let go, want nil", err)
 	}
 	bounds.wait.requireNone(t, "the boot's wait for the step's lock")
-	if !askMarked(t, database, ask) {
-		t.Fatalf("the ask of %s names no node after the boot, want its phase 1 to have marked it", issue)
+	if !askNodeStands(t, database, ask) {
+		t.Fatalf("the ask of %s has no node after the boot, want its phase 1 to have written it", issue)
 	}
-	if owed, err := graphcensus.AsksOwed(ctx, database); err != nil || owed {
+	if owed, err := graphcensus.ObjectsOwed(ctx, database); err != nil || owed {
 		t.Fatalf("phase 1 owes a row %t (%v) after the boot, want nothing owed", owed, err)
 	}
 }
@@ -379,6 +388,51 @@ func readRetired(t *testing.T, database *store.Store, document string) bool {
 		t.Fatalf("read whether %s is retired: %v", document, err)
 	}
 	return retired
+}
+
+// A take of the decision step's lock that fails closes its connection's session, the wait and the
+// try alike: the server can grant the lock as the take fails, as when a cancel races the grant, and
+// the shared pool keeps a connection whose request's client ended its statement, so a connection
+// that went back to the pool could hold the lock. Here the wait fails under a lock_timeout while
+// another session holds the lock, and the try on a context that has ended.
+func TestAFailedTakeOfTheDecisionStepsLockClosesItsSession(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	holder, err := database.Pool.Dedicated(ctx, "test-decision-step-holder")
+	if err != nil {
+		t.Fatalf("open the connection that holds the step's lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, advisorystore.DecisionStepKey); err != nil {
+		t.Fatalf("take the step's lock: %v", err)
+	}
+	step := NewDecisionStep(database, catchUpCommit, nil)
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	for _, take := range []struct {
+		name string
+		wait bool
+		ctx  context.Context
+	}{
+		{"a wait that its lock_timeout ends", true, ctx},
+		{"a try on an ended context", false, ended},
+	} {
+		conn, err := step.acquireStepConn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.conn.Exec(ctx, `set lock_timeout = '100ms'`); err != nil {
+			t.Fatalf("bound the step's lock wait: %v", err)
+		}
+		if locked, err := conn.lock(take.ctx, &stepPhasesLock, take.wait); err == nil {
+			t.Fatalf("%s answered locked=%t and no error, want a failure", take.name, locked)
+		}
+		if !conn.conn.Conn().IsClosed() {
+			t.Errorf("%s left its connection's session open, so the pool could take it back holding the lock", take.name)
+		}
+		conn.release(nil)
+	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -490,7 +544,7 @@ func TestTheReleaseBeforesAnswerReachesTheNodeAfterARollBackAndAnotherRollForwar
 	}
 }
 
-func TestABootRunsTheAskPassesPastARowWhoseNodeStandsInAnotherProject(t *testing.T) {
+func TestABootWritesNodesPastARowWhoseNodeStandsInAnotherProject(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -508,32 +562,22 @@ func TestABootRunsTheAskPassesPastARowWhoseNodeStandsInAnotherProject(t *testing
 		if err := graphstore.Write(ctx, tx, []graphstore.Node{moved}, nil); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
+		_, err := tx.Exec(ctx, `
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			values ($1, 'MOVED', 'moved-md', 'Moved', 'doc', '{"kind":"user","id":"alice"}')
-		`, issue); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into ask_followers (ask_id, session_id) values ($1::uuid, $2)`, ask, catchUpSession)
+		`, issue)
 		return err
 	}); err != nil {
-		t.Fatalf("seed the document whose node stands in another project and the ask's follower: %v", err)
+		t.Fatalf("seed the document whose node stands in another project: %v", err)
 	}
 	for boot := 1; boot <= 2; boot++ {
 		if err := NewDecisionStep(database, catchUpCommit, nil).Boot(ctx); err != nil {
 			t.Fatalf("boot %d answered %v, want nil: a row no run cures stops no boot", boot, err)
 		}
-		if !askMarked(t, database, ask) {
-			t.Fatalf("the ask of %s names no node after boot %d, want the asks pass to have marked it", issue, boot)
+		if !askNodeStands(t, database, ask) {
+			t.Fatalf("the ask of %s has no node after boot %d, want phase 1 to have written it", issue, boot)
 		}
-		var followed bool
-		if err := database.Pool.QueryRow(ctx, `
-			select node_kind is not null from ask_followers where ask_id = $1::uuid and session_id = $2
-		`, ask, catchUpSession).Scan(&followed); err != nil || !followed {
-			t.Fatalf("the follower row of %s names its node %t (%v) after boot %d, want the follower pass to have marked it",
-				catchUpSession, followed, err, boot)
-		}
-		if owed, err := graphcensus.AsksOwed(ctx, database); err != nil || owed {
+		if owed, err := graphcensus.ObjectsOwed(ctx, database); err != nil || owed {
 			t.Fatalf("phase 1 owes a row %t (%v) after boot %d, want nothing owed: the one row left is one no run cures", owed, err, boot)
 		}
 	}

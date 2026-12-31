@@ -150,33 +150,19 @@ func (e *Evaluator) broker() *events.Broker {
 	return e.ownEvents
 }
 
-const StackLendingChangedEventType = "merge_window.stack_lending_changed"
-
-type StackLendingChangedPayload struct {
-	Repo    string             `json:"repo"`
-	Pass    int64              `json:"pass"`
-	PassAt  time.Time          `json:"pass_at"`
-	Lending []StackLendingEdge `json:"lending"`
-}
-
-type StackLendingEdge struct {
-	Lower  int    `json:"lower"`
-	Lender int    `json:"lender"`
-	Stack  int    `json:"stack"`
-	Trunk  string `json:"trunk"`
-}
-
 func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, lending []deliveryrank.StackLending, passAt time.Time, told bool) ([]model.Event, error) {
 	rows, err := tx.Query(ctx, `select lower_pr, lender_pr, stack_number, stack_trunk from merge_window_stack_lending
 		where repo = $1 order by lower_pr, lender_pr`, repo)
 	if err != nil {
 		return nil, err
 	}
-	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StackLendingEdge])
+	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (edge model.StackLendingEdge, err error) {
+		return edge, row.Scan(&edge.Lower, &edge.Lender, &edge.Stack, &edge.Trunk)
+	})
 	if err != nil {
 		return nil, err
 	}
-	edges := make([]StackLendingEdge, len(lending))
+	edges := make([]model.StackLendingEdge, len(lending))
 	batch := &pgx.Batch{}
 	batch.Queue(`delete from merge_window_stack_lending where repo = $1`, repo)
 	for i, l := range lending {
@@ -184,12 +170,12 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 			(repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at)
 			values ($1,$2,$3,$4,$5,$6,$7,$8)`,
 			repo, l.PullRequest.Number, l.Issue, l.LenderPullRequest.Number, l.Lender, l.Stack.Number, l.Stack.Trunk, passAt)
-		edges[i] = StackLendingEdge{Lower: l.PullRequest.Number, Lender: l.LenderPullRequest.Number, Stack: l.Stack.Number, Trunk: l.Stack.Trunk}
+		edges[i] = model.StackLendingEdge{Lower: l.PullRequest.Number, Lender: l.LenderPullRequest.Number, Stack: l.Stack.Number, Trunk: l.Stack.Trunk}
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
-	slices.SortFunc(edges, func(a, b StackLendingEdge) int {
+	slices.SortFunc(edges, func(a, b model.StackLendingEdge) int {
 		if a.Lower != b.Lower {
 			return a.Lower - b.Lower
 		}
@@ -206,8 +192,8 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	if err := tx.QueryRow(ctx, `select nextval('merge_window_judgements')`).Scan(&pass); err != nil {
 		return nil, err
 	}
-	return broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: StackLendingChangedEventType,
-		Actor: model.Actor{Kind: "system", ID: "merge-window"}, Payload: StackLendingChangedPayload{Repo: repo, Pass: pass, PassAt: passAt, Lending: edges}})
+	return broker.AppendOnProjects(ctx, tx, projects, model.StackLendingChanged.New(model.Event{}, model.Actor{Kind: "system", ID: "merge-window"},
+		model.StackLendingChangedPayload{Repo: repo, Pass: pass, PassAt: passAt, Lending: edges}))
 }
 
 func lockPostBudget(ctx context.Context, tx pgx.Tx, installation string) error {
@@ -269,17 +255,6 @@ func (e *Evaluator) memo(repo, base string) *workerMemo {
 
 func staleStack(a conflicts.Answer) bool {
 	return a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.StackNotUpToDatePrefix)
-}
-
-type publicationLease struct {
-	duty.Leases
-	conn *pgxpool.Conn
-}
-
-func (l *publicationLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
-	conn, err := l.Leases.Acquire(ctx)
-	l.conn = conn
-	return conn, err
 }
 
 func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create, invalidate bool, hold time.Time) error {
@@ -481,9 +456,12 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 				row.confirmed = false
 			} else if latest.title != row.title || latest.summary != row.summary {
 				row.summary = ""
+				if !j.named() && latest.legacyGiveWay() {
+					row.title = latest.title
+				}
 			}
-			if _, err := j.exec(ctx, lease, `update merge_window_verdicts set confirmed=$3,summary_sha256=$4 where repo=$1 and head_sha=$2/*check*/`,
-				repo, head, row.confirmed, row.summary); err != nil {
+			if _, err := j.exec(ctx, lease, `update merge_window_verdicts set confirmed=$3,summary_sha256=$4,title=$5 where repo=$1 and head_sha=$2/*check*/`,
+				repo, head, row.confirmed, row.summary, row.title); err != nil {
 				e.log().Error(j.logPrefix+" invalidate an observed publication", "head", head, "error", err)
 				unread[head], all = true, false
 				continue

@@ -1,87 +1,101 @@
+//go:build testhooks
+
 package access
 
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // Each lock an access write takes waits for its holder past the role's default statement_timeout
-// and gives its transaction back the bound in force before (advisorystore/lockwait.go): another
-// write of the same group, channel list or owner holds it through its whole transaction
-// (storetest.RequireLockWaitsPastTheRolesDefault). The session owners' lock that
-// accessrule.RecordReachedProjects takes is held to the same in its own package.
+// and gives its transaction back the bound in force before (store.ExecLockWait, and
+// advisorystore/lockwait.go for the registry's takes): another write of the same group, channel
+// list or owner holds it through its whole transaction, and an owner write holds the person it
+// names for share (OwnerAllowed) through its own, which a change of that person's kind waits
+// behind (storetest.RequireLockWaitsPastTheRolesDefault). A session's tie waits so for both its
+// locks: behind a change that holds its person's sessions exclusive, as
+// accessrule.RecordReachedProjects does, and behind another proof of the same session. The session
+// owners' lock that accessrule.RecordReachedProjects takes is held to the same in its own package.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
+	const login = "waits@example.test"
 	database := storetest.Open(t)
+	const member = "member@example.test"
+	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ($1, 'full')`, member); err != nil {
+		t.Fatalf("seed the full member whose row the owner write holds: %v", err)
+	}
 	group := func(ctx context.Context, tx pgx.Tx) error { return LockGroupName(ctx, tx, "operators") }
 	owner := func(ctx context.Context, tx pgx.Tx) error { return roomForAGroup(ctx, tx, "owner@example.test") }
+	ownerWrite := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := OwnerAllowed(ctx, tx, member)
+		return err
+	}
+	memberKind := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := SetMemberKind(ctx, tx, member, model.MemberFull)
+		return err
+	}
+	personChange := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := advisorystore.LockSessionOwners([]string{login}).Exec(ctx, tx)
+		return err
+	}
+	otherProof := func(ctx context.Context, tx pgx.Tx) error {
+		return lockSessionTie(ctx, tx, "ses_waits", "another@example.test")
+	}
+	tie := func(ctx context.Context, tx pgx.Tx) error { return lockSessionTie(ctx, tx, "ses_waits", login) }
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a group's name (LockGroupName)", Hold: group, Wait: group},
 		{Name: "the Slack channels (lockSlackChannels)", Hold: lockSlackChannels, Wait: lockSlackChannels},
 		{Name: "an owner's groups (roomForAGroup)", Hold: owner, Wait: owner},
+		{Name: "a member's row behind an owner write (SetMemberKind)", Hold: ownerWrite, Wait: memberKind},
+		{Name: "a session's tie behind its person's change (lockSessionTie)", Hold: personChange, Wait: tie},
+		{Name: "a session's tie behind another proof of it (lockSessionTie)", Hold: otherProof, Wait: tie},
 	})
 }
 
-// TieSession takes its person's session-owner lock shared inside the one statement that writes
-// the tie (advisorystore.Take.Embed), so the lock waits under the bound in force for that
-// statement, as the write does, and no lift of the role's default reaches it. Behind a change
-// that holds the person's sessions exclusive (accessrule.RecordReachedProjects takes them so), a
-// tie sent on a bare connection gives up at the role's default with SQLSTATE 57014 and writes no
-// tie.
-//
-//nolint:paralleltest // it holds the tie to answering SQLSTATE 57014 within 3 s (3 * roleDefault) of its start under the 1 s role default it gives its database, a wall-clock bound parallel tests' load could push past.
-func TestATieOfASessionWaitsUnderItsStatementsBound(t *testing.T) {
-	const login, roleDefault = "waits@example.test", time.Second
-	ctx := context.Background()
+// TestAChangeOfKindNeverWritesARowItDidNotLock: a person's first sign-in commits their row after
+// SetMemberKind found none to lock and before its next statement. The change answers that nobody
+// has signed in, as it did where one statement locked and read the row, and writes nothing.
+func TestAChangeOfKindNeverWritesARowItDidNotLock(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
-	storetest.SetRoleDefault(t, database, roleDefault)
-	tie := storetest.SingleConnection(t, database)
-	holding := storetest.Reopened(t, database, func(*pgxpool.Config) {})
-	holder, err := holding.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the person's sessions: %v", err)
+	const member = "first-sign-in@example.test"
+	err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, err := SetMemberKind(t.Context(), &signInBeforeTheRead{Tx: tx, signIn: func() {
+			if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ($1, 'full')`, member); err != nil {
+				t.Errorf("commit the person's first sign-in: %v", err)
+			}
+		}}, member, model.MemberRestricted)
+		return err
+	})
+	if !errors.Is(err, ErrMemberNotFound) {
+		t.Errorf("the change of a person whose row it did not lock answered %v, want ErrMemberNotFound", err)
 	}
-	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-	if _, err := advisorystore.LockSessionOwners([]string{login}).Exec(ctx, holder); err != nil {
-		t.Fatalf("hold %s's sessions: %v", login, err)
+	var restricted bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists (select 1 from people where email = $1 and member_kind = 'restricted')`, member).Scan(&restricted); err != nil {
+		t.Fatalf("read the person's kind: %v", err)
 	}
-	var pid uint32
-	if err := tie.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the tie's backend: %v", err)
+	if restricted {
+		t.Error("the change made the person restricted without their row's lock, want nothing written")
 	}
+}
 
-	started := time.Now()
-	answered := make(chan error, 1)
-	go func() { answered <- TieSession(ctx, tie.Pool, "ses_waits", login) }()
-	if err, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
-		t.Fatalf("the tie answered %v before it queued behind the held session-owner lock", err)
+type signInBeforeTheRead struct {
+	pgx.Tx
+	signIn func()
+}
+
+func (tx *signInBeforeTheRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.HasPrefix(sql, "select member_kind from people") {
+		tx.signIn()
 	}
-	select {
-	case err = <-answered:
-	case <-time.After(3 * roleDefault):
-		t.Fatalf("the tie still waits behind the held session-owner lock after %s, want SQLSTATE 57014 at its statement's bound of %s", time.Since(started), roleDefault)
-	}
-	waited := time.Since(started)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
-		t.Fatalf("the tie answered %v after %s behind the held lock, want SQLSTATE 57014 at its statement's bound of %s", err, waited, roleDefault)
-	}
-	if waited < roleDefault {
-		t.Fatalf("the tie's wait ended after %s, before its statement's bound of %s", waited, roleDefault)
-	}
-	var count int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from session_owners where session_id = 'ses_waits'`).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("session_owners holds %d ties of ses_waits (%v), want none", count, err)
-	}
+	return tx.Tx.QueryRow(ctx, sql, args...)
 }

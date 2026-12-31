@@ -38,6 +38,7 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 		back     bool
 		retryOn  lateRetryOn
 		later    time.Duration
+		handed   bool
 	}{
 		{name: "(1) the role moved from A to B"},
 		{name: "(2) the role moved from A to B and back to A", back: true},
@@ -45,6 +46,9 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 		{name: "(4) as (2), the retry on the withdrawing listener started again", back: true, retryOn: retryOnTheListenerStartedAgain},
 		{name: "(5) as (2), the retry on another listener", back: true, retryOn: retryOnAnotherListener},
 		{name: "(6) as (2), the retry more than an hour after the withdrawal", back: true, later: roleKeepWindow + time.Minute},
+		{name: "(7) as (1), a post of Dispatch that the role service hands over", handed: true},
+		{name: "(8) as (2), a post of Dispatch that the role service hands over", back: true, handed: true},
+		{name: "(9) as (3), a post of Dispatch that the role service hands over", noHolder: true, back: true, handed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -55,7 +59,13 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 			if row.noHolder {
 				holderB = ""
 			}
-			withdrawn := withdrawLateForwardTo(t, rig, a, holderB, role, message)
+			body, sentTo := keyedRoleMessage(t, role, crashSender, message), func(_ *listenerDeps, routes *http.ServeMux) *http.ServeMux { return routes }
+			if row.handed {
+				post := passPost(role)
+				post.PayloadSummary = message
+				body, sentTo = string(encodedPass(t, passOf(t, passDispatch(), post))), rig.handOvers
+			}
+			withdrawn := withdrawLateForwardOf(t, rig, sentTo(rig.deps, rig.mux), body, a, holderB, role, message)
 			toB := withdrawn.toB
 			holder, toHolder := b, toB
 			if row.back && !row.noHolder {
@@ -67,14 +77,14 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 			if row.noHolder {
 				heardOnce(t, toHolder, a+", from the kept copy past the withdrawn frame", message, withdrawn.eventID)
 			}
-			answering, routes := rig.cfg(), rig.mux
+			answering, routes := rig.cfg(), sentTo(rig.deps, rig.mux)
 			switch row.retryOn {
 			case retryOnTheListenerStartedAgain:
 				deps, mux := rig.listenerOn(listenerURL, lateForwardMachine)
-				answering, routes = *deps.delivery, mux
+				answering, routes = *deps.delivery, sentTo(deps, mux)
 			case retryOnAnotherListener:
 				deps, mux := rig.listenerOn(listenerURL, "another-machine")
-				answering, routes = *deps.delivery, mux
+				answering, routes = *deps.delivery, sentTo(deps, mux)
 			}
 			rig.clock.advance(row.later)
 			onHolder := contracts.LegacyAgentSubject(holder)
@@ -111,7 +121,7 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 			}
 			third, thirdRoutes := rig.listenerOn(listenerURL, "a-third-machine")
 			again := requireAnswered(t, "a second retry on a listener started for it",
-				rig.send(thirdRoutes, http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
+				rig.send(sentTo(third, thirdRoutes), http.MethodPost, "/v1/messages/publish", withdrawn.body), a)
 			if again.EventID != answer.EventID {
 				t.Fatalf("the second retry's 200 names event %s, the first's %s", again.EventID, answer.EventID)
 			}
@@ -411,7 +421,7 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 		{what: "a duplicate of a frame stored promptly, 61 minutes after it", later: 2 * time.Minute},
 	} {
 		rig.clock.advance(phase.later)
-		cost := watchSendCost(t, rig, role, a)
+		cost := watchSendCost(t, rig, role)
 		started := time.Now()
 		retry := requireAnswered(t, phase.what, rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), a)
 		took := time.Since(started)
@@ -419,10 +429,10 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 		if retry.EventID != first.EventID {
 			t.Fatalf("%s names event %s, the first publish's is %s", phase.what, retry.EventID, first.EventID)
 		}
-		t.Logf("%s, with %d kept copies on the lane, made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, answered in %s",
+		t.Logf("%s, with %d kept copies on the lane, made %d reads of the frame, %d reads of the kept lane and %d publishes on it, answered in %s",
 			phase.what, copies, frameReads, laneReads, lanePublishes, took)
 		if frameReads != 1 || laneReads != phase.laneReads || lanePublishes != 0 {
-			t.Fatalf("%s made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, want 1, %d and 0",
+			t.Fatalf("%s made %d reads of the frame, %d reads of the kept lane and %d publishes on it, want 1, %d and 0",
 				phase.what, frameReads, laneReads, lanePublishes, phase.laneReads)
 		}
 	}
@@ -433,15 +443,15 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 	back := comeBack(t, rig, lateA, lateRole, lateMessage, withdrawn.seq, true)
 	rig.idle(rig.cfg(), lateRole)
 
-	late := watchSendCost(t, rig, lateRole, lateA)
+	late := watchSendCost(t, rig, lateRole)
 	started := time.Now()
 	answer := requireAnswered(t, "the retry of the withdrawn forward", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), lateA)
 	took := time.Since(started)
 	frameReads, laneReads, lanePublishes := late.counts(t, rig)
-	t.Logf("a duplicate of a frame stored late made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, answered in %s",
+	t.Logf("a duplicate of a frame stored late made %d reads of the frame, %d reads of the kept lane and %d publishes on it, answered in %s",
 		frameReads, laneReads, lanePublishes, took)
 	if frameReads != 1 || laneReads > 1 || lanePublishes != 1 {
-		t.Fatalf("the duplicate of a frame stored late made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, want 1, at most 1 and 1", frameReads, laneReads, lanePublishes)
+		t.Fatalf("the duplicate of a frame stored late made %d reads of the frame, %d reads of the kept lane and %d publishes on it, want 1, at most 1 and 1", frameReads, laneReads, lanePublishes)
 	}
 	heardOnce(t, back, lateA, lateMessage, answer.EventID)
 }

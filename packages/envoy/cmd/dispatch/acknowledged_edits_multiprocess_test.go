@@ -141,8 +141,8 @@ func (run *acknowledgedEditsRun) sendWhileTheAgentWrites(t *testing.T) {
 	}
 	requireNoDrop := func(tally browserTally) {
 		if tally.ended || tally.notStored > 0 || tally.noAnswer > 0 {
-			t.Fatalf("while nothing stopped A, the browser's socket ended or the room answered one of its edits 0: %+v\nA:\n%s",
-				tally, run.pair.a.Output.String())
+			t.Fatalf("while nothing stopped A, the browser's socket ended or the room answered one of its edits 0: %+v; socket error: %v\nA:\n%s",
+				tally, run.browser.ending(run.browser.current()), run.pair.a.Output.String())
 		}
 	}
 	for {
@@ -359,10 +359,12 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 			return droppedEdit{dropped: dropped, undo: undo}
 		}},
 		{name: "issue-closed-refuses-the-run-whole", drop: func(t *testing.T, r *droppedEditRoom) droppedEdit {
+			setProcessRoomFaults(t, r.pair.a, processRoomFaults{RereadOff: true})
 			closeIssueUnheard(t, r.pair, r.issue, closedLongAgo)
 			return droppedEdit{dropped: r.browser.send(t, r.ledger.marker(browserWriter))}
 		}},
 		{name: "past-the-close-cut", drop: func(t *testing.T, r *droppedEditRoom) droppedEdit {
+			setProcessRoomFaults(t, r.pair.a, processRoomFaults{RereadOff: true})
 			r.pair.a.holdPersistence(t, r.artifactID, droppedHold)
 			inTime := r.sendApplied(t)
 			closeIssueUnheard(t, r.pair, r.issue, 0)
@@ -1191,14 +1193,15 @@ func terminateBackend(t *testing.T, pair *dispatchPair, pid int32) {
 func failDocumentUpdateCommits(t *testing.T, pair *dispatchPair, artifactID string, roomAppends bool) func() {
 	t.Helper()
 	ctx := context.Background()
-	writers := "<>"
+	writers, failure := "<>", "perform pg_terminate_backend(pg_backend_pid()); perform pg_sleep(60)"
 	if roomAppends {
-		writers = "="
+		writers, failure = "=", "raise exception 'the test fails this commit of a row of document %', new.artifact_id"
 	}
 	if _, err := pair.database.Pool.Exec(ctx, `
 		create function fail_document_update_commit() returns trigger language plpgsql as $$
 		begin
-			raise exception 'the test fails this commit of a row of document %', new.artifact_id;
+			`+failure+`;
+			return null;
 		end
 		$$
 	`); err != nil {

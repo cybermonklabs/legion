@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,7 +12,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -378,6 +381,43 @@ func TestGuardPrintsNoURLPassword(t *testing.T) {
 	}
 }
 
+func TestGuardTakesAListenerThatHoldsTheStacksTokenAlone(t *testing.T) {
+	t.Parallel()
+	const token, password = "stack-listener-token", "url-password-77aa"
+	for _, row := range []struct {
+		name  string
+		takes func(bearer string) bool
+		want  string
+	}{
+		{"it takes the stack's token alone", func(bearer string) bool { return bearer == "Bearer "+token }, ""},
+		{"it refuses the stack's token", func(string) bool { return false }, "/v1/sessions with the stack's listener token answered 401 not this one"},
+		{"it takes any token", func(string) bool { return true }, "/v1/sessions answers 200 to a token that is not the stack's"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/sessions" && !row.takes(r.Header.Get("Authorization")) {
+					http.Error(w, "not this one", http.StatusUnauthorized)
+					return
+				}
+				_, _ = w.Write([]byte(`[]`))
+			}))
+			t.Cleanup(srv.Close)
+			err := checkStack(t.Context(), endpoints{dispatch: srv.URL, listenerToken: token,
+				listener: strings.Replace(srv.URL, "://", "://loadgen:"+password+"@", 1)})
+			if row.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), row.want) || strings.Contains(err.Error(), password) {
+				t.Errorf("guard check: error %v, want one saying %q without the URL's password", err, row.want)
+			}
+		})
+	}
+}
+
 func TestACredentialOnTheCommandLineIsRefused(t *testing.T) {
 	isolatePG(t)
 	t.Setenv("LOADTEST_ROOT", t.TempDir())
@@ -588,4 +628,185 @@ func TestAPostgresPasswordOnTheCommandLineIsRefused(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestForeignCommandsRequireTheirOwnPersonalTokenPaths(t *testing.T) {
+	isolatePG(t)
+	for _, mode := range []string{"allow-foreign", "other-stack", "symlink-to-other-stack", "nested-stack", "other-file-in-root"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("LOADTEST_ROOT", root)
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(http.StatusForbidden)
+			}))
+			defer srv.Close()
+			stack := testStack()
+			port, err := strconv.Atoi(strings.TrimPrefix(srv.URL, "http://127.0.0.1:"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stack.Ports.Dispatch, stack.Ports.Listener, stack.Ports.NATSMonitor = port, port, port
+			stackPath := filepath.Join(t.TempDir(), "stack.json")
+			args := []string{"-stack", stackPath}
+			switch mode {
+			case "allow-foreign":
+				args = []string{"-allow-foreign", "-url", srv.URL, "-listener", srv.URL,
+					"-nats", "nats://127.0.0.1:1", "-nats-mon", srv.URL, "-pprof", srv.URL,
+					"-pg", "postgres://postgres@127.0.0.1:1/dispatch?sslmode=disable",
+					"-token-file", credentialFileAt(t, "shared", "synthetic-shared"),
+					"-listener-token-file", credentialFileAt(t, "listener", "synthetic-listener")}
+			case "symlink-to-other-stack":
+				link := filepath.Join(root, "stack.json")
+				if err := os.Symlink(stackPath, link); err != nil {
+					t.Fatal(err)
+				}
+				args = []string{"-stack", link}
+			case "nested-stack":
+				stackPath = filepath.Join(root, "nested", "stack.json")
+				if err := os.Mkdir(filepath.Dir(stackPath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				args = []string{"-stack", stackPath}
+			case "other-file-in-root":
+				stackPath = filepath.Join(root, "other-stack.json")
+				args = []string{"-stack", stackPath}
+			}
+			writeFixtureJSON(t, stackPath, stack)
+			seed := filepath.Join(root, "seed.json")
+			writeFixtureJSON(t, seed, conditionalFixtureSeed())
+			mix := credentialFileAt(t, "routes.txt", "1 cli token GET /api/v1/whoami\n")
+			localTokens := filepath.Join(root, tokensFileName)
+			if err := os.WriteFile(localTokens, []byte("not a tokens file"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			watch := watchPersonalTokenFile(t, localTokens)
+			for _, command := range []struct {
+				name string
+				run  func([]string) error
+				args []string
+				flag string
+			}{
+				{"run", runLoad, []string{"-events", "0", "-requests", "1", "-sessions", "1", "-out", filepath.Join(root, "out"),
+					"-seed", seed, "-route-mix", mix}, "-tokens"},
+				{"probe", runProbe, []string{"-seed", seed}, "-tokens"},
+				{"seed-lists", runSeedLists, nil, "-tokens-out"},
+				{"seed-tokens", runSeedTokens, nil, "-tokens-out"},
+			} {
+				t.Run(command.name, func(t *testing.T) {
+					err := command.run(append(append([]string{}, args...), command.args...))
+					if err == nil || !strings.Contains(err.Error(), command.flag) || strings.Contains(err.Error(), localTokens) {
+						t.Errorf("omitted personal-token path: error %v, want %s required before the implicit file is read", err, command.flag)
+					}
+					if got := requests.Load(); got != 0 {
+						t.Errorf("omitted personal-token path sent %d foreign requests", got)
+					}
+					if watch != nil {
+						if opened, err := watch.Opened(); opened || err != nil {
+							t.Errorf("implicit personal-token file was opened: %t, error %v", opened, err)
+						}
+					}
+					content, err := os.ReadFile(localTokens)
+					if err != nil || string(content) != "not a tokens file" {
+						t.Errorf("implicit personal-token file changed: read error %v", err)
+					}
+					if watch != nil {
+						if opened, err := watch.Opened(); !opened || err != nil {
+							t.Errorf("file-open observer missed its control read: opened %t, error %v", opened, err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestPersonalTokenPathDefaultsFollowTheResolvedLocalStack(t *testing.T) {
+	isolatePG(t)
+	root := t.TempDir()
+	t.Setenv("LOADTEST_ROOT", root)
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	port, err := strconv.Atoi(strings.TrimPrefix(srv.URL, "http://127.0.0.1:"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stack := testStack()
+	stack.Ports.Dispatch, stack.Ports.Listener, stack.Ports.NATSMonitor = port, port, port
+	stackPath := filepath.Join(root, "stack.json")
+	writeFixtureJSON(t, stackPath, stack)
+	localLink := filepath.Join(t.TempDir(), "local-stack.json")
+	if err := os.Symlink(stackPath, localLink); err != nil {
+		t.Fatal(err)
+	}
+	rootLink := filepath.Join(t.TempDir(), "root")
+	if err := os.Symlink(root, rootLink); err != nil {
+		t.Fatal(err)
+	}
+	seed := filepath.Join(root, "seed.json")
+	writeFixtureJSON(t, seed, conditionalFixtureSeed())
+	tokens := personTokens{}
+	for n := range routePeople {
+		tokens[fmt.Sprintf("person-%d", n)] = fmt.Sprintf("synthetic-person-%d", n)
+	}
+	if err := writeTokens(filepath.Join(root, tokensFileName), tokens); err != nil {
+		t.Fatal(err)
+	}
+	explicit := credentialFileAt(t, "explicit-tokens.json", "")
+	raw, err := json.Marshal(tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(explicit, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokenMix := credentialFileAt(t, "token-routes.txt", "1 cli token GET /api/v1/whoami\n")
+	plainMix := credentialFileAt(t, "plain-routes.txt", "1 pod agent GET /api/v1/projects\n")
+	foreign := []string{"-allow-foreign", "-url", srv.URL, "-listener", srv.URL,
+		"-nats", "nats://127.0.0.1:1", "-nats-mon", srv.URL, "-pprof", srv.URL,
+		"-pg", "postgres://postgres@127.0.0.1:1/dispatch?sslmode=disable",
+		"-token-file", credentialFileAt(t, "shared", "synthetic-shared"),
+		"-listener-token-file", credentialFileAt(t, "listener", "synthetic-listener")}
+	for _, command := range []struct {
+		name string
+		run  func([]string) error
+		args []string
+	}{
+		{"local-run", runLoad, []string{"-route-mix", tokenMix}},
+		{"resolved-local-run", runLoad, []string{"-stack", localLink, "-route-mix", tokenMix}},
+		{"explicit-foreign-run", runLoad, append(append([]string{}, foreign...), "-route-mix", tokenMix, "-tokens", explicit)},
+		{"foreign-without-token-routes", runLoad, append(append([]string{}, foreign...), "-route-mix", plainMix)},
+		{"local-probe", runProbe, nil},
+		{"resolved-local-probe", runProbe, []string{"-stack", localLink}},
+		{"linked-root-probe", runProbe, []string{"-stack", stackPath}},
+		{"explicit-foreign-probe", runProbe, append(append([]string{}, foreign...), "-tokens", explicit)},
+		{"explicit-foreign-seed", runSeedLists, append(append([]string{}, foreign...), "-tokens-out", filepath.Join(root, "foreign-tokens.json"))},
+	} {
+		t.Run(command.name, func(t *testing.T) {
+			if command.name == "linked-root-probe" {
+				t.Setenv("LOADTEST_ROOT", rootLink)
+			}
+			args := append([]string{}, command.args...)
+			if strings.HasSuffix(command.name, "run") || command.name == "foreign-without-token-routes" {
+				args = append(args, "-events", "0", "-requests", "1", "-sessions", "1", "-out", filepath.Join(root, command.name))
+			}
+			if command.name != "explicit-foreign-seed" {
+				args = append(args, "-seed", seed)
+			}
+			before := requests.Load()
+			err := command.run(args)
+			if err == nil || !strings.Contains(err.Error(), "guard:") || requests.Load() <= before {
+				t.Errorf("valid personal-token selection did not reach the endpoint guard: error %v, requests %d -> %d", err, before, requests.Load())
+			}
+		})
+	}
+}
+
+type personalTokenFileWatch interface {
+	Opened() (bool, error)
 }

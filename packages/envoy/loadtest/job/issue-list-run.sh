@@ -14,7 +14,8 @@
 #                 routes-INFRA-7548.txt, one at a time, as loadgen issue-list-forms renders it over the
 #                 seeded corpus (the load client's own code: its path, identity, encoding and trees
 #                 header), and reads the statements each sent from the stack Postgres's own log: for
-#                 that phase alone log_min_duration_statement = 0 and log_destination adds jsonlog.
+#                 that phase alone log_min_duration_statement = 0, log_parameter_max_length = -1 and
+#                 log_destination adds jsonlog.
 #                 A form's statements are the "execute" lines of database dispatch the log gained
 #                 from the request's start to 2 s after its answer (the bytes between the files'
 #                 sizes then) that are reads (after leading whitespace and comments the text starts
@@ -302,7 +303,7 @@
 #                 and, for part 3, at the base; they write no-statistics.md and pairs.md. Part 3's
 #                 servers reach PostgreSQL through loadgen's latency proxy, 1 ms a round trip as in
 #                 load's stack, and pairs.md counts the round trips of each list.
-#   check-stream  c-stream. Builds the D/api test binary at ISSUE_LIST_COMMIT and runs it against
+#   check-stream  c-stream. Builds the D/api/tests/issues test binary at ISSUE_LIST_COMMIT and runs it against
 #                 the Job's own PostgreSQL 18 (an initdb of its own, with pgvector, collating under
 #                 en_US.UTF-8 with the libc provider as CI's does (start_test_pg), started with the
 #                 settings of CI's Postgres services, .github/scripts/postgres-service-settings.sh
@@ -319,15 +320,6 @@
 #                 first byte (first_byte_ms) and the summed db_ms of its request line and the heap it
 #                 adds (the test's "streamed heap delta"), and the report names the fixed B that the
 #                 plan's rule takes (the smallest whose db_ms is within 5% of the largest B's).
-#   v1-same       c-v1-same. Builds both source revisions in isolated exports with an identical
-#                 evidence-only Now input in routes.mountOn, after listener construction and before
-#                 it calls mount. Timers and deadlines remain real. A third head binary advances
-#                 Now by 1 ns for the small real-HTTP comparator control, which must pass before
-#                 Production and Scale(7558)/Scale(75580) run. It archives every overlay file,
-#                 source SHA, fixed instant, build command and executable digest. These are
-#                 evidence builds, not untouched release binaries. Full comparisons retain
-#                 identity/gzip, trees/no-trees, present/cut, filters, roster partitions and
-#                 refused rows; decoded response bodies are never rewritten.
 #   lint-counts   c-quality's counts. golangci-lint at the quality adapter's pin
 #                 (tools/quality/internal/tools/golangci.go, GolangciVersion), installed as the
 #                 adapter installs it, with the base's .golangci.yml, over ./internal/dispatch/... and
@@ -338,11 +330,11 @@
 #                 tools/quality/cmd/quality and runs its report --tools golangci-lint on the two
 #                 commits, and reads its golangci-lint row.
 #   scale-tests   the issue list's scale tests: the test binaries of
-#                 internal/dispatch/api, internal/dispatch/store/storetest/issuelistseed and
+#                 internal/dispatch/api/tests/issues, internal/dispatch/store/storetest/issuelistseed and
 #                 loadtest, built at ISSUE_LIST_COMMIT, each run once against the Job's own
 #                 PostgreSQL 18 (start_test_pg, as check-stream's) with
 #                 DISPATCH_ISSUE_LIST_SCALE_TESTS=1, without which they skip: the api binary runs
-#                 the tests named under test_membership/issue_list_scale/, the seed binary
+#                 the tests named under its package's test_membership/issue_list_scale/, the seed binary
 #                 TestTheProductionProfileHoldsProductionsShape and
 #                 TestTheScaleProfileHoldsOneProjectOfItsSize, and the loadtest binary
 #                 TestTheIssueListSeedWritesProductionsShape and
@@ -411,7 +403,7 @@
 #                 all-visible share alone (the reading "start state skipped"), writes
 #                 start-state.json as that reading with skipped true, and exits 0; any other value
 #                 but empty exits 2.
-#   help          prints this header.
+#   help          prints this header, on standard output, and exits 0; so do -h and --help.
 #
 # Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
 # `issue-list-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a route over the
@@ -438,7 +430,7 @@
 # The Job's environment (the manifest sets each):
 #   ISSUE_LIST_COMMIT       the 40-hex pushed head whose tree runs: this script, the harness, the tests
 #   ISSUE_LIST_BASE_COMMIT  the 40-hex base. Required by load, heap-only, v2-explain, v2-tenfold,
-#                           v1-tenfold, v1-same and lint-counts; v2-tenfold's base side builds
+#                           v1-tenfold and lint-counts; v2-tenfold's base side builds
 #                           Dispatch at it (its controls' commits)
 #   ISSUE_LIST_SIDE         load, heap-only, v2-explain, v2-tenfold and v1-tenfold alone: base or head, the commit Dispatch is built at
 #   ISSUE_LIST_RUN          the run's name, the bucket prefix's last part: letters, digits, '.', '_', '-'
@@ -455,9 +447,8 @@
 #   ISSUE_LIST_CPU_REQUESTED, ISSUE_LIST_MEMORY_BYTES  the CPU request and the memory limit, recorded
 #   ISSUE_LIST_WORK         default /scratch: the build-scratch claim, or for load, v2-tenfold and v1-tenfold an
 #                           emptyDir of the node's local SSD (render_mode's disk)
-#   ISSUE_LIST_TEST_TIMEOUT each test run's -test.timeout and v1-same's go test -timeout. Unset, it
-#                           is 2h, 4h for v1-tenfold, and 3h20m for v1-same, which one pod's run fits under, inside
-#                           its deadline; set, it is every mode's
+#   ISSUE_LIST_TEST_TIMEOUT each test run's -test.timeout. Unset, it is 2h, or 4h for v1-tenfold;
+#                           set, it is every mode's
 #   ISSUE_LIST_EVENTS, ISSUE_LIST_SESSIONS, ISSUE_LIST_WARMUP, ISSUE_LIST_DURATION
 #                           load's, heap-only's, v2-tenfold's and v1-tenfold's writes a second, sessions, warm-up
 #                           and window: 20.6, 1000, 5m, and 30m for load and v1-tenfold, 10m for heap-only and
@@ -466,7 +457,7 @@
 #                           groups' warm-ups
 #   ISSUE_LIST_KIND_WRITES  heap-only alone: each kind's writes in the kinds phase, default 200
 #   LOADTEST_MAX_BUSY_BEFORE  default 1: the Job's node is shared, so the quiet-box gate would read
-#                           the node's other pods (loadtest/README.md, "A quiet box before each step");
+#                           the node's other pods (`run-step.sh --help` says how it reads the box);
 #                           the step still records box_busy_before in meta.json
 #
 # The submitter renders the Job with yq (render reads the environment below and the mode's row of
@@ -496,7 +487,6 @@
 #   ISSUE_LIST_SIDE=head ISSUE_LIST_V1_PART=3 ISSUE_LIST_RUN=v1-tenfold-pairs-1 bash issue-list-run.sh render v1-tenfold >"$TMPDIR/infra-7548-v1-tenfold-pairs-1.yaml"
 #   ISSUE_LIST_SIDE=base ISSUE_LIST_V1_PART=1 ISSUE_LIST_RUN=v1-tenfold-base-1 bash issue-list-run.sh render v1-tenfold >"$TMPDIR/infra-7548-v1-tenfold-base-1.yaml"
 #   ISSUE_LIST_RUN=check-stream-1 bash issue-list-run.sh render check-stream >"$TMPDIR/infra-7548-check-stream-1.yaml"
-#   ISSUE_LIST_RUN=v1-same-1 bash issue-list-run.sh render v1-same >"$TMPDIR/infra-7548-v1-same-1.yaml"
 #   ISSUE_LIST_QUALITY_REPORT=1 ISSUE_LIST_RUN=lint-counts-1 bash issue-list-run.sh render lint-counts >"$TMPDIR/infra-7548-lint-counts-1.yaml"
 #   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7548-<run>.yaml" -o jsonpath='{.spec.managedBy}'
 #   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/infra-7548-<run>.yaml"
@@ -529,16 +519,15 @@ heap_test=TestTheUnpagedListingsHeapDoesNotGrowWithTheProject
 first_row_test=TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast
 harness_tests=(
   TestAPriorityListAnswersWithinItsBoundOnEveryPlan
-  TestAPriorityListAnswersAsTheMergeBaseAnswers
+  TestAPriorityListAnswersEachFiltersTotalOrderAndPages
   TestNoListingRequestReadsMoreOnTheGenericPlan
   TestNoListingShapeReadsMoreThanMainsText
 )
-v1_tests=(TestEveryChangedV1IssueListFormAnswersTheBaseBytes TestTheV1CompareMatrixCoversEveryIssueListQueryKey)
-v1_small_test=TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange
 seed_scale_tests=(TestTheProductionProfileHoldsProductionsShape TestTheScaleProfileHoldsOneProjectOfItsSize)
 loadtest_scale_tests=(TestTheIssueListSeedWritesProductionsShape TestTheV2TenfoldCountsCountWhatTheFormsKeep)
 blocks=(250 500 1000)
 api_rel=packages/envoy/internal/dispatch/api
+api_test_rel=$api_rel/tests/issues
 seed_rel=packages/envoy/internal/dispatch/store/storetest/issuelistseed
 loadtest_rel=packages/envoy/loadtest
 dispatch_rel=packages/envoy/cmd/dispatch
@@ -687,27 +676,6 @@ render_mode() {
 
       class=build-nosandbox-spot deadline=21600 cpu_request=8 cpu_limit=8 memory=16Gi timed=true
       ;;
-    v1-same)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-      class=spot deadline=23400 cpu_request=4 cpu_limit=8 memory=16Gi timed=false
-      ;;
     lint-counts)
 
 
@@ -759,7 +727,7 @@ v1_part_refusal() {
 render() {
   local mode=${1:-} class disk deadline cpu_request cpu_limit memory timed session title rendered
   render_mode "$mode" || {
-    printf 'issue-list-run: render: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, v1-same, lint-counts and scale-tests\n' "$mode" >&2
+    printf 'issue-list-run: render: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, lint-counts and scale-tests\n' "$mode" >&2
     return 2
   }
   session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
@@ -1031,10 +999,10 @@ EOF
 
 
 
-build_api_test() { build_test_binary "$1" "$api_rel" "$2" "$3"; }
+build_api_test() { build_test_binary "$1" "$api_test_rel" "$2" "$3"; }
 
 build_test_binary() {
-  (cd -- "$1/packages/envoy" && GOWORK=off go test -tags testhooks -c -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
+  (cd -- "$1/packages/envoy" && GOWORK=off go test -tags testhooks -c $(nats_server_stamp .) -o "$3" "./${2#packages/envoy/}/") >"$out/$4.build.log" 2>&1
 }
 
 
@@ -1106,7 +1074,7 @@ run_of() {
 
 request_lines() {
   jq -R -r 'if startswith("{") then
-      fromjson? | objects | select(.message == "dispatch: request") | to_entries
+      fromjson? | objects | select((if has("severity") then .message else .msg end) == "dispatch: request") | to_entries
       | map(({message: "msg", severity: "level"}[.key] // .key) + "=" + (.value | tostring | if test("^[^ =\"]+$") then . else tojson end)) | join(" ")
     else select(contains("msg=\"dispatch: request\"")) end' "$1"
 }
@@ -1130,8 +1098,8 @@ measure_block() {
       heap=$(verdict_of head-heap "$heap_test")
       heap_log=$out/head-heap.test.log
     else
-      test_block=$b run_tests "$bin" "$src/$api_rel" "head-b$b-first-row" "$first_row_test"
-      test_block=$b run_tests "$bin" "$src/$api_rel" "head-b$b-heap" "$heap_test"
+      test_block=$b run_tests "$bin" "$src/$api_test_rel" "head-b$b-first-row" "$first_row_test"
+      test_block=$b run_tests "$bin" "$src/$api_test_rel" "head-b$b-heap" "$heap_test"
       first=$(verdict_of "head-b$b-first-row" "$first_row_test")
       heap=$(verdict_of "head-b$b-heap" "$heap_test")
       heap_log=$out/head-b$b-heap.test.log
@@ -1170,7 +1138,7 @@ run_check_stream() {
   local t got rule block_default block_cap rows=() failed=() skipped=()
   local group=()
   mapfile -t group < <(api_test_group issue_list_stream)
-  ((${#group[@]} > 0)) || fail "$api_rel/test_membership/issue_list_stream names no test at $head_commit"
+  ((${#group[@]} > 0)) || fail "$api_test_rel/test_membership/issue_list_stream names no test at $head_commit"
   for t in "${group[@]}"; do
     [ "$t" = "$heap_test" ] || stream_tests+=("$t")
   done
@@ -1178,14 +1146,14 @@ run_check_stream() {
   : >"$verdicts"
   start_test_pg
   mkdir -p -- "$work/bin"
-  block_default=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockSize[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issue_list_stream.go")
-  [[ $block_default =~ ^[0-9]+$ ]] || fail "$api_rel/issue_list_stream.go names no single defaultIssueStreamBlockSize at $head_commit"
-  block_cap=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockCap[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issue_list_stream.go")
-  [[ $block_cap =~ ^[0-9]+$ ]] || fail "$api_rel/issue_list_stream.go names no single defaultIssueStreamBlockCap at $head_commit"
-  build_api_test "$src" "$work/bin/api-head.test" head-api || fail "the D/api test binary did not build at $head_commit (head-api.build.log)"
-  run_tests "$work/bin/api-head.test" "$src/$api_rel" head-stream "${stream_tests[@]}"
-  run_tests "$work/bin/api-head.test" "$src/$api_rel" head-heap "$heap_test"
-  run_tests "$work/bin/api-head.test" "$src/$api_rel" head-harness "${harness_tests[@]}"
+  block_default=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockSize[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issues/issue_list_stream.go")
+  [[ $block_default =~ ^[0-9]+$ ]] || fail "$api_rel/issues/issue_list_stream.go names no single defaultIssueStreamBlockSize at $head_commit"
+  block_cap=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockCap[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issues/issue_list_stream.go")
+  [[ $block_cap =~ ^[0-9]+$ ]] || fail "$api_rel/issues/issue_list_stream.go names no single defaultIssueStreamBlockCap at $head_commit"
+  build_api_test "$src" "$work/bin/api-head.test" head-api || fail "the D/api/tests/issues test binary did not build at $head_commit (head-api.build.log)"
+  run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-stream "${stream_tests[@]}"
+  run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-heap "$heap_test"
+  run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-harness "${harness_tests[@]}"
   measure_block "$work/bin/api-head.test"
   rule=$(block_rule)
   for t in "${stream_tests[@]}" "$heap_test" "${harness_tests[@]}"; do
@@ -1219,93 +1187,9 @@ run_check_stream() {
 
 
 
-run_v1_same() {
-  local b h t v instant rc=0 failed=() skipped=() lines=() compare=packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go
-  local evidence=$out/v1-evidence helper=$job_dir/v1-evidence-build.sh
-  verdicts=$out/verdicts.tsv
-  : >"$verdicts"
-  fetch_commit "$base_commit"
-  [ -f "$src/$compare" ] || fail "the head $head_commit holds no $compare"
-  instant=$(sed -nE 's/^const v1CompareNow = "([^"]+)"$/\1/p' "$src/$compare")
-  [ -n "$instant" ] || fail "$compare names no fixed v1CompareNow instant"
-  start_test_pg
-  b=$(mktemp -d "$work/v1base.XXXXXX")
-  h=$(mktemp -d "$work/v1head.XXXXXX")
-  mkdir -p -- "$evidence"
-  {
-    printf 'git -C %q archive %q packages/envoy | tar -x -C %q\n' "$src" "$base_commit" "$b"
-    printf 'git -C %q archive %q packages/envoy | tar -x -C %q\n' "$src" "$head_commit" "$h"
-  } >"$evidence/exports.sh"
-  export_base "$b"
-  git -C "$src" archive "$head_commit" packages/envoy | tar -x -C "$h" || fail "could not export the head at $head_commit"
-  logged v1-base-build bash "$helper" "$b" "$base_commit" "$instant" "$evidence/base" "$b/envoy-dispatch" ||
-    fail "the base evidence server did not build at $base_commit (v1-base-build.log)"
-  logged v1-head-build bash "$helper" "$h" "$head_commit" "$instant" "$evidence/head" "$h/envoy-dispatch" "$h/envoy-dispatch-plus-1ns" ||
-    fail "the head evidence servers did not build at $head_commit (v1-head-build.log)"
-  cmp -- "$evidence/base/zz_v1_evidence_clock.go" "$evidence/head/zz_v1_evidence_clock.go" ||
-    fail "the base and head evidence clocks have different generated source"
-  printf 'head=%s\nbase=%s\nfixed_now=%s\ncontrol_now=%s\nmethod=both source revisions with an identical evidence-only clock-input overlay; no response rewriting\n' \
-    "$head_commit" "$base_commit" "$instant" "${instant%Z}.000000001Z" >"$out/v1-same.txt"
-  cat -- "$evidence/base/executables.sha256" "$evidence/head/executables.sha256" >>"$out/v1-same.txt"
-  cp -- "$src/$compare" "$evidence/issue_list_v1_compare_test.go"
-  {
-    printf 'cd %q\n' "$src/packages/envoy"
-    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_LATER_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q GOWORK=off go test -tags testhooks -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
-      "$h/envoy-dispatch" "$b/envoy-dispatch" "$h/envoy-dispatch-plus-1ns" "$test_db" "$test_timeout" "^${v1_small_test}\$"
-    printf 'DISPATCH_HEAD_SERVER=%q DISPATCH_BASE_SERVER=%q DISPATCH_TEST_DATABASE_URL=%q ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 GOWORK=off go test -tags testhooks -count=1 -v -timeout %q -run %q ./cmd/dispatch/\n' \
-      "$h/envoy-dispatch" "$b/envoy-dispatch" "$test_db" "$test_timeout" '^(TestEveryChangedV1IssueListFormAnswersTheBaseBytes|TestTheV1CompareMatrixCoversEveryIssueListQueryKey)$'
-  } >"$evidence/test-commands.sh"
-  tar -C "$out" -czf "$out/v1-evidence.tgz" v1-evidence || fail "could not archive the complete evidence overlay"
-  upload "$out/v1-same.txt" "$out/v1-evidence.tgz" "$out/v1-base-build.log" "$out/v1-head-build.log"
-  (cd -- "$src/packages/envoy" && DISPATCH_HEAD_SERVER=$h/envoy-dispatch DISPATCH_BASE_SERVER=$b/envoy-dispatch \
-    DISPATCH_LATER_SERVER=$h/envoy-dispatch-plus-1ns DISPATCH_TEST_DATABASE_URL=$test_db \
-    GOWORK=off go test -tags testhooks -count=1 -v -timeout "$test_timeout" -run "^${v1_small_test}\$" ./cmd/dispatch/) \
-    >"$out/v1-small.test.log" 2>&1 || rc=$?
-  upload "$out/v1-small.test.log"
-  v=$(test_verdict "$out/v1-small.test.log" "$v1_small_test")
-  printf 'v1-small\t%s\t%s\n' "$v1_small_test" "$v" >>"$verdicts"
-  lines+=("- $v1_small_test: $v (go test exit $rc)")
-  case $v in
-    PASS) ((rc == 0)) || finish 3 "the small HTTP proof's go test exited $rc; full corpora were not started (v1-small.test.log)" ;;
-    FAIL) finish 3 "the small HTTP proof failed; full corpora were not started (v1-small.test.log)" ;;
-    *) finish 4 "the small HTTP proof gave $v; full corpora were not started (v1-small.test.log)" ;;
-  esac
-  rc=0
-  (cd -- "$src/packages/envoy" && DISPATCH_HEAD_SERVER=$h/envoy-dispatch DISPATCH_BASE_SERVER=$b/envoy-dispatch \
-    DISPATCH_TEST_DATABASE_URL=$test_db ISSUE_LIST_V1_CORPUS=production ISSUE_LIST_V1_SCALE=1 \
-    GOWORK=off go test -tags testhooks -count=1 -v -timeout "$test_timeout" -run "^($(
-      IFS='|'
-      echo "${v1_tests[*]}"
-    ))\$" ./cmd/dispatch/) >"$out/v1-same.test.log" 2>&1 || rc=$?
-  upload "$out/v1-same.test.log"
-  for t in "${v1_tests[@]}"; do
-    v=$(test_verdict "$out/v1-same.test.log" "$t")
-    case $v in
-      PASS) ;;
-      FAIL) failed+=("$t") ;;
-      *) skipped+=("$t $v") ;;
-    esac
-    printf 'v1-same\t%s\t%s\n' "$t" "$v" >>"$verdicts"
-    lines+=("- $t: $v")
-  done
-  ((rc == 0)) || skipped+=("go test exited $rc")
-  {
-    printf '# c-v1-same run %s\n\nHead %s and base %s, both with the identical evidence-only clock-input overlay at Now=%s; the control head alone reads Now+1ns. These are not untouched release binaries. The Job'"'"'s Postgres: %s; full go test exited %s.\n\n' \
-      "$run" "$head_commit" "$base_commit" "$instant" "$(sed -n 1p "$out/testpg.txt")" "$rc"
-    printf '%s\n' "${lines[@]}"
-    printf '\nSource exports, every changed evidence-tree file, complete generated overlay, build commands and executable digests: v1-evidence.tgz. Digests and fixed inputs: v1-same.txt.\n'
-    printf '\nSmall HTTP proof and full comparison logs (corpus projects, named cases and raw-identical bodies are separate counts):\n\n```\n'
-    grep -E '^[[:space:]]+issue_list_v1_compare_test\.go:[0-9]+:' "$out/v1-small.test.log" "$out/v1-same.test.log" || true
-    printf '```\n'
-  } >"$out/v1-same.md"
-  upload "$out/v1-same.md" "$verdicts"
-  printf '\n========== v1-same ==========\n' >&2
-  cat -- "$out/v1-same.md" >&2
-  finish_tests v1-same.md ""
-}
 
 api_test_group() {
-  local dir=$src/$api_rel/test_membership/$1
+  local dir=$src/$api_test_rel/test_membership/$1
   [ -d "$dir" ] || return 0
   LC_ALL=C find "$dir" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort
 }
@@ -1315,13 +1199,13 @@ run_scale_tests() {
   verdicts=$out/verdicts.tsv
   : >"$verdicts"
   mapfile -t api_tests < <(api_test_group issue_list_scale)
-  ((${#api_tests[@]} > 0)) || fail "$api_rel/test_membership/issue_list_scale names no test at $head_commit"
+  ((${#api_tests[@]} > 0)) || fail "$api_test_rel/test_membership/issue_list_scale names no test at $head_commit"
   start_test_pg
   mkdir -p -- "$work/bin"
-  build_test_binary "$src" "$api_rel" "$work/bin/api.test" api || fail "the D/api test binary did not build at $head_commit (api.build.log)"
+  build_api_test "$src" "$work/bin/api.test" api || fail "the D/api/tests/issues test binary did not build at $head_commit (api.build.log)"
   build_test_binary "$src" "$seed_rel" "$work/bin/seed.test" seed || fail "the issuelistseed test binary did not build at $head_commit (seed.build.log)"
   build_test_binary "$src" "$loadtest_rel" "$work/bin/loadtest.test" loadtest || fail "the loadtest test binary did not build at $head_commit (loadtest.build.log)"
-  run_tests "$work/bin/api.test" "$src/$api_rel" api "${api_tests[@]}"
+  run_tests "$work/bin/api.test" "$src/$api_test_rel" api "${api_tests[@]}"
   run_tests "$work/bin/seed.test" "$src/$seed_rel" seed "${seed_scale_tests[@]}"
   run_tests "$work/bin/loadtest.test" "$src/$loadtest_rel" loadtest "${loadtest_scale_tests[@]}"
   while IFS=$'\t' read -r name t got; do
@@ -1720,7 +1604,7 @@ explain_forms() {
       printf '# The forms'"'"' statements before the load, run %s\n\n' "$run"
     fi
     printf 'Dispatch %s (the %s), on a clone of the seeded template; %s.\n\n' "$dispatch_commit" "$side" "$version"
-    printf 'How: one request of each form of %s%s, one at a time, with the form'"'"'s identity, encoding and trees header. A form'"'"'s statements are the "execute" lines of database dispatch in the stack Postgres'"'"'s jsonlog (log_min_duration_statement = 0 for this phase alone) from the request'"'"'s start to 2 s after its answer that are reads (after leading whitespace and comments the text starts with select, with and no insert, update or delete in it, declare, or fetch) and name issues or fetch; less each whose text, without its parameters, the same filter read in a request-free window of 10 s before the forms (Dispatch'"'"'s own loops); each text with its parameters kept once (Fetches counts a stream'"'"'s fetches before that). Each but a cursor'"'"'s fetch (the declared cursor'"'"'s query stands for them) is prepared and run under EXPLAIN (ANALYZE, BUFFERS) with the logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, at the work_mem the read'"'"'s transaction set where the window holds its set_config of work_mem (a plain /api/v2 read'"'"'s), in a transaction rolled back. Shared buffers are the plan'"'"'s hit + read. A refused form sent no listing statement where its count is 0. A loop'"'"'s read that the request-free window missed and that ran in a form'"'"'s window is listed with that form.\n\n' "$mixes" "$how_pages"
+    printf 'How: one request of each form of %s%s, one at a time, with the form'"'"'s identity, encoding and trees header. A form'"'"'s statements are the "execute" lines of database dispatch in the stack Postgres'"'"'s jsonlog (log_min_duration_statement = 0 and log_parameter_max_length = -1 for this phase alone) from the request'"'"'s start to 2 s after its answer that are reads (after leading whitespace and comments the text starts with select, with and no insert, update or delete in it, declare, or fetch) and name issues or fetch; less each whose text, without its parameters, the same filter read in a request-free window of 10 s before the forms (Dispatch'"'"'s own loops); each text with its parameters kept once (Fetches counts a stream'"'"'s fetches before that). Each but a cursor'"'"'s fetch (the declared cursor'"'"'s query stands for them) is prepared and run under EXPLAIN (ANALYZE, BUFFERS) with the logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, at the work_mem the read'"'"'s transaction set where the window holds its set_config of work_mem (a plain /api/v2 read'"'"'s), in a transaction rolled back. Shared buffers are the plan'"'"'s hit + read. A refused form sent no listing statement where its count is 0. A loop'"'"'s read that the request-free window missed and that ran in a form'"'"'s window is listed with that form.\n\n' "$mixes" "$how_pages"
     cat -- "$dir/table.md"
     printf '\n%s statement plans did not EXPLAIN.\n' "$explain_errors"
   } >"$out/explain.md"
@@ -1741,7 +1625,7 @@ explain_pass() {
   shift 2
   mkdir -p -- "$dir"
   stack_psql postgres -c "alter system set log_destination = 'stderr,jsonlog'" -c 'alter system set log_min_duration_statement = 0' \
-    -c 'select pg_reload_conf()' >/dev/null || fail "could not turn on the stack Postgres's statement log"
+    -c 'alter system set log_parameter_max_length = -1' -c 'select pg_reload_conf()' >/dev/null || fail "could not turn on the stack Postgres's statement log"
   for _ in $(seq 1 40); do
     stack_psql postgres -c 'select 1' >/dev/null
     [ -z "$(jsonlog_files)" ] || break
@@ -1770,7 +1654,7 @@ explain_pass() {
     fi
   done < <(jq -r '[.form, (.rate | tostring), .path, .identity, .encoding, (.trees | tostring)] | @tsv' "$@")
   stack_psql postgres -c 'alter system reset log_min_duration_statement' -c 'alter system reset log_destination' \
-    -c 'select pg_reload_conf()' >/dev/null || fail "could not turn the stack Postgres's statement log off"
+    -c 'alter system reset log_parameter_max_length' -c 'select pg_reload_conf()' >/dev/null || fail "could not turn the stack Postgres's statement log off"
 
 
 
@@ -3978,9 +3862,9 @@ case $mode in
     v2_start_state "$@"
     exit
     ;;
-  load | heap-only | v2-explain | v2-tenfold | v1-tenfold | check-stream | v1-same | lint-counts | scale-tests) ;;
+  load | heap-only | v2-explain | v2-tenfold | v1-tenfold | check-stream | lint-counts | scale-tests) ;;
   *)
-    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, v1-same, lint-counts, scale-tests, render, heap-only-judge, v2-start-state and help\n\n' "$mode" >&2
+    printf 'issue-list-run: the mode %q is none of load, heap-only, v2-explain, v2-tenfold, v1-tenfold, check-stream, lint-counts, scale-tests, render, heap-only-judge, v2-start-state and help\n\n' "$mode" >&2
     usage >&2
     exit 2
     ;;
@@ -4007,7 +3891,6 @@ work=${ISSUE_LIST_WORK:-/scratch}
 
 
 case $mode in
-  v1-same) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-3h20m} ;;
   v1-tenfold) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-4h} ;;
   *) test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-2h} ;;
 esac
@@ -4058,6 +3941,8 @@ v1_part_refusal "$mode" "$v1_part" "$side" || fail "$v1_part_refused"
 [[ $kind_writes =~ ^[1-9][0-9]*$ ]] || fail "ISSUE_LIST_KIND_WRITES='$kind_writes' is not a whole number of writes above 0"
 src=$(git -C "$job_dir" rev-parse --show-toplevel) || fail "this script's directory $job_dir is in no git tree"
 [ "$(git -C "$src" rev-parse HEAD)" = "$head_commit" ] || fail "the tree $src is at $(git -C "$src" rev-parse HEAD), not $head_commit"
+# shellcheck source=scripts/e2e/lib/nats-server.sh
+source "$src/scripts/e2e/lib/nats-server.sh"
 if [ ! -x "$pg_bin/postgres" ] || [ ! -x "$pg_bin/psql" ]; then fail "the image has no PostgreSQL 18 in $pg_bin"; fi
 command -v gcloud >/dev/null || fail "the image has no gcloud, which copies the results to $bucket"
 
@@ -4073,7 +3958,6 @@ case $mode in
   v2-tenfold) run_v2_tenfold ;;
   v1-tenfold) run_v1_tenfold ;;
   check-stream) run_check_stream ;;
-  v1-same) run_v1_same ;;
   lint-counts) run_lint_counts ;;
   scale-tests) run_scale_tests ;;
 esac

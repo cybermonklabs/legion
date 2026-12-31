@@ -477,6 +477,16 @@ class CaseGraphTests(unittest.TestCase):
                 req = go_request(wrapped(*args), A, [A, "//a:test_inner"], "amd64")
                 self.assertEqual(req["Run"], run)
 
+    def test_go_census_request_reads_the_ordinary_tests_of_a_fuzzing_target(self):
+        for args, run in (
+            ((INNER, "-test.fuzz=^FuzzA$$"), ""),
+            ((INNER, "-test.run", "^$$", "-test.fuzz", "^FuzzA$$"), "^$"),
+        ):
+            with self.subTest(args=args):
+                req = go_request(wrapped(*args), A, [A, "//a:test_inner"], "amd64")
+                self.assertIsNotNone(req)
+                self.assertEqual(req["Run"], run)
+
     def test_go_census_request_reads_the_tags_of_the_build_outside_a_configuration(self):
         for printed, built in (
             (("smoke", "testhooks", "testhooks"), ["testhooks"]),

@@ -350,6 +350,30 @@ func TestCurvesFailARoleAtNinetyPercentOfItsLimit(t *testing.T) {
 	}
 }
 
+func TestCurvesJudgeEachDispatchPodByItsOwnLimit(t *testing.T) {
+	root := t.TempDir()
+	onTwoPods := func(first, second float64) *cgroupFile {
+		cg, limit := fixtureCgroup(first+second), 16.0
+		d := cg.Roles["dispatch"]
+		d.ByPod = map[string]cgroupPod{"dispatch-a": {LimitCores: &limit, CoresMean: &first}, "dispatch-b": {LimitCores: &limit, CoresMean: &second}}
+		cg.Roles["dispatch"] = d
+		return cg
+	}
+	out := curves(t,
+		curveFixture(t, root, "1x", goodSummary(1), onTwoPods(8, 8)),
+		curveFixture(t, root, "2x", goodSummary(2), onTwoPods(1, 15)))
+	_, rows := curvesCSV(t, out)
+	for step, want := range map[string][2]string{"1x": {"ok", "0.5"}, "2x": {"FAIL", "0.9375"}} {
+		if got := rows[step]; got["pass_d_cpu_limit"] != want[0] || got["dispatch_limit_share"] != want[1] || got["dispatch_cores_mean"] != "16" {
+			t.Errorf("%s: (d) %q at share %q of %q cores; want %q at %q of 16", step, got["pass_d_cpu_limit"], got["dispatch_limit_share"],
+				got["dispatch_cores_mean"], want[0], want[1])
+		}
+	}
+	if knees := readText(t, filepath.Join(out, "KNEES.md")); !lineReports(knees, "(d)", "2x", "dispatch pod dispatch-b", "15.00", "16.00") {
+		t.Errorf("KNEES.md does not name the pod at its limit:\n%s", knees)
+	}
+}
+
 func TestCurvesRefineAWideKneeAtMostTwice(t *testing.T) {
 	for _, c := range []struct {
 		name  string

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -41,6 +42,20 @@ func completesFirstRequest(t *testing.T, store, conn *natsgo.Conn, kind string) 
 	requireSucceeded(t, conn, first)
 }
 
+func handsASendToAListener(t *testing.T, url string, roles *rigClient) {
+	t.Helper()
+	listener, err := service(t, url, natsgrant.KindListener, "", "")
+	require.NoError(t, err)
+	_, err = listener.QueueSubscribe(native.RolePassSubject, native.RolePassQueue, func(m *natsgo.Msg) {
+		_ = m.Respond([]byte("stored " + string(m.Data)))
+	})
+	require.NoError(t, err)
+	require.NoError(t, listener.Flush())
+	answer, err := roles.RequestWithContext(rigContext(t), native.RolePassSubject, []byte("a send"))
+	require.NoError(t, err, "no listener answered the role service")
+	require.Equal(t, "stored a send", string(answer.Data))
+}
+
 const auditDrillDelete = "$JS.API.STREAM.DELETE." + natsgrant.AuditDrillStream
 
 func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
@@ -68,8 +83,8 @@ func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
-	admin := adminIn("")
-	s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), admin))
+	admin, sender := adminIn(""), heartbeatSender(t, "")
+	s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), admin, sender))
 	store := static(t, s.url, admin.name, admin.seed).Conn
 	callout := h.startCallout(t, []string{s.url}, "")
 	for _, entry := range rigServices {
@@ -81,6 +96,10 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
 			switch entry.kind {
+			case natsgrant.KindCatchupStore:
+				storesAPresence(t, store, c.Conn)
+			case natsgrant.KindCatchupAnswer:
+				answersAHeartbeat(t, static(t, s.url, sender.name, sender.seed).Conn, c)
 			case natsgrant.KindProbe:
 				subject := natsgrant.HoldProbe().Publish[0]
 				sub, err := c.SubscribeSync(subject)
@@ -92,6 +111,12 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				hearsAnAuditEvent(t, store, c.Conn)
 			case natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl:
 				requireAPIError(t, c.Conn, auditDrillDelete, nil, natsserver.JSStreamNotFoundErr)
+			case natsgrant.KindRoleService:
+				handsASendToAListener(t, s.url, c)
+			case natsgrant.KindBrokerWake:
+				stream := createIn(t, store, "BROKER_WAKE_FIXTURE", "notifications.envoy.brokerwake.*")
+				requireStored(t, c.Conn, stream, "notifications.envoy.brokerwake.s1")
+				require.NoError(t, rigJetStream(t, store).DeleteStream(rigContext(t), "BROKER_WAKE_FIXTURE"))
 			default:
 				completesFirstRequest(t, store, c.Conn, entry.kind)
 			}

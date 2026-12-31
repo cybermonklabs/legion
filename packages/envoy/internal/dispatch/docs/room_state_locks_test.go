@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -145,6 +147,28 @@ func isRollbackSQL(sql string) bool {
 
 var writeSQL = regexp.MustCompile(`(?i)\b(insert\s+into|delete\s+from|update\s+\w+(\s+\w+)?\s+set)\b`)
 
+var ownershipSQL = regexp.MustCompile(`(?i)\bowner\b`)
+
+func ownershipWritesAlone(t *testing.T, what string, stmts []backendStatement, room string) int {
+	t.Helper()
+	open, writes := make(map[*pgx.Conn]bool), 0
+	for _, s := range stmts {
+		switch {
+		case isBeginSQL(s.sql):
+			open[s.conn] = true
+		case isCommitSQL(s.sql) || isRollbackSQL(s.sql):
+			open[s.conn] = false
+		case ownershipSQL.MatchString(s.sql) && writeSQL.MatchString(s.sql) && s.names(room):
+			if open[s.conn] {
+				t.Fatalf("%s: ownership write %q on pool=%q pid=%d ran inside a transaction, want it alone: it would hold the row that an append waits for under the document's lock",
+					what, oneLine(s.sql), s.pool, s.pid)
+			}
+			writes++
+		}
+	}
+	return writes
+}
+
 func transactionEnd(rest []backendStatement) string {
 	for _, s := range rest {
 		if isCommitSQL(s.sql) || isRollbackSQL(s.sql) {
@@ -169,6 +193,12 @@ func assertNoPooledSessionLock(t *testing.T, what string, stmts []backendStateme
 
 func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatement, room, wantPool string, wantTry bool) {
 	t.Helper()
+	ownershipWritesAlone(t, what, stmts, room)
+	assertRoomTxWriterLock(t, what, stmts, room, wantPool, wantTry, wantPool == "dispatch-compaction")
+}
+
+func assertRoomTxWriterLock(t *testing.T, what string, stmts []backendStatement, room, wantPool string, wantTry, wantOwnership bool) {
+	t.Helper()
 	assertNoPooledSessionLock(t, what, stmts)
 	wantLock := oneLine(queuedStatement(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction)))
 	if wantTry {
@@ -180,7 +210,7 @@ func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatemen
 	}
 	found := false
 	for _, seq := range byBackend {
-		lockedAt, under, wrote := -1, 0, false
+		lockedAt, under, wrote, checked := -1, 0, false, false
 		for i, s := range seq {
 			switch {
 			case strings.EqualFold(oneLine(s.sql), wantLock) && len(s.args) == 1 && s.args[0] == room:
@@ -201,14 +231,23 @@ func assertSingleTxWriterLock(t *testing.T, what string, stmts []backendStatemen
 						what, wantLock, s.pool, s.pid, prev)
 				}
 				found = true
-				lockedAt, under, wrote = i, 0, false
+				lockedAt, under, wrote, checked = i, 0, false, false
 			case isCommitSQL(s.sql) || isRollbackSQL(s.sql):
 				if lockedAt >= 0 && isCommitSQL(s.sql) && under > 0 && !wrote {
 					t.Fatalf("%s: the transaction that took %s on pool=%q pid=%d sent %d statements under it and committed no write of room %s",
 						what, wantLock, s.pool, s.pid, under, room)
 				}
 				lockedAt = -1
+			case ownershipSQL.MatchString(s.sql) && s.names(room):
+				if lockedAt >= 0 {
+					checked = true
+					under++
+				}
 			case writeSQL.MatchString(s.sql) && s.names(room):
+				if wantOwnership && !checked {
+					t.Fatalf("%s: write %q on pool=%q pid=%d was sent before the check of the document's ownership",
+						what, oneLine(s.sql), s.pool, s.pid)
+				}
 				if lockedAt < 0 {
 					t.Fatalf("%s: write %q on pool=%q pid=%d was sent outside a transaction that holds %s, want every write of room %s after that lock and before its transaction's commit",
 						what, oneLine(s.sql), s.pool, s.pid, wantLock, room)
@@ -262,7 +301,7 @@ func statementsOfSecondPrune(stmts []backendStatement, wantApp, doc2 string) []s
 		if onPrune && first == nil {
 			first = s.conn
 		}
-		if s.names(doc2) || (onPrune && s.conn != first) {
+		if (s.names(doc2) && !ownershipSQL.MatchString(s.sql)) || (onPrune && s.conn != first) {
 			sent = append(sent, strings.TrimSpace(s.sql))
 		}
 	}
@@ -299,38 +338,32 @@ func parkedUpdate(client crdt.ClientID) []byte {
 	return crdt.EncodeStateAsUpdateV1(other, atBase)
 }
 
-// TestNoRoomWriterHoldsASessionLockOnAPooledConnection:
-// every single-transaction room writer takes a transaction advisory lock as the first statement
-// after `begin` on its pool (try form for a compaction that does not wait) and sends its writes of
-// the room after that lock and before that transaction's commit, no room writer holds a session
-// advisory lock on a pooled connection, and PruneAfter runs on a dedicated connection named
-// `dispatch-prune <processID>` behind a capacity-1 semaphore and closes it when done.
+func newTracedRoom(t *testing.T, updates int) (*store.Store, *Service, *PgVersioned, *backendLockTracer, string) {
+	t.Helper()
+	base := storetest.Open(t)
+	tracer := newBackendLockTracer()
+	traced := storetest.TracedStore(t, base, tracer)
+	artifactID := createDocument(t, traced, "Line 1.\n")
+	deps := testServiceDeps(traced)
+	deps.Settle = time.Hour
+	service := New(deps)
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	versioned := service.persistence.(*PgVersioned)
+	history := newProofHistory(t, 301)
+	seeded := make([][]byte, 0, updates)
+	for i := range updates {
+		seeded = append(seeded, history.write(fmt.Sprintf("Paragraph %d.\n", i+1)))
+	}
+	appendUpdates(t, versioned, artifactID, seeded...)
+	return traced, service, versioned, tracer, artifactID
+}
+
 func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 
-	setupTraced := func(t *testing.T, updates int) (*store.Store, *Service, *PgVersioned, *backendLockTracer, string) {
-		t.Helper()
-		base := storetest.Open(t)
-		tracer := newBackendLockTracer()
-		traced := storetest.TracedStore(t, base, tracer)
-		artifactID := createDocument(t, traced, "Line 1.\n")
-		deps := testServiceDeps(traced)
-		deps.Settle = time.Hour
-		service := New(deps)
-		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-		versioned := service.persistence.(*PgVersioned)
-		history := newProofHistory(t, 301)
-		seeded := make([][]byte, 0, updates)
-		for i := range updates {
-			seeded = append(seeded, history.write(fmt.Sprintf("Paragraph %d.\n", i+1)))
-		}
-		appendUpdates(t, versioned, artifactID, seeded...)
-		return traced, service, versioned, tracer, artifactID
-	}
-
 	t.Run("snapshot", func(t *testing.T) {
-		_, _, versioned, tracer, artifactID := setupTraced(t, 1)
+		_, _, versioned, tracer, artifactID := newTracedRoom(t, 1)
 		state := newProofHistory(t, 302).write("Snapshot.\n")
 		mark := tracer.mark()
 		if _, err := versioned.CaptureSnapshot(ctx, artifactID, "snap", state); err != nil {
@@ -340,7 +373,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	})
 
 	t.Run("history delete", func(t *testing.T) {
-		_, _, versioned, tracer, artifactID := setupTraced(t, 1)
+		_, _, versioned, tracer, artifactID := newTracedRoom(t, 1)
 		mark := tracer.mark()
 		if err := versioned.Delete(ctx, artifactID); err != nil {
 			t.Fatalf("Delete: %v", err)
@@ -348,8 +381,70 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 		assertSingleTxWriterLock(t, "history delete", tracer.since(mark), artifactID, "shared", false)
 	})
 
+	t.Run("rebuild", func(t *testing.T) {
+		traced, service, versioned, tracer, artifactID := newTracedRoom(t, 2)
+		stored, err := versioned.historyHead(ctx, artifactID)
+		if err != nil {
+			t.Fatalf("read the history before rebuild: %v", err)
+		}
+		claim := judged(t, versioned, traced.Pool, artifactID)
+		seed := newProofHistory(t, 309).write("Rebuilt.\n")
+		var report RebuildReport
+		mark := tracer.mark()
+		if err := joinedWrite(service, func(joined context.Context) error {
+			var err error
+			report, err = versioned.RebuildTx(joined, ledgerFrom(joined).tx, artifactID,
+				persistence.Version(stored.head), stored.generation, seed, claim)
+			return err
+		}); err != nil {
+			t.Fatalf("RebuildTx: %v", err)
+		}
+		assertRoomTxWriterLock(t, "rebuild", tracer.since(mark), artifactID, "shared", false, true)
+		if report.RemovedUpdates != 2 || report.Head != stored.head+1 {
+			t.Fatalf("rebuild report = %+v, want two updates replaced at head %d", report, stored.head+1)
+		}
+		if rows := storedRows(t, traced, artifactID); len(rows) != 1 {
+			t.Fatalf("rebuild left %d stored rows, want its seed alone", len(rows))
+		}
+		if got := docMarkdown(loadDocument(t, versioned, artifactID).Doc); got != "Rebuilt.\n" {
+			t.Fatalf("rebuilt document = %q, want %q", got, "Rebuilt.\n")
+		}
+	})
+
+	t.Run("rebuild with a stale ownership claim", func(t *testing.T) {
+		traced, service, versioned, tracer, artifactID := newTracedRoom(t, 2)
+		stored, err := versioned.historyHead(ctx, artifactID)
+		if err != nil {
+			t.Fatalf("read the history before rebuild: %v", err)
+		}
+		claim := judged(t, versioned, traced.Pool, artifactID)
+		if _, err := newTakingProcess(traced).takeRoom(ctx, traced.Pool, artifactID); err != nil {
+			t.Fatalf("take the document after the rebuild judged its owner: %v", err)
+		}
+		standing, err := roomowner.Read(ctx, traced.Pool, artifactID)
+		if err != nil {
+			t.Fatalf("read the new owner's fence: %v", err)
+		}
+		before := storedRows(t, traced, artifactID)
+		seed := newProofHistory(t, 310).write("Refused rebuild.\n")
+		mark := tracer.mark()
+		err = joinedWrite(service, func(joined context.Context) error {
+			_, err := versioned.RebuildTx(joined, ledgerFrom(joined).tx, artifactID,
+				persistence.Version(stored.head), stored.generation, seed, claim)
+			return err
+		})
+		if !errors.Is(err, ErrDocumentLive) {
+			t.Fatalf("RebuildTx with a stale ownership claim = %v, want ErrDocumentLive", err)
+		}
+		assertRoomTxWriterLock(t, "refused rebuild", tracer.since(mark), artifactID, "shared", false, true)
+		requireRowsAsStored(t, traced, artifactID, before)
+		if after, err := roomowner.Read(ctx, traced.Pool, artifactID); err != nil || after != standing {
+			t.Fatalf("refused rebuild changed the ownership from %+v to %+v: %v", standing, after, err)
+		}
+	})
+
 	t.Run("prune", func(t *testing.T) {
-		traced, service, versioned, tracer, artifactID := setupTraced(t, 2)
+		traced, service, versioned, tracer, artifactID := newTracedRoom(t, 2)
 		wantApp := "dispatch-prune " + service.ProcessID()
 		state := newProofHistory(t, 303).write("Paragraph 1.\n")
 		mark := tracer.mark()
@@ -358,15 +453,18 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 		}
 		stmts := tracer.since(mark)
 		assertNoPooledSessionLock(t, "prune", stmts)
+		if writes := ownershipWritesAlone(t, "prune", stmts, artifactID); writes != 2 {
+			t.Fatalf("prune sent %d ownership writes, want its take and its give-up", writes)
+		}
 
 		var backend *pgx.Conn
 		var pid uint32
-		var locked, inTransaction, wroteCheckpoint, deletedUpdates bool
+		var locked, inTransaction, checked, wroteCheckpoint, deletedUpdates bool
 		var locks, unlocks, commits int
 		sessionLock := strings.ToLower(oneLine(sentStatement(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Session))))
 		for _, s := range stmts {
 			if !s.dedicated || s.pool != wantApp {
-				if s.names(artifactID) {
+				if s.names(artifactID) && !ownershipSQL.MatchString(s.sql) {
 					t.Fatalf("prune statement %q ran on pool=%q dedicated=%t (pid=%d), want dedicated connection %q",
 						strings.TrimSpace(s.sql), s.pool, s.dedicated, s.pid, wantApp)
 				}
@@ -397,7 +495,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 				if !locked || inTransaction || commits >= 2 {
 					t.Fatalf("prune began a transaction with locked=%t inTransaction=%t commits=%d, want two transactions under one session lock", locked, inTransaction, commits)
 				}
-				inTransaction = true
+				inTransaction, checked = true, false
 			case isCommitSQL(s.sql):
 				if !locked || !inTransaction || (commits == 0 && !wroteCheckpoint) || (commits == 1 && !deletedUpdates) {
 					t.Fatalf("prune committed with locked=%t inTransaction=%t priorCommits=%d checkpoint=%t deletedUpdates=%t, want checkpoint then finishing commits under the same lock",
@@ -410,6 +508,11 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 			case s.names(artifactID):
 				if !locked || !inTransaction {
 					t.Fatalf("prune sent room statement %q outside a transaction under its session lock", oneLine(s.sql))
+				}
+				if ownershipSQL.MatchString(s.sql) {
+					checked = true
+				} else if writeSQL.MatchString(s.sql) && !checked {
+					t.Fatalf("prune sent write %q before its transaction's check of the document's ownership", oneLine(s.sql))
 				}
 				if strings.Contains(sql, "insert into doc_checkpoints") {
 					if commits != 0 {
@@ -432,8 +535,22 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 		waitForNoPruneBackends(t, traced, wantApp)
 	})
 
+	t.Run("take and give-up", func(t *testing.T) {
+		_, _, versioned, tracer, artifactID := newTracedRoom(t, 1)
+		mark := tracer.mark()
+		if _, err := versioned.takeRoom(ctx, versioned.pool(), artifactID); err != nil {
+			t.Fatalf("takeRoom: %v", err)
+		}
+		versioned.giveUpUnlessOpen(versioned.pool(), artifactID)
+		stmts := tracer.since(mark)
+		assertNoPooledSessionLock(t, "take and give-up", stmts)
+		if writes := ownershipWritesAlone(t, "take and give-up", stmts, artifactID); writes != 2 {
+			t.Fatalf("the take and the give-up sent %d ownership writes, want 2", writes)
+		}
+	})
+
 	t.Run("browser batch", func(t *testing.T) {
-		traced, service, _, tracer, artifactID := setupTraced(t, 1)
+		traced, service, _, tracer, artifactID := newTracedRoom(t, 1)
 		server := newTestServer(t, service)
 		peer := connectWriter(t, server.URL, artifactID, "alice")
 		if err := peer.WaitForText(peerMarkdown, "Paragraph 1.\n", roomWait(t)); err != nil {
@@ -453,7 +570,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	})
 
 	t.Run("append of given updates", func(t *testing.T) {
-		_, _, versioned, tracer, artifactID := setupTraced(t, 1)
+		_, _, versioned, tracer, artifactID := newTracedRoom(t, 1)
 		update := newProofHistory(t, 304).write("Given update.\n")
 		mark := tracer.mark()
 		if _, err := versioned.AppendUpdatesWithCredit(ctx, artifactID, []BrowserUpdate{{Update: update, ContentChanged: true}}); err != nil {
@@ -461,9 +578,14 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 		}
 		assertSingleTxWriterLock(t, "append of given updates", tracer.since(mark), artifactID, "dispatch-room-appends", false)
 	})
+}
+
+func TestNoParkedAppendCompactionOrQueuedPruneHoldsASessionLockOnAPooledConnection(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
 
 	t.Run("parked append", func(t *testing.T) {
-		_, _, versioned, tracer, artifactID := setupTraced(t, 1)
+		_, _, versioned, tracer, artifactID := newTracedRoom(t, 1)
 		parked := parkedUpdate(305)
 
 		mark := tracer.mark()
@@ -474,7 +596,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	})
 
 	t.Run("compaction that does not wait", func(t *testing.T) {
-		_, _, versioned, tracer, artifactID := setupTraced(t, 2)
+		_, _, versioned, tracer, artifactID := newTracedRoom(t, 2)
 		mark := tracer.mark()
 		res, err := versioned.compactRoom(ctx, artifactID, compactRule{keep: 1}, false)
 		if err != nil || res.outcome != compactCompacted {
@@ -484,7 +606,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	})
 
 	t.Run("compaction that waits", func(t *testing.T) {
-		_, _, versioned, tracer, artifactID := setupTraced(t, 2)
+		_, _, versioned, tracer, artifactID := newTracedRoom(t, 2)
 		mark := tracer.mark()
 		res, err := versioned.compactRoom(ctx, artifactID, compactRule{keep: 1}, true)
 		if err != nil || res.outcome != compactCompacted {
@@ -494,7 +616,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	})
 
 	t.Run("passRoomLock with nothing to fold", func(t *testing.T) {
-		_, _, versioned, tracer, artifactID := setupTraced(t, 1)
+		_, _, versioned, tracer, artifactID := newTracedRoom(t, 1)
 		mark := tracer.mark()
 		res, err := versioned.compactRoom(ctx, artifactID, compactRule{keep: 1}, true)
 		if err != nil || res.outcome != compactNothing {
@@ -504,7 +626,7 @@ func TestNoRoomWriterHoldsASessionLockOnAPooledConnection(t *testing.T) {
 	})
 
 	t.Run("two prunes of two documents at once", func(t *testing.T) {
-		traced, service, versioned, tracer, doc1 := setupTraced(t, 2)
+		traced, service, versioned, tracer, doc1 := newTracedRoom(t, 2)
 		doc2 := createDocument(t, traced, "Doc 2.\n")
 		h2 := newProofHistory(t, 306)
 		appendUpdates(t, versioned, doc2, h2.write("Doc2 line 1.\n"), h2.write("Doc2 line 2.\n"))
@@ -645,14 +767,6 @@ func waitForRoomBatchOnDocumentLock(t *testing.T, database *store.Store, artifac
 	})
 }
 
-// TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter: the
-// lock key is the one the build before this one takes, hashtext(room), so the two builds exclude
-// each other while they serve one database. The test holds that build's own statement,
-// `select pg_advisory_lock(hashtext($1))`, on a connection of its own (holdDocumentLock). Every
-// room writer of this build that waits for the lock then queues on it and finishes once it is let
-// go, whatever form of the lock it takes; the one writer that does not wait, a compaction with
-// wait false, answers compactBusy at once and leaves every row as it was stored, and a new
-// attempt once the lock is let go compacts.
 func TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -702,6 +816,31 @@ func TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter(t *testing.T) {
 		heldOff(t, database, artifactID, "the history delete", func() error {
 			return versioned.Delete(ctx, artifactID)
 		})
+	})
+
+	t.Run("rebuild", func(t *testing.T) {
+		database, _, artifactID := seedDocument(t, 334, 2)
+		deps := testServiceDeps(database)
+		deps.Settle = time.Hour
+		service := New(deps)
+		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+		versioned := service.persistence.(*PgVersioned)
+		stored, err := versioned.historyHead(ctx, artifactID)
+		if err != nil {
+			t.Fatalf("read the history before rebuild: %v", err)
+		}
+		claim := judged(t, versioned, database.Pool, artifactID)
+		seed := newProofHistory(t, 335).write("Rebuilt.\n")
+		heldOff(t, database, artifactID, "the rebuild", func() error {
+			return joinedWrite(service, func(joined context.Context) error {
+				_, err := versioned.RebuildTx(joined, ledgerFrom(joined).tx, artifactID,
+					persistence.Version(stored.head), stored.generation, seed, claim)
+				return err
+			})
+		})
+		if got := docMarkdown(loadDocument(t, versioned, artifactID).Doc); got != "Rebuilt.\n" {
+			t.Fatalf("rebuilt document = %q, want %q", got, "Rebuilt.\n")
+		}
 	})
 
 	t.Run("prune", func(t *testing.T) {

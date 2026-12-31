@@ -13,8 +13,9 @@
 // project's event, and the outbox publishes only those.
 //
 // The pass that finds the fleet agreeing on its own commit is also where a change that must wait
-// for every live process to serve one build happens (Deps.Agreed): cmd/dispatch's delivery-rank
-// cutover, which commits with that agreement in the same transaction.
+// for every live process to serve one build happens (Deps.Agreed): cmd/dispatch's requeue of the
+// search items a build before named with a '/' in a word, and its delivery-rank cutover, which
+// commit with that agreement in the same transaction.
 package startup
 
 import (
@@ -36,11 +37,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
-// Subject is where Dispatch publishes its fleet's build. The TypeScript constant is
-// DISPATCH_SERVER_STARTED_SUBJECT in packages/contracts/src/dispatch-api-limits.ts.
+// Subject is where Dispatch publishes its fleet's build, from the shared contract.
 // JetStream acknowledges the publish because the notification stream serves this subject
 // (bus.StreamSubjects). The stream's duplicate window recognizes a second publish of one announcement.
-const Subject = "notifications.dispatch.server.started"
+const Subject = contracts.DispatchServerStartedSubject
 
 // Source is the envelope source of every Dispatch publish, this one included.
 const Source = "dispatch"
@@ -85,25 +85,24 @@ type BuildLists struct {
 
 // announceRetry is how long Run waits before its next pass after a pass that left something it
 // could do undone, which no notification will announce the end of: its announce failed, its
-// announce or its publish found another process holding advisorystore.BuildAnnounce, or an
-// announcement it could publish is still unpublished because its bus is down or its publish
-// failed.
+// announce or its publish found another process holding advisorystore.BuildAnnounce, Deps.Agreed
+// answered ErrAgreedUndone, or an announcement it could publish is still unpublished because its
+// bus is down or its publish failed.
 const announceRetry = 5 * time.Second
+
+// ErrAgreedUndone, wrapped in the error Deps.Agreed answers, says that Agreed left a part of its work
+// undone and took that part's writes back itself, so what tx holds may commit: the pass commits it
+// with the announcement, runs what Agreed answered to run after the commit, logs the error, and
+// passes again after announceRetry, when Agreed tries the part again.
+var ErrAgreedUndone = errors.New("the work done once the fleet agrees on a build left a part undone")
 
 // statementTimeout bounds one pass's announcing transaction, and the read of a pass at a lapse, so
 // a database that has stopped answering costs a pass and not the loop: the pass asks for its retry
 // (announceRetry).
 const statementTimeout = 3 * time.Second
 
-// defaultPublishTimeout bounds one publish: its context, which the bus client gives the reconnect
-// wait, the flush and the acknowledgement alike, and once it ends sends nothing. The bus client
-// bounds its own publish too, but a client that is still dialling or reconnecting must not hold the
-// publishing transaction, and with it every other process's publish, for longer than this: the
-// next pass tries again.
 const defaultPublishTimeout = 10 * time.Second
 
-// publishPassTimeout bounds a pass's publishing transaction as a whole, its statements and its
-// publishes together, so a database link that stalls mid-pass ends the pass rather than the loop.
 const publishPassTimeout = 30 * time.Second
 
 // Publisher is what an Announcer publishes through: the bus client.
@@ -156,9 +155,11 @@ type Deps struct {
 	// one: at the moment the fleet first agrees on this build, and again at each later pass while
 	// it still does. What it writes in tx commits with the agreement the pass read, or not at all:
 	// an error rolls the whole transaction back, the announcement with it, and the next pass tries
-	// again. It answers what to run once the transaction has committed (nil for nothing), such as
-	// handing the events it appended to the broker. cmd/dispatch sets it to the delivery-rank
-	// cutover (api.DeliveryRankCutover), so this package imports no part of the API server.
+	// again, except one that wraps ErrAgreedUndone. It answers what to run once the transaction has
+	// committed (nil for nothing), such as handing the events it appended to the broker.
+	// cmd/dispatch sets it to the requeue of the search items a build before named with a '/' in a
+	// word (store.RequeueSlashNamedSearchItems), then the delivery-rank cutover
+	// (issues.DeliveryRankCutover), so this package imports no part of the API server.
 	Agreed func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
 }
 
@@ -235,19 +236,17 @@ func (a *Announcer) loop(ctx context.Context, wake <-chan struct{}) duty.WokenLo
 
 // pass is one whole pass of Run, and answers when Run passes again with no wake: announceRetry
 // from now where its announce failed, where its announce or its publish found another process
-// holding advisorystore.BuildAnnounce, or where an announcement this process could publish is still
-// unpublished because its bus is down or its publish failed; else, or sooner, the earliest lapse
-// of a live process's heartbeat, as announce read it; and no time where neither is due. A process
-// with no publisher retries no publish: every process is woken by the announcement's insert, and
-// one whose bus answers publishes it.
+// holding advisorystore.BuildAnnounce, where Deps.Agreed left a part undone (ErrAgreedUndone), or
+// where an announcement this process could publish is still unpublished because its bus is down or
+// its publish failed; else, or sooner, the earliest lapse of a live process's heartbeat, as announce
+// read it; and no time where neither is due. A process with no publisher retries no publish: every
+// process is woken by the announcement's insert, and one whose bus answers publishes it.
 func (a *Announcer) pass(ctx context.Context) time.Time {
 	read, err := a.announce(ctx)
 	if err != nil && ctx.Err() == nil {
 		slog.Warn("dispatch: announce the server fleet's build; the pass retries", "error", err)
 	}
-	retry := err != nil || !read.decided
-	// A fleet with nothing to publish costs no publishing transaction. A pass whose announce
-	// failed cannot tell, so it tries.
+	retry := err != nil || !read.decided || read.undone
 	if (read.unpublished || err != nil) && a.deps.Publisher != nil {
 		if !a.deps.Publisher.Connected() {
 			retry = true
@@ -319,7 +318,8 @@ type announced struct {
 	// decided on heartbeated after.
 	cutoff time.Time
 	// lapse is when, on the loop's clock, the earliest heartbeat of a live process lapses (lapseAt).
-	lapse time.Time
+	lapse  time.Time
+	undone bool
 }
 
 // announce reads, in one statement (passRead), the latest announcement, whether any is unpublished,
@@ -367,7 +367,10 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 		commit, agreed = servedByEvery(live)
 		if agreed && commit == a.deps.Commit {
 			if a.deps.Agreed != nil {
-				if committed, err = a.deps.Agreed(ctx, tx); err != nil {
+				if committed, err = a.deps.Agreed(ctx, tx); errors.Is(err, ErrAgreedUndone) {
+					slog.Warn("dispatch: act on every live server process serving one build; the pass retries what it left undone", "commit", commit, "error", err)
+					read.undone = true
+				} else if err != nil {
 					return announced{}, fmt.Errorf("act on every live server process serving %s: %w", commit, err)
 				}
 			}
@@ -431,31 +434,30 @@ type pending struct {
 	lists       BuildLists
 }
 
-// publish publishes every announcement whose published_at is null, oldest first, and sets
-// published_at on each one the stream acknowledges, holding advisorystore.BuildAnnounce so one
-// process publishes at a time, and reports whether it held the lock. Its caller holds a publisher
-// that reports a connection. It does nothing when another process holds the lock. The first
-// publish that fails ends the pass, so announcements reach the stream in their order; the
-// acknowledged ones before it are kept. A publish that landed but whose acknowledgement or whose
-// published_at was lost is published again by a later pass, and the stream, which keys a Dispatch
-// envelope by its dedupe key, stores it once.
 func (a *Announcer) publish(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, publishPassTimeout)
 	defer cancel()
-	tx, err := a.deps.Pool.Begin(ctx)
+	conn, err := a.deps.Pool.Acquire(ctx)
 	if err != nil {
 		return false, err
 	}
-	// A no-op once the transaction has committed.
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	locked, err := advisorystore.TryBuildAnnounce().Try(ctx, tx)
+	publisher := advisorystore.TryBuildAnnounceSession()
+	locked, err := publisher.Try(ctx, conn)
 	if err != nil {
+		err = duty.CloseSession(conn.Conn(), err)
+		conn.Release()
 		return false, err
 	}
 	if !locked {
+		conn.Release()
 		return false, nil
 	}
-	rows, err := tx.Query(ctx, `
+	defer func() {
+		if err := duty.FreeSessionUnlock(conn, publisher.Unlock()); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+			slog.Warn("dispatch: release the announcement publisher's lock", "error", err)
+		}
+	}()
+	rows, err := conn.Query(ctx, `
 		select seq, commit, announced_at, emits, emits_fields from server_build_announcements
 		where published_at is null
 		order by seq`)
@@ -484,14 +486,11 @@ func (a *Announcer) publish(ctx context.Context) (bool, error) {
 			failed = fmt.Errorf("publish %s: %w", item.EventID, err)
 			break
 		}
-		if _, err := tx.Exec(ctx, `update server_build_announcements set published_at = now() where seq = $1`, p.seq); err != nil {
+		if _, err := conn.Exec(ctx, `update server_build_announcements set published_at = now() where seq = $1`, p.seq); err != nil {
 			failed = fmt.Errorf("record %s published: %w", item.EventID, err)
 			break
 		}
 		slog.Info("dispatch: published the server fleet's build", "commit", p.commit, "seq", p.seq, "event_id", item.EventID, "duplicate", duplicate)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return true, errors.Join(failed, err)
 	}
 	return true, failed
 }

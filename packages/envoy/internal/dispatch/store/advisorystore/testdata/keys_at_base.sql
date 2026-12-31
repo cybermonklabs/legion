@@ -34,7 +34,7 @@ where pid = pg_backend_pid() and locktype = 'advisory';
 \if :fixture_base
 
 -- internal/dispatch/store/ownerlock.go:26,78-79,137,177-179,184-185
--- public.owner_lock takes the gate as well; capture the gate separately below.
+-- public.owner_lock also takes the owner-lock gate, 0x4F574E47, at that commit; each read leaves it out.
 prepare fixture_owner_exclusive as
 select locked_key, legacy_fleet from public.owner_lock('exclusive', $1, $2::text[], $3, $4) as owner_lock;
 prepare fixture_owner_shared as
@@ -94,12 +94,6 @@ begin;
 execute fixture_owner_tried(0x4F574E52, array['project:' || :'project'], 600, 3600) \g /dev/null
 select 'owner-lock/project', 'tried', 'transaction', 'project=' || :'project', *
 from fixture_advisory_locks where classid <> 0x4F574E47;
-rollback;
-
--- internal/dispatch/store/migrations/20261115200014_owner_lock_legacy_gate.up.sql:163
-begin;
-select public.owner_lock_fleet(600, 3600) \g /dev/null
-select 'owner-lock-gate', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
 
 -- internal/dispatch/store/access_rule.go:50,73,97-100
@@ -748,16 +742,36 @@ from (values (:'repo'::text)) named(repo) \g /dev/null
 select 'repository-default-branch', 'exclusive', 'transaction', 'repo=' || :'repo', * from fixture_advisory_locks;
 rollback;
 
+-- eca6403d internal/dispatch/access/store.go:735-740, the lock of one session that a proof of it
+-- takes after its person's session-owner lock
 begin;
-select pg_advisory_xact_lock(hashtext('dispatch-delivery-evidence-deployment'), 0) \g /dev/null
-\echo '# captured at e54d6530 (internal/dispatch/store/ownerlock.go:22)'
-select 'deployment-delivery-evidence', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext(:'session')) \g /dev/null
+\echo '# captured at eca6403d (internal/dispatch/access/store.go:739)'
+select 'session-tie', 'exclusive', 'transaction', 'session=' || :'session', * from fixture_advisory_locks;
+rollback;
+select pg_try_advisory_lock(0x44414E4E4F554E43) \g /dev/null
+\echo '# captured at 1baa9b820e920b4a1055433da5def41c98ac07cb (internal/dispatch/startup/started.go:430)'
+select 'build-announce', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock(0x44414E4E4F554E43) \g /dev/null
+
+-- 4a975a39f108 internal/dispatch/api/core/issue_parent.go:120, the deployment's dependency lock, shared
+begin;
+select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0) \g /dev/null
+\echo '# captured at 4a975a39f108 (source: internal/dispatch/api/core/issue_parent.go:120, which takes the key exclusive; standalone SQL capture on an isolated database)'
+select 'deployment-issue-dependencies', 'shared', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- 4a975a39f108, the lock of one issue tree, named by its root, which that commit's code does not take
+begin;
+select pg_catalog.pg_advisory_xact_lock(0x54524545, pg_catalog.hashtext(:'root')) \g /dev/null
+\echo '# captured at 4a975a39f108 (standalone SQL capture on an isolated database)'
+select 'dependency-tree', 'exclusive', 'transaction', 'root=' || :'root', * from fixture_advisory_locks;
 rollback;
 begin;
-select pg_advisory_xact_lock_shared(hashtext('dispatch-delivery-evidence-deployment'), 0) \g /dev/null
-\echo '# captured at e54d6530 (internal/dispatch/store/ownerlock.go:32)'
-select 'deployment-delivery-evidence', 'shared', 'transaction', '', * from fixture_advisory_locks;
+select pg_catalog.pg_advisory_xact_lock_shared(0x54524545, pg_catalog.hashtext(:'root')) \g /dev/null
+select 'dependency-tree', 'shared', 'transaction', 'root=' || :'root', * from fixture_advisory_locks;
 rollback;
+
 begin;
 select pg_advisory_xact_lock(hashtextextended('issue-create-external:' || :'repo' || '#7', 0)) \g /dev/null
 \echo '# captured at e54d6530 (internal/dispatch/api/opening_pull_request.go:60)'
