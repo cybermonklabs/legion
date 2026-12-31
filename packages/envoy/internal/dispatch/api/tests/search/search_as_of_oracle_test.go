@@ -1850,7 +1850,7 @@ func cutReadsCutNow(t *testing.T, database *store.Store) asof.Cut {
 	return cutReadsCutNowWith(t, database, apitest.FillTextVersionsPast)
 }
 
-func cutReadsCutNowWith(t *testing.T, database *store.Store, fill func(*testing.T, *store.Store, asof.Cut)) asof.Cut {
+func cutReadsCutNowWith(t *testing.T, database *store.Store, fill func(testing.TB, *store.Store, asof.Cut)) asof.Cut {
 	t.Helper()
 	ctx := t.Context()
 	var now time.Time

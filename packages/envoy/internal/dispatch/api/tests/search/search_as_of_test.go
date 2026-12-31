@@ -33,7 +33,7 @@ import (
 
 const searchAtCutQuery = "wibbleflorp"
 
-func fillOfflineTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
+func fillOfflineTextVersionsPast(t testing.TB, database *store.Store, cut asof.Cut) {
 	t.Helper()
 	apitest.FillTextVersionsPastWith(t, database, cut, func() {
 		if err := filltest.ToHorizonUnpaced(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {

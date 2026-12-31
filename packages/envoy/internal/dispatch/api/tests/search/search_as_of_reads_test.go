@@ -745,7 +745,7 @@ func cutReadsFilters(t *testing.T, database *store.Store, project string, cut as
 	return status, since
 }
 
-func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSyntheticCorpus, identity string, compact bool) {
+func loadCutReadsWindows(t testing.TB, database *store.Store, corpus *asOfSyntheticCorpus, identity string, compact bool) {
 	t.Helper()
 	ctx := t.Context()
 	kinds := corpus.windowKinds()
@@ -773,31 +773,26 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 		}
 		return corpus.windowRow(random, of.kind, window, identity, vector), nil
 	})
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the load of the windows: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var before int
-	if err := tx.QueryRow(ctx, `select count(*) from public.embeddings`).Scan(&before); err != nil {
-		t.Fatalf("count the rows of embeddings before the load of the windows: %v", err)
-	}
-	if before != 0 {
-		t.Fatalf("embeddings holds %d rows before the load of the windows, want none, so that truncating it drops nothing", before)
-	}
-	if !compact {
-		if _, err := tx.Exec(ctx, `truncate public.embeddings`); err != nil {
-			t.Fatalf("truncate embeddings before the load of the windows: %v", err)
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		var before int
+		if err := tx.QueryRow(ctx, `select count(*) from public.embeddings`).Scan(&before); err != nil {
+			return fmt.Errorf("count the rows of embeddings before it: %w", err)
 		}
-	}
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
+		if before != 0 {
+			return fmt.Errorf("embeddings holds %d rows before it, want none, so that truncating it drops nothing", before)
+		}
+		if !compact {
+			if _, err := tx.Exec(ctx, `truncate public.embeddings`); err != nil {
+				return fmt.Errorf("truncate embeddings before it: %w", err)
+			}
+		}
+		_, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows)
+		return err
+	}); err != nil {
 		t.Fatalf("load the windows: %v", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the load of the windows: %v", err)
-	}
 	if !compact {
-		if _, err := database.Pool.Exec(ctx, `vacuum full public.embeddings`); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum full public.embeddings`); err != nil {
 			t.Fatalf("rewrite embeddings after the load of the windows: %v", err)
 		}
 	}
@@ -815,7 +810,11 @@ func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, options cutRead
 	return readCutReadsCorpus(t, storetest.OpenFilled(t, cutReadsCorpusFilled(t, counts, options)))
 }
 
-func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, options cutReadsCorpusOptions) storetest.Filled {
+func cutReadsCorpusFilled(t testing.TB, counts asOfSyntheticCounts, options cutReadsCorpusOptions) storetest.Filled {
+	t.Helper()
+	if counts == cutReadsCounts && options == (cutReadsCorpusOptions{}) {
+		requireEagerUser(t, cutReadsCorpusUsers)
+	}
 	return storetest.Filled{
 		Key: fmt.Sprintf("the search-at-a-cut corpus of %+v, %+v (buildCutReadsCorpus)", counts, options),
 		Fill: func(_ context.Context, database *store.Store) error {
@@ -842,7 +841,7 @@ type cutReadsCorpusOptions struct {
 	ties, compact, unindexed bool
 }
 
-func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, options cutReadsCorpusOptions) {
+func buildCutReadsCorpus(t testing.TB, database *store.Store, counts asOfSyntheticCounts, options cutReadsCorpusOptions) {
 	t.Helper()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin

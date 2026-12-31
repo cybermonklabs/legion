@@ -73,6 +73,58 @@ var (
 		"TestTheRecordNamesOneListWithItsOwnTime",
 		"TestWorkBeforeAColdGraphsWalkTakesNoneOfItsTime",
 	}
+	cutReadsCorpusUsers = []string{
+		"TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail",
+		"TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound",
+		"TestASearchAtACutWalksNoVectorIndex",
+		"TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape",
+		"TestTheComparisonOfOneProjectReadsNoTextOfAnother",
+		"TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject",
+	}
+	hiddenRowsBaseUsers = []string{
+		"TestAHiddenProjectMovesNoCheckOfAListedProject",
+		"TestHiddenRowsMadeReadableAppearInTheReadersAnswers",
+		"TestHiddenRowsMadeReadableAppearInTheReadersAnswersOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsAnswers",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRoute",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsAnswersFromTheResultsRouteOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsAnswersOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStopped",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsAnswersWithTheWorkerStoppedOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRouteOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStoppedOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutesOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStoppedOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped",
+		"TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone",
+	}
+	hiddenRowsVectorUsers = []string{
+		"TestHiddenRowsMadeReadableAppearInTheReadersAnswers",
+		"TestHiddenRowsMadeReadableAppearInTheReadersAnswersOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswers",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRoute",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersFromTheResultsRouteOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStoppedOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutes",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersFromTheOtherRoutesOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStopped",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerStoppedOnTheOneKeywordList",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers",
+		"TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswersWithTheWorkerStopped",
+	}
 )
 
 func eagerTemplates() []storetest.Filled {
@@ -83,11 +135,19 @@ func eagerTemplates() []storetest.Filled {
 	hidden := filledInMain(func(t testing.TB) storetest.Filled { return walkTwinHiddenFilled(t, base) })
 	filtered := filledInMain(filteredBaseFilled)
 	kept := filledInMain(keptBaseFilled)
+	cutReads := filledInMain(func(t testing.TB) storetest.Filled {
+		return cutReadsCorpusFilled(t, cutReadsCounts, cutReadsCorpusOptions{})
+	})
+	hiddenRows := filledInMain(hiddenRowsBaseFilled)
+	hiddenRowsVector := filledInMain(func(t testing.TB) storetest.Filled { return hiddenRowsVectorBaseFilled(t, hiddenRows) })
 	var made []storetest.Filled
 	for _, template := range []struct {
 		filled storetest.Filled
 		users  []string
-	}{{base, walkTwinBaseUsers}, {hidden, walkTwinHiddenUsers}, {filtered, filteredBaseUsers}, {kept, keptBaseUsers}} {
+	}{
+		{base, walkTwinBaseUsers}, {hidden, walkTwinHiddenUsers}, {filtered, filteredBaseUsers}, {kept, keptBaseUsers},
+		{cutReads, cutReadsCorpusUsers}, {hiddenRows, hiddenRowsBaseUsers}, {hiddenRowsVector, hiddenRowsVectorUsers},
+	} {
 		if slices.ContainsFunc(template.users, selectedTopLevel) {
 			made = append(made, template.filled)
 		}

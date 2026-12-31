@@ -56,6 +56,18 @@ import (
 	"github.com/sjawhar/envoy/listenerservertest"
 )
 
+// RunTests runs an api test package's tests (runTests), and makes the templates first names, and
+// the issue-list corpora, before them (storetest.RunEagerFrom).
+func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
+	return runTests(m, storetest.RunEagerFrom, first...)
+}
+
+// RunTestsBeside is RunTests, except that it makes those templates beside the tests
+// (storetest.RunBesideFrom), so a part's tests start without waiting for all of them.
+func RunTestsBeside(m *testing.M, first ...func() []storetest.Filled) int {
+	return runTests(m, storetest.RunBesideFrom, first...)
+}
+
 // runTests sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // first makes each filled template that a test this run selects opens (first), and afterwards
@@ -76,7 +88,7 @@ import (
 // long the checks took, and fails the binary on a body that holds to none, naming its operation,
 // its status and its code (takeHeldV2Refusals).
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
-func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
+func runTests(m *testing.M, makeTemplates func(run func() int, from []storetest.From, filled ...storetest.Filled) int, first ...func() []storetest.Filled) int {
 	if !flag.Parsed() {
 		if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
 			panic("set this package's default -parallel: " + err.Error())
@@ -101,7 +113,7 @@ func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 		for _, templates := range first {
 			filled = append(filled, templates()...)
 		}
-		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
+		return makeTemplates(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
 	guards := 0
 	if violations := apitest.LeftRoutePolicyViolations(); len(violations) > 0 {

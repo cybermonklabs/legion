@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -67,7 +68,7 @@ func TestEagerTemplatesAreMadeBesideEachOtherUpToTheBound(t *testing.T) {
 	for range atOnce + 1 {
 		filled = append(filled, Filled{Key: filledKey(t), Fill: fill})
 	}
-	makeEagerly(raw, atOnce, nil, filled, nil)
+	makeEagerly(raw, atOnce, nil, filled, nil, nil)
 	for _, each := range filled {
 		if err := eagerError(each); err != nil {
 			t.Errorf("template %q: %v", each.Key, err)
@@ -100,7 +101,7 @@ func TestAnEagerTemplateThatFailsKeepsItsOwnErrorAndTheOnesThatStandOnItHoldNoSl
 			return nil
 		}})
 	}
-	makeEagerly(raw, 2, nil, append(slices.Clone(filled), sound), nil)
+	makeEagerly(raw, 2, nil, append(slices.Clone(filled), sound), nil, nil)
 	const own = "fill template database: the base's own failure"
 	if err := eagerError(base); err == nil || err.Error() != own {
 		t.Errorf("the template that fails answers the error %v, want %q", err, own)
@@ -124,4 +125,122 @@ func eagerError(filled Filled) error {
 	end, bounded := testwait.MainGiveUpAt()
 	_, err := makeFilled(filled, end, bounded)
 	return err
+}
+
+type framedWaits struct {
+	mu     sync.Mutex
+	framed []string
+	began  chan struct{}
+}
+
+func (f *framedWaits) wait(t testing.TB, wait func()) {
+	f.mu.Lock()
+	f.framed = append(f.framed, t.Name())
+	if len(f.framed) == 1 {
+		close(f.began)
+	}
+	f.mu.Unlock()
+	wait()
+}
+
+func (f *framedWaits) names() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.framed)
+}
+
+type fatalRecorder struct {
+	testing.TB
+	fatal string
+}
+
+func (f *fatalRecorder) Helper() {}
+
+func (f *fatalRecorder) Fatal(args ...any) { f.fatal = fmt.Sprint(args...) }
+
+//nolint:paralleltest // making its template (`create database … strategy file_copy`) forces a checkpoint on the server's one checkpointer. The package's parallel template tests wait on each, so it runs in the serial phase, before them.
+func TestATemplateMadeBesideTheTestsFramesOnlyTheWaitOfATestThatAsksBeforeItIsMade(t *testing.T) {
+	raw := eagerTestServer(t)
+	waits := &framedWaits{began: make(chan struct{})}
+	b := &besideTemplates{limit: time.Minute, wait: waits.wait}
+	release := make(chan struct{})
+	filled := Filled{Key: filledKey(t), Fill: func(context.Context, *store.Store) error {
+		<-release
+		return nil
+	}}
+	b.start(raw, 2, nil, []Filled{filled})
+	awaited := make(chan struct{})
+	go func() {
+		defer close(awaited)
+		b.await(t, filled.Key)
+	}()
+	if _, met := testwait.Within(waits.began, eagerMeeting); !met {
+		t.Fatalf("a test that asked for the template while its Fill ran did not wait in a framed wait")
+	}
+	select {
+	case <-awaited:
+		t.Fatalf("the test that asked for the template went on before its Fill returned")
+	default:
+	}
+	close(release)
+	if _, met := testwait.Within(awaited, eagerMeeting); !met {
+		t.Fatalf("the test that asked for the template still waited once it was made")
+	}
+	b.await(t, filled.Key)
+	b.await(t, "a template no one makes beside the tests")
+	if framed := waits.names(); !slices.Equal(framed, []string{t.Name()}) {
+		t.Errorf("framed the waits of %q, want only the first wait of %q", framed, t.Name())
+	}
+	if code, late := b.end(0); code != 0 || len(late) != 0 {
+		t.Errorf("the end answered code %d and %v still being made, want 0 and none", code, late)
+	}
+	if err := eagerError(filled); err != nil {
+		t.Errorf("the template: %v", err)
+	}
+}
+
+//nolint:paralleltest // making its template (`create database … strategy file_copy`) forces a checkpoint on the server's one checkpointer. The package's parallel template tests wait on each, so it runs in the serial phase, before them.
+func TestATemplateMadeBesideTheTestsThatFailsFailsItsAskerAndTheBinaryInItsOwnName(t *testing.T) {
+	raw := eagerTestServer(t)
+	b := &besideTemplates{limit: time.Minute, wait: func(_ testing.TB, wait func()) { wait() }}
+	filled := Filled{Key: filledKey(t), Fill: func(context.Context, *store.Store) error {
+		return errors.New("the planted failure")
+	}}
+	b.start(raw, 2, nil, []Filled{filled})
+	asker := &fatalRecorder{TB: t}
+	b.await(asker, filled.Key)
+	want := fmt.Sprintf("template %q could not be made after ", filled.Key)
+	if !strings.HasPrefix(asker.fatal, want) || !strings.HasSuffix(asker.fatal, "fill template database: the planted failure") {
+		t.Errorf("the test that asked failed with %q, want the template's name, its time and its error", asker.fatal)
+	}
+	if code, late := b.end(0); code != 1 || len(late) != 0 {
+		t.Errorf("the end answered code %d and %v still being made, want 1 and none", code, late)
+	}
+}
+
+//nolint:paralleltest // making its template (`create database … strategy file_copy`) forces a checkpoint on the server's one checkpointer. The package's parallel template tests wait on each, so it runs in the serial phase, before them.
+func TestATemplateMadeBesideTheTestsThatRunsPastItsLimitFailsItsAskerAndTheBinaryInItsOwnName(t *testing.T) {
+	raw := eagerTestServer(t)
+	b := &besideTemplates{limit: 200 * time.Millisecond, wait: func(_ testing.TB, wait func()) { wait() }}
+	release := make(chan struct{})
+	filled := Filled{Key: filledKey(t), Fill: func(context.Context, *store.Store) error {
+		<-release
+		return nil
+	}}
+	t.Cleanup(func() {
+		close(release)
+		if err := eagerError(filled); err != nil {
+			t.Errorf("the template, once its Fill returned: %v", err)
+		}
+	})
+	b.start(raw, 2, nil, []Filled{filled})
+	asker := &fatalRecorder{TB: t}
+	b.await(asker, filled.Key)
+	want := fmt.Sprintf("template %q could not be made after ", filled.Key)
+	if !strings.HasPrefix(asker.fatal, want) || !strings.HasSuffix(asker.fatal, "still not made 200ms after it started, the limit of a template made beside the tests") {
+		t.Errorf("the test that asked failed with %q, want the template's name, its time and its limit", asker.fatal)
+	}
+	if code, late := b.end(0); code != 1 || !late[filled.Key] {
+		t.Errorf("the end answered code %d and %v still being made, want 1 and the template", code, late)
+	}
 }
