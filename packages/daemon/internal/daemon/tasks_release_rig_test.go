@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -282,6 +283,10 @@ func (r *leftIssueRig) nextStep(what string) (*stepClaimant, taskStep) {
 	for {
 		c, prompt := r.nextPrompt(what)
 		step, ok := taskStepOf(prompt)
+		if ok && !r.left.held {
+			// The import carried the issue's running step over to Dispatch; the task engine briefs it.
+			r.t.Fatalf("the resumed agent of %s took the release before's positional brief, want the task engine's: %q", r.key, prompt.Message)
+		}
 		if !ok {
 			step, ok = r.importedStepOf(prompt)
 		}
@@ -296,11 +301,15 @@ func (r *leftIssueRig) nextStep(what string) (*stepClaimant, taskStep) {
 
 // importedStepOf reads a task brief of the issue's resumed agent. A task brief names its task by the
 // key Dispatch selected and its role (renderTaskLaunchBrief), and ends with the run's report identity.
-// The run must be the attempt the import carried over from the release before, at a launch the import
-// wrote for it (spec R20: "Running agents finish under their original attempts"), and Dispatch must
-// hold that attempt under the brief's key and no attempt of that key the import did not carry over
-// ("Migration does not rerun or readmit work"). The step is the one the carried attempt names as the
-// release before's.
+// The run must be the attempt the release before named for the step it left running, the StepID of
+// its issue, generation, task, place and start 0 (releaseBeforeStepID), at an unretired launch the
+// import wrote for that step's claim in its kept session (spec R20: "Running agents finish under their
+// original attempts"). Dispatch must hold that attempt under the brief's key and no attempt the import
+// did not carry over ("Migration does not rerun or readmit work"). A review left at its step takes
+// the walked implementation, at the head the issue's pull request stood at, as its attested input. The
+// release before recorded no pull request for that review's run (no start counted it, and its entry
+// names only the issue's branch), so its brief is not held to name one. The step is the one the
+// carried attempt names as the release before's.
 func (r *leftIssueRig) importedStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 	r.t.Helper()
 	first, _, _ := strings.Cut(prompt.Message, "\n")
@@ -317,6 +326,10 @@ func (r *leftIssueRig) importedStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 	if err := json.NewDecoder(strings.NewReader(prompt.Message[at+len("\n\nTask report identity: "):])).Decode(&identity); err != nil ||
 		identity.Run == "" || identity.Phase == "" || identity.Launch == 0 || identity.BindingID == "" {
 		r.t.Fatalf("the task brief of %s names no run, launch, binding and phase: %+v, %v: %q", r.key, identity, err, prompt.Message)
+	}
+	if want := releaseBeforeStepID(r.key, 1, r.left.task, "step", r.left.place, 0); identity.Run != want {
+		r.t.Fatalf("the task brief of %s runs attempt %s, want %s, the run the release before left at step %d of task %s",
+			r.key, identity.Run, want, r.left.place, r.left.task)
 	}
 	stage, err := store.ReadTaskWorkflowImport(context.Background(), r.st.Pool(), r.key)
 	if err != nil || stage.ID == "" {
@@ -337,7 +350,8 @@ func (r *leftIssueRig) importedStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 		}
 	}
 	if original == nil || original.Role != role || !slices.ContainsFunc(original.Launches, func(l dispatch.TaskImportLaunch) bool {
-		return l.Number == identity.Launch && l.BindingID == identity.BindingID
+		return l.Number == identity.Launch && l.BindingID == identity.BindingID && !l.Retired &&
+			l.Session == r.sessions[claim.Role(role)] && l.Agent == string(r.token(claim.Role(role)))
 	}) {
 		r.t.Fatalf("the task brief of %s runs task %s as %s in attempt %s, launch %d, binding %s: want an attempt of that role and a launch the import carried over from the release before: %+v",
 			r.key, key, role, identity.Run, identity.Launch, identity.BindingID, payload.Attempts)
@@ -349,11 +363,23 @@ func (r *leftIssueRig) importedStepOf(prompt shimwire.Prompt) (taskStep, bool) {
 			r.t.Fatalf("Dispatch holds attempt %s of %s as task %s (key %s), want task %s, the import's, under the brief's key %s",
 				attempt.ID, r.key, attempt.Task, attempt.TaskKey, original.Task, key)
 		}
+		if !carried[attempt.ID] {
+			r.t.Fatalf("Dispatch holds attempt %s of task %s of %s, which the import did not carry over: the upgrade admitted the step again",
+				attempt.ID, attempt.TaskKey, r.key)
+		}
+		if attempt.ID == identity.Run && r.left.role() == claim.RoleReviewer {
+			implemented := releaseBeforeStepID(r.key, 1, r.left.task, "step", 1, 0)
+			if want := []dispatch.WorkflowInput{{Attempt: implemented, Attests: true}}; !slices.Equal(attempt.Inputs, want) {
+				r.t.Fatalf("Dispatch holds the review %s of %s with the inputs %+v, want %+v, the walked implementation it attests", attempt.ID, r.key, attempt.Inputs, want)
+			}
+			source, _ := taskAttemptOf(view, implemented)
+			head := r.repo.Head(r.t, "legion/"+r.key)
+			if part := fmt.Sprintf("\n\nInput %s at %s:", source.TaskKey, head); source.TaskKey == "" || !strings.Contains(prompt.Message, part) {
+				r.t.Fatalf("the review brief of %s lacks %q: %q", r.key, part, prompt.Message)
+			}
+		}
 		if attempt.TaskKey != key {
 			continue
-		}
-		if !carried[attempt.ID] {
-			r.t.Fatalf("Dispatch holds attempt %s of task %s of %s, which the import did not carry over: the upgrade admitted the step again", attempt.ID, key, r.key)
 		}
 		held = held || attempt.ID == identity.Run
 	}
@@ -456,4 +482,12 @@ func (r *leftIssueRig) onTheIssuesCopy() {
 func (r *leftIssueRig) issuesCopy() toldCopy {
 	r.t.Helper()
 	return r.copyFor(claim.IssueBranch(r.key))
+}
+
+// releaseBeforeStepID is the run identity the release before gave a step (its workflow.StepID at
+// 6ca8f1c4, workflow/steps.go:175-180): the SHA-1 UUID, in the namespace of the OID name
+// "legion-step-record", of issue/generation/task/kind/place/starts.
+func releaseBeforeStepID(issue string, generation int, task, kind string, place, starts int) string {
+	namespace := uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record"))
+	return uuid.NewSHA1(namespace, []byte(fmt.Sprintf("%s/%d/%s/%s/%d/%d", issue, generation, task, kind, place, starts))).String()
 }
