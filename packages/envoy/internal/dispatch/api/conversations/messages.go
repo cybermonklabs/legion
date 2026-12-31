@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 
@@ -350,7 +351,7 @@ func (s *Server) getMessage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, trees)
+	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, "/message", trees)
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
@@ -359,7 +360,7 @@ func (s *Server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, texttrees.Wanted(r))
+	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, "/message", texttrees.Wanted(r))
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
@@ -556,7 +557,7 @@ func (s *Server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	messagesAtTheCut(r.Context(), result, asof.ElementsOf(""), trees)
+	messagesAtTheCut(r.Context(), result, asof.ElementsOf(""), "/message", trees)
 	core.WriteJSON(w, http.StatusOK, result)
 }
 
@@ -577,9 +578,14 @@ func (s *Server) issueRootMessages(ctx context.Context, key string) ([]model.Mes
 	return roots, rows.Err()
 }
 
-func agentConversationRoots(readable string) string {
+func agentConversationRoots(readable, viewer string) string {
+	written, read := "", ""
+	if viewer != "" {
+		written, read = ", reply.issue_key, reply.author", `
+			where reply.issue_key is not null or `+inboxsql.ReplyRead("reply", "$3::text", viewer)
+	}
 	return `
-		with recursive` + core.UnreadDirectRepliesCTE + `,
+		with recursive` + core.UnreadDirectRepliesCTE(viewer) + `,
 		-- Two indexed branches rather than one scan with an OR across two tables: the roots
 		-- targeted at this session (messages_session_roots) and the roots one of its deliveries
 		-- names (message_deliveries_session). An OR spanning messages and message_deliveries can
@@ -603,14 +609,14 @@ func agentConversationRoots(readable string) string {
 		-- a million units over jit_above_cost: on production's own data the read spent 780 ms
 		-- compiling and 3 ms running (LEGION-301).
 		descendants as (
-			select candidates.id as root_id, reply.id, reply.created_at
+			select candidates.id as root_id, reply.id, reply.created_at` + written + `
 			from messages reply join candidates on reply.in_reply_to = candidates.id
 			union all
-			select descendants.root_id, reply.id, reply.created_at
+			select descendants.root_id, reply.id, reply.created_at` + written + `
 			from messages reply join descendants on reply.in_reply_to = descendants.id
 		),
 		activity as (
-			select root_id, max(created_at) as latest from descendants group by root_id
+			select root_id, max(created_at) as latest from descendants reply` + read + ` group by root_id
 		),
 		roots as (
 			select c.id::text as id, c.issue_key, c.author, c.body, c.target,
@@ -626,8 +632,8 @@ func agentConversationRoots(readable string) string {
 }
 
 var (
-	agentConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(true, "m", "$3::text", "$4"))
-	seenConversationRootsCTE  = agentConversationRoots(core.AgentConversationRootClause(false, "m", "$3::text", "$4"))
+	agentConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(true, "m", "$3::text", "$4"), "")
+	seenConversationRootsCTE  = agentConversationRoots(core.AgentConversationRootClause(false, "m", "$3::text", "$4"), "$4")
 
 	everyAgentConversation = agentConversationStatementsOf(agentConversationRootsCTE)
 	seenAgentConversations = agentConversationStatementsOf(seenConversationRootsCTE)

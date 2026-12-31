@@ -29,12 +29,7 @@ const decodeCapGroups = 2
 //nolint:paralleltest // its rows run in decodeCapGroups groups beside each other, and each row's document holds about a million CRDT items, in its room and in the write's fork.
 func TestAV2WritePastTheDecodeCapAnswersTheRefusalItsRowDeclares(t *testing.T) {
 	contract := testserver.NewTourContract(t)
-	first := map[string]testserver.TourStep{}
-	for _, step := range testserver.TourSteps() {
-		if _, seen := first[step.Route()]; !seen {
-			first[step.Route()] = step
-		}
-	}
+	first := firstStepOfEachRoute(testserver.TourSteps())
 	for group := range decodeCapGroups {
 		t.Run(fmt.Sprintf("group %d of %d", group+1, decodeCapGroups), func(t *testing.T) {
 			t.Parallel()
