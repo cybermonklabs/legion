@@ -28,9 +28,6 @@ func NewParser[SQLParseError error](
 	return &Parser{
 		parseSQL: func(sql string) (string, error) {
 			tree, err := parseSQL(sql)
-			if _, ok := err.(SQLParseError); ok {
-				err = &sqlParseError{err}
-			}
 			return tree, err
 		},
 		parsePLpgSQL: parsePLpgSQL,
