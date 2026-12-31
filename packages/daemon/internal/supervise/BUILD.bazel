@@ -157,6 +157,7 @@ go_test(
         "pause_outside_test.go",
         "pause_owed_launch_test.go",
         "pause_test.go",
+        "pending_production_prompt_test.go",
         "phase_task_at_once_test.go",
         "plain_cause_test.go",
         "plugin_floor_raise_test.go",
@@ -273,6 +274,7 @@ go_test(
         anchored(TABLE_PINS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_test.tsv",
+    data = ["testdata/authored-close-proxy.py"],  # keep
     embed = [":supervise"],
     services = ["postgres"],  # keep
     shared_inner = True,  # keep
