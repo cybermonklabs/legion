@@ -28,7 +28,7 @@ import {
   isNoRoute,
 } from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
-import { projectPictureAddresses, type UploadedPicture } from "../dispatch-picture-tools";
+import type { UploadedPicture } from "../dispatch-picture-tools";
 import { type LocalPicture, pictureAddresses, pictureLine } from "../dispatch-pictures";
 import { messageFor } from "../errors";
 import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
@@ -399,39 +399,29 @@ async function preflight(client: DispatchClient, path: string, body: object): Pr
   }
 }
 
-// An older server stores the question the CLI renders. It holds question and options together to
-// the event limit, and a new ask's whole rendered question to its question limit; an edit meets
-// no question limit there. Before any upload, the question it would store is judged with projected
-// picture addresses; the upload answers, not the projection, give the addresses that are sent.
-// What else such a server refuses in a write with pictures, the CLI refuses before any upload too:
-// the call's own check judges the options (askOptionsProblem), a NUL character in any text
-// (askUnstorableProblem) and each picture's size, type and file name (localPictures); this gate
-// judges where each upload would land (projectPictureAddresses); and an edit refuses every
-// picture change of an ask held in a document's block, the only ask whose labels such a server
-// holds to its ": " rule (ASK_BLOCK_TEXT).
-async function olderServerGate(
-  tool: string,
-  client: DispatchClient,
-  owner: Owner,
-  photos: readonly LocalPicture[],
-  render: (pictureLines: readonly string[]) => string,
-  options: unknown,
-  write: "create" | "edit"
-): Promise<void> {
-  const { pictures, problems } = await projectPictureAddresses(client, owner, photos);
-  if (problems.length > 0) {
-    throw new ToolInputError(tool, problems, { aboutAFlag: false });
-  }
-  const projected = render(pictures.map(({ name, ref }) => pictureLine(name, ref)));
-  const wordingProblem = askWordingProblem(projected, options);
+// An older server, one that lists no ask preflight, cannot check an ask with pictures before the
+// CLI uploads them, and refuses some such asks only after it has stored the uploads. So the CLI
+// sends it no pictures: a new ask with pictures, and an edit that changes an ask's pictures, wait
+// for the server update, during a rollout that ships the CLI first and after a server rollback.
+const ASK_PICTURES_NEED_NEWER_SERVER =
+  "This Dispatch server is older than this CLI and cannot check an ask with pictures before they upload. Send the ask without --image, or retry after the server update. Nothing was uploaded or written.";
+
+const PICTURE_CHANGE_NEEDS_NEWER_SERVER =
+  "This Dispatch server is older than this CLI and cannot check an ask's picture change before it uploads or writes anything. Send the edit without --image or --clear-images, or retry after the server update. Nothing was uploaded or changed.";
+
+// An older server stores the question the CLI renders, the wording and its reference footer. It
+// holds that question and the options together to the event limit, and a new ask's question alone
+// to its question limit, which the reference footer counts toward.
+function olderServerGate(rendered: string, options: unknown): void {
+  const wordingProblem = askWordingProblem(rendered, options);
   if (wordingProblem !== undefined) {
-    throw new ToolInputError(tool, [wordingProblem], { aboutAFlag: false });
+    throw new ToolInputError("dispatch_ask", [wordingProblem], { aboutAFlag: false });
   }
-  if (write === "create" && projected.length > DISPATCH_ASK_QUESTION_MAX_UNITS) {
+  if (rendered.length > DISPATCH_ASK_QUESTION_MAX_UNITS) {
     throw new ToolInputError(
-      tool,
+      "dispatch_ask",
       [
-        `CAP_EXCEEDED: This Dispatch server counts attached references and pictures toward its ${DISPATCH_ASK_QUESTION_MAX_UNITS} UTF-16 code unit question limit. Shorten the question or use a newer server.`,
+        `CAP_EXCEEDED: This Dispatch server counts an attached reference toward its ${DISPATCH_ASK_QUESTION_MAX_UNITS} UTF-16 code unit question limit. Shorten the question or use a newer server.`,
       ],
       { aboutAFlag: false }
     );
@@ -528,16 +518,12 @@ async function prepareAsk(
         ...askInput,
         ...(photos.length === 0 ? {} : { uploads: plannedUploads(photos) }),
       });
+    } else if (photos.length > 0) {
+      throw new ToolInputError("dispatch_ask", [ASK_PICTURES_NEED_NEWER_SERVER], {
+        aboutAFlag: false,
+      });
     } else {
-      await olderServerGate(
-        "dispatch_ask",
-        client,
-        owner,
-        photos,
-        (pictureLines) => legacyQuestion(question, ref, pictureLines),
-        options,
-        "create"
-      );
+      olderServerGate(askInput.question, options);
     }
   }
   return { owner, resolved, target, askInput };
@@ -622,15 +608,13 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
 
 const EDIT_PREFLIGHT_ROUTE = "/api/v2/asks/{id}/preflight";
 
-const PICTURES_NEED_WORDING =
-  "This Dispatch server changes an ask's pictures only together with new wording. Send --question too, or retry after the server update. Nothing was uploaded or changed.";
-
 const REFERENCE_NEEDS_WORDING =
   "This Dispatch server changes an ask's reference only together with new wording: it would refuse an edit of the reference alone, and apply --option, --multiple or --urgency without the reference change. Send --question too, so the reference goes into the new wording, or retry after the server update. Nothing was changed.";
 
 // An edit asks which server it writes to when it changes pictures, or the reference with no new
-// wording: an older server, one that lists no edit preflight, would refuse a reference change
-// alone as an empty edit, and drop a picture or reference change made with other fields.
+// wording: an older server, one that lists no edit preflight, cannot check a picture change
+// before the upload (PICTURE_CHANGE_NEEDS_NEWER_SERVER), and would refuse a reference change
+// alone as an empty edit, or drop it when other fields come with it.
 function editAsksTheServer(args: ToolArguments): boolean {
   if (args.images !== undefined) return true;
   return (
@@ -695,12 +679,11 @@ async function prepareEdit(
   const attachmentServer = editAsksTheServer(args)
     ? await serverListsRoute(client, "POST", EDIT_PREFLIGHT_ROUTE)
     : undefined;
+  if (attachmentServer === false && pictureChange !== undefined) {
+    throw new ToolInputError(tool, [PICTURE_CHANGE_NEEDS_NEWER_SERVER], { aboutAFlag: false });
+  }
   if (attachmentServer === false && question === undefined) {
-    throw new ToolInputError(
-      tool,
-      [pictureChange === undefined ? REFERENCE_NEEDS_WORDING : PICTURES_NEED_WORDING],
-      { aboutAFlag: false }
-    );
+    throw new ToolInputError(tool, [REFERENCE_NEEDS_WORDING], { aboutAFlag: false });
   }
   const deleteCount =
     given ?? (block === undefined ? undefined : await deleteCountOf(client.docRead(block)));
@@ -713,17 +696,6 @@ async function prepareEdit(
     pictureChange === "replace"
       ? await askOwnerOf(client, current ?? (await client.getAsk(id)).ask)
       : undefined;
-  if (attachmentServer === false && owner !== undefined && question !== undefined) {
-    await olderServerGate(
-      tool,
-      client,
-      owner,
-      photos,
-      (pictureLines) => legacyQuestion(question, reference, pictureLines),
-      Array.isArray(options) ? options : current?.options,
-      "edit"
-    );
-  }
   const settings = {
     ...(Array.isArray(options) ? { options: options as NonNullable<EditAskInput["options"]> } : {}),
     ...(multiple === undefined ? {} : { multiple }),

@@ -5,6 +5,7 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
+	"strconv"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -12,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/asks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Open a question ask on a project document, a " +
-			"bearer naming its session in actor: at most 8 options with unique labels, urgency low, med (the default), high " +
+			"bearer naming its session in actor: at most " + strconv.Itoa(askroutes.MaxOptions) + " options with unique labels, urgency low, med (the default), high " +
 			"or blocking. asked_of names a signed-in person's email; otherwise the project default receives the ask. " +
 			core.LimitedAssigneeDescription + core.LimitedLinkMentionDescription +
 			"Answers 201 the ask as GET /api/v2/asks/{id} reads it, with advice beside it. After the write " +

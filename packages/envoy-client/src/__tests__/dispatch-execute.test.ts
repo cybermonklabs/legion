@@ -1176,7 +1176,14 @@ describe("executeDispatchTool", () => {
       let request: { body: Record<string, unknown>; path: string } | undefined;
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === "/api/v2") return response({ items: [] });
+        if (target.pathname === "/api/v2") {
+          return response({
+            items: [{ method: "POST", path: "/api/v2/issues/{key}/asks/preflight" }],
+          });
+        }
+        if (target.pathname === "/api/v2/issues/DSP-41/asks/preflight") {
+          return new Response(null, { status: 204 });
+        }
         if (target.pathname === "/api/v1/issues/DSP-41") {
           return response({
             artifacts: [{ id: "artifact-spec", primary: true }],
@@ -1196,9 +1203,6 @@ describe("executeDispatchTool", () => {
           });
         }
         if (/^\/api\/v1\/projects\/[^/]+\/artifacts$/.test(target.pathname)) return response([]);
-        if (target.pathname === "/api/v1/issues/DSP-41/artifacts" && init?.method === "GET") {
-          return response([]);
-        }
         if (target.pathname === "/api/v1/issues/DSP-41/artifacts" && init?.method === "POST") {
           return response(
             routeAnswer("POST /api/v1/issues/{key}/artifacts", {

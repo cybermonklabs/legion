@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { truncateSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts";
 import {
   DISPATCH_ASK_OPTIONS_MAX,
   DISPATCH_BLOCK_UNITS,
@@ -11,7 +12,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
-import { askOptionsProblem, fenceCloser } from "../dispatch-ask-input";
+import { fenceCloser } from "../dispatch-ask-input";
 import {
   askOnceWithinDryRun,
   DRY_RUN_DEADLINE_MS,
@@ -87,8 +88,6 @@ interface FakeDispatchOptions {
   // The slug Dispatch gives a new upload of this name. Undefined slugs the name, as an empty
   // owner does; another slug stands for one an artifact no list shows already holds.
   readonly slug?: (name: string) => string | undefined;
-  // The artifacts an owner's artifact list shows.
-  readonly held?: readonly Record<string, unknown>[];
 }
 
 const ASK_PREFLIGHT_ROUTE = { method: "POST", path: "/api/v2/issues/{key}/asks/preflight" };
@@ -117,7 +116,7 @@ function dispatch(
     if (method === "PATCH") patched.push(JSON.parse(String(init.body)) as Record<string, unknown>);
     if (answered !== undefined) return answered;
     if (method === "GET" && target.pathname === "/api/v2") return json({ items: [] });
-    if (method === "GET" && target.pathname.endsWith("/artifacts")) return json(options.held ?? []);
+    if (method === "GET" && target.pathname.endsWith("/artifacts")) return json([]);
     if (method === "POST" && target.pathname.endsWith("/artifacts")) {
       const sent = new Uint8Array(await new Response(init.body).arrayBuffer());
       const form = await new Response(sent, {
@@ -252,11 +251,7 @@ describe("sending pictures", () => {
   });
 
   test("sends the authored question and attachments beside the rendered question", async () => {
-    const server = dispatch((pathname, init) => {
-      if (pathname !== "/api/v1/issues/DSP-41/asks" || init.method !== "POST") return undefined;
-      const { question } = JSON.parse(String(init.body)) as { question: string };
-      return json({ id: "written-1", issue_key: "DSP-41", urgency: "med", question });
-    });
+    const server = askDispatch([ASK_PREFLIGHT_ROUTE]);
     const shot = file("shot.png", PNG);
     const ref = "dispatch://DSP-41/message/0b6e0f4e-4e2c-4d55-9a7e-0e9b3a4c1d22";
     const question = "Look at this route.";
@@ -268,38 +263,29 @@ describe("sending pictures", () => {
       server.fetchImpl
     );
 
-    expect(server.posted).toMatchObject([
-      {
-        question: `${question}\n\nRef: ${ref}\n\n![shot.png](dispatch://DSP-41/artifact/shot-png@v1)`,
-        authored_question: question,
-        ref,
-        options,
-        pictures: [{ name: "shot.png", ref: "dispatch://DSP-41/artifact/shot-png@v1" }],
-      },
-    ]);
+    expect(server.posted.at(-1)).toMatchObject({
+      question: `${question}\n\nRef: ${ref}\n\n![shot.png](dispatch://DSP-41/artifact/shot-png@v1)`,
+      authored_question: question,
+      ref,
+      options,
+      pictures: [{ name: "shot.png", ref: "dispatch://DSP-41/artifact/shot-png@v1" }],
+    });
   });
 
-  test("an older v1 server receives an ask's reference and picture in its question", async () => {
+  test("an older v1 server receives an ask's reference in its question", async () => {
     const route = "/api/v1/issues/DSP-41/asks";
     const question = "Which route takes us to the ridge? 🧭";
     const ref = "dispatch://DSP-41/artifact/route-notes-md";
-    const image = file("ridge.png", PNG);
     const server = dispatch((pathname, init) => {
       if (pathname !== route || init.method !== "POST") return undefined;
       const { question } = JSON.parse(String(init.body)) as { question: string };
       return json({ id: "written-1", issue_key: "DSP-41", urgency: "med", question });
     });
 
-    const result = await run(
-      "dispatch_ask",
-      { issue: "DSP-41", question, ref, images: [image] },
-      server.fetchImpl
-    );
+    const result = await run("dispatch_ask", { issue: "DSP-41", question, ref }, server.fetchImpl);
 
-    expect(server.uploads.map(({ name }) => name)).toEqual(["ridge.png"]);
-    expect(result.text).toContain(
-      `${question}\n\nRef: ${ref}\n\n![ridge.png](dispatch://DSP-41/artifact/ridge-png@v1)`
-    );
+    expect(server.uploads).toEqual([]);
+    expect(result.text).toContain(`${question}\n\nRef: ${ref}`);
   });
 
   test("names every committed picture version when the ask is refused after preflight", async () => {
@@ -1113,52 +1099,44 @@ describe("asks check their pictures before any upload", () => {
     });
   });
 
-  test("an ask on a server with no create preflight writes the address its upload answered, not the one the artifact list gave", async () => {
-    const server = askDispatch([], retiredSlugs);
-    const question = "Which route takes us to the ridge?";
+  test("an ask with pictures on a server with no create preflight is refused before any upload or write, in the call and in its dry run", async () => {
+    const asked = askDispatch([]);
+    const dry = askDispatch([]);
+    const ask = { issue: "DSP-41", question: "Which ridge?", images: [file("ridge.png", PNG)] };
 
-    await run(
-      "dispatch_ask",
-      { issue: "DSP-41", question, images: [file("ridge.png", PNG)] },
-      server.fetchImpl
-    );
+    const failure = await refusal(run("dispatch_ask", ask, asked.fetchImpl));
+    const verdict = await dryRun("dispatch_ask", ask, dry.fetchImpl);
 
-    const order = [
-      "GET /api/v2",
-      `GET ${ISSUE_UPLOADS}`,
-      `POST ${ISSUE_UPLOADS}`,
-      `POST ${ISSUE_ASKS}`,
-    ];
-    expect(server.requests.filter((request) => order.includes(request))).toEqual(order);
-    expect(server.requests).not.toContain(`POST ${CREATE_PREFLIGHT}`);
-    const address = "dispatch://DSP-41/artifact/ridge-png-2@v1";
-    expect(server.posted).toMatchObject([
-      {
-        question: `${question}\n\n![ridge.png](${address})`,
-        pictures: [{ name: "ridge.png", ref: address }],
-      },
-    ]);
+    expect(failure).toBeInstanceOf(ToolInputError);
+    expect(verdict.kind === "refused" ? verdict.refusal : verdict).toBeInstanceOf(ToolInputError);
+    for (const server of [asked, dry]) {
+      expect(server.requests).toEqual(["GET /api/v2"]);
+      expect(server.uploads).toEqual([]);
+      expect(server.posted).toEqual([]);
+    }
   });
 
-  test("on a server with no create preflight, a question its picture line takes over 1,000 units is refused before any upload", async () => {
-    const question = "x".repeat(990);
+  test("on a server with no create preflight, a question its reference footer takes over 1,000 units is refused before any write, in the call and in its dry run", async () => {
+    const footer = `\n\nRef: ${OLD_REF}`;
+    const fits = "x".repeat(DISPATCH_ASK_QUESTION_MAX_UNITS - footer.length);
     const accepted = askDispatch([]);
-    await run("dispatch_ask", { issue: "DSP-41", question }, accepted.fetchImpl);
-    expect(accepted.posted).toMatchObject([{ question }]);
+    expect(await dryRun("dispatch_ask", { issue: "DSP-41", question: fits, ref: OLD_REF }, accepted.fetchImpl)).toEqual({ kind: "passed" });
+    await run("dispatch_ask", { issue: "DSP-41", question: fits, ref: OLD_REF }, accepted.fetchImpl);
+    expect(accepted.posted).toMatchObject([{ question: `${fits}${footer}` }]);
 
+    const ask = { issue: "DSP-41", question: `${fits}x`, ref: OLD_REF };
     const server = askDispatch([]);
-    const failure = await refusal(
-      run(
-        "dispatch_ask",
-        { issue: "DSP-41", question, images: [file("ridge.png", PNG)] },
-        server.fetchImpl
-      )
-    );
+    const dry = askDispatch([]);
+    const failure = await refusal(run("dispatch_ask", ask, server.fetchImpl));
+    const verdict = await dryRun("dispatch_ask", ask, dry.fetchImpl);
 
     expect(failure).toBeInstanceOf(ToolInputError);
     expect((failure as ToolInputError).problems[0]).toStartWith("CAP_EXCEEDED:");
-    expect(server.uploads).toEqual([]);
-    expect(server.requests).not.toContain(`POST ${ISSUE_ASKS}`);
+    expect(verdict.kind === "refused" ? verdict.refusal : verdict).toBeInstanceOf(ToolInputError);
+    for (const refused of [server, dry]) {
+      expect(refused.requests).toEqual(["GET /api/v2"]);
+      expect(refused.posted).toEqual([]);
+    }
   });
 
   test("an ask's dry run on a server with the create preflight sends the preflight and uploads nothing", async () => {
@@ -1201,21 +1179,6 @@ describe("asks check their pictures before any upload", () => {
     expect(over).toHaveLength(1);
     expect(over[0]).toStartWith("CAP_EXCEEDED:");
     expect(over[0]).toContain(` ${DISPATCH_EVENT_BODY_MAX + 1} `);
-  });
-
-  test("an ask's dry run on a server with no create preflight refuses a question its picture line takes over 1,000 units", async () => {
-    const server = askDispatch([]);
-
-    const verdict = await dryRun(
-      "dispatch_ask",
-      { issue: "DSP-41", question: "x".repeat(990), images: [file("ridge.png", PNG)] },
-      server.fetchImpl
-    );
-
-    expect(verdict.kind).toBe("refused");
-    expect(verdict.kind === "refused" ? verdict.refusal : undefined).toBeInstanceOf(ToolInputError);
-    expect(server.requests).toEqual(["GET /api/v2", `GET ${ISSUE_UPLOADS}`]);
-    expect(server.uploads).toEqual([]);
   });
 
   test("edit-ask --image on a server with the edit preflight plans the uploads there and sends the pictures they answered", async () => {
@@ -1268,88 +1231,31 @@ describe("asks check their pictures before any upload", () => {
     expect(server.patched[0]?.delete_count).toBe(2);
   });
 
-  test("edit-ask --image with --question on a server with no edit preflight writes the new picture lines in place of the old ones", async () => {
-    const server = editDispatch(
-      `Which route is open now?\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`,
-      retiredSlugs
-    );
+  test.each([
+    ["--image with --question", (): Record<string, unknown> => ({ question: REWORDED, images: [file("south.png", PNG)] })],
+    ["--image", (): Record<string, unknown> => ({ images: [file("south.png", PNG)] })],
+    ["--clear-images with --question", (): Record<string, unknown> => ({ question: REWORDED, images: null })],
+    ["--clear-images", (): Record<string, unknown> => ({ images: null })],
+  ] as const)(
+    "edit-ask %s on a server with no edit preflight is refused before any upload or write, in the call and in its dry run",
+    async (_, change) => {
+      const stored = `Which route is open now?\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`;
+      const edited = editDispatch(stored);
+      const dry = editDispatch(stored);
+      const edit = { ask: ASK_ID, ...change() };
 
-    await run(
-      "dispatch_edit_ask",
-      { ask: ASK_ID, question: REWORDED, images: [file("south.png", PNG)] },
-      server.fetchImpl
-    );
+      const failure = await refusal(run("dispatch_edit_ask", edit, edited.fetchImpl));
+      const verdict = await dryRun("dispatch_edit_ask", edit, dry.fetchImpl);
 
-    expect(server.requests).toEqual([
-      `GET ${ASK_ROUTE}`,
-      "GET /api/v2",
-      `GET ${ISSUE_UPLOADS}`,
-      `POST ${ISSUE_UPLOADS}`,
-      `PATCH ${ASK_ROUTE}`,
-    ]);
-    expect(server.patched).toMatchObject([
-      {
-        question: `${REWORDED}\n\nRef: ${OLD_REF}\n\n![south.png](dispatch://DSP-41/artifact/south-png-2@v1)`,
-        authored_question: REWORDED,
-      },
-    ]);
-  });
-
-  test("edit-ask --image with --question on a server with no edit preflight sends wording its picture line takes over 1,000 units, a limit that server holds only a new ask to", async () => {
-    const server = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`);
-    const question = "x".repeat(950);
-    const rendered = `${question}\n\nRef: ${OLD_REF}\n\n![south.png](dispatch://DSP-41/artifact/south-png@v1)`;
-
-    await run(
-      "dispatch_edit_ask",
-      { ask: ASK_ID, question, images: [file("south.png", PNG)] },
-      server.fetchImpl
-    );
-
-    expect(rendered.length).toBeGreaterThan(1000);
-    expect(server.uploads).toHaveLength(1);
-    expect(server.patched).toMatchObject([{ question: rendered, authored_question: question }]);
-  });
-
-  test("edit-ask --image with --question on a server with no edit preflight refuses wording and options its picture line takes past the event limit, before any upload", async () => {
-    const server = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`);
-    const rendered = `${REWORDED}\n\nRef: ${OLD_REF}\n\n![south.png](dispatch://DSP-41/artifact/south-png@v1)`;
-    const options = [
-      {
-        label: "North",
-        description: "q".repeat(DISPATCH_EVENT_BODY_MAX - rendered.length - "North".length + 1),
-      },
-    ];
-
-    const failure = await refusal(
-      run(
-        "dispatch_edit_ask",
-        { ask: ASK_ID, question: REWORDED, options, images: [file("south.png", PNG)] },
-        server.fetchImpl
-      )
-    );
-
-    expect(failure).toBeInstanceOf(ToolInputError);
-    expect((failure as ToolInputError).problems[0]).toStartWith(
-      "CAP_EXCEEDED: The question and options"
-    );
-    expect(server.requests).toEqual([`GET ${ASK_ROUTE}`, "GET /api/v2", `GET ${ISSUE_UPLOADS}`]);
-    expect(server.uploads).toEqual([]);
-    expect(server.patched).toEqual([]);
-  });
-
-  test("edit-ask --image without --question on a server with no edit preflight is refused before any upload", async () => {
-    const server = editDispatch(`Which route is open now?\n\n${NORTH_LINE}`);
-
-    const failure = await refusal(
-      run("dispatch_edit_ask", { ask: ASK_ID, images: [file("south.png", PNG)] }, server.fetchImpl)
-    );
-
-    expect(failure).toBeInstanceOf(ToolInputError);
-    expect(server.requests).toEqual([`GET ${ASK_ROUTE}`, "GET /api/v2"]);
-    expect(server.uploads).toEqual([]);
-    expect(server.patched).toEqual([]);
-  });
+      expect(failure).toBeInstanceOf(ToolInputError);
+      expect(verdict.kind === "refused" ? verdict.refusal : verdict).toBeInstanceOf(ToolInputError);
+      for (const server of [edited, dry]) {
+        expect(server.requests).toEqual([`GET ${ASK_ROUTE}`, "GET /api/v2"]);
+        expect(server.uploads).toEqual([]);
+        expect(server.patched).toEqual([]);
+      }
+    }
+  );
 
   test("edit-ask --clear-images on a server with the edit preflight sends one PATCH with an empty pictures list", async () => {
     const server = editDispatch(`Which route is open now?\n\n${NORTH_LINE}`, {
@@ -1363,29 +1269,6 @@ describe("asks check their pictures before any upload", () => {
     expect(server.patched[0]?.pictures).toEqual([]);
     expect(server.patched[0]).not.toHaveProperty("question");
     expect(server.uploads).toEqual([]);
-  });
-
-  test("edit-ask --clear-images on a server with no edit preflight needs --question, and then keeps the reference with no picture lines", async () => {
-    const stored = `Which route is open now?\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`;
-    const refused = editDispatch(stored);
-
-    const failure = await refusal(
-      run("dispatch_edit_ask", { ask: ASK_ID, images: null }, refused.fetchImpl)
-    );
-
-    expect(failure).toBeInstanceOf(ToolInputError);
-    expect(refused.requests).toEqual([`GET ${ASK_ROUTE}`, "GET /api/v2"]);
-    expect(refused.patched).toEqual([]);
-
-    const server = editDispatch(stored);
-    await run(
-      "dispatch_edit_ask",
-      { ask: ASK_ID, question: REWORDED, images: null },
-      server.fetchImpl
-    );
-
-    expect(server.requests).toEqual([`GET ${ASK_ROUTE}`, "GET /api/v2", `PATCH ${ASK_ROUTE}`]);
-    expect(server.patched).toMatchObject([{ question: `${REWORDED}\n\nRef: ${OLD_REF}` }]);
   });
 
   test.each([
@@ -1447,34 +1330,6 @@ describe("asks check their pictures before any upload", () => {
     expect(server.patched).toEqual([]);
   });
 
-  test("an edit-ask --image dry run on a server with no edit preflight is refused without --question and checks the wording with it", async () => {
-    const stored = `Which route is open now?\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`;
-    const refused = editDispatch(stored);
-
-    const refusedVerdict = await dryRun(
-      "dispatch_edit_ask",
-      { ask: ASK_ID, images: [file("south.png", PNG)] },
-      refused.fetchImpl
-    );
-
-    expect(refusedVerdict.kind).toBe("refused");
-    expect(refusedVerdict.kind === "refused" ? refusedVerdict.refusal : undefined).toBeInstanceOf(
-      ToolInputError
-    );
-
-    const server = editDispatch(stored);
-    const verdict = await dryRun(
-      "dispatch_edit_ask",
-      { ask: ASK_ID, question: REWORDED, images: [file("south.png", PNG)] },
-      server.fetchImpl
-    );
-
-    expect(verdict).toEqual({ kind: "passed" });
-    expect(server.requests).toEqual([`GET ${ASK_ROUTE}`, "GET /api/v2", `GET ${ISSUE_UPLOADS}`]);
-    expect([...refused.uploads, ...server.uploads]).toEqual([]);
-    expect([...refused.patched, ...server.patched]).toEqual([]);
-  });
-
   test("edit-ask with neither picture flag sends no pictures member and keeps the stored picture lines", async () => {
     const server = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`, {
       listed: [EDIT_PREFLIGHT_ROUTE],
@@ -1525,324 +1380,78 @@ describe("asks check their pictures before any upload", () => {
     expect(error.message).toContain("dispatch://DSP-41/artifact/ridge-south-png@v1");
   });
 
-  // Dispatch, an older server or a current one, refuses these options only after the CLI has
-  // uploaded the pictures, which then stay; an older server's dry run asks it nothing about them.
-  // Each refusal carries the code the server would answer with.
-  test.each([
-    ["two labels the same", [{ label: "Yes" }, { label: "Yes" }], "INVALID_ASK:"],
-    [
-      "two labels the same once Go's strings.TrimSpace trims them",
-      [{ label: "Yes" }, { label: "\u3000Yes\t" }],
-      "INVALID_ASK:",
-    ],
-    [
-      "two labels the same once their line endings are LF",
-      [{ label: "Go\r\nnow" }, { label: "Go\nnow" }],
-      "INVALID_ASK:",
-    ],
-    [
-      "a label that is blank once trimmed",
-      [{ label: "Yes" }, { label: " \u00a0" }],
-      "INVALID_ASK:",
-    ],
-    [
-      "two labels the same once Go's JSON decoder reads a lone surrogate as U+FFFD",
-      [{ label: "\ud800" }, { label: "\ufffd" }],
-      "INVALID_ASK:",
-    ],
-    [
-      "more options than Dispatch takes",
-      Array.from({ length: DISPATCH_ASK_OPTIONS_MAX + 1 }, (_, index) => ({
-        label: `Route ${index + 1}`,
-      })),
-      "CAP_EXCEEDED:",
-    ],
-  ] as const)(
-    "an ask or an edit with pictures and %s is refused before any request, in the call and in its dry run",
-    async (_name, options, code) => {
-      const asked = askDispatch([]);
-      const edited = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`);
-      const ask = {
-        issue: "DSP-41",
-        question: "Which ridge?",
-        options: [...options],
-        images: [file("ridge.png", PNG)],
-      };
-      const edit = {
-        ask: ASK_ID,
-        question: REWORDED,
-        options: [...options],
-        images: [file("south.png", PNG)],
-      };
-
-      const refused = [
-        await refusal(run("dispatch_ask", ask, asked.fetchImpl)),
-        await refusal(run("dispatch_edit_ask", edit, edited.fetchImpl)),
-      ];
-      const checked = [
-        await checkCall("dispatch_ask", ask),
-        await checkCall("dispatch_edit_ask", edit),
-      ];
-
-      for (const failure of refused) {
-        expect(failure).toBeInstanceOf(ToolInputError);
-        expect((failure as ToolInputError).problems).toHaveLength(1);
-        expect((failure as ToolInputError).problems[0]).toStartWith(code);
-      }
-      for (const { problems } of checked) {
-        expect(problems).toHaveLength(1);
-        expect(problems[0]).toStartWith(code);
-      }
-      expect([...asked.requests, ...edited.requests]).toEqual([]);
-    }
-  );
-
-  // Dispatch refuses a NUL character in any string of the body as it reads it, after the CLI has
-  // uploaded the pictures; the refusal names the field.
-  test.each([
-    [
-      "an option's label",
-      { options: [{ label: "Ye\u0000s" }, { label: "No" }] },
-      "options[0].label",
-    ],
-    [
-      "an option's description",
-      { options: [{ label: "Yes", description: "Use\u0000it" }, { label: "No" }] },
-      "options[0].description",
-    ],
-    ["the question", { question: "Which\u0000ridge?" }, "question"],
-  ] as const)(
-    "an ask or an edit with pictures and a NUL character in %s is refused before any request",
-    async (_name, text, field) => {
-      const asked = askDispatch([]);
-      const edited = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`);
-      const ask = {
-        issue: "DSP-41",
-        question: "Which ridge?",
-        images: [file("ridge.png", PNG)],
-        ...text,
-      };
-      const edit = { ask: ASK_ID, question: REWORDED, images: [file("south.png", PNG)], ...text };
-
-      const refused = [
-        await refusal(run("dispatch_ask", ask, asked.fetchImpl)),
-        await refusal(run("dispatch_edit_ask", edit, edited.fetchImpl)),
-      ];
-      const checked = [
-        await checkCall("dispatch_ask", ask),
-        await checkCall("dispatch_edit_ask", edit),
-      ];
-
-      const names = (problem: string) =>
-        problem.startsWith("NUL_CHARACTER:") && problem.includes(field);
-      for (const failure of refused) {
-        expect(failure).toBeInstanceOf(ToolInputError);
-        expect((failure as ToolInputError).problems.filter(names)).toHaveLength(1);
-      }
-      for (const { problems } of checked) expect(problems.filter(names)).toHaveLength(1);
-      expect([...asked.requests, ...edited.requests]).toEqual([]);
-    }
-  );
-
-  // Dispatch trims an upload's name and refuses one left with none, after it has stored the
-  // pictures before it.
-  test("an ask or an edit whose second picture's file name is only a space is refused before any request, in the call and in its dry run", async () => {
-    const asked = askDispatch([]);
-    const edited = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`);
-    const blank = file(" ", PNG);
-    const images = [file("ridge.png", PNG), blank];
-    const ask = { issue: "DSP-41", question: "Which ridge?", images };
-    const edit = { ask: ASK_ID, question: REWORDED, images };
+  // The schema of each ask tool holds the options to the count Dispatch takes, so the call's own
+  // check, which a dry run runs first too, refuses more before any request to any server.
+  test("an ask or an edit with pictures and more options than Dispatch takes is refused once, by the schema, before any request", async () => {
+    const options = Array.from({ length: DISPATCH_ASK_OPTIONS_MAX + 1 }, (_, index) => ({
+      label: `Route ${index + 1}`,
+    }));
+    const asked = askDispatch([ASK_PREFLIGHT_ROUTE]);
+    const edited = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`, {
+      listed: [EDIT_PREFLIGHT_ROUTE],
+    });
+    const ask = { issue: "DSP-41", question: "Which ridge?", options, images: [file("ridge.png", PNG)] };
+    const edit = { ask: ASK_ID, question: REWORDED, options, images: [file("south.png", PNG)] };
 
     const refused = [
       await refusal(run("dispatch_ask", ask, asked.fetchImpl)),
       await refusal(run("dispatch_edit_ask", edit, edited.fetchImpl)),
     ];
-    const checked = [
-      await checkCall("dispatch_ask", ask),
-      await checkCall("dispatch_edit_ask", edit),
-    ];
+    const checked = [await checkCall("dispatch_ask", ask), await checkCall("dispatch_edit_ask", edit)];
 
     for (const failure of refused) {
       expect(failure).toBeInstanceOf(ToolInputError);
       expect((failure as ToolInputError).problems).toHaveLength(1);
-      expect((failure as ToolInputError).problems[0]).toContain(blank);
+      expect((failure as ToolInputError).problems[0]).toContain("options");
     }
     for (const { problems } of checked) {
       expect(problems).toHaveLength(1);
-      expect(problems[0]).toContain(blank);
+      expect(problems[0]).toContain("options");
     }
     expect([...asked.requests, ...edited.requests]).toEqual([]);
   });
 
-  // A server with no ask preflight places each upload only as it stores it, and refuses some
-  // places after it has stored the pictures before (core/artifacts.go uploadDestinationOf). The
-  // CLI finds them in the artifact list it reads to project the addresses.
-  const held = (fields: Record<string, unknown>) => ({
-    id: `artifact-${fields.slug}`,
-    issue_key: "DSP-41",
-    project: "DSP",
-    session_id: null,
-    primary: false,
-    created_by: { kind: "session", id: session },
-    created_at: "2026-12-01T00:00:00Z",
-    versions: [{ number: 1 }],
-    ...fields,
-  });
-  test.each([
-    ["a new name whose slug is the retired decisions document's", "decisions.md", []],
-    ["a new name whose slug is the issue's plan document's", "plan.md", []],
-    [
-      "the name of the issue's Verification document",
-      "verification.md",
-      [
-        held({
-          name: "verification.md",
-          slug: "verification-md",
-          kind: "doc",
-          role: "verification",
-        }),
-      ],
-    ],
-    [
-      "the name of a file that is not a picture",
-      "south.png",
-      [held({ name: "south.png", slug: "south-png", kind: "file" })],
-    ],
-    [
-      "the name of a deleted picture",
-      "south.png",
-      [
-        held({
-          name: "south.png",
-          slug: "south-png",
-          kind: "image",
-          deleted_at: "2026-12-02T00:00:00Z",
-          deleted_by: { kind: "session", id: session },
-        }),
-      ],
-    ],
-  ] as const)(
-    "on a server with no preflight, an ask or an edit whose second picture takes %s is refused before any upload, in the call and in its dry run",
-    async (_name, name, artifacts) => {
-      const options = { held: [...artifacts] };
-      const second = file(name, PNG);
-      const images = [file("north.png", PNG), second];
-      const ask = { issue: "DSP-41", question: "Which ridge?", images };
-      const edit = { ask: ASK_ID, question: REWORDED, images };
-      const servers = [
-        askDispatch([], options),
-        editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`, options),
-        askDispatch([], options),
-        editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`, options),
-      ] as const;
-
-      const refused = [
-        await refusal(run("dispatch_ask", ask, servers[0].fetchImpl)),
-        await refusal(run("dispatch_edit_ask", edit, servers[1].fetchImpl)),
-      ];
-      const verdicts = [
-        await dryRun("dispatch_ask", ask, servers[2].fetchImpl),
-        await dryRun("dispatch_edit_ask", edit, servers[3].fetchImpl),
-      ];
-
-      for (const failure of [
-        ...refused,
-        ...verdicts.map((verdict) => (verdict.kind === "refused" ? verdict.refusal : verdict)),
-      ]) {
-        expect(failure).toBeInstanceOf(ToolInputError);
-        expect((failure as ToolInputError).problems).toHaveLength(1);
-        expect((failure as ToolInputError).problems[0]).toContain(second);
-      }
-      for (const server of servers) {
-        expect(server.requests).toContain(`GET ${ISSUE_UPLOADS}`);
-        expect(server.uploads).toEqual([]);
-        expect([...server.posted, ...server.patched]).toEqual([]);
-      }
-    }
-  );
-
-  test("on a server with no preflight, a picture under the name of a picture the issue holds uploads as its next version", async () => {
-    const server = askDispatch([], {
-      held: [held({ name: "south.png", slug: "south-png", kind: "image" })],
-      slug: () => "south-png",
-    });
-
-    await run(
-      "dispatch_ask",
-      { issue: "DSP-41", question: "Which ridge?", images: [file("south.png", PNG)] },
-      server.fetchImpl
-    );
-
-    expect(server.uploads.map(({ name }) => name)).toEqual(["south.png"]);
-    expect(server.posted).toHaveLength(1);
-  });
-
-  test("options an older server takes, one label holding ': ', pass the check and the pictures upload", async () => {
-    const server = askDispatch([]);
-    const options = [{ label: "Yes" }, { label: "Yes, after dusk: the north route" }];
-
-    await run(
-      "dispatch_ask",
-      { issue: "DSP-41", question: "Which ridge?", options, images: [file("ridge.png", PNG)] },
-      server.fetchImpl
-    );
-
-    expect(server.uploads.map(({ name }) => name)).toEqual(["ridge.png"]);
-    expect(server.posted).toMatchObject([{ options }]);
-  });
-
-  test("the option count is the server's: as many options as Dispatch takes pass the check", () => {
+  test("as many options as Dispatch takes pass the call's own check, and the ask uploads its picture", async () => {
     const options = Array.from({ length: DISPATCH_ASK_OPTIONS_MAX }, (_, index) => ({
       label: `Route ${index + 1}`,
     }));
+    const server = askDispatch([ASK_PREFLIGHT_ROUTE]);
+    const ask = { issue: "DSP-41", question: "Which ridge?", options, images: [file("ridge.png", PNG)] };
 
-    expect(askOptionsProblem(options)).toBeUndefined();
+    expect((await checkCall("dispatch_ask", ask)).problems).toEqual([]);
+    await run("dispatch_ask", ask, server.fetchImpl);
+
+    expect(server.uploads.map(({ name }) => name)).toEqual(["ridge.png"]);
+    expect(server.posted.at(-1)).toMatchObject({ options });
   });
 
-  test("on a server with no create preflight, pictures after wording that ends inside a fenced code block come after a closing fence", async () => {
+  test("the question an older server stores puts a reference footer after a closing fence when the wording ends inside a fenced code block", async () => {
     const server = askDispatch([]);
     const question = "Which output?\n\n~~~text\nvalue";
 
-    await run(
-      "dispatch_ask",
-      { issue: "DSP-41", question, images: [file("ridge.png", PNG)] },
-      server.fetchImpl
-    );
+    await run("dispatch_ask", { issue: "DSP-41", question, ref: OLD_REF }, server.fetchImpl);
 
-    expect(server.posted).toMatchObject([
-      { question: `${question}\n~~~\n\n![ridge.png](dispatch://DSP-41/artifact/ridge-png@v1)` },
-    ]);
+    expect(server.posted).toMatchObject([{ question: `${question}\n~~~\n\nRef: ${OLD_REF}` }]);
   });
 
-  test("on a server with no create preflight, wording whose lines end in lone carriage returns gets the closing fence that the line feeds Dispatch stores them as need", async () => {
+  test("the question an older server stores gets the closing fence that the line feeds Dispatch stores lone carriage returns as need", async () => {
     const server = askDispatch([]);
     const question = "Which output?\r\r~~~sh\rvalue";
 
-    await run(
-      "dispatch_ask",
-      { issue: "DSP-41", question, images: [file("ridge.png", PNG)] },
-      server.fetchImpl
-    );
+    await run("dispatch_ask", { issue: "DSP-41", question, ref: OLD_REF }, server.fetchImpl);
 
-    expect(server.posted).toMatchObject([
-      { question: `${question}\n~~~\n\n![ridge.png](dispatch://DSP-41/artifact/ridge-png@v1)` },
-    ]);
+    expect(server.posted).toMatchObject([{ question: `${question}\n~~~\n\nRef: ${OLD_REF}` }]);
   });
 
-  test("on a server with no edit preflight, the reference footer after wording that ends inside a fenced code block comes after a closing fence, and the pictures after it", async () => {
-    const server = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}`);
+  test("on a server with no edit preflight, a question-only edit whose wording ends inside a fenced code block puts the reference footer and the pictures it keeps after a closing fence", async () => {
+    const server = editDispatch(`Which route is open now?\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`);
     const question = "Which output?\n\n````\nvalue\n";
 
-    await run(
-      "dispatch_edit_ask",
-      { ask: ASK_ID, question, images: [file("south.png", PNG)] },
-      server.fetchImpl
-    );
+    await run("dispatch_edit_ask", { ask: ASK_ID, question }, server.fetchImpl);
 
     expect(server.patched).toMatchObject([
       {
-        question: `${question}\`\`\`\`\n\nRef: ${OLD_REF}\n\n![south.png](dispatch://DSP-41/artifact/south-png@v1)`,
+        question: `${question}\`\`\`\`\n\nRef: ${OLD_REF}\n\n${NORTH_LINE}`,
         authored_question: question,
       },
     ]);

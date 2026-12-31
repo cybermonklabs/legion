@@ -11,7 +11,7 @@ import { goTrimSpace } from "@legion/contracts/go-blank";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
 import type { z } from "zod";
-import { askOptionsProblem, askUnstorableProblem, askWordingProblem } from "../dispatch-ask-input";
+import { askWordingProblem } from "../dispatch-ask-input";
 import { commandName } from "../dispatch-command";
 import type { ActiveDispatchConfig } from "../dispatch-config";
 import { defaultExec, resolveCwdRepo } from "../dispatch-cwd";
@@ -735,21 +735,16 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
   const pictures =
     pictureSendingTools[tool] === true ? await localPictures(owner.args.images, cwd, problems) : [];
   const checkedArgs = parsed.success && !standIn ? (parsed.data as ToolArguments) : owner.args;
-  // Before any picture is uploaded, the options must be ones every Dispatch server takes, no text
-  // may hold a NUL character, which Dispatch refuses as it reads the body, and the authored
-  // question and options must fit an event, since Dispatch only adds to them: a server that
-  // refuses any of these after the uploads leaves their versions behind. Whether a picture adds a
-  // line depends on whether the question already shows the address its upload gets, which the
-  // create or edit preflight, or the gate for an older server, works out.
-  if ((tool === "dispatch_ask" || tool === "dispatch_edit_ask") && pictures.length > 0) {
-    const optionsProblem = askOptionsProblem(checkedArgs.options);
-    if (optionsProblem !== undefined) problems.push(optionsProblem);
-    const unstorable = askUnstorableProblem(checkedArgs);
-    if (unstorable !== undefined) problems.push(unstorable);
-    if (typeof checkedArgs.question === "string") {
-      const problem = askWordingProblem(checkedArgs.question, checkedArgs.options);
-      if (problem !== undefined) problems.push(problem);
-    }
+  // Before any picture is uploaded, the authored question and options must fit an event, since
+  // Dispatch only adds to them. Whether a picture adds a line depends on whether the question
+  // already shows the address its upload gets, which the create or edit preflight works out.
+  if (
+    (tool === "dispatch_ask" || tool === "dispatch_edit_ask") &&
+    typeof checkedArgs.question === "string" &&
+    pictures.length > 0
+  ) {
+    const problem = askWordingProblem(checkedArgs.question, checkedArgs.options);
+    if (problem !== undefined) problems.push(problem);
   }
   return {
     problems,
