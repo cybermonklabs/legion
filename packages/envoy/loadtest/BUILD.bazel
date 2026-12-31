@@ -608,6 +608,7 @@ go_library(
         "roster_authors.go",
         "roster_sessions.go",
         "rosterfront.go",
+        "route_answers.go",
         "route_seed_ids.go",
         "routecensus.go",
         "routecost.go",
@@ -619,6 +620,7 @@ go_library(
         "schedule.go",
         "scrape_processes.go",
         "search_availability.go",
+        "search_extract.go",
         "search_pool_file.go",
         "search_pools.go",
         "search_profile.go",
@@ -644,6 +646,11 @@ go_library(
         "seedtokens.go",
         "sender_transport.go",
         "server_latency.go",
+        "server_log.go",
+        "server_log_linux.go",
+        "server_log_other.go",
+        "server_log_read.go",
+        "server_log_store.go",
         "server_network.go",
         "server_round_trip.go",
         "server_speed.go",
@@ -889,6 +896,54 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# gazelle:exclude server_log_long_test.go
+# gazelle:exclude server_log_rate_test.go
+# gazelle:exclude server_log_test.go
+# gazelle:exclude server_log_values_test.go
+# keep
+go_test(
+    name = "loadtest_server_log_test",
+    size = "small",
+    srcs = [
+        "server_log_rate_test.go",
+        "server_log_test.go",
+        "server_log_values_test.go",
+        "testmain_test.go",
+    ],
+    data = ["//packages/envoy:go_tree"],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/gosource",
+        "//packages/envoy/internal/logging",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_server_log_long_test",
+    size = "medium",
+    srcs = [
+        "server_log_long_test.go",
+        "server_log_rate_test.go",
+        "server_log_test.go",
+        "testmain_test.go",
+    ],
+    args = ["-test.run=^TestServerLogLosesNothingFor45Seconds"],
+    embed = [":loadtest_lib"],
+    tags = ["manual"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logging",
     ],
 )
 
@@ -1145,6 +1200,7 @@ go_test(
         "report_test.go",
         "request_line_fixture_test.go",
         "request_line_forms_test.go",
+        "route_answers_test.go",
         "route_counts_test.go",
         "routecensus_test.go",
         "routecost_test.go",

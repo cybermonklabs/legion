@@ -25,6 +25,7 @@ type mixSpread struct {
 type callTally struct {
 	requests, succeeded int64
 	dbCalls, bytes      map[int64]int64
+	dbMs                map[int64]int64
 }
 
 type callTallies map[mixKey]*callTally
@@ -33,7 +34,7 @@ func (c callTallies) add(line requestLine) {
 	key := mixKey{line.Method, line.Route}
 	t := c[key]
 	if t == nil {
-		t = &callTally{dbCalls: map[int64]int64{}, bytes: map[int64]int64{}}
+		t = &callTally{dbCalls: map[int64]int64{}, bytes: map[int64]int64{}, dbMs: map[int64]int64{}}
 		c[key] = t
 	}
 	t.requests++
@@ -43,6 +44,9 @@ func (c callTallies) add(line requestLine) {
 	t.succeeded++
 	if line.HasDBCalls {
 		t.dbCalls[line.DBCalls]++
+	}
+	if line.HasDBMs {
+		t.dbMs[line.DBMs]++
 	}
 	if line.HasBytes {
 		t.bytes[line.Bytes]++

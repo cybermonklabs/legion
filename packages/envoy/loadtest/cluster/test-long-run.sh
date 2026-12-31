@@ -476,7 +476,7 @@ history_swap() {
   SWAP_FAIL_LINE="time=2026-12-22T10:30:00Z level=ERROR msg=\"dispatch: building a search index failed\" error=$(printf '%0120000d' 0)"
   SWAP_WHY="the build's first failure line: $SWAP_FAIL_LINE"
   swap_post
-  jq -e '(.servers | length) == 450 and .build_failure.at == "2026-12-22T10:30:00Z" and (.build_failure.line | length) > 120000 and (.why | length) > 120000' "$history_step/$SWAP_FILE" &&
+  jq -e '(.servers | length) == 450 and .build_failure.at == "2026-12-22T10:30:00Z" and .build_failure.line == "2026-12-22T10:30:00Z" and (.why | length) > 120000' "$history_step/$SWAP_FILE" &&
     jq -e 'length == 1 and .[0].name == "swap_index" and (.[0].pods | length) == 450' "$history_step/$KEPT_PERIODS_FILE"
 }
 

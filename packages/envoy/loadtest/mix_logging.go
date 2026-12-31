@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -96,29 +97,60 @@ func (lr *loggingReader) readFields(ctx context.Context, filter, fields string, 
 	}
 }
 
-func (lr *loggingReader) page(ctx context.Context, req entriesListRequest, fields string) (entriesListPage, error) {
+var loggingViewForm = regexp.MustCompile(`^projects/[^/\s]+/locations/[^/\s]+/buckets/[^/\s]+/views/[^/\s]+$`)
+
+func loggingViewGiven(view string) error {
+	if view == "" {
+		return errors.New("-view is required: the log view's resource name, projects/<p>/locations/<l>/buckets/<b>/views/<v>")
+	}
+	if !loggingViewForm.MatchString(view) {
+		return fmt.Errorf("-view %q is not projects/<p>/locations/<l>/buckets/<b>/views/<v>", view)
+	}
+	return nil
+}
+
+func (lr *loggingReader) noLine(ctx context.Context, view, what string) error {
+	err := lr.again(ctx, func() (bool, error) {
+		var logs struct{}
+		return lr.ask(ctx, http.MethodGet, "/v2/"+view+"/logs?pageSize=1", nil, "the log names of the view "+view, &logs)
+	})
+	if err != nil {
+		return fmt.Errorf("the view gave no line, and whether it can be read is not known: %w", err)
+	}
+	return fmt.Errorf("the view %s can be read and holds no line of %s", view, what)
+}
+
+func (lr *loggingReader) page(ctx context.Context, req entriesListRequest, fields string) (page entriesListPage, err error) {
+	err = lr.again(ctx, func() (again bool, err error) {
+		page, again, err = lr.once(ctx, req, fields)
+		return again, err
+	})
+	return page, err
+}
+
+func (lr *loggingReader) again(ctx context.Context, once func() (again bool, err error)) error {
 	var lastErr error
 	wait := lr.pacing.retry
 	for attempt := 1; attempt <= loggingAttempts; attempt++ {
 		if attempt > 1 {
 			if !sleepUntil(ctx, time.Now().Add(wait)) {
-				return entriesListPage{}, ctx.Err()
+				return ctx.Err()
 			}
 			wait = min(2*wait, loggingLongestWait*lr.pacing.retry)
 		}
 		if err := lr.pace(ctx); err != nil {
-			return entriesListPage{}, err
+			return err
 		}
-		page, again, err := lr.once(ctx, req, fields)
+		again, err := once()
 		if err == nil {
-			return page, nil
+			return nil
 		}
 		lastErr = err
 		if !again {
 			break
 		}
 	}
-	return entriesListPage{}, lastErr
+	return lastErr
 }
 
 func (lr *loggingReader) pace(ctx context.Context) error {
@@ -136,35 +168,42 @@ func (lr *loggingReader) once(ctx context.Context, req entriesListRequest, field
 	if err != nil {
 		return page, false, err
 	}
-	endpoint := strings.TrimSuffix(lr.base, "/") + "/v2/entries:list"
+	path := "/v2/entries:list"
 	if fields != "" {
-		endpoint += "?" + url.Values{"fields": {fields}}.Encode()
+		path += "?" + url.Values{"fields": {fields}}.Encode()
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if again, err = lr.ask(ctx, http.MethodPost, path, body, req.Filter, &page); err != nil {
+		return entriesListPage{}, again, err
+	}
+	return page, false, nil
+}
+
+func (lr *loggingReader) ask(ctx context.Context, method, path string, body []byte, what string, answer any) (again bool, err error) {
+	httpReq, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(lr.base, "/")+path, bytes.NewReader(body))
 	if err != nil {
-		return page, false, err
+		return false, err
 	}
 	bearer, err := cloudsqlBearer(lr.tokens)
 	if err != nil {
-		return page, errors.Is(err, errNoAccessToken) && ctx.Err() == nil, fmt.Errorf("the read of %s: %w", req.Filter, err)
+		return errors.Is(err, errNoAccessToken) && ctx.Err() == nil, fmt.Errorf("the read of %s: %w", what, err)
 	}
 	httpReq.Header.Set("Authorization", bearer)
 	httpReq.Header.Set("Content-Type", "application/json")
 	lr.requests++
 	resp, err := lr.client.Do(httpReq)
 	if err != nil {
-		return page, ctx.Err() == nil, fmt.Errorf("the read of %s failed: %w", req.Filter, err)
+		return ctx.Err() == nil, fmt.Errorf("the read of %s failed: %w", what, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 		again = resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
-		return page, again, fmt.Errorf("the read of %s failed: Cloud Logging answered %d: %s", req.Filter, resp.StatusCode, trunc(b))
+		return again, fmt.Errorf("the read of %s failed: Cloud Logging answered %d: %s", what, resp.StatusCode, trunc(b))
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
-		return entriesListPage{}, true, fmt.Errorf("the read of %s failed: Cloud Logging's answer did not decode as an entries page: %w", req.Filter, err)
+	if err := json.NewDecoder(resp.Body).Decode(answer); err != nil {
+		return true, fmt.Errorf("the read of %s failed: Cloud Logging's answer did not decode: %w", what, err)
 	}
-	return page, false, nil
+	return false, nil
 }
 
 func monitoringGet(ctx context.Context, client *http.Client, tokens oauth2.TokenSource, endpoint string, q url.Values, what string) ([]byte, error) {
