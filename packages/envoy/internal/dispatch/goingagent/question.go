@@ -91,16 +91,16 @@ func (w questionWork) Get(ctx context.Context, label, path string) (question.Rea
 	}
 	answer, refusal := w.readAnswer(ctx, path)
 	switch {
-	case refusal != nil:
-		return w.ended(ctx, read, refusal)
 	case ctx.Err() != nil:
 		return question.Read{}, ctx.Err()
-	case answer.Status == 0 || answer.Status >= http.StatusInternalServerError && answer.Status != http.StatusServiceUnavailable:
-		return w.ended(ctx, read, &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(),
-			Message: fmt.Sprintf("a read of the question answered status %d", answer.Status)})
+	case refusal != nil && readRefusals[refusal.Code] != "":
+		return w.unread(ctx, read, refusalAnswer(refusal), readRefusals[refusal.Code])
+	case refusal != nil:
+		return w.ended(ctx, read, refusal)
 	case answer.Cut:
-		return w.ended(ctx, read, &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(),
-			Message: fmt.Sprintf("a read of the question answered more than %d bytes", agentwire.CallBodyLimit)})
+		return w.unread(ctx, read, agentwire.CallAnswer{Status: answer.Status, Cut: true}, "its answer is too large to read")
+	case answer.Status == 0 || answer.Status >= http.StatusInternalServerError && answer.Status != http.StatusServiceUnavailable:
+		return w.unread(ctx, read, answer, "Dispatch could not answer it now")
 	}
 	read.answer = answer
 	if w.holding {
@@ -108,6 +108,32 @@ func (w questionWork) Get(ctx context.Context, label, path string) (question.Rea
 		return question.Read{Status: answer.Status, Body: answer.Body}, nil
 	}
 	return w.savedRead(ctx, read)
+}
+
+var readRefusals = map[string]string{
+	apicode.AgentUnknownTool.FrameName(): "Dispatch does not serve this read",
+	apicode.AgentBadRequest.FrameName():  "Dispatch does not serve this read",
+	apicode.AgentTooLarge.FrameName():    "its answer is too large to read",
+	apicode.AgentCallFailed.FrameName():  "Dispatch could not answer it now",
+	apicode.AgentCallRefused.FrameName(): "Dispatch refused it",
+}
+
+func refusalAnswer(refusal *agentwire.Error) agentwire.CallAnswer {
+	body, _ := json.Marshal(map[string]string{"code": refusal.Code, "message": refusal.Message})
+	return agentwire.CallAnswer{Body: body}
+}
+
+func (w questionWork) unread(ctx context.Context, read heldRead, answer agentwire.CallAnswer, why string) (question.Read, error) {
+	read.answer = answer
+	if w.holding {
+		w.held = append(w.held, read)
+		return question.Read{Status: answer.Status, Unread: why}, nil
+	}
+	saved, err := w.savedRead(ctx, read)
+	if err != nil {
+		return question.Read{}, err
+	}
+	return question.Read{Step: saved.Step, Status: answer.Status, Unread: why}, nil
 }
 
 type heldRead struct {

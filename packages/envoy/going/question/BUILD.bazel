@@ -21,9 +21,7 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/going",
-        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
@@ -52,6 +50,7 @@ go_test(
         "noanswer_test.go",
         "outside_test.go",
         "question_test.go",
+        "refused_test.go",
         "spans_test.go",
         "thread_and_cut_test.go",
         "threads_test.go",

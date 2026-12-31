@@ -21,7 +21,9 @@ import (
 // Run is what an answer needs of the run it answers in. Every method acts as the run's person.
 type Run interface {
 	// Get reads path, a route that a run may read, saves the answer as a step of the run, and shows
-	// label as that step.
+	// label as that step. A read the server refuses or cannot answer, such as an unknown path, an
+	// answer too large or a fault of the server, is a step as well, and answers Unread; only what
+	// ends the whole run, such as a lost grant or a spent budget, is an error.
 	Get(ctx context.Context, label, path string) (Read, error)
 	// Hold makes the reads that follow read at once and save and show nothing until Release. A
 	// held read's Step is 0.
@@ -44,11 +46,14 @@ type Run interface {
 	Show(ctx context.Context, frame string, data any) error
 }
 
-// Read is what one route answered, and the step of the run that saved it.
+// Read is what one route answered, and the step of the run that saved it. Unread, where it is not
+// empty, says in a person's words why the read gave no answer the answer can use: Dispatch refused
+// it, does not serve it, or could not answer it now. The answer goes on without it and says so.
 type Read struct {
 	Step   int
 	Status int
 	Body   []byte
+	Unread string
 }
 
 // Request is the question, the page it was asked on, and the earlier turns of its conversation
