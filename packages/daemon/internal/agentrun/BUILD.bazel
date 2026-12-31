@@ -82,6 +82,7 @@ go_test(
         "subagent_test.go",
         "turn_test.go",
         "unread_test.go",
+        "unsent_test.go",
         "writers_test.go",
     ],
     data = glob(["testdata/**"]) + [

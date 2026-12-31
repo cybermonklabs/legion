@@ -300,8 +300,8 @@ func (r *Reconcile) pruneDeliveries(ctx context.Context, now time.Time) {
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
 	}
-	if err := r.expireOwedDeliveries(ctx, now.Add(-BackfillWindow)); err != nil {
-		slog.Error("dispatch delivery: expire owed deliveries", "error", err)
+	if err := r.expireOwedDeliveries(ctx, now.Add(-owedEnvelopeLifetime)); err != nil {
+		r.logger().Error("dispatch delivery: expire owed deliveries", "error", err)
 	}
 }
 
