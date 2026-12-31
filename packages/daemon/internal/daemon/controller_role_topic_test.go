@@ -21,6 +21,60 @@ const (
 	controllerRoleTopic = "notifications.role." + legionController
 )
 
+// TestARoleMessageToTheControllerWaitsForItsNextHolder queues a role message while no session holds
+// the role it is sent to, then lets a session take the role. A message sent to the controller is a
+// deliberate send, so it waits and goes out once to the next holder. The control is an implementer's
+// role, whose message with no holder still finishes undelivered.
+func TestARoleMessageToTheControllerWaitsForItsNextHolder(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, role string
+		waits      bool
+	}{
+		{name: "the controller", role: "legion-legion-controller", waits: true},
+		{name: "control: an implementer", role: "legion-legion-legion-208-implementer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			clock := time.Now().UTC()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			publisher := &holderPublisher{}
+			publisher.setAbsent("notifications.role." + tc.role)
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, project: "legion",
+				now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			const body = "LEGION-208 asks for its rank"
+			enqueueOutbox(t, pool, records, datedOutboxRow(t, "LEGION-208", record.RoleMessage{Role: tc.role, Body: body}, clock))
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the outbox while no session holds %s: %v", tc.role, err)
+			}
+			if rows := outboxRows(t, pool); rows != map[bool]int{true: 1}[tc.waits] {
+				t.Fatalf("the outbox holds %d rows after a send to %s, which no session holds; want the message waiting: %t", rows, tc.role, tc.waits)
+			}
+
+			publisher.setAbsent()
+			clock = clock.Add(time.Minute)
+			if _, err := pool.Exec(ctx, `update outbox set next_at = $1`, clock); err != nil {
+				t.Fatal(err)
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the outbox once a session holds %s: %v", tc.role, err)
+			}
+			_, delivered := publisher.snapshot()
+			var reached int
+			for _, published := range delivered {
+				if published.topic == "notifications.role."+tc.role && published.message == body {
+					reached++
+				}
+			}
+			if reached != map[bool]int{true: 1}[tc.waits] || len(delivered) != reached || outboxRows(t, pool) != 0 {
+				t.Fatalf("the message reached %s %d times of %d publishes, and %d rows are left; want it once: %t, and no row",
+					tc.role, reached, len(delivered), outboxRows(t, pool), tc.waits)
+			}
+		})
+	}
+}
+
 func TestLegacyAutomaticNoticeFinishesEvenWhenTheControllerHasNoHolder(t *testing.T) {
 	t.Parallel()
 	var logged bytes.Buffer
