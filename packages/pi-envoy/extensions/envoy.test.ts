@@ -21966,6 +21966,43 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
+    test("the first tool call of a watched session after its first model request reads no stored call's start", async () => {
+      let reads = 0;
+      const branch = Array.from({ length: 50 }, (_, index) => ({
+        type: "custom",
+        customType: "tool_execution_start",
+        id: `start-${index}`,
+        parentId: index === 0 ? null : `start-${index - 1}`,
+        timestamp: "2026-12-29T05:00:00.000Z",
+        get data() {
+          reads += 1;
+          return { toolCallId: `call-${index}`, toolName: "bash", args: { command: "ls" } };
+        },
+      }));
+      const { context, fixture } = await bootDirectSession("first-call-after-read-ahead", {
+        branch,
+        entries: [...branch],
+      });
+      natsState.controls
+        .get("agentstream.ses_delivery.control")
+        ?.push(JSON.stringify({ type: "watch", v: 1 }));
+      await settle();
+      const ask = { role: "user", content: [{ type: "text", text: "Go on." }], timestamp: 2 };
+      await fixture.handlers.get("context")?.({ messages: [ask] }, context);
+      reads = 0;
+      const message = {
+        content: [{ arguments: { command: "ls" }, id: "call-new", name: "bash", type: "toolCall" }],
+        role: "assistant",
+        timestamp: 10,
+      };
+      await fixture.handlers.get("message_start")?.({ message }, context);
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      const published = natsState.published.map(({ data }) => new TextDecoder().decode(data));
+      expect(published.some((frame) => frame.includes("call-new"))).toBe(true);
+      expect(reads).toBe(0);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
     test("a request whose host moves to another session during its read-ahead records no card's delivery there", async () => {
       let host = "ses_delivery";
       let slow = false;
