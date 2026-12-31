@@ -377,6 +377,7 @@ func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, 
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}
+	caller.KeyThumbprint = kept.answer.Thumbprint
 	return caller, v.began.Add(kept.deadline), nil
 }
 
