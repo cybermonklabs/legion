@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
++++ b/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
+@@ -143,9 +143,6 @@
+ 	case !natsgrant.SessionToken(request.SessionID):
+ 		return unknown()
+ 	}
+-	if refusal, _ := routeSourceRefusal(d.client, request.Envelope.Source, request.Envelope.SourceSession, request.Subject); refusal != "" {
+-		return "", nil, errBadEndpointRequest(refusal)
+-	}
+ 	if err := d.firstCopyTooLarge(request.Envelope, bus.KeyedMsgID(request.Envelope, contracts.LegacyAgentSubject(request.SessionID))); err != nil {
+ 		return "", nil, d.refusedSend(err)
+ 	}
