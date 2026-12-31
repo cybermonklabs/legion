@@ -146,22 +146,22 @@ func TestAVerifiedCloseAsksAgainForACommitListThatFailedInAStaleAttempt(t *testi
 	var moves func()
 	rig := testserver.NewCloseRig(t, "VCFW", apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", Handler: func(w http.ResponseWriter, r *http.Request) {
 		if armed.Load() && r.PathValue("sha") == elsewhere {
-			fmt.Fprint(w, apitest.OpenPullAt(91, other)(apitest.CloseRepo, elsewhere))
+			fmt.Fprint(w, apitest.OpenPullAt(91, "")(apitest.CloseRepo, elsewhere))
 			return
 		}
 		fmt.Fprint(w, `[]`)
 	}}, apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", Handler: func(w http.ResponseWriter, _ *http.Request) {
 		if armed.Load() && lists.Add(1) == 1 {
 			moves()
-			w.WriteHeader(http.StatusBadGateway)
-			fmt.Fprint(w, `{"message":"Bad Gateway"}`)
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Internal Server Error"}`)
 			return
 		}
-		fmt.Fprint(w, `[]`)
+		fmt.Fprintf(w, `[{"sha":%q,"commit":{"message":%q}}]`, elsewhere, "The work\n\nDispatch: "+other)
 	}})
 	rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
 	rig.ProtectedMerge(t, 70)
-	other = apitest.CreateOutcomeIssue(t, rig.Handler, rig.Project, "Another issue owns the pull request at the newer failure")
+	other = apitest.CreateOutcomeIssue(t, rig.Handler, rig.Project, "Another issue owns the pull request at the newer failure, by a commit alone")
 	rig.Record(t, "k1", "pass", apitest.HeadCommit)
 	rig.Record(t, "k1", "pass", apitest.HeadCommit)
 	rig.Record(t, "k1", "fail", elsewhere)
