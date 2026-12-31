@@ -414,7 +414,7 @@ func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
 
 func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []string, urls string, err error) {
 	keys = make([]string, 0, len(tokens))
-	bindings := make([]statetoken.Binding, 0, len(tokens))
+	bindings := make([]string, 0, len(tokens))
 	for i, token := range tokens {
 		if !dispatchProjectKey.MatchString(token.Project) {
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: %s", i, token.Project, contracts.ProjectKeyRule)
@@ -430,9 +430,9 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 			return nil, "", core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s) names no secret: the Secret Manager secret whose value is that project's token", i, token.Project)
 		}
 		keys = append(keys, token.Project)
-		bindings = append(bindings, statetoken.Binding{Project: token.Project, URL: stateURL})
+		bindings = append(bindings, token.Project+"="+stateURL)
 	}
-	return keys, statetoken.Format(bindings), nil
+	return keys, strings.Join(bindings, ","), nil
 }
 
 var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
