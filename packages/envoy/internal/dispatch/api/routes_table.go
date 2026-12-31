@@ -39,13 +39,11 @@ func undecidedIDRoutes(routes []core.ApiRoute) []string {
 			undecided = append(undecided, name+": "+source+" names a kind to resolve and a reason not to")
 		case !core.Resolves(*entry) && strings.TrimSpace(entry.Reason) == "":
 			undecided = append(undecided, name+": "+source+" resolves no prefix there and gives no reason")
-		case entry.Kind != "" && entry.NotFound.IsZero() && !entry.NoNotFound:
+		case entry.Kind != "" && entry.NotFound.IsZero():
 			undecided = append(undecided, name+": "+source+" resolves an id there and does not say what 404 the route answers for one it does not hold")
-		case entry.NoNotFound && !entry.NotFound.IsZero():
-			undecided = append(undecided, name+": "+source+" says the route answers no 404 for an id it does not hold and names one anyway")
 		case entry.Blocks && entry.BlockNotFound.IsZero():
 			undecided = append(undecided, name+": "+source+" resolves a block id there and does not say what 404 the route answers for one the document does not hold")
-		case !core.Resolves(*entry) && (!entry.NotFound.IsZero() || !entry.BlockNotFound.IsZero() || entry.NoNotFound):
+		case !core.Resolves(*entry) && (!entry.NotFound.IsZero() || !entry.BlockNotFound.IsZero()):
 			undecided = append(undecided, name+": "+source+" resolves nothing there and names a not-found answer anyway")
 		}
 	}
