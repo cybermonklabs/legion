@@ -228,11 +228,11 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/settings/architecture-sources":       "/api/v1/settings/architecture-sources",
 		"/api/v1/settings/delivery":                   "/api/v1/settings/delivery",
 		"/api/v1/settings/project-default-assignees":  "/api/v1/settings/project-default-assignees",
-		"/api/v1/signins":                             "/api/v1/signins",
 		"/api/v1/whoami":                              "/api/v1/whoami",
 		"/api/v2/me":                                  "/api/v2/me",
 		"/api/v2/me/inbox":                            "/api/v2/me/inbox",
 		"/api/v2/me/push":                             "/api/v2/me/push",
+		"/api/v2/me/signins":                          "/api/v2/me/signins",
 		"/api/v2/projects/{key}/artifacts":            "/api/v2/projects/" + c.project + "/artifacts?issue=none&limit=200&offset=0",
 	}
 }

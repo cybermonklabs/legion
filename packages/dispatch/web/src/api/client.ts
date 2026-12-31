@@ -103,6 +103,7 @@ import type {
   TargetCandidate,
   UserIssueState,
 } from "./types";
+import { everyRow } from "./whole-list";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -2508,19 +2509,25 @@ export class DispatchApiClient {
   }
 
   getMachineLogins() {
-    return this.read("/api/v1/machine-logins", {});
+    return everyRow(
+      (page) => this.read("/api/v2/machine-logins", {}, page),
+      (login) => login.credential_id
+    );
   }
 
   async revokeMachineLogin(credentialId: string, bounds: WriteBounds): Promise<void> {
-    await this.post("/api/v1/machine-logins/{id}/revoke", { id: credentialId }, undefined, bounds);
+    await this.remove("/api/v2/machine-logins/{id}", { id: credentialId }, bounds);
   }
 
   getSignIns() {
-    return this.read("/api/v1/signins", {});
+    return everyRow(
+      (page) => this.read("/api/v2/me/signins", {}, page),
+      (signIn) => signIn.signin_id
+    );
   }
 
   async revokeSignIn(signInId: string, bounds: WriteBounds): Promise<void> {
-    await this.post("/api/v1/signins/{id}/revoke", { id: signInId }, undefined, bounds);
+    await this.remove("/api/v2/me/signins/{id}", { id: signInId }, bounds);
   }
 
   getCredentialCapabilities() {

@@ -57,6 +57,7 @@ export function GrantsSection(): ReactNode {
       empty="No live grants."
       heading="Live grants"
       headingId="credential-grants-heading"
+      method="POST"
       noun="grants"
       onRevoked={() =>
         queryClient.invalidateQueries({ queryKey: credentialGrantsQuery().queryKey })

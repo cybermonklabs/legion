@@ -76,7 +76,7 @@ const columns: readonly RevocableColumn<LauncherCredentialResp>[] = [
 
 export function MachineLoginsSection(): ReactNode {
   const queryClient = useQueryClient();
-  const logins = useQuery({ ...machineLoginsQuery(), select: (data) => data.credentials ?? [] });
+  const logins = useQuery(machineLoginsQuery());
 
   return (
     <RevocableList
@@ -89,6 +89,7 @@ export function MachineLoginsSection(): ReactNode {
       empty="No live machine logins."
       heading="Machine logins"
       headingId="machine-logins-heading"
+      method="DELETE"
       noun="machine logins"
       onRevoked={() => {
         void queryClient.invalidateQueries({ queryKey: credentialGrantsQuery().queryKey });

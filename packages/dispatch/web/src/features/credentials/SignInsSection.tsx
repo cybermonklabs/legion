@@ -30,7 +30,7 @@ const columns: readonly RevocableColumn<PersonSignInResp>[] = [
 
 export function SignInsSection(): ReactNode {
   const queryClient = useQueryClient();
-  const signIns = useQuery({ ...signInsQuery(), select: (data) => data.signins ?? [] });
+  const signIns = useQuery(signInsQuery());
 
   return (
     <RevocableList
@@ -50,6 +50,7 @@ export function SignInsSection(): ReactNode {
       empty="No sign-ins."
       heading="Sign-ins"
       headingId="signins-heading"
+      method="DELETE"
       noun="sign-ins"
       onRevoked={() => queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey })}
       query={signIns}
