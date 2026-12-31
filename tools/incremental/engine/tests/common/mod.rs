@@ -109,6 +109,16 @@ impl Scratch {
         Self(dir)
     }
 
+    /// The scratch directory of the process that started this one, which that one removes: for a child that a test kills.
+    pub fn of_parent(dir: &Path) -> std::mem::ManuallyDrop<Self> {
+        std::mem::ManuallyDrop::new(Self(dir.to_owned()))
+    }
+
+    /// The directory that holds the project and the store.
+    pub fn dir(&self) -> &Path {
+        &self.0
+    }
+
     pub fn path(&self, path: &str) -> PathBuf {
         self.0.join("project").join(path)
     }
