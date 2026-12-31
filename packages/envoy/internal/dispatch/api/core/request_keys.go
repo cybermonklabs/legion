@@ -15,6 +15,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 
 	"strings"
 
@@ -273,6 +274,9 @@ type FilePickerUpload struct {
 	Version    int    `json:"-" dispatch:"private"`
 }
 
+// NameSteps adds the invocation's other steps to a refusal's body.
+type NameSteps func(*http.Request, http.Header, []byte) ([]byte, bool)
+
 type HeldRequestKey struct {
 	Digest           string                            `json:"-" dispatch:"private"`
 	Method           string                            `json:"-" dispatch:"private"`
@@ -290,6 +294,8 @@ type HeldRequestKey struct {
 	Kept             bool                              `json:"-" dispatch:"private"`
 	Recovery         json.RawMessage                   `json:"-" dispatch:"private"`
 	Finished         bool                              `json:"-" dispatch:"private"`
+	Outside          bool                              `json:"-" dispatch:"private"`
+	NameSteps        NameSteps                         `json:"-" dispatch:"private"`
 	Committed        bool                              `json:"-" dispatch:"private"`
 	Lapsed           bool                              `json:"-" dispatch:"private"`
 	Expired          bool                              `json:"-" dispatch:"private"`
@@ -320,6 +326,8 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 		return KeyAnswered
 	case route.Resumes:
 		return held.resumedState()
+	case held.Outside && held.Status == nil && held.Lapsed && !held.Committed:
+		return KeyAbandoned
 	case held.Recovery != nil && route.Replay != nil && (held.Status != nil || held.Lapsed):
 		return KeyRecovered
 	case held.Status != nil:
@@ -356,6 +364,13 @@ func (held HeldRequestKey) Succeeded() bool {
 	return held.atSuccessStatus() && held.Problem == nil
 }
 
+func (held HeldRequestKey) keptForm() apirefusal.Form {
+	if held.Problem != nil || held.Headers.Get("Content-Type") == apirefusal.ProblemContentType {
+		return apirefusal.V2Problem
+	}
+	return apirefusal.V2
+}
+
 func (held HeldRequestKey) StoredSuccess() []byte {
 	if !held.Kept || !held.Succeeded() {
 		return nil
@@ -375,7 +390,7 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 			!route.authorizeStoredSuccess(w, r, held.Response) {
 			return
 		}
-		body, projected, err := ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, *held.Status, held.Response)
+		body, err := ProjectKeptIssueAnswer(r.Context(), s.Deps.Store.Pool, r.PathValue("key"), *held.Status, held.Response, held.keptForm())
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -397,17 +412,23 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		} else if !held.OwnRefusal {
 			replayed = ReplayedBody(form, *held.Status, replayed)
 		}
-		rewritten := !bytes.Equal(replayed, body)
-		if projected || rewritten {
+		if !bytes.Equal(replayed, body) {
 			headers = headers.Clone()
 			headers.Del("Content-Length")
-			if rewritten {
-				headers.Set("Content-Type", form.ContentType())
-			}
+			headers.Set("Content-Type", form.ContentType())
 		}
 		body = replayed
+		if held.NameSteps != nil && *held.Status >= http.StatusBadRequest {
+			if refusal, named := held.NameSteps(r, headers, body); named {
+				body = refusal
+			}
+		}
 		if !held.Succeeded() {
 			apirefusal.NoteBodyCode(w, body)
+		}
+		if headers.Get("Content-Length") != "" {
+			headers = headers.Clone()
+			headers.Set("Content-Length", strconv.Itoa(len(body)))
 		}
 		recipients := held.Recipients
 		if recipients != nil && wantsWriteRecipients(r) {
@@ -631,6 +652,11 @@ func (a *KeyedAnswer) Write(p []byte) (int, error) {
 	}
 	a.Body = bytes.Buffer{}
 	return a.W.Write(p)
+}
+
+func (a *KeyedAnswer) ReplaceBody(body []byte) {
+	a.Body = *bytes.NewBuffer(body)
+	a.Header().Set("Content-Length", strconv.Itoa(len(body)))
 }
 
 func (a *KeyedAnswer) writeHeader() {
