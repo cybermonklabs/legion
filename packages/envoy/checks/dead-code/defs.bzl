@@ -70,13 +70,13 @@ fi
 [ -z "$found" ] && [ "$status" = 0 ]
 """
 
-def _memory_4000(_os, _inputs_size):
-    return {"cpu": 1, "memory": 4000}
+def _memory_5000(_os, _inputs_size):
+    return {"cpu": 1, "memory": 5000}
 
 def _memory_7000(_os, _inputs_size):
     return {"cpu": 1, "memory": 7000}
 
-_MEMORY = {4000: _memory_4000, 7000: _memory_7000}
+_MEMORY = {5000: _memory_5000, 7000: _memory_7000}
 
 def _dead_code_report_impl(ctx):
     for file in ctx.files.srcs:

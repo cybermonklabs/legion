@@ -773,7 +773,8 @@ database refused each mark, as while it is out of reach for the whole redelivery
 from its start, before it reaches NATS, so while NATS is out of reach a source whose latest sync
 succeeded is read once its hour has passed. Where no server runs the intake, as without NATS, each pass reads every enabled
 source. A pass that the server's shutdown cut short records nothing either. The same reads made
-by a route or a command record nothing.
+by a route or a command record nothing, except those of `redeliver-webhooks --continuous`, which
+makes the background passes.
 
 An attempt is `failed` when it meets a failure of one of two kinds. The first kind is an answer
 that the GitHub client counts on every request a pass sends, except the [CI repair](/legion/dispatch/server/ci-repair/)'s:
@@ -955,9 +956,18 @@ The `github_api_rate_limit_*` series show the budgets of GitHub's installations 
 
 `envoy_dispatch_auth_duration_seconds` is a histogram, labelled `credential` (`cookie`, `iap`,
 `header`, `personal_token`, `broker_token`, `shared_token`, `service_token` or `none`), of the time
-each request and each socket upgrade spends resolving its credential and in the limited-token and
-scope gates, summed over every place it does so without counting handler work between them, with
-buckets `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5` and `1` second.
+each request and each socket upgrade spends resolving its credential and deciding what its caller
+sees and what its credential covers. Reads that run side by side count once, for the time they took
+together. It leaves out the handler's other work, rules on who may make one change to a record (its
+assignee, a role that approves), waits on GitHub (the refresh of a linked account's token, and the
+recheck of what GitHub lets a snippet's reader see, with the recheck's own statements), reads and
+writes inside an agent's run, an open socket's later checks, a stream's polls, and access conditions
+inside a statement that reads content, with the grants that such a statement resolves itself.
+`GET /api/v1/inbox` and `GET /api/v1/asks/open` have such a statement, and so does
+`POST /api/v2/me/push-subscriptions` when it enrolls a first device.
+It counts a socket upgrade once its admission ends, and an event stream once it is admitted and
+before it is served. It counts no request that resolves no credential and runs no access gate.
+The buckets are `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5` and `1` second.
 
 `envoy_dispatch_http_request_duration_seconds` is a histogram of the server's time for each
 request it writes a request line for, labelled `method`, `route` and `code`: from the route taking
@@ -1116,6 +1126,52 @@ under the installation `app-<id>`), a call GitHub did not answer among them, wit
 `error`. Neither own count, nor `app_jwt_own`, nor a count on `/metrics` holds a call to GitHub's `GET /rate_limit` endpoint, nor an answer of
 `304 Not Modified`, which GitHub does not charge. A read of a repository that is named
 `rate_limit` is counted.
+
+### Actions job-log refusal collector
+
+Run `scripts/actions-refusal-reader/actions_refusal_collector.py watch` from a pinned Legion checkout, with `event-jobs` built from the same checkout (`bazel build //packages/envoy/cmd/event-jobs`).
+The host needs Python 3, and on the supervisor's `PATH`: `tq` with access to the public event-store views, `curl` and `agent-secrets`.
+The optional exception report delivery uses `gcloud` and `envoy`, also from `PATH`.
+
+```sh
+python3 -B scripts/actions-refusal-reader/actions_refusal_collector.py watch "$hour_end_utc" \
+  --state-dir "$collector_state_dir" --scanner "$event_jobs" \
+  --broker-profile "$collector_profile" --broker-reason "$collector_reason" \
+  --paced-owner "$paced_owner" --paced-installation "$paced_installation" \
+  --hourly-request-cap "$hourly_request_cap" \
+  --observed-owner "$owner" \
+  --recipient "$recipient" --evidence-prefix "$evidence_prefix"
+```
+
+Use the current collector's broker profile, approval reason, paced owner, installation and hourly request cap.
+Pass each recognized owner name with its own `--observed-owner` flag: a line that names none of them can be classed as a fixture.
+The collector refuses a blank owner name, which would match every line.
+Preserve check publisher display names with `--publisher-app ID=NAME`.
+Keep the current `--recipient` and `--evidence-prefix` together where the supervisor sends exception notices.
+Replace only the collector process.
+The Dispatch report writer is a separate process that writes each hour's `report.json` and shares the collector's ledger.
+Keep it running: the collector merges its Actions section into that file, and only then sends the exception notice and clears the hour's deferred record.
+Until the file exists, the collector logs that consolidation is pending.
+`--state-dir` is the running collector's directory: the Dispatch report writer writes `hourly/<hour>/report.json` there, and the lock `actions-collector.lock` and the ledger `actions-log-requests.sqlite3` are there.
+The collector stops when that directory lacks the lock file or the ledger.
+Stop the old collector before replacing it, and keep that directory on the same filesystem through replacement and rollback.
+Start `watch` at the hour after the last hour whose `actions-report.json` has `phase: final`; an earlier hour sends no request for a log that the ledger already holds.
+The lock excludes a concurrent collector on that state, and an interrupted request keeps its reservation and remains unread.
+To roll back, stop this collector and start the previous script's command on the same directory.
+
+Each hour's `report.json` receives the Actions section from `actions-report.json`.
+Under `actions_job_tokens.repositories`, `job_log_scans` contains each selected job's identifier, original report hour, and structured refusal records.
+The original report hour lets census readers count a reused result once.
+`records: null` means the scan is unavailable, and `scan_complete: false` means the records may be incomplete.
+The collector refuses to start when `--scanner` names no executable.
+A log read in the report's hour without a complete scan counts in `job_log_scans_unavailable`, including a scan that timed out or was killed.
+It makes the hour's `observed_result` UNKNOWN, unless a refusal was observed, and makes the hour an exception.
+Each structured record of a log read in the report's hour counts in `job_log_scan_refusals`, makes `observed_result` OBSERVED and makes the hour an exception, also where no line matched the refusal wording.
+After a notice, the collector sends another for that hour only when its refusal lines, structured records or unavailable scans rise above the highest count already sent.
+A reused log counts in its original hour only, so a log read before the replacement adds to no later hour.
+The ledger keeps that result, so the collector does not download the log again.
+A complete scan describes the downloaded log after the collector blanks the fixture lines its classifier excludes, and does not establish coverage for an entire repository hour.
+Jobs outside the two intake sources use their producer's in-job records.
 
 ### Native cost receipts
 
@@ -1340,8 +1396,9 @@ out.
 A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections, its `IndexBuildConnections` connections for the background index builds and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
 The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
 Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
-Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them.
-Two kinds of connection are outside `ConnectionsPerProcess`, four at most across the deployment.
+Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` processes beside them.
+Four kinds of connection are outside `ConnectionsPerProcess` ([Connection budget](/legion/dispatch/server/database-limits/#connection-budget)).
+Two of them can last for minutes or hours, and are four connections at most across the deployment.
 While a process migrates a pending version, the migration runner's lock watch dials one of them beside the migration's own connection; one process migrates at a time.
 A concurrent index build that a stopping process leaves running keeps its backend past the process: at most one for each of the search, meaning-vector and owed index builds.
 A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections` and those four: `floor((max_connections - superuser_reserved_connections - 4) / ConnectionsPerProcess)`.
@@ -1701,8 +1758,11 @@ A migration baseline takes the place of the files it covers on an empty database
 A database that records no version runs the newest baseline and then each file the baseline does not cover; a database that records any version applies each file it lacks and never runs a baseline.
 The files a baseline covers stay in the release.
 Concurrent migration runners take turns so a migration applies once.
-Each attempt waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
-If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
+Each attempt waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/), or up to the bound that the migration sets for itself.
+A concurrent index build or drop of a migration run waits up to five minutes for each lock.
+A build within the run's 30-second budget (below) waits no longer than what is left of it, and is then recorded as owed.
+The `owed index build` job below waits for its builds' locks with the longest bound that Postgres takes, almost 25 days.
+If a lock holder outlasts the attempts of any other migration, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
 This version reads what ten one-time fills of earlier releases wrote as complete, runs none of them, and drops the tables that recorded them.
@@ -1965,13 +2025,13 @@ P=$(kubectl -n <namespace> get deployment <hostname> -o json | jq --arg img "$IM
 
 Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
-Dispatch applies each migration under a lock timeout.
+Dispatch applies each migration, in `envoy-dispatch migrate` or at a start with the step off, under a lock timeout, with retries.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
 with `SET LOCAL statement_timeout`.
 A migration that declares a statement timeout for a concurrent index build is refused; a migration
 that itself drops an index concurrently runs under its declared bound (`-- pgmigrate:statement-timeout`),
 or under [`IndexBuildStatementTimeout`](/legion/dispatch/reference/limits/) where it declares none.
-A migration that exceeds its timeout fails that run.
+A migration with a statement that exceeds its timeout fails that run, except an index build within the run's 30-second budget (below).
 A migrate run or a start runs no marked index build, a migration marked `-- pgmigrate:non-transactional`
 whose statement is `CREATE INDEX CONCURRENTLY`, on a table larger than 64 MiB: it records the build as
 owed and goes on, and the `owed index build` job of the processes whose roles include `worker` builds the index, with no statement
@@ -1993,8 +2053,12 @@ waits for its release prerequisites too, and then each hour, and logs
 `dispatch: an index build is overdue` for each index owed for more than 6 hours.
 
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
+To undo it, run its `.down.sql` by hand, as the same role in the same database.
+The next migration run sets the timeout again.
+
+Migration `20261230125920_one_process_maintenance` gives Dispatch's database the default `max_parallel_maintenance_workers = 0` for every login, so an index build, a REINDEX, a CLUSTER or a VACUUM FULL there runs in one process unless its session sets another value.
 To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.
-A release that carries it sets the timeout again.
+A release that carries it sets the default again.
 
 Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
