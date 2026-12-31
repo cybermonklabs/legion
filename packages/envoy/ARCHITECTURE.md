@@ -642,7 +642,7 @@ The three share one module, which pins their dependency versions, and one image;
   The refresh rereads a repository once its last successful answer is a day old, or an hour old where a workflow run on the repository's default branch has since named another branch than the recorded one.
   The intake records such a run, the listener's copy on the repository's `default_branch` subject, in `repository_default_branches.read_owed_at`, and a read that starts after it clears it.
   The refresh records a retry time when GitHub refuses a read, an hour later, or when the write of its answer fails.
-  A failed read that only such a run made due waits an hour, so runs during a GitHub outage cost no more reads than the hourly rereads did.
+  A failed read that only such a run made due waits an hour, so such a repository is read at most once an hour through a GitHub outage.
   A repository without a recorded GitHub id goes first until it fails, and then the one that has waited longest.
   Where the time of a pass is over, only its first repository gets a retry time, so failing repositories cannot keep the others out.
   Another process's record of the branch ends the wait of a refused read, because the App then sees the repository, and leaves the wait of a failed write.

@@ -66,8 +66,8 @@ const repositoryBranchesQuery = `
 // It lasts at most repositoryBranchPassLimit, and at most repositoryBranchDelayLimit more for the
 // last wait that it stores. A repository with no recorded id goes first until it fails, and then the
 // one that has waited longest. One whose read fails, or the write of what that read answered, waits
-// before its next read: an hour where only a run made the read due, so runs during a GitHub outage
-// cost no more reads than the hourly reads did. A newer record of the branch by another process ends
+// before its next read: an hour where only a run made the read due, so such a repository is read at
+// most once an hour through a GitHub outage. A newer record of the branch by another process ends
 // the wait of a failed read, since the App then sees the repository, and leaves that of a failed
 // write. Where the time of the pass is over, only its first repository stores that wait: the end of
 // the pass says nothing about a later one, which keeps its place, so no repository can be the first
