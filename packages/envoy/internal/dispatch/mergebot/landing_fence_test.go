@@ -120,8 +120,6 @@ func windowTakesTheLease(t *testing.T, r *stagingRig) func() {
 	})
 }
 
-// sendHeldSuccess has r's process send the success on head and holds the post until arrive. The process ends once the
-// post has arrived.
 func sendHeldSuccess(t *testing.T, r *stagingRig, g *landingGitHub, head string) (arrive func(), ended <-chan struct{}) {
 	t.Helper()
 	sent, arrives, done := make(chan struct{}), make(chan struct{}), make(chan struct{})

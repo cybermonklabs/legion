@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
@@ -1131,7 +1132,12 @@ func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.
 	d.waitForLoggedLine(t, 30*time.Second, keywordFillStandbyLine)
 
 	step := keywordFillStepper(t, database)
-	outstanding := writeKeywordFillComments(t, database, 1)[0]
+	var comment model.Comment
+	if err := json.Unmarshal(a.call(t, http.MethodPost, "/api/v1/issues/"+textversionstest.Issue+"/comments",
+		`{"body":"The signing keys of region 9 rotate on Monday."}`, http.StatusCreated), &comment); err != nil {
+		t.Fatalf("read the outstanding comment: %v", err)
+	}
+	outstanding := migrateRead[int64](t, database, `select id from events where type = 'comment.created' and payload->>'id' = $1`, comment.ID)
 	var cursor int64
 	var reached, cut time.Time
 	if err := database.Pool.QueryRow(t.Context(), `
@@ -1148,6 +1154,7 @@ func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.
 		}
 		return a.send(t, http.MethodGet, "/api/v1/search?"+query.Encode(), "", asUser(dispatchTestLogin))
 	}
+	var answer httpAnswer
 	refused := func() bool {
 		if answer := search(time.Time{}); answer.status != http.StatusOK {
 			t.Fatalf("a search with no as_of answered %s, want 200", answer)
@@ -1155,12 +1162,12 @@ func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.
 		if answer := search(reached); answer.status != http.StatusOK {
 			t.Fatalf("a search at %v, which C's fill had reached, answered %s, want 200", reached, answer)
 		}
-		answer := search(cut)
+		answer = search(cut)
 		if answer.status == http.StatusOK {
 			return false
 		}
-		if answer.code() != contracts.DispatchAsOfSearchNotFilled {
-			t.Fatalf("a search at %v answered %s, want 200 or the code %s", cut, answer, contracts.DispatchAsOfSearchNotFilled)
+		if answer.status != http.StatusConflict || answer.code() != contracts.DispatchAsOfSearchNotFilled {
+			t.Fatalf("a search at %v answered %s, want 200 or 409 %s", cut, answer, contracts.DispatchAsOfSearchNotFilled)
 		}
 		return true
 	}
@@ -1183,6 +1190,13 @@ func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.
 	testwait.WithinPolling(t, time.Until(killed.Add(keywordFillTakeOverWithin)), 100*time.Millisecond,
 		"the refused search to answer once another worker's fill has caught up", func() bool { return !refused() })
 	answered := time.Now()
+	var found displaymodel.SearchResponse
+	if err := json.Unmarshal(answer.body, &found); err != nil {
+		t.Fatalf("read the search's first 200: %v\n%s", err, answer)
+	}
+	if !slices.ContainsFunc(found.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == "comment" && hit.ID == comment.ID }) {
+		t.Fatalf("the refused search's first 200 does not find comment %s, which was outstanding: %s", comment.ID, answer)
+	}
 	second := keywordFillHolderAfter(t, d, killed)
 	if took := d.loggedLineAt(t, keywordFillTookLine); took.After(answered) {
 		t.Fatalf("the refused search answered 200 at %v, before D took the fill at %v", answered, took)
@@ -1340,12 +1354,11 @@ func TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne(t *testing.T) {
 	rig.exec(settler, `select pg_advisory_xact_lock($1, hashtext($2))`,
 		duty.LeaseNamespace, api.CheckStatesLeasePrefixForTest+textversionstest.Issue)
 
-	const liveHolder = `select holder::text from duty_holds where name = $1 and expires_at > now()`
 	took := logLine("dispatch delivery: took the CI record watch's hold")
 	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey}
 	c := startTaggedRole(t, database, "record-watch-c", "worker", options)
 	c.awaitLoggedLine(t, took)
-	first := migrateRead[string](t, database, liveHolder, ciRecordWatchHold)
+	first := rig.holder(ciRecordWatchHold, true)
 	d := startTaggedRole(t, database, "record-watch-d", "worker", options)
 	d.awaitLoggedLine(t, logLine("dispatch delivery: the CI record watch's hold is held by another process; standing by"))
 	if !workerHoldIs(t, database, ciRecordWatchHold, first) {
@@ -1354,7 +1367,7 @@ func TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne(t *testing.T) {
 	killed := c.signal(t, syscall.SIGKILL)
 	c.WaitExit(t, "SIGKILL")
 	d.waitForLoggedLine(t, time.Until(killed.Add(frozenHolderTakeOverWithin)), took)
-	second := migrateRead[string](t, database, liveHolder, ciRecordWatchHold)
+	second := rig.holder(ciRecordWatchHold, true)
 	if second == first {
 		t.Fatalf("D logged that it took the CI record watch's hold, which C's %s still holds", first)
 	}
@@ -1466,7 +1479,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			case row.wake != "":
 				rig.wakeAfterPass(c, row)
 			case row.name == takeoverPushHold:
-				testwait.Eventually(t, "C's live push sender hold", func() bool { return rig.pushHolder(true) != "" })
+				testwait.Eventually(t, "C's live push sender hold", func() bool { return rig.holder(takeoverPushHold, true) != "" })
 			default:
 				testwait.Eventually(t, "C to log a completed pass", func() bool {
 					return c.loggedLine(row.passRan())
@@ -1483,7 +1496,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	if t.Failed() {
 		t.FailNow()
 	}
-	if rig.pushC = rig.pushHolder(true); rig.pushC == "" {
+	if rig.pushC = rig.holder(takeoverPushHold, true); rig.pushC == "" {
 		t.Fatal("C, the one worker, holds no live push sender hold")
 	}
 	testwait.Eventually(t, "C's Legion intake to have read the starting state", func() bool {
@@ -1583,7 +1596,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			case row.name == takeoverPushHold:
 				testwait.Eventually(t, "D to send the due push delivery", func() bool { return rig.sqlBool(row.doneSQL) })
 				requireOneDuePush(t, push, rig.pushDevice)
-				if holder := rig.pushHolder(true); holder == "" || holder == rig.pushC {
+				if holder := rig.holder(takeoverPushHold, true); holder == "" || holder == rig.pushC {
 					t.Fatalf("the live push sender hold after the send is %q, want D's and not C's %q", holder, rig.pushC)
 				}
 				return
@@ -1678,13 +1691,13 @@ func (r *workerTakeoverRig) sqlBool(query string, args ...any) bool {
 	return yes
 }
 
-func (r *workerTakeoverRig) pushHolder(live bool) string {
+func (r *workerTakeoverRig) holder(hold string, live bool) string {
 	r.t.Helper()
 	var holder string
 	if err := r.database.Pool.QueryRow(testwait.Context(r.t), `
 		select coalesce((select holder::text from duty_holds where name = $1 and (not $2 or expires_at > now())), '')
-	`, takeoverPushHold, live).Scan(&holder); err != nil {
-		r.t.Fatalf("read the push sender hold: %v", err)
+	`, hold, live).Scan(&holder); err != nil {
+		r.t.Fatalf("read the holder of %s: %v", hold, err)
 	}
 	return holder
 }
