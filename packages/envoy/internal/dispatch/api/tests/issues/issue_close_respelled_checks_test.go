@@ -174,11 +174,13 @@ func (rig *closeWordsRig) requireClose(t *testing.T, route closeWordsRoute, issu
 
 func (rig *closeWordsRig) closeWaitsFor(t *testing.T, issue string) []string {
 	t.Helper()
+	answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+issue+"/close", nil, "alice")
+	apitest.RequireTaken(t, "read what blocks the close", answer, http.StatusOK)
 	blockers := apitest.DecodeBody[struct {
 		Blockers []struct {
 			Keys []string `json:"keys"`
 		} `json:"blockers"`
-	}](t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+issue+"/close", nil, "alice")).Blockers
+	}](t, answer).Blockers
 	var keys []string
 	for _, blocker := range blockers {
 		keys = append(keys, blocker.Keys...)
