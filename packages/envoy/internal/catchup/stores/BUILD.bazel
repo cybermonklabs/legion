@@ -47,6 +47,8 @@ go_test(
         "auxiliary_live_test.go",
         "auxiliary_test.go",
         "fanout_test.go",
+        "leader_asks_live_test.go",
+        "leader_asks_test.go",
         "list_copy_test.go",
         "messages_live_test.go",
         "outcome_test.go",
@@ -64,6 +66,7 @@ go_test(
     embed = [":stores"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/catchup/jsonobject",
         "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/kvpublish",
@@ -76,6 +79,7 @@ go_test(
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//require",
     ],
 )
