@@ -41,15 +41,14 @@ const (
 	campaignDeleteAfter = 35 * time.Hour
 	// The scratch-instance tool lets an instance live 85 hours where its name's part starts with
 	// campaignPreparedPart, which only a create may give, and 36 hours otherwise.
-	campaignCopyDeleteAfter     = 73 * time.Hour
-	campaignKeptCopyDeleteAfter = 84 * time.Hour
-	campaignPreparedPart        = "prepared-"
-	campaignCopyStands          = 26 * time.Hour
-	campaignKeptCopyStands      = 38 * time.Hour
-	campaignCloneLife           = 12 * time.Hour
-	campaignFetchReads          = 10
-	campaignDelayFault          = "GET /api/v1/search=2s"
-	campaignRegion              = "us-west1"
+	campaignCopyDeleteAfter = 84 * time.Hour
+	campaignPreparedPart    = "prepared-"
+	campaignCopyStands      = 26 * time.Hour
+	campaignKeptCopyStands  = 38 * time.Hour
+	campaignCloneLife       = 12 * time.Hour
+	campaignFetchReads      = 10
+	campaignDelayFault      = "GET /api/v1/search=2s"
+	campaignRegion          = "us-west1"
 
 	campaignExitStopped  = 3
 	campaignExitNextDump = 4
@@ -1626,7 +1625,7 @@ func (c *campaign) estimate(ctx context.Context) error {
 		if cp.Role == campaignRolePrepare {
 			stands, life := campaignCopyStands, cfg.copyLife()
 			if c.st.KeepCopy == fmt.Sprintf("d1-c%d", i+1) {
-				stands, life = campaignKeptCopyStands, campaignKeptCopyDeleteAfter
+				stands, life = campaignKeptCopyStands, campaignCopyDeleteAfter
 			}
 			hours = min(time.Duration(cfg.CopyTime)+stands, life).Hours() + cfg.m1Life().Hours()
 		}
@@ -1689,7 +1688,7 @@ func (c *campaign) estimate(ctx context.Context) error {
 		Basis         string     `json:"basis"`
 	}{Plan: c.path("estimate-plan.json"), ShapesMonthly: monthly, Copies: copies,
 		Basis: fmt.Sprintf("the first runs of the table's shapes as campaign-plan times them, each at its shape's zonal list price from shape-price; each copy that is prepared for the %s of -copy-time and the %s after which the campaign deletes it, at most %s after its create (%s and %s for the one that -keep-copy names), each copy made from it until the sweeper deletes it, %s after its create, and prepare's 1x clone for at most %s",
-			time.Duration(cfg.CopyTime), campaignCopyStands, cfg.copyLife(), campaignKeptCopyStands, campaignKeptCopyDeleteAfter, cfg.deriveLife(), cfg.m1Life())}
+			time.Duration(cfg.CopyTime), campaignCopyStands, cfg.copyLife(), campaignKeptCopyStands, campaignCopyDeleteAfter, cfg.deriveLife(), cfg.m1Life())}
 	est.Runs.InstanceHours, est.Runs.USD = plan.InstanceHours, plan.InstanceUSD
 	if plan.InstanceUSD == nil {
 		return errors.New("campaign-plan priced no instance-hours, though -price named every run")
@@ -2855,7 +2854,7 @@ func (cfg campaignConfig) copyLife() time.Duration {
 // preparedLife is the life of a prepared copy, which its create fixes.
 func (c *campaign) preparedLife(cp *campaignCopy) time.Duration {
 	if c.keptCopy(cp) {
-		return campaignKeptCopyDeleteAfter
+		return campaignCopyDeleteAfter
 	}
 	return c.st.Config.copyLife()
 }
@@ -2868,7 +2867,7 @@ func (cfg campaignConfig) deriveLife() time.Duration {
 // jobDeadline is a Job's activeDeadlineSeconds, which its pods take and which outlasts its instance.
 func (cfg campaignConfig) jobDeadline(role string) time.Duration {
 	if role == campaignRolePrepare {
-		return max(time.Duration(cfg.JobDeadline), campaignKeptCopyDeleteAfter+campaignLifeMargin)
+		return max(time.Duration(cfg.JobDeadline), campaignCopyDeleteAfter+campaignLifeMargin)
 	}
 	return time.Duration(cfg.JobDeadline)
 }
@@ -8490,7 +8489,7 @@ A common defect stays held until -first-passed.`)
 	dispatchImage := fs.String("dispatch-image", "", "the head's Dispatch build every run but the base's control serves, REF@sha256:<digest> (required)")
 	baseCommit := fs.String("base-commit", "", "the main commit the head's build merged, as the storage change's post names it, whose image the base's control serves: the full commit, which must be git merge-base -server-commit origin/main in -repo (required)")
 	jobDeadline := fs.Duration("job-deadline", 36*time.Hour, "each Job's activeDeadlineSeconds, which every pod of a copy's or a run's Job takes and which must outlast a run's instance (-run-life); a prepare's Job takes at least 85 hours, so that it outlasts each prepared copy")
-	copyLife := fs.Duration("copy-life", campaignCopyDeleteAfter, "how long after its create the sweeper deletes a copy's instance: what a copy costs at most is this time at its price. The campaign deletes a prepared copy itself, 26 hours after it is ready or sooner. The one copy that -keep-copy names lives 84 hours in place of this; a copy made from a prepared one lives 35 hours at most")
+	copyLife := fs.Duration("copy-life", campaignCopyDeleteAfter, "how long after its create the sweeper deletes a copy's instance: what a copy costs at most is this time at its price. The campaign deletes a prepared copy itself, 26 hours after it is ready or sooner. The one copy that -keep-copy names lives 84 hours whatever this is; a copy made from a prepared one lives 35 hours at most")
 	m1Life := fs.Duration("m1-life", campaignCloneLife, "the preparation's 1x clone's life, in whole minutes or hours from 30m, capped at the copy's delete time; a graph build still running five minutes before that time stops preparation")
 	runLife := fs.Duration("run-life", campaignDeleteAfter, "how long after its create a run's instance is deleted, and 20 minutes later whatever is left of the run: what a run costs at most is this time at its price; a life too short for a shape's planned steps is refused")
 	upArgsFile := fs.String("up-args", "", "a JSON array of up's flags every Job takes, such as --listener-image; none the campaign sets (required)")
@@ -9277,7 +9276,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		return fmt.Errorf("-m1-life %s must be whole minutes or hours, at least 30m", time.Duration(cfg.M1Life))
 	}
 	if life := cfg.copyLife(); life <= campaignLifeMargin || life > campaignCopyDeleteAfter {
-		return fmt.Errorf("-copy-life %s is not over %s, which the campaign leaves free at an instance's end, and at most %s, the longest life of a prepared copy that -keep-copy does not name", life, campaignLifeMargin, campaignCopyDeleteAfter)
+		return fmt.Errorf("-copy-life %s is not over %s, which the campaign leaves free at an instance's end, and at most %s, the longest life of a prepared copy", life, campaignLifeMargin, campaignCopyDeleteAfter)
 	}
 	lives := map[string]time.Duration{"a derived copy's life": cfg.deriveLife(), "-run-life": cfg.runLife(tableShape{})}
 	for _, s := range table.Shapes {

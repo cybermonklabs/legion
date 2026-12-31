@@ -163,7 +163,7 @@ func TestCampaignGivesCopiesAndRunsTheLivesItIsGiven(t *testing.T) {
 		want string
 	}{
 		{[]string{"-run-life", "3h", "-job-deadline", "36h"}, "the run life 3h0m0s"},
-		{[]string{"-copy-life", "74h"}, "-copy-life 74h0m0s"},
+		{[]string{"-copy-life", "85h"}, "-copy-life 85h0m0s"},
 		{[]string{"-run-life", "20h", "-copy-life", "11h", "-job-deadline", "19h"}, "-job-deadline 19h0m0s"},
 	} {
 		tc := newTestCampaign(t, nil)
