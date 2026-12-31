@@ -52,16 +52,11 @@ func run() error {
 		}
 	}
 	handler := conflicts.NewDiskGuardedHandler(gitDir, origin, parallel)
-	if strings.HasPrefix(origin, "https://") {
-		relay, err := conflicts.StartRelay(origin)
-		if err != nil {
-			return err
-		}
-		defer relay.Close()
-		if err := conflicts.ReachOriginThrough(handler, relay.URL); err != nil {
-			return err
-		}
+	stopRelay, relayStopped, err := conflicts.ReachOriginThroughRelay(handler)
+	if err != nil {
+		return err
 	}
+	defer stopRelay()
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -70,6 +65,12 @@ func run() error {
 	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	slog.Info("merge window: the worker serves", "address", listener.Addr().String(), "git_dir", gitDir, "origin", origin, "parallel", parallel)
+	return serve(ctx, server, listener, relayStopped)
+}
+
+func serve(ctx context.Context, server *http.Server, listener net.Listener, relayStopped <-chan error) error {
+	defer endMaintenance(server.Handler)
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -80,10 +81,30 @@ func run() error {
 			slog.Warn("merge window: requests were still in flight when the drain's time was up", "error", err)
 		}
 	}()
-	slog.Info("merge window: the worker serves", "address", listener.Addr().String(), "git_dir", gitDir, "origin", origin, "parallel", parallel)
-	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	select {
+	case err := <-relayStopped:
 		return err
+	case err := <-served:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
 	}
 	<-drained
 	return nil
+}
+
+func endMaintenance(handler http.Handler) {
+	conflicts.EndMaintenance(handler)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		conflicts.WaitMaintenance(handler)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		slog.Warn("merge window: a maintenance pass had not ended 5 seconds after the worker ended it")
+	}
 }

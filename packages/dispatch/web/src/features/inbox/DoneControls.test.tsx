@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { seedChunk } from "../../__tests__/registry-states";
 import { answerAgreements } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -26,6 +27,8 @@ import { REQUEST_CHANGES } from "./done";
 import { answerEntry, answeredAsk, replyEntry, throughToken } from "./done-fixture";
 import type { AnsweredAsk } from "./list-row";
 import type { DoneMarks } from "./useInboxThreadRows";
+
+pressEachControlAtItsOwnPlace();
 
 const restores: { mockRestore: () => void }[] = [];
 
