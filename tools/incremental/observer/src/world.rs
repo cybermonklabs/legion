@@ -3508,8 +3508,11 @@ impl World {
         let (spans, all) = (&state.spans, &state.owned.races);
         let beside = |at: Option<usize>| move |change: &races::Change| spans.who_changed(change, target, at);
         let is_over = |change: &races::Change, at: usize| spans.was_over(change, at);
-        let hits =
-            |look: &Looked, at: usize| all.hits(look, &races::Who { beside: &beside(Some(at)), is_over: &is_over });
+        let since = |at: usize| spans.since(at);
+        let hits = |look: &Looked, used_at: usize| {
+            let (beside, at) = (beside(Some(used_at)), used_at.min(spans.began(target)));
+            all.hits(look, &races::Who { beside: &beside, is_over: &is_over, at, since: &since })
+        };
         let mut found = Vec::new();
         for with in spans.looks_of(target).chain(more.iter().map(|one| &spans.targets[*one])) {
             for ((place, kind), used_at) in &with.own_places {

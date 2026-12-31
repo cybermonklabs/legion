@@ -74,6 +74,9 @@ pub enum Owner {
 #[derive(Default)]
 pub struct Owned {
     names: Names,
+    /// Each path that is below in one of the maps of what was made, taken away and written, in order. So what the work did in one
+    /// directory is found without a look at all that it ever did.
+    paths: BTreeSet<Vec<u8>>,
     made: HashMap<Vec<u8>, Made>,
     /// Those of them that are symbolic links.
     links: HashSet<Vec<u8>>,
@@ -403,23 +406,39 @@ impl Owned {
     /// The names that these spans made or took away in these directories. They are no part of the question for the names
     /// there: before it made or took one away, the span asked what was there.
     pub fn names(&self, dirs: &HashSet<&[u8]>, is_own: &dyn Fn(usize) -> bool) -> HashMap<Vec<u8>, Vec<Vec<u8>>> {
-        let mut own: HashMap<Vec<u8>, Vec<Vec<u8>>> = HashMap::new();
-        if dirs.is_empty() {
-            return own;
-        }
-        let made = self.made.iter().map(|(path, made)| (path, made.by.span));
-        let taken = self.taken.iter().map(|(path, by)| (path, by.span));
-        for (path, _) in made.chain(taken).filter(|(_, by)| is_own(*by)) {
-            let (dir, name) = split(path);
-            if dirs.contains(dir) {
-                own.entry(dir.to_vec()).or_default().push(name.to_vec());
+        let is_its = |path: &Vec<u8>| {
+            self.made.get(path).is_some_and(|made| is_own(made.by.span))
+                || self.taken.get(path).is_some_and(|by| is_own(by.span))
+        };
+        let names = |dir: &[u8]| -> Vec<Vec<u8>> {
+            self.right_in(dir).into_iter().filter(|path| is_its(path)).map(|path| split(path).1.to_vec()).collect()
+        };
+        dirs.iter().map(|dir| (dir.to_vec(), names(dir))).filter(|(_, names)| !names.is_empty()).collect()
+    }
+
+    /// The paths of [`Self::paths`] whose directory this is.
+    fn right_in(&self, dir: &[u8]) -> Vec<&Vec<u8>> {
+        let dir = join(dir, b"");
+        let (mut found, mut from) = (Vec::new(), Some(dir.clone()));
+        while let Some(at) = from.take() {
+            for path in self.paths.range(at..) {
+                let Some(name) = path.strip_prefix(&dir[..]) else { break };
+                let Some(end) = name.iter().position(|byte| *byte == b'/') else {
+                    found.push(path);
+                    continue;
+                };
+                // All below this one is passed over. What comes next is the byte after the slash.
+                from = Some([&dir, &name[..end], &[b'/' + 1]].concat());
+                break;
             }
         }
-        for names in own.values_mut() {
-            names.sort_unstable();
-            names.dedup();
-        }
-        own
+        found
+    }
+
+    /// The paths of [`Self::paths`] that are below this one.
+    fn all_below(&self, dir: &[u8]) -> Vec<Vec<u8>> {
+        let dir = join(dir, b"");
+        self.paths.range(dir.clone()..).take_while(|path| path.starts_with(&dir)).cloned().collect()
     }
 
     /// The content of the file at a path is about to be another one. Each name of the file whose first content has a question
@@ -427,6 +446,7 @@ impl Owned {
     pub fn write(&mut self, name: &[u8], by: Doer) {
         self.races.note(name, by.span, CONTENT);
         self.changed.insert(name.to_vec());
+        self.paths.insert(name.to_vec());
         let maker = self.made.get(name).map(|made| made.by);
         let mut keys = vec![name.to_vec()];
         // A file that had more names stays under its number: who wrote to it by another name did not see this.
@@ -501,6 +521,7 @@ impl Owned {
         self.forget(name);
         self.turns(name, by.span, true);
         self.links.remove(name);
+        self.paths.insert(name.to_vec());
         self.taken.insert(name.to_vec(), by);
     }
 
@@ -522,6 +543,7 @@ impl Owned {
         self.went.remove(name);
         // What a run makes, takes away and makes again was not there before it either.
         let new = self.made.get(name).map_or(new && !was_taken, |before| before.new);
+        self.paths.insert(name.to_vec());
         self.made.insert(name.to_vec(), Made { by, new, moved: None, since, turn, is_refused, call });
     }
 
@@ -535,6 +557,7 @@ impl Owned {
     fn mix(&mut self, name: &[u8], by: Doer) {
         let dir = split(name).0;
         if self.nearest(dir).is_some_and(|made| made.by.span != by.span) {
+            self.paths.insert(dir.to_vec());
             self.mixed.insert(dir.to_vec());
         }
     }
@@ -558,8 +581,10 @@ impl Owned {
         if is_dir {
             // What is below it is there under the new names from now on.
             let (turn, call) = (self.clock, Doings::call());
-            for (_, made) in self.made.iter_mut().filter(|(path, _)| below(path, to)) {
-                (made.turn, made.call) = (turn, call);
+            for path in std::iter::once(to.to_vec()).chain(self.all_below(to)) {
+                if let Some(made) = self.made.get_mut(&path) {
+                    (made.turn, made.call) = (turn, call);
+                }
             }
         }
         if is_mixed {
@@ -569,28 +594,26 @@ impl Owned {
 
     /// The same for all below a directory. It stays at its old names too, since the kernel can refuse the move.
     fn carry(&mut self, from: &[u8], to: &[u8]) {
-        let is_below = |path: &[u8]| path.len() > from.len() && below(path, from);
-        let new = |path: &[u8]| [to, &path[from.len()..]].concat();
-        let links: Vec<_> = self.links.iter().filter(|path| is_below(path)).map(|path| new(path)).collect();
-        let mixed: Vec<_> = self.mixed.iter().filter(|path| is_below(path)).map(|path| new(path)).collect();
-        let made: Vec<_> =
-            self.made.iter().filter(|(path, _)| is_below(path)).map(|(path, made)| (new(path), *made)).collect();
-        let written: Vec<_> = self
-            .written
-            .iter()
-            .filter(|(path, _)| is_below(path))
-            .map(|(path, all)| (new(path), all.clone()))
+        // All is read before anything is set, since one of these can be below the other where the kernel refuses the move.
+        let all: Vec<_> = self
+            .all_below(from)
+            .into_iter()
+            .map(|path| {
+                let (is_link, is_mixed) = (self.links.contains(&path), self.mixed.contains(&path));
+                let (made, written) = (self.made.get(&path).copied(), self.written.get(&path).cloned());
+                let (taken, went) = (self.taken.get(&path).copied(), self.went.get(&path).copied());
+                ([to, &path[from.len()..]].concat(), is_link, is_mixed, made, written, taken, went)
+            })
             .collect();
-        let taken: Vec<_> =
-            self.taken.iter().filter(|(path, _)| is_below(path)).map(|(path, by)| (new(path), *by)).collect();
-        let went: Vec<_> =
-            self.went.iter().filter(|(path, _)| is_below(path)).map(|(path, was)| (new(path), *was)).collect();
-        self.links.extend(links);
-        self.mixed.extend(mixed);
-        self.made.extend(made);
-        self.written.extend(written);
-        self.taken.extend(taken);
-        self.went.extend(went);
+        for (new, is_link, is_mixed, made, written, taken, went) in all {
+            self.links.extend(is_link.then(|| new.clone()));
+            self.mixed.extend(is_mixed.then(|| new.clone()));
+            self.made.extend(made.map(|made| (new.clone(), made)));
+            self.written.extend(written.map(|all| (new.clone(), all)));
+            self.taken.extend(taken.map(|by| (new.clone(), by)));
+            self.went.extend(went.map(|was| (new.clone(), was)));
+            self.paths.insert(new);
+        }
     }
 }
 
@@ -598,6 +621,80 @@ impl Owned {
 mod tests {
     use super::*;
     use crate::span::UNKNOWN;
+
+    /// The work makes, writes, takes away and moves names that are beginnings of each other. What is found by the order of the paths is what
+    /// a look at all of them finds.
+    #[test]
+    fn what_was_done_in_a_directory_is_found_without_a_look_at_all() {
+        let mut state = 7_u64;
+        let mut any = |below: usize| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) as usize % below
+        };
+        let (mut found, mut carried) = (0, 0);
+        for _ in 0..40 {
+            let mut owned = Owned::default();
+            for _ in 0..60 {
+                let mut path = || {
+                    let names = [&b"a"[..], b"a-b", b"a0", b"ab", b"a.b"];
+                    (0..=any(3)).fold(b"/not there".to_vec(), |at, _| join(&at, names[any(names.len())]))
+                };
+                let (from, to) = (path(), path());
+                let by = Doer { span: 7 + any(3), program: UNKNOWN };
+                match any(5) {
+                    0 | 1 => owned.make(&from, by, true, any(3) == 0),
+                    2 => owned.write(&from, by),
+                    3 => owned.take(&from, by),
+                    _ => {
+                        let below_it = |owned: &Owned, at: &[u8]| -> HashMap<Vec<u8>, String> {
+                            let doers = |all: &[Doer]| all.iter().map(|by| by.span).collect::<Vec<_>>();
+                            let paths = owned.made.keys().chain(owned.taken.keys()).chain(owned.written.keys());
+                            let paths = paths.chain(&owned.mixed);
+                            let is_below = |path: &&Vec<u8>| path.len() > at.len() && below(path, at);
+                            let says = |path: &Vec<u8>| {
+                                let made = owned.made.get(path).map(|made| (made.by.span, made.new));
+                                let taken = owned.taken.get(path).map(|by| by.span);
+                                let written = owned.written.get(path).map(|all| doers(all));
+                                let links = (owned.links.contains(path), owned.mixed.contains(path));
+                                (path[at.len()..].to_vec(), format!("{made:?} {taken:?} {written:?} {links:?}"))
+                            };
+                            paths.filter(is_below).map(says).collect()
+                        };
+                        let was = below_it(&owned, &from);
+                        // The kernel refuses these, and there nobody can tell what is below.
+                        if !below(&to, &from) && !below(&from, &to) {
+                            let there = below_it(&owned, &to);
+                            owned.rename(&from, &to, by, true, false, true);
+                            let now = below_it(&owned, &to);
+                            let is_new = |path: &&Vec<u8>| !there.contains_key(*path);
+                            for path in was.keys().filter(is_new) {
+                                assert_eq!(now.get(path), was.get(path), "{}", answer::text(path));
+                                carried += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            let all = [&owned.links, &owned.mixed].into_iter().flatten();
+            let all = all.chain(owned.made.keys()).chain(owned.taken.keys()).chain(owned.went.keys());
+            for path in all.chain(owned.written.keys()) {
+                assert!(owned.paths.contains(path), "{}", answer::text(path));
+            }
+            let dirs: BTreeSet<&[u8]> = owned.paths.iter().flat_map(|path| ups(path)).chain([&b"/"[..]]).collect();
+            for dir in dirs {
+                for span in 7..10 {
+                    let made = owned.made.iter().map(|(path, made)| (path, made.by.span));
+                    let done = made.chain(owned.taken.iter().map(|(path, by)| (path, by.span)));
+                    let its = done.filter(|(path, by)| *by == span && split(path).0 == dir);
+                    let all: BTreeSet<Vec<u8>> = its.map(|(path, _)| split(path).1.to_vec()).collect();
+                    let names = owned.names(&HashSet::from([dir]), &|by| by == span).remove(dir).unwrap_or_default();
+                    assert_eq!(names, all.into_iter().collect::<Vec<_>>(), "{}", answer::text(dir));
+                    found += names.len();
+                }
+            }
+        }
+        assert!(found > 500 && carried > 100, "{found} {carried}");
+    }
 
     /// On an overlay, the first write of the work into a directory from below gives it a new time.
     #[test]
