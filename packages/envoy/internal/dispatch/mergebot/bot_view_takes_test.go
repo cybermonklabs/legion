@@ -644,8 +644,11 @@ func TestWouldTakeLeavesOutAKnownRefusalWhileMergeabilityIsUnread(t *testing.T) 
 			if (answered.Take || answered.Running || answered.Unread != "") != row.pending {
 				t.Fatalf("precondition: WouldTake of a mergeable #1 = %+v, want a possible holder = %t", answered, row.pending)
 			}
+			// Every writer of GitHub's facts drops the test merge and its checks with an UNKNOWN
+			// answer, so the unanswered record holds neither.
 			unanswered := *candidate.GitHubReadiness
 			unanswered.Conflict = mergewindow.MergeableUnknown
+			unanswered.MergeCommit, unanswered.MergeChecks = "", nil
 			candidate.GitHubReadiness = &unanswered
 			got := view.WouldTake(t.Context(), s, candidate, botBaseSHA)
 			if got.Take || got.Running || got.ResultsUnread || (got.Unread != "") != row.pending {

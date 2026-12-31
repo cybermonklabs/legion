@@ -126,7 +126,13 @@ test("a collaboration subagent runs from its start record to its completion reco
   const view = watching(BEFORE_LINES)
   view.feed(through(collaboration, '"kind":"started"'))
   expect(view.last().subagents).toEqual([
-    { id: CHILD, startedAt: 1_798_493_189_132, state: "running", title: "notes_checker" },
+    {
+      id: CHILD,
+      startedAt: 1_798_493_189_132,
+      state: "running",
+      title: "notes_checker",
+      toolCallId: "spawn_1",
+    },
   ])
   view.feed(collaboration)
   expect(view.last().subagents).toEqual([
@@ -136,6 +142,7 @@ test("a collaboration subagent runs from its start record to its completion reco
       startedAt: 1_798_493_189_132,
       state: "completed",
       title: "notes_checker",
+      toolCallId: "spawn_1",
     },
   ])
 })
@@ -155,6 +162,7 @@ test("an interrupted collaboration subagent is incomplete", () => {
       startedAt: 1_798_493_189_132,
       state: "incomplete",
       title: "notes_checker",
+      toolCallId: "spawn_1",
     },
   ])
 })
@@ -163,7 +171,13 @@ test("a multi-agent subagent takes its nickname and the states its tool calls re
   const view = watching(BEFORE_LINES)
   view.feed(through(multiAgent, '"tool":"spawn_agent"'))
   expect(view.last().subagents).toEqual([
-    { id: RUSSELL, startedAt: 1_798_493_298_602, state: "running", title: "Russell" },
+    {
+      id: RUSSELL,
+      startedAt: 1_798_493_298_602,
+      state: "running",
+      title: "Russell",
+      toolCallId: "spawn_1",
+    },
   ])
   view.feed(multiAgent)
   expect(view.last().subagents).toEqual([
@@ -173,6 +187,7 @@ test("a multi-agent subagent takes its nickname and the states its tool calls re
       startedAt: 1_798_493_298_602,
       state: "completed",
       title: "Russell",
+      toolCallId: "spawn_1",
     },
   ])
 })
@@ -188,6 +203,7 @@ test("a subagent notification ends a multi-agent subagent", () => {
       startedAt: 1_798_493_298_602,
       state: "completed",
       title: "Russell",
+      toolCallId: "spawn_1",
     },
   ])
 })
@@ -226,7 +242,13 @@ test("an errored subagent fails, a shut-down running one is incomplete, and a re
     }),
   )
   expect(finished.last().subagents).toEqual([
-    { id: RUSSELL, startedAt: 1_798_493_298_602, state: "running", title: "Russell" },
+    {
+      id: RUSSELL,
+      startedAt: 1_798_493_298_602,
+      state: "running",
+      title: "Russell",
+      toolCallId: "spawn_1",
+    },
   ])
 })
 
@@ -234,7 +256,13 @@ test("a host that starts after a subagent started shows it incomplete until its 
   const view = watching(AFTER_LINES)
   view.feed(through(collaboration, '"kind":"started"'))
   expect(view.last().subagents).toEqual([
-    { id: CHILD, startedAt: 1_798_493_189_132, state: "incomplete", title: "notes_checker" },
+    {
+      id: CHILD,
+      startedAt: 1_798_493_189_132,
+      state: "incomplete",
+      title: "notes_checker",
+      toolCallId: "spawn_1",
+    },
   ])
   view.feed(collaboration)
   expect(view.last().subagents[0]).toMatchObject({ endedAt: 1_798_493_189_484, state: "completed" })
@@ -248,7 +276,13 @@ test("a host that starts after a subagent started shows it incomplete until its 
     }),
   )
   expect(stale.last().subagents).toEqual([
-    { id: RUSSELL, startedAt: 1_798_493_298_602, state: "incomplete", title: "Russell" },
+    {
+      id: RUSSELL,
+      startedAt: 1_798_493_298_602,
+      state: "incomplete",
+      title: "Russell",
+      toolCallId: "spawn_1",
+    },
   ])
 })
 
@@ -263,9 +297,25 @@ test("Code Mode records its subagents but no plan, since update_plan runs inside
         startedAt: 1_798_493_361_435,
         state: "running",
         title: "code_child",
+        toolCallId: "exec-25f44c0e-9c64-4a36-8943-e4cd02c99e3a",
       },
     ],
   })
+})
+
+test("each recorded subagent names the call that started it: the spawn call, or in Code Mode the script's spawn record", () => {
+  const named = (fed: readonly string[]) => {
+    const view = watching(BEFORE_LINES)
+    view.feed(fed)
+    return view.shown.flatMap(({ subagents }) =>
+      subagents.map(({ id, toolCallId }) => [id, toolCallId]),
+    )
+  }
+  expect(new Set(named(collaboration).map(String))).toEqual(new Set([`${CHILD},spawn_1`]))
+  expect(new Set(named(multiAgent).map(String))).toEqual(new Set([`${RUSSELL},spawn_1`]))
+  expect(new Set(named(codeMode).map(String))).toEqual(
+    new Set(["01a2be8e-d4f9-78c3-b3e0-0cbf095a7ef2,exec-25f44c0e-9c64-4a36-8943-e4cd02c99e3a"]),
+  )
 })
 
 test("malformed lines change nothing and throw nothing", () => {
@@ -355,6 +405,7 @@ test("a subagent still running when a turn starts stays, and a stopping host end
       startedAt: 1_798_493_189_132,
       state: "incomplete",
       title: "notes_checker",
+      toolCallId: "spawn_1",
     },
   ])
 })
@@ -410,7 +461,13 @@ test("resume_agent alone changes nothing, and send_input runs the child again an
   expect(view.last().subagents).toEqual([])
   view.feed(multiAgentResume.slice(upTo('"id":"resume_1"'), upTo('"id":"send_1"')))
   expect(view.last().subagents).toEqual([
-    { id: PEIRCE, startedAt: 1_798_502_997_382, state: "running", title: "Peirce" },
+    {
+      id: PEIRCE,
+      startedAt: 1_798_502_997_382,
+      state: "running",
+      title: "Peirce",
+      toolCallId: "spawn_1",
+    },
   ])
   view.feed(multiAgentResume.slice(upTo('"id":"send_1"')))
   expect(view.last().subagents).toMatchObject([
@@ -465,6 +522,7 @@ test("a child whose turn errors fails at its FINAL_ANSWER message (session_prefi
       startedAt: 1_798_500_537_906,
       state: "failed",
       title: "notes_checker",
+      toolCallId: "spawn_1",
     },
   ])
   view.feed(through(failedChild, "CODEX-SECOND"))
@@ -528,7 +586,13 @@ test("followup_task runs an ended child again and brings its row back in a later
   expect(view.last().subagents).toMatchObject([{ id: CHECKER, state: "completed" }])
   view.feed(through(followup, '"id":"follow_1"'))
   expect(view.last().subagents).toEqual([
-    { id: CHECKER, startedAt: 1_798_500_534_651, state: "running", title: "notes_checker" },
+    {
+      id: CHECKER,
+      startedAt: 1_798_500_534_651,
+      state: "running",
+      title: "notes_checker",
+      toolCallId: "spawn_1",
+    },
   ])
   view.feed(through(followup, '"id":"wait_2"'))
   const second: AgentStreamSubagent = {
@@ -537,6 +601,7 @@ test("followup_task runs an ended child again and brings its row back in a later
     startedAt: 1_798_500_534_651,
     state: "completed",
     title: "notes_checker",
+    toolCallId: "spawn_1",
   }
   expect(view.last().subagents).toEqual([second])
   view.feed(through(followup, '"id":"send_1"'))
@@ -545,7 +610,13 @@ test("followup_task runs an ended child again and brings its row back in a later
   expect(view.last().subagents).toEqual([])
   view.feed(through(followup, '"id":"follow_2"'))
   expect(view.last().subagents).toEqual([
-    { id: CHECKER, startedAt: 1_798_500_536_316, state: "running", title: "notes_checker" },
+    {
+      id: CHECKER,
+      startedAt: 1_798_500_536_316,
+      state: "running",
+      title: "notes_checker",
+      toolCallId: "spawn_1",
+    },
   ])
   view.feed(followup)
   expect(view.last().subagents).toEqual([
@@ -555,6 +626,7 @@ test("followup_task runs an ended child again and brings its row back in a later
       startedAt: 1_798_500_536_316,
       state: "completed",
       title: "notes_checker",
+      toolCallId: "spawn_1",
     },
   ])
 })
