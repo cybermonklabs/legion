@@ -78,7 +78,7 @@ func TestInfrastructureCooldownIsKeyedAndResetsAfterOtherEndings(t *testing.T) {
 	}
 }
 
-// Rule 10, case 9 of the review of d132bf00: each recorded group reads the wait of every open pull
+// Case 9 of the review of d132bf00: each recorded group reads the wait of every open pull
 // request (stagingMemberCooldownsQuery), which walks every ended staging of the repository without
 // an index: 18 s for 1,200 open pull requests at 5,000 stagings, and 16 ms at 20,000 with a GIN
 // index on members. The read takes that index, and does not once it is dropped.

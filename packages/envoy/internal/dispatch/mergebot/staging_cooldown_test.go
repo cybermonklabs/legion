@@ -217,7 +217,7 @@ func TestStagingMembersThatWaitTakeNoPlaceInTheGroupUntilTheWaitEnds(t *testing.
 	}
 }
 
-// Rules 1 and 3, case 2 of the review of d132bf00: as in the case above, #1 and #2 end after three
+// Case 2 of the review of d132bf00: as in the case above, #1 and #2 end after three
 // cancels under size 2, and the group is #3, #4. Then #2 gets a new head. A wait belongs to a pull
 // request at one head, so #2 no longer waits, and the group is #2, #3 while #1 still waits.
 func TestStagingANewHeadEndsTheWaitOfItsPullRequest(t *testing.T) {
@@ -295,7 +295,7 @@ func (w *waitReads) ClaimStagingStep(context.Context, string, time.Duration) (bo
 	return false, nil
 }
 
-// Rule 4: a step builds the group again when a wait of one of its pull requests begins. Under size
+// A step builds the group again when a wait of one of its pull requests begins. Under size
 // 2 the group is #1, #2, and #3, #4 are beyond its size. The step reads the waits of all four
 // to find a change. When #1 begins to wait, it builds the group from those reads: no wait is read
 // twice. The new group is #2, #3, with #1 cooling_down.
@@ -413,7 +413,7 @@ func halfConsumed(t *testing.T, r *stagingRig, split uuid.UUID, ordinal int) boo
 	return consumed
 }
 
-// Rules 3 and 5, case 4 of the review of d132bf00: under size 4, #1 and #2 split into the halves
+// Case 4 of the review of d132bf00: under size 4, #1 and #2 split into the halves
 // #1 and #2, and the half of #1 ends after three cancels. Before the half of #2 runs, #2 is stacked
 // on #1 at the same head and the group is recorded again. It leaves #2 out as waits_for_layer
 // behind the waiting #1, so the half of #2 matches nothing in it and stays pending while #3 and #4
@@ -478,7 +478,7 @@ func TestStagingAHalfStackedOnAWaitingLayerWaitsForThatLayer(t *testing.T) {
 	}
 }
 
-// Rule 8, case 6 of the review of d132bf00: under size 4, at one base, #2 passes alone, then #1 and
+// Case 6 of the review of d132bf00: under size 4, at one base, #2 passes alone, then #1 and
 // #2 split into the halves #1 and #2, and the half of #1 ends after three cancels. The split is then
 // no result, so #2's pass is the latest result, which the half of #2 would test again: the bot
 // consumes that half, with no staging and no departure of #2, and goes on. #2 to #4 are staged
@@ -534,7 +534,7 @@ func TestStagingAHalfThatTheLatestResultTestedIsConsumed(t *testing.T) {
 	}
 }
 
-// Rule 4, case 7 of the review of d132bf00: under size 2, with every run lost, one pass of the window
+// Case 7 of the review of d132bf00: under size 2, with every run lost, one pass of the window
 // and then the bot's steps build the group again only as waits begin, so the count of recorded
 // groups stops growing once every pull request waits.
 func TestStagingGroupsStopGrowingWhenEveryPullRequestWaits(t *testing.T) {
@@ -563,7 +563,7 @@ func TestStagingGroupsStopGrowingWhenEveryPullRequestWaits(t *testing.T) {
 	}
 }
 
-// Rules 6 and 7, case 8 of the review of d132bf00: #1 to #4 split into #1, #2 and #3, #4, and both
+// Case 8 of the review of d132bf00: #1 to #4 split into #1, #2 and #3, #4, and both
 // halves end unknown. The split is then no result for its members, so the group is staged again at
 // its base, and every run fails with no failed-test file, so it splits again. Each half of that
 // split is held at the base, so the second split is the latest result and the group is refused:

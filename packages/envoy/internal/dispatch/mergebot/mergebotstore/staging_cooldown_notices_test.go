@@ -59,7 +59,7 @@ func TestEachMembersCooldownCountsItsOwnEndingsInAnyGroup(t *testing.T) {
 	})
 }
 
-// Rules 1 and 2: a wait belongs to a pull request at one head, and a new head ends the row. #1 ends
+// A wait belongs to a pull request at one head, and a new head ends the row. #1 ends
 // stalled at head one, ends stalled at head two, and comes back to head one and ends stalled
 // again: the last wait is the first of a row, 30 minutes, not two hours or one. The control, with
 // no staging at head two, is an hour: the second ending in a row.
