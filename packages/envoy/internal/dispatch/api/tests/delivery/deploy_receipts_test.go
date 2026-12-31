@@ -570,6 +570,52 @@ func TestAnExactLegacyRowIsAdoptedOnceAndNoOther(t *testing.T) {
 	}
 }
 
+// TestAnAdoptionOutsideItsPairAnswersAsAMissingDeploy: adopts tells a recorder nothing about rows
+// outside the repository and program it posts for. The id of another repository's row, and of
+// another program's row that a receipt names, answers byte for byte as an id that names no row.
+func TestAnAdoptionOutsideItsPairAnswersAsAMissingDeploy(t *testing.T) {
+	t.Parallel()
+	for _, version := range deployVersions {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig := newReceiptRig(t, true)
+			applied := appliedHoursAgo(6)
+			claimed := rig.post(version, receiptSession, receiptBody(receiptOther, apitest.AfterMergeC1, "claimed", applied), http.StatusCreated)
+			var foreign, missing int64
+			if err := rig.Database.Pool.QueryRow(t.Context(), `insert into deploys
+				(repo, program, commit_sha, deployed_at, source, url, recorded_by, fanned_out_at)
+				select 'example-org/elsewhere', $2, commit_sha, deployed_at, source, url, recorded_by, fanned_out_at
+				from deploys where id = $1 returning id`, claimed.ID, receiptProgram).Scan(&foreign); err != nil {
+				t.Fatalf("copy the claimed row into another repository: %v", err)
+			}
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select max(id) + 1000 from deploys`).Scan(&missing); err != nil {
+				t.Fatal(err)
+			}
+			answer := func(id int64) string {
+				body := receiptBody(receiptProgram, apitest.AfterMergeC1, "adopt", applied)
+				body["url"] = receiptApplyURL + "claimed"
+				response := rig.Serve(rig.caller.Presenting(t, http.MethodPost, "/api/"+version+"/deploys", receiptSession,
+					withReceiptField(body, "adopts", strconv.FormatInt(id, 10))))
+				return strconv.Itoa(response.Code) + " " + response.Header().Get("Content-Type") + " " + response.Body.String()
+			}
+			want := answer(missing)
+			if !strings.Contains(want, apicode.DeployReceiptInvalid.Name()) || !strings.Contains(want, "deploy "+strconv.FormatInt(missing, 10)+" ") {
+				t.Fatalf("an id that names no row answered %s; want %s naming deploy %d", want, apicode.DeployReceiptInvalid.Name(), missing)
+			}
+			for name, id := range map[string]int64{"another repository's row": foreign, "another program's row a receipt names": claimed.ID} {
+				got := strings.ReplaceAll(answer(id), "deploy "+strconv.FormatInt(id, 10)+" ", "deploy "+strconv.FormatInt(missing, 10)+" ")
+				if got != want {
+					t.Errorf("adopting %s, deploy %d, answered (its id shown as %d)\n%s\nwant the answer of an id that names no row\n%s",
+						name, id, missing, got, want)
+				}
+			}
+			if rows := rig.rows(receiptProgram); rows != 0 {
+				t.Fatalf("refused adoptions left %d rows at the frontend, want none", rows)
+			}
+		})
+	}
+}
+
 // TestBeforeTheSwitchTheBuildAnswersAsTheOneBeforeIt: the merged build is inert until an operator
 // throws the switch. A receipt is refused, and a five-field post is recorded and read exactly as
 // the release before this one records and reads it.
