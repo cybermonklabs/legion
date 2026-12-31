@@ -20,9 +20,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1480,8 +1484,9 @@ func specEnv(p *dispatchProcess, name string) (string, bool) {
 
 // seedMainRecord makes main's failure document, the project document whose id the harness gives
 // Dispatch as DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT, and reads it back, so that the bot can write
-// main's record and the rehearsal can read it. The rows make the document; its live text, which
-// the text read and the bot's writer use, comes from an edit through the API. It gives the id.
+// main's record and the rehearsal can read it. The rows make the document and its first version;
+// its live text, which the text read and the bot's writer use, is the document's update log, which
+// the rehearsal appends as compaction_sweep_test does. It gives the id.
 func (r *specRun) seedMainRecord() string {
 	h := r.h
 	t := h.t
@@ -1496,12 +1501,18 @@ func (r *specRun) seedMainRecord() string {
 	if _, err := h.database.Pool.Exec(t.Context(), `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, $2)`, id, specMainRecordSeed+"\n"); err != nil {
 		t.Fatalf("seed main's failure document %s: %v", id, err)
 	}
-	edit, err := json.Marshal(map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": specMainRecordSeed + "\n"}}})
+	tree, err := pmdoc.Parse(specMainRecordSeed + "\n")
 	if err != nil {
-		t.Fatalf("encode the seed edit of main's failure document: %v", err)
+		t.Fatalf("parse the seed of main's failure document: %v", err)
 	}
-	if answer := h.process.send(t, http.MethodPost, "/api/v1/artifacts/"+id+"/edits", string(edit), asUser(dispatchTestLogin)); answer.status != http.StatusOK {
-		t.Fatalf("seed the text of main's failure document %s: status %d: %s", id, answer.status, answer.body)
+	document := crdt.New()
+	fragment := document.GetXmlFragment("prosemirror")
+	before := document.StateVector()
+	if err := document.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil {
+		t.Fatalf("write the seed of main's failure document: %v", err)
+	}
+	if _, err := docs.NewPgVersioned(h.database).AppendUpdate(t.Context(), id, crdt.EncodeStateAsUpdateV1(document, before)); err != nil {
+		t.Fatalf("append the seed text of main's failure document %s: %v", id, err)
 	}
 	text, err := h.process.tryDocumentText(t.Context(), id)
 	if err != nil || !strings.Contains(text, specMainRecordSeed) {
