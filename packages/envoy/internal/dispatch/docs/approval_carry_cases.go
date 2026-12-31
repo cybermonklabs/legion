@@ -430,10 +430,6 @@ func cutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, fill bool) (*pmdoc
 	return &copied, true
 }
 
-func carryVerdict(input carryInput) (string, bool, error) {
-	return carryVerdictOver(input, carryCases[:])
-}
-
 func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error) {
 	approvedText, err := pmdoc.Render(input.approved)
 	if err != nil || approvedText != input.approvedText && !input.approvedOtherRenderer {

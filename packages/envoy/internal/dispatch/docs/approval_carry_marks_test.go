@@ -22,6 +22,12 @@ const (
 	gainedMarks = ` subject="production" program="dispatch"`
 )
 
+// carryVerdict judges a carry over every case, as decideCarry does for a person's approval.
+// decideCarry names its cases itself, because a parent's approval carries over fewer of them.
+func carryVerdict(input carryInput) (string, bool, error) {
+	return carryVerdictOver(input, carryCases[:])
+}
+
 func checksDocument(first, words, second string) string {
 	return "Checks\n\n" +
 		":::check{#c-first " + first + "}\n" + words + "\n:::\n\n" +
