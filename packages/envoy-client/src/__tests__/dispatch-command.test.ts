@@ -660,6 +660,7 @@ describe("the dispatch command surface", () => {
 
   test("search refuses a flag's name after one dash, and names the flag and the exclusion", () => {
     for (const [refused, flag] of [
+      ["-kind", "--kind"],
       ["-project", "--project"],
       ["-limit=5", "--limit"],
     ] as const) {
@@ -942,13 +943,15 @@ describe("the dispatch command surface", () => {
       for (const ref of [
         "dispatch://ACME/artifact/plan",
         "https://dispatch.example/issues/ACME-1",
+        "http://dispatch.example/issues/ACME-1",
+        "HTTPS://dispatch.example/issues/ACME-1",
       ]) {
         const bare = parseCommand([command, ref, "--dry-run"], noFiles);
         expect(bare, `${command} ${ref}`).toMatchObject({ kind: "call", args: { ref } });
         expect(bare).toEqual(parseCommand([command, "--ref", ref, "--dry-run"], noFiles));
       }
       expect(commandHelp(`dispatch_${command.replace("-", "_")}`)).toMatch(
-        /^Usage: dispatch (doc-)?read <[^>]*reference> \[flags\]\n/
+        new RegExp(`^Usage: dispatch ${command} <[^>]*reference> \\[flags\\]\n`)
       );
     }
   });
@@ -963,6 +966,10 @@ describe("the dispatch command surface", () => {
       [
         ["read", "dispatch://ACME-1", "--ref", "dispatch://ACME-2"],
         "the reference dispatch://ACME-1 and --ref both set ref",
+      ],
+      [
+        ["doc-read", "--ref", "dispatch://ACME-1", "dispatch://ACME-2"],
+        "unexpected argument dispatch://ACME-2: --ref is already dispatch://ACME-1",
       ],
       [
         ["comment", "dispatch://ACME-1", "--issue", "ACME-1", "--body", "hi"],

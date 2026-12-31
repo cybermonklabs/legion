@@ -839,7 +839,7 @@ const BARE_FIRST_ARGUMENTS: readonly {
   {
     field: "ref",
     noun: "reference",
-    shape: /^(?:dispatch|https?):\/\//,
+    shape: /^(?:dispatch|https?):\/\//i,
     tools: ["dispatch_read", "dispatch_doc_read"],
   },
 ];
