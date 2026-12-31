@@ -502,7 +502,7 @@ func (s *sourceTrial) read(ctx context.Context, db pgx.Tx, table, row string) (t
 	err = db.QueryRow(ctx, `select (`+metadata.Complete+`) is true,
 		(select jsonb_object_agg(held.key, held.value) from jsonb_each(to_jsonb(t)) held where held.key = any($2))::text, array[`+strings.Join(conditions, ", ")+`]::boolean[]
 		from public.`+pgx.Identifier{table}.Sanitize()+` t where to_jsonb(t) @> $1::jsonb`,
-		row, []string{class.KeyColumn(), "owner", class.PartiesColumn(), class.TargetColumn(), "target_owner_required", "target_parties"}).Scan(&reading.complete, &reading.keys, &reading.found)
+		row, []string{class.KeyColumn(), class.OwnerColumn(), class.PartiesColumn(), class.TargetColumn(), "target_owner_required", "target_parties"}).Scan(&reading.complete, &reading.keys, &reading.found)
 	if err != nil {
 		return trialReading{}, fmt.Errorf("read %s: %w", table, err)
 	}

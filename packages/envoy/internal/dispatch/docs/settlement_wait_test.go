@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"context"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -55,8 +56,10 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	testwait.Receive(t, "the room's append to reach the store", appends.entered)
 	before := serviceClock.Armed()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Hour)
+	testcleanup.Add(t, cancel)
 	shutdown := make(chan error, 1)
-	go func() { shutdown <- service.Shutdown(testwait.Context(t)) }()
+	go func() { shutdown <- service.Shutdown(ctx) }()
 	testwait.Until(t, "the drain parked in its wait for the room's held append", func() (int, bool) {
 		select {
 		case err := <-shutdown:

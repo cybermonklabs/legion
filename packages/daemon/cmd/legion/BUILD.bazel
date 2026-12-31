@@ -319,6 +319,7 @@ go_test_part(
         anchored(TLS_TESTS),
     ],
     deadline = 60,
+    shared = True,
     tags = ["x86_64"],
     tools = [
         "codex",

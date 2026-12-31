@@ -118,18 +118,25 @@ type Rules struct {
 // refuses a whole reload that changes auth_users, so a server takes a level only when it starts. Nil
 // writes none of the three, and 0 writes them: a hub that has had a level is lowered to 0. No
 // aws:Authorization input and no gcp:NatsHub input sets it.
+//
+// PrivateProjectsDaemon names the one user, beside the auth service's, that PrivateProjects takes:
+// the login that daemons share until its key is gone. It holds at most a daemon's rights
+// (natsgrant.Daemon) and two that such a login has kept from earlier daemons, so it reads every
+// message, those of private projects too. Empty, PrivateProjects takes the auth service's user
+// alone. No aws:Authorization input and no gcp:NatsHub input sets it.
 type Authorization struct {
-	Users               []User          `json:"users"`
-	NoAuthUser          string          `json:"noAuthUser"`
-	StaticUsersTCPOnly  bool            `json:"-"`
-	Callout             *AuthCallout    `json:"callout"`
-	PrivateProjects     bool            `json:"privateProjects"`
-	StreamsOperatorMade bool            `json:"-"`
-	Layout              natslayout.Step `json:"-"`
-	EdgeMachines        []string        `json:"-"`
-	Held                bool            `json:"-"`
-	StaticPublishDeny   []string        `json:"-"`
-	LoginLevel          *int            `json:"-"`
+	Users                 []User          `json:"users"`
+	NoAuthUser            string          `json:"noAuthUser"`
+	StaticUsersTCPOnly    bool            `json:"-"`
+	Callout               *AuthCallout    `json:"callout"`
+	PrivateProjects       bool            `json:"privateProjects"`
+	PrivateProjectsDaemon string          `json:"-"`
+	StreamsOperatorMade   bool            `json:"-"`
+	Layout                natslayout.Step `json:"-"`
+	EdgeMachines          []string        `json:"-"`
+	Held                  bool            `json:"-"`
+	StaticPublishDeny     []string        `json:"-"`
+	LoginLevel            *int            `json:"-"`
 }
 
 var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
@@ -239,6 +246,9 @@ func (a Authorization) seedField() string {
 	}
 	if bus.HoldsSeed(a.NoAuthUser) {
 		return "noAuthUser"
+	}
+	if bus.HoldsSeed(a.PrivateProjectsDaemon) {
+		return "privateProjectsDaemon"
 	}
 	if a.Callout != nil {
 		return a.Callout.seedField()

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/eventline"
@@ -93,16 +92,20 @@ func (s *KnownSessions) readAfterFailedWrite(ctx context.Context, record KnownSe
 }
 
 func (k *KnownSession) markRegistration() {
-	k.PrincipalRecorded = true
-	k.Scope = &KnownScope{projects: slices.Clone(k.scopeProjects()), principal: k.Principal}
+	scope := NewKnownScope(k.Principal, k.tokenProjects())
+	if k.Scope != nil {
+		scope.credential = k.Scope.credential
+	}
+	k.PrincipalRecorded, k.Scope = true, scope
 }
 
 type Admission struct {
 	revision      uint64
 	streamCreated time.Time
 	holds         bool
-	scope         []string
+	scope         TokenProjects
 	scoped        bool
+	credential    scopeCredential
 	keyPrincipal  string
 	keyThumbprint string
 	proofHash     string
@@ -131,8 +134,8 @@ func (a Admission) KeyPrincipal() string { return a.keyPrincipal }
 
 func (a Admission) HeldKey() string { return a.keyThumbprint }
 
-func (a Admission) Holds(projects []string, keyThumbprint string) bool {
-	return a.holds && a.scoped && slices.Equal(a.scope, projects) && a.keyThumbprint == keyThumbprint
+func (a Admission) Holds(projects TokenProjects, brokerToken bool, keyThumbprint string) bool {
+	return a.holds && a.scoped && a.scope.Same(projects) && a.credential.mayBe(brokerToken) && a.keyThumbprint == keyThumbprint
 }
 
 const (
@@ -285,7 +288,8 @@ func (s *KnownSessions) judgeRegistration(ctx context.Context, sessionID, princi
 			judged.admission.prior = &prior
 		}
 		judged.admission.holds = held.PrincipalRecorded && judged.admission.prior != nil
-		judged.admission.scope, judged.admission.scoped = held.scopeProjects(), held.ScopeRecorded()
+		judged.admission.scope, judged.admission.scoped = held.tokenProjects(), held.ScopeRecorded()
+		judged.admission.credential.brokerToken, judged.admission.credential.recorded = held.ScopeCredential()
 		keyedUnrecorded := !held.PrincipalRecorded && held.KeyThumbprint != ""
 		othersKey := held.PrincipalRecorded && held.KeyThumbprint != "" && holder != held.Principal
 		if keyedUnrecorded || othersKey {
@@ -373,13 +377,14 @@ const (
 
 func (s *KnownSessions) leaderRecordOf(ctx context.Context, record KnownSession) (leaderRecord, error) {
 	stored, found, err := s.Read(ctx, record.SessionID)
+	brokerToken, _ := record.ScopeCredential()
 	switch {
 	case err != nil:
 		return leaderNamesNone, err
 	case !found || !stored.PrincipalRecorded:
 		return leaderNamesNone, nil
 	case stored.Principal == record.Principal && stored.KeyThumbprint == record.KeyThumbprint &&
-		stored.ScopeRecorded() && slices.Equal(stored.scopeProjects(), record.scopeProjects()):
+		stored.ScopeRecorded() && stored.Scope.credential.mayBe(brokerToken) && stored.tokenProjects().Same(record.tokenProjects()):
 		return leaderNamesRegistration, nil
 	}
 	return leaderNamesAnother, nil
