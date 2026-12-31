@@ -490,6 +490,20 @@ func readsTheViewer(route core.ApiRouteForTest) bool {
 	return route.Sight != core.SightOwnForTest && route.Sight != core.SightDeploymentForTest && route.Caller.Kind != core.CallerBearerForTest
 }
 
+func tableWithAnUntilPrivateRead(t *testing.T) []core.ApiRouteForTest {
+	t.Helper()
+	table := apptest.ReadOnlyTable()
+	signedIn := slices.IndexFunc(table, func(route core.ApiRouteForTest) bool {
+		return route.Method == http.MethodGet && route.Sight == core.SightFilteredForTest && route.Caller.Kind == core.CallerSignedInForTest
+	})
+	if signedIn < 0 {
+		t.Fatal("the table holds no sightFiltered read for a signed-in caller")
+	}
+	untilPrivate := table[signedIn]
+	untilPrivate.Sight = core.SightUntilPrivateForTest
+	return append(table, untilPrivate)
+}
+
 // TestTheGateRefusesACallerWhoseLookupFails: every row of the table whose class reads the caller's
 // viewer (all but sightOwn and sightDeployment; a bearer-only row refuses a browser first), its
 // handler replaced by a counter, is sent its probe at a browser while every read of the sign-in
@@ -505,7 +519,7 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 	api.ServerDepsForTest(served).Identity = flaky
 	refusedBy := map[core.SightClassForTest]int{}
 	visits := apptest.VisitsOf(t, true, readsTheViewer)
-	for _, route := range apptest.ReadOnlyTable() {
+	for _, route := range tableWithAnUntilPrivateRead(t) {
 		if !readsTheViewer(route) {
 			continue
 		}
@@ -565,18 +579,7 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	nobody := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}})
 	classes := map[core.SightClassForTest]int{}
 	visits := apptest.VisitsOf(t, true, readsTheViewer)
-	table := apptest.ReadOnlyTable()
-	// Each composed sightUntilPrivate row takes a person alone, and that caller rule answers in front of the gate. This copy of a read
-	// that any signed-in caller may send meets the gate itself.
-	signedIn := slices.IndexFunc(table, func(route core.ApiRouteForTest) bool {
-		return route.Method == http.MethodGet && route.Sight == core.SightFilteredForTest && route.Caller.Kind == core.CallerSignedInForTest
-	})
-	if signedIn < 0 {
-		t.Fatal("the table holds no sightFiltered read for a signed-in caller")
-	}
-	untilPrivate := table[signedIn]
-	untilPrivate.Sight = core.SightUntilPrivateForTest
-	for _, route := range append(table, untilPrivate) {
+	for _, route := range tableWithAnUntilPrivateRead(t) {
 		if !readsTheViewer(route) {
 			continue
 		}

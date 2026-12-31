@@ -189,7 +189,6 @@ var sideBySideHeaders = map[string]map[string][]string{
 	"POST /api/v2/agents/{session_id}/messages":      sendHeaders,
 	"POST /api/v1/me/push-subscriptions":             {"Origin": {"https://elsewhere.example.com"}},
 	"POST /api/v2/me/push-subscriptions":             {"Origin": {"https://elsewhere.example.com"}},
-	"POST /api/v1/asks/{id}/rewrites":                {core.TestModelHeader: {"tour"}},
 	"POST /api/v2/asks/{id}/rewrites":                {core.TestModelHeader: {"tour"}},
 	"POST /api/v1/asks/{id}/instructed-rewrites":     {core.TestModelHeader: {"tour"}},
 	"POST /api/v2/asks/{id}/instructed-rewrites":     {core.TestModelHeader: {"tour"}},
