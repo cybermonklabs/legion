@@ -87,10 +87,10 @@ func fixtureLoopSummary() summary {
 	}
 	requests := requestsSummary{TargetPerS: req, Sent: sent, SentPerS: req, OK2xx: sent, LatencyMs: readMs,
 		Routes: map[string]routeSummary{
-			"loop GET /api/v1/issues/{key}/comments":                    route(),
-			"loop GET /api/v1/artifacts/{review_page_artifact_id}/text": route(),
-			"loop GET /api/v1/search?q={search_term}&project={project}": route(),
-			"browser GET /api/v1/issues":                                route(),
+			"loop GET /api/v1/issues/{key}/comments":                            route(),
+			"loop GET /api/v2/artifacts/{review_page_artifact_id}?include=text": route(),
+			"loop GET /api/v1/search?q={search_term}&project={project}":         route(),
+			"browser GET /api/v1/issues":                                        route(),
 		}}
 	population := func(name string, evs, reqs float64) populationSummary {
 		off, st := int(evs*fixDurationS), int(reqs*fixDurationS)

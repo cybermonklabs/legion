@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The load test's route mixes read documents from `/api/v2`: a document's text, comments, asks and subscribers, and a part's text by its file name. A Dispatch build that does not descend from `91be99d7` cannot answer these rows. A step of these mixes measures other routes than a step of the same files before this change, so compare two builds on one version of a mix.
+  `loadtest/read-limits.sh` and `loadgen read-limits-verdict` take a mix in which a route has more than one `# route=` block. Each block is driven at ten times its baseline or at 1 request a second, and the route is judged once, at the sum of its blocks.
+time: 2026-12-31T17:42:30Z
+custom:
+  Issue: INFRA-10464
