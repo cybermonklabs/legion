@@ -2157,6 +2157,11 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 
 - `registration_not_proven` (`subscribeHandler`): a caller that presents neither the current key nor the current proof of the session's registration, nor a token of the person it names (`errRegistrationContinuity`), answered 403.
 
+- `registration_move_refused` (`subscribeHandler`): a registration whose broker token names a registration to replace (`prior_registration`) may not replace it, answered 403.
+  Either the token does not attest the Sandbox and the session of a person's pod, or the registration holds no key or still holds the replaced one, and nothing is read; or the session's known-session record does not hold the principal and the key that the token names, or already names another Sandbox's move (`session.ErrRegistrationMoveMismatch`).
+  A session with no known-session record registers as a first registration, whatever registration its token names.
+  While that record names a move that is not complete, a registration whose token names no registration to replace is refused so too.
+
 - `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), not read before a registration that is refused for a topic changes the session (`JudgeRegistration`), or not read before a registration that would remove stored private scope, or else no such record names the session's key and the session's entry does not name the caller (`entryRule`), answered 503 with `Retry-After: 1`.
 
 - `edge_bus_unavailable` (`writeEdgeReleaseRefusal`): the bus did not answer an edge listener's release of the session's claim of another project's role, or, on a listener that is not an edge, the release of a claim of a role of a private project the caller's own broker token does not name (`edgeTopicHold.releaseRefusedRoles`, `dropRefusedStored`), answered 503; fault-only
@@ -4541,7 +4546,7 @@ It retains subject, sequence, body, publication-coordinate and compare-and-set c
 Only keyed listener admission measures the copy that a takeover would store, before it accepts the original request.
 General stored sends, async windows and accepted-mail delivery check actual complete headers and body against `max_payload`, and headers against JetStream's 65,535-byte header-block bound.
 An async window or a fast batch also leaves 8 KiB free (`native.OriginHeaderRoomBytes`) in a first copy on a session's subject or a role's kept lane, for the headers of a later copy (`windowSendTooLarge`).
-Predictable replay, repair, backfill and lane-control ids use the normal storage codec.
+Predictable repair, backfill and lane-control ids use the normal storage codec.
 Independent random lane ids, independently keyed CI copies and nonce-backed publication protocols retain their own forms.
 Within either storage form, the stream stores one copy of a message per recipient however often it is forwarded, and two messages under one key as two.
 Upgrade every Legion daemon before the listener: a daemon that composes a retried notice again sends other bytes under the same key where the text's source changed between tries, which this listener names as another message and can deliver again, where a listener that names an outbox message by its key alone drops the retry ([Contract discipline](../../../docs/kubernetes/contract-discipline.md#contract-discipline)).
