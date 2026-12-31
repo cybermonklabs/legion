@@ -151,6 +151,7 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 		if err != nil {
 			return closePreparationFailure(snapshot, err)
 		}
+		op.settles = true
 		if err := write.state.failure(); err != nil {
 			return err
 		}

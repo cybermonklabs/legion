@@ -616,8 +616,15 @@ func (w *liveWrite) storedRendering() renderedTree {
 }
 
 func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, schema pmdoc.Schema, startErr error) func() (*pmdoc.RenderedDocument, error) {
-	known, path := write.rendered, &s.renderPaths.beforeFromWrite
-	if known == nil && startErr == nil && write.pointRendering.madeUnder(schema) {
+	var known *pmdoc.RenderedDocument
+	path := &s.renderPaths.beforeFromWrite
+	switch {
+	case startErr != nil:
+	case write.rendered != nil:
+		if write.rendered.Schema == schema {
+			known = write.rendered
+		}
+	case write.pointRendering.madeUnder(schema):
 		known, path = write.pointRendering.of(before.Node()), &s.renderPaths.beforeFromRoom
 	}
 	return sync.OnceValues(func() (*pmdoc.RenderedDocument, error) {
