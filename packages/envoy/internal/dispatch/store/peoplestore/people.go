@@ -55,7 +55,7 @@ const staleRequestWrite = `update people set last_request_at = now() where email
 //
 // The server calls it each time it resolves the person again, and it stores a request once an hour
 // at most. So one statement reads whether email has a row and whether that row owes a request, a
-// read that waits for no lock, and only a missing row or one that owes a request opens a
+// read that waits for no row's lock, and only a missing row or one that owes a request opens a
 // transaction. That transaction is no part of the request's own change (store.WithoutBeforeCommit),
 // so the limit on the request's waits for its turn stays in force. A row that owes a request is
 // written after its lock is waited for (writeStaleRequest), and the write asks again, since two
@@ -81,22 +81,32 @@ func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 // sign-in of the address (access.PrepareInvitedMember) takes that lock before it creates the row.
 // It holds the row uncommitted through its whole transaction, whose link lock waits past the role's
 // default statement_timeout. So the create waits on the lock past that default, and not on that row
-// under it. Every write that creates a person takes the lock first, so the insert does not wait for
-// another one; it keeps the role's default bound, since it does work of its own. Where another
-// transaction created the row first, the row keeps its membership, and the request is written as
-// writeStaleRequest writes it, where the row owes one.
+// under it. Then it takes email's row as a lock wait too, since a sign-in can have created the row
+// and committed it after Record's read, and a change of the person's member kind can hold it while
+// it waits for the sessions' owners lock (access.SetMemberKind). A row it locks keeps its
+// membership, and the request is written where the row owes one. Only where it found no row does it
+// insert one, under the role's default bound, since the insert does work of its own. The server's
+// writes that create a person take the address's lock first, so no row of theirs is uncommitted
+// then; a row another writer inserted first, such as a seed tool's, is locked and written as a
+// stored row is.
 func (s *PgPeopleStore) createPerson(ctx context.Context, email string) error {
 	ctx = store.WithoutBeforeCommit(ctx)
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := store.LockPasskeyAddress(ctx, tx, email); err != nil {
 			return err
 		}
-		created, err := tx.Exec(ctx, `insert into people (email, last_request_at) values ($1, now()) on conflict (email) do nothing`, email)
-		if err != nil || created.RowsAffected() == 1 {
-			return err
+		locked, err := store.ExecLockWaitTag(ctx, tx, `select 1 from people where email = $1 for no key update`, email)
+		if err != nil {
+			return fmt.Errorf("lock a person's row: %w", err)
 		}
-		if err := lockStaleRequestRow(ctx, tx, email); err != nil {
-			return err
+		if locked.RowsAffected() == 0 {
+			created, err := tx.Exec(ctx, `insert into people (email, last_request_at) values ($1, now()) on conflict (email) do nothing`, email)
+			if err != nil || created.RowsAffected() == 1 {
+				return err
+			}
+			if err := lockStaleRequestRow(ctx, tx, email); err != nil {
+				return err
+			}
 		}
 		_, err = tx.Exec(ctx, staleRequestWrite, email)
 		return err
@@ -105,11 +115,11 @@ func (s *PgPeopleStore) createPerson(ctx context.Context, email string) error {
 
 // RecordRequest only updates the existing person: sign-in records the person before issuing a
 // cookie. One statement reads whether the person's row owes a request, a read that waits for no
-// lock, and only a row that owes one is written as Record writes it (writeStaleRequest). That write
-// waits for the person's row past the role's default statement_timeout. An owner write holds that
-// row for share through its whole transaction (access.OwnerAllowed), and a passkey enrollment holds
-// it through its link's and sessions' lock waits. The joined identity read that calls it ends the
-// wait at its own bound (identityReadTimeout).
+// row's lock, and only a row that owes one is written as Record writes it (writeStaleRequest).
+// That write waits for the person's row past the role's default statement_timeout. An owner write
+// holds that row for share through its whole transaction (access.OwnerAllowed), and a passkey
+// enrollment holds it through its link's and sessions' lock waits. The joined identity read that
+// calls it ends the wait at its own bound (identityReadTimeout).
 func (s *PgPeopleStore) RecordRequest(ctx context.Context, email string) error {
 	var stale bool
 	err := s.pool.QueryRow(ctx, `select exists (select 1 from people where email = $1 and `+lastRequestIsStale+`)`, email).Scan(&stale)

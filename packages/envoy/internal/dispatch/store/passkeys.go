@@ -253,8 +253,9 @@ func (p *PgPasskeys) LockAccountTx(ctx context.Context, tx pgx.Tx, email string)
 // statement_timeout, so a second sign-in of that person waits here past that default, and not on
 // that uncommitted row under it. A provider sign-in (peoplestore's signIn) and a record of a new
 // person (peoplestore's createPerson) take it before they create the person's row too, for the
-// same reason. A transaction takes it before the person's row and the email's link locks, and no
-// transaction takes it after either.
+// same reason. A transaction first takes it before the person's row and the email's link locks,
+// and no transaction first takes it after either; EnrollTx takes it again in the settlement's
+// transaction, which already holds it.
 func LockPasskeyAddress(ctx context.Context, tx pgx.Tx, login string) error {
 	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('dispatch passkey account:' || $1, 0))`, login); err != nil {
 		return fmt.Errorf("lock the person's passkey account: %w", err)
