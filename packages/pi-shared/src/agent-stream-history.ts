@@ -306,13 +306,14 @@ export class HistoryFrames {
     return true;
   }
 
-  leaveOldest(): void {
-    if (this.#second === undefined) return;
+  leaveOldest(): boolean {
+    if (this.#second === undefined) return false;
     this.#frames.pop();
     if (this.#described.at(-1)?.at === this.#frames.length) this.#described.pop();
     this.first = this.#second;
     this.#second = undefined;
     this.cut = true;
+    return true;
   }
 
   finish(): AgentStreamFrame[] {
@@ -528,7 +529,16 @@ export async function buildHistoryPage<T extends OrderedHistoryEntry>(
     if (!kept.tryAdd(entry, plain, jsonBytes(plain), described)) break;
   }
   if ((selection.more || kept.cut) && kept.first && standsAfterEarlierRow(kept.first.key)) {
-    kept.leaveOldest();
+    if (!kept.leaveOldest() && selection.candidates.length > 1) {
+      const candidates = selection.candidates.slice(1);
+      return buildHistoryPage(
+        sessionID,
+        secret,
+        { ...selection, candidates },
+        project,
+        standsAfterEarlierRow
+      );
+    }
   }
   return {
     kind: "history",

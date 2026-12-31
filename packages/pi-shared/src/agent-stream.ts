@@ -1986,11 +1986,12 @@ export class AgentStreamPublisher {
   #replay(
     sessionID: string,
     history: AttachedHistory | undefined,
-    after?: number
+    after?: number,
+    without?: RingEntry
   ): AgentStreamReplay {
-    const ordered = [...this.#history.values()].sort(
-      history === undefined ? (left, right) => left.at - right.at : compareHistory
-    );
+    const ordered = [...this.#history.values()]
+      .filter((entry) => entry !== without)
+      .sort(history === undefined ? (left, right) => left.at - right.at : compareHistory);
     const tail: AgentStreamFrame[] = [];
     const clear = this.#cleared === undefined ? 0 : jsonBytes(this.#cleared) + 1;
     if (this.#turn !== undefined) tail.push(this.#turn);
@@ -2040,10 +2041,17 @@ export class AgentStreamPublisher {
       }
       frames.push(plain);
     }
-    if (cut && first !== undefined && second !== undefined && this.#following.has(first.key)) {
-      frames.pop();
-      if (described.at(-1)?.at === frames.length) described.pop();
-      first = second;
+    if (cut && first !== undefined && this.#following.has(first.key)) {
+      if (second === undefined) {
+        const rest = this.#replay(sessionID, history, after, first);
+        if (rest.frames.some(({ kind }) => kind === "message" || kind === "tool-result")) {
+          return rest;
+        }
+      } else {
+        frames.pop();
+        if (described.at(-1)?.at === frames.length) described.pop();
+        first = second;
+      }
     }
     for (const { at, frame, grow } of described) {
       if (used + grow > AGENT_STREAM_LIMITS.historyBytes) continue;

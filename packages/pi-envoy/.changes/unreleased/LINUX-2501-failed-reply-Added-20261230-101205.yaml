@@ -8,6 +8,8 @@ body: |-
   wrote in between, and a page of earlier turns does not bring it back; only an attempt that fails
   too shows a notice of its own. A reply whose retry was cancelled before it ran keeps its notice,
   also after a later message or skill. A person's stop and a silent abort show no notice.
+  When a reply and its notice are together larger than the 512 KB that one answer holds, a reload or
+  a page of earlier turns shows the reply without the notice.
 time: 2026-12-30T10:12:05Z
 custom:
   Issue: LINUX-2501

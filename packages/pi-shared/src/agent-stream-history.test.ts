@@ -1238,6 +1238,62 @@ const failureNotice = (timestamp: number): AgentStreamEvent => ({
   timestamp,
 });
 
+const LONG_ERROR = "e".repeat(12_000);
+
+for (const restarted of [false, true]) {
+  test.each([
+    ["on the first screen", LONG_ERROR, 0, 0, [["a1", "a2"]]],
+    ["on an earlier page", LONG_ERROR, 32, 0, [["a1", "a2"]]],
+    [
+      "that a first screen full of model names has no room for",
+      "502 Bad Gateway",
+      0,
+      100,
+      [["e:failed:2"], ["a1", "a2"]],
+    ],
+  ] as const)(
+    `a failed reply too large to share one answer with its notice takes no extra press %s (after a restart: ${restarted})`,
+    async (_name, error, later, models, expected) => {
+      const parts = Array.from({ length: 32 }, () => ({
+        text: "x".repeat(partChars),
+        type: "text" as const,
+      }));
+      const reply = {
+        ...assistant(2, ""),
+        content: [...parts, { text: "x".repeat(8_800), type: "text" as const }],
+      };
+      const rows: (AssistantMessage | AgentStreamEvent)[] = [
+        assistant(1, "earlier"),
+        reply,
+        { ...failureNotice(2), content: error },
+        ...Array.from({ length: later }, (_, index) => assistant(index + 3, "x".repeat(partChars))),
+      ];
+      const stream = publisher();
+      stream.attachHistory(SESSION, { read: () => materializedHistory(rows) });
+      stream.noteViewer();
+      if (restarted) stream.restore(rows);
+      else for (const row of rows) stream.record(SUBJECT, row, false);
+      if (models > 0) {
+        stream.setSettings(SUBJECT, {
+          models: Array.from({ length: models }, (_, index) => `custom/model-number-${index}`),
+          reported: true,
+          thinking: null,
+        });
+      }
+      const replay = stream.replay(SESSION);
+      const answers = [ids(replay.frames)];
+      let cursor = replay.earlier;
+      while (typeof cursor === "string") {
+        const page = await older(stream, cursor);
+        answers.push(ids(page.frames));
+        cursor = page.earlier;
+      }
+      if (later > 0) expect(answers.shift()).toHaveLength(later);
+      expect(answers).toEqual(expected.map((answer) => [...answer]));
+    }
+  );
+}
+
 for (const [limit, later, lastFailure, words] of [
   ["the byte limit", 60, 60, 16_000],
   ["the row limit", historyMessages * 2 + 20, 40, 4],
