@@ -15,7 +15,7 @@ dispatch_export_open() {
     }
   done
   umask 077
-  base="${DISPATCH_URL%/}/api/v1"
+  base="${DISPATCH_URL%/}/api"
   workdir="$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXX")"
   trap 'rm -rf "$workdir"' EXIT
   printf 'Authorization: Bearer %s\n' "$(tr -d '\r\n' <"$DISPATCH_TOKEN_FILE")" >"$workdir/auth"
@@ -25,7 +25,7 @@ get() {
   local _get_status
   _get_status="$(curl --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
     --retry-connrefused --max-time 120 \
-    -H "@$workdir/auth" -D "$workdir/headers" -o "$workdir/body" -w '%{http_code}' "${base}$1")"
+    -H "@$workdir/auth" -D "$workdir/headers" -o "$workdir/body" -w '%{http_code}' "$base/${2:-v1}$1")"
   case "$_get_status" in
     2??)
       if attachment "$workdir/headers"; then
@@ -99,7 +99,7 @@ markdown() {
   local _markdown_path _markdown_body
   rm -f "$3"
   _markdown_path="/artifacts/$(uri "$(jq -r .spec_artifact "$workdir/issues/$1.json")")/versions/$2"
-  _markdown_body="$(get "$_markdown_path")" || return
+  _markdown_body="$(get "$_markdown_path" v2)" || return
   jq -je '.markdown | strings' <<<"$_markdown_body" >"$3" || {
     rm -f "$3"
     printf 'GET %s answered no markdown\n' "$_markdown_path" >&2

@@ -427,35 +427,35 @@ stop_server() {
 upload_code() {
   local key=$1 payload=$2 answer=$3 code
   if ((repair)); then
-    repair_http POST "/api/v1/issues/$key/artifacts" "$payload" "$answer"
+    repair_http POST "/api/v2/issues/$key/artifacts" "$payload" "$answer"
     return
   fi
   code="$(curl -sS -o "$answer" -w '%{http_code}' --max-time 600 -X POST \
     -H "X-Dispatch-User: $person" -H 'Content-Type: application/json' \
-    --data-binary "@$payload" "$url/api/v1/issues/$key/artifacts")" || code=000
+    --data-binary "@$payload" "$url/api/v2/issues/$key/artifacts")" || code=000
   printf '%s' "$code"
 }
 
 post_document() {
   local payload=$1 answer=$2 code
   code="$(upload_code "$issue" "$payload" "$answer")"
-  [[ "$code" == 2?? ]] || fail "POST /api/v1/issues/$issue/artifacts answered $code: $(cat "$answer" 2>/dev/null)"
+  [[ "$code" == 2?? ]] || fail "POST /api/v2/issues/$issue/artifacts answered $code: $(cat "$answer" 2>/dev/null)"
 }
 
 document_token() {
   local token code evidence
   if ((repair)); then
     evidence="$(mktemp -d "$scratch/repair-evidence/token-$server_side.XXXXXX")"
-    code="$(repair_http GET "/api/v1/issues/$issue/artifacts/$document_slug/text" '' "$evidence/body")"
+    code="$(repair_http GET "/api/v2/issues/$issue/artifacts?slug=$document_slug&include=text" '' "$evidence/body")"
     [[ "$code" == 2?? ]] || fail "the fresh token read answered $code"
-    jq -e 'type == "object" and (.markdown | type == "string") and (.token | type == "string" and length > 0)' \
+    jq -e '.items | length == 1 and (.[0] | (.markdown | type == "string") and (.token | type == "string" and length > 0))' \
       "$evidence/body" >/dev/null || fail "the fresh token read held no markdown/token"
-    jq -r '.token' "$evidence/body"
+    jq -r '.items[0].token' "$evidence/body"
     return
   fi
   token="$(curl -fsS --max-time 60 -H "X-Dispatch-User: $person" \
-    "$url/api/v1/issues/$issue/artifacts/$document_slug/text" | jq -r '.token // empty')"
-  [[ -n "$token" ]] || fail "GET /api/v1/issues/$issue/artifacts/$document_slug/text answered no token"
+    "$url/api/v2/issues/$issue/artifacts?slug=$document_slug&include=text" | jq -r '.items[0].token // empty')"
+  [[ -n "$token" ]] || fail "GET /api/v2/issues/$issue/artifacts?slug=$document_slug&include=text answered no token"
   printf '%s' "$token"
 }
 
@@ -668,12 +668,12 @@ day_post() {
   local base=$1 where=$2 key=$3 code number
   code="$(upload_code "$key" "$base.json" "$base.answer" 2>"$base.err")"
   if [[ "$code" != 2?? ]]; then
-    day_failed "$base" "$where" "POST /api/v1/issues/$key/artifacts failed" "$code" "$base.answer"
+    day_failed "$base" "$where" "POST /api/v2/issues/$key/artifacts failed" "$code" "$base.answer"
     return 0
   fi
   number="$(jq -r '.version.number // empty' "$base.answer" 2>/dev/null)" || number=''
   if ! [[ "$number" =~ ^[0-9]+$ ]]; then
-    day_failed "$base" "$where" "POST /api/v1/issues/$key/artifacts answered no version number" "$code" "$base.answer"
+    day_failed "$base" "$where" "POST /api/v2/issues/$key/artifacts answered no version number" "$code" "$base.answer"
     return 0
   fi
   printf 'written\t%s\n' "$where" >"$base.result"
@@ -699,23 +699,24 @@ day_settle() {
 }
 
 day_version() {
-  local sequence=$1 base="$day_dir/$1" key slug name where code paragraph
+  local sequence=$1 base="$day_dir/$1" key slug name where code paragraph path
   IFS=$'\t' read -r _ key slug name <<<"$2"
   where="$key/$slug"
+  path="/api/v2/issues/$key/artifacts?slug=$slug&include=text"
   code="$(curl -sS -o "$base.text" -w '%{http_code}' --max-time 60 -H "X-Dispatch-User: $person" \
-    "$url/api/v1/issues/$key/artifacts/$slug/text" 2>"$base.err")" || code=000
+    "$url$path" 2>"$base.err")" || code=000
   if [[ "$code" != 2?? ]]; then
-    day_failed "$base" "$where" "GET /api/v1/issues/$key/artifacts/$slug/text failed" "$code" "$base.text"
+    day_failed "$base" "$where" "GET $path failed" "$code" "$base.text"
     return 0
   fi
-  if ! jq -e '(.token | type) == "string" and (.token | length) > 0 and (.markdown | type) == "string"' \
+  if ! jq -e '.items[0] | (.token | type) == "string" and (.token | length) > 0 and (.markdown | type) == "string"' \
     "$base.text" >/dev/null 2>&1; then
-    day_failed "$base" "$where" "GET /api/v1/issues/$key/artifacts/$slug/text answered no token" "$code" "$base.text"
+    day_failed "$base" "$where" "GET $path answered no token" "$code" "$base.text"
     return 0
   fi
   printf -v paragraph '\n\nA paragraph that cites nothing, written by the day of versions as its version %d.\n' "$sequence"
   if ! jq --argjson name "$name" --arg paragraph "$paragraph" \
-    '{name: $name, content: (.markdown + $paragraph), precondition: {document: .token}}' \
+    '.items[0] | {name: $name, content: (.markdown + $paragraph), precondition: {document: .token}}' \
     "$base.text" >"$base.json" 2>"$base.err"; then
     day_failed "$base" "$where" "jq made no version of the text's answer" - "$base.err"
     return 0
@@ -855,8 +856,8 @@ repair_sql_controls() {
 repair_http_controls() {
   local dir="$scratch/repair-evidence/http-$server_side" code empty_project="EXR${server_side^^}"
   mkdir -p "$dir"
-  code="$(repair_http GET "/api/v1/issues/$issue/artifacts" '' "$dir/success.body")"
-  [[ "$code" == 200 ]] && jq -e 'type == "array" and length > 0' "$dir/success.body" >/dev/null ||
+  code="$(repair_http GET "/api/v2/issues/$issue/artifacts" '' "$dir/success.body")"
+  [[ "$code" == 200 ]] && jq -e '.items | type == "array" and length > 0' "$dir/success.body" >/dev/null ||
     fail "the real successful HTTP control was not a nonempty artifact list"
   jq -n --arg key "$empty_project" --arg name "Excerpt repair empty-result control $server_side" \
     '{key: $key, name: $name}' >"$dir/empty-project.json"
@@ -868,10 +869,10 @@ repair_http_controls() {
     fail "the empty-result fixture is not a real project"
   [[ "$(sql "select count(*) from artifacts where project_key = '$empty_project'")" == 0 ]] ||
     fail "the empty-result fixture already holds an artifact"
-  code="$(repair_http GET "/api/v1/projects/$empty_project/artifacts" '' "$dir/empty.body")"
-  [[ "$code" == 200 ]] && jq -e 'type == "array" and length == 0' "$dir/empty.body" >/dev/null ||
+  code="$(repair_http GET "/api/v2/projects/$empty_project/artifacts" '' "$dir/empty.body")"
+  [[ "$code" == 200 ]] && jq -e '.items | type == "array" and length == 0' "$dir/empty.body" >/dev/null ||
     fail "the real empty HTTP control was not a 200 empty artifact list"
-  code="$(repair_http GET "/api/v1/issues/$issue/artifacts/excerpt-repair-does-not-exist/text" '' "$dir/refused.body")"
+  code="$(repair_http GET "/api/v2/artifacts/00000000-0000-4000-8000-000000000000?include=text" '' "$dir/refused.body")"
   [[ "$code" == 404 && "$(cat "$dir/refused.body.evidence/status")" == 22 ]] &&
     jq -e 'type == "object" and (.code | type == "string")' "$dir/refused.body" >/dev/null ||
     fail "the real refused HTTP control was not a captured curl failure/404"
