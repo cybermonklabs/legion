@@ -161,6 +161,16 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+postgres_server(
+    name = "server_daemon_kept_property",
+    args = [
+        "-c",
+        "max_wal_size=1GB",
+    ],
+    medium_shm_mib = 1536,
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
 cc_binary(
     name = "libfixed_clock.so",
     srcs = ["fixed_clock.c"],

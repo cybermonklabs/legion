@@ -186,7 +186,7 @@ def daemon_test_parts(daemon_test_env):
         env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
         services = [
             "nats_jetstream",
-            "postgres",
+            "postgres_daemon_kept_property",
         ],
         shared = True,
         tags = [

@@ -32,6 +32,15 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_daemon_kept_property": struct(
+        label = "//bazel/postgres:server_daemon_kept_property",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_daemon_kept_property",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_daemon_kept_property",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_daemon_kept_property",
+        },
+        data = [],
+    ),
     "postgres17": struct(
         label = "//bazel/postgres:server17",
         env = {
