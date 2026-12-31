@@ -1,0 +1,3 @@
+kind: Fixed
+body: Dispatch no longer logs an error for an upload that meets a closed issue after its request key lapsed. The answer stays 409 `ISSUE_CLOSED`. (INFRA-7486)
+time: 2026-12-31T05:00:00Z
