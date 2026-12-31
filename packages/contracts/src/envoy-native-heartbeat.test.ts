@@ -198,6 +198,7 @@ test("mail encoders refuse faults and fields of the other state", () => {
     { mailbox_id: "m", at_host: new Map([["ses_a", 0n]]) },
     { mailbox_id: "m", at_host: new Map([["ses_a", 9007199254740992n]]) },
     { mailbox_id: "m", at_host: new Map([["bad.session", 1n]]) },
+    { mailbox_id: "m", at_host: new Map([["ses_\ud800", 1n]]) },
   ]) {
     expect(() =>
       encodeHeartbeatRequest({ ...request, mail: mail as HeartbeatMailRequest } as never)
