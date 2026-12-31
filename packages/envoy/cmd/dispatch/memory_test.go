@@ -465,7 +465,7 @@ type writeGrowthShape struct {
 
 // TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold runs in a Bazel part of at most four leaves, one for each
 // processor of CI's runner. A fifth leaf would wait for a free slot while the others run, and the 60-second case cap
-// counts that wait: it counts each moment in which the test's own body, one of its leaves or its cleanup runs.
+// counts that wait.
 func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	requireWritesCannotGrowADocument(t, []writeGrowthShape{
