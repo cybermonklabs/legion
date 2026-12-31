@@ -345,7 +345,7 @@ func (source *taskSourceApproval) approvedRequirements(ctx context.Context, q st
 	if err != nil {
 		return nil, err
 	}
-	_, blocks, err := docs.VersionBlocks(stored)
+	_, blocks, err := docs.VersionBlocks(document.artifact, stored)
 	if err != nil {
 		return nil, err
 	}
