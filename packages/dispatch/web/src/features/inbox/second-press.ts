@@ -9,16 +9,19 @@ const SAME_SPOT_PX = 24;
 
 type Act =
   | { readonly ctrl: boolean; readonly key: string }
-  | { readonly x: number; readonly y: number };
+  | { readonly touch: boolean; readonly x: number; readonly y: number };
 
 interface Presses {
   latest?: Act;
-  sent?: { readonly askId: string; readonly by: Act; at: number } | undefined;
+  sent?: { readonly askId: string | undefined; readonly by: Act; at: number } | undefined;
 }
 
 const pressesOf = new WeakMap<QueryClient, Presses>();
 
+const isTouch = (act: Act | undefined): boolean => act !== undefined && "x" in act && act.touch;
+
 function isSameAct(first: Act, second: Act): boolean {
+  if (isTouch(first) && isTouch(second)) return true;
   if ("key" in first) {
     return "key" in second && first.key === second.key && first.ctrl === second.ctrl;
   }
@@ -36,8 +39,8 @@ function pressesIn(queryClient: QueryClient): Presses {
   };
   window.addEventListener(
     "pointerdown",
-    ({ clientX, clientY, isPrimary }) => {
-      if (isPrimary) note({ x: clientX, y: clientY });
+    ({ clientX, clientY, isPrimary, pointerType }) => {
+      if (isPrimary) note({ touch: pointerType === "touch", x: clientX, y: clientY });
     },
     true
   );
@@ -57,6 +60,7 @@ function pressesIn(queryClient: QueryClient): Presses {
 }
 
 export interface AskSubmitGuard extends SubmitGuard {
+  cancelled: () => void;
   press: (fn: () => void) => void;
 }
 
@@ -66,18 +70,24 @@ export function useAskSubmitGuard(askId: string): AskSubmitGuard {
   const came = useRef(0);
   const press = useMemo(() => {
     const presses = pressesIn(queryClient);
+    const pressedFor = (sentId: string | undefined): void => {
+      const by = presses.latest;
+      presses.sent = by === undefined ? undefined : { askId: sentId, at: performance.now(), by };
+    };
     return {
+      cancelled: () => pressedFor(undefined),
       isSecond: () => {
-        const { sent } = presses;
+        const { latest, sent } = presses;
+        const now = performance.now();
+        if (isTouch(latest) && now - came.current < SECOND_PRESS_MS) return true;
         if (sent === undefined || sent.askId === askId) return false;
-        return performance.now() - Math.max(sent.at, came.current) < SECOND_PRESS_MS;
+        return now - Math.max(sent.at, came.current) < SECOND_PRESS_MS;
       },
       restart: () => {
         if (presses.sent?.askId === askId) presses.sent.at = performance.now();
       },
       send: (fn: () => void) => {
-        const by = presses.latest;
-        presses.sent = by === undefined ? undefined : { askId, at: performance.now(), by };
+        pressedFor(askId);
         fn();
       },
     };
@@ -89,6 +99,7 @@ export function useAskSubmitGuard(askId: string): AskSubmitGuard {
   return useMemo(() => {
     const guard = (fn: () => void) => !press.isSecond() && submitGuard.guard(() => press.send(fn));
     return {
+      cancelled: press.cancelled,
       guard,
       held: submitGuard.held,
       release: () => {

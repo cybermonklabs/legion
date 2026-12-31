@@ -1,0 +1,5 @@
+kind: Fixed
+body: On a phone, the second of two quick taps in the Inbox no longer approves or answers anything, wherever the finger lands, also when the first tap only opened the item. A double click on Cancel no longer posts the reason typed for a request for changes as a reply.
+time: 2026-12-31T12:34:05Z
+custom:
+  Issue: INFRA-6758

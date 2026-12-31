@@ -42,6 +42,9 @@ function Card({ askId, landing, sent }: Outbox & { askId: string }): ReactNode {
       <button onClick={() => submitGuard.press(send)} type="button">
         Retry kept {askId}
       </button>
+      <button onClick={submitGuard.cancelled} type="button">
+        Cancel {askId}
+      </button>
     </>
   );
 }
@@ -60,6 +63,11 @@ const pressKeys = (keys: string) => userOnFakeClock().keyboard(keys);
 async function press(name: string, coords = SPOT): Promise<void> {
   const target = screen.getByRole("button", { name });
   await userOnFakeClock().pointer([{ coords, keys: "[MouseLeft]", target }]);
+}
+
+async function tap(name: string, coords = SPOT): Promise<void> {
+  const target = screen.getByRole("button", { name });
+  await userOnFakeClock().pointer([{ coords, keys: "[TouchA]", target }]);
 }
 
 beforeEach(() => {
@@ -247,4 +255,48 @@ test("another key between the two lets the next question be sent at once", async
   screen.getByRole("button", { name: "Answer second" }).focus();
   await pressKeys("{Enter}");
   expect(sent).toEqual(["first", "second"]);
+});
+
+test("a second tap sends nothing on the next item, wherever the finger lands", async () => {
+  const { sent, show } = onePlace();
+  await tick(1_100);
+  await tap("Answer first");
+  show("second");
+  await tick(300);
+  await tap("Answer second", { clientX: 340, clientY: 260 });
+  expect(sent).toEqual(["first"]);
+
+  await tick(710);
+  await tap("Answer second", { clientX: 340, clientY: 260 });
+  expect(sent).toEqual(["first", "second"]);
+});
+
+test("a tap sends nothing in the first second after an item came, a click does", async () => {
+  const { sent, show } = onePlace();
+  await tick(450);
+  await tap("Answer first");
+  expect(sent).toEqual([]);
+  await press("Answer first");
+  expect(sent).toEqual(["first"]);
+
+  show("second");
+  await tick(1_010);
+  await tap("Answer second");
+  expect(sent).toEqual(["first", "second"]);
+});
+
+test("the second press on Cancel sends nothing on its own card, one elsewhere does", async () => {
+  const { landing, sent } = onePlace();
+  await press("Cancel first");
+  await tick(300);
+  await press("Answer first");
+  expect(sent).toEqual([]);
+  await press("Answer first", { clientX: 400, clientY: 200 });
+  expect(sent).toEqual(["first"]);
+
+  act(() => landing.get("first")?.());
+  await press("Cancel first");
+  await tick(1_010);
+  await press("Answer first");
+  expect(sent).toEqual(["first", "first"]);
 });

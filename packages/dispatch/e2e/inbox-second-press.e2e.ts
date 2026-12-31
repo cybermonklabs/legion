@@ -10,7 +10,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { inboxList, inboxPane, selectRow } from "./inbox-pane";
+import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { asSession, openThread, seedAskThread } from "./inbox-threads";
 import { expect, test } from "./test";
 
@@ -78,10 +78,11 @@ async function centreOf(control: Locator): Promise<Spot> {
 async function pressTwice(
   page: Page,
   press: (page: Page, spot: Spot) => Promise<void>,
-  spot: Spot,
-  next: Locator
+  first: Spot,
+  next: Locator,
+  spot = first
 ): Promise<() => Promise<void>> {
-  await press(page, spot);
+  await press(page, first);
   await next.waitFor({ state: "visible" });
   const nextControl = await next.elementHandle();
   if (nextControl === null) throw new Error("the next item's control is not drawn");
@@ -189,6 +190,92 @@ test("the second press on Approve never approves the next request", async ({ pag
   await expect(approve(next)).not.toHaveAttribute("aria-disabled", "true");
   await pressAgain();
   await expect.poll(() => stateOf(next)).toBe("answered");
+});
+
+const approveOf = (page: Page, askId: string) =>
+  page.locator(`[data-ask-card="${askId}"]`).getByRole("button", { exact: true, name: "Approve" });
+
+async function onAPhone(page: Page): Promise<void> {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
+}
+
+// SLOW(>=2s): seeds two documents, approves one, and waits out the hold on the other.
+// If this test fails because it is brittle, delete it.
+test("on a phone, a second tap 30 px beside the first on Approve never approves the next request", async ({
+  page,
+}) => {
+  await onAPhone(page);
+  const asked = [await approval("Ledger"), await approval("Mirror")];
+  await page.goto("/");
+  const [first, next] = await inListOrder(page.locator("body"), asked);
+  await selectRow(page, first);
+  await expect(approveOf(page, first)).not.toHaveAttribute("aria-disabled", "true");
+  await page.waitForTimeout(AFTER_THE_HOLD_MS);
+  const { x, y, height, width } = await boxOf(approveOf(page, first));
+  expect(width).toBeGreaterThan(40);
+  const left = { x: x + 5, y: y + height / 2 };
+  const pressAgain = await pressTwice(page, POINTERS.tap, left, approveOf(page, next), {
+    x: left.x + 30,
+    y: left.y,
+  });
+  await expectOnlyTheFirst(page, first, next);
+
+  await pressAgain();
+  await expect.poll(() => stateOf(next)).toBe("answered");
+});
+
+// SLOW(>=2s): seeds a document, opens its request by touch, and waits out the hold.
+// If this test fails because it is brittle, delete it.
+test("on a phone, the second of two taps on a row never approves the request it opens", async ({
+  page,
+}) => {
+  await onAPhone(page);
+  const asked = await approval("Ledger");
+  await page.goto("/");
+  await selectRow(page, asked);
+  const spot = await centreOf(approveOf(page, asked));
+  await backToList(page);
+  const row = inboxRow(page, asked);
+  const { y } = await boxOf(row);
+  await page.addStyleTag({
+    content: `[data-inbox-row="${asked}"] { margin-top: ${Math.max(0, spot.y - y - 20)}px; }`,
+  });
+  const pressAgain = await pressTwice(page, POINTERS.tap, spot, approveOf(page, asked));
+  await page.waitForTimeout(AFTER_THE_HOLD_MS);
+  expect(await stateOf(asked)).toBe("open");
+
+  await pressAgain();
+  await expect.poll(() => stateOf(asked)).toBe("answered");
+});
+
+// SLOW(>=2s): seeds a document, types a reason and cancels it, and waits out the hold.
+// If this test fails because it is brittle, delete it.
+test("the second click on Cancel never posts the reason for changes as a reply", async ({
+  page,
+}) => {
+  const reason = "The rollback step is missing.";
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
+  const asked = await approval("Ledger");
+  await page.goto("/");
+  await selectRow(page, asked);
+  const card = inboxPane(page).locator(`[data-ask-card="${asked}"]`);
+  await expect(approveOf(page, asked)).not.toHaveAttribute("aria-disabled", "true");
+  await card.getByRole("button", { exact: true, name: "Request changes" }).click();
+  await card.getByRole("textbox", { name: "Reason (required)" }).fill(reason);
+  const { height, width, x, y } = await boxOf(
+    card.getByRole("button", { exact: true, name: "Cancel" })
+  );
+  const reply = card.getByRole("button", { exact: true, name: "Reply" });
+  const posted = async () => ((await getAsk(asked)).replies ?? []).length;
+  const spot = { x: x + width / 4, y: y + height / 2 };
+  const pressAgain = await pressTwice(page, POINTERS.click, spot, reply);
+  await page.waitForTimeout(AFTER_THE_HOLD_MS);
+  expect(await posted()).toBe(0);
+
+  await pressAgain();
+  await expect.poll(posted).toBe(1);
 });
 
 // SLOW(>=2s): seeds a question and an answered one, answers the first, and waits out the hold.
