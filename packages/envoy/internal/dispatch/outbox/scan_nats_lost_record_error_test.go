@@ -3,7 +3,6 @@ package outbox
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -46,9 +45,9 @@ type recordPastItsTimeout struct {
 	statementTracer
 }
 
-func (r *recordPastItsTimeout) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	ctx = r.statementTracer.TraceBatchStart(ctx, conn, data)
-	if !slices.ContainsFunc(data.Batch.QueuedQueries, func(query *pgx.QueuedQuery) bool { return strings.Contains(query.SQL, batchRecord) }) {
+func (r *recordPastItsTimeout) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	ctx = r.statementTracer.TraceQueryStart(ctx, conn, data)
+	if !strings.Contains(data.SQL, batchRecord) {
 		return ctx
 	}
 	ended, cancel := context.WithDeadline(ctx, time.Time{})

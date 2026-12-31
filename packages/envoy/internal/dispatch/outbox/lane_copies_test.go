@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -268,33 +267,23 @@ func TestACopyThatTheSessionFormPlacesGoesAloneBetweenItsLanesBatches(t *testing
 			if alone := scene.singlesOn(laneMark{}, tc.subject); !slices.Equal(alone, wantAlone) {
 				t.Errorf("the copies of events %v went alone on %s, want %v", alone, tc.subject, wantAlone)
 			}
-			const onTheAgentSubject, withNoRow = "a copy that stays on the agent subject", "an event with no row for the session"
-			warned := map[string][]string{}
+			var warned []string
 			for _, record := range logged.Records() {
-				attrs := map[string]string{}
 				record.Attrs(func(attr slog.Attr) bool {
-					attrs[attr.Key] = attr.Value.String()
+					if record.Level == slog.LevelWarn && attr.Key == "event_id" {
+						warned = append(warned, attr.Value.String())
+					}
 					return true
 				})
-				event, named := attrs["event_id"]
-				if record.Level != slog.LevelWarn || !named {
-					continue
-				}
-				kind := withNoRow
-				if _, copied := attrs["subject"]; copied {
-					kind = onTheAgentSubject
-				}
-				warned[kind] = append(warned[kind], event)
 			}
-			wantWarned := map[string][]string{}
+			var wantWarned []string
 			if !tc.onForm {
 				for _, event := range written {
-					wantWarned[onTheAgentSubject] = append(wantWarned[onTheAgentSubject], events.EnvelopeEventID(event.ID))
-					wantWarned[withNoRow] = append(wantWarned[withNoRow], strconv.FormatInt(event.ID, 10))
+					wantWarned = append(wantWarned, events.EnvelopeEventID(event.ID))
 				}
 			}
-			if !reflect.DeepEqual(warned, wantWarned) {
-				t.Errorf("the warnings name the events %v, want %v", warned, wantWarned)
+			if !slices.Equal(warned, wantWarned) {
+				t.Errorf("warnings name the events %v, want %v", warned, wantWarned)
 			}
 		})
 	}

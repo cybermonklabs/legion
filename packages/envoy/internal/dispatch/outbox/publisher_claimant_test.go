@@ -535,7 +535,6 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 				claimIssue(t, database, "T-1", *tc.claim)
 			}
 			event, slug := tc.arrange(t, database)
-			written := event
 			event.ID = 100
 			event.CreatedAt = fixtureTime
 			event.Notify = tc.forceNotify || events.NewBroker().Notify(event)
@@ -568,7 +567,6 @@ func TestClaimantRouteReachesTheSessionHoldingTheIssue(t *testing.T) {
 			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("topics = %#v, want %#v", got, tc.want)
 			}
-			requireRecordedAsLookedUp(t, database, written, tc.want)
 		})
 	}
 }

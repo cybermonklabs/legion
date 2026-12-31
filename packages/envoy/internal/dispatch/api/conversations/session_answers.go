@@ -35,8 +35,6 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 	"as one Dispatch holds nothing for; the deployment's shared token and a " +
 	"service-account token name no person and are not judged so."
 
-const sessionAnswersCursorRecovery = "the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor"
-
 // refuseAnswersOfAnotherPerson holds a read of a session's answers to the person rule of a direct
 // conversation's read (RefuseNamedConversationSession): the answers carry the direct messages
 // written to the session, which a credential without the person scope reads only as a session of
@@ -130,37 +128,33 @@ func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	if !s.recordAnswersRead(w, r, session, hidden) {
 		return
 	}
-	needsCursor, listed := !atCut && !limited, !hidden && !since.After(now)
-	var viewer model.Viewer
-	if needsCursor || listed {
-		if viewer, err = s.ViewerAt(r.Context(), caller); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	var cursor string
-	items := []model.SessionAnswer{}
-	var horizon int64
-	var proven bool
-	if needsCursor {
-		if horizon, proven, err = s.SinceHorizon(r.Context(), core.ReferencesSinceWait); err != nil {
+	if !atCut && !limited {
+		horizon, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
+		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-	}
-	switch {
-	case proven:
-		position, read, err := sessionanswers.ListAsOf(r.Context(), s.Deps.Store.Pool, viewer, session, horizon, since, now.Add(-sessionAnswersOldest), commandOutcomes)
+		position, err := sessionanswers.PositionAt(r.Context(), s.Deps.Store.Pool, horizon)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		cursor = position.Cursor()
-		if listed {
-			items = read
+	}
+	items := []model.SessionAnswer{}
+	if !hidden && !since.After(now) {
+		viewer, err := s.ViewerAt(r.Context(), caller)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
 		}
-	case listed:
 		if items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
+			if errors.Is(err, sessionanswers.ErrPublicationAtCutUnknown) {
+				asof.LeaveOut(r.Context(), "/items", "/total")
+				core.WriteJSON(w, http.StatusOK, displaymodel.SessionAnswersResponse{SessionID: session, Since: since})
+				return
+			}
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -211,10 +205,6 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		}
 	}
 	after, err := sessionanswers.ParseCursor(values[0])
-	if errors.Is(err, sessionanswers.ErrCursorStale) {
-		core.WriteError(w, r, apicode.AnswersCursorStale, sessionAnswersCursorRecovery)
-		return
-	}
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidQuery, "after must be the cursor an answers read answered")
 		return
@@ -234,7 +224,7 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		core.WriteJSON(w, http.StatusOK, answer)
 		return
 	}
-	horizon, _, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
+	horizon, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -247,7 +237,8 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 	}
 	change, err := sessionanswers.Changes(r.Context(), s.Deps.Store.Pool, viewer, session, after, horizon, since, commandOutcomes)
 	if errors.Is(err, sessionanswers.ErrCursorStale) {
-		core.WriteError(w, r, apicode.AnswersCursorStale, sessionAnswersCursorRecovery)
+		core.WriteError(w, r, apicode.AnswersCursorStale,
+			"the cursor is stale or too far behind: read the whole list again, with no after, for a new cursor")
 		return
 	}
 	if err != nil {

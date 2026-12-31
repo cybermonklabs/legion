@@ -4,6 +4,7 @@ package conversations_test
 
 import (
 	"context"
+	crand "crypto/rand"
 	"testing"
 	"time"
 
@@ -24,7 +25,7 @@ func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 		`insert into projects (key, name, default_assignee) values ('CB', 'CB project', 'alice')`); err != nil {
 		t.Fatalf("create the project: %v", err)
 	}
-	slug := apitest.RandText(core.MaxNewArtifactKeyBytesForTest - len("CB/"))
+	slug := randText(core.MaxNewArtifactKeyBytesForTest - len("CB/"))
 	var artifactID, refKey string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (project_key, slug, name, kind, created_by)
@@ -93,7 +94,7 @@ func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T)
 	apitest.CreateReferenceAPIProject(t, handler, "CA")
 	issue := apitest.CreateSpecIssue(t, handler, "CA", "A paragraph of the spec.\n")
 
-	pastSession := apitest.RandText(3000)
+	pastSession := randText(3000)
 	author := model.Actor{Kind: "session", ID: pastSession}
 	commentID := "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f41"
 
@@ -185,4 +186,16 @@ func requireNoAddressPastTheBound(t *testing.T, database *store.Store) {
 	if longTuples != 0 {
 		t.Errorf("the store holds %d tuple(s) with an end past the %d-byte bound, want none", longTuples, graphstore.MaxAddressBytes)
 	}
+}
+
+func randText(n int) string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, n)
+	if _, err := crand.Read(b); err != nil {
+		panic(err)
+	}
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return string(b)
 }

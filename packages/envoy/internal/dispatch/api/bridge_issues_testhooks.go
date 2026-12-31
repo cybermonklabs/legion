@@ -147,4 +147,6 @@ var ServerShapeComponentsReasonsForTest = func(apiMoveServer *server, arg0 *apiM
 	(&apiissues.Server{Server: apiMoveServer.Server}).ShapeComponentsReasons(arg0, arg1)
 }
 
+var ServerSinceHorizonForTest = (*server).SinceHorizon
+
 var ServerWriteIssueForTest = (*server).WriteIssue

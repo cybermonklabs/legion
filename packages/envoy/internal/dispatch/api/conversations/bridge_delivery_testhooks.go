@@ -25,6 +25,8 @@ func NewPreparedDeliveryForTest(resolved resolvedDelivery) *PreparedDelivery {
 	return &PreparedDelivery{resolvedDelivery: resolved}
 }
 
+const PossiblySentSupersededTextForTest = possiblySentSupersededText
+
 func PreparedDeliveryDeadlineForTest(v *PreparedDelivery) *func() time.Time { return &v.deadline }
 
 type PreparedDeliveryForTest = PreparedDelivery
@@ -42,3 +44,7 @@ var RunDeliveryResumeOnForTest = runDeliveryResumeOn
 func UndeliverableAttemptCauseForTest(v *UndeliverableAttempt) string { return v.cause }
 
 const UndeliverableDocumentGoneForTest = undeliverableDocumentGone
+
+const UndeliverableMentionGoneForTest = undeliverableMentionGone
+
+const UntriedSupersededTextForTest = untriedSupersededText

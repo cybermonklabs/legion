@@ -1929,7 +1929,7 @@ func (s *Server) writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64) {
 	ctx := r.Context()
-	horizon, _, err := s.SinceHorizon(ctx, changedAfterSinceWait)
+	horizon, err := s.SinceHorizon(ctx, changedAfterSinceWait)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

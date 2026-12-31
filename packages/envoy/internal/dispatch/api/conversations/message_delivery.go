@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/roleholder"
@@ -101,9 +99,9 @@ func (s *Server) commitMessageRetryIntent(
 	ctx context.Context, tx pgx.Tx, message model.Message, pending PendingMessageDelivery, superseded *model.MessageDelivery,
 ) (model.MessageDelivery, retriedIntent, error) {
 	target := core.MessageTarget(message.Target)
-	postKind, reason := messageIntentPostKind(message), model.IntentReasonDirect
-	if postKind == model.IntentPostBroadcast {
-		reason = model.IntentReasonBroadcast
+	postKind, reason := model.IntentPostMessage, model.IntentReasonDirect
+	if message.BroadcastID != nil {
+		postKind, reason = model.IntentPostBroadcast, model.IntentReasonBroadcast
 	}
 	if superseded != nil {
 		if _, err := tx.Exec(ctx, `
@@ -224,6 +222,10 @@ func messageIntentNamesSession(ctx context.Context, q core.Queryer, message mode
 	if named, ok := strings.CutPrefix(target, "session:"); !ok || named != session {
 		return false, nil
 	}
+	kind := model.IntentPostMessage
+	if message.BroadcastID != nil {
+		kind = model.IntentPostBroadcast
+	}
 	var named bool
 	err := q.QueryRow(ctx, `
 		select exists (
@@ -231,15 +233,8 @@ func messageIntentNamesSession(ctx context.Context, q core.Queryer, message mode
 			where post_kind in ($1, 'comment') and post_id = $2 and target = $3
 			  and attempt = $4 and addressee = $5
 		)
-	`, messageIntentPostKind(message), message.ID, target, attempt, session).Scan(&named)
+	`, kind, message.ID, target, attempt, session).Scan(&named)
 	return named, err
-}
-
-func messageIntentPostKind(message model.Message) string {
-	if message.BroadcastID != nil {
-		return model.IntentPostBroadcast
-	}
-	return model.IntentPostMessage
 }
 
 func PendingIntentNamesSession(ctx context.Context, q core.Queryer, message model.Message, attempt model.MessageDelivery, number int, session string) (bool, error) {
@@ -537,7 +532,7 @@ func (s *Server) recordPendingMessageDelivery(
 		pending.resolved = resolved
 		if stranded.Delivery != resolved.Delivery {
 			stranded.MessageID, stranded.State = message.ID, "failed"
-			failure := sessionanswers.MessageReplacedError(untried)
+			failure := replacedInAnotherModeText(untried)
 			stranded.Error = &failure
 			if err := tx.QueryRow(ctx, `
 				update message_deliveries set state = 'failed', error = $3, claimed_at = now()
@@ -616,6 +611,18 @@ func finishPendingMessageDelivery(
 	}
 	pending.frame, pending.message = frame, message
 	return tx.Commit(ctx)
+}
+
+const (
+	untriedReplacedText      = "not sent: replaced by a retry in another mode"
+	possiblySentReplacedText = "superseded by a retry in another mode; it may already have been delivered"
+)
+
+func replacedInAnotherModeText(untried bool) string {
+	if untried {
+		return untriedReplacedText
+	}
+	return possiblySentReplacedText
 }
 
 func (s *Server) insertMessageDeliveryAttempt(
@@ -812,7 +819,6 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	pinnedKept := false
 	if kept.Takes(core.MessageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID) {
 		pinned, err := core.ScanMessageDelivery(tx.QueryRow(r.Context(), `
 			update message_deliveries set session_id = $3
@@ -825,7 +831,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		if err == nil {
-			attempt, pinnedKept = pinned, true
+			attempt = pinned
 		}
 	}
 	intentNamesActor, err := PendingIntentNamesSession(r.Context(), tx, message, attempt, input.Attempt, actor.ID)
@@ -852,7 +858,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	var response any
 	status := http.StatusOK
-	var events, receipts []model.Event
+	var events []model.Event
 	switch {
 	case attempt.ReplyID != nil:
 		if err := FollowUpBlockRefusal(followUp, input.InReplyToBlock, message.ID); err != nil {
@@ -927,45 +933,19 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		receipted := replyOwesReceipt(attempt.State, pinnedKept)
-		title := ""
-		if receipted {
-			if actor.Origin != nil && actor.ID == attempt.SessionID {
-				title = actor.Origin.SessionTitle
-			}
-			if title == "" && attempt.SessionID != "" {
-				titles, err := delivery.ResolveSessionTitles(r.Context(), tx, []string{attempt.SessionID})
-				if err != nil {
-					s.WriteHandlerError(w, r, err)
-					return
-				}
-				title = titles[attempt.SessionID]
-			}
-		}
-		events = append(events, answered)
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
 				update message_deliveries set reply_id = $3, state = 'sent', error = null
 				where message_id = $1 and attempt = $2
 			`, message.ID, input.Attempt, reply.ID)
-			if err := queueAnsweredDelivery(b, answeredDelivery{
+			return queueAnsweredDelivery(b, answeredDelivery{
 				session: attempt.SessionID, was: attempt.State,
-			}, actor, answered.CreatedAt, answered.ID); err != nil {
-				return err
-			}
-			if !receipted {
-				return nil
-			}
-			sent := attempt
-			sent.State, sent.Error = model.DeliveryStateSent, nil
-			receipt := messageDeliveryReceipt(message, replyReceiptActor(attempt.RequestedBy, message.Author), sent, title)
-			return s.queueReplyReceipt(b, receipt, messageIntentPostKind(message), message.ID, core.MessageTarget(message.Target), attempt.Attempt,
-				func(written model.Event) { receipts = append(receipts, written) })
+			}, actor, answered.CreatedAt, answered.ID)
 		}); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		response, status = core.ReplyRead{ShapedMessage: core.NewShapedMessage(reply, texttrees.Wanted(r))}, http.StatusCreated
+		response, events, status = core.ReplyRead{ShapedMessage: core.NewShapedMessage(reply, texttrees.Wanted(r))}, append(events, answered), http.StatusCreated
 	}
 	if input.CommandOutcome != nil && len(events) != 0 {
 		if _, err := tx.Exec(r.Context(), `
@@ -981,14 +961,10 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	s.Publish(r.Context(), events...)
-	s.PublishUnnamed(r.Context(), receipts...)
 	core.WriteJSON(w, status, response)
 }
 
 func ReplyInputRefusal(input MessageReplyInput, body bool) error {
-	if input.Error != nil && slices.Contains(sessionanswers.MessageReplacedErrors, *input.Error) {
-		return core.Errorf(apicode.InvalidMessage, "error holds the words Dispatch writes for an attempt that a Retry in another mode replaced; say in other words why this attempt failed")
-	}
 	if input.InReplyToBlock != nil && !body {
 		return core.Errorf(apicode.InvalidMessage, "in_reply_to_block names the block a reply's body answers; an error report has none")
 	}

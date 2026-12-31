@@ -151,9 +151,7 @@ func (s *Server) questionSources() refs.QuestionSources {
 	return refs.QuestionSources{Blocks: s.QuestionBlocksCache, Hooks: s.QuestionMapHooks}
 }
 
-// sinceHorizon is the event log's horizon for a read of the present, as Horizon.AwaitWithin
-// answers it within wait: proven where it is at or above every event committed before the call.
-func (s *Server) SinceHorizon(ctx context.Context, wait time.Duration) (int64, bool, error) {
+func (s *Server) SinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
 	asked := s.Clock().Now()
 	bound, cancel := s.Clock().WithTimeout(ctx, wait)
 	defer cancel()

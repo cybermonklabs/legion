@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -127,7 +126,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		return resolvedDelivery{}, nil, err
 	}
 	if stands {
-		failure := sessionanswers.MessageReplacedError(state.firstTried == nil)
+		failure := replacedInAnotherModeText(state.firstTried == nil)
 		return resolvedDelivery{}, &RelaySettle{
 			claim: state.claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: &failure, updateAttempt: true,
@@ -278,20 +277,20 @@ func (m *MessageRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 	return m.settled(row), err
 }
 
-func (m *MessageRelay) readRow(ctx context.Context, tx pgx.Tx, claim AttemptClaim) (string, *string, error) {
-	var state string
-	var failure *string
-	err := tx.QueryRow(ctx, `
-		select state, error from message_deliveries
+func (m *MessageRelay) readRow(ctx context.Context, tx pgx.Tx, claim AttemptClaim) (settledAttempt, bool, error) {
+	var mine bool
+	row, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
+		select `+core.MessageDeliveryColumns+`, claimed_at is not distinct from $3
+		from message_deliveries
 		where message_id = $1 and attempt = $2
-	`, m.Intent.PostID, claim.attempt).Scan(&state, &failure)
-	return state, failure, err
+	`, m.Intent.PostID, claim.attempt, claim.claimedAt), &mine)
+	return m.settled(row), mine, err
 }
 
 func (m *MessageRelay) settled(row model.MessageDelivery) settledAttempt {
 	return settledAttempt{
-		state: row.State, sessionID: row.SessionID, createdAt: row.CreatedAt,
-		receipt: messageDeliveryReceipt(m.Message, m.Actor, row, m.title), reached: true,
+		state: row.State, error: row.Error, replied: row.ReplyID != nil, sessionID: row.SessionID,
+		createdAt: row.CreatedAt, receipt: messageDeliveryReceipt(m.Message, m.Actor, row, m.title), reached: true,
 	}
 }
 

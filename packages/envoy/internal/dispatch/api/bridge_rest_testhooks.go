@@ -60,8 +60,6 @@ var DecodeDelegatedBodyForTest = decodeDelegatedBody
 
 const SignInCommitAgeForTest = signInCommitAge
 
-var DeleteUnlistedRecipientsForTest = deleteUnlistedRecipients
-
 var DeniedStepForTest = deniedStep
 
 var DispatchLinkForTest = dispatchLink

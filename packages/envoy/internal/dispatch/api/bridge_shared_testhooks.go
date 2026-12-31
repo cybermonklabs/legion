@@ -572,8 +572,6 @@ var ServerSettleRequestKeyForTest = (*server).settleRequestKey
 
 type KeySettlementForTest = keySettlement
 
-var ServerSinceHorizonForTest = (*server).SinceHorizon
-
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 
 func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.SocketAccess }

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -42,7 +41,7 @@ func TestAHeadingKeepThatWaitsBehindTheStepsRetirementIsNotFound(t *testing.T) {
 		t.Fatalf("begin the step's transaction: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-	if _, err := docs.RetireDocument(ctx, holder, events.NewBroker(), decisions, docs.DecisionStepActor,
+	if _, err := docs.RetireDocument(ctx, holder, decisions, docs.DecisionStepActor,
 		"The decisions step converted every section of the issue's decisions document."); err != nil {
 		t.Fatalf("retire the decisions document: %v", err)
 	}
