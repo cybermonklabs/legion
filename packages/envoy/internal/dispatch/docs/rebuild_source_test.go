@@ -674,7 +674,8 @@ func TestARebuildThatResolvesAClosedIssuesAskKeepsTheDocumentsComment(t *testing
 func requireRebuildResolvesAClosedIssuesAsk(t *testing.T, beforeRebuild func(*Service)) {
 	t.Helper()
 	const commentID, quote, body = "00000000-0000-4000-8000-000000000073", "Commented words", "Is this so?"
-	const seed = "Commented words stand here.\n\n:::ask{#closed-ask urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
+	const picture = "[![shelf](shelf.png)](https://shelves.example)"
+	const seed = "Commented words stand here.\n\n" + picture + "\n\n:::ask{#closed-ask urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "Commented words stand here.\n")
 	service, held, _ := newUnloadableService(t, database)
@@ -705,6 +706,9 @@ func requireRebuildResolvesAClosedIssuesAsk(t *testing.T, beforeRebuild func(*Se
 		t.Fatalf("the rebuilt document shows the withdrawn ask %q, want it resolved", state)
 	}
 	requireCommentKept(t, service, artifactID, commentID, quote, body)
+	if text, err := documentMarkdown(tree); err != nil || !strings.Contains(text, picture) {
+		t.Errorf("the rebuilt document reads %q (%v), want its picture with the link", text, err)
+	}
 }
 
 func TestARebuildKeepsTheEditThatDeletedAnOpenAsk(t *testing.T) {

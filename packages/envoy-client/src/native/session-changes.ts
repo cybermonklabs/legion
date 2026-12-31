@@ -16,6 +16,12 @@ interface ChangeQueue extends NewsQueue {
   readonly changes: ReadonlyMap<string, PendingChange>;
 }
 
+export interface NamedChanges {
+  readonly changes: ReadonlyMap<string, PendingChange>;
+  readonly named: ReadonlyMap<string, string>;
+  readonly leftOut: ReadonlyMap<string, PendingChange["before"]>;
+}
+
 export function chain({ before, topic, until, ...word }: PendingChange): PendingChange["before"] {
   return [...before, word];
 }
@@ -31,12 +37,14 @@ export const isPartOf = (word: PendingChange | undefined, id: string): boolean =
 
 export function joined(
   words: ReadonlyMap<string, PendingChange>,
-  newer: readonly TopicChange[]
+  newer: readonly TopicChange[],
+  leftOut: NamedChanges["leftOut"]
 ): Map<string, PendingChange> {
   const changes = new Map(words);
   for (const word of newer) {
     const previous = changes.get(word.topic);
-    const before = previous === undefined ? [] : chain(previous);
+    const left = (leftOut.get(word.topic) ?? []).filter(({ id }) => id !== word.id);
+    const before = previous === undefined ? left : chain(previous);
     if (before.some(({ id }) => id === word.id)) continue;
     changes.delete(word.topic);
     changes.set(word.topic, { ...word, ...waitOf(word, previous), before });
@@ -45,13 +53,15 @@ export function joined(
 }
 
 export function withWhole(
-  state: ChangeQueue,
+  state: ChangeQueue & NamedChanges,
   words: readonly TopicChange[]
-): ReadonlyMap<string, PendingChange> {
-  const changes = joined(new Map(), words);
+): NamedChanges {
+  const changes = joined(new Map(), words, state.leftOut);
+  const leftOut = new Map([...state.leftOut].filter(([topic]) => !changes.has(topic)));
   for (const [topic, word] of state.changes) {
     const listed = changes.get(topic);
-    if (listed === undefined || listed.id === word.id) changes.set(topic, word);
+    if (listed === undefined && state.named.get(topic) === word.id) leftOut.set(topic, chain(word));
+    else if (listed === undefined || listed.id === word.id) changes.set(topic, word);
     else if (isAnswerBeingSaved(state, word.id))
       changes.set(topic, {
         ...listed,
@@ -59,7 +69,12 @@ export function withWhole(
       });
     else changes.set(topic, { ...word, before: [...chain(listed), ...word.before] });
   }
-  return changes;
+  const named = new Map<string, string>();
+  for (const { topic } of words) {
+    const word = changes.get(topic);
+    if (word?.kind === "follow") named.set(topic, word.id);
+  }
+  return { changes, named, leftOut };
 }
 
 export function wordsOnceSaved(

@@ -22,35 +22,20 @@ type requestPart struct {
 	form   settingsForm
 }
 
-// OpenRequestPool opens a pool whose connections run as RequestRole and whose SQL requires a viewer.
+// OpenRequestPool opens a pool of up to size connections, which run as RequestRole and whose SQL requires a viewer.
 // It refuses effective ownership and privileges that can bypass row security. Closing system closes the request pool.
-func OpenRequestPool(ctx context.Context, system *Pool) (*Pool, error) {
-	request, _ := system.SharedParts()
-	return openRequestPool(ctx, system, asRequestRole, int32(request))
+func OpenRequestPool(ctx context.Context, system *Pool, size int) (*Pool, error) {
+	return openRequestPool(ctx, system, asRequestRole, int32(size))
 }
 
 // OpenRequestStore copies system with a request pool in place of its owner-authorized pool.
 func OpenRequestStore(ctx context.Context, system *Store) (*Store, error) {
-	pool, err := OpenRequestPool(ctx, system.Pool)
+	request, _ := system.Pool.SharedParts()
+	pool, err := OpenRequestPool(ctx, system.Pool, request)
 	if err != nil {
 		return nil, err
 	}
 	return system.RequestStore(pool), nil
-}
-
-// OpenRequestPoolForTest bounds the request pool by the test's own system pool ceiling.
-func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, asRequestRole, requestSizeForTest(system))
-}
-
-// OpenRequestPoolAsOwnerForTest carries viewer settings without changing to RequestRole.
-func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool) (*Pool, error) {
-	return openRequestPool(ctx, system, asOwnerForTest, requestSizeForTest(system))
-}
-
-func requestSizeForTest(system *Pool) int32 {
-	request, _ := system.SharedParts()
-	return min(int32(request), system.pool.Config().MaxConns)
 }
 
 func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size int32) (*Pool, error) {
