@@ -280,11 +280,11 @@ begin
         case when r.words is distinct from stated.words then 'words' end,
         case when r.created_at is distinct from stated.created_at then 'created_at' end,
         case when r.ends_at is distinct from stated.ends_at then 'ends_at' end,
-        case when r.card_person is distinct from stated.card_person then 'card_person' end) end as line
+        case when r.card_person <> stated.card_person then 'card_person' end) end as line
     from public.going_requests r
     left join lateral public.going_request_copies(r.id) copies on true
     left join public.going_request_facts stated on stated.id = r.id::text
-    where (r.author, r.project, r.words, r.created_at, r.ends_at, r.card_person)
+    where (r.author, r.project, r.words, r.created_at, r.ends_at, coalesce(r.card_person, stated.card_person))
       is distinct from (copies.author, copies.project, stated.words, stated.created_at, stated.ends_at, stated.card_person)
     union all
     select 'part ' || coalesce(e.sequence, part.sequence) || ' of short answer ' || coalesce(e.request_id, part.request_id) || ' differs from the graph'

@@ -295,6 +295,7 @@ func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 		{"another project", `update going_requests set project = 'ELSE'` + request, `short answer ` + factsRequest + ` differs from the graph: project`},
 		{"other words", `update going_requests set words = 'when'` + request, `short answer ` + factsRequest + ` differs from the graph: words`},
 		{"another time and end", `update going_requests set created_at = now(), ends_at = now()` + request, `short answer ` + factsRequest + ` differs from the graph: created_at, ends_at`},
+		{"a short answer from before the card had a person", `update going_requests set card_person = null` + request, ``},
 		{"another person of the card", `update going_requests set card_person = 'session:s1'` + request, `short answer ` + factsRequest + ` differs from the graph: card_person`},
 		{"another part", `update going_events set data = '{"text":"no"}'`, `part 1 of short answer ` + factsRequest + ` differs from the graph`},
 		{"a part that the graph lacks", `insert into going_events (request_id, sequence, name, data) values ('` + factsRequest + `', 2, 'end', '{}')`, `part 2 of short answer ` + factsRequest + ` differs from the graph`},
