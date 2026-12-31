@@ -46,17 +46,58 @@ func numbersEnding(text string) iter.Seq2[int64, int] {
 	}
 }
 
-// AnswerUnits yields each whole number that text writes on its own, as AnswerNumbers does, with
-// its unit: a percent sign that follows it, or else the word that follows it, in lower case, or ""
-// when no word follows on its line.
-func AnswerUnits(text string) iter.Seq2[int64, string] {
-	return func(yield func(int64, string) bool) {
+// AnswerPhrases yields each whole number that text writes on its own, as AnswerNumbers does, with
+// the words of what it counts, in lower case: a percent sign that follows it, or else the words
+// that follow it up to the first that ends a noun phrase, such as "closed" and "issues" in "11
+// closed issues in FERRY", or else the one word that follows it, or none when no word follows on
+// its line.
+func AnswerPhrases(text string) iter.Seq2[int64, []string] {
+	return func(yield func(int64, []string) bool) {
 		for number, end := range numbersEnding(text) {
-			if !yield(number, unitAt(text[end:])) {
+			if !yield(number, phraseAt(text[end:])) {
 				return
 			}
 		}
 	}
+}
+
+const phraseWords = 3
+
+var phraseEnds = func() map[string]bool {
+	ends := map[string]bool{}
+	for _, word := range strings.Fields("a an the of in on at by for from to with and or but nor is are was were be been being has have had " +
+		"do does did that which who whom whose than as per this these those it its their there so since until while when where after " +
+		"before into over under about each every all not no") {
+		ends[word] = true
+	}
+	return ends
+}()
+
+func phraseAt(rest string) []string {
+	unit := unitAt(rest)
+	if unit == "%" {
+		return []string{unit}
+	}
+	var words []string
+	for len(words) < phraseWords {
+		rest = strings.TrimLeft(rest, " \t\u00a0")
+		end := strings.IndexFunc(rest, func(c rune) bool { return !unicode.IsLetter(c) && c != '-' })
+		if end < 0 {
+			end = len(rest)
+		}
+		word := strings.Trim(strings.ToLower(rest[:end]), "-")
+		if word == "" || phraseEnds[word] {
+			break
+		}
+		words, rest = append(words, word), rest[end:]
+		if next, _ := utf8.DecodeRuneInString(rest); next != ' ' && next != '\t' && next != '\u00a0' {
+			break
+		}
+	}
+	if len(words) == 0 && unit != "" {
+		words = []string{unit}
+	}
+	return words
 }
 
 func unitAt(rest string) string {

@@ -41,12 +41,27 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 	if rows := s.GoingReadSources[pattern]; !rows.open {
 		return answer, nil
 	}
-	decoder := json.NewDecoder(bytes.NewReader(answer.Body))
-	decoder.UseNumber()
-	var body any
-	listed := decoder.Decode(&body) == nil
-	if !listed {
-		body = string(answer.Body)
+	body, readable := goingReadBody(answer)
+	if !readable {
+		// No open read answers anything but one JSON value, and a list cut where no whole row can
+		// be told apart may hold a row whose session the filter cannot find: the person is given
+		// the answer only while they see every project.
+		viewer, err := s.goingReadViewer(ctx, reader)
+		if err != nil || access.SeesEveryRow(viewer) {
+			return answer, err
+		}
+		if _, seesEveryProject, err := s.goingHiddenNames(ctx, viewer, nil, nil); err != nil || seesEveryProject {
+			return answer, err
+		}
+		return goingRowsWithheld(), nil
+	}
+	if answer.Cut {
+		// The whole rows before the cut stand for the answer, which stays marked cut: its broken last
+		// row reaches nobody.
+		if answer.Body, err = json.Marshal(body); err != nil {
+			return agentwire.CallAnswer{}, fmt.Errorf("write the whole rows before the cut: %w", err)
+		}
+		answer.ETag = ""
 	}
 	addressed := []any{asked.Path, asked.Query().Encode()}
 	segments, named := strings.Split(pattern, "/"), strings.Split(asked.Path, "/")
@@ -68,14 +83,9 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 	if len(names) == 0 && len(sessions) == 0 && !partial {
 		return answer, nil
 	}
-	viewer, carried := ctx.Value(goingReadViewerKey{}).(model.Viewer)
-	if !carried {
-		if viewer, err = s.ViewerOf(ctx, reader); err != nil {
-			return agentwire.CallAnswer{}, err
-		}
-	}
-	if access.SeesEveryRow(viewer) {
-		return answer, nil
+	viewer, err := s.goingReadViewer(ctx, reader)
+	if err != nil || access.SeesEveryRow(viewer) {
+		return answer, err
 	}
 	lost, seesEveryProject, err := s.goingHiddenNames(ctx, viewer, names, sessions)
 	if err != nil || seesEveryProject || len(lost) == 0 && !partial {
@@ -93,11 +103,8 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 			return found
 		})
 	}
-	if hidden(addressed) || !listed && hidden(body) {
+	if hidden(addressed) {
 		return goingRowsWithheld(), nil
-	}
-	if !listed {
-		return answer, nil
 	}
 	kept := body
 	switch answered := body.(type) {
@@ -135,6 +142,79 @@ func (s *Server) withholdUnseenRows(ctx context.Context, reader model.Actor, pat
 	}
 	answer.Body, answer.ETag = encoded, ""
 	return answer, nil
+}
+
+func (s *Server) goingReadViewer(ctx context.Context, reader model.Actor) (model.Viewer, error) {
+	if viewer, carried := ctx.Value(goingReadViewerKey{}).(model.Viewer); carried {
+		return viewer, nil
+	}
+	return s.ViewerOf(ctx, reader)
+}
+
+func goingReadBody(answer agentwire.CallAnswer) (any, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(answer.Body))
+	decoder.UseNumber()
+	var body any
+	if err := decoder.Decode(&body); err == nil {
+		// A second value after the first would reach the agent unjudged.
+		return body, len(bytes.TrimSpace(answer.Body[decoder.InputOffset():])) == 0
+	}
+	if !answer.Cut {
+		return nil, false
+	}
+	return goingRowsBeforeCut(answer.Body)
+}
+
+func goingRowsBeforeCut(cut []byte) (any, bool) {
+	// A list the body limit cut is read row by row: a list, or a frame whose rows are its "items".
+	// Each row before the cut is whole, the broken last one is dropped, and a cut that falls
+	// anywhere else leaves nothing that can be told whole.
+	decoder := json.NewDecoder(bytes.NewReader(cut))
+	decoder.UseNumber()
+	opened, err := decoder.Token()
+	if err != nil {
+		return nil, false
+	}
+	if opened == json.Delim('[') {
+		return goingWholeRows(decoder), true
+	}
+	if opened != json.Delim('{') {
+		return nil, false
+	}
+	frame := make(map[string]any)
+	for decoder.More() {
+		key, err := decoder.Token()
+		member, named := key.(string)
+		if err != nil || !named {
+			return nil, false
+		}
+		if member != "items" {
+			var value any
+			if decoder.Decode(&value) != nil {
+				return nil, false
+			}
+			frame[member] = value
+			continue
+		}
+		if rows, err := decoder.Token(); err != nil || rows != json.Delim('[') {
+			return nil, false
+		}
+		frame[member] = goingWholeRows(decoder)
+		return frame, true
+	}
+	return nil, false
+}
+
+func goingWholeRows(decoder *json.Decoder) []any {
+	rows := []any{}
+	for decoder.More() {
+		var row any
+		if decoder.Decode(&row) != nil {
+			break
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 func goingPageNumber(page map[string]any, member string) (int64, bool) {
@@ -241,6 +321,7 @@ var goingHiddenRowNamesSQL = `/* going rows hidden */ with pairs as (
 	union select '' from hidden`
 
 func (s *Server) goingHiddenNames(ctx context.Context, viewer model.Viewer, names, sessions []string) ([]string, bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := s.Deps.Store.Pool.Query(ctx, goingHiddenRowNamesSQL, names, sessions, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, false, fmt.Errorf("read which projects and sessions of a read its person may not see: %w", err)

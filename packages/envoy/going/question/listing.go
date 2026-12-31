@@ -129,7 +129,7 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 		shapeTable:  "a table of counts or of items",
 		shapeChart:  "a chart, a graph or a plot",
 	}
-	questions[pickShape] = choice(shapes, "Which shape of answer does `request` ask for? Choose chart only when it says chart, graph or plot, and table when it says table or breakdown.")
+	questions[pickShape] = choice(shapes, "Which shape of answer does `request` ask for? Choose chart when it says chart, graph or plot, and when it counts items per day, per week or per month, a series over time, and does not say table. Choose table when it says table or breakdown.")
 	groups := map[string]string{"none": "no grouping: one list or one number"}
 	allowed := []string{"status", "priority", "assignee", "label", "project", "parent", "claim", "closed_week", "created_week", "closed_month", "created_month", "closed_day", "created_day"}
 	if asks {
@@ -580,6 +580,18 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	if !l.asks && labelsAsked.MatchString(a.request.Words) {
 		a.facts = append(a.facts, labelsOf(matched, l.source.whole))
 	}
+	if !l.asks {
+		var issues []issueRead
+		for _, row := range matched[:min(len(matched), listedMax)] {
+			var issue issueRead
+			if remarshal(row, &issue) == nil {
+				issues = append(issues, issue)
+			}
+		}
+		if err := a.readRouteTitles(ctx, issues...); err != nil {
+			return err
+		}
+	}
 	a.citeRows(matched, l.asks)
 	switch {
 	case grouped && len(groups) == 0:
@@ -654,14 +666,15 @@ func (a *answer) countFact(ctx context.Context, l listing, rows []map[string]any
 		a.keepCount(l.described[0], matched)
 		fact := fmt.Sprintf("Number of %s: %d.", l.described[0], matched)
 		if whole := len(l.rows); len(l.filters()) > 0 && l.source.of != "" {
-			switch {
+			switch others, keys := otherIssues(l.rows, rows); {
+			case matched < whole && matched > 0 && !l.asks && len(others) == 1:
+				fact += fmt.Sprintf(" Of all %d %s, the other is %s: give both numbers, and name it.", whole, l.source.of, others[0])
+				a.others = keys
+			case matched < whole && matched > 0 && !l.asks && len(others) <= othersNamed:
+				fact += fmt.Sprintf(" Of all %d %s, the other %d are %s: give both numbers, and name them.", whole, l.source.of, len(others), strings.Join(others, ", "))
+				a.others = keys
 			case matched < whole:
 				fact += fmt.Sprintf(" That is %d of all %d %s: give both numbers.", matched, whole, l.source.of)
-				if others := otherIssues(l.rows, rows); !l.asks && len(others) == 1 {
-					fact += " The other is " + others[0] + ": name it too."
-				} else if !l.asks && len(others) <= othersNamed {
-					fact += fmt.Sprintf(" The other %d are %s: name them too.", len(others), strings.Join(others, ", "))
-				}
 			case matched == whole:
 				fact += fmt.Sprintf(" That is every one of the %d %s: say so.", whole, l.source.of)
 			}
@@ -706,18 +719,18 @@ func (a *answer) countFact(ctx context.Context, l listing, rows []map[string]any
 
 // otherIssues are the issues of a whole read that the question's filters left out, each with its
 // status.
-func otherIssues(read, kept []map[string]any) []string {
+func otherIssues(read, kept []map[string]any) (others, keys []string) {
 	held := map[string]bool{}
 	for _, row := range kept {
 		held[fmt.Sprint(row["key"])] = true
 	}
-	var others []string
 	for _, row := range read {
 		if key := fmt.Sprint(row["key"]); !held[key] {
 			others = append(others, fmt.Sprintf("%s (%s)", key, statusWords(fmt.Sprint(row["status"]))))
+			keys = append(keys, strings.ToUpper(key))
 		}
 	}
-	return others
+	return others, keys
 }
 
 func (a *answer) keepCount(described string, count int) {
@@ -845,7 +858,7 @@ func (a *answer) citeRows(rows []map[string]any, asks bool) {
 				line += " · claim held by " + issue.Claim.Actor.named()
 			}
 			if issue.Route != nil && *issue.Route != "" {
-				line += " · events route to " + a.sessionNamed(strings.TrimPrefix(*issue.Route, sessionRoute))
+				line += " · updates go to " + a.sessionNamed(strings.TrimPrefix(*issue.Route, sessionRoute))
 			}
 			if issue.ClosedAt != nil {
 				line += " · closed " + when(*issue.ClosedAt, a.request.Now)

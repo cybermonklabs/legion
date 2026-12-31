@@ -171,6 +171,7 @@ func (f *filler) fill() error {
 	var prose []field
 	for _, field := range fields {
 		if !touched(field) {
+			f.byDefault(field)
 			continue
 		}
 		if field.kind == fillProse && !f.read {
@@ -248,6 +249,9 @@ func (f *filler) field(name string, member map[string]any, query, required bool)
 		for _, value := range allowed {
 			key := fmt.Sprint(value)
 			field.options[key] = "Its " + memberWords(name) + " is " + key + "."
+			if words := f.operation.Choices[name].Values[key]; words != "" && !query {
+				field.options[key] = "Its " + memberWords(name) + " is " + key + " (" + words + ")."
+			}
 			field.values[key] = value
 		}
 	}
@@ -268,7 +272,7 @@ func (f *filler) bodyFields(schema map[string]any) []field {
 			}
 		}
 	}
-	for _, name := range f.operation.Needs {
+	for _, name := range slices.Concat(f.operation.Needs, f.operation.Fills) {
 		required[name] = true
 	}
 	var fields []field
@@ -303,6 +307,11 @@ func (f *filler) kindOf(name string, schema map[string]any) (fillKind, map[strin
 	}
 	if value, held := schema["const"]; held && value != nil {
 		allowed = []any{value}
+	}
+	if choice, held := f.operation.Choices[name]; held && len(allowed) == 0 {
+		for _, value := range slices.Sorted(maps.Keys(choice.Values)) {
+			allowed = append(allowed, value)
+		}
 	}
 	if len(allowed) != 0 {
 		return fillChoice, schema, allowed
@@ -752,7 +761,7 @@ func (f *filler) settle(s slot, found answers) {
 	case s.query:
 		f.query[s.name] = goingapi.QueryValues{answer.Choice}
 	case s.member:
-		f.body[s.name] = answer.Choice
+		f.body[s.name] = f.operation.Prefix[s.name] + answer.Choice
 	default:
 		f.path[s.name] = answer.Choice
 	}
@@ -1004,10 +1013,19 @@ func (f *filler) settleField(field field, found answers) error {
 		f.put(field, value)
 		return nil
 	}
-	if !field.required {
+	if f.byDefault(field) || !field.required {
 		return nil
 	}
 	return askError{question: f.fieldAsk(field)}
+}
+
+func (f *filler) byDefault(field field) bool {
+	choice, held := f.operation.Choices[field.name]
+	if !held || field.query {
+		return false
+	}
+	f.put(field, choice.Default)
+	return true
 }
 
 func (f *filler) write(prose []field) error {
