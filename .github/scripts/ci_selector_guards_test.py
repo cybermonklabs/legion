@@ -382,6 +382,66 @@ class RequiredTest(RequiredFixture):
 
 
 class SelectionGuardTest(RequiredFixture):
+    def test_medium_selects_every_admit_shard(self):
+        package = 'packages/daemon/internal/admit'
+        self.write(f'{package}/BUILD.bazel')
+        self.base = self.commit()
+        self.write(f'{package}/admit.go')
+        self.write('docs/testing.md')
+        labels = [f'//{package}:admit_test', *(
+            f'//{package}:admit_test_shard_{number}' for number in range(2, 9)
+        )]
+        rows = '\n'.join([f'source file //{package}:BUILD.bazel', *(
+            f'go_test rule {label}' for label in reversed(labels)
+        )])
+        result = self.select(self.commit(), rows, mode=('medium',))
+        self.assertEqual(result.stdout.splitlines(), labels)
+        query = (self.root / 'query').read_text()
+        self.assertIn('attr(size, "^medium$"', query)
+        self.assertIn(f'set(//{package}:*)', query)
+
+    def test_medium_reports_each_target_the_train_pod_cannot_run(self):
+        self.write('pkg/changed.go')
+        head = self.commit()
+        rows = '''source file //pkg:BUILD.bazel
+go_test rule //pkg:userns_test_shard_2
+go_test rule //pkg:docker_test
+go_test rule //pkg:native_test
+go_test rule //pkg:userns_test
+'''
+        tags = {
+            '//pkg:docker_test': ['requires-docker'],
+            '//pkg:userns_test': ['requires-userns'],
+            '//pkg:userns_test_shard_2': ['requires-userns'],
+        }
+        result = self.select(head, rows, tags=tags, mode=('medium',))
+        self.assertEqual(result.stdout.splitlines(), ['//pkg:native_test'])
+        self.assertIn('Not run in train pod: //pkg:docker_test (requires-docker)', result.stderr)
+        self.assertIn('Not run in train pod: //pkg:userns_test (requires-userns)', result.stderr)
+        self.assertIn('Not run in train pod: //pkg:userns_test_shard_2 (requires-userns)', result.stderr)
+        self.assertIn('Medium: 1 targets', result.stderr)
+
+        larger = self.select(head, rows, tags=tags, mode=('larger',))
+        self.assertEqual(larger.stdout.splitlines(), [
+            '//pkg:docker_test', '//pkg:native_test', '//pkg:userns_test', '//pkg:userns_test_shard_2',
+        ])
+        self.assertNotIn('Not run in train pod', larger.stderr)
+
+    def test_medium_skips_a_docs_only_change_even_when_root_has_medium_tests(self):
+        self.write('docs/testing.md')
+        rows = 'source file //:BUILD.bazel\ntool_harness_test rule //:release_push_test\n'
+        result = self.select(self.commit(), rows, mode=('medium',))
+        self.assertEqual(result.stdout, '')
+        self.assertIn('Medium: 0 targets', result.stderr)
+        self.assertNotIn('UNKNOWN', result.stderr)
+        self.assertFalse((self.root / 'query').exists())
+
+    def test_medium_empty_query_cannot_pass_without_package_evidence(self):
+        self.write('pkg/changed.go')
+        result = self.select(self.commit(), mode=('medium',), fails=True)
+        self.assertIn('UNKNOWN:', result.stderr)
+        self.assertIn("Bazel did not enumerate packages: ['pkg']", result.stderr)
+
     def test_known_failures_cannot_hide_a_deleted_migration_check(self):
         squawk = '//packages/envoy:squawk_migrations'
         self.write('.github/scripts/ci-required.py', selector_text(squawk, always_required=True))

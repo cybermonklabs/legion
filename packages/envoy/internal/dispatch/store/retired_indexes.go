@@ -136,9 +136,7 @@ func RetiredIndexes() []string {
 }
 
 func IndexRetired(qualifiedName string) bool {
-	if slices.ContainsFunc(retiredIndexes, func(index retiredIndex) bool {
-		return index.qualified(index.name) == qualifiedName
-	}) {
+	if slices.Contains(RetiredIndexes(), qualifiedName) {
 		return true
 	}
 	return slices.ContainsFunc(retiredPartitionIndexes, func(index retiredPartitionIndex) bool {
