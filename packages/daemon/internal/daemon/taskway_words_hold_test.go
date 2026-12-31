@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
+	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -17,10 +19,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -474,9 +479,9 @@ func (r *commandArchitect) replaceTheDesign(version int) {
 			LatestVersion: version, ApprovedVersion: &version, ApprovedMark: record.EventMark{Seq: int64(34 + version)}, EverOpened: true}); err != nil {
 			return err
 		}
-		for from := 4; from < version; from++ {
+		for from := 3; from < version; from++ {
 			sections := []record.SectionChange{{Heading: "Replacement design", Change: "changed"}}
-			if from == 4 {
+			if from <= 4 {
 				sections = append(sections, record.SectionChange{Heading: "Retry limits", Change: "changed"})
 			}
 			if err := r.records.PutDesignChanges(ctx, tx, record.DesignChanges{State: record.DesignChangesRead, ReadAt: time.Now().UTC(), Sections: sections,
@@ -710,14 +715,6 @@ func TestTheNewsOfManyApprovalsWaitsInOneMessage(t *testing.T) {
 			r.takeTheImplementersTask()
 			r.startTheImplementersProcess()
 			r.changeTheDesign()
-			moves := func(ways ...bool) {
-				r.inTx(func(ctx context.Context, tx pgx.Tx) (err error) {
-					for _, opens := range ways {
-						err = errors.Join(err, r.records.SettleOpening(ctx, tx, r.root.Key, record.AudienceArchitect, "", opens))
-					}
-					return errors.Join(err, record.QueueDesignNews(ctx, r.records, tx, r.root.Tree, r.runner.now().UTC()))
-				})
-			}
 			looks := func() []int64 {
 				for range 3 {
 					r.runAll(record.OutboxKindDesignChanges, record.OutboxKindAgentMessage)
@@ -725,16 +722,16 @@ func TestTheNewsOfManyApprovalsWaitsInOneMessage(t *testing.T) {
 				return r.rowsOf(record.OutboxKindAgentMessage)
 			}
 			r.personStops()
-			moves(true)
+			r.gateMoves(true)
 			first := looks()
 			for approval := range approvals {
 				r.replaceTheDesign(6 + approval)
-				moves(false, true)
+				r.gateMoves(false, true)
 				if waiting := looks(); len(waiting) != 1 || waiting[0] == first[0] {
 					t.Fatalf("after approval %d the messages %v wait for the stopped architect, want one newer than %v", approval+1, waiting, first)
 				}
 			}
-			moves()
+			r.gateMoves()
 			if waiting := looks(); len(waiting) != 1 || len(first) != 1 || approvals == 0 && waiting[0] != first[0] {
 				t.Fatalf("the messages %v wait for the stopped architect, first %v, want one", waiting, first)
 			}
@@ -770,19 +767,11 @@ func TestAnOpeningBetweenASendAndItsEndReachesTheArchitect(t *testing.T) {
 	r.takeTheImplementersTask()
 	r.startTheImplementersProcess()
 	r.changeTheDesign()
-	moves := func(ways ...bool) {
-		r.inTx(func(ctx context.Context, tx pgx.Tx) (err error) {
-			for _, opens := range ways {
-				err = errors.Join(err, r.records.SettleOpening(ctx, tx, r.root.Key, record.AudienceArchitect, "", opens))
-			}
-			return errors.Join(err, record.QueueDesignNews(ctx, r.records, tx, r.root.Tree, r.runner.now().UTC()))
-		})
-	}
-	moves(true)
+	r.gateMoves(true)
 	r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
 	r.runner.failFinish = func(record.OutboxRow) error {
 		r.runner.failFinish = nil
-		moves(false, true)
+		r.gateMoves(false, true)
 		r.runAll(record.OutboxKindDesignChanges)
 		return nil
 	}
@@ -798,24 +787,407 @@ func TestAnOpeningBetweenASendAndItsEndReachesTheArchitect(t *testing.T) {
 	}
 }
 
+func (r *commandArchitect) gateMoves(ways ...bool) {
+	r.t.Helper()
+	r.inTx(func(ctx context.Context, tx pgx.Tx) (err error) {
+		for _, opens := range ways {
+			err = errors.Join(err, r.records.SettleOpening(ctx, tx, r.root.Key, record.AudienceArchitect, "", opens))
+		}
+		return errors.Join(err, record.QueueDesignNews(ctx, r.records, tx, r.root.Tree, r.runner.now().UTC()))
+	})
+}
+
+func (r *commandArchitect) openingOwed() (owed bool) {
+	r.t.Helper()
+	if err := r.pool.QueryRow(r.ctx, "select opening_owed from design_news_told where issue = $1 and audience = $2", r.root.Key,
+		string(record.AudienceArchitect)).Scan(&owed); err != nil {
+		r.t.Fatal(err)
+	}
+	return owed
+}
+
+func (r *commandArchitect) sentThatSay(word string) (says []notify.Message) {
+	for _, sent := range r.sent {
+		if strings.Contains(sent.Text, word) {
+			says = append(says, sent)
+		}
+	}
+	return says
+}
+
+func TestNewsWhoseSendHadNoAnswerIsRepeatedUnderOneKey(t *testing.T) {
+	t.Parallel()
+	for first, start := range map[string]record.SuperviseRequest{
+		"the first message is of news alone": {News: true},
+		"the first message has a task too":   {Entry: 1, Task: "Start the tree."},
+	} {
+		for when, looksFirst := range map[string]bool{"the daemon looks before the send": true, "the daemon looks after the send": false} {
+			t.Run(first+", "+when, func(t *testing.T) {
+				t.Parallel()
+				r := newCommandArchitect(t)
+				r.boardShows(answeredWait(r.root.Key))
+				r.takeTheImplementersTask()
+				r.startTheImplementersProcess()
+				if start.Entry > 0 {
+					r.owe(start.Entry)
+				}
+				r.changeTheDesign()
+				r.gateMoves(true)
+				id := r.architectStart(start)
+				r.run(id)
+				r.gateMoves(false, true)
+				looks := func() {
+					r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+					if waiting := r.rowsOf(record.OutboxKindAgentMessage); len(waiting) > 1 {
+						t.Fatalf("the messages %v wait for one agent, want at most one", waiting)
+					}
+				}
+				if looksFirst {
+					looks()
+				}
+				r.loses = 1
+				for range 4 {
+					r.runAll(record.OutboxKindAgentMessage)
+					looks()
+				}
+				owed := r.openingOwed()
+				if left := r.rowsOf(record.OutboxKindAgentMessage); owed || r.toldVersion() != 5 || len(left) != 0 {
+					t.Fatalf("the opening is owed=%t, the architect was told of version %d and the messages %v wait, want it told of all and none left", owed, r.toldVersion(), left)
+				}
+				if len(r.sent) != 2 || r.sent[0].Text != r.sent[1].Text || r.sent[0].IdempotencyKey != r.sent[1].IdempotencyKey ||
+					!strings.Contains(r.sent[0].Text, "Retry limits") || !strings.Contains(r.sent[0].Text, start.Task) {
+					t.Fatalf("after a send without an answer Envoy got %+v, want the same text twice under one key", r.sent)
+				}
+			})
+		}
+	}
+}
+
+func (r *commandArchitect) toldBefore(issue string, version int) {
+	r.t.Helper()
+	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into design_news_told (issue, audience, agent, versions, opening_owed, told_at)
+			values ($1, $2, '', jsonb_build_object('spec', $3::int), false, now())
+			on conflict (issue, audience, agent) do update set versions = excluded.versions`, issue, string(record.AudienceHolder), version)
+		return errors.Join(err, r.records.PutDesignChanges(ctx, tx, record.DesignChanges{State: record.DesignChangesRead, ReadAt: time.Now().UTC(),
+			VersionPair: record.VersionPair{ArtifactID: "artifact-spec", From: 3, To: 5}, Sections: []record.SectionChange{{Heading: "First limits", Change: "changed"}}}))
+	})
+}
+
+func (r *commandArchitect) signsOffTwoTasks() {
+	r.t.Helper()
+	r.root.Phase = phase.Accepting
+	r.put(r.root)
+	version := record.PlanVersion{Issue: r.root.Key, Generation: r.root.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: r.token, GivenAt: time.Now().UTC().Add(-time.Hour)}
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for id, line := range map[string][]string{"a": {"implementer", "reviewer", "acceptance:owner", "tester"}, "b": {"implementer", "acceptance:owner", "tester"}} {
+		tasks = append(tasks, record.PlanTask{Issue: r.root.Key, Generation: r.root.Generation, Task: id, PlanVersion: 2, BlockText: "Build " + id + ".",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: slices.Index(line, "acceptance:owner") + 1}})
+		for i, word := range line {
+			role, agent, _ := strings.Cut(word, ":")
+			steps = append(steps, record.PlanStep{Issue: r.root.Key, Generation: r.root.Generation, Task: id, Position: i + 1, Role: role, AgentKey: agent,
+				Type: planwords.BuiltinRoles()[role].Type})
+		}
+	}
+	slices.SortFunc(tasks, func(a, b record.PlanTask) int { return strings.Compare(a.Task, b.Task) })
+	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+		open, err := r.records.OpenRuns(ctx, tx, []string{r.root.Key})
+		for _, run := range open {
+			_, _, ends := r.records.EndRun(ctx, tx, run.Ref, "")
+			err = errors.Join(err, ends)
+		}
+		return errors.Join(err, r.records.DeletePlan(ctx, tx, r.root.Key, r.root.Generation),
+			r.records.PutPlan(ctx, tx, version, tasks, record.NameAgents(nil, nil, nil, steps)))
+	})
+	r.toldBefore(r.root.Key, 4)
+}
+
+func (r *commandArchitect) taskLeavesAcceptance() {
+	r.t.Helper()
+	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.MoveTask(ctx, tx, storedTaskID(r.t, tx, r.records, r.root.Key, r.root.Generation, "a"),
+			record.TaskPlace{Kind: record.PlaceStep, Position: 4}, record.TaskRunning)
+	})
+}
+
+func TestOneOtherWordInNewsIsAnotherMessage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		before        func(*commandArchitect)
+		between       func(*commandArchitect)
+		first, second string
+	}{
+		{"a task of its issue left acceptance", (*commandArchitect).signsOffTwoTasks, (*commandArchitect).taskLeavesAcceptance,
+			"to move it back to implementing or reviewing, with a reason", "to move it back to implementing, with a reason"},
+		{"the approval counts for a newer version", func(r *commandArchitect) { r.gateMoves(true) }, func(r *commandArchitect) {
+			r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+				return r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-spec", LatestVersion: 6,
+					ApprovedVersion: new(5), ApprovedMark: record.EventMark{Seq: 30}, EverOpened: true, Verdict: &record.GateVerdict{Version: 6, Current: true}})
+			})
+		}, "a person approved version 5 of its spec document (artifact-spec), and", "which Dispatch reports current for version 6"},
+		{"another issue of the tree took its news", func(r *commandArchitect) { r.toldBefore(r.child.Key, 3) },
+			func(r *commandArchitect) { r.toldBefore(r.child.Key, 5) }, "First limits", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newCommandArchitect(t)
+			r.boardShows(answeredWait(r.root.Key))
+			r.takeTheImplementersTask()
+			r.startTheImplementersProcess()
+			r.changeTheDesign()
+			tc.before(r)
+			r.run(r.architectStart(record.SuperviseRequest{News: true}))
+			r.loses = 2
+			for range 2 {
+				r.runAll(record.OutboxKindAgentMessage)
+			}
+			tc.between(r)
+			r.runAll(record.OutboxKindAgentMessage)
+			if len(r.sent) != 3 || !strings.Contains(r.sent[0].Text, tc.first) || r.sent[1].Text != r.sent[0].Text ||
+				r.sent[1].IdempotencyKey != r.sent[0].IdempotencyKey {
+				t.Fatalf("Envoy got %+v, want %q in one text under one key first", r.sent, tc.first)
+			}
+			again, another := r.sent[2].Text == r.sent[0].Text, r.sent[2].IdempotencyKey != r.sent[0].IdempotencyKey
+			if tc.second == "" && (!again || another) || tc.second != "" && (again || !another || !strings.Contains(r.sent[2].Text, tc.second)) {
+				t.Fatalf("the last text has a key of its own=%t, want %q in one that has, and the first text again if that is empty: %+v", another, tc.second, r.sent)
+			}
+		})
+	}
+}
+
+func TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords(t *testing.T) {
+	t.Parallel()
+	for seed := range uint64(16) {
+		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+			t.Parallel()
+			r := newCommandArchitect(t)
+			r.boardShows(answeredWait(r.root.Key))
+			r.takeTheImplementersTask()
+			r.startTheImplementersProcess()
+			r.changeTheDesign()
+			r.signsOffTwoTasks()
+			r.toldBefore(r.child.Key, 3)
+			dice, version, current, back := rand.New(rand.NewPCG(seed, 8609)), 5, 5, "implementing or reviewing"
+			opened, openings, readBefore := "The design gate of "+r.root.Key+" opened", 0, 0
+			var events, read []string
+			opens := func(ways ...bool) { r.gateMoves(ways...); openings, readBefore = openings+1, len(read) }
+			texts, reads := map[string]string{}, map[string]int{}
+			r.runner.reportSender = func(_ context.Context, sent notify.Message) error {
+				said, known := texts[sent.IdempotencyKey]
+				if !known {
+					texts[sent.IdempotencyKey], read = sent.Text, append(read, sent.Text)
+					reads[sent.Text]++
+					events = append(events, "the agent reads, and the answer is lost: "+sent.Text)
+					return errors.New("the answer of Envoy was lost")
+				}
+				events = append(events, "Envoy answers the repeat")
+				if said != sent.Text || read[len(read)-1] != sent.Text {
+					t.Errorf("Envoy drops %q, but the agent read %q under its key and %q last", sent.Text, said, read[len(read)-1])
+				}
+				for _, word := range []string{fmt.Sprintf("version %d", version), "to move it back to " + back + ", with"} {
+					if strings.Contains(sent.Text, "which you hold in accepting") && !strings.Contains(sent.Text, word) {
+						t.Errorf("the words that count as told do not say %q: %q", word, sent.Text)
+					}
+				}
+				if current > version && strings.Contains(sent.Text, opened) &&
+					!strings.Contains(sent.Text, fmt.Sprintf("reports current for version %d", current)) {
+					t.Errorf("the words that count as told do not say that the approval counts for version %d: %q", current, sent.Text)
+				}
+				return nil
+			}
+			opens(true)
+			if start := (record.SuperviseRequest{Entry: 1, Task: "Start the tree."}); dice.IntN(2) == 0 {
+				r.owe(start.Entry)
+				r.run(r.architectStart(start))
+			}
+			moves := []struct {
+				name string
+				make func()
+			}{
+				{"a newer version is approved", func() {
+					version = max(version, current) + 1
+					current = version
+					r.replaceTheDesign(version)
+					opens(false, true)
+				}},
+				{"the approval counts for a newer version", func() {
+					current++
+					r.inTx(func(ctx context.Context, tx pgx.Tx) error {
+						return r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.root.Key, Step: record.DesignStepSpec, ArtifactID: "artifact-spec", LatestVersion: current,
+							ApprovedVersion: &version, ApprovedMark: record.EventMark{Seq: int64(34 + version)}, EverOpened: true,
+							Verdict: &record.GateVerdict{Version: current, Current: true}})
+					})
+				}},
+				{"the gate closes and opens again", func() { opens(false, true) }},
+				{"a task leaves acceptance", func() { r.taskLeavesAcceptance(); back = "implementing" }},
+				{"another issue takes its news", func() { r.toldBefore(r.child.Key, version) }},
+				{"the daemon looks", func() { r.gateMoves(); r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise) }},
+			}
+			for range 24 {
+				move := moves[dice.IntN(len(moves))]
+				events = append(events, move.name)
+				move.make()
+				if dice.IntN(2) == 0 {
+					r.runAll(record.OutboxKindAgentMessage)
+				}
+			}
+			for range 8 {
+				r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+			}
+			var toldOfItsStep int
+			if err := r.pool.QueryRow(r.ctx, "select (versions ->> 'spec')::int from design_news_told where issue = $1 and audience = $2", r.root.Key,
+				string(record.AudienceHolder)).Scan(&toldOfItsStep); err != nil {
+				t.Fatal(err)
+			}
+			waiting := append(r.rowsOf(record.OutboxKindAgentMessage), r.rowsOf(record.OutboxKindSupervise)...)
+			if told, owed := r.toldVersion(), r.openingOwed(); told != version || toldOfItsStep != version || owed || len(waiting) != 0 {
+				t.Errorf("the architect was told of version %d, of version %d for its step, is owed an opening=%t and %v wait; want version %d and nothing owed", told, toldOfItsStep, owed, waiting, version)
+			}
+			for text, times := range reads {
+				if times > openings {
+					t.Errorf("the agent read one text %d times in %d openings of the gate: %q", times, openings, text)
+				}
+			}
+			if !slices.ContainsFunc(read[readBefore:], func(text string) bool { return strings.Contains(text, opened) }) {
+				t.Errorf("the agent read %d texts after the last opening of the gate and none says it", len(read[readBefore:]))
+			}
+			if len(read) == 0 || t.Failed() {
+				t.Fatalf("the agent read %d texts in this order of events:\n%s", len(read), strings.Join(events, "\n"))
+			}
+		})
+	}
+}
+
+func TestAStartBesideWaitingNewsStoresOnlyItsOwnWords(t *testing.T) {
+	t.Parallel()
+	r := newCommandArchitect(t)
+	r.boardShows(answeredWait(r.root.Key))
+	r.takeTheImplementersTask()
+	r.startTheImplementersProcess()
+	r.changeTheDesign()
+	r.personStops()
+	r.gateMoves()
+	r.runAll(record.OutboxKindDesignChanges)
+	news := r.rowsOf(record.OutboxKindAgentMessage)
+	r.owe(1)
+	id := r.architectStart(record.SuperviseRequest{Entry: 1, Task: "Start the tree."})
+	r.run(id)
+	stored, _, held := rowUnder(t, r.pool, id)
+	if len(news) != 1 || !held || stored.Kind != record.OutboxKindAgentMessage || !strings.Contains(string(stored.Payload), "Start the tree.") ||
+		strings.Contains(string(stored.Payload), "Retry limits") {
+		t.Fatalf("beside the messages of news %v the start left %s %s, want a message with its own words alone", news, stored.Kind, stored.Payload)
+	}
+	r.answerAs("ses-implementer")
+	r.runAll(record.OutboxKindAgentMessage, record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+	if len(r.sentThatSay("Start the tree.")) != 1 || len(r.sentThatSay("Retry limits")) != 1 || r.toldVersion() != 5 {
+		t.Fatalf("the architect was told of version %d in %+v, want its start once and the news once", r.toldVersion(), r.sent)
+	}
+}
+
+func TestTheArchitectsOwnRetroBesideWaitingNewsStoresOnlyItsOwnWords(t *testing.T) {
+	t.Parallel()
+	r := newCommandArchitect(t)
+	r.boardShows(answeredWait(r.root.Key))
+	r.takeTheImplementersTask()
+	r.startTheImplementersProcess()
+	r.changeTheDesign()
+	r.personStops()
+	r.gateMoves()
+	r.runAll(record.OutboxKindDesignChanges)
+	news := r.rowsOf(record.OutboxKindAgentMessage)
+	payload := record.SuperviseRequest{Op: "start", Tree: r.root.Tree, Role: claim.RoleImplementer, Claim: r.token,
+		Generation: r.root.Generation, Phase: phase.Retro, Entry: 1, Task: "Write the retro."}
+	id := enqueueID(t, r.pool, r.records, mustOutboxRow(t, r.root.Key, payload, time.Now()))
+	words, err := r.runner.newsForStart(r.ctx, r.root, payload, r.token)
+	if err != nil || len(news) != 1 || !strings.Contains(words.task, "Retry limits") {
+		t.Fatalf("beside the messages of news %v the start of the owner's retro says %q (%v), want one message and the same news in the start", news, words.task, err)
+	}
+	start, _, _ := rowUnder(t, r.pool, id)
+	r.runner.settle(r.ctx, start, r.runner.queueStartWords(start, payload, &supervise.RequestDeliver{Generation: r.root.Generation, Entry: 1}, words))
+	stored, _, held := rowUnder(t, r.pool, id)
+	if !held || stored.Kind != record.OutboxKindAgentMessage || !strings.Contains(string(stored.Payload), "Write the retro.") ||
+		strings.Contains(string(stored.Payload), "Retry limits") {
+		t.Fatalf("the start of the owner's retro left %s %s, want a message with its own words alone: the same agent has one with the news", stored.Kind, stored.Payload)
+	}
+}
+
+func TestALookThatIsNotFinishedDoesNotStandForTheNextOne(t *testing.T) {
+	t.Parallel()
+	r, id := newArchitectWithNews(t)
+	r.gateMoves(true)
+	look := claimedRow(t, r.runner, r.rowsOf(record.OutboxKindDesignChanges)[0])
+	if err := r.runner.execute(r.ctx, look); err != nil || len(r.rowsOf(record.OutboxKindSupervise)) != 0 {
+		t.Fatalf("the look beside a waiting message ended with %v and queued the starts %v, want none", err, r.rowsOf(record.OutboxKindSupervise))
+	}
+	r.run(id)
+	oneMessage(t, r.sent, "ses-implementer", "Retry limits")
+	r.runner.settle(r.ctx, look, nil)
+	if left := r.rowsOf(record.OutboxKindDesignChanges); len(left) != 1 || left[0] == look.ID {
+		t.Fatalf("after the older look %d ended the looks %v wait, want a new one", look.ID, left)
+	}
+	r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+	if says := r.sentThatSay("The design gate of"); len(r.sent) != 1 || len(says) != 1 || r.openingOwed() {
+		t.Fatalf("the opening that came beside the waiting message is owed=%t after %+v, want it told once", r.openingOwed(), r.sent)
+	}
+}
+
+func TestNewsOutlivesTheWordsThatEnvoyRefusesForGood(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		start record.SuperviseRequest
+		sent  int
+	}{
+		"the words of the start are too long":  {record.SuperviseRequest{Entry: 1, Task: "Start the tree."}, 1},
+		"the message has nothing but the news": {record.SuperviseRequest{News: true}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newCommandArchitect(t)
+			r.boardShows(answeredWait(r.root.Key))
+			r.takeTheImplementersTask()
+			r.startTheImplementersProcess()
+			if tc.start.Entry > 0 {
+				r.owe(tc.start.Entry)
+			}
+			r.changeTheDesign()
+			id := r.architectStart(tc.start)
+			r.run(id)
+			r.gateMoves()
+			r.runAll(record.OutboxKindDesignChanges)
+			r.refuse = notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge}
+			r.run(id)
+			wantRowDone(t, r.pool, id)
+			r.refuse = nil
+			for range 3 {
+				r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+			}
+			looks := r.rowsOf(record.OutboxKindDesignChanges)
+			if says := r.sentThatSay("Retry limits"); len(says) != tc.sent || len(r.sent) != tc.sent || len(looks) != 0 {
+				t.Fatalf("after the refusal the agent got %+v and the looks %v wait, want the news %d times and no look", r.sent, looks, tc.sent)
+			}
+		})
+	}
+}
+
 func TestALaunchingArchitectHasOneMessageOfTheApprovedDesign(t *testing.T) {
 	t.Parallel()
 	r, _ := newLaunchingArchitect(t, record.SuperviseRequest{Task: "Start the tree."})
 	for version := 5; version <= 7; version++ {
-		want := 1
 		if version > 5 {
 			r.replaceTheDesign(version)
-			want = 2
 		}
 		for try := range 3 {
 			r.runAll(record.OutboxKindAgentMessage, record.OutboxKindDesignChanges, record.OutboxKindSupervise)
-			if waiting := r.rowsOf(record.OutboxKindAgentMessage); len(waiting) > want {
-				t.Fatalf("after try %d with version %d approved %d messages wait, want at most %d", try+1, version, len(waiting), want)
+			if waiting := r.rowsOf(record.OutboxKindAgentMessage); len(waiting) != 1 {
+				t.Fatalf("after try %d with version %d approved %d messages wait, want one", try+1, version, len(waiting))
 			}
 		}
 	}
 	r.answerAs("ses-implementer")
-	r.runAll(record.OutboxKindAgentMessage, record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+	r.runAll(record.OutboxKindAgentMessage, record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
 	if len(r.sent) != 2 || !strings.Contains(r.sent[0].Text, "Start the tree.") || strings.Contains(r.sent[0].Text, "Replacement design") ||
 		!strings.Contains(r.sent[1].Text, "Replacement design") || r.toldVersion() != 7 {
 		t.Fatalf("the architect was told of version %d in %+v, want its start and then one message of version 7", r.toldVersion(), r.sent)
@@ -838,12 +1210,73 @@ func TestNewsOfWordsThatEndUnsentIsLookedAtAgain(t *testing.T) {
 	oneMessage(t, r.sent, "ses-implementer", "Retry limits")
 }
 
+func (r *commandArchitect) launchesRunOut() {
+	r.t.Helper()
+	noPod := errors.New("the pod did not start")
+	r.sup.deps.Runtime.(*fake.Runtime).ScriptResume(fake.SpawnResult{Err: noPod})
+	gone := supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *r.architect().Claim().Locator, Kind: runtime.Gone, At: time.Now()}}
+	if err := r.architect().Handle(r.ctx, gone); !errors.Is(err, noPod) {
+		r.t.Fatalf("the end of the architect's process: %v, want its relaunch refused", err)
+	}
+	testwait.Returns(r.t, "the machine's decisions in flight to end", r.architect().Wait)
+	if state := r.architect().Claim().State; state != supervise.StateFailed {
+		r.t.Fatalf("the architect is %s after its launches ran out, want failed", state)
+	}
+}
+
+func TestNewsOfAFailedArchitectReachesItAfterAPersonsRetry(t *testing.T) {
+	t.Parallel()
+	answered := personWaits(answeredWait(heldTaskRoot), time.Now())
+	for name, tc := range map[string]struct {
+		start   record.SuperviseRequest
+		between func(*commandArchitect)
+		version int
+		says    string
+	}{
+		"nothing changed": {record.SuperviseRequest{News: true}, func(*commandArchitect) {}, 5, "Retry limits"},
+		"a newer version was approved": {record.SuperviseRequest{News: true},
+			func(r *commandArchitect) { r.replaceTheDesign(6) }, 6, "Replacement design"},
+		"its other words no longer hold": {record.SuperviseRequest{Entry: 1, WaitID: answered[0].deliveryID(), Task: waitWords + " ended by answer."},
+			func(r *commandArchitect) {
+				r.boardShows(dispatch.WorkflowSnapshot{Issue: r.root.Key, Project: heldTaskProject, Open: true, Status: "in_progress"})
+			}, 5, "Retry limits"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newCommandArchitect(t)
+			r.boardShows(answeredWait(r.root.Key))
+			r.takeTheImplementersTask()
+			r.startTheImplementersProcess()
+			if tc.start.Entry > 0 {
+				r.owe(tc.start.Entry)
+			}
+			r.changeTheDesign()
+			r.run(r.architectStart(tc.start))
+			r.launchesRunOut()
+			tc.between(r)
+			r.gateMoves()
+			for range 3 {
+				r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+			}
+			if len(r.tries) != 0 || r.architect().Claim().State != supervise.StateFailed {
+				t.Fatalf("the failed architect is %s and got %+v, want it failed and nothing sent", r.architect().Claim().State, r.sent)
+			}
+			r.personStartsAgain()
+			if told, left := r.toldVersion(), r.rowsOf(record.OutboxKindAgentMessage); told != tc.version || len(left) != 0 {
+				t.Fatalf("after a person's retry the architect was told of version %d in %+v and %v wait, want version %d and none", told, r.sent, left, tc.version)
+			}
+			oneMessage(t, r.sent, "ses-implementer", tc.says)
+		})
+	}
+}
+
 func TestAnOpeningAfterAFailedFinishReachesTheAgent(t *testing.T) {
 	t.Parallel()
 	for name, reopened := range map[string]bool{"the gate stays as it was": false, "the gate closes and opens again": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newCommandArchitect(t)
+			r.boardShows(answeredWait(r.root.Key))
 			r.takeTheImplementersTask()
 			r.startTheImplementersProcess()
 			r.changeTheDesign()
@@ -868,12 +1301,19 @@ func TestAnOpeningAfterAFailedFinishReachesTheAgent(t *testing.T) {
 			}
 			r.run(id)
 			wantRowDone(t, r.pool, id)
+			r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
 			keys := map[string]bool{}
 			for _, sent := range r.sent {
 				keys[sent.IdempotencyKey] = true
 			}
-			if len(r.sent) != 2 || r.sent[0].Text != r.sent[1].Text || (len(keys) == 2) != reopened {
-				t.Fatalf("the two sends are %+v, want the same text, under two keys: %t", r.sent, reopened)
+			says := func(text string) string {
+				if reopened {
+					text, _, _ = strings.Cut(text, "\nEach issue of the tree of ")
+				}
+				return text
+			}
+			if len(r.sent) != 2 || says(r.sent[0].Text) != says(r.sent[1].Text) || (len(keys) == 2) != reopened {
+				t.Fatalf("the two sends are %+v, want the same news under two keys: %t", r.sent, reopened)
 			}
 		})
 	}
@@ -927,8 +1367,8 @@ func TestNewsReplacedAfterAFailedFinishIsQueuedAnew(t *testing.T) {
 	wantRowDone(t, r.pool, id)
 	oneMessage(t, r.sent, "ses-implementer", "Retry limits")
 	queued := len(r.rowsOf(record.OutboxKindDesignChanges))
-	if told := r.toldVersion(); told != 4 || queued != 1 {
-		t.Fatalf("the architect counts as told of version %d with %d reads of the newer news queued, want 4 and 1", told, queued)
+	if told := r.toldVersion(); told != 4 || queued == 0 {
+		t.Fatalf("the architect counts as told of version %d with %d looks at the newer news queued, want 4 and at least one", told, queued)
 	}
 }
 
@@ -937,6 +1377,7 @@ func TestAnOlderDesignMessageNeverFollowsItsReplacement(t *testing.T) {
 	r := newCommandArchitect(t)
 	logs := &syncBuffer{}
 	r.runner.log = slog.New(slog.NewTextHandler(logs, nil))
+	r.boardShows(answeredWait(r.root.Key))
 	r.takeTheImplementersTask()
 	r.startTheImplementersProcess()
 	r.changeTheDesign()
@@ -954,14 +1395,11 @@ func TestAnOlderDesignMessageNeverFollowsItsReplacement(t *testing.T) {
 	r.replaceTheDesign(6)
 	second := r.architectStart(record.SuperviseRequest{News: true})
 	r.run(second)
-	r.run(second)
-	oneMessage(t, r.sent, "ses-implementer", "Replacement design")
-	r.run(first)
-	if len(r.sent) != 1 {
-		t.Fatalf("the older design news followed its replacement: the agent has %d messages %+v, want one", len(r.sent), r.sent)
-	}
-	wantRowDone(t, r.pool, first)
 	wantRowDone(t, r.pool, second)
+	r.run(first)
+	wantRowDone(t, r.pool, first)
+	r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
+	oneMessage(t, r.sent, "ses-implementer", "Replacement design")
 	if said := logs.String(); strings.Count(said, wordsEnd) != 1 || !strings.Contains(said, "news of the approved design") {
 		t.Fatalf("the log says %q %d times, want once with why the news no longer stands:\n%s", wordsEnd, strings.Count(said, wordsEnd), said)
 	}
