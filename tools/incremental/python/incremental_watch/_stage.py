@@ -45,7 +45,6 @@ from incremental_watch._places import (
 )
 from incremental_watch._places import folder_of as _folder
 from incremental_watch._reach import Left
-from incremental_watch._things import Name
 
 
 class Record(TypedDict):
@@ -127,8 +126,7 @@ class Record(TypedDict):
     own_seen: list[str]
     """Where the stage looked after it had changed that itself, or below a directory that it made."""
     own_listed: list[str]
-    """The directories that it made and then listed, where the list gave a name that is not its own,
-    or nobody knows what it gave."""
+    """The directories that it made and then listed."""
     own_lists: list[str] | None
     """Where the stage changed names in a directory that it declared, or below one: each directory
     of which it had the names at any time, declared or not, by its real name. But not one of which it
@@ -1495,7 +1493,6 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         earlier_missed.append(_LEFT_UNSEEN.format(words + " and others" * (len(unseen) > _NAMED)))
     is_all_heard = not (seen.is_deaf or seen.missed or seen.unheard)
     is_all_heard &= not (before.missed or before.unheard)
-    gave_others = _gave_others(seen)  # before `_found_in`, which leaves only one of the lists
     found_in = dict[str, str | None]()
     for path, names in _found_in(seen, dirs, own_dirs).items():
         own_names = set(made_in.get(path, ()))
@@ -1550,7 +1547,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         **_rights(seen, counts, temporary),
         "wrote_in": sorted({short(_folder(path)) for path in seen.changed()}),
         "found_in": {short(path): answer for path, answer in found_in.items()},
-        **_own(seen, counts, gave_others, is_all_heard=is_all_heard),
+        **_own(seen, counts, is_all_heard=is_all_heard),
     }
 
 
@@ -1561,24 +1558,7 @@ class _Own(TypedDict):
     own_lists: list[str] | None
 
 
-def _gave_others(seen: Seen) -> list[str]:
-    """Its own directories of which a list gave a name that is not the stage's own, or of which
-    nobody knows what it gave."""
-    own = seen.changed() if seen.own_listed else set[str]()
-
-    def is_own(folder: str) -> bool:
-        lists = seen.given.get(folder)
-        if not lists or seen.untold[folder] > 0:
-            return False
-        return all(
-            names is not None and all(f"{folder}/{name}" in own for name in _by_name(names))
-            for names in lists
-        )
-
-    return [path for path in seen.own_listed if seen.is_in_own(path) and not is_own(path)]
-
-
-def _own(seen: Seen, counts: _Counts, gave_others: list[str], *, is_all_heard: bool) -> _Own:
+def _own(seen: Seen, counts: _Counts, *, is_all_heard: bool) -> _Own:
     if not (seen.own_seen or seen.own_listed or seen.changed()):
         return {"own_changed": [], "own_seen": [], "own_listed": [], "own_lists": None}
     real = functools.cache(os.path.realpath)
@@ -1607,7 +1587,7 @@ def _own(seen: Seen, counts: _Counts, gave_others: list[str], *, is_all_heard: b
             [*names(changed - only_made), *(path + "/" for path in names(only_made))]
         ),
         "own_seen": names(looks),
-        "own_listed": names(gave_others),
+        "own_listed": names(filter(seen.is_in_own, seen.own_listed)),
         "own_lists": _own_lists(seen, changed, root, real) if is_all_heard else None,
     }
 
@@ -1897,32 +1877,34 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> list[Left]:
     if not (is_any or seen.searched or used.missed or used.unheard or _files or _dirs):
         if not seen.takes:
             return []
-    # A module of the project can have got all that the stage had, the values of the host too. One
-    # that the stage only imported has what was looked at for that.
+    # A module of the project can have got all that the stage had, the values of the host too.
     is_unheard = seen.is_between and not seen.is_heard
     by_name = None if is_unheard else _kept.leaves(seen.set_by_project, is_between=seen.is_between)
     is_some = by_name is None or _kept.is_library_other()
-    if is_some:  # what it got by a name it can have left where it needs none
+    # An import can have handed what it read to a library or to Python itself, where nobody sees it.
+    new = _kept.names_of_new()
+    if is_some or new:  # what it got by a name it can have left where it needs none
         for one in seen.takes:
             _earlier.take_over(one.used)
         _kept.left[:] = [one for one in _kept.left if one not in seen.takes]
     if by_name is None:
         _put_all(_earlier, seen, used)
         return []
-    is_unknown_left = is_some or _kept.is_library_other(is_unknown=True)
+    handed, before = list[Left](), len(_kept.left)
+    is_unknown_left = is_some or bool(new) or _kept.is_library_other(is_unknown=True)
 
     def is_left(path: str) -> bool:
-        if (is_kept := _kept.is_in_a_library(path)) is not None:
+        if (is_kept := _kept.is_kept(path)) is not None:
             return is_kept
         return is_unknown_left and path not in _files and path not in _dirs
 
     _put(_earlier, seen, used.paths, is_left)
-    if is_some:
-        _put_more(_earlier, seen, used)
-    else:
+    if is_some or new:
+        asked = used.asked if is_some else [one for one in used.asked if _kept.is_for_import(one)]
+        _put_more(_earlier, seen, used._replace(asked=asked))
+    if not is_some:
         _earlier.unseen.update(dict.fromkeys(used.asked, False))
     names, things = by_name
-    new, handed, before = _kept.names_of_new(), list[Left](), len(_kept.left)
     if any(by_name) or seen.is_between:
         own = Seen()
         _put_all(own, seen, used)
@@ -1932,8 +1914,6 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> list[Left]:
             _kept.left.append(Left(names | new, things, own))
         if seen.is_between:
             handed.append(Left(set(), set(), own))
-    if new and not any(by_name):
-        _leave_imported(seen, used, new)
     for _ in range(len(_kept.left) - before):
         paths = sum(one.used.size() for one in _kept.left)
         if len(_kept.left) <= _MOST_LEFT and (paths <= _MOST_PATHS or len(_kept.left) < 2):
@@ -1944,23 +1924,6 @@ def _leave(seen: Seen, outs: tuple[str, ...]) -> list[Left]:
             Left(first.names | second.names, first.things | second.things, first.used)
         ]
     return handed
-
-
-def _leave_imported(seen: Seen, used: _Used, new: set[Name]) -> None:
-    """For whoever gets at a module that was imported, what was looked at for that."""
-    looks = {path for _, paths in used.paths for path in paths}
-    for group in _kept.imports(looks, used.asked):
-        own = Seen()
-        _put(own, seen, used.paths, group.paths.__contains__)
-        own.variables.update(dict.fromkeys(group.variables))
-        own.of_project |= seen.of_project & group.variables
-        _kept.left.append(Left({(at, None) for at in group.modules}, set(), own))
-    own = Seen()
-    for one in seen.takes:
-        own.take_over(one.used)
-    _put_more(own, seen, used._replace(asked=[]))
-    if own.has_any():
-        _kept.left.append(Left(new, set(), own))
 
 
 # Of those that left something by a name: each costs time at the end of each stage, and memory.
