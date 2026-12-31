@@ -16,6 +16,7 @@ import {
 
 import { api, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
+import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
 import { useNearCards } from "../../lib/near-cards";
 import { mayChangeAnswer } from "../ask-body/answer-change";
@@ -1369,73 +1370,79 @@ function ReadersTree({
                     ref={setList}
                     role="tree"
                   >
-                    {items.map((item) => {
-                      const siblings = places.siblings.get(item.parent) ?? NO_SIBLINGS;
-                      const position = places.position.get(item.id) ?? 1;
-                      const parentNode = item.parent === null ? null : nodeRowOf(item.parent);
-                      const line = lineOf.get(item.id);
-                      if (line !== undefined) {
+                    <KeptSelection within={`[${ROW_ATTRIBUTE}]`}>
+                      {items.map((item) => {
+                        const siblings = places.siblings.get(item.parent) ?? NO_SIBLINGS;
+                        const position = places.position.get(item.id) ?? 1;
+                        const parentNode = item.parent === null ? null : nodeRowOf(item.parent);
+                        const line = lineOf.get(item.id);
+                        if (line !== undefined) {
+                          return (
+                            <TreeLineItem
+                              depth={item.depth}
+                              hands={lineHands}
+                              here={here === item.id}
+                              issueKey={issueKey}
+                              key={item.id}
+                              kinds={kindsReachable(
+                                item.id,
+                                (id) => itemOf.get(id)?.parent,
+                                kindsAt
+                              )}
+                              line={line}
+                              live={lines.live === item.id}
+                              parent={parentNode}
+                              pickRows={pickRows}
+                              position={position}
+                              selected={selected === item.id}
+                              siblings={siblings.length}
+                              tabStop={tabStop === item.id}
+                            />
+                          );
+                        }
+                        const row = tree.rows.get(item.id);
+                        if (row === undefined) return null;
+                        const edit = rowEdits.get(row.id);
+                        const editing = lines.live === rowLineKey(row.id);
+                        const kept =
+                          edit !== undefined &&
+                          (unsaved(edit) || edit.failed !== undefined || edit.edit !== undefined);
                         return (
-                          <TreeLineItem
+                          <TreeRowItem
+                            answering={answering === row.id}
+                            asked={askedBy(row, reader)}
                             depth={item.depth}
-                            hands={lineHands}
+                            menuItems={menuRow === item.id ? menuItemsFor(row) : NO_MENU}
+                            menuOpen={menuRow === item.id}
+                            draft={editing ? (edit?.text ?? row.text) : ""}
+                            editing={editing}
+                            folded={folded.has(item.id)}
+                            hands={hands}
                             here={here === item.id}
                             issueKey={issueKey}
                             key={item.id}
-                            kinds={kindsReachable(item.id, (id) => itemOf.get(id)?.parent, kindsAt)}
-                            line={line}
-                            live={lines.live === item.id}
-                            parent={parentNode}
-                            pickRows={pickRows}
+                            maySettle={maySettle}
+                            mayWrite={mayWrite}
+                            near={near}
+                            note={edit?.failed ?? acts.notes.get(item.id)}
+                            parentNode={parentNode}
+                            pending={
+                              acts.pending.has(item.id) ||
+                              (edit !== undefined && lines.sending.has(edit.key))
+                            }
                             position={position}
+                            row={
+                              kept && !editing ? { ...row, text: edit.text, tree: undefined } : row
+                            }
                             selected={selected === item.id}
+                            serves={row.kind === "check" ? servesOf(row) : NO_SERVES}
                             siblings={siblings.length}
                             tabStop={tabStop === item.id}
+                            unsaved={unsavedRows.has(row.id)}
                           />
                         );
-                      }
-                      const row = tree.rows.get(item.id);
-                      if (row === undefined) return null;
-                      const edit = rowEdits.get(row.id);
-                      const editing = lines.live === rowLineKey(row.id);
-                      const kept =
-                        edit !== undefined &&
-                        (unsaved(edit) || edit.failed !== undefined || edit.edit !== undefined);
-                      return (
-                        <TreeRowItem
-                          answering={answering === row.id}
-                          asked={askedBy(row, reader)}
-                          depth={item.depth}
-                          menuItems={menuRow === item.id ? menuItemsFor(row) : NO_MENU}
-                          menuOpen={menuRow === item.id}
-                          draft={editing ? (edit?.text ?? row.text) : ""}
-                          editing={editing}
-                          folded={folded.has(item.id)}
-                          hands={hands}
-                          here={here === item.id}
-                          issueKey={issueKey}
-                          key={item.id}
-                          maySettle={maySettle}
-                          mayWrite={mayWrite}
-                          near={near}
-                          note={edit?.failed ?? acts.notes.get(item.id)}
-                          parentNode={parentNode}
-                          pending={
-                            acts.pending.has(item.id) ||
-                            (edit !== undefined && lines.sending.has(edit.key))
-                          }
-                          position={position}
-                          row={
-                            kept && !editing ? { ...row, text: edit.text, tree: undefined } : row
-                          }
-                          selected={selected === item.id}
-                          serves={row.kind === "check" ? servesOf(row) : NO_SERVES}
-                          siblings={siblings.length}
-                          tabStop={tabStop === item.id}
-                          unsaved={unsavedRows.has(row.id)}
-                        />
-                      );
-                    })}
+                      })}
+                    </KeptSelection>
                   </div>
                   <div aria-hidden data-tree-room="" ref={room} />
                 </div>

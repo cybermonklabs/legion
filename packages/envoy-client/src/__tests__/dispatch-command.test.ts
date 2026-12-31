@@ -608,6 +608,57 @@ describe("the dispatch command surface", () => {
     });
   });
 
+  test("the words before search's first flag are its --query", () => {
+    for (const [words, query] of [
+      [["broker", "token"], "broker token"],
+      [["broker token"], "broker token"],
+      [["ACME-12"], "ACME-12"],
+      [["broker", "-draft", "a=b"], "broker -draft a=b"],
+    ] as const) {
+      for (const flags of [[], ["--project", "ACME", "--limit", "5"]]) {
+        const parsed = parseCommand(["search", ...words, ...flags], noFiles);
+        expect(parsed, words.join(" ")).toMatchObject({ kind: "call", args: { query } });
+        expect(parsed).toEqual(parseCommand(["search", "--query", query, ...flags], noFiles));
+      }
+    }
+  });
+
+  test("search refuses words together with --query or --query-file", () => {
+    const files = { readText: () => "token" };
+    for (const [flag, ...rest] of [
+      ["--query", "token"],
+      ["--query-file", "q.txt"],
+    ] as const) {
+      expect(parseCommand(["search", "broker", flag, ...rest], files)).toEqual({
+        kind: "refused",
+        tool: "dispatch_search",
+        problems: [`the words before the first flag and ${flag} both set query`],
+      });
+    }
+  });
+
+  test("search's help shows the words alone and the --query form", () => {
+    expect(commandHelp("dispatch_search")).toStartWith(
+      "Usage: dispatch search <words> [flags]\n       dispatch search --query <text> [flags]\n\n"
+    );
+  });
+
+  test("search refuses a word that follows a flag, a short flag, and a flag's name after one dash", () => {
+    for (const [argv, refused] of [
+      [["search", "broker", "--project", "ACME", "token"], "token"],
+      [["search", "broker", "-h"], "-h"],
+      [["search", "broker", "-"], "-"],
+      [["search", "broker", "-project"], "-project"],
+      [["search", "broker", "-limit=5"], "-limit=5"],
+    ] as const) {
+      expect(parseCommand(argv, noFiles)).toEqual({
+        kind: "refused",
+        tool: "dispatch_search",
+        problems: [`unexpected argument ${refused}: every value follows its flag`],
+      });
+    }
+  });
+
   test("a bare issue key is refused when --issue is also given", () => {
     expect(parseCommand(["read", "--issue", "ACME-1", "ACME-12"], noFiles)).toEqual({
       kind: "refused",
