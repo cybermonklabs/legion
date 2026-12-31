@@ -28,10 +28,10 @@ type ReasoningRig struct {
 
 func NewReasoningRig(t *testing.T) ReasoningRig {
 	t.Helper()
-	return newReasoningRigOn(t, TestServerOptions{})
+	return NewReasoningRigOn(t, TestServerOptions{})
 }
 
-func newReasoningRigOn(t *testing.T, options TestServerOptions) ReasoningRig {
+func NewReasoningRigOn(t *testing.T, options TestServerOptions) ReasoningRig {
 	t.Helper()
 	handler, database, deps := NewTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "RSN", "Reasoned work",
