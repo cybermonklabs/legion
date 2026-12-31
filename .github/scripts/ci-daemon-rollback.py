@@ -10,6 +10,7 @@ wait              in ci.yaml's ci job: when the tested merge needs a check, wait
 """
 
 import datetime
+import http.client
 import json
 import os
 import re
@@ -35,7 +36,10 @@ CHECK = (
 # or to a test file that makes a template, can break the next release's replay with no migration
 # of its own (#18075's head e5661271: a second template, stopped at an old version, applied 33 of 1).
 TESTPG = "packages/daemon/internal/testpg/"
-TEMPLATE_USE = re.compile(rb"\btestdb\.Template\b")
+TEMPLATE_USE = re.compile(rb"\b(?:testdb\s*\.\s*Template|testpg\s*\.\s*Main)\b")
+ALIASED_TEMPLATE_IMPORT = re.compile(
+    rb'(?m)^[ \t]*(?:import[ \t]+)?([.\w]+)[ \t]+["`]github\.com/sjawhar/legion/daemon/internal/testpg(/testdb)?["`]'
+)
 DAEMON = "packages/daemon/"
 
 WORKFLOW = "daemon-rollback.yaml"
@@ -57,10 +61,13 @@ comment on table schema_version is 'the daemon rollback check''s fixture';
 IDENTITY = {"GIT_AUTHOR_NAME": "CI", "GIT_AUTHOR_EMAIL": "ci@invalid",
             "GIT_COMMITTER_NAME": "CI", "GIT_COMMITTER_EMAIL": "ci@invalid"}
 TIMESTAMP = "%Y%m%d%H%M%S"
+# A migration whose version is a TIMESTAMP, such as 20261230195906_claims_boot_relaunch_owed.up.sql.
+STAMPED_MIGRATION = re.compile(r"([0-9]{14})_.*\.up\.sql")
 
 # One read a minute: GITHUB_TOKEN's hourly budget is the repository's, shared by every job.
 POLL_SECONDS = 60
 START_SECONDS = 600
+WAIT_SECONDS = 79 * 60
 
 
 def git(*args, env=None, data=None):
@@ -71,13 +78,28 @@ def git(*args, env=None, data=None):
 
 def changed_paths(base, merge):
     out = git("diff", "--name-only", "--no-renames", "-z", base, merge)
-    return [path for path in out.decode().split("\0") if path]
+    return [path for path in os.fsdecode(out).split("\0") if path]
 
 
 def blob(commit, path):
-    result = subprocess.run(["git", "cat-file", "blob", f"{commit}:{path}"], stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL)
-    return result.stdout if result.returncode == 0 else b""
+    """Return the file at path in commit, or b"" when commit has no such file.
+
+    A sparse or blob:none clone reads the file from origin. A read that fails raises: it must not
+    read as a file that makes no template."""
+    if not git("ls-tree", "--full-tree", "-z", commit, "--", path):
+        return b""
+    return git("cat-file", "blob", f"{commit}:{path}")
+
+
+def uses_template(source):
+    if TEMPLATE_USE.search(source):
+        return True
+    for alias, testdb in ALIASED_TEMPLATE_IMPORT.findall(source):
+        member = b"Template" if testdb else b"Main"
+        qualifier = b"" if alias == b"." else re.escape(alias) + rb"\s*\.\s*"
+        if re.search(rb"\b" + qualifier + member + rb"\b", source):
+            return True
+    return False
 
 
 def plan(base, merge, read=blob):
@@ -89,7 +111,7 @@ def plan(base, merge, read=blob):
     templates = [path for path in paths if path.startswith(TESTPG)]
     for path in paths:
         if path.startswith(DAEMON) and path.endswith(".go") and not path.startswith(TESTPG):
-            if any(TEMPLATE_USE.search(read(commit, path)) for commit in (merge, base)):
+            if any(uses_template(read(commit, path)) for commit in (merge, base)):
                 templates.append(path)
     if check:
         reasons.append("the rollback check changes: " + ", ".join(check))
@@ -117,8 +139,7 @@ def run_plan(base, merge):
 
 
 def fixture_version(names):
-    stamps = [int(name.split("_", 1)[0]) for name in names
-              if name.endswith(".up.sql") and len(name.split("_", 1)[0]) == 14 and name[:14].isdigit()]
+    stamps = [int(stamped[1]) for name in names if (stamped := STAMPED_MIGRATION.fullmatch(name))]
     if not stamps:
         sys.exit("The merge holds no timestamped daemon migration to follow.")
     newest = datetime.datetime.strptime(str(max(stamps)), TIMESTAMP)
@@ -126,7 +147,8 @@ def fixture_version(names):
 
 
 def run_fixture(merge):
-    names = git("ls-tree", "--name-only", "-z", f"{merge}:{MIGRATIONS.rstrip('/')}").decode().split("\0")
+    out = git("ls-tree", "--name-only", "-z", f"{merge}:{MIGRATIONS.rstrip('/')}")
+    names = os.fsdecode(out).split("\0")
     version = fixture_version(names)
     path = f"{MIGRATIONS}{version}_{FIXTURE_SLUG}.up.sql"
     sha = git("hash-object", "-w", "--stdin", data=FIXTURE_SQL.format(version=version).encode()).decode().strip()
@@ -137,8 +159,8 @@ def run_fixture(merge):
         tree = git("write-tree", env=index).decode().strip()
     date = git("show", "-s", "--format=%ct", merge).decode().strip()
     stamp = {"GIT_AUTHOR_DATE": f"@{date} +0000", "GIT_COMMITTER_DATE": f"@{date} +0000"}
-    commit = git("commit-tree", "--no-gpg-sign", tree, "-p", merge, "-m", f"The daemon rollback check's fixture migration {version}",
-                 env=IDENTITY | stamp).decode().strip()
+    message = f"The daemon rollback check's fixture migration {version}"
+    commit = git("commit-tree", "--no-gpg-sign", tree, "-p", merge, "-m", message, env=IDENTITY | stamp).decode().strip()
     git("checkout", "--quiet", "--detach", commit)
     print(f"Fixture migration {path} at {commit}, after {merge}")
     output([f"commit={commit}"])
@@ -160,12 +182,43 @@ def client(env):
     return call
 
 
+def api_items(call, path, key):
+    items = []
+    separator = "&" if "?" in path else "?"
+    for page in range(1, 11):
+        batch = call(f"{path}{separator}per_page=100&page={page}")[key]
+        if not isinstance(batch, list):
+            raise ValueError(f"{key} is not a list")
+        items.extend(batch)
+        if len(batch) < 100:
+            return items
+    return items
+
+
 def pull_request_runs(call, repository, head, number):
-    runs = call(f"/repos/{repository}/actions/workflows/{WORKFLOW}/runs"
-                f"?event=pull_request&head_sha={head}&per_page=100")["workflow_runs"]
-    # A fork's run lists no pull request; one of this repository's lists its own.
-    return [run for run in runs if not run.get("pull_requests")
-            or any(pr.get("number") == number for pr in run["pull_requests"])]
+    path = f"/repos/{repository}/actions/workflows/{WORKFLOW}/runs?event=pull_request&head_sha={head}"
+    title = f"Daemon rollback for #{number} at {head}"
+    return [run for run in api_items(call, path, "workflow_runs") if run.get("display_title") == title]
+
+
+def retry_delay(error):
+    if not isinstance(error, urllib.error.HTTPError):
+        return POLL_SECONDS
+    headers = error.headers or {}
+    retry_after = headers.get("Retry-After", "")
+    rate_limited = headers.get("X-RateLimit-Remaining") == "0"
+    if error.code == 403 and not (retry_after or rate_limited):
+        try:
+            body = error.read(1024) if error.fp is not None else b""
+        except (OSError, http.client.HTTPException):
+            return POLL_SECONDS
+        return POLL_SECONDS if b"secondary rate limit" in body.lower() else None
+    if error.code not in (403, 404, 408, 429) and not 500 <= error.code < 600:
+        return None
+    reset = headers.get("X-RateLimit-Reset", "")
+    if rate_limited and reset.isdecimal():
+        return max(POLL_SECONDS, int(reset) + 1 - time.time())
+    return max(POLL_SECONDS, int(retry_after)) if retry_after.isdecimal() else POLL_SECONDS
 
 
 def needed_jobs(migrations, templates):
@@ -180,13 +233,19 @@ def needed_jobs(migrations, templates):
 def judge(run, jobs, needed):
     """Return the problems of a completed Daemon rollback run, or [] when the merge passes."""
     url = run.get("html_url", f"run {run['id']}")
-    concluded = {job["name"]: job.get("conclusion") for job in jobs}
+    latest = {}
+    attempt = run.get("run_attempt", 1)
+    for job in jobs:
+        name = job["name"]
+        job_attempt = job.get("run_attempt", 1)
+        if job_attempt <= attempt and (name not in latest or job_attempt > latest[name].get("run_attempt", 1)):
+            latest[name] = job
     problems = []
     for name in needed:
-        if name not in concluded:
+        if name not in latest:
             problems.append(f"{url} has no job {name!r}, which this merge needs")
-        elif concluded[name] != "success":
-            problems.append(f"{url}: job {name!r}, which this merge needs, concluded {concluded[name]}")
+        elif (conclusion := latest[name].get("conclusion")) != "success":
+            problems.append(f"{url}: job {name!r}, which this merge needs, concluded {conclusion}")
     if not problems and run.get("conclusion") != "success":
         problems.append(f"{url} concluded {run.get('conclusion')}")
     return problems
@@ -205,31 +264,48 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
     repository, head, number = env["GITHUB_REPOSITORY"], env["PR_HEAD"], int(env["PR_NUMBER"])
     started = clock()
     run = None
-    while True:
+    deadline = started + START_SECONDS
+    backoff = POLL_SECONDS
+    while clock() < deadline:
+        delay = POLL_SECONDS
         try:
             runs = pull_request_runs(call, repository, head, number)
-        except (urllib.error.URLError, TimeoutError, OSError) as error:
-            print(f"::warning::Could not read the Daemon rollback runs, retrying: {error}")
-            runs = None
-        if runs:
-            run = max(runs, key=lambda item: (item["run_number"], item.get("run_attempt", 1)))
-            if run["status"] == "completed":
-                break
-            print(f"Waiting for {run['html_url']} ({run['status']}), which must pass: {', '.join(needed)}")
-        elif runs is not None and clock() - started > START_SECONDS:
-            print(f"::error::No Daemon rollback run of head {head} started within {START_SECONDS} s. "
-                  "Re-run all jobs of the Daemon rollback workflow, then of this one.")
+            if runs:
+                run = max(runs, key=lambda item: (item["run_number"], item.get("run_attempt", 1)))
+                deadline = started + WAIT_SECONDS
+                if run["status"] == "completed":
+                    jobs = api_items(call, f"/repos/{repository}/actions/runs/{run['id']}/jobs?filter=all", "jobs")
+                    if not any(job.get("run_attempt", 1) > run.get("run_attempt", 1) for job in jobs):
+                        problems = judge(run, jobs, needed)
+                        for problem in problems:
+                            print(f"::error::{problem}")
+                        if problems:
+                            print("Fix the refusal, or re-run the failed jobs of that run and then this job.")
+                            return 1
+                        print(f"{run['html_url']} passed: {', '.join(needed)}")
+                        return 0
+                else:
+                    print(f"Waiting for {run['html_url']} ({run['status']}), which must pass: {', '.join(needed)}")
+        except (OSError, http.client.HTTPException, UnicodeError, json.JSONDecodeError) as error:
+            delay = retry_delay(error)
+            if delay is None:
+                print(f"::error::Could not read the Daemon rollback result: {error}")
+                return 1
+            print(f"::warning::Could not read the Daemon rollback result, retrying: {error}")
+            delay = max(delay, backoff)
+            backoff = min(backoff * 2, START_SECONDS)
+        except (KeyError, TypeError, ValueError) as error:
+            print(f"::error::GitHub returned an invalid Daemon rollback response: {error}")
             return 1
-        sleep(POLL_SECONDS)
-    jobs = call(f"/repos/{repository}/actions/runs/{run['id']}/attempts/{run.get('run_attempt', 1)}/jobs?per_page=100")["jobs"]
-    problems = judge(run, jobs, needed)
-    for problem in problems:
-        print(f"::error::{problem}")
-    if problems:
-        print("Fix the refusal, or re-run the failed jobs of that run and then this job.")
-        return 1
-    print(f"{run['html_url']} passed: {', '.join(needed)}")
-    return 0
+        else:
+            backoff = POLL_SECONDS
+        sleep(min(delay, max(0, deadline - clock())))
+    if run is None:
+        print(f"::error::Could not find a Daemon rollback run for pull request #{number} at head {head} "
+              f"within {START_SECONDS} s. Check the pull request's Actions runs.")
+    else:
+        print(f"::error::Timed out reading the Daemon rollback result at {run['html_url']}.")
+    return 1
 
 
 def main(argv):

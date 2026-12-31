@@ -234,6 +234,47 @@ func TestIndexesRespectTemporaryTablesCreatedEarlierInTheMigration(t *testing.T)
 	}
 }
 
+// TestAStaticCheckRefusesWhatTheReleaseRefuses runs the static check on commits. A column whose
+// constant default fails its own CHECK is refused with the refusal that the release's run gives,
+// an added column with a constant default passes, and an index on an existing table passes and is
+// left to the replay.
+func TestAStaticCheckRefusesWhatTheReleaseRefuses(t *testing.T) {
+	const migration = daemon + "/internal/store/migrations/20990101000001_probe.up.sql"
+	const indexReplay = "needs the replay: migration " + migration + ": B-tree index claims_probe on public.claims " +
+		"requires PostgreSQL replay to prove column bounds in the previous release"
+	for _, tc := range []struct {
+		name, sql, wantErr, wantOut string
+	}{
+		{"a CHECK its default fails", "alter table claims add column links_seq bigint not null default 0 check (links_seq > 0);\n",
+			migration + ": adds a CHECK constraint to public.claims", ""},
+		{"a column with a constant default", "alter table claims add column probe_owed boolean not null default false;\n", "", ""},
+		{"an index on an existing table", "create index claims_probe on claims (token);\n", "", indexReplay},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{migration: tc.sql})
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStatic)
+			if tc.wantErr == "" && err != nil {
+				t.Errorf("check --static = %v, want a pass", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("check --static = %v, want the refusal %q", err, tc.wantErr)
+			}
+			if tc.wantOut != "" && !strings.Contains(out.String(), tc.wantOut) {
+				t.Errorf("check --static output = %q, want %q", out.String(), tc.wantOut)
+			}
+			if tc.wantErr == "" {
+				return
+			}
+			// The release's run refuses the same finding before it starts the replay.
+			release := check(io.Discard, "HEAD~1", "HEAD", runWithReplay)
+			if err == nil || release == nil || release.Error() != err.Error() {
+				t.Errorf("check --replay = %v, want the static refusal %v", release, err)
+			}
+		})
+	}
+}
+
 func TestAStaticRunLeavesIndexChecksToTheReplay(t *testing.T) {
 	t.Parallel()
 	const btreeSQL = "create index rollback_probe on project_pauses (reason);"
@@ -1585,6 +1626,7 @@ func TestASecondMigrationsClassificationRefusalStillStopsTheCheck(t *testing.T) 
 
 // TestARecordDoesNotAcceptItsOwnFilesIndexRefusal runs check without -replay on a recorded migration
 // that also creates an index. The record accepts the two findings it lists, and the index refusal stands.
+// A static run of the same check passes and leaves the index to the replay.
 func TestARecordDoesNotAcceptItsOwnFilesIndexRefusal(t *testing.T) {
 	sql := probeSQL + "create index probe_claim on probe (claim_token);\n"
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: sql})
@@ -1596,6 +1638,13 @@ func TestARecordDoesNotAcceptItsOwnFilesIndexRefusal(t *testing.T) {
 	}
 	if got := strings.Count(out.String(), "\naccepted by record: the probe's audit\n"); got != 2 {
 		t.Errorf("accepted findings = %d, want 2; output %q", got, out.String())
+	}
+	out.Reset()
+	if err := check(&out, "HEAD~1", "HEAD", runStatic); err != nil {
+		t.Errorf("check --static = %v, want a pass that leaves the index of probe_claim to the replay", err)
+	}
+	if want := "\nneeds the replay: migration " + recordedProbe + ": B-tree index probe_claim on public.probe requires PostgreSQL replay"; !strings.Contains(out.String(), want) {
+		t.Errorf("check --static output = %q, want %q", out.String(), want)
 	}
 }
 

@@ -868,7 +868,7 @@ jobs:
       - wait: inventory-beside-build
 
       # A pull request that changes daemon migrations, test-database template setup or the rollback
-      # check passes only with the Daemon rollback run of its head: each job its merge needs passed.
+      # check passes only with the Daemon rollback run for the same pull request and head.
       # Any other pull request waits for nothing here.
       - name: Wait for the daemon rollback check
         if: github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'
@@ -877,7 +877,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: python3 -I .github/scripts/ci-daemon-rollback.py wait
+        run: |
+          waiter=.github/scripts/ci-daemon-rollback.py
+          if [[ -f "$GITHUB_WORKSPACE/$waiter" ]]; then
+            waiter="$GITHUB_WORKSPACE/$waiter"
+          fi
+          exec python3 -I "$waiter" wait
 
       - name: Release report disk reserve
         if: always() && steps.package-check.outcome != 'failure'

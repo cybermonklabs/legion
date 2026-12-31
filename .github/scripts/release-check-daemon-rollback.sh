@@ -77,7 +77,9 @@ cleanup() {
 trap cleanup EXIT
 CGO_ENABLED=1 go -C "$root" build -o "$scratch/checker" ./packages/daemon/cmd/migration-rollback-check
 records=(--records)
-if [[ -n $reserved ]]; then
+# A release of main (a reserved tag), or a pull request's merge, which becomes main: a record whose
+# file the candidate lacks fails it, as it would fail the next release.
+if [[ -n $reserved || $mode == static ]]; then
   records+=(--release)
 fi
 "$scratch/checker" "${records[@]}" "$candidate"
@@ -85,6 +87,10 @@ fi
 path=':(glob)packages/daemon/internal/store/migrations/*.up.sql'
 added=$(git diff --name-only --no-renames --diff-filter=A "$previous" "$candidate" -- "$path")
 if [[ -z $added ]]; then
+  if [[ $mode == commit ]]; then
+    echo "No new daemon migrations between $previous and $candidate. A previous-commit replay requires an added migration." >&2
+    exit 1
+  fi
   echo "No new daemon migrations between $previous_ref ($previous) and $candidate."
   exit 0
 fi

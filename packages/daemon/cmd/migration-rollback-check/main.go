@@ -161,19 +161,19 @@ func check(out io.Writer, previousRef, candidateRef string, run runKind) error {
 func finishWithoutReplay(out io.Writer, problems []error, indexes []indexCheck, run runKind) error {
 	var needReplay []error
 	for _, index := range indexes {
+		reason := "requires PostgreSQL replay to prove column bounds in the previous release"
 		if index.Method != "btree" {
-			needReplay = append(needReplay, index.refusal("requires PostgreSQL replay to check the previous schema"))
-			continue
+			reason = "requires PostgreSQL replay to check the previous schema"
 		}
-		needReplay = append(needReplay, index.refusal("requires PostgreSQL replay to prove column bounds in the previous release"))
+		needReplay = append(needReplay, index.refusal(reason))
 	}
 	if run != runStatic {
 		return errors.Join(append(problems, needReplay...)...)
 	}
 	if len(needReplay) > 0 {
 		fmt.Fprintf(out, "Left to the replay, which must pass: %d index checks\n", len(needReplay))
-		for _, index := range needReplay {
-			fmt.Fprintf(out, "needs the replay: %v\n", index)
+		for _, need := range needReplay {
+			fmt.Fprintf(out, "needs the replay: %v\n", need)
 		}
 	}
 	return errors.Join(problems...)
