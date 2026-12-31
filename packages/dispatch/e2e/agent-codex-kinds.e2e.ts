@@ -282,6 +282,7 @@ async function expectRow(view: Locator, expected: Expected, when: string): Promi
     ["another kind", row],
   ]);
   await openFolds(row, drawn === "its own kind" ? undefined : label);
+  await expect(row, label).toBeVisible();
   if (drawn === "its own kind") {
     await softly.poll(() => readRows(row), { message: label }).toEqual([expected.row]);
   } else {
