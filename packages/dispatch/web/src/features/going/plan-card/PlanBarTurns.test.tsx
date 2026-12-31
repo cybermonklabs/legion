@@ -862,7 +862,7 @@ test("a question from Dispatch stays one press away after the bar closes", async
     await openKept(bar);
     await give(bar, "run-1", "reply", { text: QUESTION });
     expect(runView().textContent).toContain(QUESTION);
-    expect(screen.getByRole("combobox", { name: "Answer, or say what to change" })).toBe(box());
+    expect(screen.getByRole("combobox", { name: "Answer" })).toBe(box());
   } finally {
     bar.restore();
   }
@@ -2467,6 +2467,58 @@ test("a follow-up that waited for a stop that failed comes back before the words
     expect(box().value).toBe("and DEMO-16 too\nand DEMO-17 too");
   } finally {
     held.resolve();
+    bar.restore();
+  }
+});
+
+async function answeredInBar(bar: Bar, run: string, text: string): Promise<void> {
+  await give(bar, run, "reply", { text });
+  bar.runs.set(run, { ...runOf(bar, run), state: "done" });
+  await give(bar, run, "end", { offers: [], state: "done" });
+}
+
+test("the bar's header names the conversation by its first question on one line, then History, New, a pin to keep it at the side, and Close", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar, "close this");
+    await answeredInBar(bar, "run-1", "Two are open.");
+    await bar.user.click(box());
+    await bar.user.paste("which waits longest");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    const head = document.querySelector<HTMLElement>("[data-plan-head]");
+    if (head === null) throw new Error("the bar has no header");
+    const title = within(head).getByRole("heading", { level: 2 });
+    expect(title.textContent).toBe("close this");
+    expect(title.getAttribute("title")).toBe("close this");
+    expect(title.className.split(" ")).toContain("truncate");
+    expect(
+      within(head)
+        .getAllByRole("button")
+        .map((one) => one.getAttribute("aria-label") ?? one.textContent)
+    ).toEqual(["History", "New conversation", "Keep at the side", "Close"]);
+    expect(
+      within(head).getByRole("button", { name: "Keep at the side" }).querySelector("svg")
+    ).not.toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("New in the bar's header brings the search back with an empty box, and the run goes on as a kept line", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar, "close this");
+    await give(bar, "run-1", "call", { label: "Reading DEMO-15" });
+    await bar.user.click(screen.getByRole("button", { name: "New conversation" }));
+    await flush();
+    expect(screen.queryByTestId("plan-run")).toBeNull();
+    expect(box().value).toBe("");
+    expect(box().placeholder).toBe("Search or say what to change…");
+    expect(document.activeElement).toBe(box());
+    expect(bar.sent.filter((one) => one.method === "PUT")).toEqual([]);
+    expect(keptLines()[0]?.textContent).toContain("close this");
+  } finally {
     bar.restore();
   }
 });
