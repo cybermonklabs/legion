@@ -209,12 +209,11 @@ func (c *Client) switchRetention(ctx context.Context, js servedJetStream, retire
 		return nil
 	}
 	logger := c.log()
-	served, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (servedStream, error) { return js.streamInfoServed(Stream) })
+	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
 	eventline.APIError("Client.switchRetention", "STREAM.INFO", err)
 	if err != nil {
 		return err
 	}
-	info := served.info
 	if MetadataGeneration(info.Config.Metadata, streamGenerationKey) != streamConfigGeneration {
 		return nil
 	}

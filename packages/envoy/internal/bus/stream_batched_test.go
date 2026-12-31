@@ -271,10 +271,10 @@ func TestTheSwitchOfRetentionKeepsAllowBatched(t *testing.T) {
 
 type heldAfterFirstRead struct {
 	servedJetStream
-	leaderless sync.Once
-	reach      func()
-	reached    <-chan struct{}
-	resume     chan struct{}
+	first   sync.Once
+	reach   func()
+	reached <-chan struct{}
+	resume  chan struct{}
 }
 
 func holdAfterFirstRead(t *testing.T, js servedJetStream) (*heldAfterFirstRead, func()) {
@@ -295,22 +295,19 @@ func (j *heldAfterFirstRead) hold() {
 	<-j.resume
 }
 
-func (j *heldAfterFirstRead) streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error) {
-	served, err := j.servedJetStream.streamInfoServed(stream, opts...)
-	if err != nil {
-		return served, err
-	}
-	j.leaderless.Do(func() {
-		info := *served.info
-		info.Cluster = nil
-		served.info = &info
-	})
-	return served, nil
-}
-
 func (j *heldAfterFirstRead) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	j.hold()
-	return j.servedJetStream.StreamInfo(stream, opts...)
+	first := false
+	j.first.Do(func() { first = true })
+	if !first {
+		j.hold()
+	}
+	info, err := j.servedJetStream.StreamInfo(stream, opts...)
+	if !first || err != nil {
+		return info, err
+	}
+	leaderless := *info
+	leaderless.Cluster = nil
+	return &leaderless, nil
 }
 
 func (j *heldAfterFirstRead) ConsumerInfo(stream, consumer string, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {

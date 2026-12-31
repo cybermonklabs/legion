@@ -382,13 +382,6 @@ func (j sendsOf) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo
 	return j.servedJetStream.StreamInfo(stream, opts...)
 }
 
-func (j sendsOf) streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error) {
-	if stream == j.stream {
-		j.sends.began()
-	}
-	return j.servedJetStream.streamInfoServed(stream, opts...)
-}
-
 const listenerCheckTimeout = 10 * time.Second
 
 // A step's read that drew no answer within its read limit is sent again once the client is

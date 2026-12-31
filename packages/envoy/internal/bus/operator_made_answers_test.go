@@ -293,10 +293,9 @@ func TestTheCIStreamReadNamesAMissingTableStoresMaker(t *testing.T) {
 	}
 }
 
-// With StreamsOperatorMadeEnvVar set, the read that the retention steps decide on (streamInfoServed)
-// names a stream deleted while the client runs and the step that makes it, as the client's StreamInfo
-// does.
-func TestAnOperatorMadeServedReadNamesAMissingStreamsMaker(t *testing.T) {
+// With StreamsOperatorMadeEnvVar set, the read that the retention steps decide on names a stream
+// deleted while the client runs and the step that makes it, as the client's StreamInfo does.
+func TestAnOperatorMadeRetentionStepNamesAMissingStreamsMaker(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	admin := testnats.Connect(t, uri)
@@ -315,21 +314,18 @@ func TestAnOperatorMadeServedReadNamesAMissingStreamsMaker(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	clientJS, err := client.Connection().JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	reads := client.readsOwnRefusals(client.Connection(), namedJetStream(client.Connection(), clientJS))
-	if _, err := reads.streamInfoServed(Stream); err != nil {
-		t.Fatalf("read the stream while the hub holds it: %v", err)
+	client.retention.enabled.Store(true)
+	step := func() error { return client.switchRetention(answeredStart(t), client.servedJS(), false) }
+	if err := step(); err != nil {
+		t.Fatalf("the retention step while the hub holds the stream: %v", err)
 	}
 	if err := adminJS.DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
 	}
-	_, err = reads.streamInfoServed(Stream)
+	err = step()
 	var missing *StoreNotMadeError
 	if !errors.As(err, &missing) || missing.Stream != Stream || !missing.ProcessMakesIt || !errors.Is(err, nats.ErrStreamNotFound) {
-		t.Fatalf("the read of a deleted stream = %v, want %s named as missing with its maker, over the server's answer", err, Stream)
+		t.Fatalf("the retention step on a deleted stream = %v, want %s named as missing with its maker, over the server's answer", err, Stream)
 	}
 }
 

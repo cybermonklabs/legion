@@ -106,12 +106,11 @@ func (r refusalReads) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (
 }
 
 func (r refusalReads) streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error) {
-	served, err := refusalCall(r, requestContext(opts), func(r refusalReads) (servedStream, error) {
+	return refusalCall(r, requestContext(opts), func(r refusalReads) (servedStream, error) {
 		return refusedVia(r, []string{jsAPI("STREAM.INFO", stream)}, func() (servedStream, error) {
 			return r.servedJetStream.streamInfoServed(stream, opts...)
 		})
 	})
-	return served, r.missing(stream, err)
 }
 
 func (r refusalReads) updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error) {

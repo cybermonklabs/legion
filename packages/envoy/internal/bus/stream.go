@@ -1275,11 +1275,11 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJ
 	ctx = withReadLimit(ctx)
 	limits := readLimitOf(ctx)
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
-	streamInfo := func() (servedStream, error) { return js.streamInfoServed(Stream) }
-	readStream := func() (servedStream, error) {
-		served, err := readAgain(ctx, logger, read, limits, streamInfo)
+	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
+	readStream := func() (*nats.StreamInfo, error) {
+		info, err := readAgain(ctx, logger, read, limits, streamInfo)
 		eventline.APIError("ensureStreamWithConfig", "STREAM.INFO", err)
-		return served, err
+		return info, err
 	}
 	checkMessageTTL := func(current *nats.StreamInfo, mustBeEnabled bool) error {
 		if !cfg.AllowMsgTTL {
@@ -1293,7 +1293,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJ
 		}
 		return nil
 	}
-	served, err := readStream()
+	info, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		created := *cfg
 		created.Metadata = stampGeneration(cfg.Metadata)
@@ -1319,7 +1319,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJ
 		if !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
 			return nil, refusedSettings(err, nil, &created)
 		}
-		served, err = awaitApplied(ctx, logger, "the stream",
+		info, err = awaitApplied(ctx, logger, "the stream",
 			"envoy nats stream another start created has not reached the member yet, waiting", slog.String("stream", Stream), streamNotFound, readStream)
 	}
 	if unanswered(err) || ctx.Err() != nil {
@@ -1328,7 +1328,6 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJ
 	if err != nil {
 		return nil, err
 	}
-	info := served.info
 	if err := checkMessageTTL(info, false); err != nil {
 		return nil, err
 	}
@@ -1398,7 +1397,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJ
 	}
 	_, reconciliation = reconciledStream(update.from, cfg, defaultsAnUnsetCap)
 	reconciliation.log(logger)
-	if update.sent.Replicas > info.Config.Replicas {
+	if update.sent.Replicas > update.fewestCopies {
 		if err := awaitStreamLeader(ctx, logger, js, afterRaise, Stream); err != nil {
 			return nil, err
 		}
@@ -1408,7 +1407,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJ
 		if err != nil {
 			return nil, fmt.Errorf("%s=true: read back %s: %w", NotificationsAllowMsgTTLEnvVar, Stream, err)
 		}
-		if err := checkMessageTTL(applied.info, true); err != nil {
+		if err := checkMessageTTL(applied, true); err != nil {
 			return nil, err
 		}
 	}
@@ -1663,9 +1662,10 @@ func keptSubjects(deployed, own []string) []string {
 }
 
 type streamUpdate struct {
-	from     *nats.StreamInfo
-	sent     nats.StreamConfig
-	declined bool
+	from         *nats.StreamInfo
+	sent         nats.StreamConfig
+	fewestCopies int
+	declined     bool
 }
 
 func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
@@ -1690,7 +1690,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, 
 		eventline.APIError("updateStream", "STREAM.INFO", err)
 		return served, err
 	}
-	result := streamUpdate{from: info, sent: info.Config}
+	result := streamUpdate{from: info, sent: info.Config, fewestCopies: info.Config.Replicas}
 	if keeps {
 		served, err := read()
 		if err != nil {
@@ -1699,6 +1699,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, 
 		result.from, settings = served.info, served.settings
 	}
 	for overlaps := 0; ; {
+		result.fewestCopies = min(result.fewestCopies, result.from.Config.Replicas)
 		update, write := change(result.from)
 		if !write {
 			result.declined = true

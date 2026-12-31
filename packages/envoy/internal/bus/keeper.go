@@ -250,12 +250,11 @@ func (c *Client) awaitKeeper() {
 }
 
 func keepStream(ctx context.Context, logger *slog.Logger, js servedJetStream, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
-	served, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (servedStream, error) { return js.streamInfoServed(Stream) })
+	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
 	eventline.APIError("keepStream", "STREAM.INFO", err)
 	if err != nil {
 		return nil, err
 	}
-	info := served.info
 	if leavesStreamAsItIs(ctx, info) {
 		return nil, nil
 	}
