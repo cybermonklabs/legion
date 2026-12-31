@@ -137,10 +137,7 @@ func NewCapabilityServingRig(t *testing.T, options TestServerOptions, cookie boo
 		options.Identity = identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: peoplestore.NewPgSessionStore(pool)}
 	}
 	rig := NewBrokerTokenRigOn(t, options, broker...)
-	if wire != nil {
-		apitest.CapabilityWires.Store(rig, wire)
-		t.Cleanup(func() { apitest.CapabilityWires.Delete(rig) })
-	}
+	rig.wire = wire
 	return rig
 }
 
@@ -303,11 +300,10 @@ func (rig CapabilityRig) recordFirstUse(t *testing.T, class apitest.CredentialCl
 
 func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass, body map[string]any) (*httptest.ResponseRecorder, []apitest.RequestTraceStatement) {
 	t.Helper()
-	recorded, ok := apitest.CapabilityWires.Load(rig.Check)
-	if !ok {
+	wire := rig.Check.wire
+	if wire == nil {
 		t.Fatal("the capability request has no wire recorder on its server and identity pools")
 	}
-	wire := recorded.(*apitest.CapabilityWire)
 	wire.Mu.Lock()
 	defer wire.Mu.Unlock()
 	rig.recordFirstUse(t, class)
