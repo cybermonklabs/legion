@@ -95,7 +95,7 @@ func (l *link) run(ctx context.Context, errand Errand) bool {
 	}
 	var answer string
 	var err error
-	for wait := time.Second; ; wait = min(2*wait, longestAsk) {
+	for wait := time.Second; ; wait = min(2*wait, longestWait) {
 		if answer, err = do(most, errand); err != nil && ctx.Err() != nil {
 			return false
 		}

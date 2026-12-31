@@ -10,10 +10,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -577,7 +580,7 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 	l.DispatchURL, l.last = l.ListenerURL, t.Context()
 	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{team, issue} }))
 	i := startMail(t)
-	i.cfg.Unfollowed, i.cfg.Left = l.unfollowed, l.left
+	i.cfg.Unfollowed = l.unfollowed
 	payload, err := json.Marshal(map[string]any{
 		"id": 1, "type": "subscription.removed", "issue_key": "INFRA-1", "actor": map[string]any{"kind": "user", "id": "ana@example.com"},
 		"payload": map[string]any{"session_id": ownSession, "topics": []string{"notifications.dispatch.issue.INFRA-1", issue}},
@@ -599,6 +602,31 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 	require.NoError(t, l.register(t.Context()))
 	require.Equal(t, []any{"notifications.dispatch.issue.INFRA-1", issue}, left)
 	require.Empty(t, l.wants().Leaving)
+}
+
+func TestARemovedSubscriptionThatIsNotSavedIsNotReported(t *testing.T) {
+	t.Parallel()
+	const issue = "notifications.dispatch.issue.INFRA-1.>"
+	reported := make(chan []string, 1)
+	var l *link
+	l, _ = startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+		if strings.HasSuffix(path, "/unsubscribe-requests/dispatch-1/report") {
+			reported <- l.wants().Topics
+		}
+		return http.StatusOK, registeredAnswer()
+	})
+	l.DispatchURL, l.last = l.ListenerURL, t.Context()
+	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{team, issue} }))
+	file := l.askedFile()
+	require.NoError(t, os.Remove(file))
+	require.NoError(t, os.MkdirAll(filepath.Join(file, "in the way"), 0o700))
+	told := l.unfollowed("dispatch-1", []string{issue})
+	done := make(chan bool, 1)
+	go func() { done <- told() }()
+	testwait.Quiet(t, "Dispatch to hear that the subscription ended", reported, 200*time.Millisecond, "it would hear at once, and nothing says that it does not")
+	require.NoError(t, os.RemoveAll(file))
+	require.Equal(t, []string{team}, testwait.Receive(t, "Dispatch to hear that the subscription ended", reported))
+	require.True(t, testwait.Receive(t, "the report to end", done))
 }
 
 func TestBeforeTheAgentHasAConversation(t *testing.T) {

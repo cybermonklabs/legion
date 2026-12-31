@@ -114,17 +114,23 @@ func TestTheTimeOfASideQuestionHoldsForAllItsTries(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		dispatch := &dispatched{}
+		var tries []time.Time
 		l := &link{
 			Settings: Settings{Log: slog.New(slog.DiscardHandler), DispatchURL: "http://dispatch"},
 			session:  hubSession, last: t.Context(),
 			http: &http.Client{Transport: served{dispatch}},
 			dial: func(context.Context) (io.ReadWriteCloser, error) {
+				tries = append(tries, time.Now())
 				return nil, errors.New("the launcher is away")
 			},
 		}
 		asked := time.Now()
 		require.True(t, l.run(t.Context(), Errand{Text: "Which branch is this?", Reply: "messages/d1/replies", Attempt: 1}))
 		require.Equal(t, questionMost, time.Since(asked))
+		require.Greater(t, len(tries), 10)
+		for i, try := range tries[1:] {
+			require.LessOrEqual(t, try.Sub(tries[i]), 5*time.Second, "no line says that the launcher takes errands again")
+		}
 		require.Len(t, dispatch.wrote(), 1)
 		wantWrite(t, "POST /api/v2/messages/d1/replies {"+self+`,"attempt":1,"error":"the side question had no answer after 5m0s"}`, dispatch.wrote()[0])
 	})

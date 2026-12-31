@@ -56,12 +56,10 @@ type MailConfig struct {
 	Reply func(subject, word string)
 	// Pictures reads the pictures that the text of a person's message names.
 	Pictures func(text string) []acp.ContentBlock
-	// Unfollowed ends subscriptions that a person took from the agent.
-	Unfollowed func(topics []string)
-	// Left tells Dispatch that they ended, by the ID of the event that asked for it. It answers false when
-	// the program ends before that.
-	Left func(request string) bool
-	Log  *slog.Logger
+	// Unfollowed ends subscriptions that a person took from the agent. What it answers tells Dispatch that they
+	// ended, by the ID of the event that asked for it, and is false when the program ends before that.
+	Unfollowed func(request string, topics []string) (told func() bool)
+	Log        *slog.Logger
 }
 
 // Mail takes the messages that Envoy's listener sends to the agent's session, and confirms each one
@@ -239,12 +237,12 @@ func (m *Mail) take(d *delivery, data []byte) {
 			return
 		}
 		if d.event.Type == subscriptionRemoved {
-			m.cfg.Unfollowed(d.event.Payload.Topics)
+			told := m.cfg.Unfollowed(e.EventID, d.event.Payload.Topics)
 			// The notice waits for the agent's next turn, and a person looks at an open request until Dispatch
 			// hears of the end.
 			d.left = make(chan bool, 1)
 			if !m.finished {
-				m.telling.Go(func() { d.left <- m.cfg.Left(e.EventID) })
+				m.telling.Go(func() { d.left <- told() })
 			}
 		}
 		if d.event.personsMessage() {
