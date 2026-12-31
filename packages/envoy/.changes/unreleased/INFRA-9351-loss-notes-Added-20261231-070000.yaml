@@ -1,0 +1,26 @@
+kind: Added
+body: |-
+  Whoever loses access in Dispatch now also loses the tokens that they have for it: when they leave a project,
+  when they become a restricted member, and when a project turns private. A machine that works under
+  the session name of somebody who becomes a restricted member gets a new token too. The broker ends the tokens and the
+  stored grants that the loss names, and refuses a trade that was under way at that moment with
+  `temporarily_unavailable`; clients ask again by themselves. Where `BROKER_NATS_SERVER_NAMES` is set, the
+  connections of those tokens at the Envoy hub end within ten seconds. A session under a machine login comes
+  back with the projects that are left. A pod whose entry names a lost project gets no token until the entry
+  is changed.
+
+  Dispatch tells the broker of each loss at the new route `POST /v1/access-losses`, and again until the
+  broker says yes. `envoy_dispatch_access_loss_oldest_seconds` is the age of the oldest loss that it has not
+  told yet: alert above 60. This is in force on a stack only once every copy of the broker and of its auth
+  service runs this release, since an older one still gives out a token by an answer from before the loss.
+
+  A restricted member's own sign-in that names no project makes a launcher credential, but its token opens
+  nothing: set `AGENT_SECRETS_PROJECTS` to the projects that the session works on.
+
+  `envoy-broker after-restore` is new, and from now on belongs to each restore of the broker's database: run
+  it before you start a broker on the restored database, since a backup holds tokens as good that have ended
+  since. The broker keeps each loss for 40 days, so after a restore of Dispatch's database its operator can
+  read who had lost what since the backup.
+time: 2026-12-31T07:00:00Z
+custom:
+    Issue: INFRA-9351
