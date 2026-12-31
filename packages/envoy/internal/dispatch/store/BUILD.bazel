@@ -53,7 +53,6 @@ _TABLE_CLASSES = [
 # keep
 _GENERATED_SQL = [
     "TestContentRowSecurityMigrationMatchesRegistry",
-    "TestFunctionsThatHoldOneTextHaveItsClass",
     "TestTheDatabaseHoldsWhatTheGeneratorRenders",
     "TestTheFunctionListIsTheMigratedDatabases",
     "TestTheMigrationsFunctionListIsTheMigrations",
