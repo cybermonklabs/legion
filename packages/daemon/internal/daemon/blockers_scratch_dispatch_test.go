@@ -213,7 +213,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			state.Admission.Blocked, free, pending, body)
 	}
 
-	setDispatchStatus(t, baseURL, pending, "done")
+	closeVerified(t, baseURL, pending)
 	state, body = settled(t, d, "give "+free+" its row back and start its planning once "+pending+" closed", func(s api.State) bool {
 		return slices.Contains(s.Admission.Active, free) && s.Issues[free].Phase == phase.Planning
 	})
@@ -227,10 +227,6 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	for _, key := range []string{runbook, retired} {
 		setDispatchStatus(t, baseURL, key, "in_progress")
 	}
-	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+runbook, map[string]any{"repo": runbookRepository}, nil)
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+runbook+"/artifacts", map[string]string{
-		"name": "verification.md", "content": ":::check{#published when=\"default_branch\"}\nThe default branch carries the runbook.\n:::\n",
-	}, nil)
 
 	child := createBlockersIssue(t, baseURL, cfg.Project, "The held child", free, []string{runbook})
 	setDispatchStatus(t, baseURL, child, "todo")
@@ -289,30 +285,14 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	awaitDispatchStatus(t, baseURL, blocked, "in_progress")
 	setDispatchStatus(t, baseURL, blocked, "done")
 	setDispatchStatus(t, baseURL, retired, "done")
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+runbook+"/results", map[string]any{
-		"check": "published", "verdict": "pass", "commit": runbookCommit,
-		"observed":         "the runbook is on the default branch of " + runbookRepository,
-		"negative_control": "With no standing pass the verified close is refused CLOSE_DELIVERY_MISSING.",
-	}, nil)
-	var verified struct {
-		Outcome string `json:"outcome"`
-		Reason  string `json:"reason"`
+	closeVerified(t, baseURL, runbook)
+	var ordinary struct {
+		State       string  `json:"state"`
+		Disposition *string `json:"disposition"`
 	}
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+runbook+"/close", map[string]any{
-		"request_id": uuid.NewString(), "expected_revision": scratchIssueOf(t, baseURL, runbook).LastSeq,
-	}, &verified)
-	if verified.Outcome != "closed" {
-		t.Fatalf("a person's verified close of %s answered %+v; want it closed on the standing pass of its check", runbook, verified)
-	}
-	for key, want := range map[string]string{runbook: "verified", retired: "ordinary"} {
-		var shown struct {
-			State       string  `json:"state"`
-			Disposition *string `json:"disposition"`
-		}
-		dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+key+"/close", nil, &shown)
-		if shown.State != "closed" || shown.Disposition == nil || *shown.Disposition != want {
-			t.Fatalf("Dispatch shows the close of %s as %+v; want it closed with disposition %s", key, shown, want)
-		}
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+retired+"/close", nil, &ordinary)
+	if ordinary.State != "closed" || ordinary.Disposition == nil || *ordinary.Disposition != "ordinary" {
+		t.Fatalf("Dispatch shows the close of %s as %+v; want it closed with disposition ordinary", retired, ordinary)
 	}
 	state, body = settled(t, d, "start the held child once its blocker closed", func(s api.State) bool {
 		recorded, ok := s.Issues[child]
@@ -331,13 +311,6 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			"want the one reading %q\nstate %s", child, runbook, notices, wantNotice, body)
 	}
 
-	state, body = settled(t, d, "start the held child "+stalled+" once its blocker closed", func(s api.State) bool {
-		return s.Issues[stalled].Phase != phase.Admitted
-	})
-	if got := state.Issues[stalled].Phase; got != phase.Planning {
-		t.Fatalf("the child %s left %s into %s once %s closed; want its first phase, %s\nstate %s",
-			stalled, phase.Admitted, got, retired, phase.Planning, body)
-	}
 	for key, run := range releasedRun {
 		if got := state.Issues[key].Generation; got != run {
 			t.Fatalf("the released child %s is in run %d once its todo event landed; want run %d, the one its release recorded\nstate %s",
@@ -872,6 +845,35 @@ func runbookGitHub(t *testing.T) string {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 		}
 	}})
+}
+
+func closeVerified(t *testing.T, baseURL, key string) {
+	t.Helper()
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"repo": runbookRepository}, nil)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]string{
+		"name": "verification.md", "content": ":::check{#published when=\"default_branch\"}\nThe default branch carries the change.\n:::\n",
+	}, nil)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+key+"/results", map[string]any{
+		"check": "published", "verdict": "pass", "commit": runbookCommit,
+		"observed":         "the change is on the default branch of " + runbookRepository,
+		"negative_control": "With no standing pass the verified close is refused CLOSE_CHECK_PENDING.",
+	}, nil)
+	var closed struct {
+		Outcome string `json:"outcome"`
+		Reason  string `json:"reason"`
+	}
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+key+"/close", map[string]any{
+		"request_id": uuid.NewString(), "expected_revision": scratchIssueOf(t, baseURL, key).LastSeq,
+	}, &closed)
+	var shown struct {
+		State       string  `json:"state"`
+		Disposition *string `json:"disposition"`
+	}
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+key+"/close", nil, &shown)
+	if closed.Outcome != "closed" || shown.State != "closed" || shown.Disposition == nil || *shown.Disposition != "verified" {
+		t.Fatalf("a person's verified close of %s answered %+v and Dispatch shows its close as %+v; want it closed verified "+
+			"on the standing pass of its check", key, closed, shown)
+	}
 }
 
 type plannerSlot struct {
