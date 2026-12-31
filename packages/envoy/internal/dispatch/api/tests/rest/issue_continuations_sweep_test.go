@@ -216,27 +216,30 @@ func stopTheDeleteThatWaitsOnARow(t *testing.T, database *store.Store, id string
 	if _, err := holder.Exec(t.Context(), `select from issue_continuations where id = $1::uuid for update`, id); err != nil {
 		t.Fatalf("hold the continuation's row: %v", err)
 	}
-	deleteIs := func(state string, want bool) func() bool {
-		return func() bool {
-			var found bool
-			if err := database.Pool.QueryRow(t.Context(), `
-				select exists (select 1 from pg_stat_activity
-					where datname = current_database() and pid <> pg_backend_pid()
-					  and query like '%delete from issue_continuations%' and `+state+`)`).Scan(&found); err != nil {
-				t.Fatalf("read whether the delete runs: %v", err)
-			}
-			return found == want
-		}
-	}
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
 		pass()
 	}()
-	testwait.Eventually(t, "the delete to wait on the held row", deleteIs(`wait_event_type = 'Lock'`, true))
+	testwait.Until(t, "the delete to wait on the held row", func() (int, bool) {
+		waiting, err := storetest.CountLockWaits(t.Context(), database, "%delete from issue_continuations%")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting == 1
+	})
 	ticks.Advance(api.MaintenanceSweepInterval)
 	testwait.Receive(t, "the pass to end at its cutoff while the row is held", ended)
-	testwait.Eventually(t, "PostgreSQL to end the delete", deleteIs(`state = 'active'`, false))
+	testwait.Eventually(t, "PostgreSQL to end the delete", func() bool {
+		var active bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select exists (select 1 from pg_stat_activity
+				where datname = current_database() and pid <> pg_backend_pid()
+				  and query like '%delete from issue_continuations%' and state = 'active')`).Scan(&active); err != nil {
+			t.Fatalf("read whether the delete runs: %v", err)
+		}
+		return !active
+	})
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatalf("let the row go: %v", err)
 	}
