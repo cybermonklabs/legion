@@ -61,7 +61,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		markGone := comment.Suggestion.Accepted != nil
 		retired := false
 		if !markGone {
-			kind, err = s.Deps.Docs.RejectDeletedCommentSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
+			kind, err = s.Deps.Docs.RejectDeletedCommentSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.ID, comment.Anchor.MarkID, actor)
 			if errors.Is(err, docs.ErrRetiredDocumentKeepsText) {
 				retired = true
 			} else if err != nil {
@@ -137,7 +137,6 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 			settled = &written
 		}
 	}
-	// A delete made for a run (store.WithRun, which withinGoingRun puts on a request naming its
 	commentNode, err := planCommentChangedForRun(r.Context(), tx, comment, deletedAt, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -150,7 +149,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer, err := s.hydrateWrittenComment(r.Context(), tx, actor, comment)
+	answer, err := s.hydrateWrittenComment(r.Context(), tx, ledger, actor, comment)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -187,7 +186,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		events = append(events, appended)
 	}
-	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, &comment, artifactName, referenceChanges)
+	payload, logins, err := s.commentCorrectionPayload(r.Context(), tx, ledger, &comment, artifactName, referenceChanges)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

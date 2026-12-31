@@ -33,11 +33,12 @@ type Under struct {
 	Reader     model.Actor
 }
 
-// Quoted is the anchor of a new ask, or nothing where the ask quotes nothing. VersionEvent
-// queues the event of the document version that the quote wrote, and is nil where it wrote none.
+// Quoted is the anchor of a new ask, or nothing where the ask quotes nothing. AnchorBefore is that
+// anchor before the document version that the quote wrote. VersionEvent queues the event of that
+// version, and is nil where the quote wrote none.
 type Quoted struct {
-	Anchor       *model.Anchor
-	VersionEvent func() (*model.Event, error)
+	Anchor, AnchorBefore *model.Anchor
+	VersionEvent         func() (*model.Event, error)
 }
 
 // Open opens an ask of an issue or a document. Without a read back, the ask that it returns says whom
@@ -45,6 +46,7 @@ type Quoted struct {
 func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadBack) (Written, error) {
 	var written Written
 	var waitsOn string
+	var openedEvent *model.Event
 	var appended []*model.Event
 	named := threads.PeopleIn(ask.Question, a.Origins)
 	var lock store.OwnerLock
@@ -77,7 +79,7 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		}
 		opening.Author, opening.Kind, opening.Question = who, ask.Kind, ask.Question
 		opening.Options, opening.Multiple, opening.Urgency = ask.Options, ask.Multiple, ask.Urgency
-		opening.AskedOf, opening.Anchor = ask.AskedOf, quoted.Anchor
+		opening.AskedOf, opening.Anchor, opening.AnchorBefore = ask.AskedOf, quoted.Anchor, quoted.AnchorBefore
 		opening.Beside = func(opened asks.Ask) error {
 			return a.Server.Mention(ctx, tx, ledger, threads.Write{
 				ThreadID: opened.ID, Kind: "ask", ItemKind: "ask", IssueKey: opened.IssueKey, ArtifactID: opened.ArtifactID,
@@ -99,15 +101,24 @@ func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 			}
 			appended = append(appended, version)
 		}
-		openedEvent, err := a.appendAskEvent(ledger, event)
+		if openedEvent, err = a.appendAskEvent(ledger, event); err != nil {
+			return err
+		}
 		appended = append(appended, openedEvent)
-		return err
+		if event.Next != nil {
+			refreshed, err := a.appendAskEvent(ledger, event.Next)
+			if err != nil {
+				return err
+			}
+			appended = append(appended, refreshed)
+		}
+		return nil
 	})
 	if err != nil {
 		return Written{}, err
 	}
 	written.Events, written.CommittedAt = stored(appended), committed
-	written.Ask.OpenedEventID = &written.Events[len(written.Events)-1].ID
+	written.Ask.OpenedEventID = &openedEvent.ID
 	written.Ask.WaitingOnPerson = waitsOn
 	return written, nil
 }

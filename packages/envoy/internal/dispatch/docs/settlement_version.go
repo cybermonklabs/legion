@@ -187,6 +187,11 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 	} else if cited, reindexed, err = st.indexCitedQuestions(ctx, markdown, offsets, nil); err != nil {
 		return false, err
 	}
+	if !versioning {
+		if err := s.refreshSettledAnchors(ctx, tx, room, st.versioned, st.credit.versionActor()); err != nil {
+			return false, err
+		}
+	}
 	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, st.versioned, offsets); err != nil {
 		return false, err
 	}
