@@ -398,6 +398,14 @@ The four share one module, which pins their dependency versions, and one image; 
   A change that breaks one of the two first writes the rows of that document's blocks.
   `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).
 
+- The reference graph is the one source of who asked the command bar, when, in which project and in which conversation.
+  `going_requests` and `going_runs` repeat only what a list, a limit or the row's protection needs, and the database keeps these columns: it fills them from the graph at the insert, and at the end of the transaction it refuses a row that differs from the graph or has no node.
+  So the server writes the node before the row and names no value for such a column, and no other SQL works one out.
+  A short answer and its parts are read from the graph alone, through the views `going_request_facts` and `going_request_parts`; their other columns and `going_events` are written for a server of the release before, and only the graph's backfill and census read those.
+  An answer whose `going_requests` row is gone is answered to nobody, although its node can still be there: the rows that say what the answer quotes went with that row.
+  A writer of a part locks the run's node first, because the newest part of the graph decides the next number and whether the answer has ended.
+  `internal/dispatch/store/README.md`, "Columns that repeat a fact of the graph", holds the rules and says how to add such a column.
+
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
   Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.
   Run retirement outside migrations, since a concurrent drop can wait for transactions and maintenance on the table; it cannot retire an index that backs a constraint or is on a partitioned table, which PostgreSQL does not drop concurrently.

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -947,12 +948,10 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A status change that stopped", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		var run string
-		if err := stored.Pool.QueryRow(context.Background(), `
+		facts.Row(t, stored.Pool, &run, `
 			insert into going_requests (author, project, words, ends_at)
 			values ('{"kind":"session","owner":"alice"}'::jsonb, 'ACT', 'Start the issue.', now() + interval '1 hour') returning id::text
-		`).Scan(&run); err != nil {
-			t.Fatalf("record the run that the status change names: %v", err)
-		}
+		`)
 		const key = "a-keyed-status-change-that-stopped"
 		change := func() *http.Request {
 			req := jsonRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/status-change", token.Token,
@@ -1016,7 +1015,7 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 			repeat(t, change(), http.StatusInternalServerError)
 		})
 		t.Run("its own run ended", func(t *testing.T) {
-			write(t, "end the run that the status change names", `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run)
+			facts.Exec(t, stored.Pool, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run)
 			repeat(t, change(), http.StatusNotFound)
 		})
 	})

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func runWritesSeen(t *testing.T, database *store.Store) {
@@ -276,14 +277,12 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 	ctx := context.Background()
 	pool := rig.Database.Pool
 	var id string
-	if err := pool.QueryRow(ctx, `
+	facts.RowWithoutFacts(t, pool, &id, `
 		insert into going_requests (author, project, words, ends_at)
 		values ('{"kind":"user","id":"older-pod-asker@example.com"}'::jsonb, 'TEST', 'what did the older pod record?',
 		        now() + make_interval(secs => $1))
 		returning id::text
-	`, contracts.GoingRunWindow.Seconds()).Scan(&id); err != nil {
-		t.Fatalf("record the run as a pod of the release before: %v", err)
-	}
+	`, contracts.GoingRunWindow.Seconds())
 	if _, err := pool.Exec(ctx, `
 		insert into going_events (request_id, sequence, name, data) values ($1::uuid, 1, 'text', '{"text":"First "}'::jsonb)
 	`, id); err != nil {

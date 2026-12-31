@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestMigratedContentStampsOldWritersAndRefusesMissingParents(t *testing.T) {
@@ -97,9 +99,10 @@ func TestARunBelongsToItsPageAndToTheIssueThatItNames(t *testing.T) {
 		{`{"project":"SEEN","issue":"SHUT-1"}`, `{"project_key":"SHUT","target_project_keys":["SEEN"]}`},
 		{`{"project":"SHUT"}`, `{"project_key":"SHUT","target_project_keys":["SHUT"]}`},
 	} {
-		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `with asked as (
-				insert into going_runs (id, author_login, words, context) values (gen_random_uuid(), 'carol', 'what is late?', $1) returning *)
-			select to_jsonb(asked) from asked`, run.context), run.keys)
+		var asked string
+		facts.Row(t, database.Pool, &asked, `insert into going_runs (id, author_login, words, context)
+			values (gen_random_uuid(), 'carol', 'what is late?', $1) returning id::text`, run.context)
+		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(r) from going_runs r where r.id = $1::uuid`, asked), run.keys)
 	}
 }
 

@@ -45,9 +45,9 @@ const AttributeConversation = "conversation"
 // RowlessRunSQL is true of the graph_nodes row n that is an interaction node of the source
 // going_requests (SourceGoingRequests), not gone, whose run's going_requests row is no longer
 // there (RunRowGoneSQL): a run whose rows a process of the release before deleted an hour old,
-// during a roll or after a rollback, which leaves the node live. It is the one test of such a
-// node: the sweep reads those an hour old (api's goingRowlessRuns) and the backfill every one
-// (graphcensus' backfillGoneRuns), and each states the node gone. The kind, the state and the
+// during a roll or after a rollback, which leaves the node live. The backfill reads every one
+// (graphcensus' backfillGoneRuns) and states the node gone, as the sweep does with each live node
+// an hour old (api's goRunsPastTheHour). The kind, the state and the
 // source are the literals graph_nodes_interaction_live is partial on (migration 20261122230407),
 // so a read bound by it can read that index. Every writer of an interaction keys it by its run's
 // uuid as Postgres writes it, and an id of any other shape is read as a run with no row rather
@@ -232,35 +232,36 @@ const FrameHeldSQL = `exists (
 		  and t.kind = '` + AttributeFrame + `' and t.to_kind = '` + KindValue + `' and t.asserted
 		  and (t.to_id::jsonb->>'sequence')::integer = e.sequence)`
 
-// terminalFrameNames are the two frame names that end a run's stream (going.Event.Terminal), the
-// pair the going_events_terminal index holds as literals: every read of a run's ending names them
-// as TerminalFrameNamesSQL writes them (RunEndingSQL).
-var terminalFrameNames = []string{contracts.GoingEventEnd, contracts.GoingEventError}
-
-// TerminalFrameNamesSQL is terminalFrameNames as the SQL list the going_events_terminal index's
-// predicate writes, `'end', 'error'`: a read that names the two as literals is one the planner
-// proves that partial index answers, where a bound array leaves a prepared statement's generic
-// plan nothing to prove it by. The stream (api/going.go) and the graph read of a run's own address
+// TerminalFrameNamesSQL is the SQL list of the two frame names that end a run's stream
+// (going.Event.Terminal). The stream (api/going.go) and the graph read of a run's own address
 // (refs' interactionFrames) read the run's ending by it.
-var TerminalFrameNamesSQL = store.QuoteLiterals(terminalFrameNames)
+var TerminalFrameNamesSQL = store.QuoteLiterals([]string{contracts.GoingEventEnd, contracts.GoingEventError})
+
+// LastPartSQL reads columns of the newest part of the run whose uuid is the SQL expression run, and
+// no row for a run that has stored none. No constraint of the graph keeps a run's parts apart, so a
+// writer holds the run's node (LockInteraction) while it reads this and appends: then no two parts
+// share a number, and the newest one is the only one that can end the run.
+func LastPartSQL(columns, run string) string {
+	return `select ` + columns + ` from going_request_parts part where part.request_id = (` + run + `)::text order by part.seq desc limit 1`
+}
 
 // RunEndingSQL is the sequence of the one terminal frame the run whose uuid is the SQL expression
-// run has stored, null while it has stored none: one probe of going_events_terminal, which holds
-// that a run stores at most one (TerminalFrameNamesSQL). The stream reads it as the run's state
-// (api's goingRunStateOf), and the graph read of a withdrawn run answers the withdrawal at it, as
-// the stream writes it there (refs' interactionFrames, api's goingWithdrawal).
+// run has stored, null while it has stored none: the run's newest part, since nothing follows an
+// ending (LastPartSQL). The stream reads it as the run's state (api's goingRunStateOf), and the
+// graph read of a withdrawn run answers the withdrawal at it, as the stream writes it there (refs'
+// interactionFrames, api's goingWithdrawal).
 func RunEndingSQL(run string) string {
-	return `(select e.sequence from going_events e where e.request_id = ` + run + ` and e.name in (` + TerminalFrameNamesSQL + `))`
+	return `(select last.sequence from (` + LastPartSQL("part.sequence, part.name", run) + `) last where last.name in (` + TerminalFrameNamesSQL + `))`
 }
 
 // RunNextSequenceSQL is the sequence the next frame of the run whose uuid is the SQL expression run
-// takes: one past its newest, read backward on the (request_id, sequence) key, and 1 for a run
-// that has stored none. The frame path reads it once it holds the run's node (api's
-// goingNextFrame), so it is the sequence the run's ending takes where nothing is stored before it
-// (api's endGoingRun); the graph read of a run withdrawn with no ending stored answers the
-// withdrawal at it, and writes nothing (refs' interactionFrames).
+// takes: one past its newest (LastPartSQL), and 1 for a run that has stored none. The frame path
+// reads it once it holds the run's node (api's goingNextFrame), so it is the sequence the run's
+// ending takes where nothing is stored before it (api's endGoingRun); the graph read of a run
+// withdrawn with no ending stored answers the withdrawal at it, and writes nothing (refs'
+// interactionFrames).
 func RunNextSequenceSQL(run string) string {
-	return `coalesce((select max(e.sequence) from going_events e where e.request_id = ` + run + `), 0) + 1`
+	return `coalesce((` + LastPartSQL("part.sequence", run) + `), 0) + 1`
 }
 
 // RunWithdrawnSQL is true of the run whose uuid is the SQL expression run once a comment or an

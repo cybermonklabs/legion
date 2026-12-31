@@ -95,20 +95,19 @@ func interactionFramesFor(viewer func() string) string {
 // (graphstore.FrameTuple), in the order of their sequence, each value the text
 // graphstore.FrameValueSQL wrote, decoded with its numbers kept as written. They are read through
 // the run's own predicate over its row, as the loader reads the run, so a reader the run is not
-// answered to reads none of them. The stream reads the same frames from going_events, their
-// projection (`GET /api/v1/going/requests/{id}/stream`, under the same whole-credential test).
+// answered to reads none of them. The stream reads the same frames
+// (`GET /api/v1/going/requests/{id}/stream`, under the same whole-credential test).
 //
 // A run's saved answer can quote an input without citing it. A deleted post or a source
 // the current viewer cannot read therefore withdraws every frame, using the stream's
 // stored ending sequence or its next sequence without writing a new frame.
 // Source access, deletion, ending and frame payload are read in one statement snapshot.
 //
-// A run whose going_requests row is gone answers no frame (graphstore.RunRowGoneSQL). A process of
-// the release before removes that row an hour after the run was asked, and leaves the node live.
-// Its stream answers 404 GOING_REQUEST_NOT_FOUND for it. Its going_request_posts rows went with the
-// row, so no verdict on its posts can be read (graphstore.RunWithdrawnSQL). None of the frames it
-// stored, which may quote a deleted post, is answered. Its node stays live until this build's
-// sweep reads it as rowless (api's goingRowlessRuns) and states it gone.
+// A run whose going_requests row is gone answers no frame (graphstore.RunRowGoneSQL). Its
+// going_request_posts rows went with the row, so no verdict on its posts can be read
+// (graphstore.RunWithdrawnSQL). None of the frames it stored, which may quote a deleted post, is
+// answered. A node that is still live without its row is stated gone by the sweep (api's
+// goRunsPastTheHour).
 func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id string) ([]model.GraphFrame, error) {
 	argument, err := readerAccess(who)
 	if err != nil {

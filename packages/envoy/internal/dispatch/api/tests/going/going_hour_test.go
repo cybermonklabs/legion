@@ -308,46 +308,22 @@ func TestTheSweepReadsOfTheRunsPastTheHourAreBounded(t *testing.T) {
 	keys := explaintest.NewIndexKeys(rig.Database.Pool)
 	hour := contracts.GoingRequestTTL.Seconds()
 	literals := []string{fmt.Sprint(hour), fmt.Sprint(api.GoingGoneBatchForTest), "null"}
-	for _, read := range []struct {
-		name, prepared, statement string
-		keyed                     bool
-	}{
-		{"the read of the runs past the hour", "going_runs_past_the_hour", api.GoingRunsPastTheHourForTest, false},
-		{"the read of the runs whose row is gone", "going_rowless_runs", api.GoingRowlessRunsForTest, true},
+	statement := api.GoingRunsPastTheHourForTest
+	custom := apitest.PlanWithoutSeqScans(t, rig.Database, statement, hour, api.GoingGoneBatchForTest, nil)
+	generic := explaintest.GenericPlan(t, ctx, connection, "going_runs_past_the_hour", statement,
+		[]string{"double precision", "bigint", "timestamptz"}, literals, "set local enable_seqscan = off")
+	for name, plan := range map[string]json.RawMessage{
+		"the read of the runs past the hour":                      custom,
+		"the read of the runs past the hour under a generic plan": generic,
 	} {
-		custom := apitest.PlanWithoutSeqScans(t, rig.Database, read.statement, hour, api.GoingGoneBatchForTest, nil)
-		generic := explaintest.GenericPlan(t, ctx, connection, read.prepared, read.statement,
-			[]string{"double precision", "bigint", "timestamptz"}, literals, "set local enable_seqscan = off")
-		for _, planned := range []struct {
-			name string
-			plan json.RawMessage
-		}{{read.name, custom}, {read.name + " under a generic plan", generic}} {
-			if explaintest.SeqScansRelation(t, planned.plan, "graph_nodes") {
-				t.Errorf("%s scans graph_nodes:\n%s", planned.name, planned.plan)
-			}
-			if !read.keyed {
-				probed := false
-				for _, scan := range explaintest.IndexScans(t, planned.plan) {
-					if scan.Relation != "graph_nodes" {
-						continue
-					}
-					probed = true
-					if !strings.Contains(scan.Cond, "r.id") {
-						t.Errorf("%s reads %s on `%s`, want a probe of the run's node keyed by the run's id:\n%s",
-							planned.name, scan, scan.Cond, planned.plan)
-					}
-				}
-				if !probed {
-					t.Errorf("%s probes graph_nodes nowhere:\n%s", planned.name, planned.plan)
-				}
-				continue
-			}
-			keys.RequireIndexKeyed(t, planned.plan, index, planned.name, explaintest.CondRequired)
-			for _, scan := range explaintest.IndexScans(t, planned.plan) {
-				if scan.Index == index && !strings.Contains(scan.Cond, "made_at <") {
-					t.Errorf("%s reads %s on `%s`, want its bound of an hour back on made_at in the index condition:\n%s",
-						planned.name, scan, scan.Cond, planned.plan)
-				}
+		if explaintest.SeqScansRelation(t, plan, "graph_nodes") {
+			t.Errorf("%s scans graph_nodes:\n%s", name, plan)
+		}
+		keys.RequireIndexKeyed(t, plan, index, name, explaintest.CondRequired)
+		for _, scan := range explaintest.IndexScans(t, plan) {
+			if scan.Index == index && !strings.Contains(scan.Cond, "made_at <") {
+				t.Errorf("%s reads %s on `%s`, want its bound of an hour back on made_at in the index condition:\n%s",
+					name, scan, scan.Cond, plan)
 			}
 		}
 	}

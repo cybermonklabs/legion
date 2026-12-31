@@ -804,6 +804,50 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
 - A batch of the key fill carries conditions that are always true, because PostgreSQL expects half a percent of the table for a range of blocks and would read the sources whole at each batch (`fillRows`).
 - No migration names a table of `RowSecurityClasses` that only marks a fill that has ended, because another migration can drop it first.
 
+## Columns that repeat a fact of the graph
+
+`graph_nodes` and `graph_tuples` hold each fact once.
+A table repeats one only where a list, a limit, a foreign key or the row's protection needs it in the row.
+`statedColumns` in [`one_source_test.go`](one_source_test.go) says of each column of these tables what it is, and `TestEachCopiedColumn` fails on a column that has no class there.
+
+Three parts of the database keep such a column, and all three call the first:
+
+- **The derivation**, such as `going_request_copies`, takes the id of a row and returns its repeated values from the graph.
+  It takes only a node of its own source, so a node has a row in one table at most.
+  No other SQL works one out, so one change of a rule changes the fill, the guard and the migrations together.
+
+- **The fill**, a trigger named `item_fill`, puts the derivation's value in a column that the insert leaves null.
+  A value that the statement gives stays, because a server of the release before gives each value itself.
+  PostgreSQL runs the triggers of a table by name, and `zz_row_security_stamp` makes the row's protection keys from the filled values, so the fill's name must sort before it.
+
+- **The guard**, constraint triggers on the table and on `graph_nodes` and `graph_tuples`, compares the row with the derivation at the end of the transaction, and refuses a row that differs or has no node.
+  It waits for the end because a server of the release before can write a row before its node.
+  It locks the row and reads the graph in the next statement, so of two transactions that each change one side, the second to commit sees what the first left.
+  The guard of another transaction does not see a row before it is committed, so there the two meet at the node.
+  The guard of a new row locks the node before it compares.
+  The guard on the graph locks the node only where it finds no row in any of the tables, and then looks again in a new statement.
+  Where it finds the row it locks no node, because the server locks the node first and then the row, and the other order could deadlock with it.
+  Each comparison refuses a transaction that is not `READ COMMITTED`, because under a fixed snapshot the next statement does not see what another transaction committed.
+  A new or changed `conversation` needs its node at the end of the transaction, because a guard cannot meet a row at a node that is not committed.
+  On the two tables of the graph the condition stands in the trigger's `when`, because every save writes them, and PostgreSQL calls and queues nothing where it is false.
+
+To add such a column, in two migrations:
+
+1. Add it to the result columns of the derivation, to the assignments of the fill, and to the comparison and the message of the guard.
+
+2. Add to the `when` of each update trigger every column that the derivation reads, also one that only picks the fact that counts, such as `seq`.
+
+3. Take the locks of the tables that get a trigger in one statement with `nowait`, in a mode that lets reads go on.
+
+4. Compare every row with the graph in the second file, in one statement and with no lock that stops a write: the guard judges each write from the commit of the first file on.
+   The file stops at a row that differs and lists each one.
+   Repair nothing there: a row that differs is a defect of a writer.
+
+5. State the column as `derived` in `statedColumns`, and let the server write null for it after the node.
+
+The guard refuses a row that a test writes by hand without a node.
+`storetest/facts` runs the statement and makes the graph follow the rows in the same transaction; its `RowWithoutFacts` stores a row that the guard refuses, for a test whose subject is such a row.
+
 ## Statement classes
 
 `ClassOf` says from a statement's text alone what the statement does to rows: it reads, locks, writes, copies in, or writes only the tables of a request's own bookkeeping.

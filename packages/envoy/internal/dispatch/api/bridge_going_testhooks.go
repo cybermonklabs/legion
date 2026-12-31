@@ -41,8 +41,6 @@ var GoingHitOfForTest = goingHitOf
 
 var GoingNamedIssuesForTest = goingNamedIssues
 
-var GoingRowlessRunsForTest = goingRowlessRuns
-
 var GoingRunIsTheCallersForTest = goingRunIsTheCallers
 
 type GoingRunRefusedFieldsForTest struct {
@@ -56,7 +54,7 @@ var GoingRunStateOfForTest = goingRunStateOf
 
 type GoingRunWithPlanForTest = goingRunWithPlan
 
-var GoingRunsPastTheHourForTest = goingRunsPastTheHour
+const GoingRunsPastTheHourForTest = goingRunsPastTheHour
 
 const GoingStreamPollForTest = goingStreamPoll
 

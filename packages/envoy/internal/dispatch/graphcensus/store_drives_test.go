@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/pgdsn"
@@ -387,12 +388,10 @@ func commandBarRunDrives(t *testing.T) []StoreDrive {
 	}, {
 		Name: sweep, Sites: []string{sweep}, Database: database,
 		Ready: func(t *testing.T) {
-			aged, err := database.Pool.Exec(t.Context(), `
-				update going_runs set created_at = now() - interval '8 days' where id = $1
+			var aged string
+			facts.Row(t, database.Pool, &aged, `
+				update going_runs set created_at = now() - interval '8 days' where id = $1 returning id::text
 			`, id)
-			if err != nil || aged.RowsAffected() != 1 {
-				t.Fatalf("age the command-bar run: %v, %v; want one row", aged, err)
-			}
 		},
 		Drive: func(t *testing.T) {
 			if err := goingrun.Sweep(t.Context(), database.Pool); err != nil {

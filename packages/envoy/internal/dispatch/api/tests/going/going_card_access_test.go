@@ -37,7 +37,11 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, event := range []going.Event{going.Text(marker), going.Item(going.Hit{Kind: "issue", ID: key, Title: marker, Href: "/issues/" + key})} {
+		hit := going.Hit{Kind: "issue", ID: key, Title: marker, Href: "/issues/" + key}
+		if err := api.ServerRecordGoingSourcesForTest(f.Served, ctx, asked.ID, []going.Hit{hit}, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range []going.Event{going.Text(marker), going.Item(hit)} {
 			if _, err := api.AppendGoingEventForTest(ctx, f.Database.Pool, asked.ID, event); err != nil {
 				t.Fatal(err)
 			}

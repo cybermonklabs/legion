@@ -18,6 +18,7 @@ import (
 	_ "github.com/sjawhar/envoy/internal/dispatch/refs" // Register the graph's author-private reads as the server does.
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func createTestRun(t *testing.T, pool *store.Pool, login string) Run {
@@ -118,6 +119,14 @@ func TestAnExpiredRunLeaseCanBeTakenOver(t *testing.T) {
 	if sequence, err := Step(t.Context(), pool, run.ID, second.LeaseToken, step); err != nil || sequence != 1 {
 		t.Fatalf("retry after takeover: sequence=%d, %v; want original step's sequence", sequence, err)
 	}
+	if err := Finish(t.Context(), pool, run.ID, second.LeaseToken, End{State: "done"}); err != nil {
+		t.Fatalf("end the run after its takeover: %v", err)
+	}
+	followUp, err := createRun(t.Context(), pool, "alice", &run.ID)
+	if err != nil || followUp.Conversation != run.ID {
+		t.Fatalf("continue the run after its takeover: %+v, %v; want conversation %s", followUp, err, run.ID)
+	}
+	claimTestRun(t, pool, "second", followUp.ID)
 }
 
 func TestARunWhoseWorkStopsThreeTimesEnds(t *testing.T) {
@@ -145,7 +154,7 @@ func TestClaimSkipsAPersonWhoseRunLockIsHeld(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	first := createTestRun(t, pool, "alice")
 	second := createTestRun(t, pool, "bob")
-	execTest(t, pool, `update going_runs set created_at = now() - interval '1 minute' where id = $1`, first.ID)
+	facts.Exec(t, pool, `update going_runs set created_at = now() - interval '1 minute' where id = $1`, first.ID)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	lock, err := pool.Begin(ctx)
@@ -270,7 +279,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Give the record an unambiguous timing control; these are the stored times it must read.
-			execTest(t, pool, `update going_runs set created_at = now() - interval '5 seconds', first_text_at = now() - interval '3 seconds' where id = $1`, run.ID)
+			facts.Exec(t, pool, `update going_runs set created_at = now() - interval '5 seconds', first_text_at = now() - interval '3 seconds' where id = $1`, run.ID)
 			if records.Len() != 0 {
 				t.Fatalf("active run logged a terminal record: %s", &records)
 			}

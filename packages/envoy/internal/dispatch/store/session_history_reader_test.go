@@ -5,6 +5,8 @@ import (
 	"flag"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const sessionHistoryVersion = 20261229080204
@@ -218,12 +220,10 @@ func TestAGoingRunKeepsTheReadersOfTheSessionsItListed(t *testing.T) {
 			setSessionHistory(t, database, row.completeFrom)
 			changeRow(t, database, `insert into agent_sessions (id, person) values ($1, 'carol')`, row.session)
 			var run string
-			if err := database.Pool.QueryRow(t.Context(), `
+			facts.Row(t, database.Pool, &run, `
 				insert into going_runs (id, author_login, words, copied_project_keys, copied_owner_required, copied_parties)
 				select gen_random_uuid(), 'carol', 'Which agents are running?', held.target_project_keys, held.owner is not null, held.parties
-				from agent_sessions held where held.id = $1 returning id::text`, row.session).Scan(&run); err != nil {
-				t.Fatalf("store a run that listed the session: %v", err)
-			}
+				from agent_sessions held where held.id = $1 returning id::text`, row.session)
 			changeRow(t, database, `update agent_sessions set person = null where id = $1`, row.session)
 			wantStoredText(t, database, `select target_owner_required::text || ' ' || target_parties::text from going_runs where id::text = $1`, run, row.parties)
 		})
