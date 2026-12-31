@@ -222,6 +222,7 @@ func (r *outbox) fenceReleaseStart(ctx context.Context, id int64, issue record.I
 		return nil, false, nil
 	}
 	held := machine.Claim()
+	held.Tree = issue.Tree
 	if generation == 0 {
 		generation = held.ReleaseGeneration()
 	}
