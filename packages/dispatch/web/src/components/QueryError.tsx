@@ -11,6 +11,7 @@ export interface QueryErrorProps {
   message: string;
   onRetry?: () => void;
   retryLabel?: string;
+  retryName?: string;
   retrying?: boolean;
 }
 
@@ -28,6 +29,7 @@ export function QueryError({
   message,
   onRetry,
   retryLabel = "Retry",
+  retryName,
   retrying = false,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
@@ -42,6 +44,7 @@ export function QueryError({
       {refilling ? <AgentListRefilling /> : <p className="whitespace-pre-line">{message}</p>}
       {onRetry === undefined ? null : (
         <button
+          aria-label={retryName}
           className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
           {...heldPress(retrying, () => {
             retryPress.current = pressOfWrite();

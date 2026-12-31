@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, api } from "../../api/client";
+import { api, isMissingOrForbidden } from "../../api/client";
 import {
   handoffQuery,
   handoffsQuery,
@@ -712,10 +712,6 @@ export type IssueThreadOpening =
   | { readonly kind: "opening" }
   | { readonly kind: "row"; readonly row: MyReplyRow };
 
-function notFound(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 403 || error.status === 404);
-}
-
 function placed(
   issue: IssueOfThreads,
   found: { readonly id: string; readonly issueKey: string | null; readonly thread: string },
@@ -802,5 +798,7 @@ export function useIssueThread(
   }
   const reads = [ask, comment, message, handoff];
   if (reads.some((read) => !read.isError)) return { kind: "opening" };
-  return reads.every((read) => notFound(read.error)) ? { kind: "missing" } : { kind: "failed" };
+  return reads.every((read) => isMissingOrForbidden(read.error))
+    ? { kind: "missing" }
+    : { kind: "failed" };
 }

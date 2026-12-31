@@ -1,9 +1,18 @@
 import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 
 import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
-import type { MyReplyRow } from "../../api/types";
+import type { Comment, MyReplyRow } from "../../api/types";
+import { armHeldClick } from "../../components/held-press";
+import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
 import { TurnPin } from "../conversation/ConversationCards";
@@ -17,8 +26,29 @@ import {
   isPinnedConversation,
   stateForIssue,
 } from "../issue/pins";
-import { type CommentAction, useCommentActionQueue } from "../margin/useCommentActionQueue";
+import {
+  type CommentAction,
+  offeredActions,
+  useCommentActionQueue,
+} from "../margin/useCommentActionQueue";
 import { commentQuery } from "../refs/reference-target";
+
+const ACTION_BUTTONS: Record<
+  CommentAction,
+  { readonly "aria-label"?: string; readonly children: string }
+> = {
+  accept: { "aria-label": "Accept suggestion", children: "Accept" },
+  reject: { "aria-label": "Reject suggestion", children: "Reject" },
+  reopen: { children: "Reopen" },
+  resolve: { children: "Resolve" },
+};
+
+const RETRY_NAMES: Record<CommentAction, string> = {
+  accept: "Retry accepting the suggestion",
+  reject: "Retry rejecting the suggestion",
+  reopen: "Retry reopening the thread",
+  resolve: "Retry resolving the thread",
+};
 
 function usePin(issueKey: string, pinId: string | undefined): readonly [boolean, () => void] {
   const queryClient = useQueryClient();
@@ -62,87 +92,86 @@ export function useThreadActions(
   const [pinned, togglePin] = usePin(issueKey, pinId);
   const read = useQuery({ ...commentQuery(id), enabled: false });
   const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
+  const unread = read.isError;
   const closed = issue.data !== undefined && issue.data.closed_at !== null;
+  const root = read.data?.comment;
+  const reread = async (acted: string) => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
+      queryClient.invalidateQueries({ queryKey: commentQuery(acted).queryKey }),
+      queryClient.invalidateQueries({ queryKey: myRepliesKey }),
+    ]);
+  };
   const queue = useCommentActionQueue({
-    comments: undefined,
+    comments: root === undefined ? undefined : [root],
     issue: issueKey,
-    onSuccess: async ({ id: done }) => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
-        queryClient.invalidateQueries({ queryKey: commentQuery(done).queryKey }),
-        queryClient.invalidateQueries({ queryKey: myRepliesKey }),
-      ]);
-    },
+    onError: (_error, { id: refused }) => void reread(refused),
+    onSuccess: ({ id: done }) => reread(done),
   });
   const latest = useRef(queue);
   useLayoutEffect(() => {
     latest.current = queue;
   });
-  const root = read.data?.comment;
   const pending = root !== undefined && queue.pendingActionIds.has(root.id);
   const failure = root === undefined ? undefined : queue.actionFailures.get(root.id);
+  const box = useRef<HTMLSpanElement>(null);
+  const controlLeft = useFocusHandOff((left) =>
+    stopUnlessPressed(left, box.current?.closest<HTMLElement>("[data-inbox-thread-turn]"))
+  );
+  const threadActs = useCallback(
+    (root: Comment): ReactNode => {
+      const act = (kind: CommentAction) => (event: MouseEvent<HTMLElement>) => {
+        armHeldClick(event);
+        latest.current.mutateItem({ id: root.id, kind });
+      };
+      return (
+        <>
+          {(unread ? [] : offeredActions(root, failure)).map((kind) => (
+            <Button
+              {...ACTION_BUTTONS[kind]}
+              key={kind}
+              onClick={act(kind)}
+              pending={pending}
+              ref={controlLeft}
+              variant="link"
+            />
+          ))}
+          {failure === undefined ? null : (
+            <span className="contents" ref={controlLeft}>
+              <span className={`text-xs ${dangerText}`} role="alert">
+                {failure.message}
+              </span>
+              {failure.retryable ? (
+                <Button
+                  aria-label={RETRY_NAMES[failure.kind]}
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    latest.current.retryItem();
+                  }}
+                  variant="link"
+                >
+                  Retry
+                </Button>
+              ) : null}
+            </span>
+          )}
+        </>
+      );
+    },
+    [controlLeft, failure, pending, unread]
+  );
   const actions = useCallback(
     (turn: ThreadTurn): ReactNode => {
       if (pinId === undefined || turn.id !== thread?.thread_id) return null;
       const pin = <TurnPin onPin={togglePin} pinned={pinned} />;
-      if (root === undefined || closed || turn.id !== root.id) return pin;
-      const act = (kind: CommentAction) => latest.current.mutateItem({ id: root.id, kind });
-      const suggestion = root.suggestion;
-      const decided = suggestion !== null && suggestion.accepted !== null;
-      const actionable =
-        suggestion !== null &&
-        suggestion.accepted === null &&
-        !root.resolved &&
-        root.anchor?.orphaned !== true;
       return (
-        <>
+        <span className="contents" ref={box}>
           {pin}
-          {actionable ? (
-            <>
-              {root.anchor === null ? null : (
-                <Button
-                  aria-label="Accept suggestion"
-                  onClick={() => act("accept")}
-                  pending={pending}
-                  variant="link"
-                >
-                  Accept
-                </Button>
-              )}
-              <Button
-                aria-label="Reject suggestion"
-                onClick={() => act("reject")}
-                pending={pending}
-                variant="link"
-              >
-                Reject
-              </Button>
-            </>
-          ) : root.resolved ? (
-            decided ? null : (
-              <Button key="reopen" onClick={() => act("reopen")} pending={pending} variant="link">
-                Reopen
-              </Button>
-            )
-          ) : (
-            <Button key="resolve" onClick={() => act("resolve")} pending={pending} variant="link">
-              Resolve
-            </Button>
-          )}
-          {failure === undefined ? null : (
-            <span className={`text-xs ${dangerText}`} role="alert">
-              {failure.message}
-            </span>
-          )}
-          {failure?.retryable === true ? (
-            <Button onClick={() => latest.current.retryItem()} variant="link">
-              Retry
-            </Button>
-          ) : null}
-        </>
+          {root === undefined || closed || turn.id !== root.id ? null : threadActs(root)}
+        </span>
       );
     },
-    [closed, failure, pending, pinId, pinned, root, thread?.thread_id, togglePin]
+    [closed, pinId, pinned, root, thread?.thread_id, threadActs, togglePin]
   );
   return pinId === undefined ? undefined : actions;
 }
