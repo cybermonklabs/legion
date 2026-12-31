@@ -62,4 +62,59 @@ export const LATE_CONTROLS: readonly Control[] = [
     expects: /^end: the end goes out before a receipt or a refusal/,
     isAlone: true,
   },
+  {
+    name: "283 the end waits for the first page of a connection though each receipt has its answer",
+    edits: [
+      [
+        "session-calls.ts",
+        "      [...numbers].some(([name, seq]) => name !== store || seq > (answered?.seq ?? -1n))\n  );",
+        "      [...numbers].some(([name, seq]) => name !== store || seq > (answered?.seq ?? -1n))\n  ) || answered !== undefined;",
+      ],
+    ],
+    expects: /^end: the end of the list waits for something else than a sign-in that is out/,
+  },
+  {
+    name: "284 a late success of a receipt that names its own mailbox starts a read",
+    edits: [
+      [
+        "session-answers.ts",
+        "|| mailbox_id === naming?.store) return;",
+        '|| ("refusal" in answer && mailbox_id === naming?.store)) return;',
+      ],
+    ],
+    expects: /^calls: a read asks which mailbox stands, and no other one has been named/,
+  },
+  {
+    name: "285 the end waits for the pause of a lower place though no answer called the receipt malformed",
+    edits: [
+      [
+        "session-calls.ts",
+        '(goes(lanes.receipt) || (lanes.receipt.hold === "repair" && hasNews(state)))',
+        '(goes(lanes.receipt) || lanes.receipt.hold === "repair")',
+      ],
+    ],
+    expects: /^end: the end of the list waits for something else than a sign-in that is out/,
+  },
+  {
+    name: "286 a whole list makes the wait of a topic that it holds longer",
+    edits: [
+      [
+        "list-answer.ts",
+        "  const changes = new Map(state.changes);\n  const answered: string[] = [];",
+        "  const changes = new Map(\n    [...state.changes].map(([topic, { until, ...word }]) => [\n      topic,\n      until === undefined ? word : { ...word, until: until + (call.whole ? 5_000 : 0) },\n    ])\n  );\n  const answered: string[] = [];",
+      ],
+    ],
+    expects: /^calls: a list that another program has overtaken again goes later than its pause/,
+  },
+  {
+    name: "287 a put-off copy waits longer once another one stands behind it",
+    edits: [
+      [
+        "row.ts",
+        "    if (now < place.at + PUT_OFF_MS) return { from, at: place.at + PUT_OFF_MS };",
+        "    const until = place.at + PUT_OFF_MS * (from + 1 < entries.length ? 3 : 1);\n    if (now < until) return { from, at: until };",
+      ],
+    ],
+    expects: /^2: what the host put off does not come again when its 5 seconds are over/,
+  },
 ];

@@ -250,7 +250,7 @@ function hearPast(turn: Turn, call: number, answer: SessionAnswer): void {
   const naming = namingOf(attempt);
   const { mailbox_id = undefined } =
     "refusal" in answer ? answer.refusal : "mailbox_id" in answer.result ? answer.result : {};
-  if (mailbox_id === undefined || ("refusal" in answer && mailbox_id === naming?.store)) return;
+  if (mailbox_id === undefined || mailbox_id === naming?.store) return;
   hearElsewhere(turn, call, naming, mailbox_id);
   restore(turn, mailbox_id, attempt.pages);
 }

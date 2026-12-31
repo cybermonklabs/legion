@@ -123,3 +123,18 @@ test("the end waits for a receipt whose named wait is over before the bound, and
     expect(b.judge.faults.includes(early)).toBe(isEarly);
   }
 });
+
+test("the end waits on a new connection for the receipt of an empty page, and not once it was answered", () => {
+  for (const isAnswered of [false, true]) {
+    const b = new Bench();
+    b.signed();
+    b.read([]);
+    const call = b.send(receipt(0));
+    if (isAnswered) b.answer(call, { mailbox_id: "mailbox-1", log_id: "log-1", places: new Map() });
+    b.judge.connects(b.now);
+    b.send(read);
+    ends(b);
+    b.judge.rests(b.seen);
+    expect(b.judge.faults.includes(idle)).toBe(isAnswered);
+  }
+});

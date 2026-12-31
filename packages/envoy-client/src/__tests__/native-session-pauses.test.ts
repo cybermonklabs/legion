@@ -427,6 +427,25 @@ test("rule 13: a late answer that names the mailbox which its own call has named
   expect(rig.state.mailbox).toMatchObject({ store: "m2", reading: "stands" });
 });
 
+test("rule 13: a late success of a receipt says nothing of the present mailbox but where its call named another one", () => {
+  for (const [name, more] of [
+    ["m1", 0],
+    ["m3", 1],
+  ] as const) {
+    const rig = idle();
+    saveAll(rig);
+    comes(rig, copy(1)).word("m1", "handled");
+    const old = rig.last("receipt");
+    rig.advance(6_250);
+    beat(rig, { ...known(), mailbox_id: "m2" });
+    answerTo(rig, rig.last("receipt"), refusal("other_mailbox", { mailbox_id: "m2" }));
+    rig.answer("mail", page([], 0n, { mailbox_id: "m2" }));
+    const reads = rig.calls("mail").length;
+    answerTo(rig, old, { result: { mailbox_id: name, log_id: "l1", places: new Map() } });
+    expect(rig.advance(1_000).calls("mail")).toHaveLength(reads + more);
+  }
+});
+
 test("rule 7: the pause of a change that was overtaken goes on where the service has called a newer try wrong", () => {
   const { rig } = new Overtaken().changed().changed();
   const older = rig.advance(5_000).last("list");
