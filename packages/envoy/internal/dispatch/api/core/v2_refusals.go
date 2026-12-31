@@ -26,9 +26,9 @@ var (
 	ReasonMissingRefusal         = apicode.Refusal{Condition: apicode.ReasonMissing, Code: apicode.ReasonRequired}
 	QueryProjectMalformedRefusal = apicode.Refusal{Condition: apicode.QueryProjectMalformed, Code: apicode.InvalidProject}
 	DocumentDeletedRefusal       = apicode.Refusal{Condition: apicode.DocumentDeleted, Code: apicode.ArtifactDeleted}
-	EarlierPageRefusedRefusal    = apicode.Refusal{Condition: apicode.EarlierPageWrite, Code: apicode.EarlierPageRefused}
-	DeletedSinceReadRefusal      = apicode.Refusal{Condition: apicode.DeletedSinceRead, Code: apicode.DocumentDeletedSinceRead}
-	DeleteCountNotReadRefusal    = apicode.Refusal{Condition: apicode.DeleteCountAboveDocument, Code: apicode.DeleteCountNotRead}
+	earlierPageRefusedRefusal    = apicode.Refusal{Condition: apicode.EarlierPageWrite, Code: apicode.EarlierPageRefused}
+	deletedSinceReadRefusal      = apicode.Refusal{Condition: apicode.DeletedSinceRead, Code: apicode.DocumentDeletedSinceRead}
+	deleteCountNotReadRefusal    = apicode.Refusal{Condition: apicode.DeleteCountAboveDocument, Code: apicode.DeleteCountNotRead}
 )
 
 func EnvoyListenerRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -71,6 +71,12 @@ var (
 
 func RetiredWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more, retiredDocumentWrittenRefusal, RetiredDecisionsWrittenRefusal)
+}
+
+// StaleContentRefusals adds the refusals of a write of a caller's content whose delete_count is
+// not the document's: an earlier page's, a count below the document's and a count above it.
+func StaleContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(more, earlierPageRefusedRefusal, deletedSinceReadRefusal, deleteCountNotReadRefusal)
 }
 
 func DocumentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {

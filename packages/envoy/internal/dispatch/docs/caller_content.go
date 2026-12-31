@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -37,34 +36,23 @@ func refuseStaleContentAt(ctx context.Context, deletes int64) error {
 		return ErrEarlierPageRefused
 	}
 	if content.deletes > deletes {
-		return &DeleteCountNotReadError{Sent: content.deletes, Document: deletes}
+		return DeleteCountNotReadError{Sent: content.deletes, Document: deletes}
 	}
 	return ErrDocumentDeletedSinceRead
 }
 
-// ErrDeleteCountNotRead refuses a write of caller content, from any caller but an earlier page,
-// that names a count of deletes above the document's own. A document's count only grows (a
-// restore keeps it), so no read of this document printed that count: the caller sent some other
-// number, most often how many deletes its own change makes. That number says nothing of when the
-// caller read the document, so the refusal does not say the document was deleted since the read
-// (ErrDocumentDeletedSinceRead). Nothing is written. The refusal is a DeleteCountNotReadError,
-// whose Message names both counts.
-var ErrDeleteCountNotRead = errors.New("the write was refused: it names a count of deletes above the document's, which no read of it printed")
-
-// DeleteCountNotReadError is ErrDeleteCountNotRead with the count the write named (Sent) and the
-// document's own (Document).
+// DeleteCountNotReadError refuses a write of caller content, from any caller but an earlier page,
+// that names a count of deletes (Sent) above the document's own (Document). A document's count
+// only grows (a restore keeps it), so no read of this document printed that count: the caller sent
+// some other number, most often how many deletes its own change makes. That number says nothing of
+// when the caller read the document, so the refusal does not say the document was deleted since
+// the read (ErrDocumentDeletedSinceRead). Nothing is written. Its Error is what the caller reads
+// beside DELETE_COUNT_NOT_READ.
 type DeleteCountNotReadError struct {
 	Sent, Document int64
 }
 
-func (e *DeleteCountNotReadError) Error() string {
-	return fmt.Sprintf("the write was refused: it names %d deletes of the document, which has %d, and no read of it printed that count", e.Sent, e.Document)
-}
-
-func (e *DeleteCountNotReadError) Unwrap() error { return ErrDeleteCountNotRead }
-
-// Message is what the caller reads beside DELETE_COUNT_NOT_READ.
-func (e *DeleteCountNotReadError) Message() string {
+func (e DeleteCountNotReadError) Error() string {
 	return fmt.Sprintf("This change names delete_count %d, but the document's count of deletes is %d, "+
 		"and no read of a document gives a count above its own: nothing was written. "+
 		"delete_count (--delete-count on the command line) is the count a read of the document prints as `Delete count:`, "+

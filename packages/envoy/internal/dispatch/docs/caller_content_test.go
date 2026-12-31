@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// contentCaller is a caller of the content writes: refusal is what a write made at a count below
-// the document's answers, and above what one made at a count above it answers. The earlier page's
-// refusal comes first, so it answers ErrEarlierPageRefused at either count.
 type contentCaller struct {
 	name    string
 	context func(context.Context) context.Context
@@ -27,8 +24,8 @@ type contentCaller struct {
 }
 
 var contentCallers = []contentCaller{
-	{name: "a page with the capability", context: capabilityPageContext, refusal: ErrDocumentDeletedSinceRead, above: ErrDeleteCountNotRead},
-	{name: "a caller that names no build", context: func(ctx context.Context) context.Context { return ctx }, refusal: ErrDocumentDeletedSinceRead, above: ErrDeleteCountNotRead},
+	{name: "a page with the capability", context: capabilityPageContext, refusal: ErrDocumentDeletedSinceRead, above: DeleteCountNotReadError{Sent: 2, Document: 1}},
+	{name: "a caller that names no build", context: func(ctx context.Context) context.Context { return ctx }, refusal: ErrDocumentDeletedSinceRead, above: DeleteCountNotReadError{Sent: 2, Document: 1}},
 	{name: "an earlier page", context: earlierPageContext, refusal: ErrEarlierPageRefused, above: ErrEarlierPageRefused},
 }
 
@@ -95,11 +92,11 @@ func contentWrites() []contentWrite {
 // content a caller sent stores it only at the count the caller made it at: a write made at any
 // other count is refused and stores nothing. From a page that names the document-delete capability
 // and from a caller that names no build, a count below the document's is ErrDocumentDeletedSinceRead
-// and one above it ErrDeleteCountNotRead; from an earlier page each is ErrEarlierPageRefused. A write that
-// names no count is made at 0: stored on a document never deleted, refused on one deleted and
-// restored. Each write that forks an open room runs every row twice: with no room resident, so
-// it forks from the store, and with the room open after the delete and restore, so it forks the
-// room. With the check turned off by the test hook
+// and one above it a DeleteCountNotReadError naming both counts; from an earlier page each is
+// ErrEarlierPageRefused. A write that names no count is made at 0: stored on a document never
+// deleted, refused on one deleted and restored. Each write that forks an open room runs every row
+// twice: with no room resident, so it forks from the store, and with the room open after the
+// delete and restore, so it forks the room. With the check turned off by the test hook
 // (safedeletehooks.Settings.GenerationCheckOff) the stale write is stored, which is what the
 // checks' negative controls rely on. An accepted suggestion applies text the server already
 // holds, so it is stored at any count, from every caller.
