@@ -1496,12 +1496,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The epoch closes with each change of access, when a session is tied to its person, when the notices connect again, and every five seconds while a project is private or a member is limited: the next question then costs one statement for each person or token that holds a view, also while nothing is private.
   While a project is private, or for a limited member, a second statement asks whether the reader misses one.
   A subscriber whose sight changed goes on in the view of what it sees now and gets it whole, because a delta from the old view would name what it no longer sees.
-  Whether a subscriber misses a project is asked with its sight and stays with the subscriber: a private project that it never saw changes no body.
+  Whether a subscriber misses a project is asked with its sight and stays with the subscriber: a private project that it never saw marks no view.
   A subscriber who misses one is answered only from rows that are read after it joined, so each such join costs a read, and it gets the view whole also when it resumes: a new link of a hidden issue, or a project that is private from its start, marks no view, so a kept body can still show a pull request that a read would leave out.
   The pull requests that `PullRequestSights` hides go before anything is counted from them, so the lists, the facets and their counts agree.
   The row that was read is judged too, because a pull request can move to a visible issue before `PullRequestSights` reads.
   Three bare numbers still tell of them: `unfetchable_count` counts those that could not be fetched too, and `deploys_with_prs` and `with_prs_per_day` of `measures` count a deploy that shipped a hidden one merged before the window.
-  The check runs of `pipeline` go with their pull requests, because the view names their jobs and links them; a run whose own branch names a hidden issue, and a run of a pull request that is not stored and that no visible issue links, go too.
+  The check runs of `pipeline` go with their pull requests, because the view names their jobs and links them.
+  A run whose own branch names a hidden issue goes too, and so does a run of a pull request that is not stored and that no visible issue links.
+  A run without a pull request number goes unless a stored head has its commit or its branch, also where a visible issue links the pull request.
   The words of the last error can name any project's issue, so a reader who misses a project gets a fixed sentence in their place, in the body and in each `freshness` frame.
   A subscriber whose sight is not known at the moment of a `freshness` frame gets that sentence too, and the words with its next answer.
 

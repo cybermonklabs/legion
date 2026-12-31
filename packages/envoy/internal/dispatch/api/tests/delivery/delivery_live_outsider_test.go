@@ -774,50 +774,75 @@ func TestAPageThatResumesAfterAProjectTurnedPrivateGetsTheViewWhole(t *testing.T
 	requireNothingOfVault(t, "the answer to the resume", client.Snapshot(t, "timeline").Body, world.vaultMarkers)
 }
 
-// TestAReaderWhoJoinsWhileTheClockNarrowsAViewWaitsForARead: VAULT is private, and the outsider's
-// timeline shows HUB's plum jam. An issue of VAULT's then links that pull request, which marks no view.
-// The oldest pull request leaves the timeline's week, and while the hub narrows the rows that it kept, a
-// second person who sees as little opens the timeline. The first body they get is without plum jam.
-func TestAReaderWhoJoinsWhileTheClockNarrowsAViewWaitsForARead(t *testing.T) {
+// TestAReaderWhoJoinsWhileAViewIsMadeWaitsForItsOwnRead: VAULT is private, and the outsider's timeline
+// shows HUB's plum jam. While the hub makes the timeline again, an issue of VAULT's links that pull
+// request, which marks no view, and a second person who sees as little opens the timeline. The body that
+// the hub was making comes from rows of before the link: once from the rows that it kept, as the oldest
+// pull request leaves the timeline's week, and once from a read that already has its rows. The first body
+// that the second person gets is without plum jam.
+func TestAReaderWhoJoinsWhileAViewIsMadeWaitsForItsOwnRead(t *testing.T) {
 	t.Parallel()
-	world := newOutsiderViewWorld(t)
-	pause := pauseNotes(world.hub.Hub)
-	world.makeVault(t, model.ProjectPrivate)
-	world.hearNotices(t)
-	view := testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")
-	client := world.rig.DialBuild(t, "dev", apitest.AsUser(outsideMember))
-	client.Send(t, testserver.DeliverySubscribe("timeline", view))
-	requireAllOf(t, "the outsider's timeline", client.Snapshot(t, "timeline").Body, []string{"plum jam"})
-	world.hub.SettleConnected(t)
-	world.hub.SettlePastQuiet(t)
-	apitest.SeedExec(t, world.rig.Database, "a link of VAULT's issue", `insert into issue_external_links (issue_key, url, kind)
-		values ($1, 'https://github.com/acme/widgets/pull/9072', 'url')`, world.vault)
+	for name, made := range map[string]struct {
+		holds func(core.DeliveryHubNoteForTest) bool
+		drive func(t *testing.T, world *outsiderViewWorld)
+		gone  []string
+	}{
+		"from the rows that it kept": {
+			holds: testserver.RecomputeBegin(core.DeliveryCauseExpiryForTest),
+			drive: func(t *testing.T, world *outsiderViewWorld) { world.hub.Clock.Advance(11 * time.Minute) },
+			gone:  []string{"sloe wine"},
+		},
+		"from a read that has its rows": {
+			holds: testserver.NoteIs("recompute read"),
+			drive: func(t *testing.T, world *outsiderViewWorld) {
+				world.file(t, "HUB", "Quince outage", map[string]any{"priority": 0})
+				world.hub.WaitForEventCursor(t, apitest.EventHead(t, world.rig.Database), "HUB's next P0")
+				world.hub.Clock.Advance(core.ViewQuietForTest)
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			world := newOutsiderViewWorld(t)
+			pause := pauseNotes(world.hub.Hub)
+			world.makeVault(t, model.ProjectPrivate)
+			world.hearNotices(t)
+			view := testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")
+			client := world.rig.DialBuild(t, "dev", apitest.AsUser(outsideMember))
+			client.Send(t, testserver.DeliverySubscribe("timeline", view))
+			requireAllOf(t, "the outsider's timeline", client.Snapshot(t, "timeline").Body, []string{"plum jam"})
+			world.hub.SettleConnected(t)
+			world.hub.SettlePastQuiet(t)
+			caller := model.BrowserActor(secondOutside)
+			viewer, err := access.Resolve(t.Context(), world.rig.Database.Pool, caller)
+			if err != nil {
+				t.Fatalf("read what the second outsider sees: %v", err)
+			}
+			caller.Viewer = &viewer
 
-	narrowing := pause.At(testserver.RecomputeBegin(core.DeliveryCauseExpiryForTest))
-	world.hub.Clock.Advance(11 * time.Minute)
-	narrowing.Wait(t, "of the oldest pull request's leaving")
-	caller := model.BrowserActor(secondOutside)
-	viewer, err := access.Resolve(t.Context(), world.rig.Database.Pool, caller)
-	if err != nil {
-		t.Fatalf("read what the second outsider sees: %v", err)
-	}
-	caller.Viewer = &viewer
-	second, joining := testserver.NewFakeLiveConn(), testserver.SubscribeFrame("timeline", view)
-	joining.Caller, joining.MissesProject = caller, true
-	joining.ReaderEpoch = api.ServerSocketAccessForTest(world.rig.Served).Epoch()
-	world.hub.Hub.Subscribe(second, joining)
-	narrowing.proceed()
+			making := pause.At(made.holds)
+			made.drive(t, world)
+			making.Wait(t, "of the timeline that is made "+name)
+			apitest.SeedExec(t, world.rig.Database, "a link of VAULT's issue", `insert into issue_external_links (issue_key, url, kind)
+				values ($1, 'https://github.com/acme/widgets/pull/9072', 'url')`, world.vault)
+			second, joining := testserver.NewFakeLiveConn(), testserver.SubscribeFrame("timeline", view)
+			joining.Caller, joining.MissesProject = caller, true
+			joining.ReaderEpoch = api.ServerSocketAccessForTest(world.rig.Served).Epoch()
+			world.hub.Hub.Subscribe(second, joining)
+			making.proceed()
 
-	for {
-		switch frame := second.Next(t, "the second outsider's first timeline").(type) {
-		case core.DeliveryLiveFreshness:
-		case core.DeliveryLiveSnapshot:
-			requireNothingOfVault(t, "the second outsider's first timeline", frame.Body, append([]string{"plum jam", "#9072", "sloe wine"}, world.vaultMarkers...))
-			requireAllOf(t, "the second outsider's first timeline", frame.Body, []string{"medlar jelly"})
-			return
-		default:
-			t.Fatalf("frame = %+v, want the timeline whole", frame)
-		}
+			for {
+				switch frame := second.Next(t, "the second outsider's first timeline").(type) {
+				case core.DeliveryLiveFreshness:
+				case core.DeliveryLiveSnapshot:
+					requireNothingOfVault(t, "the second outsider's first timeline", frame.Body, slices.Concat([]string{"plum jam", "#9072"}, made.gone, world.vaultMarkers))
+					requireAllOf(t, "the second outsider's first timeline", frame.Body, []string{"medlar jelly"})
+					return
+				default:
+					t.Fatalf("frame = %+v, want the timeline whole", frame)
+				}
+			}
+		})
 	}
 }
 
