@@ -56,11 +56,13 @@ type Run interface {
 // Read is what one route answered, and the step of the run that saved it. Unread, where it is not
 // empty, says in a person's words why the read gave no answer the answer can use: Dispatch refused
 // it, does not serve it, or could not answer it now. The answer goes on without it and says so.
+// Cut says that the server cut the answer at the bytes it reads, so that Body is its first part.
 type Read struct {
 	Step   int
 	Status int
 	Body   []byte
 	Unread string
+	Cut    bool
 }
 
 // Request is the question, the page it was asked on, and the earlier turns of its conversation

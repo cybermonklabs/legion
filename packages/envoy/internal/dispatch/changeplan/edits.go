@@ -29,6 +29,9 @@ const (
 	editTo            = "edit:to:"
 	moveSure          = 0.1
 	movesAsked        = 3
+	movesShown        = 4
+	moveClear         = 2
+	editMove          = "edit:move"
 	doChange          = "change"
 	doRemove          = "remove"
 	doMove            = "move"
@@ -36,7 +39,6 @@ const (
 	whereBefore       = "before:"
 	whereEnd          = "end"
 	whereMissing      = "missing"
-	directSure        = 0.9
 	howDirect         = "direct"
 	howSuggest        = "suggest"
 	blockRunes        = 300
@@ -50,15 +52,16 @@ const suggestsQuestion = "Does `request` ask to change the words of a document: 
 	"to add, replace, correct, remove or move words in it? Answer no when it only asks to comment on a document, to reply, or to " +
 	"give feedback that proposes no new wording."
 
-const directQuestion = "The person changes the text of %s. How do the words ask for the change to be made? A change of a document " +
-	"is a suggestion that its author accepts or rejects, unless the words explicitly ask for it to be made in the text directly."
+const directQuestion = "The person changes the text of %s. A change of a document is made as a suggestion, which its author " +
+	"accepts or rejects, unless the words say how to make it. How do the words say to make the change?"
 
 var directOptions = map[string]string{
-	howDirect: "Directly: the words explicitly ask to change the document's own text at once and not as a suggestion, such as to " +
-		"edit it directly, to change the text now, or to make no suggestion.",
-	howSuggest: "As a suggestion: the words ask to suggest, propose or recommend the change.",
-	none: "Unsaid: the words say what to add, replace, remove or move, or how the text should read, and do not say whether to " +
-		"change the text directly or to suggest it.",
+	howDirect: "Directly: the words say to change the document's own text now and not as a suggestion, as in \u201cedit it directly\u201d, " +
+		"\u201cchange the text now\u201d or \u201cno suggestion\u201d.",
+	howSuggest: "As a suggestion: the words say to suggest, propose or recommend it.",
+	none: "They do not say: the words only say what to add, put, change, replace, remove or move, or how the text should read, as in " +
+		"\u201cadd that \u2026\u201d, \u201cput a note \u2026\u201d, \u201creplace X with Y\u201d or \u201cmove X before Y\u201d; such words say what " +
+		"the change is, not how it is made.",
 }
 
 const documentRules = `You write the new words of a change that a person asked for in a document of Dispatch, an issue tracker. The input is JSON: "request", what the person asked; "page", the page they asked it on; "document", the document; "blocks", the blocks of the document to change, each with its number, its markdown now and what to do with it ("change", "remove", or "move" to the place "insert" gives); and "insert", where new words go, between the block "after" and the block "before" (either may be absent), when the request adds words or moves a block.
@@ -259,7 +262,7 @@ func (f *filler) placeChange(called string, blocks []block, markdown string) (do
 	if err != nil {
 		return documentChange{}, err
 	}
-	change := documentChange{gap: -1, direct: found[editDirect].Choice == howDirect && chosenLikelihood(found[editDirect]) > directSure}
+	change := documentChange{gap: -1, direct: found[editDirect].Choice == howDirect && chosenLikelihood(found[editDirect]) > likely}
 	if found[editSeveral].Noul > severalSure {
 		if change.changed, change.removed, err = f.blocksChanged(called, blocks); err != nil {
 			return documentChange{}, err
@@ -307,6 +310,9 @@ func moveOf(asks chooser, called string, found answers, hows, to map[string]stri
 				options[place] = label
 			}
 		}
+		if len(options) == 0 {
+			continue
+		}
 		offered[n] = slices.Sorted(maps.Keys(options))
 		questions[editTo+strconv.Itoa(n)] = choice(options, "%sThe person moves block %d of %s: %s%s. Where does `request` ask "+
 			"it to go: right before which block, or at the end of the document?", askedOn, n+1, called, shownBlock(blocks[n]),
@@ -319,15 +325,51 @@ func moveOf(asks chooser, called string, found answers, hows, to map[string]stri
 	if err != nil {
 		return 0, 0, false, err
 	}
-	best := moveSure
+	var moves []move
 	for _, n := range slices.Sorted(maps.Keys(chances)) {
 		for _, place := range offered[n] {
-			if odds := chances[n] * likelihoodOf(places[editTo+strconv.Itoa(n)], place); odds > best {
-				best, from, gap, moving = odds, n, placeAt(place, len(blocks)), true
+			if odds := chances[n] * likelihoodOf(places[editTo+strconv.Itoa(n)], place); odds > 0 {
+				moves = append(moves, move{from: n, place: place, odds: odds})
 			}
 		}
 	}
-	return from, gap, moving, nil
+	slices.SortStableFunc(moves, func(a, b move) int { return cmp.Compare(b.odds, a.odds) })
+	if len(moves) == 0 || moves[0].odds <= moveSure {
+		return 0, 0, false, nil
+	}
+	chosen := moves[0]
+	if len(moves) > 1 && moves[0].odds < moveClear*moves[1].odds {
+		if chosen, err = pickMove(asks, called, moves[:min(len(moves), movesShown)], to, blocks); err != nil {
+			return 0, 0, false, err
+		}
+	}
+	return chosen.from, placeAt(chosen.place, len(blocks)), true, nil
+}
+
+type move struct {
+	from  int
+	place string
+	odds  float64
+}
+
+func (m move) option() string { return editBlockOf + strconv.Itoa(m.from) + ":" + m.place }
+
+func pickMove(asks chooser, called string, moves []move, to map[string]string, blocks []block) (move, error) {
+	options := map[string]string{}
+	for _, m := range moves {
+		where := to[m.place]
+		options[m.option()] = "Block " + strconv.Itoa(m.from+1) + ", " + shownBlock(blocks[m.from]) + sectionWords(blocks, m.from) +
+			", goes " + strings.ToLower(where[:1]) + where[1:]
+	}
+	found, err := asks.decide(map[string]agentloop.Question{editMove: choice(options, "%sThe person moves words of %s. Which of "+
+		"these moves does `request` ask for?", askedOn, called)})
+	if err != nil {
+		return move{}, err
+	}
+	if at := slices.IndexFunc(moves, func(m move) bool { return m.option() == found[editMove].Choice }); at >= 0 {
+		return moves[at], nil
+	}
+	return moves[0], nil
 }
 
 func movedBlocks(answer agentloop.Decision, blocks int) map[int]float64 {

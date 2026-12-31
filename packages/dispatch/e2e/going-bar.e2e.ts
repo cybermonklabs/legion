@@ -37,9 +37,8 @@ async function boxWords(page: Page): Promise<string> {
   };
   const asks = said.can_answer === true && said.answer?.configured === true;
   const changes = said.can_change === true;
-  if (asks && changes) return "Search, ask, or say what to change";
-  if (changes) return "Search, or say what to change";
-  return asks ? "Search, or ask" : "Search";
+  if (asks) return "Search or ask…";
+  return changes ? "Search or say what to change…" : "Search…";
 }
 
 function bar(page: Page): Locator {

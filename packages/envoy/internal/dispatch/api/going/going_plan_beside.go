@@ -73,7 +73,7 @@ func (s *Server) goingBesideOf(ctx context.Context, tx pgx.Tx, effect *goingplan
 const goingDetachedStatement = `select
 	(select count(*) from comments c where c.deleted_at is null and c.anchor->>'artifact_id' = $1
 		and coalesce((c.anchor->>'orphaned')::boolean, false) and exists (select 1 from events e
-			where e.issue_key = c.issue_key and e.type = 'comment.anchor_refreshed' and e.payload->>'id' = c.id::text
+			where (e.issue_key = c.issue_key or e.artifact_id = c.artifact_id) and e.type = 'comment.anchor_refreshed' and e.payload->>'id' = c.id::text
 			and coalesce((e.payload->'anchor'->>'orphaned')::boolean, false) and e.actor->'act'->>'run' = $2
 			and (e.payload->>'cleared_block_id' = any($3::text[]) or e.payload->'anchor'->>'block_id' = any($3::text[])))),
 	(select count(*) from asks a where a.anchor->>'artifact_id' = $1
@@ -82,12 +82,11 @@ const goingDetachedStatement = `select
 			and coalesce((e.payload->'anchor'->>'orphaned')::boolean, false) and e.actor->'act'->>'run' = $2
 			and (e.payload->>'cleared_block_id' = any($3::text[]) or e.payload->'anchor'->>'block_id' = any($3::text[]))))`
 
-func goingEditedBlocks(body map[string]any) []string {
+func goingEditedBlocks(called json.RawMessage) []string {
 	var edits []struct {
 		Block string `json:"block"`
 	}
-	encoded, err := json.Marshal(body["edits"])
-	if err != nil || json.Unmarshal(encoded, &edits) != nil {
+	if json.Unmarshal(called, &edits) != nil {
 		return nil
 	}
 	blocks := make([]string, 0, len(edits))
@@ -140,7 +139,7 @@ func (s *Server) goingCallBesideOf(ctx context.Context, run string, effect *goin
 		return []goingplan.UndoField{{Field: "comment", Message: "rejected; the suggestion stays in the conversation as rejected"}}, nil
 	case undo.Method == http.MethodPost && onArtifact && strings.HasSuffix(artifact, "/block-edits"):
 		var comments, questions int
-		if err := pool.QueryRow(ctx, goingDetachedStatement, strings.TrimSuffix(artifact, "/block-edits"), run, goingEditedBlocks(undo.Body)).Scan(&comments, &questions); err != nil {
+		if err := pool.QueryRow(ctx, goingDetachedStatement, strings.TrimSuffix(artifact, "/block-edits"), run, goingEditedBlocks(effect.After["edits"])).Scan(&comments, &questions); err != nil {
 			return nil, err
 		}
 		return append(goingDetachedField("comments", comments), goingDetachedField("questions", questions)...), nil

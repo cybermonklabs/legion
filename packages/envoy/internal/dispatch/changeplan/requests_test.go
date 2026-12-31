@@ -159,6 +159,25 @@ func TestTitlesAreWrittenFromTheSpecThatListsThem(t *testing.T) {
 	}
 }
 
+func TestEachNewIssueOfASplitTakesTheShortSpecItsWordsGiveAndATitleAloneTakesNone(t *testing.T) {
+	t.Parallel()
+	source := scripted{issues: board(demo("DEMO-1", nil)), text: "Parts: the parser reads CSV rows; the writer writes PDF pages",
+		titles: `{"issues":[{"title":"Parser","spec":"The parser reads CSV rows."},{"title":"Writer","spec":"The writer writes PDF pages."}]}`,
+		yes:    map[string]bool{"op:create": true, "this": true, "relies": true}, choices: map[string]string{"parent:$0": "DEMO-1", "parent:$1": "DEMO-1"}}
+	want := []string{
+		`POST issues {"parent":"DEMO-1","project":"DEMO","spec":"The parser reads CSV rows.","title":"Parser"}`,
+		`POST issues {"parent":"DEMO-1","project":"DEMO","spec":"The writer writes PDF pages.","title":"Writer"}`,
+	}
+	if got := planned(t, source, Request{Words: "split this into the parts its spec lists, each with a spec", Issue: "DEMO-1", Project: "DEMO"}); !slices.Equal(got, want) {
+		t.Errorf("a split with specs plans %s, want %s", got, want)
+	}
+	source.titles = `{"issues":[{"title":"Parser","spec":"Dana wrote the parser in 2019."},{"title":"Writer","spec":""}]}`
+	want = []string{`POST issues {"parent":"DEMO-1","project":"DEMO","title":"Parser"}`, `POST issues {"parent":"DEMO-1","project":"DEMO","title":"Writer"}`}
+	if got := planned(t, source, Request{Words: "split this into the parts its spec lists", Issue: "DEMO-1", Project: "DEMO"}); !slices.Equal(got, want) {
+		t.Errorf("a split whose words give a spec no fact and a title alone plans %s, want %s", got, want)
+	}
+}
+
 func TestFileWithAColonFilesAnIssue(t *testing.T) {
 	t.Parallel()
 	source := scripted{titles: `{"issues":[{"title":"Search is slow"}]}`}

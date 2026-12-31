@@ -2742,6 +2742,18 @@ test("the bar with no run keeps a Close for a reader with no keyboard", async ()
   }
 });
 
+test("on a phone the bar fills the screen below its top edge, so nothing under it shows below it", () => {
+  const view = renderPalette();
+  try {
+    const shown = screen.getByRole("dialog", { name: "Search" });
+    expect(shown.className.split(" ")).toContain("h-full");
+    expect(shown.className.split(" ")).toContain("md:h-auto");
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 async function underTheCapability<T>(run: () => Promise<T>): Promise<T> {
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
@@ -2907,7 +2919,7 @@ test("the box says what it takes, and Shift+Enter writes a new line where Enter 
 
   try {
     const box = await searchFor(user, "astrolabe");
-    expect(box).toHaveAttribute("placeholder", "Search");
+    expect(box).toHaveAttribute("placeholder", "Search…");
     await user.keyboard("{Shift>}{Enter}{/Shift}diagram");
     expect(box.value).toBe("astrolabe\ndiagram");
     expect(screen.getByTestId("current-route").textContent).toBe("/");

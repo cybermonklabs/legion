@@ -98,7 +98,7 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndOnlyARefusalOfTheRunEndsIt(t *tes
 		{name: "a call that was refused", code: apicode.AgentCallRefused.FrameName(), unread: "Dispatch refused it"},
 		{name: "a call the server does not take", code: apicode.AgentBadRequest.FrameName(), unread: "Dispatch refused it"},
 		{name: "a tool the server does not have", code: apicode.AgentUnknownTool.FrameName(), unread: "Dispatch refused it"},
-		{name: "an answer cut short", answer: agentwire.CallAnswer{Status: 200, Body: []byte(`{"items":[`), Cut: true}, unread: "its answer is too large to read", status: 200},
+		{name: "an answer cut short", answer: agentwire.CallAnswer{Status: 200, Body: []byte(`{"items":[`), Cut: true}, status: 200},
 		{name: "a fault of the server", answer: agentwire.CallAnswer{Status: 500, Body: []byte(`{"code":"INTERNAL"}`)}, unread: "Dispatch could not answer it now", status: 500},
 		{name: "no status", answer: agentwire.CallAnswer{}, unread: "Dispatch could not answer it now"},
 		{name: "a busy server", answer: agentwire.CallAnswer{Status: 503, Body: []byte(`{"code":"ENVOY_UNAVAILABLE"}`)}, status: 503},
@@ -126,6 +126,9 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndOnlyARefusalOfTheRunEndsIt(t *tes
 			if read.Unread != c.unread || read.Status != c.status {
 				t.Errorf("%s (holding %t) answered unread %q, status %d, want %q, %d", c.name, holding, read.Unread, read.Status, c.unread, c.status)
 			}
+			if read.Cut != c.answer.Cut || c.answer.Cut && string(read.Body) != string(c.answer.Body) {
+				t.Errorf("%s (holding %t) gave the answer the body %q, cut %t, want %q, cut %t", c.name, holding, read.Body, read.Cut, c.answer.Body, c.answer.Cut)
+			}
 			if c.unread != "" && len(read.Body) != 0 {
 				t.Errorf("%s (holding %t) gave the answer the body %s of a read that did not answer", c.name, holding, read.Body)
 			}
@@ -147,8 +150,8 @@ func TestARefusedReadIsASavedStepThatSaysWhyAndOnlyARefusalOfTheRunEndsIt(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.answer.Cut && (len(saved.Body) != 0 || !saved.Cut) {
-				t.Errorf("%s saved %+v, want a cut answer without its part", c.name, saved)
+			if c.answer.Cut && (string(saved.Body) != string(c.answer.Body) || !saved.Cut) {
+				t.Errorf("%s saved %+v, want a cut answer with its first part", c.name, saved)
 			}
 			if c.code != "" && !strings.Contains(string(saved.Body), c.code) {
 				t.Errorf("%s saved the body %s, want the code of the refusal", c.name, saved.Body)
@@ -447,6 +450,16 @@ func stepFrames(step *agentwire.StepRequest) []agentwire.Frame {
 		return nil
 	}
 	return step.Frames
+}
+
+func TestARunReadsItsFirstLineOnThePageItsWordsWereTypedOn(t *testing.T) {
+	t.Parallel()
+	w := &Work{a: &Agent{Wire: &fakeWire{}}, run: agentwire.ClaimedRun{ID: "run-page", LeaseToken: "lease-page", Person: "person@example.com",
+		Words: "make highlights cover titles too, not just the body", Page: &agentwire.RunPage{Path: "/issues/DEMO-9/spec", Issue: "DEMO-9", Project: "DEMO"}}}
+	ask, _ := w.lineAsk()
+	if page, _ := ask.State["page"].(string); page != "the page /issues/DEMO-9/spec" {
+		t.Errorf("the run's first line read the page as %q; want the spec of DEMO-9 that the words were typed on, as the line route reads it", page)
+	}
 }
 
 func TestAQuestionKnowsTheCallsItsLevelLeaves(t *testing.T) {
