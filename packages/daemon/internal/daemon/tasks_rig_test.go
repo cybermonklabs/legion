@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -177,7 +178,7 @@ func (r *tasksRig) issueRepo() ghrepo.Repository { return ghrepo.MustParse(liveR
 
 func (r *tasksRig) issueDir() string {
 	r.t.Helper()
-	dir, err := sandbox.WorkspaceDir(r.issueRepo(), r.key)
+	dir, err := rolestart.WorkspaceDir(r.issueRepo(), r.key)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -335,7 +336,7 @@ func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	if spec.Claim == "" {
 		return "", fmt.Errorf("no launch of %s", token)
 	}
-	issueDir, err := sandbox.WorkspaceDir(spec.Repository, spec.Issue)
+	issueDir, err := rolestart.WorkspaceDir(spec.Repository, spec.Issue)
 	if err != nil {
 		return "", err
 	}

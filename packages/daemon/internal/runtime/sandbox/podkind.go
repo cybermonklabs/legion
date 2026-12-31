@@ -238,10 +238,6 @@ func (issuePod) prepare(l *launch) error {
 	return nil
 }
 
-func WorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
-	return rolestart.WorkspaceDir(repository, issue)
-}
-
 func VirtualWorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
 	working, err := workspace.Location(VWSRoot, repository, issue)
 	if err != nil {
@@ -254,7 +250,7 @@ func issueWorkspaceDir(repository ghrepo.Repository, issue string, virtual bool)
 	if virtual {
 		return VirtualWorkspaceDir(repository, issue)
 	}
-	return WorkspaceDir(repository, issue)
+	return rolestart.WorkspaceDir(repository, issue)
 }
 
 func (issuePod) labels(project string, l launch) map[string]string {
