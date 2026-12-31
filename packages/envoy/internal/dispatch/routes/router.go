@@ -1214,11 +1214,15 @@ var apiV1Roots = []string{"/api/v1"}
 const apiV1Index = `</api/v2>; rel="successor-version"`
 
 const apiV1EndedMessage = "Dispatch does not serve %s. " +
-	"If you typed this path, use its /api/v2 route: GET /api/v2 lists every route. " +
-	"If a dispatch command sent this request, update that command. In a Legion pod it comes with the pod's image, so install nothing there. " +
-	"Elsewhere, for Oh My Pi: omp plugin install @sjawhar/pi-envoy. " +
-	"For Claude Code: claude plugin marketplace update legion-plugins, then npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins. " +
-	"For Codex: codex plugin add codex-envoy@legion-plugins."
+	"If you typed this path or a script holds it, use its /api/v2 route: GET /api/v2 lists every route. " +
+	"If a dispatch command chose it, or its dispatch api refuses /api/v2, that command is old. " +
+	"This request stored nothing. " +
+	"To get the newest command, in a Legion pod too, leave the installed plugin as it is and run: `d=$(mktemp -d /tmp/dispatch.XXXXXX); echo {} | tee $d/package.json; bun add --cwd $d --ignore-scripts @sjawhar/pi-dispatch@latest; find $d/node_modules/@sjawhar/pi-dispatch/bin/dispatch`. " +
+	"If the last line is a path, call that path in place of dispatch from now on, and send this request again with it (a path that you typed: at /api/v2). " +
+	"Never update a plugin that comes with an image or a dotfiles checkout (~/.omp/plugins is then a link), as in a Legion pod. " +
+	"Only if a person installed it by hand, update it too; new sessions use it. " +
+	"In Oh My Pi: omp plugin install @sjawhar/pi-envoy @sjawhar/pi-dispatch. " +
+	"In Claude Code: claude plugin marketplace update legion-plugins, then npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins."
 
 const apiV1EndedPageMessage = "Dispatch was updated and no longer takes this request, so Retry will not help. " +
 	"Copy any text you typed, then reload the page (in the Dispatch app: close it and open it again). " +

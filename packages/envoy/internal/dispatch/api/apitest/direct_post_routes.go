@@ -49,6 +49,8 @@ var DirectPostRoutes = map[string]DirectPostRoute{
 	"POST /api/v1/comments/{id}/reopen":                   {Rule: RuleRefusedWrite},
 	"PUT /api/v1/comments/{id}/followers/{session_id}":    {Rule: RuleRefusedWrite},
 	"DELETE /api/v1/comments/{id}/followers/{session_id}": {Rule: RuleRefusedWrite},
+	"PUT /api/v2/comments/{id}/followers/{session_id}":    {Rule: RuleRefusedWrite},
+	"DELETE /api/v2/comments/{id}/followers/{session_id}": {Rule: RuleRefusedWrite},
 	"POST /api/v1/comments/{id}/reply":                    {Rule: RuleReply, Body: answering},
 	"POST /api/v2/comments/{id}/replies":                  {Rule: RuleReply, Body: answering},
 	"POST /api/v1/comments/{id}/direct-replies":           {Rule: RuleReply, Body: answering},

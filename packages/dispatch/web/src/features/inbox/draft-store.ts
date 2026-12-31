@@ -115,18 +115,27 @@ const RENAMED_BOXES = [
   },
 ] as const;
 
+function keepEntry(storage: Storage, entry: string, text: string): boolean {
+  try {
+    storage.setItem(entry, text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function renameOlderBoxes(storage: Storage): void {
   for (const { from, to } of RENAMED_BOXES) {
     for (const entry of entryNames(storage, from)) {
       const renamed = `${to}${entry.slice(from.length)}`;
       const kept = storage.getItem(entry);
       if (kept === null || storage.getItem(renamed) !== null) continue;
-      removeEntry(storage, entry);
-      try {
-        storage.setItem(renamed, kept);
-      } catch {
-        storage.setItem(entry, kept);
+      if (keepEntry(storage, renamed, kept)) {
+        removeEntry(storage, entry);
+        continue;
       }
+      removeEntry(storage, entry);
+      if (!keepEntry(storage, renamed, kept)) keepEntry(storage, entry, kept);
     }
   }
 }

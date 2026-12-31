@@ -156,16 +156,16 @@ import {
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import {
+  type AcceptedCommentDelivery,
   type AnswerAskStateInput,
   type ArchitectureSource,
   type ArtifactUploadV2,
-  type AcceptedCommentDelivery,
   type ArtifactV2,
-  type DirectPostInput,
   type AskCreatedV2,
   type AskFollower,
   type AskWriteV2,
   type CredentialPendingRow,
+  type DirectPostInput,
   type FinishedIssue,
   type IssueTreeRead,
   type MeInbox,

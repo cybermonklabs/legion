@@ -46,11 +46,6 @@ func (s *Server) JudgeCommentWrite(
 			return nil, err
 		}
 		actor = writer.Actor
-		if actor.Kind == "user" && !OnMessageRoute(ctx) {
-			if err := addressReply(ctx, q, owner, &input); err != nil {
-				return nil, err
-			}
-		}
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if input.Visibility != "" {
@@ -69,6 +64,22 @@ func (s *Server) JudgeCommentWrite(
 	if err := ReplyQuoteRefusal(apicode.InvalidComment, "reply_to_block", input.ReplyToBlock, input.Quote, input.Occurrence); err != nil {
 		return nil, err
 	}
+	if err := commentRespondsToInput(owner, input); err != nil {
+		return nil, err
+	}
+	input, err := commentUnderInput(owner, input)
+	if err != nil {
+		return nil, err
+	}
+	reader := caller.Reader(ctx)
+	if input, err = commentRespondsTo(ctx, q, reader, owner, input); err != nil {
+		return nil, err
+	}
+	if direct == nil && actor.Kind == "user" && !OnMessageRoute(ctx) {
+		if err := addressReply(ctx, q, owner, &input); err != nil {
+			return nil, err
+		}
+	}
 	_, parties, err := ValidateCommentMentions(input, MentionedInBody(ctx, pmdoc.ReadBodyReferences(input.Body, s.Deps.Origins)))
 	if direct != nil {
 		_, parties, err = direct.mentions(input)
@@ -77,6 +88,10 @@ func (s *Server) JudgeCommentWrite(
 		return nil, err
 	}
 	if err := OpenOwnerRefusal(ctx, q, owner, commentClosedWrite(input)); err != nil {
+		return nil, err
+	}
+	_, responds, err := commentTreePlace(ctx, q, reader, owner, input)
+	if err != nil {
 		return nil, err
 	}
 	thread, _, err := s.normalizeCommentThreadTarget(ctx, q, actor, owner, input)
@@ -88,6 +103,10 @@ func (s *Server) JudgeCommentWrite(
 	}
 	if input.Anchor != nil {
 		return s.anchorAtCall(ctx, q, owner, input.Anchor, input.Suggestion != nil)
+	}
+	if _, err := treePlaceKey(ctx, q, Deref(owner.IssueKey), Deref(input.Under), input.After, responds,
+		graphstore.KindComment, CommentRowID(), time.Now()); err != nil {
+		return nil, err
 	}
 	people, err := VisiblePersonMentions(ctx, q, threads.Write{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, parties.People, parties.Explicit)
 	if err != nil {

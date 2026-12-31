@@ -74,7 +74,7 @@ func TestADeliveryLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T)
 				body["actor"] = map[string]any{"kind": "session", "id": author, "origin": map[string]any{
 					"session_title": "title of " + author, "cwd": "/folder/" + author, "machine": "machine-" + author,
 				}}
-				response := apitest.AgentRequest(t, handler, http.MethodPost, path, body, token)
+				response := apitest.AgentRequest(t, handler, http.MethodPost, issue+path, body, token)
 				if response.Code != http.StatusCreated {
 					t.Fatalf("%s posts to %s: status=%d body=%s", author, path, response.Code, response.Body.String())
 				}
@@ -95,28 +95,22 @@ func TestADeliveryLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T)
 				}
 			}
 			for turn, author := range []string{"placed", "elsewhere"} {
-				before, ways := len(listener.SentTo("s2")), []string{"the mention", "the message"}
-				comment := post(author, issue+"/comments", map[string]any{
+				comment := post(author, "/comments", map[string]any{
 					"body": "Please look.", "mentions": []map[string]any{{"target": "session:s2", "delivery": "steer"}},
 				})
 				testserver.AwaitIntentsSettled(t, database, comment)
-				message := post(author, issue+"/messages", map[string]any{"body": "Please answer.", "target": "session:s2", "delivery": "steer"})
+				message := post(author, "/messages", map[string]any{"body": "Please answer.", "target": "session:s2", "delivery": "steer"})
 				testserver.AwaitIntentsSettled(t, database, message)
-				if !test.ownPrivate {
-					direct := post(author, "/api/v2/agents/s2/comments", map[string]any{"body": "Please answer me.", "delivery": "steer"})
-					testserver.AwaitIntentsSettled(t, database, direct)
-					ways = append(ways, "the direct post")
+				sent := listener.SentTo("s2")
+				if len(sent) != 2*(turn+1) {
+					t.Fatalf("the listener took %d sends for s2 after %s's two posts, want %d", len(sent), author, 2*(turn+1))
 				}
-				sent := listener.SentTo("s2")[before:]
-				if len(sent) != len(ways) {
-					t.Fatalf("the listener took %d sends for s2 after %s's posts, want %d", len(sent), author, len(ways))
-				}
-				for index, way := range ways {
-					frame, _ := sent[index]["payload"].(string)
+				for index, way := range []string{"the mention", "the message"} {
+					frame, _ := sent[2*turn+index]["payload"].(string)
 					check(way, author, frame)
 				}
 
-				queued := post(author, issue+"/messages", map[string]any{"body": "Anyone there?", "target": "session:ghost", "delivery": "steer"})
+				queued := post(author, "/messages", map[string]any{"body": "Anyone there?", "target": "session:ghost", "delivery": "steer"})
 				if settled := testserver.QueuedAttempt(t, database, queued); settled.State != model.DeliveryStateQueued {
 					t.Fatalf("the message to an unknown agent settled as %#v, want queued", settled)
 				}

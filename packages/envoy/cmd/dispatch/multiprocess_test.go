@@ -7193,6 +7193,17 @@ func (p *dispatchProcess) liveRoutesPage(t *testing.T, project string, limit, of
 	return keys, page.Total
 }
 
+func (p *dispatchPair) awaitStoredRoster(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the listener's answer to be stored", func() bool {
+		var stored bool
+		if err := p.database.Pool.QueryRow(t.Context(), `select exists (select from route_roster where answered)`).Scan(&stored); err != nil {
+			t.Fatalf("read the stored listener answer: %v", err)
+		}
+		return stored
+	})
+}
+
 func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -7209,6 +7220,7 @@ func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
 		if got := pair.a.issueReach(t, key); got != "live sre-holder" {
 			t.Fatalf("A reads %s while the listener lists the holder, want live sre-holder", got)
 		}
+		pair.awaitStoredRoster(t)
 		listener.setSessions()
 		for _, reader := range []*dispatchProcess{pair.b, pair.a} {
 			if got := reader.issueReach(t, key); got != "live sre-holder" {
@@ -7233,6 +7245,7 @@ func TestBothProcessesJudgeARouteAgainstOneRoster(t *testing.T) {
 		}
 
 		first, firstTotal := pair.a.liveRoutesPage(t, project, 3, 0)
+		pair.awaitStoredRoster(t)
 		listener.setSessions(reviewer)
 		second, secondTotal := pair.b.liveRoutesPage(t, project, 3, 3)
 		if firstTotal != 6 || secondTotal != 6 {

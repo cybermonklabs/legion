@@ -281,7 +281,7 @@ func seedV1DeploysAndResults(t *testing.T, w *testserver.DriveWorld, i int) {
 		count = apitest.V1SampleSize
 	}
 	for j := range count {
-		w.As(t, "alice", http.MethodPost, "/api/v1/deploys", map[string]string{
+		w.As(t, "alice", http.MethodPost, "/api/v2/deploys", map[string]string{
 			"repo": name, "program": fmt.Sprintf("program-%02d", j), "commit": commit,
 		}, http.StatusCreated)
 	}
@@ -405,15 +405,12 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/artifacts/{id}/_test/compaction-pauses/{point}": {"wait": "test hook wait"},
 	"/api/v1/agents/pods":                                    {"id": "the drive session whose pod is read"},
 	"/api/v1/inbox":                                          {"assignee": "me selects the caller"},
-	"/api/v1/projects/{key}/legion/observations":             {"from": "window start", "to": "window end"},
 	"/api/v1/agents/{session_id}/stream/history":             {"before": "history cursor: probe asks for support and reads no turn"},
 	"/api/v1/repositories/{owner}/{repo}/snippet":            {"blob": "file at the link's commit", "from": "first line", "to": "last line"},
-	"/api/v1/ci-verification":                                {"number": "pull request of the stamp", "sha": "head the stamp names"},
 	"/api/v1/github/_test/authority":                         {"kind": "authority record kind"},
 }
 
 var v1AnswerLeftOut = map[string]string{
-	"/api/v1/me/push":                     "a browser row: its drive's status is the browser gate's refusal of tokens, and the dump does not model what the gate answers a header identity, or a token that sends as_of",
 	"/api/v1/request-keys/{key}/received": "its {key} is an Idempotency-Key, not a seeded object, so the dump cannot select it; the drive names a literal key",
 }
 

@@ -67,13 +67,13 @@ func TestAFailedTaskLaunchIsReportedNeitherRunningNorGivenWork(t *testing.T) {
 	}
 
 	failed, found, err := st.ReadClaim(ctx, launch.Claim)
-	if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseNeverRegistered {
-		t.Fatalf("the unregistered launch left claim %+v (found %t, %v), want it failed as never registered", failed, found, err)
+	if err != nil || !found || failed.State != supervise.StateExhausted || failed.FailureCause != supervise.CauseNeverRegistered {
+		t.Fatalf("the unregistered launch left claim %+v (found %t, %v), want it exhausted as never registered", failed, found, err)
 	}
 	view := api.ClaimViewOf(failed)
-	if view.State != string(api.ClaimFailedToStart) || view.InTurn == nil || *view.InTurn || view.Session != "" ||
+	if view.State != string(api.ClaimExhausted) || view.InTurn == nil || *view.InTurn || view.Session != "" ||
 		view.PendingTask != nil || view.LastTurnStart != nil || view.Failure == nil || view.Failure.Cause != supervise.CauseNeverRegistered {
-		t.Fatalf("the daemon's state view of the failed launch = %+v, want it failed to start, in no turn, with no session, no pending task and its failure", view)
+		t.Fatalf("the daemon's state view of the failed launch = %+v, want it exhausted, in no turn, with no session, no pending task and its failure", view)
 	}
 	if failed.Pending != nil || !failed.LastTurnStart.IsZero() {
 		t.Fatalf("the failed launch holds the task %+v and a turn started at %v, want neither", failed.Pending, failed.LastTurnStart)

@@ -580,10 +580,14 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		if reader, ok = s.underReader(w, r); !ok {
 			return
 		}
-	}
-	if input, err = s.commentRespondsTo(r.Context(), reader, owner, input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		pool, err := s.ReadyPool()
+		if err == nil {
+			input, err = commentRespondsTo(r.Context(), pool, reader, owner, input)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	if direct == nil && actor.Kind == "user" && !OnMessageRoute(r.Context()) {
 		if err := addressReply(r.Context(), s.Database(), owner, &input); err != nil {
@@ -678,15 +682,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 	if !isSuggestion {
 		documentCtx = docs.WithCommentMarks(documentCtx)
 	}
-	place, err := commentUnderPlace(r.Context(), tx, validated.Reader, Deref(owner.IssueKey), input.Under)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	responds, err := readRespondsTo(r.Context(), tx, validated.Reader, Deref(owner.IssueKey), input.RespondsTo, "the comment")
-	if err == nil {
-		err = responds.refuseUnder(Deref(input.Under))
-	}
+	place, responds, err := commentTreePlace(r.Context(), tx, validated.Reader, owner, input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

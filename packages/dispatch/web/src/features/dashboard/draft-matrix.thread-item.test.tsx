@@ -277,7 +277,7 @@ test(`${HOST} · a refused thread read clears the held reply and hides cached wo
     expect(document.activeElement).toBe(link);
 
     denied = true;
-    const { queryKey } = threadQuery(ISSUE.key, item.row);
+    const { queryKey } = threadQuery(item.row);
     await act(async () => {
       await client.invalidateQueries({ exact: true, queryKey });
     });
