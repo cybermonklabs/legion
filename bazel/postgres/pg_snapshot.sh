@@ -63,6 +63,17 @@ if [[ ${PG_SNAPSHOT_CHECK_FILL:-} == 1 ]]; then
     [[ $reader =~ ^dispatch_snapshot_[0-9a-f]{16}$ ]] || fail "invalid filled template name"
     "$bin/psql" -Xq -h "$work" -U postgres -d postgres -v ON_ERROR_STOP=1 \
       -c "alter database \"$reader\" with allow_connections true" || fail "open the $side template to dump it"
+    if [[ $side == fresh ]]; then
+      changed=$("$bin/psql" -XAtq -h "$work" -U postgres -d "$reader" -v ON_ERROR_STOP=1 -c "
+        with changed as (
+          update public.graph_nodes set made_at = made_at + interval '1 second'
+          where (kind, id) = (
+            select kind, id from public.graph_nodes where source_event = -7 order by kind, id limit 1
+          ) returning 1
+        ) select count(*) from changed")
+      [[ $changed == 1 ]] || fail "expected to change one reader row, changed $changed"
+      printf 'changed one row only in the fresh reader fixture\n'
+    fi
     "$bin/pg_dump" --no-password --restrict-key="$key" -h "$work" -U postgres -d "$reader" \
       >"$work/$side.dump" || fail "dump the $side template"
     "$bin/psql" -Xq -h "$work" -U postgres -d postgres -v ON_ERROR_STOP=1 \
