@@ -1887,6 +1887,9 @@ func (r *outbox) publishAttestationRecord(ctx context.Context, row record.Outbox
 				return fmt.Errorf("write the named attestation of task %s by %s of %s: no assigned pull request", payload.Task, payload.Attester, row.Issue)
 			}
 			err = r.dispatch.PutPullRequestAttestation(ctx, row.Issue, key, dispatch.StepPullRequest(*payload.PullRequest), payload.RequestKey, write)
+			if dispatch.VerdictOf(err) == dispatch.Committed {
+				return nil
+			}
 		} else {
 			err = r.dispatch.PutAttestation(ctx, row.Issue, key, write)
 		}

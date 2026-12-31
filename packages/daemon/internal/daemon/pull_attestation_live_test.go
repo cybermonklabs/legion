@@ -35,11 +35,14 @@ func TestNativeReviewPublishesTheAssignedPullAttestationLive(t *testing.T) {
 	}
 	t.Setenv("LEGION_E2E_COMPOSED_EVIDENCE", dir)
 	seed := githubtest.GitRepository(t, "example-org", "source", "main")
-	checked := seed.Commit(t, "reviewed", map[string]string{"widget.txt": "the reviewed widget\n"}, "Implement widget")
+	authored := seed.Commit(t, "authored", map[string]string{"widget.txt": "the reviewed widget\n"}, "Implement widget")
+	git := fixturegit.Runner{TB: t, Env: fixtureenv.Isolated(t.TempDir())}
+	git.Run(seed.Dir(), "git", "update-ref", "refs/heads/reviewed", authored)
+	checked := seed.Commit(t, "reviewed", map[string]string{"integration.txt": "carry the widget\n"}, "Carry widget")
 	var issuePulls []byte
 	for _, number := range []int{1, 2} {
 		t.Run(fmt.Sprintf("pull-%d", number), func(t *testing.T) {
-			pulls := nativePullAttestationTrial(t, seed, checked, number)
+			pulls := nativePullAttestationTrial(t, seed, authored, checked, number)
 			if issuePulls == nil {
 				issuePulls = pulls
 			} else if !bytes.Equal(issuePulls, pulls) {
@@ -49,9 +52,9 @@ func TestNativeReviewPublishesTheAssignedPullAttestationLive(t *testing.T) {
 	}
 }
 
-func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, checked string, number int) []byte {
+func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, authored, checked string, number int) []byte {
 	t.Helper()
-	f := newComposedOutsideWithGitHub(t, fmt.Sprintf("native-review-pull-%d", number), stepReaderGitHub)
+	f := newComposedOutsideWithGitHub(t, fmt.Sprintf("native-review-pull-%d", number), nativeAttestationGitHub)
 	relay := &nativeAttestationRelay{committed: make(chan nativeAttestationExchange, 2), replayed: make(chan nativeAttestationExchange, 2)}
 	f.proxy.mu.Lock()
 	f.proxy.intercept = relay.intercept
@@ -63,9 +66,10 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, checked 
 	dir := f.gitHome.Dir()
 	git.Run(dir, "git", "fetch", "--no-tags", seed.Dir(), "refs/heads/main", "refs/heads/reviewed")
 	git.Run(dir, "git", "update-ref", "refs/heads/main", base, f.gitHome.Head(t, "main"))
+	f.serveNativeAttestationCommits(git, base, authored, checked)
 	branches := []string{claim.IssueBranch(issue.Key), claim.IssueBranch(issue.Key) + "-alternate"}
 	for _, branch := range branches {
-		git.Run(dir, "git", "update-ref", "refs/heads/"+branch, checked)
+		git.Run(dir, "git", "update-ref", "refs/heads/"+branch, authored)
 	}
 	listener := f.deliveryListener()
 	activateCILaneLongAgo(t, f.board.database)
@@ -77,11 +81,10 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, checked 
 	for _, branch := range branches {
 		pulls = append(pulls, f.openDeliveryPullAtBranch(listener, issue.Key, branch, "main"))
 	}
-	assigned, alternate := pulls[number-1], pulls[2-number]
-	f.reviewPassRequireMergeWindow(assigned)
+	alternate := pulls[2-number]
 	for i, pull := range pulls {
-		if pull.number != i+1 || pull.head != checked {
-			t.Fatalf("the two eligible pulls must open in order at %s: %+v", checked, pulls)
+		if pull.number != i+1 || pull.head != authored {
+			t.Fatalf("the two eligible pulls must open in order at %s: %+v", authored, pulls)
 		}
 	}
 	conn, err := pgx.Connect(t.Context(), f.board.database)
@@ -89,6 +92,37 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, checked 
 		t.Fatal(err)
 	}
 	defer conn.Close(t.Context())
+
+	build := composedOutsideTask("a")
+	build["repository"], build["pull_request"] = composedSourceRepo, alternate.number
+	carrier := composedTaskAs("carrier", "joiner", "a")
+	carrier["merges"] = true
+	review := composedTaskAs("review", "reviewer", "carrier")
+	review["repository"], review["pull_request"] = composedSourceRepo, number
+	review["attests"] = []string{"a"}
+	reviewCarrier := composedTaskAs("review-carrier", "reviewer", "review")
+	reviewCarrier["attests"] = []string{"carrier"}
+	owner := composedTaskAs(composedReviewOwner, "acceptance", "review-carrier")
+	owner["agent"], owner["attests"] = "owner", []string{"review"}
+	document := f.document(issue.Key, "a", "carrier", "review", "review-carrier", composedReviewOwner)
+	f.ownerPlan("named-review-plan", issue.Key, document, 1, build, carrier, review, reviewCarrier, owner)
+	f.admitWithApprovedSpec(f.home, issue)
+	ownerPrompts := f.watchOwnerPrompts(issue.Key)
+	work := f.worker(f.home, issue.Key, claim.RoleImplementer)
+	f.assertStart(work, issue.Key, f.workflow("producer-assignment", issue.Key).slot(t, "a"))
+	producer := f.report(work, report.Facts{Summary: "Implement the widget", Commit: authored, Body: `{}`, PullRequest: alternate.result()})
+	for i, pull := range pulls {
+		git.Run(dir, "git", "update-ref", "refs/heads/"+pull.branch, checked, authored)
+		pull.head = checked
+		pull.object = maps.Clone(pull.object)
+		head := maps.Clone(pull.object["head"].(map[string]any))
+		head["sha"] = checked
+		pull.object["head"], pull.object["updated_at"] = head, time.Now().UTC().Format(time.RFC3339Nano)
+		f.deliveryObservation(listener, "synchronize", pull, pull.object)
+		pulls[i] = pull
+	}
+	assigned, alternate := pulls[number-1], pulls[2-number]
+	f.reviewPassRequireMergeWindow(assigned)
 	testwait.Eventually(t, "Dispatch to have both open pull heads in order", func() bool {
 		var numbers []int
 		err := conn.QueryRow(t.Context(), `select coalesce(array_agg(number order by number), '{}')
@@ -100,28 +134,23 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, checked 
 		}
 		return slices.Equal(numbers, []int{1, 2})
 	})
-
-	build := composedOutsideTask("a")
-	build["merges"] = true
-	review := composedTaskAs("review", "reviewer")
-	review["repository"], review["pull_request"] = composedSourceRepo, number
-	review["attests"] = []string{"a"}
-	owner := composedTaskAs(composedReviewOwner, "acceptance")
-	owner["agent"], owner["attests"] = "owner", []string{"review"}
-	document := f.document(issue.Key, "a", "review", composedReviewOwner)
-	f.ownerPlan("named-review-plan", issue.Key, document, 1, build, review, owner)
-	f.admitWithApprovedSpec(f.home, issue)
-	ownerPrompts := f.watchOwnerPrompts(issue.Key)
-	work := f.worker(f.home, issue.Key, claim.RoleImplementer)
-	f.assertStart(work, issue.Key, f.workflow("producer-assignment", issue.Key).slot(t, "a"))
-	producer := f.report(work, report.Facts{Summary: "Implement the widget", Commit: checked, Body: `{}`, PullRequest: assigned.result()})
+	joining := f.worker(f.home, issue.Key, claim.RoleImplementer, work.start.Claim)
+	f.assertStart(joining, issue.Key, f.workflow("carrier-assignment", issue.Key).slot(t, "carrier"))
+	carried := f.report(joining, report.Facts{Summary: "Carry the widget work", Commit: checked, Body: `{}`, PullRequest: assigned.result()})
 	reviewer := f.worker(f.home, issue.Key, claim.RoleReviewer)
 	view := f.workflow("review-assignment-before-report", issue.Key)
 	f.assertStart(reviewer, issue.Key, view.slot(t, "review"))
 	input := composedReviewAttemptAt(t, view, work.start.Attempt)
 	attempt := composedReviewAttemptAt(t, view, reviewer.start.Attempt)
-	if input.Report == nil || !input.Report.ForLaunch(issue.Key, work.start.Attempt, work.start.Launch, work.start.Session) ||
-		input.Report.ID != producer.ID || input.Report.Commit != checked ||
+	joined := composedReviewAttemptAt(t, view, joining.start.Attempt)
+	if joined.Report == nil || !joined.PassStands || joined.Report.ID != carried.ID || carried.ID == producer.ID ||
+		!joined.Report.ForLaunch(issue.Key, joining.start.Attempt, joining.start.Launch, joining.start.Session) ||
+		!slices.Contains(joined.Inputs, composedReviewInput{Attempt: producer.Run}) ||
+		!slices.Contains(attempt.Inputs, composedReviewInput{Attempt: carried.Run}) {
+		t.Fatalf("the reviewer did not receive the distinct carrier and its original input: review %+v, carrier %+v", attempt, joined)
+	}
+	if input.Report == nil || !input.PassStands || !input.Report.ForLaunch(issue.Key, work.start.Attempt, work.start.Launch, work.start.Session) ||
+		input.Report.ID != producer.ID || input.Report.Commit != authored || !input.launchedAt(work.start, authored) ||
 		!slices.Contains(attempt.Inputs, composedReviewInput{Attempt: producer.Run, Attests: true}) ||
 		!attempt.launchedAt(reviewer.start, checked) {
 		t.Fatalf("the review did not receive the original authored input and confirmed launch: review %+v, input %+v", attempt, input)
@@ -168,6 +197,14 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, checked 
 		settled := composedReviewAttemptAt(t, f.workflow("review-settled", issue.Key), reviewer.start.Attempt)
 		return settled.PassStands && settled.Report != nil && settled.Report.ID == accepted.ID
 	})
+	carrierReviewer := f.worker(f.home, issue.Key, claim.RoleReviewer, reviewer.start.Claim)
+	f.assertStart(carrierReviewer, issue.Key, f.workflow("carrier-review-assignment", issue.Key).slot(t, "review-carrier"))
+	acceptedCarrier := f.report(carrierReviewer, report.Facts{Summary: "The joined work passes review", Commit: checked, Verdict: "pass", Body: `{}`})
+	testwait.Eventually(t, "Dispatch to settle the independent check of the carrier", func() bool {
+		settled := composedReviewAttemptAt(t, f.workflow("carrier-review-settled", issue.Key), carrierReviewer.start.Attempt)
+		return settled.PassStands && settled.Report != nil && settled.Report.ID == acceptedCarrier.ID &&
+			slices.Contains(settled.Inputs, composedReviewInput{Attempt: carried.Run, Attests: true})
+	})
 	frame := f.observeOwnerAcceptance("owner-assignment", assigned, accepted, ownerPrompts)
 	object := maps.Clone(alternate.object)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -175,19 +212,99 @@ func nativePullAttestationTrial(t *testing.T, seed *githubtest.GitRepo, checked 
 	f.deliveryObservation(listener, "closed", alternate, object)
 
 	tree := git.Run(dir, "git", "rev-parse", checked+"^{tree}")
+	f.reportOwnerAcceptance(assigned, frame)
+	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "Dispatch to approve the joined tree with the authored receipt", func() bool {
+		var approved bool
+		err := conn.QueryRow(t.Context(), `select exists (
+			select from workflow_task_carried_heads where issue_key = $1 and repository = $2 and pull_request = $3
+			and base_sha = $4 and head_sha = $5 and receipt_id = $6::uuid and not joined_withdrawn
+			and joined_approvals -> -1 ->> 'tree' = $7
+			and joined_approvals -> -1 -> 'receipts' ? $8
+			and joined_approvals -> -1 ->> 'confirmed_at' is not null
+			and joined_approvals -> -1 ->> 'ended_at' is null)`,
+			issue.Key, composedSourceRepo, assigned.number, base, checked, carried.ID, tree, producer.ID).Scan(&approved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return approved
+	})
 	squash := git.Run(dir, "git", "commit-tree", tree, "-p", base, "-m", "Protected widget delivery")
 	git.Run(dir, "git", "update-ref", "refs/heads/main", squash, base)
 	if squash == checked || git.Run(dir, "git", "show", "-s", "--format=%P", squash) != base ||
 		git.Run(dir, "git", "rev-parse", squash+"^{tree}") != tree || f.gitHome.Head(t, "main") != squash {
 		t.Fatalf("protected main did not reach a single-parent squash of the checked tree: %s", squash)
 	}
-	composedCapture(t, f.name+"-git-squash.json", map[string]string{"base": base, "checked": checked, "tree": tree, "squash": squash})
+	f.serveNativeAttestationCommits(git, squash)
+	composedCapture(t, f.name+"-git-squash.json", map[string]string{"base": base, "authored": authored, "checked": checked, "tree": tree, "squash": squash})
 	f.observeFinalizedDeliveryPull(listener, "protected-squash", assigned, squash, true)
+	proveLandedCarry := func(label string) {
+		t.Helper()
+		var landed []string
+		testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "Dispatch to credit the protected squash with the original authored receipt", func() bool {
+			err := conn.QueryRow(t.Context(), `select coalesce(array_agg(landed_sha order by landed_sha), '{}')
+				from workflow_task_carried_heads where issue_key = $1 and repository = $2 and pull_request = $3
+				and base_sha = $4 and head_sha = $5 and receipt_id = $6::uuid and landed_sha is not null`,
+				issue.Key, composedSourceRepo, assigned.number, base, checked, producer.ID).Scan(&landed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return slices.Equal(landed, []string{squash})
+		})
+		composedCapture(t, f.name+"-carrier-delivery-"+label+".json", map[string]any{
+			"producer": producer, "carrier": carried, "landed": landed, "protected_squash": squash,
+		})
+	}
+	proveLandedCarry("before-restart")
 	f.workflow("workflow-after-protected-squash", issue.Key)
-	f.reportOwnerAcceptanceAndObserveClose(assigned, frame)
+	f.observeAutomaticVerifiedClose(issue.Key)
 	relay.restart(f, issue.Key)
-	f.finish([]composedWorkerStart{work.start, reviewer.start}, []report.Receipt{producer, accepted})
+	proveLandedCarry("after-restart")
+	f.finish([]composedWorkerStart{work.start, joining.start, reviewer.start, carrierReviewer.start},
+		[]report.Receipt{producer, carried, accepted, acceptedCarrier})
 	return issuePulls
+}
+
+func nativeAttestationGitHub(w http.ResponseWriter, req *http.Request) bool {
+	if req.Method != http.MethodPost || req.URL.Path != "/app/installations/1/access_tokens" {
+		return stepReaderGitHub(w, req)
+	}
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return true
+	}
+	_ = req.Body.Close()
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	var grant struct {
+		RepositoryIDs []int             `json:"repository_ids"`
+		Permissions   map[string]string `json:"permissions"`
+	}
+	if json.Unmarshal(body, &grant) != nil || !slices.Equal(grant.RepositoryIDs, []int{81}) ||
+		!maps.Equal(grant.Permissions, map[string]string{"contents": "read"}) {
+		return false
+	}
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"token": "native-attestation-contents-read", "expires_at": time.Now().Add(time.Hour).UTC(),
+		"permissions": grant.Permissions, "repository_selection": "selected",
+		"repositories": []map[string]any{{"id": 81, "full_name": composedSourceRepo}},
+	})
+	return true
+}
+
+func (f *composedOutside) serveNativeAttestationCommits(git fixturegit.Runner, commits ...string) {
+	f.t.Helper()
+	dir := f.gitHome.Dir()
+	for _, sha := range commits {
+		tree := git.Run(dir, "git", "rev-parse", sha+"^{tree}")
+		var parents []map[string]string
+		for _, parent := range strings.Fields(git.Run(dir, "git", "show", "-s", "--format=%P", sha)) {
+			parents = append(parents, map[string]string{"sha": parent})
+		}
+		f.pullObservations.Store("/repos/"+composedSourceRepo+"/git/commits/"+sha, map[string]any{
+			"sha": sha, "tree": map[string]string{"sha": tree}, "parents": parents,
+		})
+	}
 }
 
 type nativeAttestationExchange struct {
@@ -254,7 +371,7 @@ func (p *nativeAttestationRelay) restart(f *composedOutside, issue string) {
 	if first.Status/100 != 2 || first.Key == "" || first.Echo != first.Key || first.Replayed != "" {
 		t.Fatalf("the first write did not receive a committed keyed reply: %+v", first)
 	}
-	before, want, wantPath := f.readNativePullAttestation(issue)
+	before, firstRow, want, wantPath := f.readNativePullAttestation(issue)
 	var write dispatch.AttestationWrite
 	var committed livePullAttestation
 	if err := json.Unmarshal(first.Body, &write); err != nil {
@@ -314,11 +431,11 @@ func (p *nativeAttestationRelay) restart(f *composedOutside, issue string) {
 		}
 		return !exists
 	})
-	after, _, _ := f.readNativePullAttestation(issue)
-	if !bytes.Equal(before, after) {
-		t.Fatalf("attestation changed on replay: before %s, after %s", before, after)
-	}
+	after, retriedRow, _, _ := f.readNativePullAttestation(issue)
 	composedCapture(t, f.name+"-attestation-after-restart.json", json.RawMessage(after))
+	if !bytes.Equal(firstRow, retriedRow) {
+		t.Fatalf("the original attestation changed on replay: before %s, after %s", firstRow, retriedRow)
+	}
 }
 
 type livePullAttestation struct {
@@ -348,7 +465,7 @@ func (row livePullAttestation) matches(want livePullAttestation) bool {
 	return row == want
 }
 
-func (f *composedOutside) readNativePullAttestation(issue string) ([]byte, livePullAttestation, string) {
+func (f *composedOutside) readNativePullAttestation(issue string) ([]byte, json.RawMessage, livePullAttestation, string) {
 	t := f.t
 	t.Helper()
 	if status := f.home.issue(issue).Status; status != "done" {
@@ -370,10 +487,16 @@ func (f *composedOutside) readNativePullAttestation(issue string) ([]byte, liveP
 			review = attempt
 		}
 	}
-	if review.ID == "" || review.Step == nil || len(review.Inputs) != 1 || !review.Inputs[0].Attests {
+	var attested []report.AttemptInput
+	for _, edge := range review.Inputs {
+		if edge.Attests {
+			attested = append(attested, edge)
+		}
+	}
+	if review.ID == "" || review.Step == nil || len(attested) != 1 {
 		t.Fatalf("fixture does not expose the settled review, step, and single attested input: %+v", review)
 	}
-	input := attempts[review.Inputs[0].Attempt]
+	input := attempts[attested[0].Attempt]
 	if input.Task != "a" || input.Report == nil || input.Report.Commit == "" {
 		t.Fatalf("fixture does not expose the carried task's producer report: %+v", input)
 	}
@@ -387,21 +510,27 @@ func (f *composedOutside) readNativePullAttestation(issue string) ([]byte, liveP
 	if placement == nil || placement.Repository != composedSourceRepo || placement.PullRequest <= 0 || placement.Revision != review.Report.Commit {
 		t.Fatalf("fixture did not confirm the reporter's pull and checked commit: %+v", placement)
 	}
-	var matches []livePullAttestation
+	var matched livePullAttestation
+	var matches []json.RawMessage
 	var answer []byte
 	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the daemon's named pull attestation in Dispatch", func() bool {
 		var listed struct {
-			Issue        string                `json:"issue"`
-			Attestations []livePullAttestation `json:"attestations"`
+			Issue        string            `json:"issue"`
+			Attestations []json.RawMessage `json:"attestations"`
 		}
 		answer = f.call("review-attestations", http.MethodGet, "/api/v2/issues/"+issue+"/attestations", nil, http.StatusOK)
 		if err := json.Unmarshal(answer, &listed); err != nil || listed.Issue != issue || listed.Attestations == nil {
 			t.Fatalf("malformed Dispatch attestation list for %s: %s (%v)", issue, answer, err)
 		}
 		matches = matches[:0]
-		for _, row := range listed.Attestations {
+		for _, raw := range listed.Attestations {
+			var row livePullAttestation
+			if err := json.Unmarshal(raw, &row); err != nil {
+				t.Fatalf("malformed Dispatch attestation: %s (%v)", raw, err)
+			}
 			if row.Issue == issue && row.Step == review.Step.ID && row.Task == input.Task && row.Attester == review.Task {
-				matches = append(matches, row)
+				matched = row
+				matches = append(matches, raw)
 			}
 		}
 		return len(matches) > 0
@@ -415,11 +544,11 @@ func (f *composedOutside) readNativePullAttestation(issue string) ([]byte, liveP
 		ReadHead: placement.Revision, Verdict: review.Report.Verdict, Report: review.Report.HandoffID, Attempt: review.Step.Attempt,
 		TaskBlockID: input.Definition.BlockID, AttesterBlockID: review.Definition.BlockID,
 	}
-	if !matches[0].matches(want) {
-		t.Fatalf("attestation %+v does not match report %s and its confirmed placement %+v", matches[0], review.Report.ID, placement)
+	if !matched.matches(want) {
+		t.Fatalf("attestation %+v does not match report %s and its confirmed placement %+v", matched, review.Report.ID, placement)
 	}
 	wantPath := fmt.Sprintf("/api/v2/issues/%s/pull-request-attestations/%d/%s/%s/%d/%s/%d",
 		issue, want.Generation, want.Task, want.Attester, want.Place, *want.Repo, *want.Number)
 	composedCapture(t, f.name+"-expected-attestation-path.json", wantPath)
-	return answer, want, wantPath
+	return answer, matches[0], want, wantPath
 }

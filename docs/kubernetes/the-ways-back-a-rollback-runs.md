@@ -179,6 +179,11 @@ sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/<name>_way_back.sql |
   It takes `needs` off each task of each queued `plan_record` row of that project and leaves the rest of the row as it was.
   It strips the member rather than deleting the rows because each row is a write of a run's plan to Dispatch, the first one at the start of the run's work, not a copy Dispatch already holds: a deleted row would leave the run with no plan in Dispatch until Legion takes a later version of the owner's plan, while a stripped row is the write the release before would have made.
 
+- A rollback to the issue-only attestation publisher leaves pending named attestations in the outbox.
+  The earlier daemon retries those rows without sending them, and later attestations for the same issue, generation, task and step wait behind them.
+  Keep the pending rows for the next release with the named publisher to send.
+  The native merge check uses current reports while the attestation list catches up.
+
 - `attestation_record_way_back.sql`, for a rollback below the release that publishes attestations.
   That release queues an `attestation_record` row for each write of `task_attestations`, and writes each task's attesters on every `plan_record` row under `attesters`.
   Before rolling a project's daemon back, stop requiring the Dispatch check in every repository that project serves: the earlier daemon can revoke a pass without publishing the revocation, so Dispatch could still read the old pass during the rollback.

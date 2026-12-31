@@ -5,6 +5,7 @@ package legion_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -582,6 +583,95 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterCIRepair(t *testing.T)
 			}
 		})
 	}
+}
+
+func TestTheSourceDaemonCanPublishAPrivateOutsideReview(t *testing.T) {
+	t.Parallel()
+	source := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "original", "block_id": "b-source-work", "role": "implementer", "merges": false})
+	work := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the original work by block identity",
+		source.Call(t, http.MethodPost, "/tasks/b-source-work/take", source.Daemon,
+			apitest.TakeTaskBody(source.Team, uuid.NewString(), source.Revision(t, "original"))), http.StatusOK)).Attempt
+	worker := source.Worker(t, "session-originating-attested-work")
+	authored := receiptFacts("Produced the input", "")
+	authored.PullRequest = &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+	source.ReportFor(t, work, source.ConfirmAt(t, work, worker, apitest.TaskWorkflowHead), worker, authored)
+	apitest.WantStatus(t, "rename the retained producer and select its review",
+		source.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), source.Daemon, map[string]any{
+			"source": "default", "generation": 2, "tasks": []map[string]any{
+				{"id": "renamed", "block_id": "b-source-work", "role": "implementer", "merges": false},
+				{"id": "review", "block_id": "b-source-review", "role": "reviewer", "attests": []string{"renamed"}},
+			},
+		}), http.StatusOK)
+	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
+	takerProject := core.LegionProjectOfForTest(taker.Issue.Key)
+	apitest.SeedExec(t, source.Database, "make the executing project private", `update projects set visibility = 'private' where key = $1`, takerProject)
+	foreign := testserver.OutageByItsDaemon(t, source.RouteTour, source.Project(t), nil).As
+	apitest.WantStatus(t, "the source daemon cannot read the executing issue", taker.Call(t, http.MethodGet, "/workflow", source.Daemon, nil), http.StatusNotFound)
+
+	grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the review from the private project",
+		source.Call(t, http.MethodPost, "/tasks/b-source-review/take", taker.Daemon,
+			apitest.OutsideTaskTakeBody(taker.Issue.Key, team, source.Revision(t, "review"), apitest.SettlementRepo, "reviewer")), http.StatusOK))
+	reviewer := taker.Worker(t, "session-private-attesting-review")
+	binding := uuid.NewString()
+	confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the private review at the named pull",
+		source.Call(t, http.MethodPut, "/runs/"+grant.Attempt+"/launches/1"+apitest.DurableReportBind, taker.Daemon, report.Binding{
+			TeamRun: team, Session: reviewer.Token, BindingID: binding, AgentKey: reviewer.Token,
+			ReadinessRevision: source.LaunchRevision(t, grant.Attempt),
+			Repository:        apitest.SettlementRepo, PullRequest: apitest.SettlementPull, Revision: apitest.TaskWorkflowHead,
+		}), http.StatusOK))
+	if placement := confirmation.Placement; placement == nil || placement.PullRequest != apitest.SettlementPull {
+		t.Fatalf("the confirmed launch names no matching pull: %+v", placement)
+	}
+	receipt := source.ReportFor(t, grant.Attempt, binding, reviewer, receiptFacts("Independently reviewed the retained input", "pass"))
+	read := func(caller testserver.TourCaller) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.WantStatus(t, "read the settled workflow", source.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK)
+	}
+	own := read(source.Daemon)
+	workflow := apitest.DecodeBody[workflowstore.TaskWorkflow](t, own)
+	review := apitest.TaskAttemptIn(t, workflow, grant.Attempt)
+	if review.Report == nil || review.Report.ID != receipt.ID || review.Decision != report.TaskPass || review.Step != nil {
+		t.Fatalf("source workflow lost the review or discloses its private step: %+v", review)
+	}
+	type decision struct {
+		Generation uint64 `json:"generation"`
+		Task       string `json:"task"`
+		Attester   string `json:"attester"`
+		Step       string `json:"step"`
+		Producer   string `json:"producer"`
+		Verdict    string `json:"verdict"`
+	}
+	type projection struct {
+		PullAttestations []decision `json:"pull_attestations"`
+	}
+	want := decision{Generation: 2, Task: "renamed", Attester: "review", Step: grant.Attempt, Producer: work, Verdict: "pass"}
+	got := apitest.DecodeBody[projection](t, own).PullAttestations
+	if len(got) != 1 || got[0] != want {
+		t.Errorf("source daemon has pull attestations %+v, want the retained producer decision %+v", got, want)
+	}
+	for _, caller := range []testserver.TourCaller{taker.Daemon, foreign, testserver.TourPerson("alice")} {
+		if got := apitest.DecodeBody[projection](t, read(caller)).PullAttestations; len(got) != 0 {
+			t.Errorf("a caller outside the source daemon received publication instructions: %+v", got)
+		}
+	}
+	claimed := "/workflow?session=" + core.LegionDaemonSessionPrefix + core.LegionProjectOfForTest(source.Issue.Key)
+	acting := apitest.WantStatus(t, "a person claiming the daemon session still reads the public issue",
+		source.Call(t, http.MethodGet, claimed, testserver.TourPerson("alice"), nil), http.StatusOK)
+	if got := apitest.DecodeBody[projection](t, acting).PullAttestations; len(got) != 0 {
+		t.Errorf("an acting person acquired the daemon's publication instructions: %+v", got)
+	}
+	shared := apitest.WantStatus(t, "the shared token claiming the daemon session still reads the public issue",
+		source.Call(t, http.MethodGet, claimed, testserver.TourBearer("agent-token"), nil), http.StatusOK)
+	if got := apitest.DecodeBody[projection](t, shared).PullAttestations; len(got) != 0 {
+		t.Errorf("a shared token acquired the daemon's publication instructions: %+v", got)
+	}
+	apitest.WantStatus(t, "the daemon's broker token without proof cannot act as that daemon",
+		source.Call(t, http.MethodGet, "/workflow", testserver.TourBearer(source.Daemon.Token), nil), http.StatusUnauthorized)
+}
+
+func receiptFacts(summary, verdict string) report.Facts {
+	return report.Facts{Summary: summary, Verdict: verdict, Commit: apitest.TaskWorkflowHead, Body: "{}"}
 }
 
 func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterFailedReview(t *testing.T) {

@@ -106,6 +106,7 @@ type WorkflowSnapshot struct {
 	Defects                []WorkflowDefect                `json:"defects"`
 	CIFailures             []WorkflowCIFailure             `json:"ci_failures"`
 	People                 *WorkflowPeople                 `json:"people,omitempty"`
+	PullAttestations       []report.TaskPullAttestation    `json:"pull_attestations,omitempty"`
 }
 
 type WorkflowOpeningGitHubReference struct {

@@ -31,6 +31,22 @@ import (
 
 const dispatchToken = "dispatch-test-token"
 
+func TestPullAttestationRefusesARepositoryWithAnExtraPathSegment(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("sent %s %s for an invalid repository", r.Method, r.URL.EscapedPath())
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+	client := New(server.URL, dispatchtest.Contract, nil)
+	err := client.PutPullRequestAttestation(t.Context(), "LEGION-208",
+		AttestationKey{Generation: 1, Task: "work", Attester: "check", Place: 1},
+		StepPullRequest{Repo: "example-org/source/extra", Number: 17}, "saved-attestation", AttestationWrite{})
+	if err == nil {
+		t.Fatal("accepted a repository with an extra path segment")
+	}
+}
+
 func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
 	const launchPath = "/api/v2/issues/LEGION-208/runs/da744dc4-98bb-43b1-88a5-ae2606370011/launches/1"
 	const durableCatalogue = `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`

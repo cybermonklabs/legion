@@ -320,6 +320,35 @@ func (noArtifacts) PutPullRequestAttestation(context.Context, string, dispatch.A
 	return nil
 }
 
+func TestNativeAttestationKeepsTheSettledDecisionForEachInput(t *testing.T) {
+	t.Parallel()
+	const repository = "example-org/source"
+	const checked = "0123456789abcdef0123456789abcdef01234567"
+	decision := report.TaskPullAttestation{
+		Generation: 7, Task: "renamed", Attester: "check", TaskBlockID: "b-work", AttesterBlockID: "b-check",
+		Step: "check-attempt", Attempt: 3, Receipt: "check-receipt", Producer: "work-attempt", Handoff: "check-handoff",
+		SourceHead: checked, ReadHead: checked, Verdict: report.TaskPass, Repository: repository, PullRequest: 2,
+	}
+	snapshot := dispatch.WorkflowSnapshot{Issue: "ACME-1", PullAttestations: []report.TaskPullAttestation{decision}}
+	want := record.AttestationRecord{
+		Generation: 7, Task: "renamed", Attester: "check", TaskBlockID: "b-work", AttesterBlockID: "b-check",
+		Place: 1, Step: "check-attempt", Attempt: 3, SourceHead: checked, ReadHead: checked, Verdict: "pass", Report: "check-handoff",
+		PullRequest: &record.StepPullRequest{Repo: repository, Number: 2},
+		RequestKey:  "native-attestation:check-receipt:work-attempt",
+	}
+	got := nativePullAttestations(snapshot)
+	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Fatalf("the projected decision became %+v, want %+v", got, want)
+	}
+	snapshot.PullAttestations[0].CheckSerial = 41
+	snapshot.PullAttestations[0].Verdict = report.TaskFail
+	want.Entry, want.Verdict, want.RequestKey = 41, "fail", "native-attestation:check-receipt:work-attempt:41:fail"
+	got = nativePullAttestations(snapshot)
+	if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Fatalf("the later decision became %+v, want %+v", got, want)
+	}
+}
+
 func TestOutboxStatusWriteCallsDispatchOnlyForItsObservedStatus(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

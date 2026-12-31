@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -47,62 +46,20 @@ func (w *workflowRuntime) queueNativePullAttestations(ctx context.Context, snaps
 }
 
 func nativePullAttestations(snapshot dispatch.WorkflowSnapshot) []record.AttestationRecord {
-	if len(snapshot.Attempts) < 2 {
-		return nil
-	}
-	byID := make(map[string]dispatch.WorkflowAttempt, len(snapshot.Attempts))
-	for _, attempt := range snapshot.Attempts {
-		byID[attempt.ID] = attempt
-	}
-	var pending []record.AttestationRecord
-	for _, attempt := range snapshot.Attempts {
-		if attempt.Decision != string(report.TaskPass) && attempt.Decision != string(report.TaskFail) {
-			continue
+	pending := make([]record.AttestationRecord, 0, len(snapshot.PullAttestations))
+	for _, decision := range snapshot.PullAttestations {
+		requestKey := "native-attestation:" + decision.Receipt + ":" + decision.Producer
+		if decision.CheckSerial != 0 || decision.Verdict == report.TaskFail {
+			requestKey = fmt.Sprintf("%s:%d:%s", requestKey, decision.CheckSerial, decision.Verdict)
 		}
-		step, receipt := attempt.Step, attempt.Report
-		if step == nil || receipt == nil || step.ID != attempt.ID || step.Step < 1 || step.Generation < 1 ||
-			step.Attempt < 1 || step.Session != receipt.Session || len(attempt.Inputs) == 0 {
-			continue
-		}
-		launch := launchOfAcceptedReport(snapshot.Issue, attempt)
-		if launch == nil || launch.Placement == nil {
-			continue
-		}
-		pull := launch.Placement
-		if pull.Repository == "" || pull.PullRequest < 1 || pull.Revision == "" || pull.Revision != receipt.Commit {
-			continue
-		}
-		for _, input := range attempt.Inputs {
-			if !input.Attests {
-				continue
-			}
-			producer := byID[input.Attempt]
-			if producer.Task == "" || launchOfAcceptedReport(snapshot.Issue, producer) == nil || producer.Report.Commit == "" {
-				continue
-			}
-			pending = append(pending, record.AttestationRecord{
-				Generation: uint64(step.Generation), Task: producer.Task, Attester: attempt.Task,
-				TaskBlockID: producer.Definition.BlockID, AttesterBlockID: attempt.Definition.BlockID,
-				Place: step.Step, Step: step.ID, Attempt: step.Attempt, SourceHead: producer.Report.Commit,
-				ReadHead: pull.Revision, Verdict: attempt.Decision, Report: receipt.HandoffID,
-				PullRequest: &record.StepPullRequest{Repo: pull.Repository, Number: pull.PullRequest},
-				RequestKey:  "native-attestation:" + receipt.ID + ":" + producer.ID,
-			})
-		}
+		pending = append(pending, record.AttestationRecord{
+			Generation: decision.Generation, Task: decision.Task, Attester: decision.Attester,
+			TaskBlockID: decision.TaskBlockID, AttesterBlockID: decision.AttesterBlockID,
+			Place: 1, Step: decision.Step, Attempt: decision.Attempt, Entry: decision.CheckSerial,
+			SourceHead: decision.SourceHead, ReadHead: decision.ReadHead, Verdict: string(decision.Verdict), Report: decision.Handoff,
+			PullRequest: &record.StepPullRequest{Repo: decision.Repository, Number: decision.PullRequest},
+			RequestKey:  requestKey,
+		})
 	}
 	return pending
-}
-
-func launchOfAcceptedReport(issue string, attempt dispatch.WorkflowAttempt) *dispatch.WorkflowLaunch {
-	receipt := attempt.Report
-	if receipt == nil || receipt.Status != "accepted" || receipt.Session == "" || receipt.Launch == 0 {
-		return nil
-	}
-	at := slices.IndexFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
-		return receipt.ForLaunch(issue, attempt.ID, launch.Number, launch.Session)
-	})
-	if at < 0 {
-		return nil
-	}
-	return &attempt.Launches[at]
 }
