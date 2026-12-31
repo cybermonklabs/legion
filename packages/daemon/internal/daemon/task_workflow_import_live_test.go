@@ -30,6 +30,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -61,6 +63,10 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 		t.Run("open_turn", func(t *testing.T) {
 			runTaskWorkflowImport(t, input, true)
 		})
+		t.Run("idle_between_turns", func(t *testing.T) {
+			testnats.Empty(t, os.Getenv(liveNATSURLEnv))
+			runTaskWorkflowImport(t, input, false)
+		})
 		return
 	}
 	runTaskWorkflowImport(t, input, false)
@@ -73,6 +79,15 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	r := newLateCompletionLive(t, runtime.BackendOmp, &writerInput, "task-import", "")
 	worker := r.token(claim.RoleImplementer)
 	tester := r.token(claim.RoleTester)
+	idleBetweenTurns := input.Server.Ref == "legion-v35.2.2" && !keepTurnOpen
+	const originalLaunch = 1
+	assertUnchangedLaunch := func(at string, current api.OperatorClaim) {
+		t.Helper()
+		if current.Generation != originalLaunch {
+			t.Fatalf("%s: original implementer relaunched at generation %d in state %s (in turn %t), want launch %d",
+				at, current.Generation, current.State, current.InTurn, originalLaunch)
+		}
+	}
 	var continuation *paneCall
 	if keepTurnOpen {
 		// Hold the model's next response so staging the report does not end the worker's turn.
@@ -106,6 +121,12 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	}
 	wantPlacement, checkoutHead := retainedWriterPlacement(t, r, run, originalWorkspace)
 	out := filepath.Dir(os.Getenv("LEGION_E2E_TWO_TREE_INPUT"))
+	if idleBetweenTurns {
+		out = filepath.Join(out, "idle_between_turns")
+		if err := os.MkdirAll(out, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	writeTaskImportEvidence(t, out, "task-import-original-open-launch.json", map[string]any{
 		"issue": r.key, "writer": input.Server.Commit, "attempt": run, "session": original.Session,
 		"launch": original.Claim.Generation, "workerPID": original.HostPID, "workspace": originalWorkspace,
@@ -310,6 +331,20 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 		where issue = $1 and kind = 'step' and role = 'tester'`, r.key).Scan(&positionalStarts); err != nil || positionalStarts != 0 {
 		t.Fatalf("the changed Dispatch head caused %d positional tester starts during the blocked import: %v", positionalStarts, err)
 	}
+	turnEnds := func() int {
+		count := 0
+		for _, record := range daemonMessages(t, h.logs.String(), "supervise: a turn ended") {
+			_, reported := record["sequence"]
+			if record["claim"] == string(worker) && !reported && record["endRead"] != false {
+				count++
+			}
+		}
+		return count
+	}
+	var endedBeforeReport int
+	if idleBetweenTurns {
+		endedBeforeReport = turnEnds()
+	}
 	r.implementerCall.release()
 	if result := r.implementerCall.awaitResult(t, time.Minute); result.isError {
 		t.Fatalf("the original worker could not retain its report: %s", result.text)
@@ -319,6 +354,13 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 		r.await("the original implementer's turn to stay open after staging the report", time.Minute, func() bool {
 			return r.claim(worker).InTurn
 		})
+	} else if idleBetweenTurns {
+		r.await("the supervisor to observe the original implementer's turn end and retire its prompt", time.Minute, func() bool {
+			current := r.claim(worker)
+			assertUnchangedLaunch("while waiting for the turn to end", current)
+			return turnEnds() > endedBeforeReport && current.Pending == nil && claimHeldIn(current, supervise.StateIdle, nil)
+		})
+		t.Log("the original implementer is idle before the daemon restarts")
 	}
 	staged, err := store.ReadTaskWorkflowReports(t.Context(), r.st.Pool(), r.key)
 	if err != nil || len(staged) != 1 || staged[0].Attempt != run || staged[0].Session != original.Session || staged[0].Launch != original.Claim.Generation {
@@ -341,7 +383,9 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	if attempt.Report != nil || startedTester() {
 		t.Fatalf("the committed import did work before applying the original writer's report: %+v", committed.Attempts)
 	}
-	if keepTurnOpen && !r.claim(worker).InTurn {
+	current := r.claim(worker)
+	assertUnchangedLaunch("after committing the import", current)
+	if keepTurnOpen && !current.InTurn {
 		t.Fatal("the original implementer's turn ended before import committed")
 	}
 	if current := h.pane(worker); !sameRollbackPane(original, current) || taskImportWorkspace(t, current) != originalWorkspace {
@@ -401,6 +445,11 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	standing, open, err := r.st.OpenPause(t.Context(), r.cfg.Project)
 	if err != nil || !open || standing.ID != paused.ID || startedTester() {
 		t.Fatalf("the original project pause did not hold across the two candidate boots: %+v, %t, %v", standing, open, err)
+	}
+	for _, current := range r.d.claims() {
+		if current.Token == worker {
+			assertUnchangedLaunch("after recovering the report receipt", current)
+		}
 	}
 	heldWorkspace, err := os.Stat(originalWorkspace)
 	if err != nil || !os.SameFile(workspaceIdentity, heldWorkspace) {
