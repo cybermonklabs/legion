@@ -262,6 +262,9 @@ export async function buildTheDocumentInBatches({
       const $head = tr.doc.resolve(tr.mapping.map(kept.head, -1));
       tr.setSelection(TextSelection.between($anchor, $head, -1));
     }
+    if (fragment.length >= 12_000 && tr.getMeta(BUILD_BATCH_META)) {
+      tr.setSelection(Selection.atEnd(tr.doc));
+    }
     view.dispatch(
       tr.setMeta("addToHistory", false).setMeta(ySyncPluginKey, { isChangeOrigin: true })
     );
