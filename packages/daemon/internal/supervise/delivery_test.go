@@ -2825,3 +2825,32 @@ func TestAnOperatorsTaskIsPromptedWhileTheRootHasNoArchitectToHearOne(t *testing
 		t.Fatalf("prompt = %q, want the operator's task sent", sent.Message)
 	}
 }
+
+// v-rename-readers (dispatch://INFRA-4843/spec#b-r40): the merging brief that the daemon adds to a
+// merger's task reads the window's check as `Legion merge order`, and `merge-window` only where the
+// head has no `Legion merge order` run. It waits while the read fails or the check has not passed, so
+// a head with no run of either name waits. Where the base requires `merge-bot` beside the window's
+// check, the window's hold keeps the wait on the bot (INFRA-7964 t-merger-role).
+func TestTheMergingBriefReadsTheWindowsCheckAsLegionMergeOrder(t *testing.T) {
+	t.Parallel()
+	for _, native := range []bool{false, true} {
+		brief := mergingTask("Merge the assigned pull request.", "INFRA-1", false, native)
+		for _, sentence := range []string{
+			"If the base requires `Legion merge order`, or `merge-window` before its rename, read the newest `Legion merge order` run for the head from the required App, or any App if none is named. " +
+				"Only where the head has no `Legion merge order` run, read the newest `merge-window` run the same way. ",
+			"If the read fails or the check has not passed, wait to merge. A head with no run of either name has not passed, so it waits. ",
+			"`Legion merge order` (`merge-window` before its rename), `merge-bot`, and `Dispatch verification` are merge checks. ",
+			"Where the base also requires the window's check, a read of it that has not passed holds the head on this route too: keep the wait, and return nothing for it. ",
+		} {
+			if !strings.Contains(brief, sentence) {
+				t.Errorf("the merging brief (native %t) lacks %q:\n%s", native, sentence, brief)
+			}
+		}
+		for _, sentence := range strings.SplitAfter(brief, ". ") {
+			old := strings.Index(sentence, "`merge-window`")
+			if renamed := strings.Index(sentence, "`Legion merge order`"); old >= 0 && (renamed < 0 || old < renamed) {
+				t.Errorf("the merging brief (native %t) names `merge-window` without `Legion merge order` before it: %q", native, sentence)
+			}
+		}
+	}
+}

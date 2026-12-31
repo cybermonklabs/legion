@@ -53,7 +53,8 @@ def fixture(case):
         contexts[check] = 'FAILURE'
     checks = [{'name': name, 'status': 'COMPLETED', 'headSha': HEAD,
                'appId': GITHUB_ACTIONS_APP if name == 'ci' else DISPATCH_APP,
-               **({'conclusion': state} if isinstance(state, str) else state)} for name, state in contexts.items()]
+               **({'conclusion': state} if isinstance(state, str) else state)} for name, state in contexts.items()
+              if state is not None]
     comments = [{'url': APPROVAL, 'actor': 'issue architect',
                  'body': f'Accepted {REPO}#{NUMBER} at {HEAD} for merge.'}]
     if case.get('fork'):
