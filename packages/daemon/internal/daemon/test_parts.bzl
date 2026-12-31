@@ -99,6 +99,11 @@ _TASK_AGENTS = [
     "TestTwoChecksOfOneKeyTakeTurnsOnItsOneSessionAtOneRevision",
 ]
 
+_ADMISSION_GRANT = [
+    "TestAGrantWhoseAnswerWasLostHoldsTheLastSlotAcrossARestart",
+    "TestProductionOutsideTaskUsesExecutingAdmission",
+]
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -116,6 +121,7 @@ PART_TESTS = (
     + _ACCEPTANCE_BRIEF
     + _RETRO_WAIT
     + _TASK_AGENTS
+    + _ADMISSION_GRANT
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -413,6 +419,24 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_TASK_AGENTS),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_admission_grant_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_ADMISSION_GRANT),
         ],
         deadline = 60,
         shared = True,
