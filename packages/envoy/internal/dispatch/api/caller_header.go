@@ -12,9 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
-
-const callerHeader = "Dispatch-Caller"
 
 func callerHeaderOf(r *http.Request, held *core.HeldCaller) (string, bool) {
 	actor, human, resolved := held.Caller()
@@ -82,10 +81,10 @@ func (w *callerWriter) name(status int) {
 	}
 	value, resolved := callerHeaderOf(w.request, &w.held)
 	if !resolved {
-		delete(header, callerHeader)
+		delete(header, routing.CallerHeader)
 		return
 	}
-	header[callerHeader] = []string{value}
+	header[routing.CallerHeader] = []string{value}
 	for _, line := range header.Values("Cache-Control") {
 		for directive := range strings.SplitSeq(line, ",") {
 			name, _, _ := strings.Cut(directive, "=")
@@ -149,7 +148,7 @@ func (w *callerWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if !resolved {
 		return conn, buffered, nil
 	}
-	return docs.UpgradeLineConn(conn, []byte(callerHeader+": "+value+"\r\n")), buffered, nil
+	return docs.UpgradeLineConn(conn, []byte(routing.CallerHeader+": "+value+"\r\n")), buffered, nil
 }
 
 // Unwrap gives http.ResponseController the writer beneath, so a handler that moves its
