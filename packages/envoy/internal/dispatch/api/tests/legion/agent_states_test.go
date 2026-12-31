@@ -158,18 +158,18 @@ func (answer statesAnswer) item(id string) (map[string]any, bool) {
 // again 90 s on, well inside the listener's live window of five minutes, so each stays live. Once
 // the stored copy of the listener's sessions has refreshed, a read naming the first read's tag is
 // answered 304 with no body, and a plain read answers the first read's bytes. GET
-// /api/v1/agents, which carries each session's last_seen, answers other bytes from the same copy,
+// /api/v2/agents, which carries each session's last_seen, answers other bytes from the same copy,
 // so the copy did refresh.
 func TestTheStatesReadIsTheSameBytesAcrossAHeartbeat(t *testing.T) {
 	t.Parallel()
 	rig := newStatesRig(t, apitest.StatesSession("ses-heart-a", apitest.StatesSeen), apitest.StatesSession("ses-heart-b", apitest.StatesSeen+10_000))
-	const target = "/api/v1/agents/states?id=ses-heart-a&id=ses-heart-b"
+	const target = "/api/v2/agents/states?id=ses-heart-a&id=ses-heart-b"
 	first := rig.Read(t, target, "")
 	tag := apitest.ListETagOf(t, first, "GET "+target)
 	if ids := apitest.DecodeBody[statesAnswer](t, first).sessionIDs(); !slices.Equal(ids, []string{"ses-heart-a", "ses-heart-b"}) {
 		t.Fatalf("UNKNOWN: GET %s lists %v, want both sessions, so the heartbeat reaches no item", target, ids)
 	}
-	listed := rig.Read(t, "/api/v1/agents", "")
+	listed := rig.Read(t, "/api/v2/agents", "")
 
 	rig.change(t, func(sessions []map[string]any) []map[string]any {
 		for _, session := range sessions {
@@ -181,8 +181,8 @@ func TestTheStatesReadIsTheSameBytesAcrossAHeartbeat(t *testing.T) {
 	if plain := rig.Read(t, target, ""); !bytes.Equal(plain.Body.Bytes(), first.Body.Bytes()) {
 		t.Errorf("GET %s answers other bytes after the heartbeat: %s", target, apitest.WhereTheAnswerMoved(first.Body.Bytes(), plain.Body.Bytes()))
 	}
-	if relisted := rig.Read(t, "/api/v1/agents", ""); bytes.Equal(relisted.Body.Bytes(), listed.Body.Bytes()) {
-		t.Fatalf("UNKNOWN: GET /api/v1/agents answers the bytes it answered before the heartbeat, %s, so the stored copy "+
+	if relisted := rig.Read(t, "/api/v2/agents", ""); bytes.Equal(relisted.Body.Bytes(), listed.Body.Bytes()) {
+		t.Fatalf("UNKNOWN: GET /api/v2/agents answers the bytes it answered before the heartbeat, %s, so the stored copy "+
 			"of the sessions did not refresh and the reads prove nothing", relisted.Body.String())
 	}
 }
@@ -191,13 +191,13 @@ func TestTheStatesReadIsTheSameBytesAcrossAHeartbeat(t *testing.T) {
 // the holder of a role it names, gives other bytes, so a read naming the tag of the answer before
 // the change is answered 200 with the new answer under another tag; a change to a session the read
 // does not name and that holds no named role gives the same bytes, so that read is answered 304.
-// Every row's change shows in GET /api/v1/agents, read from the same stored copy, so a row whose
+// Every row's change shows in GET /api/v2/agents, read from the same stored copy, so a row whose
 // copy did not refresh fails as UNKNOWN rather than passing on the old copy.
 func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 	t.Parallel()
 	const (
-		named     = "/api/v1/agents/states?id=ses-named-a&id=ses-named-b"
-		roleAlone = "/api/v1/agents/states?role=" + statesRole
+		named     = "/api/v2/agents/states?id=ses-named-a&id=ses-named-b"
+		roleAlone = "/api/v2/agents/states?role=" + statesRole
 	)
 	a := func() map[string]any { return apitest.StatesSession("ses-named-a", apitest.StatesSeen) }
 	b := func() map[string]any { return apitest.StatesSession("ses-named-b", apitest.StatesSeen) }
@@ -262,7 +262,7 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 		{name: "a named session's registration names a machine label", target: named, seed: seeds(a, b),
 			change: apitest.SessionSet("ses-named-b", "machine_label", "example-devpods"), moves: true,
 			shows: holds("ses-named-b", "machine_label", "example-devpods")},
-		{name: "a session takes up a named role", target: "/api/v1/agents/states?id=ses-named-a&role=" + statesRole, seed: seeds(a, other),
+		{name: "a session takes up a named role", target: "/api/v2/agents/states?id=ses-named-a&role=" + statesRole, seed: seeds(a, other),
 			change: apitest.SessionSet("ses-other", "roles", []string{statesRole}), moves: true, shows: lists("ses-named-a", "ses-other")},
 		{name: "the holder of a role named alone is replaced", target: roleAlone,
 			seed: seeds(func() map[string]any { return holder("ses-holder-a") }),
@@ -284,12 +284,12 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 			rig := newStatesRig(t, row.seed()...)
 			first := rig.Read(t, row.target, "")
 			tag := apitest.ListETagOf(t, first, "GET "+row.target)
-			listed := rig.Read(t, "/api/v1/agents", "")
+			listed := rig.Read(t, "/api/v2/agents", "")
 
 			rig.change(t, row.change)
 			after := rig.Read(t, row.target, tag)
-			if relisted := rig.Read(t, "/api/v1/agents", ""); bytes.Equal(relisted.Body.Bytes(), listed.Body.Bytes()) {
-				t.Fatalf("UNKNOWN: GET /api/v1/agents answers the bytes it answered before the change, %s, so the stored copy "+
+			if relisted := rig.Read(t, "/api/v2/agents", ""); bytes.Equal(relisted.Body.Bytes(), listed.Body.Bytes()) {
+				t.Fatalf("UNKNOWN: GET /api/v2/agents answers the bytes it answered before the change, %s, so the stored copy "+
 					"of the sessions did not refresh and the row proves nothing", relisted.Body.String())
 			}
 			if !row.moves {
@@ -416,12 +416,12 @@ func TestTheStatesReadRefusesABadQuery(t *testing.T) {
 }
 
 // TestTheStatesReadAnswersTheListenersRefusals: the states read reads the copy GET
-// /api/v1/agents lists, so it answers the same refusals: 503 ENVOY_UNAVAILABLE where Dispatch has
+// /api/v2/agents lists, so it answers the same refusals: 503 ENVOY_UNAVAILABLE where Dispatch has
 // no listener configured, and 503 ENVOY_REFILLING with the listener's Retry-After while the
 // listener refills its list.
 func TestTheStatesReadAnswersTheListenersRefusals(t *testing.T) {
 	t.Parallel()
-	const target = "/api/v1/agents/states?id=ses-refused"
+	const target = "/api/v2/agents/states?id=ses-refused"
 	unconfigured := apitest.DispatchRequest(t, testserver.AgentsHandler(t, ""), http.MethodGet, target, nil, "alice")
 	if unconfigured.Code != http.StatusServiceUnavailable || !strings.Contains(unconfigured.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Errorf("GET %s with no listener configured answered %d %s, want 503 ENVOY_UNAVAILABLE", target, unconfigured.Code, unconfigured.Body.String())
