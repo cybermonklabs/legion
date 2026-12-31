@@ -95,12 +95,15 @@ if name == 'tq':
     elif 'FROM events.ci_jobs_public' in sql:
         assert sql.count("conclusion = 'failure'") == 2
         # In 'behind' the projection's first two reads end before the hour does and lack the hour's late job 12.
+        # In 'silent' its first two reads hold no completed event at all, in the hour or after it.
         # In 'stuck' and 'stuck-refusal' it stays behind.
         with (root / 'projection-reads').open('a') as reads:
             reads.write('read\\n')
         behind = case.startswith('stuck') or (
-            case == 'behind' and len((root / 'projection-reads').read_text().splitlines()) <= 2)
-        late = case == 'warm' or (case == 'behind' and not behind)
+            case in ('behind', 'silent') and len((root / 'projection-reads').read_text().splitlines()) <= 2)
+        if case == 'silent' and behind:
+            sys.exit(0)
+        late = case == 'warm' or (case in ('behind', 'silent') and not behind)
         jobs = [11, 12] if late else [] if case in ('unaffected', 'check-only') else [11]
         print(json.dumps(dict(repository='example/widgets', settled=len(jobs) + 2,
             failed_jobs=[[91, job] for job in jobs], failure_times=[[job, 1000 + job] for job in jobs],
@@ -111,9 +114,10 @@ if name == 'tq':
             print(json.dumps(dict(repository='example/widgets', number=7, received_at=event,
                 failed_checks=['CI'], check_apps=[['CI', 15368]], projection_lag_seconds=1,
                 failing_checks=[dict(name='CI', url='https://github.com/example/widgets/actions/runs/91/job/13')])))
-        elif case in ('quiet', 'stuck', 'stuck-refusal'):
+        elif case in ('quiet', 'stuck', 'stuck-refusal', 'pr-behind'):
             # A passing pull request in the hour and a receipt at its end leave no source unknown.
-            for number, received_at in ((8, event), (9, end)):
+            # In 'pr-behind' the pull-request projection has no receipt at the hour's end.
+            for number, received_at in ((8, event), (9, end))[:1 if case == 'pr-behind' else 2]:
                 print(json.dumps(dict(repository='example/widgets', number=number, received_at=received_at,
                     failed_checks=[], check_apps=[], projection_lag_seconds=1, failing_checks=[])))
 elif name == 'agent-secrets':
@@ -782,6 +786,195 @@ class CollectorTest(unittest.TestCase):
             outcome = collector.read_signed_outcome('https://fixture.actions.githubusercontent.com/log', {REPO})
         self.assertEqual((outcome['dispatch_scan_complete'], timeouts), (True, [15 + 17]))
         self.assertEqual(list(self.root.glob('scratch/*')), [])
+
+    def test_a_final_pass_behind_the_workflow_projection_is_read_again_until_it_catches_up(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        behind = 'workflow_job_completions has no receipt through the hour end'
+        path = self.slot / 'actions-report.json'
+        argv = ['actions_refusal_collector.py', *self.arguments(scanner=str(self.root / 'clean-scanner'))]
+        with mock.patch.dict(os.environ, self.environment('behind')), mock.patch.object(sys, 'argv', argv), \
+                contextlib.redirect_stdout(io.StringIO()):
+            # A once run reads the hour one time and does not wait.
+            collector.main()
+            first = json.loads(path.read_text())['actions_job_tokens']
+            self.assertIn(behind, first['unknown_reasons'])
+            self.assertEqual(first['projection_wait_until_utc'],
+                             (self.end + dt.timedelta(hours=6)).isoformat().replace('+00:00', 'Z'))
+            # A report from before this change has no wait end, so a restart does not read its hour again.
+            report = json.loads(path.read_text())
+            until = report['actions_job_tokens'].pop('projection_wait_until_utc')
+            collector.write_json(path, report)
+            reads, _ = self.watch_hour(collector)
+            self.assertEqual(reads, 0)
+            report['actions_job_tokens']['projection_wait_until_utc'] = until
+            collector.write_json(path, report)
+            # The restart reads the hour again until the projection passes the hour end.
+            reads, _ = self.watch_hour(collector)
+        caught_up = json.loads(path.read_text())['actions_job_tokens']
+        self.assertEqual(reads, 2)
+        self.assertNotIn(behind, caught_up['unknown_reasons'])
+        self.assertNotIn('projection_wait_until_utc', caught_up)
+        self.assertEqual(sorted(entry['job_url'][-2:] for entry in caught_up['repositories'][REPO]['refusals']),
+                         ['11', '12'])
+        # Each job's log is requested once in the hour: the reads again request only the late job 12.
+        self.assertEqual(sorted(self.trace.read_text().splitlines()),
+                         ['api 11', 'api 12', 'broker', 'broker', 'scan', 'scan', 'signed 11', 'signed 12'])
+
+    def test_a_workflow_projection_with_no_event_of_the_hour_is_read_again(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        path = self.slot / 'actions-report.json'
+        argv = ['actions_refusal_collector.py', *self.arguments(scanner=str(self.root / 'clean-scanner'))]
+        with mock.patch.dict(os.environ, self.environment('silent')), mock.patch.object(sys, 'argv', argv), \
+                contextlib.redirect_stdout(io.StringIO()):
+            collector.main()
+            first = json.loads(path.read_text())['actions_job_tokens']
+            self.assertIn('no completed workflow-job events verified in this hour', first['unknown_reasons'])
+            self.assertEqual(first['projection_wait_until_utc'],
+                             (self.end + dt.timedelta(hours=6)).isoformat().replace('+00:00', 'Z'))
+            reads, _ = self.watch_hour(collector)
+        caught_up = json.loads(path.read_text())['actions_job_tokens']
+        self.assertEqual(reads, 2)
+        self.assertNotIn('projection_wait_until_utc', caught_up)
+        self.assertEqual(sorted(entry['job_url'][-2:] for entry in caught_up['repositories'][REPO]['refusals']),
+                         ['11', '12'])
+        self.assertEqual(sorted(self.trace.read_text().splitlines()),
+                         ['api 11', 'api 12', 'broker', 'scan', 'scan', 'signed 11', 'signed 12'])
+
+    def test_a_pull_request_projection_behind_the_hour_end_alone_is_not_waited_for(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        path = self.slot / 'actions-report.json'
+        argv = ['actions_refusal_collector.py', *self.arguments(scanner=str(self.root / 'clean-scanner'))]
+        with mock.patch.dict(os.environ, self.environment('pr-behind')), mock.patch.object(sys, 'argv', argv), \
+                contextlib.redirect_stdout(io.StringIO()):
+            collector.main()
+            first = json.loads(path.read_text())['actions_job_tokens']
+            reads, _ = self.watch_hour(collector)
+        self.assertEqual(first['unknown_reasons'], ['pr_check_settlements has no receipt through the hour end'])
+        self.assertNotIn('projection_wait_until_utc', first)
+        self.assertEqual(reads, 0)
+
+    def stay_behind(self, case):
+        """Read the hour once, then in watch mode, while the workflow-job projection stays behind it."""
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        argv = ['actions_refusal_collector.py', *self.arguments(scanner=str(self.root / 'clean-scanner'))]
+        # Hourly reads again keep the test short; the watch test checks the ten-minute cadence.
+        recheck = dt.timedelta(hours=1)
+        with mock.patch.dict(os.environ, self.environment(case)), mock.patch.object(sys, 'argv', argv), \
+                mock.patch.object(collector, 'PROJECTION_RECHECK', recheck), \
+                contextlib.redirect_stdout(io.StringIO()):
+            collector.main()
+            reads, clock = self.watch_hour(collector)
+        report = json.loads((self.slot / 'actions-report.json').read_text())['actions_job_tokens']
+        self.assertEqual(report['unknown_reasons'], ['workflow_job_completions has no receipt through the hour end'])
+        wait_end = self.end + dt.timedelta(hours=6)
+        self.assertLessEqual(clock, wait_end)
+        self.assertGreater(clock + recheck, wait_end)
+        # The hour ended one to two hours ago, so four or five hourly reads fit before the wait ends.
+        self.assertGreaterEqual(reads, 4)
+        # The reads again find no new job, so they request no log and no credential.
+        self.assertEqual(sorted(self.trace.read_text().splitlines()), ['api 11', 'broker', 'scan', 'signed 11'])
+        return report
+
+    def test_a_projection_that_stays_behind_ends_its_wait_six_hours_after_the_hour(self):
+        report = self.stay_behind('stuck')
+        self.assertEqual((report['refusals_found'], report['observed_result']), (0, 'UNKNOWN'))
+
+    def test_a_refusal_read_while_the_projection_stays_behind_is_observed(self):
+        report = self.stay_behind('stuck-refusal')
+        self.assertEqual((report['refusals_found'], report['observed_result']), (1, 'OBSERVED'))
+
+    def test_watch_notifies_after_the_first_final_pass_and_reads_again_every_ten_minutes(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+
+        class Stop(BaseException):
+            pass
+
+        clock, sleeps, notices = [self.end + dt.timedelta(minutes=10)], [], []
+        hour_run = collector.run_hour
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += dt.timedelta(seconds=seconds)
+
+        def run_hour(end, **options):
+            if end != self.end:
+                raise Stop
+            return hour_run(end, **options)
+
+        def notify(slot, recipient, prefix):
+            if slot == self.slot:
+                notices.append(clock[0])
+
+        argv = ['actions_refusal_collector.py', 'watch',
+                *self.arguments(scanner=str(self.root / 'clean-scanner'))[1:],
+                '--recipient', 'agent://recipient', '--evidence-prefix', 'gs://evidence/prefix']
+        # A two-hour wait keeps the test short; the six-hour end is checked by the stay-behind tests.
+        with mock.patch.dict(os.environ, self.environment('stuck-refusal')), mock.patch.object(sys, 'argv', argv), \
+                mock.patch.object(collector, 'PROJECTION_WAIT', dt.timedelta(hours=2)), \
+                mock.patch.object(collector, 'clock_utc', lambda: clock[0]), \
+                mock.patch.object(collector, 'time', mock.Mock(sleep=sleep)), \
+                mock.patch.object(collector, 'run_hour', run_hour), \
+                mock.patch.object(collector, 'notify_exception', notify), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(Stop):
+            collector.main()
+        # The first final pass's notice goes out at once; the wait for the projection does not hold it back.
+        self.assertEqual(notices[0], self.end + collector.PROJECTION_ALLOWANCE)
+        # After the initial pass and the first final pass, a ten-minute sleep comes before each read again.
+        rereads = len((self.root / 'projection-reads').read_text().splitlines()) - 2
+        self.assertGreaterEqual(rereads, 5)
+        self.assertEqual(sleeps[2:2 + rereads], [600] * rereads)
+        report = json.loads((self.slot / 'actions-report.json').read_text())['actions_job_tokens']
+        self.assertEqual((report['refusals_found'], report['observed_result']), (1, 'OBSERVED'))
+
+    def test_a_deferred_hour_delivers_each_waiting_pass_and_a_failed_delivery_does_not_stop_it(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        delivered, failures = [], [sqlite3.OperationalError('database is locked')]
+
+        def run_hour(end, on_wait=None, **options):
+            self.assertEqual(end, self.end)
+            # Two passes wait for the projection: the first one's delivery fails, the second one's goes out.
+            on_wait(self.slot)
+            on_wait(self.slot)
+            return self.slot
+
+        def finish_slot(slot, recipient, prefix):
+            delivered.append((slot, recipient, prefix))
+            if failures:
+                raise failures.pop()
+            return True
+
+        with mock.patch.object(collector, 'ROOT', self.root):
+            collector.initialize()
+            with contextlib.closing(collector.ledger()) as db, db:
+                db.execute('INSERT INTO deferred_reports (report_hour, capture_id) VALUES (?, ?)',
+                           (collector.base.iso(self.end), 'capture'))
+            with mock.patch.object(collector, 'run_hour', run_hour), \
+                    mock.patch.object(collector, 'finish_slot', finish_slot), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                collector.resume_deferred(self.end + dt.timedelta(hours=1), 'agent://recipient', 'gs://evidence/prefix')
+        # Each waiting pass is delivered, and the hour's final pass after the wait.
+        self.assertEqual(delivered, [(self.slot, 'agent://recipient', 'gs://evidence/prefix')] * 3)
+        self.assertIn('Actions report delivery pending (OperationalError): database is locked', out.getvalue())
+
+    def watch_hour(self, collector):
+        """Run the watch command's pass of the hour on a clock that each sleep moves forward."""
+        clock = [dt.datetime.now(dt.timezone.utc)]
+        reads = self.root / 'projection-reads'
+        before = len(reads.read_text().splitlines())
+
+        def sleep(seconds):
+            clock[0] += dt.timedelta(seconds=seconds)
+
+        with mock.patch.object(collector, 'clock_utc', lambda: clock[0]), \
+                mock.patch.object(collector, 'time', mock.Mock(sleep=sleep)):
+            collector.run_hour(self.end)
+        return len(reads.read_text().splitlines()) - before, clock[0]
 
     def test_storage_failure_does_not_retry(self):
         report, calls = self.run_case('storage-failure')

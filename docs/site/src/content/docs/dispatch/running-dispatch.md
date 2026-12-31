@@ -1157,7 +1157,7 @@ Until the file exists, the collector logs that consolidation is pending.
 `--state-dir` is the running collector's directory: the Dispatch report writer writes `hourly/<hour>/report.json` there, and the lock `actions-collector.lock` and the ledger `actions-log-requests.sqlite3` are there.
 The collector stops when that directory lacks the lock file or the ledger.
 Stop the old collector before replacing it, and keep that directory on the same filesystem through replacement and rollback.
-Start `watch` at the hour after the last hour whose `actions-report.json` has `phase: final`; an earlier hour sends no request for a log that the ledger already holds.
+Start `watch` at the earliest hour whose `actions-report.json` carries a `projection_wait_until_utc` later than the current time, or else at the hour after the last hour whose `actions-report.json` has `phase: final`; an earlier hour sends no request for a log that the ledger already holds.
 The lock excludes a concurrent collector on that state, and an interrupted request keeps its reservation and remains unread.
 To roll back, stop this collector and start the previous script's command on the same directory.
 
@@ -1184,6 +1184,13 @@ A single line over 16 MiB, not counting its LF or CRLF, leaves the log UNKNOWN.
 A failed job whose log request GitHub answers with API `404`, and whose completed rows in `events.ci_jobs_public` all agree and show the same repository, no runner, no steps, `steps_read = 1` and equal start and completion times, goes under `no_log_jobs` with that evidence, not under `unknown_logs`.
 Such jobs leave the coverage percentage (`jobs_with_log`) and the coverage alert.
 A signed-storage `404`, a job with steps, or a failed store read stays UNKNOWN.
+In `watch` mode, a final pass whose workflow-job projection has no receipt from the hour end to an hour later (it holds no event of the hour or the hour after, lags, or could not be read) is read again every 10 minutes, for at most 6 hours after the hour.
+A pull-request projection behind the hour end does not start the wait by itself.
+A read again requests only the logs the ledger does not hold, so each job's log is requested at most once; the late jobs it finds are requests the first pass could not make.
+Each pass's report and exception notice go out before the next read, and a later pass sends a notice only when a count rises.
+A pass written while the workflow-job projection is behind carries `projection_wait_until_utc`.
+The wait holds the next hour until it ends, so while the projection stays behind, later hours' reports and notices can be up to 6 hours late.
+A `once` run does not wait: it writes the final pass 45 minutes after the hour, after an initial pass when it starts earlier.
 Jobs outside the two intake sources use their producer's in-job records.
 
 ### Native cost receipts

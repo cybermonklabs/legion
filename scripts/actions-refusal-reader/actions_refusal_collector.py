@@ -31,6 +31,10 @@ HOURLY_REQUEST_CAP = None
 ROLLOVER_HOLD = 'GitHub log request deferred at the UTC hour boundary'
 HOURLY_CAP_HOLD = None
 PROJECTION_ALLOWANCE = dt.timedelta(minutes=45)
+# A workflow-job projection with no receipt at or after the hour end lacks the hour's last jobs. In watch mode the
+# final pass is read again until the projection passes the hour end, for at most six hours after the hour.
+PROJECTION_RECHECK = dt.timedelta(minutes=10)
+PROJECTION_WAIT = dt.timedelta(hours=6)
 SIGNED_DOWNLOADS = 4
 APP_NAMES = {15368: 'GitHub Actions'}
 HEADERS = {'resource': 'x-ratelimit-resource', 'used': 'x-ratelimit-used', 'limit': 'x-ratelimit-limit',
@@ -809,7 +813,19 @@ def capture(end, stored=None):
     result['identifiable_job_log_coverage_percent'] = (
         round(100 * result['logs_read'] / result['jobs_with_log'], 2) if result['jobs_with_log'] else 'UNKNOWN')
     summarize_refusals(result)
+    # A report written while the workflow-job projection is behind carries the wait's end; the watch reads it again.
+    if workflow_projection_behind(result, end):
+        result['projection_wait_until_utc'] = base.iso(end + PROJECTION_WAIT)
+    else:
+        result.pop('projection_wait_until_utc', None)
     return result
+
+
+def workflow_projection_behind(result, end):
+    """The workflow-job projection has no receipt from the hour end to an hour later: it was unread, holds no event of
+    the hour or the hour after, or lags."""
+    latest = result['sources'].get('workflow_job_completions', {}).get('latest_receipt_utc')
+    return latest is None or dt.datetime.fromisoformat(latest) < end
 
 
 def is_exception(result):
@@ -934,6 +950,14 @@ def finish_slot(slot, recipient, prefix):
     return True
 
 
+def deliver_waiting(slot, recipient, prefix):
+    """Deliver a pass the wait reads again; a failure leaves the delivery to a later pass or the hour's end."""
+    try:
+        finish_slot(slot, recipient, prefix)
+    except base.READ_ERRORS + (sqlite3.Error,) as exc:
+        print(f'{slot.name} Actions report delivery pending ({type(exc).__name__}): {exc}', flush=True)
+
+
 def resume_deferred(before, recipient, prefix):
     with closing(ledger()) as db:
         hours = db.execute('SELECT report_hour, capture_id FROM deferred_reports WHERE report_hour<? ORDER BY report_hour',
@@ -944,7 +968,8 @@ def resume_deferred(before, recipient, prefix):
         path = slot / 'actions-report.json'
         report = json.loads(path.read_text()) if path.exists() else None
         if report is None or report['phase'] != 'final':
-            finish_slot(run_hour(end), recipient, prefix)
+            slot = run_hour(end, on_wait=lambda waiting: deliver_waiting(waiting, recipient, prefix))
+            finish_slot(slot, recipient, prefix)
             continue
         finish_slot(slot, recipient, prefix)
         stored = report['actions_job_tokens']
@@ -962,14 +987,20 @@ def resume_deferred(before, recipient, prefix):
         finish_slot(slot, recipient, prefix)
 
 
-def run_hour(end, refresh=False):
+def projection_behind(result):
+    until = result.get('projection_wait_until_utc')
+    return bool(until) and clock_utc() + PROJECTION_RECHECK <= dt.datetime.fromisoformat(until)
+
+
+def run_hour(end, refresh=False, on_wait=None):
     slot = ROOT / 'hourly' / end.strftime('%Y%m%dT%H%MZ')
     path = slot / 'actions-report.json'
     previous = json.loads(path.read_text()) if path.exists() else None
     due = end + PROJECTION_ALLOWANCE
     projection_read_started = (previous or {}).get('actions_job_tokens', {}).get('projection_read_started_at_utc')
     if (previous and previous['phase'] == 'final' and not refresh and projection_read_started
-            and dt.datetime.fromisoformat(projection_read_started) >= due):
+            and dt.datetime.fromisoformat(projection_read_started) >= due
+            and not projection_behind(previous['actions_job_tokens'])):
         return slot
     if clock_utc() < due and (previous is None or refresh):
         slot, result = store_hour(end, 'initial')
@@ -979,6 +1010,15 @@ def run_hour(end, refresh=False):
     time.sleep(max(0, (due - clock_utc()).total_seconds()))
     slot, result = store_hour(end, 'final')
     print_result(end, result)
+    while not refresh and projection_behind(result):
+        # The pass's report and notice go out now; the stamp lets a later pass notify only when a count rises.
+        if on_wait is not None:
+            on_wait(slot)
+        print(f'{base.iso(end)} workflow-job projection is behind the hour end; reading again in '
+              f'{int(PROJECTION_RECHECK.total_seconds() // 60)} minutes', flush=True)
+        time.sleep(PROJECTION_RECHECK.total_seconds())
+        slot, result = store_hour(end, 'final')
+        print_result(end, result)
     return slot
 
 
@@ -1062,7 +1102,8 @@ def main():
                     print(f'Deferred Actions reads pending ({type(exc).__name__}): {exc}', flush=True)
             slot = ROOT / 'hourly' / end.strftime('%Y%m%dT%H%MZ')
             try:
-                slot = run_hour(end, refresh=args.command == 'once')
+                slot = run_hour(end, refresh=args.command == 'once', on_wait=lambda slot: deliver_waiting(
+                    slot, args.recipient, args.evidence_prefix))
                 merged = finish_slot(slot, args.recipient, args.evidence_prefix)
                 if args.command == 'once' and not merged:
                     return 1
