@@ -233,9 +233,10 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 				if status, failure := r.registerGate(t, architect, registerBody("reopened-ancestor-spec", 1, "", 0)); status != http.StatusOK {
 					t.Fatalf("register the approved spec of %s: HTTP %d %s", root, status, failure)
 				}
-				testwait.Eventually(t, "the reopened child to receive its slot after the design gate opens", func() bool {
-					return taskAdmissionSlot(t.Context(), t, r, child)
-				}, testwait.Span(45*time.Second))
+				testwait.WithinPolling(t, testwait.Bounded(t, 45*time.Second, time.Second), testwait.Poll,
+					"the reopened child to receive its slot after the design gate opens", func() bool {
+						return taskAdmissionSlot(t.Context(), t, r, child)
+					})
 			}
 			if slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
 				return call.Method == "Spawn" && call.Spec.Issue == root && call.Spec.Role == claim.RoleImplementer
