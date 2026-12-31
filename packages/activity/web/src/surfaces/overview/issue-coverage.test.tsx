@@ -651,6 +651,45 @@ test("the chart's tooltip and label read recorded under a partial series claim, 
   });
 });
 
+test("the chart's tooltip follows a new series claim that comes with the same points", async () => {
+  const { overview } = pages.populated;
+  const history = overview.work.history ?? expect.unreachable();
+  // A refetch whose points did not change keeps the same points object, so only the claim moves.
+  const view = (series: Coverage) => (
+    <QueryClientProvider client={new QueryClient()}>
+      <OverviewPage
+        overview={{
+          ...overview,
+          work: { ...overview.work, history, claims: { ...overview.work.claims, series } },
+        }}
+        checkin={pages.populated.checkin}
+        checkinError={null}
+        selection={pages.populated.selection}
+        since={fixtureSince}
+        observedAt={null}
+        apply={() => undefined}
+        reload={() => undefined}
+      />
+    </QueryClientProvider>
+  );
+  const { container, rerender } = render(
+    view({ ...complete, state: "partial", detail: partialReason })
+  );
+  const tooltipOfOne = (expected: string) =>
+    waitFor(() => {
+      const host = container.querySelector<HTMLElement>('[data-figure="series"] [role="img"]');
+      const chart = host && getInstanceByDom(host);
+      if (!chart) throw new Error("The completion chart has not drawn yet.");
+      const { tooltip } = chart.getOption() as {
+        tooltip: { valueFormatter?: (value: number | null) => string }[];
+      };
+      expect(tooltip[0]?.valueFormatter?.(1)).toBe(expected);
+    });
+  await tooltipOfOne("1 recorded");
+  rerender(view(complete));
+  await tooltipOfOne("1");
+});
+
 /**
  * The figures of DEMO-3's row and of the Not merged card's reasons, with the row's agent time
  * set to 1.5 hours and one open pull request of the card's first reason added to the row, so
