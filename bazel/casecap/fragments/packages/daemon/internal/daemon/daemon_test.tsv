@@ -688,8 +688,8 @@
 ["TestPodUpdateRoundOpenAtTheDeployStartsItsBoundAndItsAskAgain"]	120
 ["TestPodUpdateRoundsPerMinuteSlowSweep"]	120
 ["TestPodUpdateSendsTheSameMessageToEveryRole"]	120
+["TestPodUpdateStallNoticeFollowsItsRoutingRow"]	120
 ["TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped"]	120
-["TestPodUpdateTellsTheControllerWhenABusyMachineHoldsTheRoundPastItsBound"]	120
 ["TestPodUpdateTellsTheIssueNothingWhenTheReplacementTimesOutAfterItsSuspensionLanded"]	120
 ["TestPodUpdateTheControllerAsksForIsHeldByTheProjectsLimits"]	120
 ["TestPodUpdateTheControllerAsksForIsRefusedWhileARoundThisDaemonEndedIsStillRecorded"]	120
