@@ -74,9 +74,11 @@ func TestTaskWorkflowImportContinuesAReleasedWriterLive(t *testing.T) {
 
 func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool) {
 	t.Helper()
+	taskImportPhase(t, "run-start")
 	writerInput := *input
 	writerInput.Old = &writerInput.Server
 	r := newLateCompletionLive(t, runtime.BackendOmp, &writerInput, "task-import", "")
+	taskImportPhase(t, "rig-ready")
 	worker := r.token(claim.RoleImplementer)
 	tester := r.token(claim.RoleTester)
 	idleBetweenTurns := input.Server.Ref == "legion-v35.2.2" && !keepTurnOpen
@@ -94,6 +96,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 		continuation = r.implementerCall.then(map[string]any{"op": "look"}, true)
 	}
 	r.heldTurn(claim.RoleImplementer, phase.Implementing, r.implementerCall)
+	taskImportPhase(t, "held-turn")
 	original := r.twoTree.pane(worker)
 	if original.Claim.PluginContract != input.Server.Contract {
 		t.Fatalf("the original implementer uses contract %d, want the released writer's %d", original.Claim.PluginContract, input.Server.Contract)
@@ -120,6 +123,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 		t.Fatal("the earlier writer did not leave a live, published implementation attempt")
 	}
 	wantPlacement, checkoutHead := retainedWriterPlacement(t, r, run, originalWorkspace)
+	taskImportPhase(t, "writer-placement")
 	out := filepath.Dir(os.Getenv("LEGION_E2E_TWO_TREE_INPUT"))
 	if idleBetweenTurns {
 		out = filepath.Join(out, "idle_between_turns")
@@ -212,6 +216,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	h := r.twoTree
 	t.Cleanup(h.stop)
 	h.stop()
+	taskImportPhase(t, "writer-daemon-stopped")
 	if wantPlacement.PullRequest != r.number {
 		if _, err := r.st.Pool().Exec(t.Context(), `update step_starts set pr_repo = $3, pr_number = $4
 			where issue = $1 and record->>'id' = $2 and run = 'open'`, r.key, run, liveRepo, r.number); err != nil {
@@ -258,9 +263,11 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	const repositoryID = int64(81)
 	pullID := int64(810000 + r.number)
 	github := taskImportGitHub(t, r, checkoutHead, earlierAt, repositoryID, pullID, readPull)
+	taskImportPhase(t, "github-ready")
 	if !r.dispatch.stop() {
 		t.Fatal("the earlier Dispatch writer did not stop before changing to the candidate binary")
 	}
+	taskImportPhase(t, "writer-dispatch-stopped")
 	r.dispatch.binary = candidateDispatch
 	r.dispatch.env = append(r.dispatch.env,
 		"DISPATCH_GITHUB_API_BASE="+github,
@@ -271,6 +278,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	)
 	r.dispatch.acceptProofsAt(relay.URL)
 	h.cfg.DispatchURL = relay.URL
+	taskImportPhase(t, "candidate-dispatch-started")
 	boot := func() { r.d = h.boot(input.Client, input.Client, nil) }
 	read := func() dispatch.WorkflowSnapshot {
 		var snapshot dispatch.WorkflowSnapshot
@@ -284,8 +292,10 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 		return slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == tester && c.Session != "" })
 	}
 	dispatchTxnBlocked, releaseDispatchTxn := holdTaskImportAtCommit(t, r.dispatch.database, r.key)
+	taskImportPhase(t, "import-hold-armed")
 	boot()
 	r.await("Dispatch to reach the import transaction's commit", time.Minute, func() bool { return dispatchTxnBlocked() })
+	taskImportPhase(t, "boot1+import-at-commit")
 	if got := read(); hasNativeAttempts(got) || startedTester() || !sameRollbackPane(original, h.pane(worker)) {
 		t.Fatalf("candidate made native work or replaced the original process before import: %+v", got.Attempts)
 	}
@@ -311,6 +321,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 			t.Fatalf("local pull head is %s at %s, want the earlier head %s at %s: %v", head, at, earlierHead, earlierAt, err)
 		}
 	}
+	taskImportPhase(t, "before-reconcile")
 	close(readPull)
 	r.await("the delivery reconcile to store the current pull head and its GitHub IDs", time.Minute, func() bool {
 		var observed bool
@@ -326,6 +337,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 		t.Fatalf("Dispatch did not read the synchronized head %s during the blocked import: pulls %+v, attempts %+v", r.head, got.PullRequests, got.Attempts)
 	}
 	assertLocalHeadStaysStale()
+	taskImportPhase(t, "reconciled")
 	var positionalStarts int
 	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from step_starts
 		where issue = $1 and kind = 'step' and role = 'tester'`, r.key).Scan(&positionalStarts); err != nil || positionalStarts != 0 {
@@ -345,6 +357,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	if idleBetweenTurns {
 		endedBeforeReport = turnEnds()
 	}
+	taskImportPhase(t, "before-release")
 	r.implementerCall.release()
 	if result := r.implementerCall.awaitResult(t, time.Minute); result.isError {
 		t.Fatalf("the original worker could not retain its report: %s", result.text)
@@ -362,6 +375,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 		})
 		t.Log("the original implementer is idle before the daemon restarts")
 	}
+	taskImportPhase(t, "report-staged+turn-state")
 	staged, err := store.ReadTaskWorkflowReports(t.Context(), r.st.Pool(), r.key)
 	if err != nil || len(staged) != 1 || staged[0].Attempt != run || staged[0].Session != original.Session || staged[0].Launch != original.Claim.Generation {
 		t.Fatalf("report staged under another attempt or session: %+v, error %v", staged, err)
@@ -370,14 +384,18 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 		t.Fatal("the report or a successor appeared before the issue import committed")
 	}
 	firstDaemon := killTaskImportDaemon(t, h)
+	taskImportPhase(t, "kill1")
 	r.await("the killed daemon's Dispatch transaction to roll back", time.Minute, func() bool { return !dispatchTxnBlocked() })
+	taskImportPhase(t, "rolled-back")
 	if got := read(); hasNativeAttempts(got) {
 		t.Fatalf("the interrupted Dispatch transaction left native attempts: %+v", got.Attempts)
 	}
 	releaseDispatchTxn()
 	holdImportReply.Store(true)
+	taskImportPhase(t, "before-boot2")
 	boot()
 	testwait.ReceiveWithin(t, time.Minute, "the reply of the committed import", "Dispatch must commit before the reply is interrupted", afterCommit)
+	taskImportPhase(t, "boot2+import-committed")
 	committed := read()
 	attempt := assertImportedWriterPlacement(t, committed, run, original, wantPlacement)
 	if attempt.Report != nil || startedTester() {
@@ -396,6 +414,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 		t.Fatalf("the daemon marked an unreceived import as complete: %+v, error %v", localStage, err)
 	}
 	secondDaemon := killTaskImportDaemon(t, h)
+	taskImportPhase(t, "kill2")
 	paused, _, err := r.st.Pause(t.Context(), store.PauseRequest{
 		Project: r.cfg.Project, By: store.PauseActor{Kind: store.PauseByOperator},
 		At: time.Now(), Reason: "Keep new starts held during import recovery", StopRow: pause.StopRow,
@@ -405,8 +424,10 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	}
 	holdImportReply.Store(false)
 	holdReportReply.Store(true)
+	taskImportPhase(t, "paused,before-boot3")
 	boot()
 	testwait.ReceiveWithin(t, time.Minute, "the accepted report's reply", "Dispatch must commit the report before the reply is interrupted", afterReport)
+	taskImportPhase(t, "boot3+report-committed")
 	var kept *report.Receipt
 	r.await("Dispatch to accept the retained report of the original worker", time.Minute, func() bool {
 		for _, a := range read().Attempts {
@@ -417,6 +438,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 		}
 		return false
 	})
+	taskImportPhase(t, "report-accepted")
 	if !kept.ForLaunch(r.key, run, original.Claim.Generation, original.Session) || kept.Commit != r.head || len(r.dispatch.handoffs(r.key)) != 1 {
 		t.Fatalf("Dispatch did not keep one result for the original attempt: %+v", kept)
 	}
@@ -425,7 +447,9 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 		t.Fatalf("the daemon did not keep the report awaiting its reply: %+v, %v", pending, err)
 	}
 	reportDaemon := killTaskImportDaemon(t, h)
+	taskImportPhase(t, "kill3")
 	holdReportReply.Store(false)
+	taskImportPhase(t, "before-boot4")
 	boot()
 	r.await("the daemon to persist the recovered report receipt", time.Minute, func() bool {
 		pending, err := store.ReadTaskWorkflowReports(t.Context(), r.st.Pool(), r.key)
@@ -434,10 +458,14 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 		}
 		return len(pending) == 0
 	})
+	taskImportPhase(t, "boot4+receipt-persisted")
 	r.await("the daemon to read the original attempt and the synchronized head from Dispatch", time.Minute, readRetainedHead.Load)
+	taskImportPhase(t, "retained-head-read")
 	assertLocalHeadStaysStale()
 	h.stop()
+	taskImportPhase(t, "candidate-stopped")
 	boot()
+	taskImportPhase(t, "boot5")
 	pending, err = store.ReadTaskWorkflowReports(t.Context(), r.st.Pool(), r.key)
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("the next boot reported unsettled legacy work: %+v, %v", pending, err)
@@ -472,6 +500,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, keepTurnOpen bool
 	writeTaskImportEvidence(t, out, "task-import-retained.json", evidence)
 	evidence["complete"] = true
 	writeTaskImportEvidence(t, out, "task-import-complete.json", evidence)
+	taskImportPhase(t, "run-end")
 }
 
 func taskImportGitHub(t *testing.T, r *lateCompletionLive, base string, opened time.Time, repositoryID, pullID int64, readPull <-chan struct{}) string {
@@ -634,4 +663,9 @@ func killTaskImportDaemon(t *testing.T, harness *twoTreeHarness) int {
 	harness.captureServerObservations()
 	harness.process = nil
 	return pid
+}
+
+// taskImportPhase prints a wall-clock mark for the diagnostic phase table (not for merge).
+func taskImportPhase(t testing.TB, name string) {
+	fmt.Printf("   PHASE %s pid=%d %s %s\n", time.Now().UTC().Format("15:04:05.000000"), os.Getpid(), t.Name(), name)
 }

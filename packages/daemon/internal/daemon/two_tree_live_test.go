@@ -311,6 +311,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	}
 	h.currentServer = server
 	h.bootCount++
+	taskImportPhase(h.t, "boot:start")
 	h.logCursor = 0
 	var storeBefore map[string]any
 	if h.viaSupport {
@@ -320,6 +321,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	gate := h.prepareProfile(server)
 	client := h.prepareProfile(helpers)
 	h.prepareLaunchers()
+	taskImportPhase(h.t, "boot:profiles")
 	h.activateProfile(gate)
 	for _, name := range []string{"jj", "bun"} {
 		if _, err := exec.LookPath(name); err != nil {
@@ -423,6 +425,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if err != nil {
 		h.t.Fatalf("config-check: %s refused the harness's legion.yaml: %v\n%s", server.Commit, err, checked)
 	}
+	taskImportPhase(h.t, "boot:config-checked")
 	h.observe("config-check", map[string]any{"commit": server.Commit, "output": string(checked)})
 	cmd := exec.Command(daemonPath, "start", "--config", cfg)
 	cmd.Dir, cmd.Env = h.home, env
@@ -444,6 +447,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		got, err := os.Readlink(proc)
 		return err == nil && strings.TrimSuffix(got, " (deleted)") == daemonPath
 	})
+	taskImportPhase(h.t, "boot:exe-selected")
 	actual := twoTreeDigest(h.t, proc)
 	if actual != daemonDigest {
 		h.t.Fatalf("tree-identities: daemon PID %d digest %s, want server %s", cmd.Process.Pid, actual, daemonDigest)
@@ -488,6 +492,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 			"launchHelpersSha256": helpers.Digests["legion"], "launchPackages": client.packages})
 		return true
 	})
+	taskImportPhase(h.t, "boot:healthz")
 	if h.viaSupport {
 		h.observe("store-transition", map[string]any{"before": storeBefore, "after": h.storeEvidence()})
 	}
@@ -536,7 +541,9 @@ func (h *twoTreeHarness) stop() {
 	if h.process == nil {
 		return
 	}
+	taskImportPhase(h.t, "stop:sigterm")
 	stopLegion(h.t, h.process, h.exited)
+	taskImportPhase(h.t, "stop:exited")
 	h.captureServerObservations()
 	h.process = nil
 }

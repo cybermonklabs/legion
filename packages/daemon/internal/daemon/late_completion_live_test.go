@@ -220,7 +220,9 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 	var proof liveProof
 	if inputs != nil {
+		taskImportPhase(t, "lc:start")
 		proof = newLiveProofWith(t, os.Getenv(liveNATSURLEnv), true, false)
+		taskImportPhase(t, "lc:live-proof")
 	} else if backend == runtime.BackendClaude && os.Getenv(liveNATSURLEnv) == "" {
 		if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 			evidence := filepath.Join(filepath.Dir(daemonLog), "late-completion")
@@ -286,6 +288,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			strings.TrimSpace(string(version)), omp)
 	}
 
+	taskImportPhase(t, "lc:versions")
 	root := proofCheckoutRoot(t)
 	r.dispatch = startHandoffDispatchOn(t, scratchDispatchOptions{
 		root:     root,
@@ -297,6 +300,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 	r.cfg.DispatchURL = r.dispatch.base
 	r.setUpDispatch()
+	taskImportPhase(t, "lc:dispatch-up")
 
 	work := t.TempDir()
 	if inputs != nil {
@@ -316,6 +320,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		claude.PluginDir = buildClaudeEnvoy(t, root, work, claude.Bun)
 		r.note("built the claude-envoy plugin this checkout ships into %s", claude.PluginDir)
 	}
+	taskImportPhase(t, "lc:plugins")
 	r.panes[r.token(claim.RoleImplementer)] = newCompletionStandin(t, lateImplementerProvider, backend)
 	r.panes[r.token(claim.RoleTester)] = newCompletionStandin(t, lateTesterProvider, backend)
 	r.panes[r.token(claim.RoleReviewer)] = newCompletionStandin(t, lateReviewerProvider, backend)
@@ -337,6 +342,7 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		}
 	}
 
+	taskImportPhase(t, "lc:standins+profile")
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
 	if inputs == nil {
@@ -365,9 +371,11 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		r.initWorkspace(work)
 	} else {
 		r.initTwoTreeWorkspace(work)
+		taskImportPhase(t, "lc:two-tree-workspace")
 		claude = r.twoTreeClaude(claude, work)
 	}
 	r.serveGitHub()
+	taskImportPhase(t, "lc:github")
 
 	implementerMarker := "Phase: implementing."
 	if inputs == nil {
@@ -389,11 +397,13 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 			"summary": "Testing is done; reporting it changed.", "verdict": "pass", "report": r.changedReport()}, true)
 	}
 	r.seedLateCompletionFixture()
+	taskImportPhase(t, "lc:seeded")
 	r.daemon = newRecordingLog(r.log())
 	if inputs == nil {
 		r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))
 	} else {
 		r.bootTwoTree(work, backend, claude)
+		taskImportPhase(t, "lc:booted")
 	}
 	r.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s, issue %s; daemon at dispatch_url %s, each pane told it as DISPATCH_URL",
 		r.dispatch.base, r.cfg.Project, liveRepo, r.key, r.cfg.DispatchURL)
@@ -977,9 +987,12 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 		expectedContract = retained
 	}
 	if r.twoTree != nil {
+		taskImportPhase(r.t, "held:worker-claimed")
 		r.twoTree.observeRegistration(token, expectedContract)
 	}
+	taskImportPhase(r.t, "held:registered")
 	task := call.awaitReached(r.t, paneReady)
+	taskImportPhase(r.t, "held:reached-standin")
 	held := r.claim(token)
 	if r.panes[r.drivenToken(token)].harness == runtime.BackendClaude {
 		session, isTranscript := claudelaunch.Transcript(held.SessionFile)

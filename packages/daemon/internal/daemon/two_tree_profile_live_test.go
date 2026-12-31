@@ -370,6 +370,7 @@ func (r *lateCompletionLive) bootTwoTree(work string, backend runtime.Backend, c
 	}
 	r.run.Run(work, "git", "clone", "--bare", "--no-hardlinks", r.workspaceJJ("git", "root"), bare)
 	r.run.Run(bare, "git", "update-ref", "refs/heads/main", r.head)
+	taskImportPhase(t, "btt:bare-clone")
 	r.setGitHubPull(false)
 	proxy, ca := loopbackGitHub(t, gitRoot, r.head, r.proxyGitHub)
 	r.cfg.EnvoyURL = newPaneListener(t)
@@ -384,6 +385,7 @@ func (r *lateCompletionLive) bootTwoTree(work string, backend runtime.Backend, c
 	}
 	r.cfg.Runtime = config.Runtime{Name: "tmux", Tmux: &config.Tmux{PiConfigFiles: r.spareOverlays}}
 	r.twoTree = newTwoTreeHarness(t, r.cfg, r.home, r.profile, proxy, ca)
+	taskImportPhase(t, "btt:harness")
 	r.twoTree.store, r.twoTree.viaSupport = r.st, inputs.ViaSupport
 	r.twoTree.issue = r.key
 	r.twoTree.subcase = string(r.oldSubcase)
