@@ -492,7 +492,10 @@ go_tagged_test(
         "PULUMI_IGNORE_AMBIENT_PLUGINS": "true",
     },
     tag = "gcpautomation",
-    tags = ["x86_64"],
+    tags = [
+        "cpu:4",
+        "x86_64",
+    ],
     tools = ["pulumi"],
     deps = _GCPAUTOMATION_DEPS,
 )

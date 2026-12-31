@@ -70,6 +70,7 @@ go_test(
 
 _AUTOMATION_PARTS = {
     "provider_automation_inputs_test": "TestCensusGateEngineChecksEachInputRuleOnANewAndAnExistingGate",
+    "provider_automation_repeated_update_test": "TestCensusGateEnginePreviewsWithoutReadingAndRepeatsUpdate",
     "provider_automation_token_scan_test": "TestCensusGateEngineTokenScanFindsSecretResourceProperties",
 }
 
@@ -99,7 +100,10 @@ go_tagged_test(
         "PULUMI_IGNORE_AMBIENT_PLUGINS": "true",
     },
     tag = "censusautomation",
-    tags = ["x86_64"],
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ],
     tools = ["pulumi"],
     deps = [
         "//packages/envoy/infra/internal/censusfixturetest",
