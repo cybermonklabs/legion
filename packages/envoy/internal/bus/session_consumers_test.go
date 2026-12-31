@@ -1706,6 +1706,18 @@ func TestAPullSentWhileItsConsumersLeaderIsGoneHandsOverOnceAnotherLeads(t *test
 	requireNext(t, pull, stored, "the cluster holds the consumer, and the leader that two members elect takes the pull's requests")
 }
 
+func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, *SessionConsumers) {
+	t.Helper()
+	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
+	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect session consumers: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	consumers.ackWait = pastTheDeadline(t)
+	return owner, consumers
+}
+
 func pullTakers(t *testing.T, member *testnats.Server, subject string) ([]string, error) {
 	t.Helper()
 	var subs natsserver.Subsz

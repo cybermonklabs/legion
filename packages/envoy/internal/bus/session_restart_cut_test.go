@@ -429,18 +429,6 @@ func TestARestartThatCannotRecordItsFloorDeletesNothing(t *testing.T) {
 	}
 }
 
-func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, *SessionConsumers) {
-	t.Helper()
-	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
-	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
-	if err != nil {
-		t.Fatalf("connect session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
-	consumers.ackWait = pastTheDeadline(t)
-	return owner, consumers
-}
-
 func restartOnACluster(t *testing.T, consumers *SessionConsumers, sessionID string, filters []string) SessionConsumerStart {
 	t.Helper()
 	ctx := testwait.Context(t)
