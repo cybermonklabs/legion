@@ -285,7 +285,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				return nil
 			}
 			if history != nil {
-				q.work.wakeIssueRead(snapshot.Issue, !hint.OrdinaryRead)
+				q.work.wakeIssueReconcile(snapshot.Issue)
 			}
 		}
 		if err != nil {
