@@ -25,6 +25,7 @@ import { AgentThread } from "./AgentThread";
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
 import { type KeyedMessage, turnKey } from "./dispatch-marks";
 import { readRenderableFrame } from "./renderable-frame";
+import { RememberedSubagents } from "./subagent-memory";
 import { ThreadTakesReplies } from "./tool-parts";
 
 beforeAll(async () => {
@@ -84,12 +85,21 @@ function resultFrame(
   return { kind: "tool-result", result: { at: 20, toolName: "bash", ...result }, seq, v: 1 };
 }
 
+function Drawn({ frames }: { frames: AgentStreamFrame[] }): ReactNode {
+  const conversation = applyFrames(EMPTY_CONVERSATION, frames);
+  return (
+    <RememberedSubagents.Provider value={conversation.rememberedSubagents}>
+      <Harness messages={toThreadMessages(conversation)} />
+    </RememberedSubagents.Provider>
+  );
+}
+
 function draw(frames: AgentStreamFrame[]): RenderResult {
-  return render(<Harness messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames))} />);
+  return render(<Drawn frames={frames} />);
 }
 
 function redraw(view: RenderResult, frames: AgentStreamFrame[]): void {
-  view.rerender(<Harness messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames))} />);
+  view.rerender(<Drawn frames={frames} />);
 }
 
 function header(row: HTMLElement): string[] {
@@ -1037,6 +1047,14 @@ describe("the tool calls of programs that answer ACP", () => {
       "/work $ echo PART; echo OOPS >&2; exit 3PART\nOOPS\n",
     ],
     "Codex searches": ["Search for 'mango' in . · done · 0s", './shelf.js:11:  "mango",'],
+    "Claude Code starts a subagent": [
+      "Run echo command and report output · general-purpose · done",
+    ],
+    "Codex starts a subagent": ["Child command · done"],
+    "Oh My Pi starts a subagent": ["Echo · task · running"],
+    "a subagent that a stop ended": [
+      "Run echo command and report output · general-purpose · incomplete",
+    ],
     "Oh My Pi changes its to-do list": [
       "Initialize to-do list per user request · done · 0s",
       "Remaining items (2):",
@@ -1056,6 +1074,8 @@ describe("the tool calls of programs that answer ACP", () => {
   async function page(row: HTMLElement): Promise<string[]> {
     const plan = within(row).queryByTestId("agent-plan-line");
     if (plan !== null) return [plan.parentElement?.textContent ?? ""];
+    const started = within(row).queryAllByTestId("agent-subagent-line");
+    if (started.length > 0) return started.map((line) => line.textContent ?? "");
     const head = header(row).join(" · ");
     const body = await opened(row);
     const files = within(body).queryAllByTestId("agent-diff-file");

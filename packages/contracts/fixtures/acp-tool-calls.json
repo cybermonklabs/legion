@@ -2819,7 +2819,57 @@
           }
         }
       ],
-      "frames": []
+      "frames": [
+        {
+          "v": 1,
+          "kind": "message",
+          "seq": 1798605000000005,
+          "message": {
+            "id": "a:2",
+            "role": "assistant",
+            "at": 1798605000020,
+            "historyTie": "000000000000000000000000000000000000000002A",
+            "parts": [
+              {
+                "type": "tool-call",
+                "toolCallId": "subagent:child-1",
+                "toolName": "Agent",
+                "argsText": "{\n  \"prompt\": \"Run exactly this shell command once: echo CHILD$((6*7)). Report the output.\"\n}",
+                "title": "Run echo command and report output",
+                "kind": "subagent",
+                "startedAt": 1798605000020
+              }
+            ],
+            "streaming": false
+          }
+        },
+        {
+          "v": 1,
+          "kind": "tool-result",
+          "seq": 1798605000000004,
+          "result": {
+            "toolCallId": "subagent:child-1",
+            "toolName": "Agent",
+            "at": 1798605000040,
+            "output": "",
+            "isError": false,
+            "endedAt": 1798605000040,
+            "view": {
+              "kind": "subagent",
+              "children": [
+                {
+                  "id": "child-1",
+                  "title": "Run echo command and report output",
+                  "state": "completed",
+                  "agent": "general-purpose",
+                  "transcriptCursor": "acp|log-1|0|0|0|-1|0|child-1",
+                  "seq": 1798605000000004
+                }
+              ]
+            }
+          }
+        }
+      ]
     },
     {
       "name": "a subagent that a stop ended",
@@ -2858,7 +2908,58 @@
           }
         }
       ],
-      "frames": []
+      "frames": [
+        {
+          "v": 1,
+          "kind": "message",
+          "seq": 1798605000000005,
+          "message": {
+            "id": "a:2",
+            "role": "assistant",
+            "at": 1798605000020,
+            "historyTie": "000000000000000000000000000000000000000002A",
+            "parts": [
+              {
+                "type": "tool-call",
+                "toolCallId": "subagent:child-1",
+                "toolName": "Agent",
+                "argsText": "{\n  \"prompt\": \"Run exactly this shell command once: echo CHILD$((6*7)). Report the output.\"\n}",
+                "title": "Run echo command and report output",
+                "kind": "subagent",
+                "startedAt": 1798605000020
+              }
+            ],
+            "streaming": false
+          }
+        },
+        {
+          "v": 1,
+          "kind": "tool-result",
+          "seq": 1798605000000004,
+          "result": {
+            "toolCallId": "subagent:child-1",
+            "toolName": "Agent",
+            "at": 1798605000040,
+            "output": "",
+            "isError": true,
+            "status": "incomplete",
+            "endedAt": 1798605000040,
+            "view": {
+              "kind": "subagent",
+              "children": [
+                {
+                  "id": "child-1",
+                  "title": "Run echo command and report output",
+                  "state": "incomplete",
+                  "agent": "general-purpose",
+                  "transcriptCursor": "acp|log-1|0|0|0|-1|0|child-1",
+                  "seq": 1798605000000004
+                }
+              ]
+            }
+          }
+        }
+      ]
     },
     {
       "name": "Codex starts a subagent",
@@ -2891,7 +2992,56 @@
           }
         }
       ],
-      "frames": []
+      "frames": [
+        {
+          "v": 1,
+          "kind": "message",
+          "seq": 1798605000000006,
+          "message": {
+            "id": "a:2",
+            "role": "assistant",
+            "at": 1798605000020,
+            "historyTie": "000000000000000000000000000000000000000002A",
+            "parts": [
+              {
+                "type": "tool-call",
+                "toolCallId": "subagent:root:subagent:child-1",
+                "toolName": "Agent",
+                "argsText": "",
+                "title": "Child command",
+                "kind": "subagent",
+                "startedAt": 1798605000020
+              }
+            ],
+            "streaming": false
+          }
+        },
+        {
+          "v": 1,
+          "kind": "tool-result",
+          "seq": 1798605000000005,
+          "result": {
+            "toolCallId": "subagent:root:subagent:child-1",
+            "toolName": "Agent",
+            "at": 1798605000050,
+            "output": "",
+            "isError": false,
+            "endedAt": 1798605000050,
+            "view": {
+              "kind": "subagent",
+              "children": [
+                {
+                  "id": "root:subagent:child-1",
+                  "title": "Child command",
+                  "state": "completed",
+                  "transcriptCursor": "acp|log-1|0|0|0|-1|0|root:subagent:child-1",
+                  "seq": 1798605000000005
+                }
+              ]
+            }
+          }
+        }
+      ]
     },
     {
       "name": "Oh My Pi starts a subagent",
@@ -2928,7 +3078,56 @@
           }
         }
       ],
-      "frames": []
+      "frames": [
+        {
+          "v": 1,
+          "kind": "message",
+          "seq": 1798605000000004,
+          "message": {
+            "id": "a:2",
+            "role": "assistant",
+            "at": 1798605000020,
+            "historyTie": "000000000000000000000000000000000000000002A",
+            "parts": [
+              {
+                "type": "tool-call",
+                "toolCallId": "call-1",
+                "toolName": "task",
+                "argsText": "{}",
+                "title": "One subagent",
+                "kind": "subagent",
+                "startedAt": 1798605000020
+              }
+            ],
+            "streaming": false
+          }
+        },
+        {
+          "v": 1,
+          "kind": "tool-result",
+          "seq": 1798605000000003,
+          "result": {
+            "toolCallId": "call-1",
+            "toolName": "task",
+            "at": 1798605000030,
+            "output": "Spawned",
+            "isError": false,
+            "endedAt": 1798605000030,
+            "view": {
+              "kind": "subagent",
+              "children": [
+                {
+                  "id": "Echo",
+                  "title": "Echo",
+                  "state": "running",
+                  "agent": "task",
+                  "seq": 1798605000000003
+                }
+              ]
+            }
+          }
+        }
+      ]
     }
   ]
 }
