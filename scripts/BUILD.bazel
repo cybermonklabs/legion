@@ -676,29 +676,50 @@ bun_test(
     script = None,
 )
 
-tool_harness_test(
-    name = "host_records_pod_kind_test",
-    size = "medium",
-    src = "host-records-pod-kind.test.sh",
-    data = [
-        "e2e/host-records-pod-kind.sh",
-        "//bazel/sh:test-lib.sh",
-        "//scripts/e2e/lib:kind-sandbox.sh",
-    ],
-    tools = ["jq"],
-)
+# Each part runs every fourth case of the test (its argument n/K), so no part runs them all one
+# after another and each stays within the small test's 60 s.
+_HOST_RECORDS_POD_KIND_PARTS = 4
 
-harness_test(
-    name = "first_message_pod_kind_test",
-    size = "medium",
-    src = "first-message-pod-kind.test.sh",
-    data = [
-        "e2e/first-message-pod-kind.sh",
-        "//bazel/sh:test-lib.sh",
-        "//scripts/e2e/lib:kind-broker.sh",
-        "//scripts/e2e/lib:kind-sandbox.sh",
-    ],
-)
+[
+    tool_harness_test(
+        name = "host_records_pod_kind_test_part_%d" % part,
+        size = "small",
+        src = "host-records-pod-kind.test.sh",
+        args = ["%d/%d" % (part, _HOST_RECORDS_POD_KIND_PARTS)],
+        data = [
+            "e2e/host-records-pod-kind.sh",
+            "//bazel/sh:test-lib.sh",
+            "//scripts/e2e/lib:kind-sandbox.sh",
+        ],
+        tools = ["jq"],
+    )
+    for part in range(
+        1,
+        _HOST_RECORDS_POD_KIND_PARTS + 1,
+    )
+]
+
+# Each part runs every sixth case of the test (its argument n/K), for the same reason.
+_FIRST_MESSAGE_POD_KIND_PARTS = 6
+
+[
+    harness_test(
+        name = "first_message_pod_kind_test_part_%d" % part,
+        size = "small",
+        src = "first-message-pod-kind.test.sh",
+        args = ["%d/%d" % (part, _FIRST_MESSAGE_POD_KIND_PARTS)],
+        data = [
+            "e2e/first-message-pod-kind.sh",
+            "//bazel/sh:test-lib.sh",
+            "//scripts/e2e/lib:kind-broker.sh",
+            "//scripts/e2e/lib:kind-sandbox.sh",
+        ],
+    )
+    for part in range(
+        1,
+        _FIRST_MESSAGE_POD_KIND_PARTS + 1,
+    )
+]
 
 bun_test(
     name = "bun_test_semantic_line_breaks",

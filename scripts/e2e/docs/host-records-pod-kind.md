@@ -223,7 +223,8 @@ No production database, pod or session is used.
 
 `bash scripts/host-records-pod-kind.test.sh` runs the script against stand-in `docker`, `kind`, `kubectl`, `bun`, `git` and `timeout` commands, with no Docker.
 It keeps the real teardown helper of `lib/kind-sandbox.sh`.
-Bazel runs it as `//scripts:host_records_pod_kind_test`.
+Each case is a part: `bash scripts/host-records-pod-kind.test.sh <part>` runs one, and `n/K` runs every Kth part from part n.
+Bazel runs the parts in four targets, `//scripts:host_records_pod_kind_test_part_1` to `_part_4`, so each stays a small test.
 The stand-in `timeout` records the deadline of each call, the time it starts, whether it has `--foreground` and whether `--` ends its options, and waits at most a few seconds.
 An interrupted call's deadline is the stand-in's 30 seconds.
 A cleanup after a signal starts at once when the first command it runs under a deadline starts within 5 seconds of the signal, as the stand-in `timeout` records it;

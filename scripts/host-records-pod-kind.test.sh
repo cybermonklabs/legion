@@ -295,190 +295,6 @@ no_capture_file() { if compgen -G "$fx/tmp/kind-sandbox-capture.*" >/dev/null; t
 
 reads_made() { lines "$fx/docker.log" '|run --rm --name host-records-read-'; }
 
-echo "image preflight"
-for selection in both pi claude; do
-  setup "preflight-$selection"
-  extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
-  if [ "$selection" = both ]; then run_case; else run_case --host "$selection"; fi
-  case $selection in both) want=6 ;; pi) want=3 ;; claude) want=4 ;; esac
-  check "$selection: preflight passes" "$(is "$status" 0)"
-  check "$selection: $want reads" "$(is "$(reads_made)" "$want")"
-  check "$selection: every read is limited, bounded and by image ID" \
-    "$(is "$(lines "$fx/docker.log" "^120|run --rm --name host-records-read-[0-9]* --cpus 1 --memory 512m --entrypoint [^ ]* $image_id ")" "$want")"
-  check "$selection: preflight.txt names every comparison" "$(is "$(wc -w <<<"$(sed -n 's/^compared=//p' "$fx/evidence/images/preflight.txt")")" "$want")"
-  check "$selection: no cluster and no PostgreSQL" "$(is "$(lines "$fx/docker.log" '|run -d ')$(lines "$fx/kind.log" '.')" 00)"
-  check "$selection: no read container remains" "$(empty_dir "$fx/containers")"
-done
-
-setup omitted-read
-extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
-mutant=$fx/repo/scripts/e2e/host-records-pod-kind.sh
-before=$(wc -l <"$mutant")
-sed -i -e '/^  image_read pi-envoy-dist-build-commit /d' -e '/^  built_from_head pi-envoy-dist-build-commit /d' \
-  -e '/^  compared+=(pi-envoy-dist-build-commit)$/d' "$mutant"
-check "omitted read: the mutant drops one read and its comparison" "$(is "$(wc -l <"$mutant")" $((before - 3)))"
-run_case
-check "omitted read: refused" "$(is "$status" 2)"
-check "omitted read: the read count names it" "$(contains "$(<"$fx/err")" 'the image preflight read (version.txt claude-code-package.json')"
-
-setup wrong-image
-extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
-printf '[{"Id":"%s","Config":{"Labels":{"org.opencontainers.image.revision":"%s","dev.legion.omp-version":"%s"}}}]\n' \
-  "$image_id" "$other" "$omp_build" >"$fx/inspect.json"
-run_case
-check "wrong image: refused" "$(is "$status" 2)"
-check "wrong image: by its OCI revision" "$(contains "$(<"$fx/err")" 'OCI source revision does not equal the checkout commit')"
-check "wrong image: no read ran" "$(is "$(reads_made)" 0)"
-
-setup lockfile-version
-extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
-lockfile "$claude_pin" 2.1.354 >"$fx/reads/claude-code-package-lock.json"
-run_case --host claude
-check "lockfile of another version: refused" "$(is "$status" 2)"
-check "lockfile of another version: named" "$(contains "$(<"$fx/err")" 'package-lock.json does not install Claude Code')"
-
-setup lockfile-invalid
-extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
-echo 'not json' >"$fx/reads/claude-code-package-lock.json"
-run_case --host claude
-check "invalid lockfile: refused" "$(is "$status" 2)"
-
-setup omp-build
-extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
-printf '[{"Id":"%s","Config":{"Labels":{"org.opencontainers.image.revision":"%s","dev.legion.omp-version":"%s"}}}]\n' \
-  "$image_id" "$head" "${omp_build%%-*}-sami.20261228-000000" >"$fx/inspect.json"
-run_case --host pi
-check "another Oh My Pi build of the release: refused" "$(is "$status" 2)"
-check "another Oh My Pi build of the release: named" "$(contains "$(<"$fx/err")" 'dev.legion.omp-version label')"
-
-setup read-hang
-extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
-short=2
-echo hang >"$fx/fault.read"
-run_case --host pi
-check "hung read: fails" "$(is "$status" 1)"
-check "hung read: names its deadline" "$(contains "$(<"$fx/err")" 'did not finish within 120s')"
-check "hung read: its container is removed" "$(empty_dir "$fx/containers")"
-
-setup pull-hang
-image_env=(LEGION_E2E_IMAGE="$digest_image")
-extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
-short=2
-echo hang >"$fx/fault.pull"
-run_case --host pi
-check "hung pull: fails" "$(is "$status" 1)"
-check "hung pull: bounded at 1800s" "$(is "$(lines "$fx/timeout.log" "^1800|docker pull $digest_image\$")" 1)"
-check "hung pull: names the pull" "$(contains "$(<"$fx/err")" 'pull the candidate image')"
-
-echo "run and cleanup"
-setup full
-run_case --host pi
-pg=$(pg_name)
-check "full run: passes" "$(is "$status" 0)"
-check "full run: PostgreSQL was named host-records-pg-<pid>" "$(contains "$pg" '^host-records-pg-[0-9][0-9]*$')"
-check "full run: every Docker call has a deadline" "$(every_docker_call_bounded)"
-check "full run: the env file was mode 600" "$(is "$(<"$fx/envfiles.log")" "600 $pg")"
-check "full run: the relay got the published port" "$(contains "$(<"$fx/relay.dsn")" '@127.0.0.1:54321/postgres')"
-check "full run: removal was proven by an exact-name listing" "$(is "$(lines "$fx/docker.log" "^60|ps -aq --no-trunc --filter name=^/$pg\\$\$")" 1)"
-check "full run: no container remains" "$(empty_dir "$fx/containers")"
-check "full run: the cluster is deleted" "$(empty_dir "$fx/clusters")"
-check "full run: kind deleted the run's cluster once" "$(is "$(lines "$fx/kind.log" '|delete cluster --name host-records-[0-9]* ')" 1)"
-check "full run: every kind and kubectl call had a deadline" \
-  "$(is "$(lines "$fx/kind.log" '^-|')$(lines "$fx/kubectl.log" '^-|')" 00)"
-check "full run: kind load had a deadline of 1800s" "$(is "$(lines "$fx/kind.log" '^1800|load docker-image host-records-worker:')" 1)"
-bounded_calls=$(lines "$fx/foreground.log" '.')
-if [ "$bounded_calls" -eq 0 ]; then echo "UNKNOWN: no bounded call was logged in $fx/foreground.log"; fi
-check "full run: every deadline runs its call in timeout's own process group (no --foreground)" \
-  "$([ "$bounded_calls" -gt 0 ] && [ "$(lines "$fx/foreground.log" '^none|')" -eq "$bounded_calls" ] && echo true || echo false)"
-check "full run: no captured output file is left" "$(no_capture_file)"
-check "full run: every deadline ends timeout's options with -- before the limit" \
-  "$([ "$bounded_calls" -gt 0 ] && [ "$(lines "$fx/foreground.log" '^[^|]*|--|')" -eq "$bounded_calls" ] && echo true || echo false)"
-check "full run: the work directory is gone" "$(no_work_dir)"
-check "full run: the teardown ran under 600s" "$(is "$(lines "$fx/kind.log" '^600|delete cluster --name host-records-[0-9]* ')" 1)"
-
-for fault in keep fail; do
-  setup "rm-$fault"
-  echo "$fault" >"$fx/fault.rm"
-  run_case --host pi
-  pg=$(pg_name)
-  case $fault in keep) said='docker rm -f -v that exits 0 and leaves the container' ;; fail) said='docker rm -f -v that fails' ;; esac
-  check "$said: the run fails" "$(is "$status" 1)"
-  check "$said: names the container" "$(contains "$(<"$fx/err")" "container $pg is still present")"
-done
-
-setup ps-fail
-echo fail >"$fx/fault.ps"
-run_case --host pi
-pg=$(pg_name)
-check "unreadable listing: the run fails" "$(is "$status" 1)"
-check "unreadable listing: names the container" "$(contains "$(<"$fx/err")" "could not list containers, so container $pg may remain")"
-
-setup rm-hang
-short=2
-echo hang-hard >"$fx/fault.rm"
-run_case --host pi
-pg=$(pg_name)
-check "docker rm that ignores TERM: the run fails" "$(is "$status" 1)"
-check "docker rm that ignores TERM: killed after its deadline" "$(contains "$(<"$fx/err")" 'sending signal KILL')"
-check "docker rm that ignores TERM: names the container" "$(contains "$(<"$fx/err")" "container $pg is still present")"
-
-setup logs-hang
-short=2
-echo hang >"$fx/fault.logs"
-run_case --host pi
-check "hung docker logs: the run still passes" "$(is "$status" 0)"
-check "hung docker logs: postgres.log names its deadline" "$(contains "$(<"$fx/evidence/postgres.log")" 'docker logs host-records-pg-[0-9]* did not finish within 60s')"
-check "hung docker logs: no container remains" "$(empty_dir "$fx/containers")"
-
-setup probe-hang
-short=2
-echo hang-once >"$fx/fault.pg_isready"
-run_case --host pi
-check "a hung readiness probe: the next probe runs and the run passes" "$(is "$status" 0)"
-probes=$(lines "$fx/timeout.log" '|docker exec host-records-pg-[0-9]* pg_isready ')
-check "a hung readiness probe: a second probe ran" "$([ "$probes" -ge 2 ] && echo true || echo false)"
-check "a hung readiness probe: no probe asks for more than 10s" "$(is "$(lines "$fx/timeout.log" '^\([0-9]\|10\)|docker exec host-records-pg-[0-9]* pg_isready ')" "$probes")"
-
-setup pg-hang
-short=2
-echo hang >"$fx/fault.pg"
-run_case --host pi
-check "hung PostgreSQL start: the run fails" "$(is "$status" 1)"
-check "hung PostgreSQL start: named" "$(contains "$(<"$fx/err")" 'start the isolated PostgreSQL container')"
-check "hung PostgreSQL start: the container it made is removed" "$(empty_dir "$fx/containers")"
-check "hung PostgreSQL start: the work directory and its env file are gone" "$(no_work_dir)"
-
-setup teardown-hang
-short=2
-touch "$fx/fault.kind-delete"
-run_case --host pi
-check "hung kind delete: the run fails" "$(is "$status" 1)"
-check "hung kind delete: names the delete and its deadline" \
-  "$(contains "$(<"$fx/err")" '^could not delete kind cluster host-records-[0-9]* (.*kind delete cluster --name host-records-[0-9]* .* did not finish within 600s); delete it with: ')"
-check "hung kind delete: names the cluster" "$(contains "$(<"$fx/err")" 'kind cluster host-records-[0-9]* is still present')"
-check "hung kind delete: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
-
-setup teardown-hang-after-removal
-short=2
-echo after-removal >"$fx/fault.kind-delete"
-run_case --host pi
-check "a kind delete that removes the cluster, then hangs: the run fails" "$(is "$status" 1)"
-check "a kind delete that removes the cluster, then hangs: names the cluster, the delete and its deadline" \
-  "$(contains "$(<"$fx/err")" '^could not delete kind cluster host-records-[0-9]* (.*kind delete cluster --name host-records-[0-9]* .* did not finish within 600s); delete it with: ')"
-check "a kind delete that removes the cluster, then hangs: the cluster is gone, so only the deletion's own status fails the run" "$(empty_dir "$fx/clusters")"
-check "a kind delete that removes the cluster, then hangs: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
-
-setup load-hang
-short=2
-touch "$fx/fault.kind-load"
-run_case --host pi
-check "hung kind load: the run fails" "$([ "$status" != 0 ] && [ "$status" != unfinished ] && echo true || echo false)"
-check "hung kind load: names the load and its deadline" \
-  "$(contains "$(<"$fx/err")" '^.*kind load docker-image host-records-worker:[0-9a-f]* --name host-records-[0-9]* did not finish within 1800s$')"
-check "hung kind load: the cluster is deleted" "$(empty_dir "$fx/clusters")"
-check "hung kind load: no container remains" "$(empty_dir "$fx/containers")"
-check "hung kind load: the work directory is gone" "$(no_work_dir)"
-
 cleanup_timing() {
   local what=$1 at rest first=''
   if [ -s "$fx/started.log" ]; then
@@ -496,101 +312,355 @@ cleanup_timing() {
     "$([ "$took" -lt 20 ] && echo true || echo false)"
 }
 
-setup term-pg
-echo hang >"$fx/fault.pg"
-start --host pi
-tenths=0
-until [ "$(lines "$fx/docker.log" '|run -d --name host-records-pg-')" -gt 0 ] || [ "$tenths" -ge 300 ]; do
-  sleep 0.1
-  tenths=$((tenths + 1))
-done
-sleep 0.5
-sent=$SECONDS
-sent_ms=$(date +%s%3N)
-kill -TERM -- "-$pid" 2>/dev/null || true
-finish
-took=$((SECONDS - sent))
-check "TERM during the PostgreSQL start: exits 143" "$(is "$status" 143)"
-cleanup_timing "TERM during the PostgreSQL start"
-check "TERM during the PostgreSQL start: no container remains" "$(empty_dir "$fx/containers")"
-check "TERM during the PostgreSQL start: the cluster is deleted" "$(empty_dir "$fx/clusters")"
-check "TERM during the PostgreSQL start: the work directory is gone" "$(no_work_dir)"
+part_preflight() {
+  echo "image preflight"
+  for selection in both pi claude; do
+    setup "preflight-$selection"
+    extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
+    if [ "$selection" = both ]; then run_case; else run_case --host "$selection"; fi
+    case $selection in both) want=6 ;; pi) want=3 ;; claude) want=4 ;; esac
+    check "$selection: preflight passes" "$(is "$status" 0)"
+    check "$selection: $want reads" "$(is "$(reads_made)" "$want")"
+    check "$selection: every read is limited, bounded and by image ID" \
+      "$(is "$(lines "$fx/docker.log" "^120|run --rm --name host-records-read-[0-9]* --cpus 1 --memory 512m --entrypoint [^ ]* $image_id ")" "$want")"
+    check "$selection: preflight.txt names every comparison" "$(is "$(wc -w <<<"$(sed -n 's/^compared=//p' "$fx/evidence/images/preflight.txt")")" "$want")"
+    check "$selection: no cluster and no PostgreSQL" "$(is "$(lines "$fx/docker.log" '|run -d ')$(lines "$fx/kind.log" '.')" 00)"
+    check "$selection: no read container remains" "$(empty_dir "$fx/containers")"
+  done
+}
 
-setup term
-touch "$fx/fault.relay"
-start --host pi
-if wait_for "$fx/relay.dsn"; then kill -TERM -- "-$pid"; fi
-finish
-check "TERM during the relay: exits 143" "$(is "$status" 143)"
-check "TERM during the relay: no container remains" "$(empty_dir "$fx/containers")"
-check "TERM during the relay: the cluster is deleted" "$(empty_dir "$fx/clusters")"
-check "TERM during the relay: the work directory is gone" "$(no_work_dir)"
+part_omitted_read() {
+  setup omitted-read
+  extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
+  mutant=$fx/repo/scripts/e2e/host-records-pod-kind.sh
+  before=$(wc -l <"$mutant")
+  sed -i -e '/^  image_read pi-envoy-dist-build-commit /d' -e '/^  built_from_head pi-envoy-dist-build-commit /d' \
+    -e '/^  compared+=(pi-envoy-dist-build-commit)$/d' "$mutant"
+  check "omitted read: the mutant drops one read and its comparison" "$(is "$(wc -l <"$mutant")" $((before - 3)))"
+  run_case
+  check "omitted read: refused" "$(is "$status" 2)"
+  check "omitted read: the read count names it" "$(contains "$(<"$fx/err")" 'the image preflight read (version.txt claude-code-package.json')"
+}
 
-setup term-twice
-short=2
-touch "$fx/fault.relay"
-echo hang >"$fx/fault.logs"
-start --host pi
-if wait_for "$fx/relay.dsn"; then kill -TERM -- "-$pid"; fi
-until [ "$(lines "$fx/docker.log" '|logs ')" -gt 0 ] || ! kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
-kill -TERM "$pid" 2>/dev/null || true
-finish
-check "a second TERM during cleanup: exits 143" "$(is "$status" 143)"
-check "a second TERM during cleanup: cleanup goes on to remove the container" "$(empty_dir "$fx/containers")"
-check "a second TERM during cleanup: the work directory is gone" "$(no_work_dir)"
+part_wrong_image() {
+  setup wrong-image
+  extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
+  printf '[{"Id":"%s","Config":{"Labels":{"org.opencontainers.image.revision":"%s","dev.legion.omp-version":"%s"}}}]\n' \
+    "$image_id" "$other" "$omp_build" >"$fx/inspect.json"
+  run_case
+  check "wrong image: refused" "$(is "$status" 2)"
+  check "wrong image: by its OCI revision" "$(contains "$(<"$fx/err")" 'OCI source revision does not equal the checkout commit')"
+  check "wrong image: no read ran" "$(is "$(reads_made)" 0)"
+}
 
-for during in pg port; do
-  setup "term-pid-$during"
-  echo hang >"$fx/fault.$during"
-  case $during in
-    pg) pattern='|run -d --name host-records-pg-' what='the PostgreSQL start' ;;
-    port) pattern='|port host-records-pg-' what='the captured port read' ;;
-  esac
+part_lockfile_version() {
+  setup lockfile-version
+  extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
+  lockfile "$claude_pin" 2.1.354 >"$fx/reads/claude-code-package-lock.json"
+  run_case --host claude
+  check "lockfile of another version: refused" "$(is "$status" 2)"
+  check "lockfile of another version: named" "$(contains "$(<"$fx/err")" 'package-lock.json does not install Claude Code')"
+}
+
+part_lockfile_invalid() {
+  setup lockfile-invalid
+  extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
+  echo 'not json' >"$fx/reads/claude-code-package-lock.json"
+  run_case --host claude
+  check "invalid lockfile: refused" "$(is "$status" 2)"
+}
+
+part_omp_build() {
+  setup omp-build
+  extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
+  printf '[{"Id":"%s","Config":{"Labels":{"org.opencontainers.image.revision":"%s","dev.legion.omp-version":"%s"}}}]\n' \
+    "$image_id" "$head" "${omp_build%%-*}-sami.20261228-000000" >"$fx/inspect.json"
+  run_case --host pi
+  check "another Oh My Pi build of the release: refused" "$(is "$status" 2)"
+  check "another Oh My Pi build of the release: named" "$(contains "$(<"$fx/err")" 'dev.legion.omp-version label')"
+}
+
+part_read_hang() {
+  setup read-hang
+  extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
+  short=2
+  echo hang >"$fx/fault.read"
+  run_case --host pi
+  check "hung read: fails" "$(is "$status" 1)"
+  check "hung read: names its deadline" "$(contains "$(<"$fx/err")" 'did not finish within 120s')"
+  check "hung read: its container is removed" "$(empty_dir "$fx/containers")"
+}
+
+part_pull_hang() {
+  setup pull-hang
+  image_env=(LEGION_E2E_IMAGE="$digest_image")
+  extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
+  short=2
+  echo hang >"$fx/fault.pull"
+  run_case --host pi
+  check "hung pull: fails" "$(is "$status" 1)"
+  check "hung pull: bounded at 1800s" "$(is "$(lines "$fx/timeout.log" "^1800|docker pull $digest_image\$")" 1)"
+  check "hung pull: names the pull" "$(contains "$(<"$fx/err")" 'pull the candidate image')"
+}
+
+part_full() {
+  echo "run and cleanup"
+  setup full
+  run_case --host pi
+  pg=$(pg_name)
+  check "full run: passes" "$(is "$status" 0)"
+  check "full run: PostgreSQL was named host-records-pg-<pid>" "$(contains "$pg" '^host-records-pg-[0-9][0-9]*$')"
+  check "full run: every Docker call has a deadline" "$(every_docker_call_bounded)"
+  check "full run: the env file was mode 600" "$(is "$(<"$fx/envfiles.log")" "600 $pg")"
+  check "full run: the relay got the published port" "$(contains "$(<"$fx/relay.dsn")" '@127.0.0.1:54321/postgres')"
+  check "full run: removal was proven by an exact-name listing" "$(is "$(lines "$fx/docker.log" "^60|ps -aq --no-trunc --filter name=^/$pg\\$\$")" 1)"
+  check "full run: no container remains" "$(empty_dir "$fx/containers")"
+  check "full run: the cluster is deleted" "$(empty_dir "$fx/clusters")"
+  check "full run: kind deleted the run's cluster once" "$(is "$(lines "$fx/kind.log" '|delete cluster --name host-records-[0-9]* ')" 1)"
+  check "full run: every kind and kubectl call had a deadline" \
+    "$(is "$(lines "$fx/kind.log" '^-|')$(lines "$fx/kubectl.log" '^-|')" 00)"
+  check "full run: kind load had a deadline of 1800s" "$(is "$(lines "$fx/kind.log" '^1800|load docker-image host-records-worker:')" 1)"
+  bounded_calls=$(lines "$fx/foreground.log" '.')
+  if [ "$bounded_calls" -eq 0 ]; then echo "UNKNOWN: no bounded call was logged in $fx/foreground.log"; fi
+  check "full run: every deadline runs its call in timeout's own process group (no --foreground)" \
+    "$([ "$bounded_calls" -gt 0 ] && [ "$(lines "$fx/foreground.log" '^none|')" -eq "$bounded_calls" ] && echo true || echo false)"
+  check "full run: no captured output file is left" "$(no_capture_file)"
+  check "full run: every deadline ends timeout's options with -- before the limit" \
+    "$([ "$bounded_calls" -gt 0 ] && [ "$(lines "$fx/foreground.log" '^[^|]*|--|')" -eq "$bounded_calls" ] && echo true || echo false)"
+  check "full run: the work directory is gone" "$(no_work_dir)"
+  check "full run: the teardown ran under 600s" "$(is "$(lines "$fx/kind.log" '^600|delete cluster --name host-records-[0-9]* ')" 1)"
+}
+
+part_rm() {
+  for fault in keep fail; do
+    setup "rm-$fault"
+    echo "$fault" >"$fx/fault.rm"
+    run_case --host pi
+    pg=$(pg_name)
+    case $fault in keep) said='docker rm -f -v that exits 0 and leaves the container' ;; fail) said='docker rm -f -v that fails' ;; esac
+    check "$said: the run fails" "$(is "$status" 1)"
+    check "$said: names the container" "$(contains "$(<"$fx/err")" "container $pg is still present")"
+  done
+}
+
+part_ps_fail() {
+  setup ps-fail
+  echo fail >"$fx/fault.ps"
+  run_case --host pi
+  pg=$(pg_name)
+  check "unreadable listing: the run fails" "$(is "$status" 1)"
+  check "unreadable listing: names the container" "$(contains "$(<"$fx/err")" "could not list containers, so container $pg may remain")"
+}
+
+part_rm_hang() {
+  setup rm-hang
+  short=2
+  echo hang-hard >"$fx/fault.rm"
+  run_case --host pi
+  pg=$(pg_name)
+  check "docker rm that ignores TERM: the run fails" "$(is "$status" 1)"
+  check "docker rm that ignores TERM: killed after its deadline" "$(contains "$(<"$fx/err")" 'sending signal KILL')"
+  check "docker rm that ignores TERM: names the container" "$(contains "$(<"$fx/err")" "container $pg is still present")"
+}
+
+part_logs_hang() {
+  setup logs-hang
+  short=2
+  echo hang >"$fx/fault.logs"
+  run_case --host pi
+  check "hung docker logs: the run still passes" "$(is "$status" 0)"
+  check "hung docker logs: postgres.log names its deadline" "$(contains "$(<"$fx/evidence/postgres.log")" 'docker logs host-records-pg-[0-9]* did not finish within 60s')"
+  check "hung docker logs: no container remains" "$(empty_dir "$fx/containers")"
+}
+
+part_probe_hang() {
+  setup probe-hang
+  short=2
+  echo hang-once >"$fx/fault.pg_isready"
+  run_case --host pi
+  check "a hung readiness probe: the next probe runs and the run passes" "$(is "$status" 0)"
+  probes=$(lines "$fx/timeout.log" '|docker exec host-records-pg-[0-9]* pg_isready ')
+  check "a hung readiness probe: a second probe ran" "$([ "$probes" -ge 2 ] && echo true || echo false)"
+  check "a hung readiness probe: no probe asks for more than 10s" "$(is "$(lines "$fx/timeout.log" '^\([0-9]\|10\)|docker exec host-records-pg-[0-9]* pg_isready ')" "$probes")"
+}
+
+part_pg_hang() {
+  setup pg-hang
+  short=2
+  echo hang >"$fx/fault.pg"
+  run_case --host pi
+  check "hung PostgreSQL start: the run fails" "$(is "$status" 1)"
+  check "hung PostgreSQL start: named" "$(contains "$(<"$fx/err")" 'start the isolated PostgreSQL container')"
+  check "hung PostgreSQL start: the container it made is removed" "$(empty_dir "$fx/containers")"
+  check "hung PostgreSQL start: the work directory and its env file are gone" "$(no_work_dir)"
+}
+
+part_teardown_hang() {
+  setup teardown-hang
+  short=2
+  touch "$fx/fault.kind-delete"
+  run_case --host pi
+  check "hung kind delete: the run fails" "$(is "$status" 1)"
+  check "hung kind delete: names the delete and its deadline" \
+    "$(contains "$(<"$fx/err")" '^could not delete kind cluster host-records-[0-9]* (.*kind delete cluster --name host-records-[0-9]* .* did not finish within 600s); delete it with: ')"
+  check "hung kind delete: names the cluster" "$(contains "$(<"$fx/err")" 'kind cluster host-records-[0-9]* is still present')"
+  check "hung kind delete: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
+}
+
+part_teardown_hang_after_removal() {
+  setup teardown-hang-after-removal
+  short=2
+  echo after-removal >"$fx/fault.kind-delete"
+  run_case --host pi
+  check "a kind delete that removes the cluster, then hangs: the run fails" "$(is "$status" 1)"
+  check "a kind delete that removes the cluster, then hangs: names the cluster, the delete and its deadline" \
+    "$(contains "$(<"$fx/err")" '^could not delete kind cluster host-records-[0-9]* (.*kind delete cluster --name host-records-[0-9]* .* did not finish within 600s); delete it with: ')"
+  check "a kind delete that removes the cluster, then hangs: the cluster is gone, so only the deletion's own status fails the run" "$(empty_dir "$fx/clusters")"
+  check "a kind delete that removes the cluster, then hangs: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
+}
+
+part_load_hang() {
+  setup load-hang
+  short=2
+  touch "$fx/fault.kind-load"
+  run_case --host pi
+  check "hung kind load: the run fails" "$([ "$status" != 0 ] && [ "$status" != unfinished ] && echo true || echo false)"
+  check "hung kind load: names the load and its deadline" \
+    "$(contains "$(<"$fx/err")" '^.*kind load docker-image host-records-worker:[0-9a-f]* --name host-records-[0-9]* did not finish within 1800s$')"
+  check "hung kind load: the cluster is deleted" "$(empty_dir "$fx/clusters")"
+  check "hung kind load: no container remains" "$(empty_dir "$fx/containers")"
+  check "hung kind load: the work directory is gone" "$(no_work_dir)"
+}
+
+part_term_pg() {
+  setup term-pg
+  echo hang >"$fx/fault.pg"
   start --host pi
   tenths=0
-  until [ "$(lines "$fx/docker.log" "$pattern")" -gt 0 ] || [ "$tenths" -ge 300 ]; do
+  until [ "$(lines "$fx/docker.log" '|run -d --name host-records-pg-')" -gt 0 ] || [ "$tenths" -ge 300 ]; do
     sleep 0.1
     tenths=$((tenths + 1))
   done
   sleep 0.5
   sent=$SECONDS
   sent_ms=$(date +%s%3N)
+  kill -TERM -- "-$pid" 2>/dev/null || true
+  finish
+  took=$((SECONDS - sent))
+  check "TERM during the PostgreSQL start: exits 143" "$(is "$status" 143)"
+  cleanup_timing "TERM during the PostgreSQL start"
+  check "TERM during the PostgreSQL start: no container remains" "$(empty_dir "$fx/containers")"
+  check "TERM during the PostgreSQL start: the cluster is deleted" "$(empty_dir "$fx/clusters")"
+  check "TERM during the PostgreSQL start: the work directory is gone" "$(no_work_dir)"
+}
+
+part_term() {
+  setup term
+  touch "$fx/fault.relay"
+  start --host pi
+  if wait_for "$fx/relay.dsn"; then kill -TERM -- "-$pid"; fi
+  finish
+  check "TERM during the relay: exits 143" "$(is "$status" 143)"
+  check "TERM during the relay: no container remains" "$(empty_dir "$fx/containers")"
+  check "TERM during the relay: the cluster is deleted" "$(empty_dir "$fx/clusters")"
+  check "TERM during the relay: the work directory is gone" "$(no_work_dir)"
+}
+
+part_term_twice() {
+  setup term-twice
+  short=2
+  touch "$fx/fault.relay"
+  echo hang >"$fx/fault.logs"
+  start --host pi
+  if wait_for "$fx/relay.dsn"; then kill -TERM -- "-$pid"; fi
+  until [ "$(lines "$fx/docker.log" '|logs ')" -gt 0 ] || ! kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
   kill -TERM "$pid" 2>/dev/null || true
   finish
-  took=$((SECONDS - sent))
-  check "TERM to the PID alone during $what: exits 143" "$(is "$status" 143)"
-  cleanup_timing "TERM to the PID alone during $what"
-  check "TERM to the PID alone during $what: no container remains" "$(empty_dir "$fx/containers")"
-  check "TERM to the PID alone during $what: the cluster is deleted" "$(empty_dir "$fx/clusters")"
-  check "TERM to the PID alone during $what: no captured output file is left" "$(no_capture_file)"
-  check "TERM to the PID alone during $what: the work directory is gone" "$(no_work_dir)"
-done
+  check "a second TERM during cleanup: exits 143" "$(is "$status" 143)"
+  check "a second TERM during cleanup: cleanup goes on to remove the container" "$(empty_dir "$fx/containers")"
+  check "a second TERM during cleanup: the work directory is gone" "$(no_work_dir)"
+}
 
-for target in pid group; do
-  setup "term-$target-read"
-  extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
-  echo hang >"$fx/fault.read"
-  start --host pi
-  tenths=0
-  until [ "$(reads_made)" -gt 0 ] || [ "$tenths" -ge 300 ]; do
-    sleep 0.1
-    tenths=$((tenths + 1))
+part_term_pid() {
+  for during in pg port; do
+    setup "term-pid-$during"
+    echo hang >"$fx/fault.$during"
+    case $during in
+      pg) pattern='|run -d --name host-records-pg-' what='the PostgreSQL start' ;;
+      port) pattern='|port host-records-pg-' what='the captured port read' ;;
+    esac
+    start --host pi
+    tenths=0
+    until [ "$(lines "$fx/docker.log" "$pattern")" -gt 0 ] || [ "$tenths" -ge 300 ]; do
+      sleep 0.1
+      tenths=$((tenths + 1))
+    done
+    sleep 0.5
+    sent=$SECONDS
+    sent_ms=$(date +%s%3N)
+    kill -TERM "$pid" 2>/dev/null || true
+    finish
+    took=$((SECONDS - sent))
+    check "TERM to the PID alone during $what: exits 143" "$(is "$status" 143)"
+    cleanup_timing "TERM to the PID alone during $what"
+    check "TERM to the PID alone during $what: no container remains" "$(empty_dir "$fx/containers")"
+    check "TERM to the PID alone during $what: the cluster is deleted" "$(empty_dir "$fx/clusters")"
+    check "TERM to the PID alone during $what: no captured output file is left" "$(no_capture_file)"
+    check "TERM to the PID alone during $what: the work directory is gone" "$(no_work_dir)"
   done
-  sleep 0.5
-  sent=$SECONDS
-  sent_ms=$(date +%s%3N)
-  case $target in
-    pid) kill -TERM "$pid" 2>/dev/null || true ;;
-    group) kill -TERM -- "-$pid" 2>/dev/null || true ;;
-  esac
-  finish
-  took=$((SECONDS - sent))
-  check "TERM to the $target during an image read: exits 143" "$(is "$status" 143)"
-  cleanup_timing "TERM to the $target during an image read"
-  check "TERM to the $target during an image read: the reader container is removed" "$(empty_dir "$fx/containers")"
-  check "TERM to the $target during an image read: its removal was proven by an exact-name listing" \
-    "$(is "$(lines "$fx/docker.log" '^60|ps -aq --no-trunc --filter name=^/host-records-read-[0-9]*\$$')" 1)"
-  check "TERM to the $target during an image read: no captured output file is left" "$(no_capture_file)"
-done
+}
 
-summary "host-records-pod-kind.sh preflight, deadlines and cleanup"
+part_term_read() {
+  for target in pid group; do
+    setup "term-$target-read"
+    extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
+    echo hang >"$fx/fault.read"
+    start --host pi
+    tenths=0
+    until [ "$(reads_made)" -gt 0 ] || [ "$tenths" -ge 300 ]; do
+      sleep 0.1
+      tenths=$((tenths + 1))
+    done
+    sleep 0.5
+    sent=$SECONDS
+    sent_ms=$(date +%s%3N)
+    case $target in
+      pid) kill -TERM "$pid" 2>/dev/null || true ;;
+      group) kill -TERM -- "-$pid" 2>/dev/null || true ;;
+    esac
+    finish
+    took=$((SECONDS - sent))
+    check "TERM to the $target during an image read: exits 143" "$(is "$status" 143)"
+    cleanup_timing "TERM to the $target during an image read"
+    check "TERM to the $target during an image read: the reader container is removed" "$(empty_dir "$fx/containers")"
+    check "TERM to the $target during an image read: its removal was proven by an exact-name listing" \
+      "$(is "$(lines "$fx/docker.log" '^60|ps -aq --no-trunc --filter name=^/host-records-read-[0-9]*\$$')" 1)"
+    check "TERM to the $target during an image read: no captured output file is left" "$(no_capture_file)"
+  done
+}
+
+# Each case above is a part. With n/K the script runs every Kth part from part n, so K Bazel
+# targets share the parts and none runs them all one after another; with a part's name it runs
+# that part alone, and with no argument every part.
+parts=(preflight omitted-read wrong-image lockfile-version lockfile-invalid omp-build read-hang pull-hang full rm ps-fail rm-hang logs-hang probe-hang pg-hang teardown-hang teardown-hang-after-removal load-hang term-pg term term-twice term-pid term-read)
+selected=()
+case ${1:-} in
+  '') selected=("${parts[@]}") ;;
+  */*)
+    if ! [[ $1 =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || ((BASH_REMATCH[1] > BASH_REMATCH[2])); then
+      echo "usage: $0 [n/K | <part>], with 1 <= n <= K" >&2
+      exit 2
+    fi
+    part_n=${BASH_REMATCH[1]} part_k=${BASH_REMATCH[2]}
+    for index in "${!parts[@]}"; do
+      ((index % part_k != part_n - 1)) || selected+=("${parts[$index]}")
+    done
+    ;;
+  *) for part in "${parts[@]}"; do [ "$part" != "$1" ] || selected=("$part"); done ;;
+esac
+if [ "${#selected[@]}" -eq 0 ]; then
+  echo "UNKNOWN: $1 selects no part, so nothing was checked; the parts: ${parts[*]}" >&2
+  exit 2
+fi
+for part in "${selected[@]}"; do "part_${part//-/_}"; done
+summary "host-records-pod-kind.sh preflight, deadlines and cleanup${1:+, $1: ${selected[*]}}"
