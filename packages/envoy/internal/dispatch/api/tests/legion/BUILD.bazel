@@ -108,6 +108,7 @@ go_test(
         "workflow_standing_release_test.go",
         "workflow_task_acceptance_return_test.go",
         "workflow_task_approval_commit_test.go",
+        "workflow_task_checker_ci_test.go",
         "workflow_task_ci_test.go",
         "workflow_task_closed_round_test.go",
         "workflow_task_confirmation_v34_test.go",
