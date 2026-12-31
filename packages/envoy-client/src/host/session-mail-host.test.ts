@@ -4250,3 +4250,67 @@ describe("what a start gives back", () => {
     ]);
   });
 });
+
+describe("reviewer's rows", () => {
+  test("a Stop leaves the side question of another session, and it gets its answer", async () => {
+    const world = new World();
+    const process = await world.start();
+    world.isBusy = true;
+    process.give(message("m-1", "first"));
+    const by = { kind: "session", id: "sender-b" } as const;
+    const question = process.give(personsMessage("m-2", "why?", {}, { by, mode: "btw" }));
+    await world.settle();
+    const stopping = process.mail.stop();
+    await world.settle();
+    const stopped = (await stopping).map(({ delivery, end }) => ({ id: delivery.id, end }));
+    await world.becomeFree();
+    expect({ stopped, answer: process.answerTo(question), posts: world.posts }).toEqual({
+      stopped: [],
+      answer: "handled",
+      posts: [{ id: POST, result: { body: "answer to why?" } }],
+    });
+  });
+
+  test.each([
+    { kind: "sign-in-refused" },
+    { kind: "no-rights" },
+    { kind: "presence-refused", code: "too_old" },
+  ] as const satisfies readonly SessionMailNotice[])(
+    "the end of %o is told once also after a restart",
+    async (notice) => {
+      const world = new World();
+      (await world.start()).mail.host.tellSession(notice);
+      await world.settle();
+      expect(world.read).toHaveLength(1);
+      const next = await world.start();
+      await next.handle(message("m-1", "hello"));
+      await next.handle(message("m-2", "and again"));
+      expect(world.read.slice(1)).toEqual([movingWords(), "hello", "and again"]);
+    }
+  );
+
+  test("the last line about a role says who has it, also where all of them waited", async () => {
+    const world = new World();
+    const { host } = (await world.start()).mail;
+    host.tell(ROLE, { kind: "held" });
+    await world.settle();
+    world.isBusy = true;
+    const last = { kind: "lost", holder: "other-c" } as const;
+    for (const notice of [{ kind: "lost" }, { kind: "held" }, last] as const) {
+      host.tell(ROLE, notice);
+      await world.settle();
+    }
+    await world.becomeFree();
+    expect(world.read.at(-1)).toBe(roleWords(ROLE, last));
+  });
+
+  test("a message that the harness rejects for a moment holds back a loss behind it", async () => {
+    const world = new World();
+    const process = await world.start();
+    world.rejectsOnce.add("m-1");
+    process.give(message("m-1"));
+    process.give(gap({ last_lost: 5n }));
+    await world.settle();
+    expect(world.read).toEqual([]);
+  });
+});
