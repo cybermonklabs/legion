@@ -161,8 +161,8 @@ func TestAnEarlierQuestionReachesThePlannerAsNoPartOfTheRequest(t *testing.T) {
 			return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
 		case request.Kind == agentwire.KindPlan:
 			return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
-		case request.Read != "":
-			if answer, known := reads[request.Read]; known {
+		case readOf(request) != "":
+			if answer, known := reads[readOf(request)]; known {
 				return agentwire.CallAnswer{Status: 200, Body: []byte(answer)}, nil
 			}
 			return agentwire.CallAnswer{Status: 404}, nil

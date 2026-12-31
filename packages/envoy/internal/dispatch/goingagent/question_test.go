@@ -2,6 +2,7 @@ package goingagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
