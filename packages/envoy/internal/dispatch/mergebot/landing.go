@@ -37,6 +37,7 @@ type landing struct {
 	reads     LandReads
 	writes    LandWrites
 	s         Staging
+	now       time.Time // the database's clock at the read of s
 	merged    map[string]bool
 	restReady bool
 }
@@ -47,11 +48,11 @@ func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 		return false, err
 	}
 	_, err = b.WindowLease(ctx, func(ctx context.Context) error {
-		current, _, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
+		current, now, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
 		if err != nil || !found || current.ID != s.ID {
 			return err
 		}
-		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current}).step(ctx)
+		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current, now: now}).step(ctx)
 	})
 	return false, err
 }
@@ -420,6 +421,12 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	targets := make([]memberGroupTargets, 0, len(membersToCheck))
 	for _, m := range membersToCheck {
 		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m)
+		// A member whose checks the window has not read waits until stagingChecksUnreadBound from the
+		// end of the staging's run, then leaves as not ready on those checks.
+		if errors.Is(err, errChecksUnread) && checksUnreadWaitOver(l.s, l.now) {
+			fact, _ := readinessFact(notRead(LeftOutFactChecks))
+			return false, "", l.failFor(ctx, m, fmt.Sprintf("member #%d is not ready: %s", m.Number, fact), []int{})
+		}
 		if errors.Is(err, errPeerReadPending) {
 			wait = true
 			continue

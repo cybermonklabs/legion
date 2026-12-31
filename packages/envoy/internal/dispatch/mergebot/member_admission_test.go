@@ -72,7 +72,7 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 				}
 				StagingEvaluationForTest(b, repo, snapshot, evaluation)
 				s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}}}
-				notReady, ready, judged, _ := b.notReadyAtConclusion(t.Context(), s, 7)
+				notReady, ready, judged, _ := b.notReadyAtConclusion(t.Context(), s, 7, false)
 				if ready || !judged || len(notReady) != 1 || notReady[0].Number != 1 || notReady[0].Reason != LeftNotReady || notReady[0].Run != 7 || notReady[0].Test != tc.fact {
 					t.Fatalf("conclusion = %+v, ready %t, judged %t; want #1 alone, not ready at run 7 for %q", notReady, ready, judged, tc.fact)
 				}

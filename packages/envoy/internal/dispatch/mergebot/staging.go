@@ -515,7 +515,9 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		state = RunRed
 	}
 	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run)
+		// A member whose checks the window has not read waits until stagingChecksUnreadBound from the
+		// end of the run, then leaves as not ready on those checks.
+		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run, checksUnreadWaitOver(s, dbNow))
 		// A staging that waits for the window (its push holds a recorded wait) keeps waiting while
 		// the bot holds no evaluation of the window's current input: the window has not published
 		// it, so the bot can judge no readiness, and the window's delay counts against no member.

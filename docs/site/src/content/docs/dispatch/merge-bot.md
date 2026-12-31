@@ -426,7 +426,10 @@ cooldown-blocked half stays pending, and another eligible half can proceed. Fres
 failures also leave the half pending while the latest group's ready members can be considered.
 A half with a member whose checks the window has not read at its head stays pending the same
 way: the latest group records that member with the window evidence `checks_unread`, and no part
-of the half starts and no member of it leaves until the window reads those checks.
+of the half starts and no member of it leaves until the window reads those checks. Such a half
+holds no staging and no other pull request: the bot passes over it and stages the latest group,
+whose ready members include the half's. So the 30-minute bound on the wait for unread checks at a
+run's conclusion and at a landing does not apply to it.
 A half whose heads are proven changed or closed is retired under version-fenced publication
 locks.
 
@@ -567,8 +570,19 @@ only another pull request's facts are missing within the window's read bound, or
 checks are unread at its staged head, as after a loss of CI messages, the bot keeps the same
 staging and completed run for the next judgment. It starts no replacement, splits nothing, sends
 no member back and merges no member on the pending judgment. The peer-read bound does not apply
-to conflict-worker answers or to unread checks; the window reads a head's checks again within its
-own bound. A required check that the window read and found missing or failed is not ready.
+to conflict-worker answers or to unread checks. The wait for unread checks has its own bound of
+**30 minutes** from the end of the staging's run (its first persisted completion observation).
+Past it, each member whose checks the window still has not read leaves as `not_ready` on
+`fact_not_read: checks`, with no failure and no cooldown, and the others go on as for any member
+read not ready; the member rejoins a group once the window reads its checks. The wait exists to
+save a finished run: after 30 minutes it has cost the others as much as a new run without that
+member, and the window proves a head again in 10 to 15 minutes as a rule (INFRA-7179). Before it
+waits on unread checks, the bot reads the member's issue: a design gate that is not open, an
+acceptance that has not passed, or a `before_merge` check that has not passed where no applicable
+check rests on CI ends its wait at once, since no read of the checks can make it ready. A check
+that rests on CI can read as failed or unread for the same lost CI messages, and an issue the bot
+cannot read is no failure, so the member waits for those with its checks. A required check that
+the window read and found missing or failed is not ready.
 A known hold, base conflict, or other readiness failure ends the entire staging `not_ready`
 regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
@@ -671,8 +685,10 @@ and then at most every 3 minutes, `StagingWaitMark`), and the verdict budget cou
 later of the completion and that record. A staging whose push holds a recorded wait also keeps
 waiting, and recording, while the bot holds no evaluation of the window's current input: the
 window has not published it, for example while GitHub refuses its Checks-write token, so the bot
-can judge no readiness. So a wait for the window counts against no member, however long it
-lasts. A read of the run that fails after the wait still has the budget less the time since the
+can judge no readiness. So no part of a wait for the window counts toward the stall budget; the
+wait for unread checks ends instead at its own 30-minute bound from the run's completion, at the
+first step past it that judges readiness (see "Failure, retry and cause-finding"). A read of the
+run that fails after the wait still has the budget less the time since the
 last record (under 3 minutes plus one step) before the staging stalls, and reads that fail for
 30 minutes after the last recorded wait end the staging `stalled`, as before. A staging that has
 recorded no wait keeps the 30-minute budget from its completion while the window publishes no
@@ -766,6 +782,14 @@ each unit not merged yet it:
    within the read bound, or a member's checks are unread at its tested head, the passed staging
    stays intact for the next judgment. The bot posts no success, starts no merge for that unit and
    records no failure while it waits. Checks read at an older head are unread, not a moved head.
+   The wait for unread checks has the bound it has at the run's conclusion: **30 minutes** from the
+   end of the staging's run (for a Build Service staging, which stores no completion on its push,
+   the pass the bot recorded). Past it, a member whose checks the window still has not read stops
+   the landing as a member read not ready on `fact_not_read: checks` (see "Stops and the
+   `merge-bot` failure"); its departure is no exclusion and gives no cooldown, and the other
+   members are staged again without it. While the bot waits on a member's unread checks, it ends
+   the wait at once on an issue fact read and failed, as at the conclusion, and an issue read that
+   fails or stays unread waits with the checks.
 3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
    or a commit that holds the same tree; before each later merge, the commit the group's last
    merge made.

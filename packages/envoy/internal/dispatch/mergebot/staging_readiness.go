@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, judged bool) {
-	_, ready, judged, _ = b.notReadyAtConclusion(ctx, s, 0)
-	return ready, judged
-}
-
 // waitAtConclusion is staging s's wait at the conclusion of push's completed run for a fact the
 // merge window still owes, such as a member's checks that it has not read at its head, or an
 // evaluation of the window's current input that the window has not published. It records the wait
@@ -33,7 +28,10 @@ func (b *Bot) waitAtConclusion(ctx context.Context, s Staging, push StagingPush,
 	return errPeerReadPending
 }
 
-func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (notReady []StagingLeft, ready, judged, pending bool) {
+// notReadyAtConclusion judges each member of staging s at the conclusion of its run. A member
+// whose checks the window has not read at its head waits (errChecksUnread) until unreadOver; then
+// it leaves as not ready on those checks (stagingChecksUnreadBound).
+func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64, unreadOver bool) (notReady []StagingLeft, ready, judged, pending bool) {
 	seen, found := b.latest[s.Repo]
 	if !found || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() || seen.evaluation.InputFingerprint == "" {
 		return nil, false, false, false
@@ -76,6 +74,9 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 		}
 		r, _, err := b.readStagedMember(ctx, s, &seen, pr, member, bases)
 		switch {
+		case unreadOver && errors.Is(err, errChecksUnread):
+			fact, named := readinessFact(notRead(LeftOutFactChecks))
+			leaves(pr.Rank.IssueKey, fact, named)
 		case errors.Is(err, errPeerReadPending):
 			wait = true
 		case err == errNoWindowAdmission:
@@ -128,7 +129,8 @@ var errNoWindowAdmission = errors.New("no merge window admission at this head")
 // errChecksUnread is a staged member whose checks the window has not read at its head, as after a
 // loss of CI messages, when the window reads the checks of every open head as unread until
 // Dispatch has proved each head's commit again. The bot waits for that read, as for any pending
-// fact of the window: it keeps the member, the staging and its run, and counts no part of the wait.
+// fact of the window: it keeps the member, the staging and its run, and counts no part of the wait,
+// up to stagingChecksUnreadBound from the end of the run.
 var errChecksUnread = fmt.Errorf("the merge window has not read the checks at this head: %w", errPeerReadPending)
 
 // checksUnread reports whether the first fact that keeps pr from being ready at s, the window's
@@ -138,8 +140,26 @@ func checksUnread(pr mergewindow.PullRequest, s mergewindow.Snapshot) bool {
 	return r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactChecks
 }
 
+// readStagedMember reads member's readiness at the window's latest read. A member whose checks
+// the window has not read at its head has its issue read first: a fact of its issue that was read
+// and fails (failedIssueFact) is its answer, since no read of the checks can make it ready;
+// otherwise it waits (errChecksUnread). Its own ci is one of those checks, so the bot judges it
+// with them.
 func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, bases map[string]string) (Readiness, []GroupTargetCheck, error) {
-	if checksUnread(pr, seen.snapshot) {
+	s := &seen.snapshot
+	if bases == nil && pr.Rank.HasIssue {
+		bases = mergewindow.BaseHeads(*s)
+	}
+	if checksUnread(pr, *s) {
+		results, err := b.readIssueFacts(ctx, staging.Repo, s.EventCIEvidence, pr, member.Head, bases[pr.BaseRef], staging.Tester)
+		if err != nil {
+			b.log().WarnContext(ctx, "dispatch: merge bot: read the issue of a member whose checks the merge window has not read",
+				"repo", staging.Repo, "number", member.Number, "head", member.Head, "error", err)
+			return Readiness{}, nil, errChecksUnread
+		}
+		if r, failed := failedIssueFact(results); failed {
+			return r, nil, nil
+		}
 		return Readiness{}, nil, errChecksUnread
 	}
 	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
@@ -149,12 +169,8 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	} else if !found {
 		return Readiness{}, nil, errNoWindowAdmission
 	}
-	s := &seen.snapshot
 	if r := readyAtSnapshot(pr, gate, IssueResults{Read: true}, *s); !r.Ready {
 		return r, nil, nil
-	}
-	if bases == nil && pr.Rank.HasIssue {
-		bases = mergewindow.BaseHeads(*s)
 	}
 	results, err := b.readIssueForTester(ctx, staging.Repo, s.EventCIEvidence, pr, member.Head, bases[pr.BaseRef], staging.Tester, nil)
 	if err != nil {
@@ -165,6 +181,27 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 		return Readiness{}, nil, errPeerReadPending
 	}
 	return r, results.GroupTargets, nil
+}
+
+// failedIssueFact is the fact of an issue's results that was read and fails while the window has
+// not read the checks at the pull request's head: a design gate that is not open, an acceptance
+// that has not passed, or a before_merge check that has not passed where no applicable check rests
+// on CI. A check that rests on CI can read as failed or unread for the same lost CI messages as
+// the checks, and an issue the bot could not read is no failure, so the bot waits for those with
+// the checks (errChecksUnread).
+func failedIssueFact(results IssueResults) (Readiness, bool) {
+	switch {
+	case results.DesignGateNotOpen:
+		return Readiness{Reason: LeftOutDesignGateNotOpen}, true
+	case !results.Read:
+		return Readiness{}, false
+	case results.AcceptanceRequired && !results.AcceptancePassed:
+		return Readiness{Reason: LeftOutIssueAcceptanceNotPassed}, true
+	case results.DependsOnCI:
+		return Readiness{}, false
+	}
+	r := issueReadiness(results)
+	return r, !r.Ready
 }
 
 func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.Time) bool {
@@ -188,6 +225,18 @@ func (b *Bot) readIssue(ctx context.Context, repo string, event bool, pr mergewi
 }
 
 func (b *Bot) readIssueForTester(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base, tester string, kept *OwnCI) (IssueResults, error) {
+	results, err := b.readIssueFacts(ctx, repo, event, pr, head, base, tester)
+	if err != nil {
+		return results, err
+	}
+	results.CI = b.ownCIFor(ctx, repo, pr, head, results, kept)
+	return results, nil
+}
+
+// readIssueFacts reads the facts of pr's issue at head for a staging under tester, its own ci
+// aside: a Build Service staging's own run proves the issue's checks that it tested
+// (GroupTargets), so those are no failing checks of it.
+func (b *Bot) readIssueFacts(ctx context.Context, repo string, event bool, pr mergewindow.PullRequest, head, base, tester string) (IssueResults, error) {
 	results, err := b.readIssueResults(ctx, repo, event, pr, head, base)
 	if err != nil {
 		return results, err
@@ -197,7 +246,6 @@ func (b *Bot) readIssueForTester(ctx context.Context, repo string, event bool, p
 			return slices.ContainsFunc(results.GroupTargets, func(check GroupTargetCheck) bool { return check.ID == id })
 		})
 	}
-	results.CI = b.ownCIFor(ctx, repo, pr, head, results, kept)
 	return results, nil
 }
 

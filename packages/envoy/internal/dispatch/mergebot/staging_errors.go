@@ -27,6 +27,35 @@ func stagingVerdictClock(push StagingPush) time.Time {
 	return push.CompletedAt
 }
 
+// stagingChecksUnreadBound is how long the bot waits for the merge window to read a staged
+// member's checks at its head (errChecksUnread), counted from the end of the staging's run
+// (stagingRunEnd), at the run's conclusion and at its landing alike. Within the bound the bot keeps
+// the staging, its completed run and every member. Past it each member whose checks the window
+// still has not read leaves as not ready, with no failure and no cooldown, and the others go on:
+// they are staged again, or land. The member comes back by itself once the window reads its
+// checks. The wait exists to save a finished run, and after 30 minutes it has cost the others as
+// much as a new run without that member; INFRA-7179 names 10 to 15 minutes as typical for the
+// window to prove a head again.
+const stagingChecksUnreadBound = 30 * time.Minute
+
+// stagingRunEnd is when the bot first stored the end of staging s's run: the completion it
+// observed of its last push's run, or, for a run whose push stores no completion (a Build Service
+// run), the pass it recorded (TestedAt). It is zero where neither is stored.
+func stagingRunEnd(s Staging) time.Time {
+	if n := len(s.Pushes); n > 0 && !s.Pushes[n-1].CompletedAt.IsZero() {
+		return s.Pushes[n-1].CompletedAt
+	}
+	return s.TestedAt
+}
+
+// checksUnreadWaitOver reports whether, at database time now, staging s has waited its whole
+// bound for unread checks (stagingChecksUnreadBound). A staging that stores no end of its run has
+// no wait left.
+func checksUnreadWaitOver(s Staging, now time.Time) bool {
+	end := stagingRunEnd(s)
+	return end.IsZero() || now.Sub(end) >= stagingChecksUnreadBound
+}
+
 func stagingPushPosition(pushes []StagingPush) (int, int64) {
 	if len(pushes) == 0 {
 		return 0, 0
