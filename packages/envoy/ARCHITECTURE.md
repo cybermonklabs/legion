@@ -503,6 +503,11 @@ The three share one module, which pins their dependency versions, and one image;
   A route that declares none, such as a reply, a delivery or a follower, is not held to this rule.
   The handler asks for itself whether its caller reads the row (`requireCallerReads`), before any rule about what the row holds, because the gates let some callers past a row they may not read.
 
+- A token that names a private project reaches it only when the person it acts for sees the project: Dispatch judges each write by what that person sees.
+  Two tokens write for the project they name, whoever their entry's person is: the project's Legion daemon's own token and a CI run's results token (`WritesByItsListAlone`, `internal/dispatch/api/core/sight.go`).
+  The daemon is still held to its person's sight where a write goes by the id of an ask, a comment, a message, a result or a document, and where it creates an issue.
+  A token of no person sees the private projects it lists.
+
 - Remove a route in the release after its last caller stops using it.
   Expand a schema in one release and contract it in a later one, once no running build uses the old shape (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
   `20261229070052_owner_lock_gate_contract` drops what the replaced `owner_lock` body uses, and a call that began before the replacement committed runs that body to its end.

@@ -428,14 +428,20 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 		apitest.RequireTaken(t, "the retraction of the token that names the private project", retract(apitest.NamingToken, result, "The run was against the wrong commit.")(), http.StatusCreated)
 	})
 
-	t.Run("the unlisted person's token naming the private project records on k1, and its retraction answers as a missing result", func(t *testing.T) {
+	t.Run("the unlisted person's token naming the private project is answered as by a missing check and a missing result", func(t *testing.T) {
 		testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 		unlisted := rig.NamingTokenOf(apitest.UnlistedPerson)
-		recorded := rig.Send(t, unlisted, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil))
-		apitest.RequireTaken(t, "the unlisted person's token's result on k1", recorded, http.StatusCreated)
+		record := func(token, check string) func() *httptest.ResponseRecorder {
+			return func() *httptest.ResponseRecorder {
+				return rig.Send(t, token, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody(check, "pass", apitest.NewHeadCommit, nil))
+			}
+		}
+		rig.RefusedAsMissing(t, []string{own, parent}, http.StatusBadRequest, "UNKNOWN_CHECK", "k1", "k9", record(unlisted, "k1"), record(unlisted, "k9"))
+		recorded := record(apitest.NamingToken, "k1")()
+		apitest.RequireTaken(t, "the member's token's result on k1", recorded, http.StatusCreated)
 		result := apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result
 		if result.CheckIssueKey != parent {
-			t.Fatalf("the unlisted person's token's result is on the check of %s, want the check of %s", result.CheckIssueKey, parent)
+			t.Fatalf("the member's token's result is on the check of %s, want the check of %s", result.CheckIssueKey, parent)
 		}
 		retract := func(id string) func() *httptest.ResponseRecorder {
 			return func() *httptest.ResponseRecorder {

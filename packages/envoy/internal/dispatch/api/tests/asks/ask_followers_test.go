@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -234,26 +235,47 @@ func TestSubscriptionCallerRuleKeepsIssueVisibilityBeforeSessionRefusal(t *testi
 	apitest.SeedExec(t, rig.Database, "make the subscription's project private",
 		`update projects set owner = 'alice', visibility = 'private' where key = $1`, apitest.BrokerTestProject)
 	caller := testserver.NewBrokerCaller(t)
-	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.Person, answer.Session = "bob", "session-reader"
-	rig.Broker.Says("hidden-subscription-reader", answer)
+	named := apitest.LiveNamedToken(caller.Jkt)
+	named.Person, named.Session = "bob", "session-reader"
+	rig.Broker.Says("named", named)
+	whole := named
+	whole.ProjectScope, whole.Projects = ciphertoken.ProjectScopePerson, nil
+	rig.Broker.Says("person", whole)
 	body := map[string]any{"actor": map[string]string{"kind": "session", "id": "session-other"}}
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			target := "/api/" + version + "/issues/" + issue.Key + "/subscribers/session-other"
-			request := caller.Presenting(t, http.MethodDelete, target, "hidden-subscription-reader", body)
-			request.Header.Set(contracts.IdempotencyKeyHeader, version+"-hidden-subscription")
-			response := rig.Serve(request)
-			if response.Code != http.StatusNotFound || apitest.ResponseCode(t, response) != "ISSUE_NOT_FOUND" {
-				t.Fatalf("status=%d body=%s, want 404 ISSUE_NOT_FOUND before session refusal", response.Code, response.Body.String())
-			}
-			if echo := response.Header().Get(contracts.IdempotencyKeyHeader); echo != "" {
-				t.Errorf("the visibility refusal echoed key %q", echo)
-			}
-			if rows := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, version+"-hidden-subscription"); rows != 0 {
-				t.Errorf("the visibility refusal stored %d keys, want none", rows)
-			}
-		})
+	for _, token := range []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{"person", http.StatusNotFound, "ISSUE_NOT_FOUND"},
+		{"named", http.StatusForbidden, "PROJECT_SCOPE"},
+	} {
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(token.name+"/"+version, func(t *testing.T) {
+				key := token.name + "-" + version + "-hidden-subscription"
+				unsubscribe := func(issue string) *httptest.ResponseRecorder {
+					target := "/api/" + version + "/issues/" + issue + "/subscribers/session-other"
+					request := caller.Presenting(t, http.MethodDelete, target, token.name, body)
+					request.Header.Set(contracts.IdempotencyKeyHeader, key)
+					return rig.Serve(request)
+				}
+				response := unsubscribe(issue.Key)
+				if response.Code != token.status || apitest.ResponseCode(t, response) != token.code {
+					t.Fatalf("status=%d body=%s, want %d %s before session refusal", response.Code, response.Body.String(), token.status, token.code)
+				}
+				missing := unsubscribe(apitest.BrokerTestProject + "-9999")
+				if want := strings.ReplaceAll(missing.Body.String(), apitest.BrokerTestProject+"-9999", issue.Key); missing.Code != response.Code || want != response.Body.String() {
+					t.Errorf("the hidden issue answers %d %s, and a missing one %d %s, want one answer",
+						response.Code, response.Body.String(), missing.Code, missing.Body.String())
+				}
+				if echo := response.Header().Get(contracts.IdempotencyKeyHeader); echo != "" {
+					t.Errorf("the visibility refusal echoed key %q", echo)
+				}
+				if rows := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, key); rows != 0 {
+					t.Errorf("the visibility refusal stored %d keys, want none", rows)
+				}
+			})
+		}
 	}
 }
 

@@ -81,13 +81,13 @@ func WritesByItsListAlone(token *model.Credential) bool {
 	return token != nil && (token.ResultsOnly || token.Holds(model.ScopeLegionStatus))
 }
 
-func HoldListed(lazy *LazyViewer, viewer model.Viewer, listed string) {
+func HoldListed(lazy *LazyViewer, token *model.Credential, viewer model.Viewer, listed string) {
 	lazy.listed.Store(&listed)
 	if access.SeesEveryRow(viewer) {
 		return
 	}
 	at, seen := slices.BinarySearch(viewer.Sees, listed)
-	if seen {
+	if seen || !viewer.Restricted && !WritesByItsListAlone(token) {
 		return
 	}
 	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
@@ -95,8 +95,8 @@ func HoldListed(lazy *LazyViewer, viewer model.Viewer, listed string) {
 }
 
 func ListedCredential(ctx context.Context, caller string) access.Credential {
-	viewer, _ := ViewerFrom(ctx)
-	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
+	viewer, held := ViewerFrom(ctx)
+	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted, Unseen: held && !viewer.Reads(caller)}
 }
 
 func ViewerHidesRows(ctx context.Context) bool {

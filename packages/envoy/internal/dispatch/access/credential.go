@@ -4,15 +4,21 @@ import "slices"
 
 // Credential is what CredentialCovers reads of a caller, who may be a person or none: it holds no
 // person's own limit. Four places set Restricted, each from the person's member kind as the
-// request's viewer reads it: api's listedCredential, which every other check builds its credential
+// request's viewer reads it: api's ListedCredential, which every other check builds its credential
 // with; readIssueCreate; createGoingRequestFrom; and withinProjectScope, which also sets it for a
 // results token. Listed is the credential's list of projects, and Restricted whether its list
 // narrows every project it reaches or only the private ones (CredentialCovers): a restricted
 // member's list narrows every one, and so does a results token's one project, the project of the CI
 // run it was minted for (api's withinProjectScope).
+//
+// Unseen is whether the person the credential acts for does not see the project it lists, so its
+// list lets it reach no private project. It stays false for a credential of no person and for the
+// two that write by their list whoever their entry's person is: a Legion daemon's own token and a
+// results token (api's WritesByItsListAlone).
 type Credential struct {
 	Listed     []string
 	Restricted bool
+	Unseen     bool
 }
 
 // CredentialCovers is the one statement of what a credential's list decides (R3): whether cred's
@@ -20,7 +26,7 @@ type Credential struct {
 //
 // A full member's credential, and a credential that names no person, are covered for every
 // project that is not private, whatever they list, and for a private project only when they list
-// it: a list decides only which private projects they reach. A restricted member's credential that
+// it and their person sees it (Unseen): a list decides only which private projects they reach. A restricted member's credential that
 // lists projects is covered for those alone, private or public: its list narrows what its person
 // sees further. One that lists none is covered as a full member's is, for the projects that are
 // not private. A results token's credential is covered for its one project alone, as a restricted
@@ -46,7 +52,7 @@ type Credential struct {
 // seesAnswerProject calls it, through listedCredential, for the checks a result's check value
 // matches (resolveCheck) and for a result's check when the server retries or writes it.
 func CredentialCovers(cred Credential, project string, private bool) bool {
-	listed := slices.Contains(cred.Listed, project)
+	listed := slices.Contains(cred.Listed, project) && !(private && cred.Unseen)
 	if cred.Restricted && len(cred.Listed) > 0 {
 		return listed
 	}
