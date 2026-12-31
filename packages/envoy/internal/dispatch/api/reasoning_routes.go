@@ -3,14 +3,11 @@ package api
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
-
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -147,18 +144,23 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.Reader
-	tx, err := s.Begin(ctx)
+	pool, err := s.ReadyPool()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	invocation, err := readLensInvocation(ctx, pool, reader, key, input)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	tx, err := s.BeginReasoningWrite(ctx, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
 	at, err := core.TransactionNow(ctx, tx)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	invocation, err := readLensInvocation(ctx, tx, reader, key, input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -281,7 +283,7 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginReasoningWrite(ctx, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -370,22 +372,16 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, key, reader := r.Context(), r.PathValue("key"), caller.Reader
-	tx, err := s.Begin(ctx)
+	var named []string
+	if input.PreventedBy != nil {
+		named = append(named, *input.PreventedBy)
+	}
+	tx, unlocked, err := s.BeginCheckedWrite(ctx, reader, key, named)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	var unlocked core.UnlockedDocuments
-	if input.PreventedBy != nil {
-		if unlocked, err = core.LockReasoningOwners(ctx, tx, reader, key, []string{*input.PreventedBy}); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				err = core.NodeNotFound(key, input.Lens)
-			}
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	at, err := core.TransactionNow(ctx, tx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
