@@ -311,49 +311,6 @@ func TestARepeatedDeployDeliveryWritesTheJobsUnderANewApplyStepAfterItsFinalProo
 	}
 }
 
-// The job intake can see a job before the workflow intake stores the job's deploy run: an event
-// of a run Dispatch does not track asks GitHub nothing. Once the run is tracked, running with no
-// final jobs, a repeat of the event schedules one read of the run's jobs, which stores the job, as
-// main's repeat does. A further repeat, while the run still runs, reads the run's jobs once more,
-// as main's does: the stored jobs of a running run are not final.
-//
-// A release that recorded an untracked run's job event as handled fails it: its repeat schedules
-// nothing, and the run holds no jobs.
-func TestAJobEventOfARunTrackedAfterItReadsTheRunsJobsOnItsRepeat(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	const id = lostWriteJobEvent
-	fake := newLostWriteRun(t, id, DeliveryRunKindDeploy)
-	event := withDeliveryID(ctx, "job-event-before-its-run")
-	receive := func() (armed int, asked lostWriteReads) {
-		t.Helper()
-		before := fake.reads()
-		clock := fakeIntakeClock()
-		holder := newJobIntake(tuningFor(t), nil, pool, nil, fake.client, clock, loadedSettingsCache(t, ctx, pool))
-		holder.receive(event, jobPayload(deliveryRepo, id))
-		armed = len(clock.Armed())
-		clock.Advance(jobMaxWait)
-		return armed, fake.since(before)
-	}
-
-	if armed, asked := receive(); armed != 0 || asked.all != 0 {
-		t.Fatalf("the job event of the untracked run %d armed %d reads and made %v; want none", id, armed, asked)
-	}
-
-	if err := UpsertRun(ctx, pool, lostWriteStored(id, DeliveryRunKindDeploy, 1, false)); err != nil {
-		t.Fatalf("track run %d, running: %v", id, err)
-	}
-	armed, asked := receive()
-	if got, want := lostWriteJobs(t, ctx, pool, id), describeLostWriteJob(lostWriteJob(id, 1, nil)); armed != 1 || asked.run != 0 || asked.jobs != 1 || got != want {
-		t.Fatalf("the repeat of the job event once run %d is tracked armed %d reads, made %v and left the run with the jobs [%s]; want one read of its jobs and the job [%s]",
-			id, armed, asked, got, want)
-	}
-	if armed, asked := receive(); armed != 1 || asked.run != 0 || asked.jobs != 1 {
-		t.Fatalf("a further repeat, while run %d still runs, armed %d reads and made %v; want one read of its jobs, as main", id, armed, asked)
-	}
-}
-
 // A pull-request checks run whose completed delivery GitHub lost. Its in-progress delivery, handled
 // while GitHub answers the run unfinished, writes the run's row unfinished and no jobs. The checks
 // reconcile then stores the run completed with its conclusion, and GitHub answers the run's jobs

@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -186,4 +187,33 @@ func TestACheckOfAHeldDurableThatDeliversToAnotherSubscriptionGivesNoSample(t *t
 	if got := sample(); got != "" {
 		t.Fatalf("after a check that found the durable delivering to another subscription, the floor age reads %q, want no sample", got)
 	}
+}
+
+// storedAt is the time the stream stored its message seq.
+func storedAt(t *testing.T, client *bus.Client, seq uint64) time.Time {
+	t.Helper()
+	stored, err := client.JS().GetMsg(bus.Stream, seq)
+	if err != nil {
+		t.Fatalf("read message %d of the stream: %v", seq, err)
+	}
+	return stored.Time
+}
+
+// registryValue is the value registry shows for the series of metric name whose labels hold each of
+// labels, or "" where it shows none.
+func registryValue(registry *metrics.Registry, name string, labels ...string) string {
+	for _, line := range strings.Split(string(registry.Text(name)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || !strings.HasPrefix(fields[0], name) {
+			continue
+		}
+		matches := true
+		for _, label := range labels {
+			matches = matches && strings.Contains(fields[0], label)
+		}
+		if matches {
+			return fields[1]
+		}
+	}
+	return ""
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { tapListbox } from "./listbox-taps";
-import { measureTargets, openControls, pointers } from "./rows";
+import { measureOwnLookTargets, measureTargets, openControls, pointers } from "./rows";
 
 test.skip(
   ({ browserName }) => browserName !== "chromium",
@@ -26,6 +26,7 @@ test("fine pointer with touch keeps 28 px faces and 44 px targets", async ({ pag
   expect(media.fine, "UNKNOWN: (pointer: fine) does not match").toBe(true);
   expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
   await measureTargets(page);
+  await measureOwnLookTargets(page);
 });
 
 test("fine pointer with touch keeps narrow reading actions' 44 px targets separate", async ({

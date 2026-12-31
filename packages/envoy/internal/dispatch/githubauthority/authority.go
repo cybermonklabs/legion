@@ -69,7 +69,6 @@ type Reader struct {
 	Linked         bool
 	Key            ReaderKey
 	TokenExpiresAt time.Time
-	CachedAppOnly  bool
 }
 
 type ReaderKey struct {
@@ -113,47 +112,29 @@ const (
 	AskProof
 )
 
-func (v Verdict) String() string {
-	switch v {
-	case Deny:
-		return "deny"
-	case Serve:
-		return "serve"
-	case AskVisibility:
-		return "ask visibility"
-	case AskProof:
-		return "ask proof"
-	}
-	return "verdict(?)"
-}
-
 func Judge(state State) (Verdict, Grant) {
-	askVisibility := AskVisibility
-	if state.Reader.CachedAppOnly {
-		askVisibility = Deny
-	}
 	decision := state.Decision
 	if decision == nil || decision.Generation != state.Generation {
 		if state.Reader.Linked && state.Proof != nil && !state.Proof.Granted && !RetryDue(state.Proof.MadeAt, state.Now) {
 			return Deny, Grant{}
 		}
-		return askVisibility, Grant{}
+		return AskVisibility, Grant{}
 	}
 	if decision.Visibility == "" {
 		if RetryDue(decision.DecidedAt, state.Now) {
-			return askVisibility, Grant{}
+			return AskVisibility, Grant{}
 		}
 		return Deny, Grant{}
 	}
 	grant := Grant{VisibilityDecidedAt: decision.DecidedAt}
 	if !grant.Stands(state.Now) {
-		return askVisibility, Grant{}
+		return AskVisibility, Grant{}
 	}
 	if decision.Visibility == Public {
 		return Serve, grant
 	}
 	reader := state.Reader
-	if !reader.Linked || reader.CachedAppOnly {
+	if !reader.Linked {
 		return Deny, Grant{}
 	}
 	if !reader.TokenExpiresAt.IsZero() && !state.Now.Before(reader.TokenExpiresAt) {

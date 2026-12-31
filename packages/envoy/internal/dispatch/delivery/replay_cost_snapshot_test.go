@@ -241,11 +241,20 @@ func TestAWorkflowReplayReadsAfterAnOlderWriterWritesTheSameJobs(t *testing.T) {
 	deliver(1)
 	deliver(0)
 
-	jobIntake := newJobIntake(tuningFor(t), nil, pool, nil, fake.client, fakeIntakeClock(), loadedSettingsCache(t, ctx, pool))
+	// An older build's job intake lists the run's jobs and writes them as a listing made while the
+	// run runs, with the stored attempt.
 	before := fake.listings.Load()
-	jobIntake.read(ctx, runKey{repo: deliveryRepo, runID: id}, settings.Production())
+	fetched, _, err := ListWorkflowRunJobs(ctx, fakeIntakeClock(), fake.client, "acme", "widgets", id)
+	if err != nil {
+		t.Fatalf("list the jobs of run %d as the older writer does: %v", id, err)
+	}
+	attempt := 1
+	if err := UpsertRunJobs(ctx, pool, deliveryRepo, id, &attempt, RunJobs(deliveryRepo, id, fetched, settings.Production()),
+		JobsListing{attempt: &attempt}.withJobAttempts(fetched)); err != nil {
+		t.Fatalf("write the jobs of run %d as the older writer does: %v", id, err)
+	}
 	if fake.listings.Load()-before != 1 {
-		t.Fatalf("control: a new job event listed the jobs %d times, want once", fake.listings.Load()-before)
+		t.Fatalf("control: the older writer listed the jobs %d times, want once", fake.listings.Load()-before)
 	}
 	deliver(0)
 

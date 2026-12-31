@@ -146,7 +146,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 			switch record["msg"] {
 			case "dispatch delivery: the merge-group cancel ignores a merge group event of an action or a ref it does not act on":
 				ignoredGUIDs = append(ignoredGUIDs, fmt.Sprint(record["delivery_guid"]))
-			case "dispatch delivery: process event", "dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back":
+			case eventHandedBackLine, eventGivenUpLine:
 				t.Errorf("the intake logged %v", record)
 			}
 		}
@@ -307,7 +307,7 @@ func TestMergeGroupCancelIntakeRedeliversARefusedWrite(t *testing.T) {
 	})
 	handedBack := 0
 	for _, record := range logs() {
-		if record["msg"] == "dispatch delivery: a merge group event was not recorded for the merge-group cancel; handing the envelope back" &&
+		if record["msg"] == eventHandedBackLine &&
 			record["level"] == "WARN" && record["delivery_guid"] == envelope.SourceEventID {
 			handedBack++
 		}

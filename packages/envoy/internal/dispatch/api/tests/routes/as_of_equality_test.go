@@ -349,7 +349,7 @@ var (
 )
 
 func asOfReadWrites(statements []string) []string {
-	allowed := map[string]bool{"dpop_proofs": true, "text_trees": true, "route_roster": true, "search_records": true}
+	allowed := map[string]bool{"dpop_proofs": true, "agent_sessions": true, "text_trees": true, "route_roster": true, "search_records": true}
 	var problems []string
 	proofSpent := false
 	for _, statement := range statements {

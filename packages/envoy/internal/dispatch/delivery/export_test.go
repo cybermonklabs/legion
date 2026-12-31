@@ -18,7 +18,7 @@ var (
 	MapJobConclusion    = mapJobConclusion
 )
 
-func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (bool, error) {
+func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (bool, []partFailure) {
 	return in.routeWithinHold(ctx, ctx, settings, envelope)
 }
 

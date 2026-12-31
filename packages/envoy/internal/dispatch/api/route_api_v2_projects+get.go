@@ -25,6 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Authorities: []core.AuthorityRuleForAPI{{
 			Where: core.AuthorityWhereForAPI{In: core.PartQueryForAPI, Name: "include"}, Value: "default_assignee", Scopes: core.V2PersonScope,
 		}},
-		Refusals: core.ListRefusals(),
+		Refusals:    core.ListRefusals(),
+		RefusalForm: core.RefusalProblem,
 	}
 })

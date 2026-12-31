@@ -70,17 +70,25 @@ type dbWriter interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
+const claimEffectQuery = `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
+		on conflict (delivery_id, effect) do nothing`
+
 func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 	delivery := deliveryIDOf(ctx)
 	if delivery == "" {
 		return true, nil
 	}
-	tag, err := tx.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
-		on conflict (delivery_id, effect) do nothing`, delivery, effect)
+	tag, err := tx.Exec(ctx, claimEffectQuery, delivery, effect)
 	if err != nil {
 		return false, err
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+func queueAttributionEffect(ctx context.Context, batch *store.WriteBatch) {
+	if delivery := deliveryIDOf(ctx); delivery != "" {
+		batch.Queue("", claimEffectQuery, delivery, effectAttribution)
+	}
 }
 
 func effectClaimed(ctx context.Context, q dbWriter, effect string) (bool, error) {

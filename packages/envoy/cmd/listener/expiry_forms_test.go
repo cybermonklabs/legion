@@ -3,13 +3,17 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -19,6 +23,7 @@ import (
 const (
 	expiryNamed    = "ses_expiry_named"
 	expiryFollower = "ses_expiry_follower"
+	privateRecord  = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-1.plan.recorded"
 )
 
 func (r *expiryRig) storeOnForm(t *testing.T, subject, msgID string) uint64 {
@@ -65,7 +70,7 @@ func TestMailThatNamesOneSessionIsLostToThatSessionAlone(t *testing.T) {
 				t.Fatalf("UNKNOWN: a follow of %s filters on %v, which does not cover %s", row.follow, filter, row.subject)
 			}
 			rig := expiryRigOn(t, expiryRelay(t))
-			if bus.OnEnvoyLane(row.subject) {
+			if copyrules.OnEnvoyLane(row.subject) {
 				addStreamSubject(t, rig.harness.client.JS(), row.subject)
 			}
 			named, follower := rig.as(expiryNamed), rig.as(expiryFollower)
@@ -89,6 +94,39 @@ func TestMailThatNamesOneSessionIsLostToThatSessionAlone(t *testing.T) {
 			named.requireNoLoss(t, "at the confirmation", expiryReturn{resume: &named.resume}.confirming(told))
 		})
 	}
+}
+
+func TestAPrivateRecordThatExpiresIsALossToTheSessionsThatFollowItsPublicForm(t *testing.T) {
+	t.Parallel()
+	const follow, other = "notifications.dispatch.record.PRIV.PRIV-1.>", "notifications.dispatch.record.PRIV.PRIV-2.>"
+	access := newPrivateRigWith(t, privateRigOptions{url: expiryURL(t), clock: newAheadClock()})
+	access.relays.setOwned(false)
+	rig := expiryRigOn(t, access.relayRig)
+	follower, elsewhere, tokenless := rig.as(expiryFollower), rig.as(expiryNamed), rig.as("ses_expiry_tokenless")
+	for _, member := range []*expiryRig{follower, elsewhere} {
+		token := access.namedToken(member.sessionID, "PRIV")
+		member.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
+			t.Helper()
+			return access.call(t, http.MethodPost, token, "/v1/interests/subscribe", body)
+		}
+	}
+	tokenless.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		return access.callShared(t, http.MethodPost, "/v1/interests/subscribe", body)
+	}
+	follower.join(t, follower.sessionID, follow)
+	elsewhere.join(t, elsewhere.sessionID, other)
+	tokenless.join(t, tokenless.sessionID, follow)
+	event := routed(t, issueEvent("PRIV", "plan.recorded", map[string]string{"body": "private"}), privateRecord, "")
+	bustest.CarryPrivateRecords(t, rig.harness.client.JS())
+	sequence := rig.storeRaw(t, privateRecord, event)
+	rig.pass(t, walkedAge)
+	follower.requireOwed(t, "with the record still stored", sequence)
+	elsewhere.requireOwed(t, "with a follow of another issue")
+	rig.ageOut(t, sequence)
+	follower.requireLoss(t, "to the session with the follow", expiryReturn{topics: []string{follow}, resume: &follower.resume}, sequence)
+	elsewhere.requireNoLoss(t, "to the session that follows another issue", expiryReturn{topics: []string{other}, resume: &elsewhere.resume})
+	tokenless.requireNoLoss(t, "to the session without a token", expiryReturn{topics: []string{follow}, resume: &tokenless.resume})
 }
 
 func TestMailThatNamesAnotherSessionIsNoLossToOneThatHasCaughtUp(t *testing.T) {
@@ -125,6 +163,7 @@ func TestAFollowTakesNoMailThatNamesAnotherSession(t *testing.T) {
 		want    bool
 	}{
 		{privEvent, true},
+		{privateRecord, true},
 		{contracts.LegacyAgentSubject(expiryFollower), true},
 		{formSubject(t, "INFRA", expiryFollower), true},
 		{formSubject(t, "INFRA", expiryNamed), false},

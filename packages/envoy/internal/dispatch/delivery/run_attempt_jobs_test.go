@@ -445,26 +445,19 @@ func TestAReadingOfAnOlderAttemptStoresNoJobs(t *testing.T) {
 	}
 }
 
-func TestAJobReadOfARerunRunStoresItsJobsAsOfTheStoredAttempt(t *testing.T) {
+func TestJobsListedWhileARerunRunsAreOfTheStoredAttempt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	settings := seedDeliverySettings(t, ctx, pool)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	run := changeTestRun(500, DeliveryRunKindDeploy, started.Add(-time.Minute), started)
 	run.RunAttempt = new(2)
 	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("store run 500 at attempt 2: %v", err)
 	}
-	fake := newJobsFake(t)
-	jobs := newJobIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), fakeIntakeClock(), loadedSettingsCache(t, ctx, pool))
-	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 500}, settings.Production())
-
-	if calls := fake.calls.Load(); calls != 1 {
-		t.Fatalf("jobs reads = %d, want 1", calls)
-	}
+	storeBuildListedWhileRunning(t, ctx, pool, 500)
 	stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500)
-	if err != nil || len(stored) != 2 {
-		t.Fatalf("run 500's stored jobs = %+v, %v; want the two listed", stored, err)
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("run 500's stored jobs = %+v, %v; want the one listed", stored, err)
 	}
 	var complete bool
 	var attempt *int

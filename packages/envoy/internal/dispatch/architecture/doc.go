@@ -18,8 +18,8 @@
 // leaves out a source whose latest sync succeeded for an hour after that sync, and one whose latest
 // sync refused its notes, of any build, while no push marks it; so a push that no import covered,
 // because the process stopped or was killed or the import failed, is imported by the next pass of
-// any process. A push that never reaches the importer, because the delivery durable lost it or the
-// intake gave up handing it over after every try of its transaction failed, leaves a source whose
-// notes were refused as it is until its next push or a person's sync (the Refresh button or
-// `dispatch architecture-sync`).
+// any process. A push that never reaches the importer, because the delivery durable lost it or
+// every try of its transaction failed until the delivery reconcile gave the kept push up, leaves a
+// source whose notes were refused as it is until its next push or a person's sync (the Refresh
+// button or `dispatch architecture-sync`).
 package architecture

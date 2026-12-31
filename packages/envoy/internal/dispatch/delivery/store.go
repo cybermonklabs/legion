@@ -632,8 +632,6 @@ type JobsListing struct {
 	attemptMismatch bool
 }
 
-func ListedWhileRunning() JobsListing { return JobsListing{} }
-
 // ListedAfterEnd is a whole listing of a run's jobs read after the run ended whose jobs' attempts
 // it does not know, so it can prove the run's final jobs but never verifies their attempt.
 func ListedAfterEnd(attempt *int) JobsListing {
@@ -746,7 +744,7 @@ func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		}
 		return nil
 	}
-	return writeWithReceipt(ctx, pool, effect, refresh, func(q dbWriter, _ bool) error {
+	finish := func(q dbWriter) error {
 		if err := write(q); err != nil {
 			return err
 		}
@@ -763,7 +761,11 @@ func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 			}
 		}
 		return nil
-	})
+	}
+	if !final {
+		return duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error { return finish(tx) })
+	}
+	return writeWithReceipt(ctx, pool, effect, refresh, func(q dbWriter, _ bool) error { return finish(q) })
 }
 
 func attemptText(attempt *int) string {
@@ -787,12 +789,6 @@ func jobsComplete(jobs []DeliveryRunJob) bool {
 
 func jobUnfinished(job DeliveryRunJob) bool {
 	return job.CompletedAt == nil && job.Conclusion == nil
-}
-
-func RunTracked(ctx context.Context, q store.Queryer, repo string, runID int64) (bool, error) {
-	var tracked bool
-	err := q.QueryRow(ctx, `select exists(select 1 from delivery_runs where repo = $1 and run_id = $2)`, repo, runID).Scan(&tracked)
-	return tracked, err
 }
 
 // trackedRun describes the stored route, attempt and terminal jobs of a workflow run.

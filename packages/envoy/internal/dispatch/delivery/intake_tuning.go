@@ -28,7 +28,6 @@ type intakeTuning struct {
 	mergedHeadClock         clock.Clock
 	headWriteMaxDeliveries  uint64
 	headWriteRedeliverAfter time.Duration
-	envelopeParkAge         time.Duration
 	createDurable           func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
 	fallbackRetry           time.Duration
 	callWait                atomic.Int64
@@ -56,7 +55,6 @@ func newIntakeTuning() *intakeTuning {
 		mergedHeadClock:         clock.Real(),
 		headWriteMaxDeliveries:  headWriteMaxDeliveries,
 		headWriteRedeliverAfter: headWriteRedeliverAfter,
-		envelopeParkAge:         envelopeParkAge,
 		createDurable:           addDurable,
 		fallbackRetry:           intakeFallbackRetry,
 		log:                     slog.Default(),
@@ -76,7 +74,7 @@ func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts 
 // StartIntakes and NewHeldDurable take them.
 type IntakeOption func(*intakeTuning)
 
-// WithIntakeRepository limits GitHub delivery and job intake to the broker reader's repository.
+// WithIntakeRepository limits the GitHub intake to the broker reader's repository.
 func WithIntakeRepository(repository string) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.repository = repository }
 }
@@ -91,9 +89,9 @@ func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
 
 // IntakeLimits lowers the delivery intake's head-write bounds for a test build of the server
 // (cmd/dispatch's build settings): the deliveries an envelope whose own write failed gets before
-// the intake gives it up (headWriteMaxDeliveries), and the delay of each of its hand-backs
-// (headWriteRedeliverAfter). A zero field keeps production's bound, so the zero IntakeLimits is
-// production's.
+// the intake keeps what failed or gives it up (headWriteMaxDeliveries), and the delay of each of
+// its hand-backs (headWriteRedeliverAfter). A zero field keeps production's bound, so the zero
+// IntakeLimits is production's.
 type IntakeLimits struct {
 	HeadWriteMaxDeliveries  uint64
 	HeadWriteRedeliverAfter time.Duration
@@ -117,8 +115,8 @@ func WithMergedHeadClock(c clock.Clock) IntakeOption {
 	}
 }
 
-// WithMetrics counts the intake's parked envelopes, its durables' starts past the stream's end and
-// the age of their ack floors on registry. Without it, or with a nil registry, nothing is counted.
+// WithMetrics counts its durables' starts moved back after the stream lost messages and the age of
+// their ack floors on registry. Without it, or with a nil registry, nothing is counted.
 func WithMetrics(registry *metrics.Registry) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.metrics = newIntakeMetrics(registry) }
 }
@@ -126,7 +124,6 @@ func WithMetrics(registry *metrics.Registry) IntakeOption {
 // intakeMetrics is what the GitHub intake and its held durables count. Its methods count nothing
 // on a nil *intakeMetrics.
 type intakeMetrics struct {
-	parked       *metrics.Counter
 	startPastEnd *metrics.Counter
 
 	mu        sync.Mutex
@@ -142,10 +139,8 @@ func newIntakeMetrics(registry *metrics.Registry) *intakeMetrics {
 	}
 	made, _ := intakeMetricsByRegistry.LoadOrStore(registry, sync.OnceValue(func() *intakeMetrics {
 		m := &intakeMetrics{
-			parked: registry.NewCounter("dispatch_delivery_envelopes_parked_total",
-				"Rows the GitHub intake wrote in delivery_owed_envelopes for the reconcile, one per authority envelope parked on its first failed delivery at or past the park age (35 minutes since the stream stored it, when the envelope becomes parkable; that delivery can start later, behind the other handlers of its key, and a lost acknowledgement adds the consumer's AckWait), by kind; it counts the row written, not the acknowledgement that follows it"),
 			startPastEnd: registry.NewCounter("dispatch_delivery_start_past_end_total",
-				"Successful creations of a durable at the stream's first message after a take-over found the planned start beyond the end of the stream"),
+				"Take-over attempts that move a durable's start back to the stream's first message because the stream lost messages the durable was handed (a one-copy stream that ends before them, or a later message stored after the first answer); an attempt whose create fails and is retried counts again"),
 			floorAges: map[string]int64{},
 		}
 		registry.NewGaugeSetFunc("dispatch_delivery_ack_floor_age_seconds",
@@ -154,12 +149,6 @@ func newIntakeMetrics(registry *metrics.Registry) *intakeMetrics {
 		return m
 	}))
 	return made.(func() *intakeMetrics)()
-}
-
-func (m *intakeMetrics) parkedEnvelope(kind string) {
-	if m != nil {
-		m.parked.Inc([2]string{"kind", kind})
-	}
 }
 
 func (m *intakeMetrics) startedPastEnd(name string) {

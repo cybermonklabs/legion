@@ -20,8 +20,6 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -284,16 +282,6 @@ func replayPayload(t *testing.T, fields map[string]string) string {
 	return string(encoded)
 }
 
-func sentinelsLogged(logs func() []map[string]any) int {
-	n := 0
-	for _, record := range logs() {
-		if record["msg"] == replaySentinelMsg {
-			n++
-		}
-	}
-	return n
-}
-
 // This fixture rewinds both GitHub durables and replays their stream through the production
 // intake. The jobs durable still lists jobs for the three tracked runs with job events.
 // Workflow deliveries have terminal stored runs and jobs by the takeover, and the CI-results
@@ -391,12 +379,10 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 			testwait.Returns(t, "the intakes' stop to return once ctx ended", stopIntakes)
 		}
 		t.Cleanup(stop)
-		for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
-			waitFor(t, func() bool {
-				info, err := publisher.JS().ConsumerInfo(bus.Stream, durable)
-				return err == nil && info.PushBound
-			}, func() string { return fmt.Sprintf("%s: %s is not push-bound", what, durable) })
-		}
+		waitFor(t, func() bool {
+			info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+			return err == nil && info.PushBound
+		}, func() string { return fmt.Sprintf("%s: %s is not push-bound", what, bus.DispatchDeliveryDurable) })
 		return stop
 	}
 	publish := func(envelope contracts.Envelope) {
@@ -405,21 +391,11 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 			t.Fatalf("publish %s: %v", envelope.SourceEventID, err)
 		}
 	}
-	sentinel := func(guid string) {
-		t.Helper()
-		publish(replayEnvelope(guid, "notifications.github.acme.widgets.job.sentinel.completed",
-			replayPayload(t, map[string]string{"kind": "job", "repo": deliveryRepo, "run_id": "sentinel"})))
-	}
-	// settle waits until the delivery durable acknowledged every message and the job intake
-	// handled each job message up to its sentinels (one key, handled in order), then fires every
-	// jobs read the job intake scheduled.
-	settle := func(what string, sentinels int) {
+	// settle waits until the delivery durable acknowledged every message. Main's #17058 deleted
+	// the job intake, so no job event is read.
+	settle := func(string) {
 		t.Helper()
 		awaitAcknowledged(t, publisher)
-		waitFor(t, func() bool { return sentinelsLogged(logs) >= sentinels }, func() string {
-			return fmt.Sprintf("%s: the job intake logged %d sentinels, want %d", what, sentinelsLogged(logs), sentinels)
-		})
-		intakesClock.Advance(jobMaxWait)
 	}
 
 	stopFirst := hold("before the take-over", newClient())
@@ -450,15 +426,6 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 	workflow := func(path string, run int64) string { return workflowAt(path, run, "in_progress") }
 	destroyed := mergeGroupFields(deliveryRepo, "destroyed", "h2")
 	destroyed["reason"] = "dequeued"
-	jobTopic := func(run int64) string { return fmt.Sprintf("notifications.github.acme.widgets.job.%d.completed", run) }
-	// job is a job event as Envoy publishes it from a check run, its job started half an hour into
-	// the runs and completed a quarter of an hour later, before the final run completed.
-	job := func(run int64) string {
-		return replayPayload(t, map[string]string{"kind": "job", "repo": deliveryRepo, "run_id": strconv.FormatInt(run, 10),
-			"job_id": "9001", "name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success",
-			"started_at":   started.Add(30 * time.Minute).Format(time.RFC3339),
-			"completed_at": started.Add(45 * time.Minute).Format(time.RFC3339)})
-	}
 	for _, envelope := range []contracts.Envelope{
 		replayEnvelope("replay-merged", contracts.GithubResourceSubject("acme", "widgets", "pr", "42"), merged(replayMergedPR)),
 		replayEnvelope("replay-merged-owed", contracts.GithubResourceSubject("acme", "widgets", "pr", "44"), merged(replayOwedPR)),
@@ -479,14 +446,10 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 			ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", "1")),
 		*mergeGroupEnvelope(t, "replay-asked", mergeGroupFields(deliveryRepo, "checks_requested", "h1")),
 		*mergeGroupEnvelope(t, "replay-destroyed", destroyed),
-		replayEnvelope("replay-job-untracked", jobTopic(replayUntracked), job(replayUntracked)),
-		replayEnvelope("replay-job-running", jobTopic(replayRunning), job(replayRunning)),
-		replayEnvelope("replay-job-final", jobTopic(replayFinal), job(replayFinal)),
 	} {
 		publish(envelope)
 	}
-	sentinel("replay-sentinel-before")
-	settle("before the take-over", 1)
+	settle("before the take-over")
 	for range 2 {
 		now := time.Now()
 		claimed, ok, err := cancel.Claim(ctx, pool, "replay-cost-test", now, now.Add(time.Minute), now.Add(time.Minute))
@@ -509,8 +472,6 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 		{"the deploy run", http.MethodGet, "/repos/acme/widgets/actions/runs/600"},
 		{"the pull-request checks run", http.MethodGet, "/repos/acme/widgets/actions/runs/601"},
 		{"the CI-results run", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d", ciResultsRunID)},
-		{"the running run's jobs", http.MethodGet, "/repos/acme/widgets/actions/runs/501/jobs"},
-		{"the jobs of a run whose final jobs are stored", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d/jobs", replayFinal)},
 		{"a run whose final jobs are stored", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d", replayFinal)},
 		{"the run whose final jobs a re-run replaces", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d", replayFinalMoved)},
 		{"the completed pull-request checks run", http.MethodGet, fmt.Sprintf("/repos/acme/widgets/actions/runs/%d", replayChecksShort)},
@@ -668,20 +629,17 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 		t.Fatalf("read the stream: %v", err)
 	}
 	first := stream.State.FirstSeq
-	for _, config := range []func(*intakeTuning) natsgo.ConsumerConfig{deliveryConsumerConfig, jobConsumerConfig} {
-		held := startingAt(config(tuning), first)
-		if err := publisher.JS().DeleteConsumer(bus.Stream, held.Durable); err != nil {
-			t.Fatalf("delete %s: %v", held.Durable, err)
-		}
-		if _, err := publisher.JS().AddConsumer(bus.Stream, &held); err != nil {
-			t.Fatalf("create %s again at the first message %d: %v", held.Durable, first, err)
-		}
+	held := startingAt(deliveryConsumerConfig(tuning), first)
+	if err := publisher.JS().DeleteConsumer(bus.Stream, held.Durable); err != nil {
+		t.Fatalf("delete %s: %v", held.Durable, err)
+	}
+	if _, err := publisher.JS().AddConsumer(bus.Stream, &held); err != nil {
+		t.Fatalf("create %s again at the first message %d: %v", held.Durable, first, err)
 	}
 
 	replayStart := requests.mark()
 	stopReplay := hold("after the take-over", newClient())
-	sentinel("replay-sentinel-after")
-	settle("after the take-over", 3)
+	settle("after the take-over")
 	recorded := 0
 	for _, record := range logs() {
 		if record["msg"] == "dispatch delivery: recorded a merge group event for the merge-group cancel" && record["delivery_guid"] == "replay-asked" {
@@ -694,21 +652,11 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 	cancelPass("after the replay")
 	replayed := requests.between(replayStart, requests.mark())
 	last := streamLastSeq(t, publisher)
-	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, durable)
-		if err != nil || info.AckFloor.Stream < last {
-			t.Fatalf("control: %s did not replay through the stream's last message %d: %+v, %v", durable, last, info, err)
-		}
+	if info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable); err != nil || info.AckFloor.Stream < last {
+		t.Fatalf("control: %s did not replay through the stream's last message %d: %+v, %v", bus.DispatchDeliveryDurable, last, info, err)
 	}
-	// The jobs and PR requests use the original caller and credential. The token requests
-	// of the replacement client's App stay within the original counts.
-	var listing replayRequest
-	for _, r := range original {
-		if r.method == http.MethodGet && r.path == "/repos/acme/widgets/actions/runs/501/jobs" {
-			listing = r
-			break
-		}
-	}
+	// The token requests of the replacement client's App stay within the original counts. Main's
+	// #17058 deleted the job intake, so the replay lists no run's jobs.
 	byApp := func(requests []replayRequest) map[string]int {
 		counts := map[string]int{}
 		for _, r := range requests {
@@ -719,9 +667,6 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 		return counts
 	}
 	originalByApp, wantListed := byApp(original), map[string]int{}
-	for _, run := range []int64{replayUntracked, replayRunning, replayFinal} {
-		wantListed[fmt.Sprintf("/repos/acme/widgets/actions/runs/%d/jobs", run)] = 1
-	}
 	const mergedPath = "/repos/acme/widgets/pulls/42"
 	wantClassification := map[replayRequest]int{}
 	for _, r := range original {
@@ -743,8 +688,6 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 			if replayedByApp[r.method+" "+r.path] > originalByApp[r.method+" "+r.path] {
 				unexpected = append(unexpected, r.String())
 			}
-		case r.method == http.MethodGet && wantListed[r.path] > 0 && r.caller == listing.caller && r.credential == listing.credential:
-			listed[r.path]++
 		case wantClassification[r] > 0:
 			classified[r]++
 		case r.method == http.MethodGet && strings.HasPrefix(r.path, "/repos/acme/widgets/actions/runs/") && !strings.HasSuffix(r.path, "/jobs"):
@@ -758,8 +701,8 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 		for _, r := range replayed {
 			lines = append(lines, r.String())
 		}
-		t.Errorf("takeover replay made %d GitHub requests, including %d workflow run reads, PR #42 reads %v and job listings %v. Want zero run reads, PR reads %v, and job listings %v as %s / %s. Unexpected requests: %v. Replay by caller and credential %v, original %v:\n%s",
-			len(replayed), runReads, classified, listed, wantClassification, wantListed, listing.caller, listing.credential, unexpected,
+		t.Errorf("takeover replay made %d GitHub requests, including %d workflow run reads, PR #42 reads %v and job listings %v. Want zero run reads, PR reads %v, and job listings %v. Unexpected requests: %v. Replay by caller and credential %v, original %v:\n%s",
+			len(replayed), runReads, classified, listed, wantClassification, wantListed, unexpected,
 			byCallerAndCredential(replayed), byCallerAndCredential(original), strings.Join(lines, "\n"))
 	}
 

@@ -32,11 +32,6 @@ func WithTestStandbyReports(enabled bool) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.hooks.reportEveryStandby = enabled }
 }
 
-// WithTestAuthorityParkAge sets when an authority delivery can park in a test.
-func WithTestAuthorityParkAge(age time.Duration) IntakeOption {
-	return func(tuning *intakeTuning) { tuning.envelopeParkAge = age }
-}
-
 func (h intakeHooks) shortSchedule() (ttl, renew, poll time.Duration, short bool) {
 	return intakeHoldTTL / 2, ShortTestIntakeRenewal, durableBindInterval / 2, h.shortHolds
 }
