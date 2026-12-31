@@ -5,6 +5,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { keyMinted } from "../../__tests__/kept-sends-harness";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentStateRequest, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -237,35 +238,106 @@ test.each([
   }
 );
 
-test("a Resolve that a reload interrupts is not sent again by the page that comes back", async () => {
-  const signedIn = () => {
-    const client = new DispatchQueryClient();
-    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-    return client;
-  };
-  const before = signedIn();
-  const after = signedIn();
-  const resolve = spyOn(api, "resolveComment").mockReturnValue(new Promise(() => {}));
-  const send = spyOn(api, "send").mockReturnValue(new Promise(() => {}));
-  const hook = renderHook(() => useCommentActionQueue({ comments: undefined, issue: "CORE-1" }), {
-    wrapper: ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={before}>{children}</QueryClientProvider>
-    ),
-  });
+function signedInPage() {
+  const client = new DispatchQueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  return client;
+}
+
+function fetchWithoutAnswer() {
+  const sent: { body: unknown; key: string | null; method: string | undefined; path: string }[] =
+    [];
+  const fetched = spyOn(globalThis, "fetch").mockImplementation(((
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
+    sent.push({
+      body: JSON.parse(String(init?.body)),
+      key: new Headers(init?.headers).get("idempotency-key"),
+      method: init?.method,
+      path: String(input),
+    });
+    return new Promise(() => {});
+  }) as unknown as typeof fetch);
+  return { restore: () => fetched.mockRestore(), sent };
+}
+
+test.each([
+  { kind: "accept", label: "Suggestion accepted", state: "accepted" },
+  { kind: "reject", label: "Suggestion rejected", state: "rejected" },
+  { kind: "resolve", label: "Comment resolved", state: "resolved" },
+  { kind: "reopen", label: "Comment reopened", state: "open" },
+] as const)(
+  "$kind that went out and got no answer goes again under its key from the page that a reload brings back, which shows its row",
+  async ({ kind, label, state }) => {
+    const before = signedInPage();
+    const after = signedInPage();
+    const server = fetchWithoutAnswer();
+    const hook = renderHook(() => useCommentActionQueue({ comments: undefined, issue: "CORE-1" }), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={before}>{children}</QueryClientProvider>
+      ),
+    });
+    try {
+      await act(async () => hook.result.current.mutateItem({ id: "thread", kind }));
+      await tick(1_000, 100);
+      const first = {
+        body: { state },
+        key: expect.any(String),
+        method: "PUT",
+        path: "/api/v2/comments/thread/state",
+      };
+      expect(server.sent).toEqual([first]);
+
+      writesOf(after).resume("alice");
+      await tick(1_000, 100);
+      expect(server.sent).toEqual([first, { ...first, key: server.sent[0]?.key }]);
+      expect(writesOf(after).rows()).toMatchObject([{ label, status: "sending" }]);
+    } finally {
+      hook.unmount();
+      before.clear();
+      after.clear();
+      server.restore();
+    }
+  }
+);
+
+test("an Accept that a page from before the update kept goes again to the address and under the key it went out with", async () => {
+  const key = keyMinted(Date.now());
+  const path = "/api/v1/comments/thread/accept";
+  sessionStorage.setItem(
+    `dispatch.write:${key}`,
+    JSON.stringify({
+      carried: "POST",
+      detail: null,
+      issue: "CORE-1",
+      key,
+      keyed: true,
+      kind: "write",
+      label: "Suggestion accepted",
+      login: "alice",
+      made: "saved",
+      presentation: "indicator",
+      pressedAt: Date.now(),
+      request: { body: {}, method: "POST", path },
+      sent: true,
+      state: { status: "sending" },
+      target: null,
+      version: 1,
+    })
+  );
+  const page = signedInPage();
+  const server = fetchWithoutAnswer();
   try {
-    await act(async () => hook.result.current.mutateItem({ id: "thread", kind: "resolve" }));
+    writesOf(page).resume("alice");
     await tick(1_000, 100);
-    expect(resolve).toHaveBeenCalledTimes(1);
-    writesOf(after).resume("alice");
-    await tick(1_000, 100);
-    expect(writesOf(after).rows()).toEqual([]);
-    expect(send).not.toHaveBeenCalled();
+    expect(server.sent).toEqual([{ body: {}, key, method: "POST", path }]);
+    expect(writesOf(page).rows()).toMatchObject([
+      { label: "Suggestion accepted", status: "sending" },
+    ]);
   } finally {
-    hook.unmount();
-    before.clear();
-    after.clear();
-    send.mockRestore();
-    resolve.mockRestore();
+    page.clear();
+    server.restore();
   }
 });
 
