@@ -474,8 +474,8 @@ func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path Pat
 	return ScanSeen(row, "the "+read.noun+" "+value)
 }
 
-// ReadsRow reports whether the request's viewer may read the row that path names. A viewer from
-// whom no project is hidden may, whether or not the row exists.
+// ReadsRow reports whether the request's viewer may read the row that path names. While no project
+// is private, a full member may, whether or not the row exists.
 func (s *Server) ReadsRow(ctx context.Context, of ProjectPathForAPI, path PathValues) (bool, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil || access.SeesEveryRow(viewer) {
