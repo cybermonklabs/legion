@@ -68,10 +68,11 @@ alter table goal_checks add column note text;
 `,
 	}, {
 		Version: 29991231235959,
-		Name:    "29991231235959_task_retro_issue.up.sql",
-		SQL: `-- 29991231235959_task_retro_issue.up.sql — a fixture: an index on task_retros, which the way back of 20261228153500_task_retros keeps.
+		Name:    "29991231235959_task_retro_note.up.sql",
+		SQL: `-- 29991231235959_task_retro_note.up.sql — a fixture: a note and an index on task_retros, which the way back of 20261228153500_task_retros keeps.
 --
 -- It carries no way back.
+alter table task_retros add column note text;
 create index task_retros_issue_fixture on task_retros (issue);
 `,
 	}}
