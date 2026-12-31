@@ -3,6 +3,7 @@ package eval
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,7 +29,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+// seededTemplate is a database that holds the seed, written once for the package: each test that
+// reads the seed clones it (storetest.OpenFilled) instead of writing the seed itself.
+var seededTemplate = storetest.Filled{Key: "going/eval seed", Fill: func(ctx context.Context, database *store.Store) error {
+	seed, err := LoadSeed(Files)
+	if err != nil {
+		return err
+	}
+	written, err := WriteSeed(ctx, database, seed)
+	if err == nil && !written {
+		err = errors.New("WriteSeed wrote nothing on an empty database")
+	}
+	return err
+}}
+
+func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m, seededTemplate)) }
 
 // If this test fails because it is brittle, delete it.
 func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
@@ -37,11 +52,7 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	database := storetest.Open(t)
-	written, err := WriteSeed(ctx, database, seed)
-	if err != nil || !written {
-		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
-	}
+	database := storetest.OpenFilled(t, seededTemplate)
 
 	for _, want := range seed.Issues {
 		var title, status, route, claimedBy string
@@ -373,15 +384,11 @@ func readerOf(seed *Seed, key string) string {
 }
 
 func TestASeededClaimNamesItsHolderByTitle(t *testing.T) {
-	ctx := context.Background()
 	seed, err := LoadSeed(Files)
 	if err != nil {
 		t.Fatal(err)
 	}
-	database := storetest.Open(t)
-	if written, err := WriteSeed(ctx, database, seed); err != nil || !written {
-		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
-	}
+	database := storetest.OpenFilled(t, seededTemplate)
 	server := seededServer(t, database)
 	titles := rosterTitles(seed)
 	claims := 0
@@ -424,10 +431,7 @@ func TestTheSeedPlacesEachSessionInTheProjectsItActedIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	database := storetest.Open(t)
-	if written, err := WriteSeed(ctx, database, seed); err != nil || !written {
-		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
-	}
+	database := storetest.OpenFilled(t, seededTemplate)
 	var filled int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from session_projects_filled`).Scan(&filled); err != nil {
 		t.Fatal(err)
@@ -496,10 +500,7 @@ func TestEachPersonOfTheSeedSeesEverySessionThatActedInTheirProjects(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	database := storetest.Open(t)
-	if written, err := WriteSeed(ctx, database, seed); err != nil || !written {
-		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
-	}
+	database := storetest.OpenFilled(t, seededTemplate)
 	placed, err := pgx.CollectRows(must(database.Pool.Query(ctx, `select session_id, project_key from session_projects`)),
 		pgx.RowToStructByPos[struct{ Session, Project string }])
 	if err != nil {
@@ -585,15 +586,11 @@ func actsIn(seed *Seed, session, project string) bool {
 }
 
 func TestTheSeededServerServesThePicturesAndTheLargeFileFromTheirRows(t *testing.T) {
-	ctx := context.Background()
 	seed, err := LoadSeed(Files)
 	if err != nil {
 		t.Fatal(err)
 	}
-	database := storetest.Open(t)
-	if written, err := WriteSeed(ctx, database, seed); err != nil || !written {
-		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
-	}
+	database := storetest.OpenFilled(t, seededTemplate)
 	server := seededServer(t, database)
 	files := 0
 	for _, artifact := range seed.Artifacts {
@@ -626,7 +623,6 @@ func TestTheSeededServerServesThePicturesAndTheLargeFileFromTheirRows(t *testing
 }
 
 func TestAPrivateProjectOfTheSeedIsReadByItsPeopleAndNoOther(t *testing.T) {
-	ctx := context.Background()
 	seed, err := LoadSeed(Files)
 	if err != nil {
 		t.Fatal(err)
@@ -636,10 +632,7 @@ func TestAPrivateProjectOfTheSeedIsReadByItsPeopleAndNoOther(t *testing.T) {
 		t.Fatal("the seed holds no private project")
 	}
 	private := seed.Projects[at]
-	database := storetest.Open(t)
-	if written, err := WriteSeed(ctx, database, seed); err != nil || !written {
-		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
-	}
+	database := storetest.OpenFilled(t, seededTemplate)
 	server := seededServer(t, database)
 	count := func(route, field, person string) (int, int) {
 		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+route+"?project="+private.Key+"&limit=5", nil)
