@@ -122,7 +122,7 @@ func (m *Manager) listedGrant(appID, installation string, request mintRequest) (
 	defer m.mu.Unlock()
 	listing := m.listings[appID]
 	granted, listed := listing.granted[installation]
-	return granted, listed && !listing.stale && now.Sub(listing.at) < listedGrantFresh
+	return granted, listed && listing.staleAt.IsZero() && now.Sub(listing.at) < listedGrantFresh
 }
 
 func (m *Manager) dropListedGrant(appID, installation string) {

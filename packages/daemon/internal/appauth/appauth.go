@@ -178,7 +178,6 @@ type pendingIdentity struct {
 
 type heldListing struct {
 	at      time.Time
-	stale   bool
 	staleAt time.Time
 	granted map[string]map[string]string
 }
@@ -538,7 +537,7 @@ func (m *Manager) forgetInstallation(role AppRole, owner string) {
 func (m *Manager) staleListing(role AppRole, at time.Time) {
 	app, _ := m.app(m.entryRole(role))
 	if listing, listed := m.listings[app.AppID]; listed {
-		listing.stale, listing.staleAt = true, at
+		listing.staleAt = at
 		m.listings[app.AppID] = listing
 	}
 }
@@ -553,7 +552,7 @@ func (m *Manager) keptOwners(role AppRole) ([]string, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	listing, listed := m.listings[app.AppID]
-	if !listed || listing.stale || now.Sub(listing.at) >= installationListKept {
+	if !listed || !listing.staleAt.IsZero() || now.Sub(listing.at) >= installationListKept {
 		return nil, false
 	}
 	return slices.Sorted(maps.Keys(m.installations[role])), true
@@ -691,8 +690,8 @@ func (m *Manager) hold(role AppRole, found map[string]string, listing *heldListi
 	m.mu.Lock()
 	app, _ := m.app(role)
 	if listing != nil {
-		if current := m.listings[app.AppID]; current.stale && listing.at.Before(current.staleAt) {
-			listing.stale, listing.staleAt = true, current.staleAt
+		if current := m.listings[app.AppID]; listing.at.Before(current.staleAt) {
+			listing.staleAt = current.staleAt
 		}
 		m.listings[app.AppID] = *listing
 	}
