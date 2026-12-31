@@ -584,6 +584,9 @@ The four share one module, which pins their dependency versions, and one image; 
   A route that declares none, such as a reply, a delivery or a follower, is not held to this rule.
   The handler asks for itself whether its caller reads the row (`requireCallerReads`), before any rule about what the row holds, because the gates let some callers past a row they may not read.
 
+- Dispatch judges the answer and the reason of a check's `pass_stands` on every result, for every reader, and takes the roles, the results and the commit that it names from the results the reader is shown.
+  So a yes can come with no result named.
+
 - A token that names a private project reaches it only when the person it acts for sees the project: Dispatch judges each write by what that person sees.
   Two tokens write for the project they name, whoever their entry's person is: the project's Legion daemon's own token and a CI run's results token (`WritesByItsListAlone`, `internal/dispatch/access/credential.go`).
   The daemon is still held to its person's sight where a write goes by the id of an ask, a comment, a message, a result or a document, and where it creates an issue other than its project's outage issue.

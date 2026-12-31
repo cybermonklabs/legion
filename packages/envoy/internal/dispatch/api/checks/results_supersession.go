@@ -169,6 +169,9 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, id string, annota
 	if err != nil {
 		return displaymodel.CheckResult{}, fmt.Errorf("read the earlier check result: %w", err)
 	}
+	if !core.IssueKeySeen(ctx)(earlier.IssueKey) {
+		return displaymodel.CheckResult{}, invalidSupersessionPair()
+	}
 	if callerProject != "" {
 		project, private, err := core.IssueProject(ctx, q, earlier.IssueKey)
 		if err != nil {

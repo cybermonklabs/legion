@@ -265,7 +265,7 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 		blockers = needsChange.Added
 	}
 	if len(blockers) > 0 {
-		if read.parentProvided {
+		if read.parentNamed {
 			return atCall(parentWaitPathAtCall()), nil
 		}
 		if err := assertBlockersLeaveNoWaitPath(ctx, q, nil, key, blockers); err != nil {

@@ -44,6 +44,7 @@ go_test(
         "document_socket_heartbeat_test.go",
         "handler_errors_test.go",
         "hidden_issue_reads_test.go",
+        "hidden_results_test.go",
         "iap_socket_test.go",
         "identity_cache_test.go",
         "lists_of_hidden_projects_test.go",

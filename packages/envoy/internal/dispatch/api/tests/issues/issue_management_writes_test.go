@@ -481,15 +481,17 @@ func TestWithProvenSessionsAnArchitectsMoveHoldsItsTreeUntilItCommits(t *testing
 	apitest.RequireTaken(t, "the publication of the new architect", second, http.StatusOK)
 }
 
-// TestWithProvenSessionsARefusedParentChangeNamesNoParentTheCallerCannotSee (R38): a Legion child
-// in a project whose proven sessions are on has its parent in a private project. A broker token
-// naming only the child's project reads the child without its parent and cannot read the parent;
-// its parent clear on either PATCH route is refused 403 STATUS_WRITE_NOT_PERMITTED with an answer
-// that does not hold the parent's key, and the child keeps its parent.
-func TestWithProvenSessionsARefusedParentChangeNamesNoParentTheCallerCannotSee(t *testing.T) {
+// TestWithProvenSessionsAClearKeepsTheParentItsCallerCannotSee (R38): a Legion child in a project whose
+// proven sessions are on has its parent in a private project. A broker token naming only the child's
+// project reads the child without its parent and cannot read the parent. Its parent clear on either PATCH
+// route answers what the clear of a Legion issue with no parent answers, does not hold the parent's key,
+// and leaves the child its parent. The clear of a parent that the caller sees is refused 403
+// STATUS_WRITE_NOT_PERMITTED.
+func TestWithProvenSessionsAClearKeepsTheParentItsCallerCannotSee(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, apitest.PrivateTestProject, "Private parent", nil)
+	seen := rig.Issue(t, apitest.BrokerTestProject, "Public parent", nil)
 	rig.MakePrivate(t)
 	apitest.RequireTaken(t, "require proven sessions", rig.AsPerson(t, http.MethodPut,
 		"/api/v1/projects/"+apitest.BrokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
@@ -499,17 +501,24 @@ func TestWithProvenSessionsARefusedParentChangeNamesNoParentTheCallerCannotSee(t
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			child := rig.Issue(t, apitest.BrokerTestProject, "Legion child "+version, map[string]any{"parent": parent, "labels": []string{"legion"}})
+			root := rig.Issue(t, apitest.BrokerTestProject, "Legion root "+version, map[string]any{"labels": []string{"legion"}})
 			read := rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+child, nil)
 			apitest.RequireTaken(t, "the scoped caller reads the child", read, http.StatusOK)
 			if got := apitest.DecodeBody[model.Issue](t, read); got.Parent != nil {
 				t.Fatalf("the scoped caller reads %s's parent %s", child, *got.Parent)
 			}
-			response := rig.Send(t, apitest.ScopedToken, http.MethodPatch, "/api/"+version+"/issues/"+child, map[string]any{"parent": nil})
-			apitest.RequireRefused(t, response, http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED")
-			if strings.Contains(response.Body.String(), parent) {
-				t.Errorf("the refusal names the private parent %s: %s", parent, response.Body)
+			clear := func(key string) *httptest.ResponseRecorder {
+				return rig.Send(t, apitest.ScopedToken, http.MethodPatch, "/api/"+version+"/issues/"+key, map[string]any{"parent": nil})
+			}
+			response, ofRoot := clear(child), clear(root)
+			if response.Code != http.StatusOK || ofRoot.Code != http.StatusOK || strings.Contains(response.Body.String(), parent) {
+				t.Errorf("the clear of the child's parent: %d %s, want 200 with no word of %s, as an issue with no parent answers: %d %s",
+					response.Code, response.Body, parent, ofRoot.Code, ofRoot.Body)
 			}
 			(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, model.IssueStatusTriage, parent)
+			below := rig.Issue(t, apitest.BrokerTestProject, "Legion child of a public issue "+version, map[string]any{"parent": seen, "labels": []string{"legion"}})
+			apitest.RequireRefused(t, clear(below), http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED")
+			(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, below, model.IssueStatusTriage, seen)
 		})
 	}
 }

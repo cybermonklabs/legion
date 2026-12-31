@@ -34,8 +34,9 @@ var RoutePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		"with 409 ISSUE_CLOSED, even with rank, components or external_links. Reopen it before setting or "+
 		"clearing its date. PATCH /api/v2/issues/{key} returns 400 STATUS_CHANGE_INPUT for due_date with a "+
 		"status-change option that is true. parent can name an issue in another project. A missing or hidden "+
-		"private parent returns 400 PARENT_INPUT. A parent that would create an ancestor cycle or exceed the "+
-		"parent-depth limit returns 409 PARENT_INPUT. A parent in another project does not pass down its "+
+		"private parent returns 400 PARENT_INPUT. parent null keeps a parent that the caller does not see and "+
+		"is answered as for an issue with no parent; the other fields are judged with the parent that stays. A "+
+		"parent that would create an ancestor cycle or exceed the parent-depth limit returns 409 PARENT_INPUT. A parent in another project does not pass down its "+
 		"repository, components or legion label. Dispatch trims title and measures it in UTF-16 units. The P0 "+
 		"check compares the issue’s resolved priority before and after the write. After the write, the issue "+
 		"uses its own priority or, if it has none, the new parent’s resolved priority. Descendants that "+

@@ -756,7 +756,7 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 		return nil, err
 	}
 	for i := range checks {
-		if err := reader.answer(ctx, &checks[i]); err != nil {
+		if _, err := reader.answer(ctx, &checks[i]); err != nil {
 			return nil, err
 		}
 	}

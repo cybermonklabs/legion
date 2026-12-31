@@ -115,6 +115,10 @@ func (s *Server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if err := core.WithholdUnseenSupersession(r.Context(), s.Deps.Store.Pool, &result); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("read the result that %s supersedes: %w", id, err))
+		return
+	}
 	result.Retracted = &retraction
 	core.WriteJSON(w, http.StatusOK, result)
 }

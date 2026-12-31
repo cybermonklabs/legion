@@ -340,6 +340,7 @@ go_library(
         "results_rows.go",
         "results_settled_check.go",
         "results_supersession.go",
+        "results_visibility.go",
         "reviews.go",
         "reviews_mine.go",
         "rewrite_define.go",
