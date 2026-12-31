@@ -22,7 +22,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -135,7 +136,7 @@ func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
 	seedSearchItemsParent(t, database)
 	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
 	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return api.SearchItemsWorkerForTest(database, wake, clock.Real())
+		return search.SearchItemsWorkerForTest(database, wake, clock.Real())
 	})
 	apitest.RestAfter(t, run, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
 
@@ -174,7 +175,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 	searchItemsCommit(t, database, "seed an ask, and a document with no document_search row", seed)
 	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
 	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return api.SearchItemsWorkerForTest(database, wake, clock.Real())
+		return search.SearchItemsWorkerForTest(database, wake, clock.Real())
 	})
 	apitest.RestAfter(t, run, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
 	const where = `where kind = $1 and id = $2`
@@ -226,7 +227,7 @@ func TestOnePassOfTheWorkerWritesEveryLargeFile(t *testing.T) {
 	if read, err := database.ExtractFileTexts(ctx, nil, store.FileTextLane{}); err != nil || len(read.Texts) != files {
 		t.Fatalf("the extractor read the text of %d files (%v), want %d", len(read.Texts), err, files)
 	}
-	if next := api.SearchItemsWorkerForTest(database, nil, clock.Real()).Pass(ctx); !next.IsZero() {
+	if next := search.SearchItemsWorkerForTest(database, nil, clock.Real()).Pass(ctx); !next.IsZero() {
 		t.Errorf("after its pass the worker asks to run again at %v, want a rest", next)
 	}
 	if queued, held := apitest.CountRows(t, database, `select count(*) from search_items_queue`),
@@ -248,7 +249,7 @@ func TestAWorkerThatFindsItsQueueEmptyStartsTheNextFilesAtOne(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
-	worker := api.SearchItemsWorkerForTest(database, nil, clock.Real())
+	worker := search.SearchItemsWorkerForTest(database, nil, clock.Real())
 	pass := func(what string) {
 		t.Helper()
 		if next := worker.Pass(ctx); !next.IsZero() {
@@ -301,7 +302,7 @@ func TestAnIdleWorkerSendsNoStatement(t *testing.T) {
 	counted := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, map[string]string{"lock_timeout": "2s"})}
 	fake := clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC))
 	wake := make(chan struct{}, 1)
-	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop { return api.SearchItemsWorkerForTest(counted, wake, fake) })
+	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop { return search.SearchItemsWorkerForTest(counted, wake, fake) })
 	run.Next(t, "the worker's wait before its boot pass")
 	if rest := run.Next(t, "the worker's wait after its boot pass"); rest.OK || rest.Passes != 1 {
 		t.Fatalf("after its boot pass found the queue empty the worker waits %+v, want a rest after one pass", rest)
@@ -348,7 +349,7 @@ func TestAWorkerPassDrainsRowsOneFullBatchCannotWrite(t *testing.T) {
 	seedSearchItemsTheLimitEnds(t, database, 1, strings.Split("slow"+strings.Repeat(",slow", rows-1), ",")...)
 	wake := make(chan struct{}, 1)
 	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return api.SearchItemsWorkerForTest(database, wake, clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)))
+		return search.SearchItemsWorkerForTest(database, wake, clocktest.New(time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)))
 	})
 	run.Next(t, "the worker's wait before its boot pass")
 	if rest := run.Next(t, "the worker's wait after its boot pass"); rest.OK || rest.Passes != 1 {
@@ -408,8 +409,8 @@ func TestAWorkerPassMovesARowItCannotWriteBehindTheOthers(t *testing.T) {
 		t.Fatalf("a batch of the row that cannot be written answered %v, want that the limit ended it alone", err)
 	}
 	requireQueued("the batch", "first", "second", "slow")
-	if drain := api.DrainSearchItemsQueueForTest(ctx, worker); drain != api.SearchItemsDrainedForTest {
-		t.Errorf("the pass ended %d, want it drained (%d)", drain, api.SearchItemsDrainedForTest)
+	if drain := search.DrainSearchItemsQueueForTest(ctx, worker); drain != search.SearchItemsDrainedForTest {
+		t.Errorf("the pass ended %d, want it drained (%d)", drain, search.SearchItemsDrainedForTest)
 	}
 	requireQueued("the pass", "slow")
 	if !slices.Equal(leaseAtMove, []bool{true, true}) {
@@ -449,7 +450,7 @@ type steppedSearchWorker struct {
 func startSteppedSearchWorker(t *testing.T, database *store.Store) *steppedSearchWorker {
 	t.Helper()
 	w := &steppedSearchWorker{fake: clocktest.New(time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)), wake: make(chan struct{}, 1)}
-	w.run = apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop { return api.SearchItemsWorkerForTest(database, w.wake, w.fake) })
+	w.run = apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop { return search.SearchItemsWorkerForTest(database, w.wake, w.fake) })
 	w.run.Next(t, "the worker's wait before its boot pass")
 	w.wait = w.run.Next(t, "the worker's wait after its boot pass")
 	return w

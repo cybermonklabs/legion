@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -47,7 +48,7 @@ func TestAGoingRunsWritesWakeItsReaders(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	run := apitest.StartCommandBarRun(t, handler, "alice")
-	readers := api.NewGoingRunEventSignal()
+	readers := going.NewGoingRunEventSignal()
 	notices := apitest.NewNoticeHub(database)
 	notices.Hub.Handle(goingrun.EventsChannel, readers.Notify)
 	notices.Hub.Handle(goingrun.RunsChannel, readers.NotifyRunChanged)
@@ -67,7 +68,7 @@ func TestAGoingRunsWritesWakeItsReaders(t *testing.T) {
 			return err
 		}},
 		{"the run's end", everyRun, func() error {
-			return goingrun.Stop(t.Context(), database.Pool, run, "alice", api.GoingStoppedByPersonForTest)
+			return goingrun.Stop(t.Context(), database.Pool, run, "alice", going.GoingStoppedByPersonForTest)
 		}},
 	} {
 		settle()

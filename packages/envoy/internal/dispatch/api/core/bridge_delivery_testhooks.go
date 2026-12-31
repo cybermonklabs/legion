@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -262,3 +264,18 @@ func UnfetchableCounterReadForTest(c *unfetchableCounter, ctx context.Context, p
 	counted, err := c.count(ctx, pool)
 	return counted.read, err
 }
+
+// What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const DeliverySweepBatchForTest = deliverySweepBatch
+
+func SweepCutoffAtForTest(v *SweepCutoff) time.Time { return v.At }
+
+func SweepCutoffClockOfForTest(v SweepCutoff) clock.Clock { return v.Clock }
+
+type SweepCutoffForTest = SweepCutoff
+
+var SweepCutoffFromForTest = SweepCutoffFrom
+
+type SweepCutoffKeyForTest = SweepCutoffKey
