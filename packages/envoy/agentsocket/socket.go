@@ -14,11 +14,13 @@ import (
 	"time"
 )
 
-// Options selects the socket, harness policy and the maximum time for one call.
+// Options selects the socket, harness policy, the maximum time for one call and the User-Agent of
+// each request; an empty UserAgent leaves Go's default.
 type Options struct {
-	Path    string
-	Kind    string
-	Timeout time.Duration
+	Path      string
+	Kind      string
+	Timeout   time.Duration
+	UserAgent string
 }
 
 // Client binds one command or tool server to the first valid owner it observes. A call whose

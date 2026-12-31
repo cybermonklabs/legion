@@ -356,3 +356,45 @@ func TestASocketSessionThatIsNotAUUIDIsAnInvalidSocketSession(t *testing.T) {
 		}
 	})
 }
+
+// c-requests part (3): each request to the socket carries the caller's User-Agent, on each route;
+// a client given none, such as the tool server's, keeps Go's default.
+func TestEverySocketRequestCarriesTheUserAgent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, agent, want string }{
+		{"a client given one", "envoy/9.9.9 (topic follow)", "envoy/9.9.9 (topic follow)"},
+		{"a client given none", "", "Go-http-client/1.1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fixture := agentsockettest.New(t)
+			fixture.Script(http.MethodGet, "/session", agentsockettest.Session(agentsessiontest.SessionA, ""))
+			fixture.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[]}`})
+			for _, route := range agentsockettest.LocalWrites {
+				fixture.Script(http.MethodPost, route, agentsockettest.Answer{Body: `{}`})
+			}
+			c := agentsocket.New(agentsocket.Options{Path: fixture.Path, UserAgent: tc.agent})
+			if _, err := c.Session(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Inbox(t.Context(), 5); err != nil {
+				t.Fatal(err)
+			}
+			for _, route := range agentsockettest.LocalWrites {
+				if err := localWrite(t, c, route); err != nil {
+					t.Fatalf("%s: %v", route, err)
+				}
+			}
+			requests := fixture.Requests()
+			want := []string{"/session", "/session", "/inbox", "/session", "/subscribe", "/session", "/unsubscribe", "/session", "/role"}
+			if got := paths(requests); !slices.Equal(got, want) {
+				t.Fatalf("requests %q; want %q", got, want)
+			}
+			for _, r := range requests {
+				if got := r.Header.Get("User-Agent"); got != tc.want {
+					t.Errorf("%s %s User-Agent %q; want %q", r.Method, r.Path, got, tc.want)
+				}
+			}
+		})
+	}
+}

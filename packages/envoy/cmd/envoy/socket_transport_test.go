@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"regexp"
 	"testing"
 
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
@@ -57,6 +58,49 @@ func TestCommandSocketSessionThatIsNotAUUID(t *testing.T) {
 			}
 			if got := len(r.SocketRequests("/subscribe")) + len(r.Requests("/v1/messages/send")); got != 1 {
 				t.Errorf("%d writes; want one", got)
+			}
+		})
+	}
+}
+
+var commandAgent = regexp.MustCompile(`^envoy/[^ ()]+ \((.+)\)$`)
+
+// c-requests part (3): each request of the command to the socket names the program, its version
+// and the command path, on each of the five socket routes, as the command's listener requests do.
+func TestCommandSocketRequestsNameTheCommand(t *testing.T) {
+	for path, args := range map[string][]string{
+		"topic follow":   {"topic", "follow", topic, "--json"},
+		"topic unfollow": {"topic", "unfollow", topic, "--json"},
+		"role claim":     {"role", "claim", "example-lead", "--json"},
+		"inbox view":     {"inbox", "view", "--json"},
+		"topic list":     {"topic", "list", "--json"},
+		"session send":   {"session", "send", sessionB, "--message-file", "-", "--json"},
+	} {
+		t.Run(path, func(t *testing.T) {
+			r := socketRig(t, envoyopstest.SocketSession(sessionA, ""))
+			for _, route := range []string{"/unsubscribe", "/role"} {
+				r.Socket.Script(http.MethodPost, route, agentsockettest.Answer{Body: `{"removed":[],"kept":[],"role":"example-lead","warnings":[]}`})
+			}
+			r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Body: `{"messages":[]}`})
+			if c := rigEnvoy(t, r, "omp", "hello", args...); c.exit != 0 {
+				t.Fatalf("exit %d, stderr %q", c.exit, c.stderr)
+			}
+			requests := r.Socket.Requests()
+			if len(requests) == 0 {
+				t.Fatal("no socket request; this case cannot show the socket's User-Agent")
+			}
+			agents := map[string]bool{}
+			for _, request := range requests {
+				agent := request.Header.Get("User-Agent")
+				if m := commandAgent.FindStringSubmatch(agent); m == nil || m[1] != path {
+					t.Errorf("socket %s %s User-Agent %q; want envoy/VERSION (%s)", request.Method, request.Path, agent, path)
+				}
+				agents[agent] = true
+			}
+			for _, request := range r.Listener.Requests() {
+				if agent := request.Header.Get("User-Agent"); !agents[agent] || len(agents) != 1 {
+					t.Errorf("listener %s %s User-Agent %q; want the socket's one User-Agent %v", request.Method, request.Path, agent, agents)
+				}
 			}
 		})
 	}
