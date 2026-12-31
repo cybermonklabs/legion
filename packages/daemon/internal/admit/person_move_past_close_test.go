@@ -181,7 +181,7 @@ func TestAPassOfAdmissionRecordsAPersonsMovePastAChecksClose(t *testing.T) {
 	seedChildAwaitingItsClose(t, pool, true)
 
 	runPass(t, pool, quiet(t, 1), func(ctx context.Context, tx pgx.Tx, admission *Admission) error {
-		_, err := admission.Recover(ctx, tx, []intake.DispatchIssue{listedMove("testing", 2, false, "smoke")}, 0, intake.DispatchConsumerPosition{Idle: true})
+		_, err := admission.Recover(ctx, tx, []intake.DispatchIssue{listedMove("testing", 2, false, "smoke")}, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true})
 		return err
 	})
 

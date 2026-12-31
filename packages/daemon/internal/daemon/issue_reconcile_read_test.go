@@ -110,7 +110,7 @@ func (r *issueReconcileRig) deliverOnStream(t *testing.T, event intake.DispatchI
 
 func (r *issueReconcileRig) giveUpRecord(t *testing.T, id int64) record.IntakeFailure {
 	t.Helper()
-	rows, err := store.ReadOnly(t.Context(), r.w.pool, "read the recorded give-up", r.w.records.IntakeRecords)
+	rows, err := store.ReadOnly(t.Context(), r.w.pool, "read the recorded give-up", record.NewStore().IntakeRecords)
 	if err != nil {
 		t.Fatalf("read give-up %d: %v", id, err)
 	}

@@ -352,7 +352,7 @@ func TestAPassInsideAFactLosesNothing(t *testing.T) {
 			}
 			listed := shown
 			listed.Status = stored.Status
-			_, err = admission.Recover(ctx, tx, []intake.DispatchIssue{listed}, 0, intake.DispatchConsumerPosition{Idle: true})
+			_, err = admission.Recover(ctx, tx, []intake.DispatchIssue{listed}, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true})
 			return err
 		}
 	}
