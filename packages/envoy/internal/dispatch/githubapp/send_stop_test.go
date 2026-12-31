@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"sync"
@@ -108,8 +109,14 @@ func TestAMintItsSendStopCutKeepsTheRepositorysInstallation(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"permissions":{"contents":"read","metadata":"read","pull_requests":"read"}}`)
 		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
 			if mints.Add(1) == 1 {
+				// Read the body first: the server sees the client go (and ends r's context) only
+				// once a request's body is read.
+				_, _ = io.Copy(io.Discard, r.Body)
 				minting <- struct{}{}
-				<-r.Context().Done()
+				select {
+				case <-r.Context().Done():
+				case <-t.Context().Done():
+				}
 				return
 			}
 			w.WriteHeader(http.StatusCreated)

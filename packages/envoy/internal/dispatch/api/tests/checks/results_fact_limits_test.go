@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -279,36 +280,51 @@ func TestTwoResultsReadsOfOneMissingFactSendOneRequest(t *testing.T) {
 	}
 }
 
-// A writer's results read the facts share refuses asks GitHub nothing about its commit's pull
-// requests and answers the result unknown, and leaves no claim or failed mark on the commit: the
-// merge gate and the close, which read the same process's marks, would take a failed mark as a
-// failed read for five minutes. Once the share frees sends, the next read asks GitHub at once.
+// A writer's results read whose time limit ends its read of a commit's pull requests in flight
+// answers the result unknown and leaves no claim or failed mark on the commit: the merge gate and
+// the close, which read the same process's marks, would take a failed mark as a failed read for
+// five minutes. The next read asks GitHub at once. Not parallel: it shortens the process's time
+// limit.
 func TestARefusedResultsReadLeavesNoFailedMarkOnItsCommit(t *testing.T) {
-	t.Parallel()
+	defer func(stop time.Duration) { delivery.ResultsFactStop = stop }(delivery.ResultsFactStop)
+	delivery.ResultsFactStop = 2 * time.Second
 	rig := newDiscoveryRig(t, apitest.FixtureAppPEM(t), "FLMARK")
 	rig.Upload(t, parityBeforeMergeCheck)
 	rig.Record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-	pool := rig.stack.rig.Database.Pool
-	if _, err := pool.Exec(context.Background(), `
-		insert into github_send_allowances (name, sends)
-		select $1, array(select clock_timestamp() - interval '1 minute' from generate_series(1, $2::int))`,
-		delivery.ResultsFactShare, delivery.ResultsFactSendsPerHour); err != nil {
-		t.Fatalf("spend the facts share: %v", err)
-	}
 	key := pullsKey(parityRepo, unheadedCommit)
-	read, made := rig.Read(t, discoveryWriter, "the read the spent share refuses")
-	wantAsked(t, made, key, 0)
+	held := make(chan struct{}, 1)
+	var holding sync.Once
+	rig.github.Holds(func(_ http.ResponseWriter, r *http.Request, at string) bool {
+		hold := false
+		if at == key {
+			holding.Do(func() { hold = true })
+		}
+		if !hold {
+			return false
+		}
+		held <- struct{}{}
+		select {
+		case <-r.Context().Done():
+		case <-t.Context().Done():
+		}
+		return true
+	})
+	read, made := rig.Read(t, discoveryWriter, "the read whose time limit ends its read of the commit's pull requests")
+	select {
+	case <-held:
+	default:
+		t.Fatalf("the read never asked GitHub for %s, so its time limit could not have ended that read (all it asked: %v)", key, made)
+	}
+	wantAsked(t, made, key, 1)
 	if got := standsText(apitest.ResultRead(t, read, "k1", rig.ids[passAtUnheaded]).CommitStands); !strings.HasPrefix(got, model.CommitUnknown) {
-		t.Errorf("with the share spent, %s stands %q, want unknown", passAtUnheaded, got)
+		t.Errorf("with its read ended by the time limit, %s stands %q, want unknown", passAtUnheaded, got)
 	}
-	if held := api.ServerCommitPullsForTest(rig.served).Held(parityRepo, unheadedCommit, rig.clock.Now()); held != delivery.CommitPullUnheld {
-		t.Fatalf("the refused read left the commit's pull requests %s, want unheld, so the next reader asks GitHub at once", held)
+	if hold := api.ServerCommitPullsForTest(rig.served).Held(parityRepo, unheadedCommit, rig.clock.Now()); hold != delivery.CommitPullUnheld {
+		t.Fatalf("the read its time limit ended left the commit's pull requests %s, want unheld, so the next reader asks GitHub at once", hold)
 	}
-	if _, err := pool.Exec(context.Background(), `delete from github_send_allowances where name = $1`, delivery.ResultsFactShare); err != nil {
-		t.Fatal(err)
-	}
+	delivery.ResultsFactStop = 40 * time.Second
 	rig.github.Answer(key, discoveryAnswered(parityOpenPull(61, unheadedCommit, rig.issue)))
-	read, made = rig.Read(t, discoveryWriter, "the read once the share frees sends")
+	read, made = rig.Read(t, discoveryWriter, "the read after the time limit")
 	wantAsked(t, made, key, 1)
 	rig.wantStands(t, read, "k1", passAtUnheaded, fmt.Sprintf("%s pull request 61 at %.7s", model.CommitAtBasis, unheadedCommit))
 }
