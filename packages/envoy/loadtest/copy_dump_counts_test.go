@@ -530,21 +530,17 @@ func TestACopyOfADumpThatDoesNotHoldWritesNothing(t *testing.T) {
 	}
 }
 
-// TestACopyRefusesADumpWithPackedVersions packs three versions of a dump that holds. The copy refuses
-// them before its first step, since its multiply would break them hours later.
-func TestACopyRefusesADumpWithPackedVersions(t *testing.T) {
+// TestACopyTakesADumpWithPackedVersions packs three versions of a dump that holds. The counts report
+// them and do not refuse the dump, and the copy begins.
+func TestACopyTakesADumpWithPackedVersions(t *testing.T) {
 	t.Parallel()
 	database := openDumpBase(t)
-	if counts := countTestDump(t, database); !counts.Holds {
-		t.Fatalf("the dump is refused for %v before a version is packed", counts.refused())
-	}
 	packDumpVersions(t, database, dumpText)
-	if refused := countTestDump(t, database).refused(); !slices.Equal(refused, []string{"packed_versions"}) {
-		t.Errorf("the dump is refused for %v, want packed_versions alone", refused)
+	if counts := countTestDump(t, database); !counts.Holds || *counts.VersionPass.Packed != 3 {
+		t.Errorf("the dump is refused for %v with %d packed versions, want no refusal and 3", counts.refused(), *counts.VersionPass.Packed)
 	}
-	_, err := startDumpCopy(t, database, "none", stopDumpCopy)
-	if err == nil || !strings.Contains(err.Error(), "document versions that are stored packed: 3: this program cannot multiply packed versions") {
-		t.Errorf("the copy answered %v, want a refusal for its three packed versions", err)
+	if _, err := startDumpCopy(t, database, "none", stopDumpCopy); !errors.Is(err, errCopyStopped) {
+		t.Errorf("the copy answered %v, want it stopped after one step", err)
 	}
 }
 
