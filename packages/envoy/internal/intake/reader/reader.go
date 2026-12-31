@@ -25,10 +25,11 @@ const (
 	oldCI            = 7 * 24 * time.Hour
 )
 
-// Lane configures a queue and its limit on deliveries in hand.
+// Lane configures a queue, its in-hand limit and an optional smaller handler limit.
 type Lane struct {
-	Queue  queue.Queue
-	InHand int
+	Queue       queue.Queue
+	InHand      int
+	MaxHandlers int
 }
 
 // Config supplies the open routes, their signing secrets, and the listener's queues and observations.
@@ -94,7 +95,12 @@ type pendingTake struct {
 }
 
 func (r *Reader) readLane(ctx context.Context, lane delivery.Lane, config Lane) {
-	retries := newRetryState(max(1, config.InHand))
+	inHand := max(1, config.InHand)
+	retries := newRetryState(inHand)
+	var handlers chan struct{}
+	if config.MaxHandlers > 0 && config.MaxHandlers < inHand {
+		handlers = make(chan struct{}, config.MaxHandlers)
+	}
 	finished := make(chan struct{})
 	results := make(chan takeResult)
 	pending := make(map[uint64]pendingTake)
@@ -158,12 +164,13 @@ func (r *Reader) readLane(ctx context.Context, lane delivery.Lane, config Lane) 
 				}
 			}
 			for _, item := range result.batch {
-				admit := active < retries.limit() && ctx.Err() == nil
+				currentLimit := retries.limit()
+				admit := active < currentLimit && ctx.Err() == nil
 				active++
 				go func() {
 					defer func() { finished <- struct{}{} }()
 					if admit {
-						r.handle(ctx, lane, retries, item, result.began)
+						r.handle(ctx, lane, retries, item, result.began, handlers, currentLimit == 1)
 					} else if ctx.Err() != nil {
 						r.giveBack(ctx, lane, item, 0)
 					} else {
@@ -175,7 +182,7 @@ func (r *Reader) readLane(ctx context.Context, lane delivery.Lane, config Lane) 
 	}
 }
 
-func (r *Reader) handle(ctx context.Context, lane delivery.Lane, retries *retryState, item queue.Taken, taken time.Time) {
+func (r *Reader) handle(ctx context.Context, lane delivery.Lane, retries *retryState, item queue.Taken, taken time.Time, handlers chan struct{}, probe bool) {
 	if ctx.Err() != nil {
 		r.giveBack(ctx, lane, item, 0)
 		return
@@ -189,25 +196,71 @@ func (r *Reader) handle(ctx context.Context, lane delivery.Lane, retries *retryS
 		}
 	}()
 	message := item.Message()
+	result := r.process(lease.ctx, lane, retries, message, handlers, probe)
+	stopped = true
+	if !lease.stop() {
+		if result.id == "" {
+			result.id = delivery.LogID(message.Attributes[delivery.AttrID])
+		}
+		r.config.Logger.Warn("intake lease lost", "lane", lane, "id", result.id)
+		return
+	}
+	if ctx.Err() != nil {
+		r.giveBack(ctx, lane, item, 0)
+		return
+	}
+	if result.handled || result.setAside {
+		if r.confirm(ctx, lane, item, result.id) && result.setAside {
+			retries.forget(result.key)
+		}
+		return
+	}
+	r.giveBack(ctx, lane, item, max(firstPause, result.pause))
+}
+
+type handlerResult struct {
+	id       string
+	key      string
+	pause    time.Duration
+	handled  bool
+	setAside bool
+}
+
+func (r *Reader) process(ctx context.Context, lane delivery.Lane, retries *retryState, message delivery.Message, handlers chan struct{}, probe bool) (result handlerResult) {
+	if handlers != nil {
+		select {
+		case handlers <- struct{}{}:
+			defer func() { <-handlers }()
+		case <-ctx.Done():
+			return result
+		}
+		// A delivery can have been leased while the lane was healthy and waited
+		// for a handler until it entered single-delivery retry mode.
+		if !probe && retries.limit() == 1 {
+			return result
+		}
+	}
+	if ctx.Err() != nil {
+		return result
+	}
 	stored, err := delivery.Read(message)
-	id, key, reason := "", "", ""
-	var decision retryDecision
-	var handled bool
+	var reason string
 	if err != nil {
 		reason = delivery.FailureUnreadable
-		id = delivery.LogID(message.Attributes[delivery.AttrID])
+		result.id = delivery.LogID(message.Attributes[delivery.AttrID])
 	} else {
 		exactID := stored.ID()
-		id = delivery.LogID(exactID)
-		key = retryKey(stored, exactID)
-		reason = r.preflight(stored, exactID, id)
-		if reason == "" && lease.ctx.Err() == nil {
-			status := r.dispatch(lease.ctx, lane, stored, id)
-			if lease.ctx.Err() == nil {
-				handled = success(status)
-				decision = retries.answered(key, status, r.config.Clock.Now(), stored.Received)
+		result.id = delivery.LogID(exactID)
+		result.key = retryKey(stored, exactID)
+		reason = r.preflight(stored, exactID, result.id)
+		if reason == "" && ctx.Err() == nil {
+			status := r.dispatch(ctx, lane, stored, result.id)
+			if ctx.Err() == nil {
+				result.handled = success(status)
+				decision := retries.answered(result.key, status, r.config.Clock.Now(), stored.Received)
+				result.pause = decision.pause
 				if decision.warn {
-					r.config.Logger.Warn("intake delivery failing for an hour", "lane", lane, "id", id)
+					r.config.Logger.Warn("intake delivery failing for an hour", "lane", lane, "id", result.id)
 					if r.config.OnHourFailed != nil {
 						r.config.OnHourFailed(lane)
 					}
@@ -225,26 +278,10 @@ func (r *Reader) handle(ctx context.Context, lane delivery.Lane, retries *retryS
 			}
 		}
 	}
-	var setAside bool
-	if reason != "" && lease.ctx.Err() == nil {
-		setAside = r.putFailed(lease.ctx, lane, message, id, reason)
+	if reason != "" && ctx.Err() == nil {
+		result.setAside = r.putFailed(ctx, lane, message, result.id, reason)
 	}
-	stopped = true
-	if !lease.stop() {
-		r.config.Logger.Warn("intake lease lost", "lane", lane, "id", id)
-		return
-	}
-	if ctx.Err() != nil {
-		r.giveBack(ctx, lane, item, 0)
-		return
-	}
-	if handled || setAside {
-		if r.confirm(ctx, lane, item, id) && setAside {
-			retries.forget(key)
-		}
-		return
-	}
-	r.giveBack(ctx, lane, item, max(firstPause, decision.pause))
+	return result
 }
 
 func retryKey(stored delivery.Stored, id string) string {

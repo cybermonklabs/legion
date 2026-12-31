@@ -28,6 +28,8 @@ const (
 	intakeInHandCI     = "ENVOY_INTAKE_IN_HAND_CI"
 	intakeInHandOther  = "ENVOY_INTAKE_IN_HAND_OTHER"
 	intakeSetAside     = "ENVOY_INTAKE_SET_ASIDE"
+	pubSubCIInHand     = 128
+	pubSubCIHandlers   = 8
 )
 
 type intakeSettings struct {
@@ -57,6 +59,9 @@ func readIntakeSettings(getenv func(string) string) (intakeSettings, error) {
 	}
 	if cfg.ci == cfg.other || cfg.ci == cfg.failed || cfg.other == cfg.failed {
 		return intakeSettings{}, fmt.Errorf("%s, %s and %s must name separate queues", intakeReadCI, intakeReadOther, intakeFailed)
+	}
+	if strings.HasPrefix(cfg.ci, "pubsub://") {
+		cfg.ciInHand = pubSubCIInHand
 	}
 	for _, entry := range []struct {
 		name  string
@@ -119,9 +124,13 @@ func (parts *listenerParts) startIntakeReader(ctx context.Context, settings inta
 	warned := met.NewCounter("envoy_intake_failed_for_an_hour_total", "Intake deliveries that failed for an hour while other deliveries in the same lane passed")
 	warned.Declare([2]string{"lane", string(delivery.LaneCI)})
 	warned.Declare([2]string{"lane", string(delivery.LaneOther)})
+	ciLane := reader.Lane{Queue: ci, InHand: settings.ciInHand}
+	if strings.HasPrefix(settings.ci, "pubsub://") {
+		ciLane.MaxHandlers = pubSubCIHandlers
+	}
 	work := reader.New(reader.Config{
 		Handler: routes, GitHubSecret: githubSecret, SlackSecret: slackSecret,
-		CI: reader.Lane{Queue: ci, InHand: settings.ciInHand}, Other: reader.Lane{Queue: other, InHand: settings.otherInHand},
+		CI: ciLane, Other: reader.Lane{Queue: other, InHand: settings.otherInHand},
 		Failed: failed, SetAside: settings.setAside, Logger: log,
 		OnHourFailed: func(lane delivery.Lane) { warned.Inc([2]string{"lane", string(lane)}) },
 		Backlog:      backlog.ForQueues(os.Stdout, backlog.Listener, settings.ci, settings.other),

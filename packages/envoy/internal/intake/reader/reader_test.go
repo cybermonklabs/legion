@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -778,6 +779,70 @@ func TestReaderMakesParallelTakesWithinLaneCapacity(t *testing.T) {
 	if len(requests) != 0 {
 		t.Fatalf("extra receives exceeded the lane's in-hand limit: %d", len(requests))
 	}
+}
+
+type heldConfirmation struct {
+	*testTaken
+	started chan<- struct{}
+}
+
+func (item heldConfirmation) Confirm(ctx context.Context) error {
+	item.started <- struct{}{}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestReaderReleasesHandlerCapacityBeforeConfirmation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		entered := make(chan struct{}, 2)
+		confirming := make(chan struct{}, 2)
+		finish := make(chan struct{})
+		batch := make([]queue.Taken, 0, 2)
+		for i := range 2 {
+			item := &testTaken{
+				message: testMessage(strconv.Itoa(i), "check_run", time.Now()),
+				settled: make(chan settlement, 1),
+			}
+			batch = append(batch, heldConfirmation{testTaken: item, started: confirming})
+		}
+		var taken atomic.Bool
+		work := &testQueue{take: func(ctx context.Context, most int) ([]queue.Taken, error) {
+			if !taken.Swap(true) {
+				return batch[:min(most, len(batch))], nil
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			New(Config{
+				CI: Lane{Queue: work, InHand: 2, MaxHandlers: 1},
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					entered <- struct{}{}
+					select {
+					case <-finish:
+						w.WriteHeader(http.StatusOK)
+					case <-req.Context().Done():
+					}
+				}),
+			}).Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+		synctest.Wait()
+		if got := len(entered); got != 1 {
+			t.Fatalf("entered %d handlers while the first was blocked, want 1", got)
+		}
+		close(finish)
+		synctest.Wait()
+		if got := len(confirming); got != 2 {
+			t.Fatalf("%d deliveries reached provider confirmation while the first confirmation was held, want 2", got)
+		}
+	})
 }
 
 func TestReaderBusyLaneTakesOneUntilAnEventPasses(t *testing.T) {
