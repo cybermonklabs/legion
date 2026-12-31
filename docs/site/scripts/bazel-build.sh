@@ -14,7 +14,7 @@ keep() {
       fi
     done
     for path in "${shots[@]}"; do
-      if [[ ! -d $path || -z $(find "$path" -type f -name '*.png' -print -quit) ]]; then
+      if [[ ! -d $path || -z $(find "$path" -type f -name '*.png' -size +0c -print -quit) ]]; then
         printf 'bazel-build.sh: no screenshot in %s\n' "$path" >&2
         status=1
       fi

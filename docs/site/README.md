@@ -33,7 +33,7 @@ bazel test --config=ci --nozip_undeclared_test_outputs \
 Bazel supplies Node.js, Chromium, Bun and a fresh PostgreSQL server.
 Under the directory printed by `bazel info --config=ci bazel-testlogs`, look in
 `docs/site/build/test.outputs/docs/site/` for `dist/`, `public/media/` and `media/.work/time-elements/`.
-Each run of `//docs/site:build`, with or without the setting, fails if the build leaves out `dist/` or `media/.work/time-elements/`, or leaves no PNG screenshot in `public/media/dispatch/` or in `public/media/legion/`.
+Each run of `//docs/site:build`, with or without the setting, fails if the build leaves out `dist/` or `media/.work/time-elements/`, or leaves no nonempty PNG screenshot in `public/media/dispatch/` or in `public/media/legion/`.
 
 Run `bazel test //docs/site:typecheck` to check the site's types.
 Run `bun run lint` in this directory to check formatting and lint rules.

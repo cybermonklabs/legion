@@ -117,7 +117,7 @@ def listed_failures(module):
         labels = ast.literal_eval(nodes[-1].value)
     except (TypeError, ValueError):
         labels = None
-    if not (isinstance(labels, (set, dict)) and all(isinstance(label, str) for label in labels)):
+    if not (labels == {} or (isinstance(labels, set) and all(isinstance(label, str) for label in labels))):
         sys.exit(f'KNOWN_FAILURES in {SELECTOR} must be a set of label strings: the selector reads it without '
                  'running the file.')
     return set(labels)
@@ -133,21 +133,22 @@ def selector_module(commit):
 
 
 def quarantined(base, head):
-    """KNOWN_FAILURES of the tested merge when the change edits that list alone, else nothing."""
+    """KNOWN_FAILURES of the tested merge when the change only adds to that list, else nothing."""
     if git('diff', '--name-only', '--no-renames', '-z', base, head, '--') != SELECTOR + '\0':
         return set()
     old, new = selector_module(base), selector_module(head)
     if old is None or new is None:
         return set()
-    nodes = known_failure_nodes(new)
+    nodes = known_failure_nodes(old) + known_failure_nodes(new)
     values = [node.value for node in nodes]
-    for node in known_failure_nodes(old) + nodes:
+    for node in nodes:
         node.value = ast.Constant(None)
     if ast.dump(old) != ast.dump(new):
         return set()
     for node, value in zip(nodes, values):
         node.value = value
-    return listed_failures(new)
+    listed = listed_failures(new)
+    return listed if listed_failures(old) <= listed else set()
 
 
 def build_service():
@@ -267,6 +268,9 @@ def owners(base, head):
 
 def related_targets(changed, definitions, script_tests):
     targets = {}
+    if unnamed := script_tests - RELATED_TESTS['scripts']:
+        sys.exit(f'RELATED_TESTS does not name the scripts checks {sorted(unnamed)}: name them, so that the selector '
+                 'guards them.')
     if script_tests:
         targets['scripts'] = script_tests
     if changed & FENCE_INPUTS:
