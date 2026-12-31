@@ -24,6 +24,17 @@ def selection(groups):
 
 
 class RoutingTest(unittest.TestCase):
+    def test_client_and_envoy_vets_run_separately_when_api_and_pi_legion_change(self):
+        client = '//packages/envoy-client:bun_test_nats_wss'
+        plugin = '//packages/pi-legion:bun_test_controller_p0_t36'
+        vets = ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']
+        self.assert_parts(client=[client], vets=vets, other=['//packages/daemon:go_vet_darwin', API, plugin])
+        self.assert_parts(client=[client], vets=[], other=[API, plugin])
+        packages = {label[2:].partition(':')[0] for label in (client, API, plugin)}
+        for missing in packages:
+            self.assertEqual([], ROUTER['plan'](packages - {missing}))
+        self.assertEqual(['tools', 'other'], ROUTER['plan'](packages | {'', 'scripts'}))
+
     def test_programs_shares_api_when_load_and_store_run_together(self):
         load = '//packages/envoy/loadtest:cluster_test'
         store = '//packages/envoy/internal/dispatch/store:store_test'
@@ -336,6 +347,29 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(ROUTER['plan'](packages | {'packages/envoy/cmd/dispatch'}), ['programs', 'api', 'other'])
         self.assertEqual(ROUTER['plan'](packages | {'packages/envoy-client'}), ['tools', 'other'])
 
+    def test_web_with_both_plugins_client_and_root_checks(self):
+        self.assert_parts(layout=LAYOUT, web=[WEB],
+                          plugins=['//packages/claude-envoy:unit', '//packages/envoy-client:unit',
+                                   '//packages/pi-envoy:unit'],
+                          other=['//:guard', '//scripts:unit'])
+        packages = {'', 'scripts', 'packages/dispatch', 'packages/claude-envoy', 'packages/pi-envoy',
+                    'packages/envoy-client'}
+        for missing in packages - {'packages/dispatch'}:
+            with self.subTest(missing=missing):
+                self.assertEqual(ROUTER['plan'](packages - {missing}), ['layout', 'web', 'other'])
+
+    def test_daemon_and_envoy_vets_run_apart_from_the_daemon_tests(self):
+        self.assert_parts(vets=['//packages/daemon:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+                          other=['//packages/daemon/internal/daemon:unit', '//packages/envoy:unit'])
+        packages = {'packages/daemon', 'packages/daemon/internal/daemon', 'packages/envoy'}
+        for missing in packages:
+            with self.subTest(missing=missing):
+                self.assertEqual(ROUTER['plan'](packages - {missing}), [])
+        self.assertEqual(ROUTER['plan'](packages | {'', 'packages/envoy/infra/gcp'}), ['tools', 'other'])
+        self.assertEqual(ROUTER['plan'](packages | {'packages/envoy-client'}), [])
+        self.assertEqual(ROUTER['divide'](['//packages/daemon:go_vet_darwin'], ['programs', 'vets', 'other']),
+                         {'programs': [], 'vets': [], 'other': ['//packages/daemon:go_vet_darwin']})
+
     def test_web_only(self):
         self.assert_parts(layout=LAYOUT, other=[WEB])
         self.assert_parts(layout=LAYOUT, other=['//packages/dispatch/e2e:test', WEB])
@@ -535,7 +569,7 @@ class PackagePartsCommandTest(unittest.TestCase):
     def take_parts(self, groups):
         selected = ''.join(label + '\n' for label in selection(groups))
         for name, labels in groups.items():
-            folder = self.results / f'bazel-bep-part-2-{name}'
+            folder = self.results / f'ci-report-part-2-{name}'
             self.selected.write_text(selected)
             self.command('take', LEGION_PACKAGE_PART=name, BEP_DIR=str(folder))
             self.assertEqual(self.selected.read_text().splitlines(), labels)
@@ -597,19 +631,19 @@ class PackagePartsCommandTest(unittest.TestCase):
         groups = {'controls': controls, 'other': rest}
         self.selection = ''.join(label + '\n' for label in selection(groups))
         self.take_parts(groups)
-        self.assertEqual(self.command('check').splitlines(), ['bazel-bep-part-2-controls', 'bazel-bep-part-2-other'])
+        self.assertEqual(self.command('check').splitlines(), ['ci-report-part-2-controls', 'ci-report-part-2-other'])
 
     def test_check_recovers_exact_nonempty_lists(self):
         self.take_parts(self.groups)
         folders = self.command('check').splitlines()
-        expected = {f'bazel-bep-part-2-{name}': labels for name, labels in self.groups.items() if labels}
+        expected = {f'ci-report-part-2-{name}': labels for name, labels in self.groups.items() if labels}
         self.assertCountEqual(folders, expected.keys())
         for folder in folders:
             self.assertEqual((self.root / f'{folder}.txt').read_text().splitlines(), expected[folder])
 
     def test_wrong_stale_or_duplicate_manifest(self):
         self.take_parts(self.groups)
-        path = self.results / 'bazel-bep-part-2-web/part.json'
+        path = self.results / 'ci-report-part-2-web/part.json'
         valid = json.loads(path.read_text())
         for change in [{'labels': []}, {'labels': [WRITER]}, {'labels': [WEB, WEB]}, {'part': 'writer'},
                        {'head': self.base}, {'base': self.merge}, {'run': '122'}, {'attempt': '1'}]:
@@ -623,7 +657,7 @@ class PackagePartsCommandTest(unittest.TestCase):
 
     def test_missing_or_extra_artifact_even_for_empty_part(self):
         self.take_parts(self.groups)
-        empty = self.results / 'bazel-bep-part-2-other'
+        empty = self.results / 'ci-report-part-2-other'
         shutil.copytree(empty, self.results / 'duplicate')
         self.command('check', fails=True)
         shutil.rmtree(self.results / 'duplicate')
@@ -633,7 +667,7 @@ class PackagePartsCommandTest(unittest.TestCase):
         self.command('check', fails=True)
 
     def test_cannot_narrow_the_plan(self):
-        folder = self.results / 'bazel-bep-part-2-other'
+        folder = self.results / 'ci-report-part-2-other'
         self.env['LEGION_PACKAGE_PARTS'] = '["other"]'
         self.command('take', fails=True, LEGION_PACKAGE_PART='other', BEP_DIR=str(folder))
         self.assertEqual(self.selected.read_text(), self.selection)

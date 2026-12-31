@@ -45,7 +45,10 @@ var (
 )
 
 var (
-	PrivateSwitchUnavailable = both("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict, "A switch of a project to private is not available in this release.")
+	PrivateSwitchUnavailable = both("PRIVATE_SWITCH_UNAVAILABLE", http.StatusConflict, "This Dispatch does not let the project be made private: DISPATCH_PRIVATE_SWITCH does not name it.")
+	// PrivateListBehind follows a switch that stands, so it is no 5xx: a client repeats a keyed write
+	// after one of those, and that repeat would read as done.
+	PrivateListBehind = both("PRIVATE_LIST_BEHIND", http.StatusConflict, "The project is private, but Envoy's list of private projects does not hold it yet. Dispatch goes on adding it. Send the switch to private again, under a new Idempotency-Key if it was keyed, to learn whether the list holds it.")
 
 	RestrictedMemberUnavailable = both("RESTRICTED_MEMBER_UNAVAILABLE", http.StatusConflict, "Making a person a restricted member is not available in this release.")
 )

@@ -459,6 +459,7 @@ var rebuildFields = map[string]string{
 	"pauseOwedProcess":      "kept with pauseOwed: whether the end that armed it stopped a running process; the end decided again for the same pause after a refused write still reports a process the earlier decision stopped",
 	"cutShortEnd":           built + ": a daemon start holds no failed end of a start it cut short; the rebuilt machine reads the claim as the store holds it",
 	"stopRow":               "kept: the outbox row a stop's own decision read (Deps.StopRow), which ended() of that decision writes into the claim's stop mark and clears",
+	"endAsk":                "kept: the request the decision acts on, which ended() of that decision records as the claim's end cause; the decision's close drops it",
 }
 
 func fieldValue(v reflect.Value, i int) any {

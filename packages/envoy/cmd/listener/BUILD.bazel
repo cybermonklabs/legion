@@ -36,6 +36,7 @@ _DISPATCH_STORE = [
     "TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey",
     "TestAParentSubscriptionRespectsTheChildsProject",
     "TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange",
+    "TestARealKeylessListenerExpiryMakesTheKeyedOutboxKeepTheEventAgain",
     "TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder",
     "TestASessionReceivesAReasonOnlyWithAccessToTheIssueItWasGivenOn",
     "TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder",
@@ -48,6 +49,8 @@ _DISPATCH_STORE = [
     "TestKeptRoleForwardsExposeOnlyTheReadersMentionKey",
     "TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff",
     "TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed",
+    "TestTheActualDispatchQueueAndKeyedListenerShareADirectSendSequence",
+    "TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences",
     "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote",
 ]
 
@@ -59,6 +62,7 @@ _DISPATCH_ROLE_ROUTE = [
 # keep
 _FANOUT_SIZE = [
     "TestAKeptRoleMarkedSendIsHeldToItsWidestFinishedBody",
+    "TestAResolvedHandOffPastTheFinishedBodyIsRefusedOnlyWhileThatLimitIsOn",
     "TestARoleSendPastTheBoundOnlyWithItsStampIsRefusedOnlyWhileThatLimitIsOn",
     "TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimitIsOn",
     "TestAStampedHandOffOfASendPastTheBoundIsRefused",
@@ -85,6 +89,37 @@ _FANOUT_VISIBILITY = [
     "TestTheExpiryWalkOwesNoForgedStoredFrame",
     "TestTheRelayLoopRefusesForgedStoredFrames",
     "TestTheRelayTakesNoRoleFromAnAgentSubjectsEnvelope",
+]
+
+# keep
+_KEPT_COPY_CHAINS = [
+    "TestAMessageNearTheSizeLimitArrivesPastOtherCopies",
+    "TestEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs",
+    "TestTheLastOfManyMessagesUnderOneKeyArrivesInOneDrain",
+]
+
+# keep
+_FORGOTTEN_KEPT_COPY_CHAINS = ["TestEachMessageUnderOneKeyArrivesOnceAfterItsRecordsAreForgotten"]
+
+# keep
+_KEYED_KEPT_COPY_CHAINS = ["TestEachMessageUnderOneKeyArrivesOnceWithAMessageIDKey"]
+
+# keep
+_KEYED_FORGOTTEN_KEPT_COPY_CHAINS = ["TestEachMessageUnderOneKeyArrivesOnceWithAMessageIDKeyAfterItsRecordsAreForgotten"]
+
+# keep
+_ROLE_PASS_LIFETIME = [
+    "TestAFailedEarlierReconnectHookDoesNotKeepTheListenerFromHandOvers",
+    "TestAFailedEarlierReconnectHookLetsNoHandOverInOverAnOpenHub",
+    "TestAFinalAnswerAfterAnUnansweredConfirmationIsLogged",
+    "TestAHandOverOverAnOpenHubStoresNothingAndAGuardedHubTakesThemAgain",
+    "TestAHandOverQueuedOnAnOpenHubIsNotServedAfterTheGuardedRecovery",
+    "TestAReconnectClearsTheSubscriptionGaugeUntilTheHandOversOwnHookRuns",
+    "TestAStopDuringAReconnectLeavesNoSubscriptionForHandOvers",
+    "TestAStopAnswersAHandOverThatItsSubscriptionAlreadyHolds",
+    "TestAStopWaitsForAHandOverSubscriptionWhoseInstallationHasNotReturned",
+    "TestAStoppedHandOverSubscriptionIsNotRestoredByARecoveryThatStillRuns",
+    "TestAnUnconfirmedHandOverSubscriptionClearsItsGaugeUntilTheRetryAnswers",
 ]
 
 # keep
@@ -142,6 +177,8 @@ go_library(
         "delivery.go",
         "delivery_identity.go",
         "delivery_outcomes.go",
+        "dispatch_endpoint_duties.go",
+        "dispatch_endpoints.go",
         "durable.go",
         "edge_forwarded.go",
         "edge_frame_rules.go",
@@ -211,12 +248,14 @@ go_library(
         "registration_refusals.go",
         "relay_answered.go",
         "relay_ci_copy.go",
+        "relay_lifecycle.go",
         "relay_log.go",
         "relay_moves.go",
         "relay_receipt.go",
         "relay_socket.go",
         "relay_socket_caller.go",
         "relay_socket_notice.go",
+        "relay_socket_observation.go",
         "relay_socket_queue.go",
         "relay_too_large.go",
         "repository_warning_cache.go",
@@ -225,6 +264,7 @@ go_library(
         "role_handover.go",
         "role_holder.go",
         "role_keep.go",
+        "role_keep_forward.go",
         "role_keep_lanes.go",
         "role_keep_sweep.go",
         "role_lane.go",
@@ -233,6 +273,7 @@ go_library(
         "role_pass_send.go",
         "role_takeover.go",
         "send_role.go",
+        "send_target.go",
         "sender_limit.go",
         "sender_stamp.go",
         "session_consumer_delete.go",
@@ -244,11 +285,13 @@ go_library(
         "session_relay.go",
         "session_rewrites.go",
         "session_successors.go",
+        "sessions_select.go",
         "shutdown_wait.go",
         "source_rule.go",
         "start_rule.go",
         "starting_gate.go",
         "stored_copy.go",
+        "stored_entries.go",
         "taken_subjects.go",
         "task_subagent_send.go",
         "unplaceable_delivery.go",
@@ -296,11 +339,13 @@ go_library(
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/topology",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/listenfd",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/pace",
@@ -665,6 +710,41 @@ _OBSERVATION_DEFS = {
     ],
 }
 
+_RELAY_FIXTURE_DEFS = [
+    ("main.brokerTokenGiveUpBuild", "none"),
+    ("main.relaySocketCheckWaitBuild", "none"),
+    ("main.relaySocketPongFloorBuild", "2h0m0s"),
+    ("main.relaySocketCloseGraceBuild", "2h0m0s"),
+    ("main.relaySocketFlushWaitBuild", "2h0m0s"),
+    ("main.relayReceiptWaitBuild", "2h0m0s"),
+    ("main.relaySocketWriteWaitBuild", "2h0m0s"),
+    ("main.storeRequestWaitBuild", "2h0m0s"),
+    ("main.sendRequestBudgetBuild", "2h0m0s"),
+    ("main.sessionAckWaitBuild", "2h0m0s"),
+]
+
+_LISTENER_DEFS["relay_fixture"] = _PROMPT_DEFS + _RELAY_FIXTURE_DEFS
+
+_OBSERVATION_DEFS["observation_relay_check"] = [
+    ("main.relaySocketCheckBuild", "1s"),
+    ("main.relayLifecycleBuild", "controlled"),
+] + _RELAY_FIXTURE_DEFS
+
+# keep
+listener_variant(
+    name = "listener_test_relay_fixture",
+    program = ":listener_test_plain",
+    x_defs = dict(_LISTENER_DEFS["relay_fixture"]),
+)
+
+# keep
+listener_variant(
+    name = "listener_test_observation_relay_check",
+    gotags = ["envoy_observation_test"],
+    program = ":listener_observation_base",
+    x_defs = dict(_OBSERVATION_DEFS["observation_relay_check"]),
+)
+
 # keep
 listener_variant(
     name = "listener_test_event_lines",
@@ -810,10 +890,12 @@ _LISTENER_TEST_DATA = _LISTENER_FIXTURES + [
     ":listener_test_observation_fast_health",
     ":listener_test_observation_paced_moves",
     ":listener_test_observation_paced_pulls",
+    ":listener_test_observation_relay_check",
     ":listener_test_observation_role_keep",
     ":listener_test_plain",
     ":listener_test_prompt",
     ":listener_test_queue_gaps",
+    ":listener_test_relay_fixture",
     ":listener_test_short_budget",
     ":listener_test_short_grant",
     ":listener_test_silent_cut",
@@ -903,6 +985,11 @@ go_test(
         "delivery_unplaceable_test.go",
         "deployed_dispatch_compatibility_test.go",
         "deregistration_lines_test.go",
+        "dispatch_endpoints_hooks_test.go",
+        "dispatch_endpoints_mode_test.go",
+        "dispatch_endpoints_resolve_test.go",
+        "dispatch_endpoints_standby_test.go",
+        "dispatch_endpoints_test.go",
         "dispatch_frames_test.go",
         "dispatch_kept_role_test.go",
         "dispatch_kept_second_mention_test.go",
@@ -1056,9 +1143,12 @@ go_test(
         "issuer_health_test.go",
         "jetstream_twins_test.go",
         "keep_copy_unread_test.go",
+        "kept_private_role_live_test.go",
         "kept_reports_test.go",
         "kept_role_unsent_test.go",
         "key_taken_header_test.go",
+        "known_absent_rule_hooks_test.go",
+        "known_absent_rule_test.go",
         "known_session_handoff_test.go",
         "known_session_hook_test.go",
         "known_session_test.go",
@@ -1114,6 +1204,9 @@ go_test(
         "merge_state_rename_test.go",
         "merge_state_start_test.go",
         "merge_state_test.go",
+        "message_id_paths_test.go",
+        "message_id_readers_test.go",
+        "message_id_size_test.go",
         "message_ttl_test.go",
         "metrics_scrape_test.go",
         "missing_bucket_writes_test.go",
@@ -1181,6 +1274,7 @@ go_test(
         "private_list_age_clocks_test.go",
         "private_list_age_test.go",
         "private_list_outage_test.go",
+        "private_projects_server_written_test.go",
         "private_projects_test.go",
         "private_record_durable_test.go",
         "private_records_hooks_test.go",
@@ -1198,6 +1292,7 @@ go_test(
         "production_terms_test.go",
         "profile_server_test.go",
         "project_agent_subject_test.go",
+        "project_swap_test.go",
         "prompt_reconnect_test.go",
         "proxy_port_test.go",
         "publish_in_process_reconnect_test.go",
@@ -1262,6 +1357,7 @@ go_test(
         "relay_answered_test.go",
         "relay_detach_wait_test.go",
         "relay_frame_header_test.go",
+        "relay_lifecycle_test.go",
         "relay_log_live_test.go",
         "relay_log_test.go",
         "relay_log_volume_gate_test.go",
@@ -1281,8 +1377,12 @@ go_test(
         "relay_socket_caller_test.go",
         "relay_socket_fixture_test.go",
         "relay_socket_fragments_test.go",
+        "relay_socket_live_control_test.go",
+        "relay_socket_live_driver_fixture_test.go",
+        "relay_socket_live_driver_test.go",
         "relay_socket_live_test.go",
         "relay_socket_notice_test.go",
+        "relay_socket_observation_test.go",
         "relay_socket_reconnect_test.go",
         "relay_socket_scope_test.go",
         "relay_socket_test.go",
@@ -1302,10 +1402,12 @@ go_test(
         "report_subject_test.go",
         "restart_test.go",
         "resubscribe_failed_step_test.go",
+        "retained_identity_test.go",
         "retention_binary_test.go",
         "retention_session_test.go",
         "rig_helpers_test.go",
         "role_acts_read_the_record_test.go",
+        "role_claim_access_test.go",
         "role_claim_copy_behind_test.go",
         "role_claim_handback_test.go",
         "role_claim_pod_test.go",
@@ -1341,6 +1443,7 @@ go_test(
         "role_handover_pending_test.go",
         "role_holder_stale_episode_test.go",
         "role_holder_unread_test.go",
+        "role_identity_output_test.go",
         "role_keep_claim_test.go",
         "role_keep_end_confirm_test.go",
         "role_keep_for_test.go",
@@ -1366,6 +1469,10 @@ go_test(
         "role_keep_test.go",
         "role_keep_unaccounted_counter_test.go",
         "role_keep_unaccounted_test.go",
+        "role_kept_refused_test.go",
+        "role_kept_repeat_test.go",
+        "role_kept_unread_test.go",
+        "role_kept_withheld_test.go",
         "role_kv_reach_test.go",
         "role_lane_read_bound_test.go",
         "role_lane_test.go",
@@ -1375,7 +1482,10 @@ go_test(
         "role_late_forward_window_test.go",
         "role_live_holder_handoff_test.go",
         "role_pass_dispatch_test.go",
+        "role_pass_install_test.go",
+        "role_pass_lifetime_test.go",
         "role_pass_mail_test.go",
+        "role_pass_repeat_test.go",
         "role_pass_rig_test.go",
         "role_pass_start_test.go",
         "role_pass_test.go",
@@ -1459,6 +1569,7 @@ go_test(
         "session_ids_query_test.go",
         "session_members_hooks_test.go",
         "session_members_test.go",
+        "session_pages_test.go",
         "session_presence_rig_test.go",
         "session_presence_test.go",
         "session_read_fault_test.go",
@@ -1529,6 +1640,7 @@ go_test(
         "stopped_owner_wake_test.go",
         "stored_copy_answer_test.go",
         "stored_copy_edges_test.go",
+        "stored_entries_test.go",
         "stored_frame_door_expiry_test.go",
         "stored_frame_door_test.go",
         "stream_read_lost_test.go",
@@ -1549,6 +1661,7 @@ go_test(
         "unclaimed_role_keep_test.go",
         "unplaceable_delivery_acceptance_test.go",
         "unplaceable_delivery_wait_test.go",
+        "unplaceable_private_item_test.go",
         "unread_record_handoff_test.go",
         "unreadable_subject_test.go",
         "unsubscribe_filter_loss_test.go",
@@ -1565,7 +1678,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1648,6 +1761,7 @@ go_test(
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/metrics/metricstest",
+        "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/ratelimit",
@@ -1663,6 +1777,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerconn",
@@ -1737,6 +1852,16 @@ _NATSLIVE_BINARIES = json.encode({
             "path": "$(rlocationpath :listener_test_%s)" % name,
         }
         for name, defs in _NATSLIVE_DEFS.items()
+    ] + [
+        {
+            "flags": [
+                "-tags",
+                "envoy_observation_test",
+                "-ldflags",
+                " ".join(["-X %s=%s" % (key, value) for key, value in _OBSERVATION_DEFS["observation_relay_check"]]),
+            ],
+            "path": "$(rlocationpath :listener_test_observation_relay_check)",
+        },
     ],
 })
 
@@ -1749,7 +1874,7 @@ go_tagged_test(
         anchored(_NATSLIVE_PROJECT_LOSS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
-    data = [":listener_test_" + name for name in _NATSLIVE_DEFS],
+    data = [":listener_test_" + name for name in _NATSLIVE_DEFS] + [":listener_test_observation_relay_check"],
     deadline = 120,
     env = {"ENVOY_TEST_BINARIES": _NATSLIVE_BINARIES},
     services = ["postgres"],
@@ -2064,6 +2189,81 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "listener_kept_copy_chains_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_KEPT_COPY_CHAINS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_forgotten_kept_copy_chains_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_FORGOTTEN_KEPT_COPY_CHAINS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_keyed_kept_copy_chains_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_KEYED_KEPT_COPY_CHAINS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_keyed_forgotten_kept_copy_chains_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_role_pass_lifetime_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_ROLE_PASS_LIFETIME),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "listener_missing_store_line_test",
     size = "small",
     timeout = "short",
@@ -2308,6 +2508,7 @@ _FANOUT_CONTROLS = [
     ("no_role_forward_measure", "TestRoleForwardFinishedBodyIncludesTheStoredFields", "stored role forward past finished-body limit:"),
     ("no_handoff_measure", "TestAStampedHandOffIsHeldToTheFinishedBodyAReaderReceivesOnlyWhileThatLimitIsOn", "want it refused as too large with nothing stored"),
     ("no_send_handoff_measure", "TestAStampedHandOffOfASendPastTheBoundIsRefused/send_to_a_stopped_agent", "finished-body refusal: status"),
+    ("no_resolve_handoff_measure", "TestAResolvedHandOffPastTheFinishedBodyIsRefusedOnlyWhileThatLimitIsOn/limit_true", "a hand-off past the finished body, limit on"),
     ("no_role_handoff_measure", "TestAStampedHandOffOfASendPastTheBoundIsRefused/role_marked_send_to_a_finished_role", "finished-body refusal: status"),
     ("no_kept_send_measure", "TestAKeptRoleMarkedSendIsHeldToItsWidestFinishedBody", "kept for its next holder: status 202, want 413"),
     ("no_kept_widths", "TestKeptForwardAdmissionReservesItsWidestFields", "kept-forward admission: status"),
@@ -2319,6 +2520,7 @@ _FANOUT_CONTROLS = [
     ("no_slack_absent_hold", "TestSlackWaitsForASyncedListWhileThePrivateProjectsBucketIsMissingOrUnsynced", "Slack over a missing bucket:"),
     ("slack_hold_live_only", "TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes/unread_list", "Slack to ses_slack_record with the unread_list: its delivery is judged"),
     ("slack_hold_token_only", "TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes/unread_list", "Slack to ses_slack_tokenless with the unread_list: its delivery is judged"),
+    ("no_handoff_slack_hold", "TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes/unread_list", "Slack to a Legion daemon with the unread_list: its hand-off is judged"),
     ("slack_wake_held", "TestAFollowedWakeForSlackNeedsNoPrivateList/absent_bucket", "Slack wake with the absent_bucket: the handler sent"),
     ("unknown_origin_as_known", "TestAPreUpgradeExpiryRecordWaitsForASyncedPrivateList", "pre-upgrade record with no synced list:"),
     ("no_topic_comparison", "TestRoleForwardUsesTheStoredClaim/other_role", "forwarded to ses_holder 1 times, want 0"),
@@ -2330,6 +2532,7 @@ _FANOUT_CONTROLS = [
     ("no_scan_comparison", "TestATakeoverOrHandoverPassTakesNoRoleFromAnAgentSubjectsEnvelope/takeover", "want neither"),
     ("no_handover_comparison", "TestATakeoverOrHandoverPassTakesNoRoleFromAnAgentSubjectsEnvelope/handover", "want neither"),
     ("no_socket_comparison", "TestStoredFrameDoorPaths/socket/agent_names_role", "socket stored-frame door: action"),
+    ("no_handoff_comparison", "TestStoredFrameDoorPaths/hand_off/agent_names_role", "hand_off stored-frame door: action"),
     ("no_notice_original_comparison", "TestTheSocketEndsTheNoticeOfAForgedMessageThatNoCutReads", "notice-original stored-frame door: action"),
     ("no_kept_comparison", "TestStoredFrameDoorKeptReaders/agent_names_role", "kept-reader stored-frame door: step"),
     ("no_ci_copy_door", "TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject/configured_alias", "resolved=false err=<nil>, want resolved=true"),

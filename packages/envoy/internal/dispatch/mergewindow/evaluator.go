@@ -1346,7 +1346,7 @@ func installationOrder(pubs []*publication) []publicationPost {
 func (e *Evaluator) publish(pubs []*publication) {
 	for _, x := range installationOrder(pubs) {
 		p := x.publication
-		if p.stopped {
+		if e.renew(p); p.stopped {
 			continue
 		}
 		e.post(p, x.create)
@@ -1387,13 +1387,8 @@ func (e *Evaluator) patch(publications []*publication) {
 		}
 		return cmp.Or(failureFirst(a.c, b.c), cmp.Compare(a.p.order, b.p.order), strings.Compare(a.c.verdict.Head, b.c.verdict.Head))
 	})
-	renewed := map[*publication]bool{}
 	for _, x := range all {
-		if !renewed[x.p] {
-			renewed[x.p] = true
-			e.renew(x.p)
-		}
-		if !x.p.stopped {
+		if e.renew(x.p); !x.p.stopped {
 			e.post(x.p, x.c)
 		}
 	}

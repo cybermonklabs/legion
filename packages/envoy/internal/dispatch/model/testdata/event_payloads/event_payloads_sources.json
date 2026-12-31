@@ -1819,7 +1819,7 @@
           "symbol": "AskEventPayload"
         }
       ],
-      "notes": "ask.anchor_refreshed-writer.json after an edit deleted the block that held the quoted words: the anchor names no block, cleared_block_id names the one it lost, and orphaned_before says that the quote was not orphaned until then. The source path and symbol refer to source_commit.",
+      "notes": "ask.anchor_refreshed-writer.json after an edit deleted the block that held the quoted words: the anchor names no block, cleared_block_id names the one it lost, and orphaned_before says that the quote was not orphaned until then. It carries no referenced_by_count and no revision, which only a read of the ask fills. The source path and symbol refer to source_commit.",
       "source_commit": "be1e387d316"
     },
     {
@@ -6068,7 +6068,7 @@
       "event_type": "controller.feed",
       "source_path": "packages/envoy/internal/dispatch/model/posts_model.go",
       "source_symbol": "ControllerFeedEventPayload",
-      "detail": "No current production constructor was found at base. Six fixtures use ControllerFeedEventPayload, ControllerFeedWrite and ControllerFeedChange; null/empty changes are struct serialization states, not observed writes."
+      "detail": "The production writer is the SQL trigger public.events_controller_feed (store migration 20261231044551_controller_feeds), not a Go constructor. Six fixtures use ControllerFeedEventPayload, ControllerFeedWrite and ControllerFeedChange; null/empty changes are struct serialization states, not observed writes."
     },
     {
       "event_type": "role.undelivered",
