@@ -73,10 +73,11 @@ func childRuns(child dispatch.WorkflowIssueState) bool {
 	return child.Open && !record.OutOfWorkflow(child.Status)
 }
 
-// tasksRunWithoutTheArchitect reports whether an open task of the plan runs or will run without the architect:
-// one with an attempt or ready to launch, one bound to a running child, one that needs another issue's work, or
-// one that needs such a task. A task held for what nobody will do, such as the architect's own open task or an
-// approval never asked, is no work that starts the architect again.
+// tasksRunWithoutTheArchitect reports whether an open task of the plan runs or will run without the architect, or
+// starts the architect itself: one with an attempt or ready to launch, one bound to a running child, one that
+// needs another issue's work, or one that needs such a task. An architect's task starts the architect again once
+// it is ready for a new take, or launch-ready with no report. A task held for what nobody will do, such as the
+// architect's own open task or an approval never asked, is no work that starts the architect again.
 func tasksRunWithoutTheArchitect(snapshot dispatch.WorkflowSnapshot) bool {
 	tasks := make(map[string]dispatch.WorkflowTask)
 	if snapshot.Plan != nil {
@@ -92,6 +93,8 @@ func tasksRunWithoutTheArchitect(snapshot dispatch.WorkflowSnapshot) bool {
 		case slot.Child != nil:
 			runs[slot.ID] = childRuns(*slot.Child)
 		case slot.Role == string(claim.RoleArchitect):
+			attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+			runs[slot.ID] = slot.Ready || slot.LaunchReady && (!found || attempt.Report == nil)
 		case slot.Attempt != "" || slot.Ready || slot.LaunchReady || len(tasks[slot.ID].QualifiedNeeds) != 0:
 			runs[slot.ID] = true
 		default:
