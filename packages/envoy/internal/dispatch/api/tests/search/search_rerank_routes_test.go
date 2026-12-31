@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -241,6 +242,84 @@ func TestASearchHoldsNoMeaningSlotWhileItReranks(t *testing.T) {
 	}
 	if !everySlotFree() {
 		t.Error("a meaning slot is still held after the search")
+	}
+}
+
+// A reader who may not read the project a search names is answered by keywords alone, which take
+// no meaning slot. Where the project is given to it while that run reads, the search runs again,
+// by meaning, and that run takes a slot of its own. Each run gives back what it took, once, before
+// the one rerank of the page the search answers.
+func TestASearchRunAgainForAProjectGivenToItsReaderReranksOnceAndHoldsNoSlot(t *testing.T) {
+	t.Parallel()
+	const word, byMeaning = "Lanternwort", "A lantern for the harbour"
+	hook := &apitest.AfterTheViewerRead{}
+	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
+		word: apitest.QueryVector(), byMeaning: apitest.AngledVector(0.9, 2),
+	}}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Tracer: hook, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder},
+	})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	wordsFind := rig.Issue(t, apitest.PrivateTestProject, word+" orrery", nil)
+	meaningFinds := rig.Issue(t, apitest.PrivateTestProject, byMeaning, nil)
+	rig.MakePrivate(t)
+	apitest.ProcessAllPending(t, rig.Database, embedder)
+	testserver.AwaitQuietDatabase(t, rig.Database, false)
+	everySlotFree := func() bool {
+		return allPlacesFree(core.MeaningSlotsSharedForTest(new(api.ServerMeaningSearchSlotsForTest(rig.Served))), core.MeaningSearchLimitForTest)
+	}
+	var reranks atomic.Int32
+	reranking := make(chan bool, 2)
+	api.ServerDepsForTest(rig.Served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: time.Minute, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
+		reranks.Add(1)
+		reranking <- everySlotFree()
+		return reverseRerank(ctx, q, inputs)
+	})}
+	hook.Act = func() {
+		apitest.AccessWrite(t, rig.Database, "give the project to every member", func(tx pgx.Tx) error {
+			_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, model.ProjectPublic,
+				model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
+			return err
+		})
+	}
+	hook.Armed.Store(true)
+	path := "/api/v1/search?" + url.Values{"q": {word}, "project": {apitest.PrivateTestProject}}.Encode()
+	response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+	if !hook.Ran.Load() {
+		t.Fatalf("%s read nothing of what its caller sees, so nothing was given to it: %d %s", path, response.Code, response.Body.String())
+	}
+	answer := response.Body.String()
+	if response.Code != http.StatusOK || !strings.Contains(answer, wordsFind) || !strings.Contains(answer, meaningFinds) || strings.Contains(answer, `"rerank_fallback"`) {
+		t.Fatalf("%s as %s answered %d %s, want %s, which its words find, and %s, which its meaning finds, reranked", path, apitest.SnapshotReader, response.Code, answer, wordsFind, meaningFinds)
+	}
+	if got := reranks.Load(); got != 1 {
+		t.Errorf("the search called the reranker %d times, want once, for the page of its second run", got)
+	}
+	if !testwait.Receive(t, "the search's rerank", reranking) {
+		t.Error("the search held a meaning slot while it reranked")
+	}
+	if !everySlotFree() {
+		t.Error("a meaning slot is still held after the search: a run kept the slot it took")
+	}
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	records := testserver.SearchRecordsWhere(t, rig.Database, "words = $1", word)
+	if len(records) != 1 {
+		t.Fatalf("%d searches are on record, want 1", len(records))
+	}
+	var statements, reranked []string
+	for _, step := range records[0].Steps {
+		switch step.Name {
+		case core.SearchStepStatementForTest:
+			statements = append(statements, step.Outcome)
+		case core.SearchStepRerankForTest:
+			reranked = append(reranked, step.Outcome)
+		}
+	}
+	if want := []string{core.SearchOutcomeOKForTest, core.SearchOutcomeOKForTest}; !slices.Equal(statements, want) {
+		t.Errorf("the record says that its statements ended %q, want %q: one that found the project shown, and one that searched it", statements, want)
+	}
+	if want := []string{"reranked"}; !slices.Equal(reranked, want) {
+		t.Errorf("the record's rerank steps are %q, want %q", reranked, want)
 	}
 }
 
