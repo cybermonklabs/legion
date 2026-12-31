@@ -328,19 +328,21 @@ export function App() {
   }
 
   const selection = address.selection;
+  // The selection Ask starts from; null on a surface that offers no Ask.
+  const askable = surface?.ask === false ? null : selection;
   const askOpen = asking?.open ?? false;
   useEffect(() => {
-    if (!selection) return;
+    if (!askable) return;
     const shortcut = (event: KeyboardEvent) => {
       if (event.key.toLowerCase() !== "k" || event.altKey || event.shiftKey) return;
       if (!event.metaKey && !event.ctrlKey) return;
       event.preventDefault();
       // The open drawer is modal, so the shortcut, like the header button, cannot replace its request.
-      if (!askOpen) ask(selection);
+      if (!askOpen) ask(askable);
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [ask, askOpen, selection]);
+  }, [ask, askOpen, askable]);
 
   function scopeReset(scope: Scope) {
     return selection && JSON.stringify(scope) !== JSON.stringify(selection.scope)
@@ -382,11 +384,11 @@ export function App() {
             </a>
           ))}
         </nav>
-        {selection && (
+        {askable && (
           <button
             type="button"
             aria-keyshortcuts="Control+K Meta+K"
-            onClick={() => ask(selection)}
+            onClick={() => ask(askable)}
             className={`mt-4 flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium ${railSecondaryText} ${railHoverBg}`}
           >
             Ask a question
@@ -434,15 +436,17 @@ export function App() {
                       commit={(values) => update(windowKeys, values)}
                     />
                   )}
-                  <span className="xl:hidden">
-                    <Button
-                      variant="secondary-compact"
-                      aria-keyshortcuts="Control+K Meta+K"
-                      onClick={() => ask(selection)}
-                    >
-                      Ask
-                    </Button>
-                  </span>
+                  {askable && (
+                    <span className="xl:hidden">
+                      <Button
+                        variant="secondary-compact"
+                        aria-keyshortcuts="Control+K Meta+K"
+                        onClick={() => ask(askable)}
+                      >
+                        Ask
+                      </Button>
+                    </span>
+                  )}
                 </div>
               </div>
               {surface.selection !== false && (

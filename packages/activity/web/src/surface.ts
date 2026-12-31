@@ -19,5 +19,10 @@ export interface SurfaceDescriptor {
   queryParameters?: readonly SurfaceQueryParameter[];
   /** False for a surface that reads no window or scope: the header leaves out their pickers. */
   selection?: false;
+  /**
+   * False for a surface that offers no Ask, such as one served where Ask does not run: the shell
+   * leaves out its Ask buttons and its Ctrl+K shortcut.
+   */
+  ask?: false;
   Component: ComponentType<SurfaceProps>;
 }

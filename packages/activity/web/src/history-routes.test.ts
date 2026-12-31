@@ -11,3 +11,7 @@ test("the history build's routes show only the issue history page, also at /", (
   expect(resolveSurface("/history")?.label).toBe("Issue history");
   expect(resolveSurface("/timeline")).toBeUndefined();
 });
+
+test("the history page offers no Ask and reads no window or scope, as the history server runs no Ask", () => {
+  expect(surfaces.map((surface) => [surface.ask, surface.selection])).toEqual([[false, false]]);
+});

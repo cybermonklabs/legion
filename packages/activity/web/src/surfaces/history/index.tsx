@@ -231,6 +231,8 @@ const surface: SurfaceDescriptor = {
   order: 1,
   Component: IssueHistory,
   selection: false,
+  // The history server runs no Ask: its build holds this page alone.
+  ask: false,
   queryParameters: [{ name: "issue" }],
 };
 export default surface;

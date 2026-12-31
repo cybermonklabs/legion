@@ -37,7 +37,16 @@ function Probe({ selection, ask }: SurfaceProps) {
 }
 
 const probe: SurfaceDescriptor = { path: "/probe", label: "Probe", order: 1, Component: Probe };
-const views = [probe, experiment, changeEffect];
+// A surface served where Ask does not run, as the issue history page is.
+const quiet: SurfaceDescriptor = {
+  path: "/quiet",
+  label: "Quiet",
+  order: 9,
+  selection: false,
+  ask: false,
+  Component: () => <main>Quiet</main>,
+};
+const views = [probe, experiment, changeEffect, quiet];
 mock.module("./routes", () => ({
   surfaces: views,
   resolveSurface: (path: string) =>
@@ -92,6 +101,16 @@ test.each([
   expect(fireEvent.keyDown(document.body, { key: "k", ...key })).toBe(false);
   await page.findByRole("dialog", { name: "Ask Activity" });
   expect(drawerSelection()).toBe("DEMO-3 + DEMO-11");
+});
+
+// Fails if a surface that offers no Ask still shows an Ask button or opens the drawer on Ctrl+K.
+test("a surface that offers no Ask shows no Ask button, and Ctrl+K opens nothing", () => {
+  history.replaceState(null, "", "/quiet");
+  const page = renderShell();
+  expect(page.queryByRole("button", { name: /^Ask/ })).toBeNull();
+  expect(fireEvent.keyDown(document.body, { key: "k", ctrlKey: true })).toBe(true);
+  expect(page.queryByRole("dialog")).toBeNull();
+  expect(page.queryByText("All projects")).toBeNull();
 });
 
 // Fails if a plain K press opens the drawer while the person types.
