@@ -508,6 +508,57 @@ func TestAnAgentWhoseReportHasNoAnswerYetIsNotAskedForIt(t *testing.T) {
 	}
 }
 
+func (r *startAgainRig) personStops(conversation, turn string) {
+	conn := r.dials(launcherwire.StopRequest{ID: uuid.NewString(), Conversation: conversation, Turn: turn})
+	r.t.Cleanup(func() { _ = conn.Close() })
+}
+
+func (r *startAgainRig) controllerCancels(conversation, turn string) {
+	r.mu.Lock()
+	orders := r.orders
+	r.mu.Unlock()
+	go func() { _, _ = orders.CancelTurn(context.Background(), conversation, turn) }()
+}
+
+func (r *startAgainRig) isStopped(stops ...func(conversation, turn string)) {
+	r.t.Helper()
+	open := make(chan string, 1)
+	r.running.host.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+		var said agentrun.State
+		testwait.Eventually(r.t, "the launcher sees the turn", func() bool {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			said = r.said
+			return said.Turn != ""
+		})
+		for _, stop := range stops {
+			stop(said.Conversation, said.Turn)
+		}
+		open <- said.Turn
+		return turn.Hold()
+	})
+	turn := testwait.Receive(r.t, "the turn is stopped", open)
+	testwait.Eventually(r.t, "the launcher names the stopped turn as the last one", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.said == agentrun.State{Conversation: r.said.Conversation, Ended: turn}
+	})
+}
+
+func TestAnAgentWhoseTurnTheControllerCancelledIsAskedForItsReport(t *testing.T) {
+	t.Parallel()
+	r := newStartAgainRig(t)
+	r.isStopped(r.controllerCancels)
+	r.passes(time.Hour)
+	r.wantHeard(t, "an hour after the controller cancelled its turn", 1, 0)
+	r.isStopped(r.controllerCancels)
+	r.passes(time.Hour)
+	r.wantHeard(t, "an hour after the controller cancelled its next turn", 1, 1)
+	r.isStopped(r.personStops)
+	r.passes(time.Hour)
+	r.wantHeard(t, "an hour after a person stopped its third turn", 1, 1)
+}
+
 func TestNobodyHearsOfAnAgentThatCompactsAfterAPersonsStop(t *testing.T) {
 	t.Parallel()
 	r := newStartAgainRig(t)
@@ -515,27 +566,7 @@ func TestNobodyHearsOfAnAgentThatCompactsAfterAPersonsStop(t *testing.T) {
 		turn.Compaction("completed")
 		return agentruntest.Outcome{}
 	}
-	stopped := make(chan string, 1)
-	r.running.host.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
-		testwait.Eventually(t, "the launcher sees the turn", func() bool {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			return r.said.Turn != ""
-		})
-		r.mu.Lock()
-		stop := launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.said.Conversation, Turn: r.said.Turn}
-		r.mu.Unlock()
-		conn := r.dials(stop)
-		t.Cleanup(func() { _ = conn.Close() })
-		stopped <- stop.Turn
-		return turn.Hold()
-	})
-	turn := testwait.Receive(t, "a person stops the turn", stopped)
-	testwait.Eventually(t, "the launcher names the turn that the person stopped", func() bool {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return r.said == agentrun.State{Conversation: r.said.Conversation, Ended: turn}
-	})
+	r.isStopped(r.personStops)
 	r.passes(time.Hour)
 	r.wantHeard(t, "an hour after a person stopped the agent", 0, 0)
 
