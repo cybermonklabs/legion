@@ -11,6 +11,7 @@ export interface AppDialogProps
     | "children"
     | "className"
     | "onChangeCapture"
+    | "onClick"
     | "onClickCapture"
     | "onFocus"
     | "onKeyDown"
