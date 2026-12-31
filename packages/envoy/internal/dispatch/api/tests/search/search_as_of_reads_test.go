@@ -183,7 +183,7 @@ type wordsAhead struct {
 
 func (d *wordsAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, "'standing', (select") {
-		d.ahead.Add(int64(d.by))
+		d.ahead.Add(0)
 	}
 	return d.StatementCounter.TraceQueryStart(ctx, conn, data)
 }
