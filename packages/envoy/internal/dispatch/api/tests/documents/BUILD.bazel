@@ -121,6 +121,7 @@ go_test(
         "document_socket_test.go",
         "document_window_tick_test.go",
         "edit_load_before_lock_test.go",
+        "edit_needs_token_v2_test.go",
         "edit_read_back_test.go",
         "edit_refusals_both_versions_test.go",
         "edit_schema_install_test.go",
