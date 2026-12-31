@@ -616,8 +616,8 @@ func TestAPageOfAnswersTakesAFixedNumberOfTransactions(t *testing.T) {
 		if rig.applyWithReceipts(); rig.left() != 50 || rig.count(owedUnclaimed) != 50 {
 			t.Errorf("%d receipts are not answered and %d have no claim, want the 50 that the intake held", rig.left(), rig.count(owedUnclaimed))
 		}
-		if place := rig.count(`select after_raw from ci_loss_recovery`); place != 50 {
-			t.Errorf("the stored place is after receipt %d, want 50, before the first that is left", place)
+		if place := rig.count(`select after_raw from ci_loss_recovery where after_guid = ''`); place != 51 {
+			t.Errorf("the stored place is before receipt %d, want 51, the first that is left", place)
 		}
 		if rig.passAt(mins(34), time.Minute); rig.count(owedUnclaimed) != 0 {
 			t.Errorf("after the next pass %d receipts are owed, want none\n%s", rig.count(owedUnclaimed), rig.logs)

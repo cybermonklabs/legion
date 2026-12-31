@@ -1560,7 +1560,8 @@ func TestTheReceiptsOfAskedHeadsComeOneHeadAfterTheOther(t *testing.T) {
 		{"a full REST limit", askedPosition{}, 10, gitHubLimits{rest: true}, []int64{6}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			page, err := step.askedReceiptPage(t.Context(), []string{repo, repo}, []string{sha("a"), sha("b")}, awaitedStream, 1, 8, c.after, c.limit, c.full)
+			page, err := step.askedReceiptPage(t.Context(), []lossHead{{repo, sha("a")}, {repo, sha("b")}},
+				[]lossCursor{{epoch: awaitedStream, first: 1, last: 8}}, c.after, c.limit, c.full)
 			if err != nil {
 				t.Fatal(err)
 			}

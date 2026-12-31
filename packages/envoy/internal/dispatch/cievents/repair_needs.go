@@ -15,6 +15,7 @@ import (
 const (
 	longestWait     = 6 * time.Hour
 	maxListingPages = 30
+	silentRun       = 9
 )
 
 const uncoveredReceipt = `exists (select 1 from ci_receipt_uncovered c where
@@ -99,14 +100,16 @@ func (s *RepairStep) dueNeeds(ctx context.Context, cutoff, answersThrough, now t
 func choose(due []owed) []owed {
 	earliest := map[lanerepair.Object]owed{}
 	for _, n := range due {
-		if held, ok := earliest[n.key()]; !ok || n.due.Before(held.due) || n.due.Equal(held.due) && n.need < held.need {
+		held, ok := earliest[n.key()]
+		sooner := n.due.Before(held.due) || n.due.Equal(held.due) && n.need < held.need
+		if !ok || silentLast(n, held) < 0 || silentLast(n, held) == 0 && sooner {
 			earliest[n.key()] = n
 		}
 	}
 	quiet := map[string]owed{}
 	var chosen []owed
 	for _, n := range earliest {
-		if n.need != 9 {
+		if n.need != silentRun {
 			chosen = append(chosen, n)
 			continue
 		}
@@ -120,6 +123,8 @@ func choose(due []owed) []owed {
 	}
 	slices.SortFunc(chosen, func(a, b owed) int {
 		switch {
+		case silentLast(a, b) != 0:
+			return silentLast(a, b)
 		case a.neverRead != b.neverRead:
 			if a.neverRead {
 				return -1
@@ -133,6 +138,16 @@ func choose(due []owed) []owed {
 		return strings.Compare(fmt.Sprint(a.key()), fmt.Sprint(b.key()))
 	})
 	return chosen
+}
+
+func silentLast(a, b owed) int {
+	switch {
+	case a.need == b.need || a.need != silentRun && b.need != silentRun:
+		return 0
+	case a.need == silentRun:
+		return 1
+	}
+	return -1
 }
 
 func quietFirst(a, b owed) bool {

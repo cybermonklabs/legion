@@ -143,18 +143,25 @@ func (s *RepairStep) log() *slog.Logger {
 // publishes the answers that earlier reads stored in ci_repair_outbox and did not see the broker
 // store, for a quarter of its time at most.
 //
-// The objects that the record proves incomplete go first, so a long recovery cannot starve them. They
-// take at most NeedReadsPerPass of an installation's requests in the pass, NeedGraphQLReadsPerPass of
-// them GraphQL (needRoom), and the recovery gets what they leave. Those never read go before those
-// read before, the earliest due first. A list of a suite's runs that takes several requests goes only
-// where the pass and the limit have room for all of them, and the objects after it go in its place. The
-// pass reads none while the intake is stuck, and none whose proof is newer than the oldest copy that the
-// intake has not applied, since that copy may complete the object. While the recovery owes a receipt at
-// a head, or its answer may still be on its way to the record, the objects there wait, so that the two
-// read none twice. The pass decides all this before it publishes the stored answers, or an object could
-// be read while the recovery's answer has just left the table. An answer is published on the lane at
-// once and not stored in ci_repair_outbox: a read whose answer is not published or not usable leaves its
-// object owed.
+// Each installation has one loop, which sends one read after the other. On each of GitHub's two limits
+// three kinds of read take turns (nextRead). Of ten requests, 4 are for the objects that the record
+// proves incomplete and 6 for lost objects. Of those 6, 4 go to the heads of open pull requests, one head
+// after the other, and 2 to the objects that are owed the longest. A kind with nothing to send leaves its
+// turn to the next one, and the two limits take turns as well. The next pass goes on where this one
+// stopped (ci_repair_turns).
+//
+// The objects that the record proves incomplete take at most NeedReadsPerPass of an installation's
+// requests while a lost object is owed that the pass can read, and NeedGraphQLReadsPerPass of them by
+// GraphQL in any case (needRoom). Those of a head that is quiet go last, SilentRunReadsPerPass at most.
+// Of the others those never read go before those read before, the earliest due first. A list of a
+// suite's runs that takes several requests goes only where the pass and the limit have room for all of
+// them, and the objects after it go in its place. The pass reads none while the intake is stuck, and
+// none whose proof is newer than the oldest copy that the intake has not applied, since that copy may
+// complete the object. While the recovery owes a receipt at a head, or its answer may still be on its
+// way to the record, the objects there wait, so that the two read none twice. The pass decides all this
+// before it publishes the stored answers, or an object could be read while the recovery's answer has
+// just left the table. An answer is published on the lane at once and not stored in ci_repair_outbox: a
+// read whose answer is not published or not usable leaves its object owed.
 //
 // The answers go to the stream that webhooks come in on, and that stream refuses every message once
 // it is full. So the pass asks how full it is before each request, a page, a query, a lookup and a
@@ -182,25 +189,23 @@ func (s *RepairStep) log() *slog.Logger {
 // which takes one request of the pass, where a page shows two or more of them (requestFor). An object
 // that the list leaves out goes out alone, and so do all of a list that failed.
 //
-// The scan mints a repository's token, when it must, before its first read, and reserves 11 requests
-// for each read of one object it plans (githubreads.Reserve), more than the GitHub client's redirect
-// limit lets one read send, so no later lookup or read can spend them and a read finishes however
-// GitHub redirects it; the read gives back what it leaves. When fewer than 11 are left, the scan waits
-// for the reads in flight to give back theirs and reserves all that is left for one read once none is
-// in flight. A follow-up that the budget refuses leaves the read's object unrequested, so its claim is
-// released and its receipt stays owed. The pass names an installation with the first of its receipts it would
-// read; a repository the App is not installed on costs it one lookup and no reads. A lookup or mint
-// its budget, its deadline or a rate limit refuses holds the range's cursor at the receipt that needed
-// it, the last stopping the installation's reads for the pass; one that fails another way leaves the
-// repository's receipts for the range's next round. The pass scans at most 4 receipt rows for each
-// request it may send, and no more at a time than 4 for each request its budget has left. The receipts
-// of the objects that a query or a list asks for together do not count among them. The legacy
-// scan inside the retained range comes first, under a bound of its own: at most 128 rows for each
+// The loop mints a repository's token, when it must, before its first read there. A read of one object
+// may send up to 11 requests (githubreads.Reserve), more than the GitHub client's redirect limit lets
+// one read send, or as many as are left. A follow-up that the budget refuses leaves the read's object
+// unrequested, so its claim is released and its receipt stays owed. The pass names an installation with
+// the first object that it would read; a repository the App is not installed on costs it one lookup and
+// no reads. A lookup or mint its budget, its deadline or a rate limit refuses leaves the receipt owed, the
+// last stopping the installation's reads for the pass; one that fails another way leaves the
+// repository's receipts for the range's next round. A pass reads objects of at most 8 ready ranges for
+// an installation, the oldest first, and a range counts only where the pass sent a request for it. Each
+// search for owed receipts looks at no more than 4 rows for each request that the pass may send, and
+// fetches no more at a time than 4 for each request that is left. The objects of the legacy scan inside
+// the retained range come after those of the ranges, under a bound of its own: at most 128 rows for each
 // account and one read for each request, both halved while a proven prefix waits.
 //
 // A limit at the ceiling stops only the reads that draw on it: GraphQL for a commit status, REST core
 // for every other object. The pass leaves out the receipts of a full limit without counting them
-// against its rows, and the range's cursor stays before the first of them, so they come first once the
+// against its rows, and the range's place stays before the first of them, so they come first once the
 // limit has room, and a range that holds only such receipts is not finished.
 //
 // Each request checks the budget again in its turn (githubapp.WithRESTRequestPermit): the recorded
@@ -228,16 +233,15 @@ func (s *RepairStep) log() *slog.Logger {
 // moment GitHub named. A status query GitHub answered with the requested status, though it spent the
 // last of the budget, is read.
 //
-// Each installation's receipts are scanned, its repositories looked up and its objects read on its
-// own, every installation at once, the reads in receipt order, CIRepairReadWorkers at a time. Each
-// request after the first CIRepairReadWorkers, a redirect's follow-up included, goes at least
-// CIRepairReadPace after the one before, counted from when the one before passed its check of the
-// holds; a request whose turn would pass the deadline is not sent. A range's cursor stops at the first
-// receipt whose read the pass did not start, or whose read its budget, its deadline, a full limit or a
-// rate limit refused; a receipt whose read failed any other way counts as processed and waits for the
-// range's next round. Inside the retained range the scan first proves each candidate's copy absent,
-// and its cursor stops at the first copy it can prove neither present nor absent; a read the budget
-// refused holds that cursor only where the pass met such a copy. A read whose object request never
+// Every installation's loop runs at once. Each request after the first CIRepairReadWorkers, a redirect's
+// follow-up included, goes at least CIRepairReadPace after the one before, counted from when the one
+// before passed its check of the holds; a request whose turn would pass the deadline is not sent. After
+// all loops, also when a deploy cuts the pass, the pass writes the turns and the place of each range,
+// while its process holds the lease. The place is the first receipt that is still owed, whichever loop
+// or limit left it; a receipt whose read failed, or whose repository the pass could not read, does not
+// hold it and waits for the range's next round. Inside the retained range the pass first proves each
+// candidate's copy absent, and its cursor stops at the first copy it can prove neither present nor
+// absent; a read the budget refused holds that cursor only where the pass met such a copy. A read whose object request never
 // went out, its first request refused or a redirect's follow-up refused, and a read GitHub refused
 // with a rate limit, release their claim under the object's lock; a receipt that inherits the claim
 // takes the lock too and copies the claim again, so the receipt stays owed. One whose object request
@@ -245,8 +249,7 @@ func (s *RepairStep) log() *slog.Logger {
 // can be stored, which a receipt that inherits the claim inherits too: once the read ends
 // (CIRepairClaimLease), for as long as the receipt is kept; until then, for CIRepairClaimLease, after
 // which the pass releases it under the object's lock before its reads, as it does a claim of a process
-// that stopped mid-read. A range the pass reaches with an installation's requests spent keeps its
-// turn, so the next pass reaches it first. After the reads the pass records and logs, for each
+// that stopped mid-read. After the reads the pass records and logs, for each
 // installation, the objects it still owes and how long they take to read at what its REST window
 // leaves a pass, within 10 seconds of the reads; where it leaves nothing, how long
 // from the window's reset at CIRepairReadsPerPass a pass.
@@ -273,7 +276,7 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if err := s.noteGaveUp(ctx, s.now()); err != nil {
 		s.log().Error("dispatch ci repair: report the objects that gave up", "error", err)
 	}
-	s.readNeeds(ctx, pass, needs)
+	pass.due = needs
 	if err := s.recoverLoss(ctx, pass); err != nil {
 		s.log().Error("dispatch ci loss recovery: pass failed", "error", err)
 	}

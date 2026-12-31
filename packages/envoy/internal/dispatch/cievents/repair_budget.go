@@ -50,6 +50,8 @@ func repairRoom(m repairMoment) int {
 type needMoment struct {
 	sent, passesBegun int
 	needs, queries    int
+	silent            bool
+	silentNeeds       int
 	graphQL, lostOwed bool
 	published         int
 }
@@ -64,6 +66,9 @@ func needRoom(m needMoment) int {
 	}
 	if m.graphQL {
 		room = min(room, NeedGraphQLReadsPerPass-m.queries)
+	}
+	if m.silent {
+		room = min(room, SilentRunReadsPerPass-m.silentNeeds)
 	}
 	return max(room, 0)
 }
@@ -147,38 +152,129 @@ type repairTurns struct {
 	lost, openHeads int
 }
 
-func (t repairTurns) next(has turnOffer, openOfSix int) (turn repairTurn, after repairTurns, ok bool) {
-	needsTurn := t.lost > 0
-	switch lost := has.openHead || has.oldest; {
-	case !lost && !has.need:
-		return 0, t, false
-	case has.need && (needsTurn || !lost):
-		if t.lost -= lostTurnsOfTen; !needsTurn {
-			t.lost = 0
-		}
-		return forNeed, t, true
-	case needsTurn:
-		t.lost = 0
-	default:
-		t.lost += needTurnsOfTen
-	}
-	oldestTurn := t.openHeads > 0
+type turnStep struct {
+	lost, openHeads             int
+	lostUnused, openHeadsUnused bool
+}
+
+func (t repairTurns) choose(has turnOffer, openOfSix int) (turn repairTurn, step turnStep, ok bool) {
+	needsTurn, oldestTurn, lost := t.lost > 0, t.openHeads > 0, has.openHead || has.oldest
 	switch {
+	case !lost && !has.need:
+		return 0, turnStep{}, false
+	case has.need && (needsTurn || !lost):
+		return forNeed, turnStep{lost: -lostTurnsOfTen, lostUnused: !needsTurn}, true
 	case has.oldest && (oldestTurn || !has.openHead):
-		if t.openHeads -= openOfSix; !oldestTurn {
-			t.openHeads = 0
-		}
-		return forOldest, t, true
-	case oldestTurn:
-		t.openHeads = 0
-	default:
-		t.openHeads += lostTurnsOfTen - openOfSix
+		return forOldest, turnStep{lost: needTurnsOfTen, lostUnused: needsTurn, openHeads: -openOfSix, openHeadsUnused: !oldestTurn}, true
 	}
-	return forOpenHead, t, true
+	return forOpenHead, turnStep{lost: needTurnsOfTen, lostUnused: needsTurn, openHeads: lostTurnsOfTen - openOfSix, openHeadsUnused: oldestTurn}, true
+}
+
+func (t repairTurns) after(step turnStep) repairTurns {
+	t.lost, t.openHeads = t.lost+step.lost, t.openHeads+step.openHeads
+	if step.lostUnused {
+		t.lost = 0
+	}
+	if step.openHeadsUnused {
+		t.openHeads = 0
+	}
+	return t
 }
 
 func restGoesNext(restSends, graphQLSends, restWentLast bool) bool {
 	return restSends && !(graphQLSends && restWentLast)
+}
+
+type repairLimit int
+
+const (
+	onREST repairLimit = iota
+	onGraphQL
+)
+
+func (l repairLimit) resource() string {
+	if l == onGraphQL {
+		return githubrate.GraphQL
+	}
+	return githubrate.Core
+}
+
+func (l repairLimit) alone() gitHubLimits {
+	return gitHubLimits{rest: l != onREST, graphQL: l != onGraphQL}
+}
+
+type limitTurns struct {
+	on           [2]repairTurns
+	restWentLast bool
+}
+
+type readMoment struct {
+	turns     limitTurns
+	takes     [3][2]int
+	silent    [2]int
+	room      [2]int
+	needs     needMoment
+	openOfSix int
+}
+
+func fitsIn(requests, room int) bool {
+	return requests > 0 && requests <= room
+}
+
+func (m readMoment) lostOwed() bool {
+	for limit, room := range m.room {
+		if fitsIn(m.takes[forOpenHead][limit], room) || fitsIn(m.takes[forOldest][limit], room) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m readMoment) needRoom(limit repairLimit, silent bool) int {
+	needs := m.needs
+	needs.graphQL, needs.silent, needs.lostOwed = limit == onGraphQL, silent, m.lostOwed()
+	return min(m.room[limit], needRoom(needs))
+}
+
+func (m readMoment) needsThatFit() (fit [2]bool, silent bool) {
+	for limit, requests := range m.takes[forNeed] {
+		fit[limit] = fitsIn(requests, m.needRoom(repairLimit(limit), false))
+	}
+	if fit != [2]bool{} {
+		return fit, false
+	}
+	for limit, requests := range m.silent {
+		fit[limit] = fitsIn(requests, m.needRoom(repairLimit(limit), true))
+	}
+	return fit, true
+}
+
+type chosenRead struct {
+	turn   repairTurn
+	limit  repairLimit
+	silent bool
+	step   turnStep
+}
+
+func nextRead(m readMoment) (read chosenRead, ok bool) {
+	var offers [2]turnOffer
+	needs, silent := m.needsThatFit()
+	for limit, room := range m.room {
+		offers[limit] = turnOffer{openHead: fitsIn(m.takes[forOpenHead][limit], room), oldest: fitsIn(m.takes[forOldest][limit], room),
+			need: needs[limit]}
+	}
+	read.limit = onGraphQL
+	if restGoesNext(offers[onREST] != turnOffer{}, offers[onGraphQL] != turnOffer{}, m.turns.restWentLast) {
+		read.limit = onREST
+	}
+	read.turn, read.step, ok = m.turns.on[read.limit].choose(offers[read.limit], m.openOfSix)
+	read.silent = silent && read.turn == forNeed
+	return read, ok
+}
+
+func (t *limitTurns) went(read chosenRead) {
+	t.on[read.limit] = t.on[read.limit].after(read.step)
+	t.restWentLast = read.limit == onREST
 }
 
 const (
@@ -252,43 +348,55 @@ func (h *staleHolds) admitted(limit installationLimit) {
 }
 
 type installationReads struct {
-	account      string
-	installation int64
-	window       githubrate.Window
-	allowance    int
-	scanned      int
-	seen         map[lanerepair.Object]bool
-	grouped      map[lanerepair.Object]bool
-	runOf        map[int64]int64
-	attempts     map[int64]int
-	repos        map[string]repoState
-	counted      map[string]bool
-	ctx          context.Context
-	deadline     time.Time
-	pace         time.Duration
-	turnTaken    func()
-	admit        func(id int64, resource string, ceiling func(githubrate.Window) int, freshFor time.Duration, probed bool) (*githubrate.Ticket, githubrate.AdmitResult)
-	mu           sync.Mutex
-	admitted     int
-	before       int
-	needs        bool
-	counts       *passCounts
-	last         time.Time
-	readQuota    func(id int64) (quotaReading, error)
-	streamRoom   func(ctx context.Context) error
-	holds        *staleHolds
-	pass         *repairPass
-	log          *slog.Logger
-	sent         atomic.Int64
-	pastDeadline bool
-	stopped      atomic.Bool
-	mismatched   atomic.Bool
-	restFull     atomic.Bool
-	graphQLFull  atomic.Bool
+	account        string
+	installation   int64
+	window         githubrate.Window
+	allowance      int
+	seen           map[lanerepair.Object]bool
+	busy           map[lanerepair.Object]bool
+	alone          map[lanerepair.Object]bool
+	runOf          map[int64]int64
+	attempts       map[int64]int
+	repos          map[string]repoState
+	counted        map[string]bool
+	ctx            context.Context
+	deadline       time.Time
+	pace           time.Duration
+	turnTaken      func()
+	admit          func(id int64, resource string, ceiling func(githubrate.Window) int, freshFor time.Duration, probed bool) (*githubrate.Ticket, githubrate.AdmitResult)
+	mu             sync.Mutex
+	admitted       int
+	needsAdmitted  int
+	silentAdmitted int
+	drawn          [2]int
+	needs          bool
+	silent         bool
+	lostOwed       bool
+	counts         *passCounts
+	last           time.Time
+	readQuota      func(id int64) (quotaReading, error)
+	streamRoom     func(ctx context.Context) error
+	holds          *staleHolds
+	pass           *repairPass
+	log            *slog.Logger
+	sent           atomic.Int64
+	pastDeadline   bool
+	stopped        atomic.Bool
+	needsStopped   atomic.Bool
+	lostStopped    atomic.Bool
+	restFull       atomic.Bool
+	graphQLFull    atomic.Bool
 }
 
 func (r *installationReads) halted() bool {
-	return r.stopped.Load() || r.mismatched.Load() || r.pastDeadline || r.full() == gitHubLimits{rest: true, graphQL: true}
+	return r.stopped.Load() || r.pastDeadline || r.full() == gitHubLimits{rest: true, graphQL: true}
+}
+
+func (r *installationReads) kindStopped() *atomic.Bool {
+	if r.needs {
+		return &r.needsStopped
+	}
+	return &r.lostStopped
 }
 
 func (r *installationReads) full() gitHubLimits {
@@ -314,8 +422,54 @@ func (r *installationReads) left() int {
 	return left
 }
 
-func (r *installationReads) rowsLeft() int {
-	return lossReceiptRowsPerRead*r.allowance - r.scanned
+func (r *installationReads) ready(o lanerepair.Object) bool {
+	return r.repos[o.Repo] == repoReadable && r.counted[limitOf(o.Kind)]
+}
+
+func (r *installationReads) unreadable() []string {
+	repos := []string{}
+	for repo, state := range r.repos {
+		if state == repoUnreadable {
+			repos = append(repos, repo)
+		}
+	}
+	return repos
+}
+
+func (r *installationReads) drawnOn(limit repairLimit) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.drawn[limit]
+}
+
+func (r *installationReads) taken() needMoment {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.counts == nil {
+		return needMoment{sent: r.admitted, needs: r.needsAdmitted, silentNeeds: r.silentAdmitted}
+	}
+	return needMoment{sent: int(r.counts.requests.Load()), needs: int(r.counts.needs.Load()), queries: int(r.counts.queries.Load()),
+		silentNeeds: int(r.counts.silent.Load())}
+}
+
+func (r *installationReads) roomOn(limit repairLimit) int {
+	resource, sent := limit.resource(), r.taken().sent
+	if r.fullFlag(resource).Load() {
+		return 0
+	}
+	room := min(r.left(), passRoom(sent, 0))
+	if room == 0 || !r.counted[resource] {
+		return room
+	}
+	count, known := r.knownCount(installationLimit{r.installation, resource})
+	if !known {
+		return 0
+	}
+	under := repairRoom(repairMoment{window: count.Window, counted: true, outstanding: count.Charges, sent: sent})
+	if under == 0 {
+		r.fullFlag(resource).Store(true)
+	}
+	return min(room, under)
 }
 
 var (
@@ -373,7 +527,7 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 	if !time.Now().Before(r.deadline) {
 		return nil, nil, errPastDeadline
 	}
-	if r.admitted+r.before >= CIRepairReadWorkers {
+	if r.admitted >= CIRepairReadWorkers {
 		turn := r.last.Add(r.pace)
 		if !turn.Before(r.deadline) {
 			return nil, nil, errPastDeadline
@@ -410,40 +564,49 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 		return nil, nil, errInstallationStopped
 	}
 	moment := repairMoment{counted: true, sent: r.admitted, passesBegun: r.pass.begunBefore()}
-	need := needMoment{needs: r.admitted, lostOwed: true}
-	graphQL := attempt.Resource == githubrate.GraphQL
+	need := needMoment{needs: r.needsAdmitted, silent: r.silent, silentNeeds: r.silentAdmitted, lostOwed: r.lostOwed,
+		graphQL: attempt.Resource == githubrate.GraphQL}
+	var places []*atomic.Int64
 	if r.counts != nil {
-		moment.sent = int(r.counts.requests.Add(1)) - 1
-		if r.needs {
-			need.needs = int(r.counts.needs.Add(1)) - 1
+		take := func(of *atomic.Int64, before *int) {
+			*before = int(of.Add(1)) - 1
+			places = append(places, of)
 		}
-		if r.needs && graphQL {
-			need.queries = int(r.counts.queries.Add(1)) - 1
+		take(&r.counts.requests, &moment.sent)
+		if r.needs {
+			take(&r.counts.needs, &need.needs)
+		}
+		if r.needs && need.graphQL {
+			take(&r.counts.queries, &need.queries)
+		}
+		if r.needs && r.silent {
+			take(&r.counts.silent, &need.silentNeeds)
 		}
 	}
 	need.sent, need.passesBegun = moment.sent, moment.passesBegun
 	admitted := false
 	defer func() {
-		if admitted {
-			r.admitted++
-			r.last = now
-		} else if r.counts != nil {
-			r.counts.requests.Add(-1)
-			if r.needs {
-				r.counts.needs.Add(-1)
+		if !admitted {
+			for _, place := range places {
+				place.Add(-1)
 			}
-			if r.needs && graphQL {
-				r.counts.queries.Add(-1)
-			}
+			return
+		}
+		r.last = now
+		r.admitted++
+		if r.needs {
+			r.needsAdmitted++
+		}
+		if r.needs && r.silent {
+			r.silentAdmitted++
 		}
 	}()
-	if passRoom(moment.sent, moment.passesBegun) == 0 || r.needs && needRoom(need) == 0 {
+	if passRoom(moment.sent, moment.passesBegun) == 0 {
 		r.stopped.Store(true)
 		return nil, nil, errPassSpent
 	}
-	if need.graphQL = graphQL; r.needs && needRoom(need) == 0 {
-		r.graphQLFull.Store(true)
-		return nil, nil, atCeiling(attempt.Resource)
+	if r.needs && needRoom(need) == 0 {
+		return nil, nil, errPassSpent
 	}
 	if !r.guards(attempt) {
 		admitted = true
@@ -491,6 +654,11 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 	}
 	r.holds.admitted(limit)
 	admitted = true
+	if limit.resource == githubrate.GraphQL {
+		r.drawn[onGraphQL]++
+	} else {
+		r.drawn[onREST]++
+	}
 	return func(sent bool, _ githubrate.WindowSample) { ticket.End(sent) }, ticket, nil
 }
 
@@ -552,7 +720,8 @@ type repairPass struct {
 	quotaMu  sync.Mutex
 	quotas   map[int64]*passQuota
 	counts   map[int64]*passCounts
-	needs    map[string]*installationReads
+	turns    map[int64]*installationTurns
+	due      []owed
 
 	lostStop, needsStop streamStop
 
@@ -570,7 +739,7 @@ type passQuota struct {
 
 func newRepairPass(start time.Time, interval time.Duration) *repairPass {
 	return &repairPass{start: start, interval: interval, reads: map[string]*installationReads{}, quotas: map[int64]*passQuota{},
-		counts: map[int64]*passCounts{}, needs: map[string]*installationReads{},
+		counts: map[int64]*passCounts{}, turns: map[int64]*installationTurns{},
 		lostStop:  streamStop{reads: "lost", percent: CIRepairStreamCeiling},
 		needsStop: streamStop{reads: "owed", percent: CIRepairNeedsStreamCeiling}}
 }
@@ -625,13 +794,7 @@ func (s *RepairStep) installationOf(ctx context.Context, p *repairPass, account 
 	if r, ok := p.reads[account]; ok {
 		return r
 	}
-	var taken int
-	var last time.Time
-	if needs := p.needs[account]; needs != nil {
-		taken, last = needs.admitted, needs.last
-	}
-	r := s.readsOf(ctx, p, account, s.readsPerPass()-taken, &p.lostStop)
-	r.before, r.last = taken, last
+	r := s.readsOf(ctx, p, account)
 	p.reads[account] = r
 	return r
 }
@@ -643,12 +806,17 @@ func (s *RepairStep) readsPerPass() int {
 	return CIRepairReadsPerPass
 }
 
-func (s *RepairStep) readsOf(ctx context.Context, p *repairPass, account string, allowance int, stop *streamStop) *installationReads {
-	r := &installationReads{account: account, allowance: allowance, deadline: p.start.Add(p.interval),
+func (s *RepairStep) readsOf(ctx context.Context, p *repairPass, account string) *installationReads {
+	r := &installationReads{account: account, allowance: s.readsPerPass(), deadline: p.start.Add(p.interval),
 		pace: s.readPace(), turnTaken: s.turnTaken, seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{},
-		grouped: map[lanerepair.Object]bool{}, runOf: map[int64]int64{}, attempts: map[int64]int{},
-		counted: map[string]bool{}, admit: s.Publisher.GitHub.RateAdmit, holds: &s.staleHolds, pass: p, log: s.log(),
-		streamRoom: func(ctx context.Context) error { return s.streamRoom(ctx, stop) }}
+		busy: map[lanerepair.Object]bool{}, alone: s.goAloneNow(), runOf: map[int64]int64{}, attempts: map[int64]int{},
+		counted: map[string]bool{}, admit: s.Publisher.GitHub.RateAdmit, holds: &s.staleHolds, pass: p, log: s.log()}
+	r.streamRoom = func(ctx context.Context) error {
+		if r.needs {
+			return s.streamRoom(ctx, &p.needsStop)
+		}
+		return s.streamRoom(ctx, &p.lostStop)
+	}
 	r.readQuota = func(id int64) (quotaReading, error) {
 		return p.quota(id, func() (quotaReading, error) { return s.readCountInTime(ctx, r, id) })
 	}
@@ -663,9 +831,8 @@ func (s *RepairStep) settle(p *repairPass, r *installationReads, id int64) {
 	defer r.mu.Unlock()
 	r.counts = p.countsOf(id)
 	r.counts.requests.Add(int64(r.admitted))
-	if r.needs {
-		r.counts.needs.Add(int64(r.admitted))
-	}
+	r.counts.needs.Add(int64(r.needsAdmitted))
+	r.counts.silent.Add(int64(r.silentAdmitted))
 }
 
 func (s *RepairStep) limitFull(r *installationReads, id int64, resource string) bool {
@@ -684,8 +851,10 @@ func (r *installationReads) deferred(err error) bool {
 		return false
 	case errors.Is(err, errPastDeadline):
 		r.pastDeadline = true
-	case limited, errors.Is(err, errStreamFull):
+	case limited:
 		r.stopped.Store(true)
+	case errors.Is(err, errStreamFull):
+		r.kindStopped().Store(true)
 	case errors.Is(err, errInstallationStopped), errors.Is(err, errPassSpent), stopsItsLimit(err),
 		errors.Is(err, githubreads.ErrBudgetSpent), r.ctx.Err() != nil:
 	default:
@@ -724,7 +893,8 @@ func (s *RepairStep) readable(ctx context.Context, p *repairPass, r *installatio
 	}
 	r.repos[repo] = repoReadable
 	_, known := r.knownCount(installationLimit{id, resource})
-	if r.counted[resource] = true; r.stopped.Load() {
+	r.counted[resource] = true
+	if r.stopped.Load() {
 		return 0, true
 	}
 	if !known || s.limitFull(r, id, resource) {
@@ -758,7 +928,7 @@ func (s *RepairStep) installationNamed(p *repairPass, r *installationReads, repo
 		}
 	}
 	if r.installation != 0 && id != r.installation {
-		r.mismatched.Store(true)
+		r.kindStopped().Store(true)
 		s.log().Warn("dispatch ci loss recovery: a repository names another installation than the pass's; the account waits for the next pass",
 			"account", r.account, "repo", repo, "installation", id, "pass_installation", r.installation)
 		return 0, 0, true
@@ -769,172 +939,15 @@ func (s *RepairStep) installationNamed(p *repairPass, r *installationReads, repo
 	return id, 0, false
 }
 
-func (s *RepairStep) readableInTurn(ctx context.Context, p *repairPass, sc *accountScan, o lanerepair.Object) (state repoState, deferred bool) {
-	state, deferred = s.readable(ctx, p, sc.reads, o)
-	for deferred && sc.waitForRoom(ctx) {
-		state, deferred = s.readable(ctx, p, sc.reads, o)
-	}
-	return state, deferred
-}
-
 type readJob struct {
 	debt     receiptDebt
-	ctx      context.Context
+	row      lossReceipt
+	from     *lossWalk
 	interior bool
 	at       int
-	started  bool
 	retry    bool
 	sent     bool
 	err      error
-}
-
-type accountScan struct {
-	reads     *installationReads
-	page      []lossReceipt
-	end       bool
-	processed int
-	blocked   bool
-	jobs      []*readJob
-	queue     chan *readJob
-	done      atomic.Int64
-	released  chan struct{}
-	over      atomic.Bool
-	err       error
-
-	gathered      []*readJob
-	gatheredPlace context.Context
-
-	heads  map[headKey]*knownHead
-	runs   map[string]repositoryRuns
-	proved []int64
-	noted  int
-
-	leftOut bool
-	leftAt  lossPosition
-
-	retryBefore        int
-	unknownConstrained bool
-	databaseFailed     bool
-}
-
-func (sc *accountScan) leaveOut(at lossPosition) {
-	at.guid = ""
-	if sc.leftOut {
-		at = earlierPosition(sc.leftAt, at)
-	}
-	sc.leftOut, sc.leftAt = true, at
-}
-
-func (sc *accountScan) handled() int {
-	handled := sc.processed
-	for _, j := range sc.jobs {
-		if !j.started || j.retry {
-			handled = min(handled, j.at)
-		}
-	}
-	return handled
-}
-
-func (sc *accountScan) settleInterior() {
-	for _, j := range sc.jobs {
-		if !j.started || j.err == nil {
-			continue
-		}
-		var databaseErr *receiptDatabaseError
-		if errors.As(j.err, &databaseErr) {
-			sc.databaseFailed = true
-		}
-		if !j.sent {
-			sc.retryBefore = min(sc.retryBefore, j.at)
-		}
-	}
-}
-
-func (sc *accountScan) give(j *readJob) {
-	sc.jobs = append(sc.jobs, j)
-	sc.queue <- j
-}
-
-func (sc *accountScan) ended(jobs ...*readJob) {
-	sc.jobs = append(sc.jobs, jobs...)
-	sc.done.Add(int64(len(jobs)))
-}
-
-func (sc *accountScan) readsEnded(ctx context.Context) bool {
-	for int(sc.done.Load()) < len(sc.jobs) {
-		select {
-		case <-sc.released:
-		case <-ctx.Done():
-			return false
-		}
-	}
-	return ctx.Err() == nil
-}
-
-func (sc *accountScan) finish(j *readJob) {
-	githubreads.Release(j.ctx)
-	sc.done.Add(1)
-	select {
-	case sc.released <- struct{}{}:
-	default:
-	}
-}
-
-func (sc *accountScan) reserve(requests int) (context.Context, bool) {
-	least := 1
-	if int(sc.done.Load()) < len(sc.jobs) {
-		least = requests
-	}
-	return githubreads.Reserve(sc.reads.ctx, requests, least)
-}
-
-func (sc *accountScan) reserveInTurn(ctx context.Context, requests int) (context.Context, bool) {
-	reserved, ok := sc.reserve(requests)
-	for !ok && sc.waitForRoom(ctx) {
-		reserved, ok = sc.reserve(requests)
-	}
-	return reserved, ok
-}
-
-func (sc *accountScan) waitForRoom(ctx context.Context) bool {
-	if ctx.Err() != nil || sc.reads.halted() || !time.Now().Before(sc.reads.deadline) {
-		return false
-	}
-	if int(sc.done.Load()) >= len(sc.jobs) {
-		return sc.reads.left() > 0
-	}
-	select {
-	case <-sc.released:
-		return true
-	case <-ctx.Done():
-		return false
-	}
-}
-
-func (s *RepairStep) startReads(ctx context.Context, sc *accountScan) (wait func()) {
-	sc.queue = make(chan *readJob, sc.reads.allowance)
-	sc.released = make(chan struct{}, 1)
-	var wg sync.WaitGroup
-	for range CIRepairReadWorkers {
-		wg.Go(func() {
-			for j := range sc.queue {
-				if sc.mayRead(ctx, j) {
-					j.started = true
-					sent, err := s.readExpiredReceipt(j.ctx, &sc.reads.pass.lostStop, j.debt, j.interior, func() { sc.reads.stopped.Store(true) })
-					if sent {
-						sc.reads.sent.Add(1)
-					}
-					s.noteRead(ctx, sc, j, sent, err)
-				}
-				sc.finish(j)
-			}
-		})
-	}
-	return wg.Wait
-}
-
-func (sc *accountScan) mayRead(ctx context.Context, j *readJob) bool {
-	return !sc.over.Load() && !sc.reads.stopped.Load() && ctx.Err() == nil && !sc.reads.fullFlag(limitOf(j.debt.object.Kind)).Load()
 }
 
 func endsThePass(err error) bool {
@@ -947,11 +960,12 @@ func (s *RepairStep) noteRead(ctx context.Context, sc *accountScan, j *readJob, 
 	j.sent, j.err = sent, err
 	over, full := endsThePass(err), stopsItsLimit(err)
 	j.retry = over || full || !j.interior && errors.Is(err, githubreads.ErrBudgetSpent) || !sent && err != nil && ctx.Err() != nil
+	if sent && err == nil && j.debt.object.Kind == contracts.GithubWorkflowRun {
+		sc.reads.noteAttempt(j.debt.object.ID, j.debt.object.Attempt)
+	}
+	sc.ended(j)
 	if over || ctx.Err() != nil {
-		sc.over.Store(true)
-		if _, limited := githubapp.AsRateLimit(err); limited {
-			sc.reads.stopped.Store(true)
-		}
+		sc.reads.deferred(err)
 		return
 	}
 	if err != nil && !full {

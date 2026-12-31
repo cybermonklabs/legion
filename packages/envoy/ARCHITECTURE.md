@@ -771,8 +771,6 @@ The three share one module, which pins their dependency versions, and one image;
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
 - The loss recovery asks GitHub for commit statuses 20 to a query (`internal/dispatch/cievents/repair_groups.go`), because a pass has a hundred requests and an outage of hours loses more statuses than that many single reads can fetch.
-  The part of a pass that finds the receipts sends the query itself, after every read before it has ended, so one read at a time stays true and the pass knows what the query answered before it plans the next one.
-  The query takes its place in the hundred when its first status is found; otherwise the objects found behind it could take every place, and the statuses would wait for the next pass although the pass had looked at them.
   A page of statuses is claimed, stored and freed with one statement each, because a round trip to the database for each of 20 objects would take longer than GitHub's answer.
   The claim of a page takes only the object locks that are free and leaves the other receipts for later: a page that waited for one lock would hold the 19 others.
   It is written as if its lease had passed already, so a pass that a deploy cuts leaves claims that the next pass frees at once; the write that stores the answers ends the lease, and gives a status without an answer a full one.
@@ -785,7 +783,7 @@ The three share one module, which pins their dependency versions, and one image;
   The runs of a commit are read before its check runs, because a job is answered from the list of check runs only where its run has one attempt: that list names no attempt, and a guess would store a job under the wrong one.
   Where a list or a query fails with the last request of a pass, the object that it went out for goes alone in the next pass, before that list goes out again: a pass that has one request would otherwise send the same list each time and answer nothing.
   The process keeps that object in memory, so after a restart the list can go out once more.
-  An object that a list leaves out gives its claim back and goes alone in the same pass, and one whose answer cannot be prepared keeps its claim: without that the next pass would ask for it again before all others.
+  An object that a list leaves out gives its claim back and goes alone at a later turn, so that a list of 100 that fails does not take 100 turns of its kind in a row, and one whose answer cannot be prepared keeps its claim: without that the next pass would ask for it again before all others.
   The jobs of one run come 30 to a page, because GitHub answered 2 of 16 pages of 100 with a 502, and the suites too, because a page of 100 comes near the client's largest answer.
   A pass publishes the stored answers of earlier passes in portions until none is left: with one portion a pass would store more answers than the next one publishes.
   A claim whose lease is over is given back with no look into the stream, because the answer and the end of its claim are stored in one transaction, before the answer is published.
@@ -794,6 +792,15 @@ The three share one module, which pins their dependency versions, and one image;
   A turn that its kind of object cannot use is lost, because a kind that kept its turns would take many requests in a row once it has something to send again.
   The byte limits of a pass count each message with its envelope and are checked before a request, so the last answer can go over them.
   The model counts a commit status with the most bytes of any other kind, because nobody has measured one.
+
+- Each installation's repair is one loop that asks `nextRead` in `repair_budget.go` before each request whose turn it is (`internal/dispatch/cievents/repair_turns.go`).
+  With the objects that the record proves owed first, those took every request that a scarce limit left, and one lost object waited for hours.
+  `nextRead` has no database, so the model of the recovery's tests calls the same rule.
+  The turns are stored in `ci_repair_turns`, because a pass that may send one request would otherwise always begin with the same kind.
+  The heads of open pull requests go by their oldest receipt, whether it is read or not: by what is still owed, two heads would change places after each read, and both would be complete late.
+  A question about a silent run goes last, because most of these runs still run, and there can be more of them than the repair may send requests.
+  A pass asks the database for the place of each range once, after all loops, and not each loop for its own part: a loop knows only what it looked at, so the place could otherwise pass a receipt of another installation or of the other limit.
+  That write and the one of the turns go through the fence of the lease (`duty.WriteFenced`), because a process that lost the lease could write its places over those of the next one.
 
 - The loss recovery takes each sequence from the stream that it belongs to (`internal/dispatch/cievents/repair_loss.go`).
   The two consumers of the webhook copies have one durable name on two streams, so each has its own row in `ci_event_positions`: one row would mix the sequences of both streams.

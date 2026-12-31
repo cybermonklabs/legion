@@ -139,8 +139,8 @@ func runReads(ids ...int64) []string {
 
 // The answers go to the stream that webhooks come in on. At 60% of its limit the repair reads no lost
 // object any more, and at 65% no object that the record proves incomplete, so a webhook always gets in.
-// At 57%, where a backfill has stopped, it reads both. Each stop is logged once with both numbers, and
-// the gauge says which one holds.
+// At 57%, where a backfill has stopped, it reads both, the lost one first. Each stop is logged once with
+// both numbers, and the gauge says which one holds.
 func TestTheRepairStopsAtTwoSharesOfTheStreamsLimit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -148,7 +148,7 @@ func TestTheRepairStopsAtTwoSharesOfTheStreamsLimit(t *testing.T) {
 		reads   []string
 		stops   []string
 	}{
-		{57, runReads(1001, 1), nil},
+		{57, runReads(1, 1001), nil},
 		{62, runReads(1001), []string{"lost"}},
 		{66, nil, []string{"owed", "lost"}},
 	} {
@@ -329,7 +329,7 @@ func TestTheRepairSendsNothingWhileTheStreamsFillIsUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	pass := newRepairPass(time.Now(), time.Minute)
-	rig.step.readNeeds(t.Context(), pass, due)
+	pass.due = due
 	if err := rig.step.recoverLoss(t.Context(), pass); err != nil {
 		t.Fatal(err)
 	}

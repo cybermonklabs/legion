@@ -1108,6 +1108,7 @@ var RowSecurityClasses = RowSecurityList{
 	"ci_loss_interior_scan":                    {Class: RowSecurityNone},
 	"ci_loss_recovery":                         {Class: RowSecurityNone},
 	"ci_repair_passes":                         {Class: RowSecurityNone},
+	"ci_repair_turns":                          {Class: RowSecurityNone},
 	"dashboard_assets":                         {Class: RowSecurityNone},
 	"dashboard_build_assets":                   {Class: RowSecurityNone},
 	"dashboard_builds":                         {Class: RowSecurityNone},

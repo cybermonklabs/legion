@@ -73,13 +73,17 @@ func (rig *budgetRig) readSoFar(statuses int) passReads {
 }
 
 // The objects that the record proves incomplete and the lost objects share the CIRepairReadsPerPass
-// requests that an installation has in a pass. The needs go first and take at most NeedReadsPerPass,
-// NeedGraphQLReadsPerPass of them by GraphQL, and the lost objects get what they leave. acme owes 15
-// status contexts, due first, and 45 unresolved runs, and has lost so many copies that all are read in
-// three passes. Each row has its own rig. Controls, each a change of the rule and not of a constant:
-// the needs take a whole pass; the needs get one request in a pass; the needs have a budget beside the
-// pass's; the needs have no limit of their own for GraphQL; the needs go after the recovery; a pass
-// past the hour's 17 still reads the needs (each fails).
+// requests that an installation has in a pass. The kinds take turns, a lost object first. While one is
+// owed that the pass can read, the needs take at most NeedReadsPerPass, NeedGraphQLReadsPerPass of them
+// by GraphQL, and the lost objects get the rest. acme owes 15 status contexts, due first, and 45
+// unresolved runs, and has lost so many copies that all are read in three passes. With nothing lost one
+// pass sends all needs but five of the statuses. In the last row more is owed of each kind on each limit
+// than a pass may send, and passes are cut in the middle: no pass goes over a bound, the bound of 13
+// queries for lost statuses among them, and nothing but the object that was on its way at a cut is read
+// twice. Each row has its own rig. Controls, each a change of the rule and not of a constant: the needs
+// take a whole pass; the needs get one request in a pass; the needs have a budget beside the pass's; the
+// needs have no limit of their own for GraphQL; the needs go after the recovery; a pass past the hour's
+// 17 still reads the needs (each fails).
 func TestNeedsAndLostObjectsShareTheHundred(t *testing.T) {
 	t.Parallel()
 	const (
@@ -108,11 +112,11 @@ func TestNeedsAndLostObjectsShareTheHundred(t *testing.T) {
 		rig, acme := owing(t)
 		rig.pass(t.Context())
 		check(t, rig, "after one pass", passReads{statuses: NeedGraphQLReadsPerPass,
-			runs: NeedReadsPerPass - NeedGraphQLReadsPerPass - credentials, lost: CIRepairReadsPerPass - NeedReadsPerPass})
+			runs: NeedReadsPerPass - NeedGraphQLReadsPerPass, lost: CIRepairReadsPerPass - NeedReadsPerPass - credentials})
 		sent := rig.github.taken()[acme.name]
 		if requests(sent) != CIRepairReadsPerPass || sent.lookups != 1 || sent.mints != 1 || sent.mostInFlight > 1 {
-			t.Errorf("the pass sent %d requests (%+v), want %d with the one lookup and the one token among the needs' %d, one at a time",
-				requests(sent), sent, CIRepairReadsPerPass, NeedReadsPerPass)
+			t.Errorf("the pass sent %d requests (%+v), want %d with the one lookup and the one token among them, one at a time",
+				requests(sent), sent, CIRepairReadsPerPass)
 		}
 		applied, _ := applyAnswers(t, rig.jetStream(), rig.pool, 0)
 		rig.pass(t.Context())
@@ -166,28 +170,160 @@ func TestNeedsAndLostObjectsShareTheHundred(t *testing.T) {
 		at(usedCeiling(gitHubLimit), usedCeiling(gitHubGraphQLLimit))
 		rig.pass(t.Context())
 		check(t, rig, "at 55% of both limits", passReads{})
-		const needsByREST, more = NeedReadsPerPass - NeedGraphQLReadsPerPass, 5
-		at(usedCeiling(gitHubLimit)-needsByREST-more, 1)
+		const byREST, needsByREST = 35, 14
+		at(usedCeiling(gitHubLimit)-byREST, 1)
 		rig.pass(t.Context())
-		check(t, rig, "with five more REST requests left under 55% than the needs may take",
-			passReads{statuses: NeedGraphQLReadsPerPass, runs: needsByREST, lost: more})
+		check(t, rig, "with 35 REST requests left under 55%",
+			passReads{statuses: NeedGraphQLReadsPerPass, runs: needsByREST, lost: byREST - needsByREST})
 	})
 
-	t.Run("a pass cut after its first need", func(t *testing.T) {
+	t.Run("a pass cut after its first request", func(t *testing.T) {
 		t.Parallel()
 		rig, acme := owing(t)
 		rig.seen(acme)
 		ctx, cancel := context.WithCancel(t.Context())
 		rig.step.turnTaken = cancel
-		if got := rig.pass(ctx); !slices.Equal(got, []string{strconv.Itoa(firstNeed)}) {
-			t.Fatalf("the cut pass read %v, want the first need alone", got)
+		if got := rig.pass(ctx); !slices.Equal(got, budgetIDs(0, 1)) {
+			t.Fatalf("the cut pass read %v, want the oldest lost object alone", got)
 		}
 		rig.step.turnTaken = nil
 		applyAnswers(t, rig.jetStream(), rig.pool, 0)
 		rig.pass(t.Context())
-		check(t, rig, "after the repeated pass", passReads{statuses: 1 + NeedGraphQLReadsPerPass,
-			runs: NeedReadsPerPass - NeedGraphQLReadsPerPass, lost: CIRepairReadsPerPass - NeedReadsPerPass})
+		check(t, rig, "after the repeated pass", passReads{statuses: NeedGraphQLReadsPerPass,
+			runs: NeedReadsPerPass - NeedGraphQLReadsPerPass, lost: 1 + CIRepairReadsPerPass - NeedReadsPerPass})
 	})
+
+	t.Run("nothing is lost", func(t *testing.T) {
+		t.Parallel()
+		acme := &budgetAccount{name: "acme", id: 101, objects: 1, used: 1, reset: time.Now().Add(50 * time.Minute).Truncate(time.Second)}
+		rig := newBudgetRig(t, budgetSetup{}, acme)
+		rig.step.ReadPace = time.Millisecond
+		rig.seedNeeds(statuses, runs)
+		if _, err := rig.pool.Exec(t.Context(), `update ci_receipt_debts set recovery_checked = true`); err != nil {
+			t.Fatal(err)
+		}
+		rig.pass(t.Context())
+		check(t, rig, "with nothing lost", passReads{statuses: NeedGraphQLReadsPerPass, runs: runs})
+	})
+
+	t.Run("more of each kind than a pass may send, and passes that are cut", func(t *testing.T) {
+		t.Parallel()
+		const each, mostNeeds, mostNeedQueries, mostLostQueries = 300, 40, 10, 13
+		acme := &budgetAccount{name: "acme", id: 101, objects: 2 * each, isStatus: func(n int) bool { return n%2 == 0 }, used: 1,
+			reset: time.Now().Add(50 * time.Minute).Truncate(time.Second)}
+		rig := newBudgetRig(t, budgetSetup{}, acme)
+		rig.step.ReadPace = time.Millisecond
+		rig.seedNeeds(statuses, runs)
+		cuts := []string{"70011", "", "70161", "", "", "", ""}
+		var applied uint64
+		for n, cut := range cuts {
+			before, sent, queries := rig.readSoFar(statuses), requests(rig.github.taken()[acme.name]), len(rig.queries())
+			if cut == "" {
+				rig.pass(t.Context())
+			} else {
+				rig.cutPassAt(cut, false)
+			}
+			after := rig.readSoFar(statuses)
+			needQueries := after.statuses - before.statuses
+			needs, took := needQueries+after.runs-before.runs, requests(rig.github.taken()[acme.name])-sent
+			lostQueries := len(rig.queries()) - queries - needQueries
+			if took > CIRepairReadsPerPass || needs > mostNeeds || needQueries > mostNeedQueries || lostQueries > mostLostQueries {
+				t.Errorf("pass %d sent %d requests, %d for needs, %d of these by GraphQL, and %d queries for lost statuses, want at most %d, %d, %d and %d",
+					n+1, took, needs, needQueries, lostQueries, CIRepairReadsPerPass, mostNeeds, mostNeedQueries, mostLostQueries)
+			}
+			applied, _ = applyAnswers(t, rig.jetStream(), rig.pool, applied)
+		}
+		got := rig.readSoFar(statuses)
+		slices.Sort(got.twice)
+		for _, id := range got.twice {
+			if !slices.Contains(cuts, id) {
+				t.Errorf("object %s was read twice", id)
+			}
+		}
+		if got.statuses != statuses || got.runs != runs || got.lost < 2*each-2 {
+			t.Errorf("after %d passes GitHub was asked for %+v, want all %d statuses, %d runs and %d lost objects but those on their way at a cut",
+				len(cuts), got, statuses, runs, 2*each)
+		}
+	})
+}
+
+const firstSilentRun = 80000
+
+func (w *world) silentRun(id int64, at time.Time) {
+	w.t.Helper()
+	w.openHead("acme/app", int(id), headSHA(int(id)))
+	w.run(runRow{ID: id, Repo: "acme/app", HeadSHA: headSHA(int(id)), runState: runState{AppID: otherApp, AppSlug: "app", CheckSuiteID: id,
+		Status: "in_progress", StartedAt: &at}, FirstDeliveryAt: &at, LastDeliveryAt: &at})
+}
+
+// The question about a silent run goes last. Such a run has not ended, no message proves that it should
+// have, and its head has been quiet for Waits.W. 60 of them, each at a commit of its own, are due before
+// every other need, and more lost objects are owed than a pass can read. With 45 unresolved runs owed the
+// needs' 40 requests of a pass go to these. With 20 others owed the pass sends these and then 10 for
+// silent runs. One of the 20 is silent too, and by that need it was due before its suite's completion made
+// it due by the other: it goes with the others. With nothing else owed the pass sends 10. Controls:
+// silent runs go in the order of the other needs; an object goes by the need that was due first.
+func TestAQuestionAboutASilentRunGoesLast(t *testing.T) {
+	t.Parallel()
+	const silent, both, lost = 60, firstSilentRun + 1000, 200
+	for _, row := range []struct {
+		name                             string
+		others, lost                     int
+		alsoSilent                       bool
+		wantOthers, wantSilent, wantLost int
+	}{
+		{"with 45 others", 45, lost, false, 40, 0, 60},
+		{"with 20 others, one of them silent too", 19, lost, true, 20, 10, 70},
+		{"with nothing else owed", 0, 1, false, 0, 10, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			acme := &budgetAccount{name: "acme", id: 101, objects: row.lost, used: 1, reset: time.Now().Add(50 * time.Minute).Truncate(time.Second)}
+			rig := newBudgetRig(t, budgetSetup{}, acme)
+			rig.step.ReadPace = time.Millisecond
+			w := rig.seedNeeds(0, row.others)
+			ago := func(minutes int) time.Time {
+				return time.Now().UTC().Truncate(time.Second).Add(-time.Duration(minutes) * time.Minute)
+			}
+			for n := range silent {
+				w.silentRun(int64(firstSilentRun+n), ago(300-n))
+			}
+			if row.alsoSilent {
+				w.silentRun(both, ago(200))
+				w.doneSuite(both, headSHA(both), 1, 1, ago(150))
+			}
+			if row.lost == 1 {
+				w.exec(`update ci_receipt_debts set recovery_checked = true`)
+			}
+			rig.seen(acme)
+			var others, quiet, lost int
+			var ofSilent []string
+			for _, id := range rig.pass(t.Context()) {
+				switch number, _ := strconv.Atoi(id); {
+				case number >= firstNeed || number == both:
+					others++
+				case number >= firstSilentRun:
+					quiet++
+					ofSilent = append(ofSilent, id)
+				default:
+					lost++
+				}
+			}
+			if others != row.wantOthers || quiet != row.wantSilent || lost != row.wantLost {
+				t.Errorf("the pass read %d other needs, %d silent runs and %d lost objects, want %d, %d and %d\n%s",
+					others, quiet, lost, row.wantOthers, row.wantSilent, row.wantLost, rig.logs)
+			}
+			for n, id := range ofSilent {
+				if id != strconv.Itoa(firstSilentRun+n) {
+					t.Errorf("the pass read the silent runs %v, want those that were due first", ofSilent)
+					break
+				}
+			}
+			if row.alsoSilent && rig.github.reads()[strconv.Itoa(both)] != 1 {
+				t.Errorf("the run that is due by two needs was not read")
+			}
+		})
+	}
 }
 
 func (rig *needsRig) loseCopies(n int) {

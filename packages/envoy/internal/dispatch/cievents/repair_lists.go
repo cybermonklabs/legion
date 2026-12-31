@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -20,12 +19,15 @@ import (
 )
 
 const (
-	runsLookAhead      = 100_000
+	runsPerWindow      = 100_000
 	runCreatedEarlier  = time.Minute
 	suitesOnCommitList = 1000
 )
 
-type headKey struct{ repo, sha string }
+type headKey struct {
+	repo, sha string
+	interior  bool
+}
 
 type knownHead struct {
 	owed   map[string][]receiptDebt
@@ -38,9 +40,10 @@ type owedRun struct {
 	created time.Time
 }
 
-type repositoryRuns struct {
-	owed    []owedRun
-	through int64
+type runsWindow struct {
+	repo     string
+	from     int64
+	interior bool
 }
 
 type objectList struct {
@@ -56,7 +59,7 @@ const owedFrom = `from ci_receipt_debts r
 	where r.stream_epoch = $1 and r.raw_stream = $2 and r.repo = $3
 		and r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked
 		and case when $4::bigint[] is null
-			then exists (select 1 from ci_loss_recovery l where l.stream_epoch = $1 and l.phase = 'ready' and r.raw_seq between l.first_seq and l.last_seq)
+			then exists (select 1 from ci_loss_recovery l where l.id = any($5) and r.raw_seq between l.first_seq and l.last_seq)
 			else r.raw_seq = any($4) end
 		and exists (select 1 from ci_receipt_uncovered u where
 			(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
@@ -65,7 +68,7 @@ const owedFrom = `from ci_receipt_debts r
 
 const owedAtHead = `select distinct on (r.kind, r.object_id, r.attempt) r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt,
 		r.stream_epoch, r.raw_seq, r.delivery_guid, coalesce(r.receipt_seq, 0)
-	` + owedFrom + ` and r.head_sha = $5 and r.kind <> 'status'
+	` + owedFrom + ` and r.head_sha = $6 and r.kind <> 'status'
 	order by r.kind, r.object_id, r.attempt, r.raw_seq, coalesce(r.receipt_seq, 0)`
 
 const knownAtHead = `select
@@ -87,7 +90,7 @@ const knownAtHead = `select
 const owedRunsOfRepository = `select distinct on (r.object_id) r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt,
 		r.stream_epoch, r.raw_seq, r.delivery_guid, coalesce(r.receipt_seq, 0),
 		least(r.received_at, (select w.run_started_at from ci_workflow_runs w where w.run_id = r.object_id and w.run_attempt = 1))
-	` + owedFrom + ` and r.kind = 'workflow_run' and r.attempt = 1 and r.raw_seq between $5 and $6
+	` + owedFrom + ` and r.kind = 'workflow_run' and r.attempt = 1 and r.raw_seq between $6 and $7
 			and not exists (select 1 from ci_workflow_runs n where n.run_id = r.object_id and n.run_attempt > 1)
 			and not exists (select 1 from ci_receipt_debts n where n.repo = r.repo and n.head_sha = r.head_sha and n.kind = r.kind
 				and n.object_id = r.object_id and n.attempt > 1)
@@ -98,12 +101,13 @@ func (d *receiptDebt) columns() []any {
 		&d.epoch, &d.rawSeq, &d.delivery, &d.receiptSeq}
 }
 
-func (s *RepairStep) knownHead(ctx context.Context, sc *accountScan, d receiptDebt) (*knownHead, error) {
-	key := headKey{d.object.Repo, d.object.HeadSHA}
-	if known := sc.heads[key]; known != nil {
+func (s *RepairStep) knownHead(ctx context.Context, sc *accountScan, d receiptDebt, interior bool) (*knownHead, error) {
+	key := headKey{d.object.Repo, d.object.HeadSHA, interior}
+	if known := sc.known[key]; known != nil {
 		return known, nil
 	}
-	owed, err := collect(ctx, s.Pool, owedAtHead, (*receiptDebt).columns, d.epoch, s.Publisher.CopyStream(), key.repo, sc.proved, key.sha)
+	owed, err := collect(ctx, s.Pool, owedAtHead, (*receiptDebt).columns, d.epoch, s.Publisher.CopyStream(), key.repo,
+		sc.provedInside(interior), sc.rangeIDs(), key.sha)
 	if err != nil {
 		return nil, err
 	}
@@ -121,10 +125,7 @@ func (s *RepairStep) knownHead(ctx context.Context, sc *accountScan, d receiptDe
 	for run, attempt := range attempts {
 		sc.reads.noteAttempt(run, attempt)
 	}
-	if sc.heads == nil {
-		sc.heads = map[headKey]*knownHead{}
-	}
-	sc.heads[key] = known
+	sc.known[key] = known
 	return known, nil
 }
 
@@ -140,7 +141,7 @@ func (r *installationReads) jobNamesItsAttempt(job int64) bool {
 func (sc *accountScan) unread(owed []receiptDebt, of func(receiptDebt) bool) []receiptDebt {
 	var unread []receiptDebt
 	for _, d := range owed {
-		if !sc.reads.seen[receiptObjectKey(d.object)] && of(d) {
+		if key := receiptObjectKey(d.object); !sc.reads.seen[key] && !sc.reads.alone[key] && of(d) {
 			unread = append(unread, d)
 		}
 	}
@@ -158,13 +159,13 @@ func (sc *accountScan) shownBeside(list repairRequest, listed []int64, id int64,
 	return page, sc.unread(owed, func(d receiptDebt) bool { return slices.Contains(on, d.object.ID) && of(d) })
 }
 
-func (s *RepairStep) listFor(ctx context.Context, sc *accountScan, d receiptDebt) (objectList, error) {
+func (s *RepairStep) listFor(ctx context.Context, sc *accountScan, d receiptDebt, interior bool) (objectList, error) {
 	o, reads := d.object, sc.reads
-	known, err := s.knownHead(ctx, sc, d)
+	known, err := s.knownHead(ctx, sc, d, interior)
 	if err != nil {
 		return objectList{}, err
 	}
-	list, beside := objectList{head: headKey{o.Repo, o.HeadSHA}, page: 1}, owedBeside{}
+	list, beside := objectList{head: headKey{o.Repo, o.HeadSHA, interior}, page: 1}, owedBeside{}
 	switch {
 	case o.Kind == contracts.GithubWorkflowRun:
 		if beside.startedAgain = o.Attempt != 1 || reads.attempts[o.ID] > 1; !beside.startedAgain {
@@ -200,25 +201,38 @@ func (s *RepairStep) listFor(ctx context.Context, sc *accountScan, d receiptDebt
 	return list, nil
 }
 
+func (sc *accountScan) provedInside(interior bool) []int64 {
+	if interior {
+		return sc.interior.proved
+	}
+	return nil
+}
+
+func (sc *accountScan) rangeIDs() []int64 {
+	ids := make([]int64, len(sc.ready))
+	for i, c := range sc.ready {
+		ids[i] = c.id
+	}
+	return ids
+}
+
 func (s *RepairStep) showRuns(ctx context.Context, sc *accountScan, d receiptDebt, list *objectList) error {
-	repo := d.object.Repo
-	known, loaded := sc.runs[repo]
-	if !loaded || known.through < d.rawSeq {
-		known.through = d.rawSeq + runsLookAhead
+	const step = runsPerWindow / 2
+	window := runsWindow{d.object.Repo, d.rawSeq / step * step, list.head.interior}
+	owed, loaded := sc.runs[window]
+	if !loaded {
 		var err error
-		known.owed, err = collect(ctx, s.Pool, owedRunsOfRepository, func(r *owedRun) []any { return append(r.debt.columns(), &r.created) },
-			d.epoch, s.Publisher.CopyStream(), repo, sc.proved, d.rawSeq, known.through)
+		owed, err = collect(ctx, s.Pool, owedRunsOfRepository, func(r *owedRun) []any { return append(r.debt.columns(), &r.created) },
+			d.epoch, s.Publisher.CopyStream(), window.repo, sc.provedInside(window.interior), sc.rangeIDs(), window.from, window.from+runsPerWindow)
 		if err != nil {
 			return err
 		}
-		slices.SortFunc(known.owed, func(a, b owedRun) int { return a.created.Compare(b.created) })
-		if sc.runs == nil {
-			sc.runs = map[string]repositoryRuns{}
-		}
-		sc.runs[repo] = known
+		slices.SortFunc(owed, func(a, b owedRun) int { return a.created.Compare(b.created) })
+		sc.runs[window] = owed
 	}
-	runs := slices.DeleteFunc(slices.Clone(known.owed), func(r owedRun) bool {
-		return sc.reads.seen[receiptObjectKey(r.debt.object)] || sc.reads.attempts[r.debt.object.ID] > 1
+	runs := slices.DeleteFunc(slices.Clone(owed), func(r owedRun) bool {
+		key := receiptObjectKey(r.debt.object)
+		return sc.reads.seen[key] || sc.reads.alone[key] || sc.reads.attempts[r.debt.object.ID] > 1
 	})
 	first := slices.IndexFunc(runs, func(r owedRun) bool { return r.debt.object == d.object })
 	if first < 0 {
@@ -235,73 +249,79 @@ func (s *RepairStep) showRuns(ctx context.Context, sc *accountScan, d receiptDeb
 	return nil
 }
 
-func (s *RepairStep) readRunsFirst(ctx context.Context, sc *accountScan, d receiptDebt, interior bool) (givenOut, error) {
-	list, err := s.listFor(ctx, sc, d)
-	if err != nil || list.request != listChecks ||
+func (sc *accountScan) runBefore(list objectList) *receiptDebt {
+	if list.request != listChecks ||
 		!slices.ContainsFunc(list.shows, func(shown receiptDebt) bool { return shown.object.Kind == contracts.GithubWorkflowJob }) {
-		return onItsWay, err
+		return nil
 	}
-	for _, run := range sc.unread(sc.heads[list.head].owed[contracts.GithubWorkflowRun], func(receiptDebt) bool { return true }) {
-		if sc.reads.seen[receiptObjectKey(run.object)] {
-			continue
-		}
-		if given, err := s.giveOut(ctx, sc, sc.jobFor(run, interior)); err != nil || given != onItsWay {
-			return given, err
+	for _, run := range sc.known[list.head].owed[contracts.GithubWorkflowRun] {
+		if key := receiptObjectKey(run.object); !sc.reads.seen[key] && !sc.reads.busy[key] {
+			return &run
 		}
 	}
-	return onItsWay, nil
+	return nil
 }
 
-func (sc *accountScan) jobFor(d receiptDebt, interior bool) *readJob {
-	key, at := receiptObjectKey(d.object), math.MaxInt
-	for i := sc.processed; i < len(sc.page); i++ {
-		if receiptObjectKey(sc.page[i].object) == key {
-			at = i
-			break
-		}
+func (sc *accountScan) beside(d receiptDebt, interior bool) *readJob {
+	j := &readJob{debt: d, interior: interior}
+	if interior {
+		key := receiptObjectKey(d.object)
+		j.at = slices.IndexFunc(sc.interior.page, func(r lossReceipt) bool { return receiptObjectKey(r.object) == key })
 	}
-	return &readJob{debt: d, interior: interior, at: at}
+	return j
 }
 
-func (s *RepairStep) giveList(ctx context.Context, sc *accountScan, list objectList, askedFor *readJob) (givenOut, error) {
-	place, ok := sc.reserveInTurn(ctx, 1)
-	if !ok {
-		return noPlaceLeft, nil
+func (s *RepairStep) readREST(ctx context.Context, sc *accountScan, lead *readJob) error {
+	if sc.reads.alone[receiptObjectKey(lead.debt.object)] {
+		s.readLost(ctx, sc, lead)
+		return nil
 	}
-	defer githubreads.Release(place)
+	list, err := s.listFor(ctx, sc, lead.debt, lead.interior)
+	if err != nil {
+		return err
+	}
+	if run := sc.runBefore(list); run != nil {
+		return s.readREST(ctx, sc, sc.beside(*run, lead.interior))
+	}
+	if list.request == readAlone {
+		s.readLost(ctx, sc, lead)
+		return nil
+	}
+	s.readList(ctx, sc, list, lead)
+	return nil
+}
+
+func (s *RepairStep) readList(ctx context.Context, sc *accountScan, list objectList, lead *readJob) {
 	jobs := make([]*readJob, len(list.shows))
 	for i, d := range list.shows {
-		key := receiptObjectKey(d.object)
-		jobs[i] = sc.jobFor(d, askedFor.interior)
-		sc.reads.seen[key], sc.reads.grouped[key] = true, true
-	}
-	if !sc.readsEnded(ctx) || !sc.mayRead(ctx, jobs[0]) {
-		sc.leave(jobs...)
-		return onItsWay, nil
-	}
-	sc.noteRuns()
-	more := false
-	alone, failed := s.readTogether(place, sc, jobs, sc.reads.readerOf(list, &more), true)
-	githubreads.Release(place)
-	if len(alone) >= 2 && more && len(alone) < len(jobs) {
-		list.page, list.shows = list.page+1, nil
-		for _, j := range alone {
-			list.shows = append(list.shows, j.debt)
+		if jobs[i] = lead; d.object != lead.debt.object {
+			jobs[i] = sc.beside(d, lead.interior)
 		}
-		if given, err := s.giveList(ctx, sc, list, askedFor); err != nil || given == onItsWay {
-			return onItsWay, err
-		}
+		sc.take(jobs[i])
 	}
-	return onItsWay, s.goAlone(ctx, sc, alone, !failed && list.request == listChecks, askedFor.debt.object)
-}
-
-func (sc *accountScan) noteRuns() {
-	for _, j := range sc.jobs[sc.noted:] {
-		if j.debt.object.Kind == contracts.GithubWorkflowRun && j.sent && j.err == nil {
-			sc.reads.noteAttempt(j.debt.object.ID, j.debt.object.Attempt)
+	failed := false
+	for {
+		place, ok := githubreads.Reserve(sc.reads.ctx, 1, 1)
+		if !ok {
+			break
 		}
+		before, more := len(jobs), false
+		jobs, failed = s.readTogether(place, sc, jobs, sc.reads.readerOf(list, &more), true)
+		githubreads.Release(place)
+		if failed || !more || len(jobs) < 2 || len(jobs) == before {
+			break
+		}
+		list.page++
 	}
-	sc.noted = len(sc.jobs)
+	for _, j := range jobs {
+		o := j.debt.object
+		sc.reads.alone[receiptObjectKey(o)] = failed || list.request != listChecks || o.Kind != contracts.GithubWorkflowJob ||
+			sc.reads.jobNamesItsAttempt(o.ID)
+	}
+	if slices.Contains(jobs, lead) {
+		s.setAloneNext(lead.debt.object, true)
+	}
+	sc.putBack(jobs)
 }
 
 func (r *installationReads) readerOf(list objectList, more *bool) lanerepair.GroupReader {

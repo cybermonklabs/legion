@@ -20,13 +20,17 @@ import (
 const CIRepairPassesPerHour = 17
 
 // NeedReadsPerPass is how many of an installation's CIRepairReadsPerPass may read the objects that the
-// record proves incomplete, credentials and redirects included. They go first, and what they leave
-// goes to the lost copies.
+// record proves incomplete, credentials and redirects included, while the pass can read a lost object.
 const NeedReadsPerPass = 40
 
 // NeedGraphQLReadsPerPass is how many of an installation's NeedReadsPerPass may be GraphQL queries,
 // which only a commit status needs.
 const NeedGraphQLReadsPerPass = 10
+
+// SilentRunReadsPerPass is how many of an installation's requests in a pass may ask about runs of a quiet
+// head that have not ended, and of which no message proves that they should have. They go only where no
+// other object that the record proves incomplete can be read.
+const SilentRunReadsPerPass = 10
 
 // CIRepairPassWindow is an hour and the 5 minutes that a pass may go on sending after it began, so
 // that every request of any 60 minutes belongs to a pass that began in one such window.
@@ -49,7 +53,7 @@ func (p *repairPass) begunBefore() int {
 }
 
 type passCounts struct {
-	requests, needs, queries atomic.Int64
+	requests, needs, queries, silent atomic.Int64
 
 	statusQueries atomic.Int64
 	queryFailed   atomic.Bool

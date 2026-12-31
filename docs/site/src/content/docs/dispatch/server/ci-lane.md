@@ -318,7 +318,8 @@ The drain test runs the repair code itself, not a model of its budget, on a pinn
 Each installation's objects are stored evenly over those 13 hours, with their repeated receipts and each receipt's own storage time, so each object has its own deadline.
 It runs with the deployed repair limits, the pass interval and pass deadline production uses, the cost of scanning the receipts, and the other callers spending each installation's GitHub budget at the busiest hour's rate.
 It passes when each object's repair is applied before its own receipt expires.
-The run records, at each repair request, the installation's `used` in that request's window, as the newest GitHub answer's `X-RateLimit-Used` header names it, and the repair's own requests that no answer has counted yet.
+The run records, at each repair request, the installation's `used` in that request's window, which is the highest `X-RateLimit-Used` that any GitHub answer has named in that window so far, and the repair's own requests that no answer has counted yet.
+The newest answer does not serve, because GitHub keeps two counts for one limit and an answer can name the lower one.
 It fails if a repair request leaves while those two add up to 60% or more of the window's limit (9,000 of the REST core limit of 15,000), or if any window's total at its reset, every caller's requests in it, reaches 70% of its limit (10,500 of 15,000).
 Both bars are this proof's own: they hold whatever send guard the release's code sets.
 Apply both bars to the GraphQL window too, in points against its own limit, never mixed with REST requests.

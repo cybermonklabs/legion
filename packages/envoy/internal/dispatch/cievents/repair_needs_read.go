@@ -5,9 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -46,76 +45,16 @@ func (s *RepairStep) listNeeds(ctx context.Context) ([]owed, error) {
 	return due, nil
 }
 
-func (s *RepairStep) readNeeds(ctx context.Context, p *repairPass, due []owed) {
-	if len(due) == 0 || s.streamRoom(ctx, &p.needsStop) != nil {
-		return
+func (s *RepairStep) readDue(sc *accountScan, at int) (read bool) {
+	n := sc.due[at]
+	sc.due = slices.Delete(sc.due, at, at+1)
+	err := s.readNeed(sc.reads.ctx, n)
+	if err != nil && !sc.reads.deferred(err) {
+		o := n.object
+		s.log().Warn("dispatch ci repair: an owed object remains unread", "kind", o.Kind, "repo", o.Repo, "head_sha", o.HeadSHA,
+			"object_id", o.ID, "object_name", o.Name, "attempt", o.Attempt, "need", n.need, "error", err)
 	}
-	accounts := map[string][]owed{}
-	for _, n := range choose(due) {
-		account, _, _ := strings.Cut(strings.ToLower(n.object.Repo), "/")
-		accounts[account] = append(accounts[account], n)
-	}
-	var wg sync.WaitGroup
-	for account, needs := range accounts {
-		r := s.readsOf(ctx, p, account, min(NeedReadsPerPass, s.readsPerPass()), &p.needsStop)
-		r.needs = true
-		p.needs[account] = r
-		wg.Go(func() { s.readAccountNeeds(ctx, p, r, needs) })
-	}
-	wg.Wait()
-}
-
-type needQueue struct {
-	needs []owed
-	next  int
-}
-
-func (s *RepairStep) nextNeed(ctx context.Context, p *repairPass, r *installationReads, q *needQueue) (owed, bool) {
-	for q.next < len(q.needs) {
-		n := q.needs[q.next]
-		state, deferred := s.readable(ctx, p, r, n.object)
-		if deferred || r.halted() || ctx.Err() != nil || state == repoReadable && r.left() == 0 {
-			break
-		}
-		q.next++
-		if state == repoReadable && s.fits(r, n) {
-			return n, true
-		}
-	}
-	return owed{}, false
-}
-
-func (s *RepairStep) fits(r *installationReads, n owed) bool {
-	if n.requests == 1 {
-		return true
-	}
-	if r.left() < n.requests {
-		return false
-	}
-	count, known := r.knownCount(installationLimit{r.installation, limitOf(n.object.Kind)})
-	return known && repairRoom(repairMoment{window: count.Window, counted: true, outstanding: count.Charges}) >= n.requests
-}
-
-func (s *RepairStep) readAccountNeeds(ctx context.Context, p *repairPass, r *installationReads, needs []owed) {
-	read, queue := 0, &needQueue{needs: needs}
-	for {
-		n, ok := s.nextNeed(ctx, p, r, queue)
-		if !ok {
-			break
-		}
-		err := s.readNeed(r.ctx, n)
-		if err == nil {
-			read++
-			continue
-		}
-		if !r.deferred(err) {
-			o := n.object
-			s.log().Warn("dispatch ci repair: an owed object remains unread", "kind", o.Kind, "repo", o.Repo, "head_sha", o.HeadSHA,
-				"object_id", o.ID, "object_name", o.Name, "attempt", o.Attempt, "need", n.need, "error", err)
-		}
-	}
-	s.log().Info("dispatch ci repair: owed objects", "account", r.account, "installation", r.installation, "due", len(needs),
-		"read", read, "requests", r.admitted, "left", len(needs)-read)
+	return err == nil
 }
 
 func (s *RepairStep) readNeed(ctx context.Context, n owed) error {

@@ -422,9 +422,24 @@ func limitStopsOnlyItsOwnReads(t *testing.T, stopped string, stop func(*budgetRi
 		rig.use(acme, room, room)
 		rig.step.ReadPace = time.Millisecond
 		for len(rig.github.reads()) < acme.objects {
-			want := rig.oldestUnread(acme.objects, acme.objects, nil)
-			if read := rig.pass(t.Context()); len(read) < min(CIRepairReadsPerPass-2, len(want)) || !slices.Equal(read, want[:len(read)]) {
-				t.Fatalf("once GraphQL had room a pass read %v, want the oldest that were not read, %v", read, want)
+			statuses := rig.oldestUnread(acme.objects, acme.objects, isStatus)
+			others := rig.oldestUnread(acme.objects, acme.objects, func(n int) bool { return !isStatus(n) })
+			queries := len(rig.queries())
+			var ofStatuses, ofOthers []string
+			for _, id := range rig.pass(t.Context()) {
+				if slices.Contains(statuses, id) {
+					ofStatuses = append(ofStatuses, id)
+				} else {
+					ofOthers = append(ofOthers, id)
+				}
+			}
+			if !slices.Equal(ofStatuses, statuses[:len(ofStatuses)]) || !slices.Equal(ofOthers, others[:len(ofOthers)]) {
+				t.Fatalf("once GraphQL had room a pass read %v and %v, want the oldest of each limit that were not read, %v and %v",
+					ofStatuses, ofOthers, statuses, others)
+			}
+			sent := len(rig.queries()) - queries + len(ofOthers)
+			if left := len(statuses) - len(ofStatuses) + len(others) - len(ofOthers); left > 0 && sent < CIRepairReadsPerPass-2 {
+				t.Fatalf("once GraphQL had room a pass sent %d requests and left %d objects, want it to send its hundred", sent, left)
 			}
 		}
 	})

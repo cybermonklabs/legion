@@ -59,43 +59,37 @@ func (s *installationScan) lostIn(limit limitKind, group objectGroup) (object in
 	return s.oldest(s.account, limit, group)
 }
 
-func (s *installationScan) offerOf(limit limitKind) (offer turnOffer, openHead, oldest int32) {
-	if s.pass.stopped[s.account][limit] {
-		return offer, 0, 0
-	}
-	oldest, offer.oldest = s.lostIn(limit, everyObject)
-	if s.rule.openOfSix > 0 {
-		openHead, offer.openHead = s.lostIn(limit, ofOpenHeads)
-	}
-	if s.rule.needs {
-		lostOwed := offer.oldest
-		if !lostOwed {
-			_, lostOwed = s.lostIn(restReads+statusReads-limit, everyObject)
+func (s *installationScan) offers() (m readMoment, lost [2][2]int32) {
+	m = readMoment{turns: limitTurns{on: s.turns[s.account], restWentLast: s.restLast[s.account]}, openOfSix: s.rule.openOfSix,
+		needs: needMoment{sent: s.pass.sent[s.account], passesBegun: s.pass.passesBegun, needs: s.needs, queries: s.needQueries, published: s.needBytes}}
+	bytesLeft := s.rule.mostPublished <= 0 || mayPublishMore(s.published[s.account], s.rule.mostPublished)
+	for _, limit := range bothLimits {
+		if s.pass.stopped[s.account][limit] {
+			continue
 		}
-		offer.need = needRoom(needMoment{sent: s.pass.sent[s.account], passesBegun: s.pass.passesBegun, needs: s.needs, queries: s.needQueries,
-			graphQL: limit == statusReads, lostOwed: lostOwed, published: s.needBytes}) > 0
+		m.room[limit] = CIRepairReadsPerPass
+		if s.rule.needs {
+			m.takes[forNeed][limit] = 1
+		}
+		for turn, group := range [2]objectGroup{forOpenHead: ofOpenHeads, forOldest: everyObject} {
+			if repairTurn(turn) == forOpenHead && s.rule.openOfSix == 0 || !bytesLeft {
+				continue
+			}
+			if object, ok := s.lostIn(limit, group); ok {
+				lost[turn][limit], m.takes[turn][limit] = object, 1
+			}
+		}
 	}
-	if s.rule.mostPublished > 0 && !mayPublishMore(s.published[s.account], s.rule.mostPublished) {
-		offer.openHead, offer.oldest = false, false
-	}
-	return offer, openHead, oldest
+	return m, lost
 }
 
 func (s *installationScan) step() bool {
-	var offers [2]turnOffer
-	var openHeads, oldest [2]int32
-	var sends [2]bool
-	for _, of := range bothLimits {
-		offers[of], openHeads[of], oldest[of] = s.offerOf(of)
-		_, _, sends[of] = s.turns[s.account][of].next(offers[of], s.rule.openOfSix)
-	}
-	if !sends[restReads] && !sends[statusReads] {
+	m, lost := s.offers()
+	next, ok := nextRead(m)
+	if !ok {
 		return false
 	}
-	limit := statusReads
-	if restGoesNext(sends[restReads], sends[statusReads], s.restLast[s.account]) {
-		limit = restReads
-	}
+	limit := limitKind(next.limit)
 	at := s.paced(s.pass, s.account, limit, s.at)
 	if at >= s.pass.until {
 		s.free[s.worker] = s.pass.until
@@ -117,27 +111,23 @@ func (s *installationScan) step() bool {
 		}
 		return true
 	}
-	turn, after, _ := s.turns[s.account][limit].next(offers[limit], s.rule.openOfSix)
-	if turn == forNeed {
-		s.take(limit, after)
+	if next.turn == forNeed {
+		s.take(next)
 		s.readNeed(limit, at)
 		return true
 	}
-	object := oldest[limit]
-	if turn == forOpenHead {
-		object = openHeads[limit]
-	}
+	object := lost[next.turn][limit]
 	if ended, asked, refused := s.credentials(s.pass, s.account, s.history.heads[s.history.objects[object].head].repository, at); asked || refused {
 		s.pass.stopped[s.account][limit] = refused
 		s.sends(ended)
 		return true
 	}
-	s.take(limit, after)
+	s.take(next)
 	switch {
 	case limit == restReads:
 		s.readREST(object, at)
 	case s.rule.batches && s.together():
-		s.sendBatch(s.queryFrom(object, turn), at)
+		s.sendBatch(s.queryFrom(object, next.turn), at)
 	default:
 		if s.rule.batches && !s.alone {
 			s.alone = true
@@ -148,9 +138,10 @@ func (s *installationScan) step() bool {
 	return true
 }
 
-func (s *installationScan) take(limit limitKind, after repairTurns) {
-	s.turns[s.account][limit] = after
-	s.restLast[s.account] = limit == restReads
+func (s *installationScan) take(next chosenRead) {
+	turns := limitTurns{on: s.turns[s.account], restWentLast: s.restLast[s.account]}
+	turns.went(next)
+	s.turns[s.account], s.restLast[s.account] = turns.on, turns.restWentLast
 }
 
 func (s *installationScan) readNeed(limit limitKind, at time.Duration) {

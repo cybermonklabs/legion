@@ -477,10 +477,12 @@ func TestAListIsJudgedByTheCountItsRequestsLeaveUnder(t *testing.T) {
 				}
 				return quotaReading{core: githubrate.Bucket{Used: ceilingUsed - 5, Limit: gitHubLimit, Reset: reset}}, nil
 			})
-			r.installation, r.ctx = 101, githubreads.WithBudget(t.Context(), CIRepairReadsPerPass)
+			r.installation, r.counted, r.ctx = 101, map[string]bool{githubrate.Core: true}, githubreads.WithBudget(t.Context(), CIRepairReadsPerPass)
+			r.lostStopped.Store(true)
 			list := owed{object: lanerepair.Object{Kind: lanerepair.SuiteRuns, Repo: "acme/app", ID: 1}, requests: row.requests}
-			if fits := (&RepairStep{}).fits(r, list); fits != row.want {
-				t.Errorf("the list of %d requests fits: %t, want %t", row.requests, fits, row.want)
+			offers := (&RepairStep{}).offersOf(t.Context(), &accountScan{reads: r, due: []owed{list}})
+			if goes := offers.takes[forNeed][onREST] == row.requests; goes != row.want {
+				t.Errorf("the list of %d requests goes: %t, want %t", row.requests, goes, row.want)
 			}
 		})
 	}

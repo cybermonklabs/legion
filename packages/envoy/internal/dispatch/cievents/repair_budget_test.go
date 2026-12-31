@@ -1145,25 +1145,20 @@ func TestAReadWhoseStartWouldPassTheDeadlineWaitsForTheNextPass(t *testing.T) {
 	}
 }
 
-// A range that a pass reaches with its installation's allowance spent is left as it was, so the
-// next pass, which takes ranges in the order they were last scanned, reaches it first. acme may read
-// 10 objects a pass; its loss is two ranges, the first of 30 objects and the second of 10. The first
-// pass reads 10 of the first range; the second pass reads the 10 of the second. The control: a pass
-// that marked the second range scanned would take the first range first again, and the second's
-// objects would wait behind all of the first's.
-func TestARangeLeftWithoutAllowanceGoesFirstNextPass(t *testing.T) {
+// The oldest range goes first in each pass until nothing in it is left to read. acme may read 10 objects
+// a pass, and its loss is two ranges, the first of 30 objects and the second of 10. Three passes read the
+// first range, and the fourth reads the second. Control: the youngest range goes first.
+func TestTheOldestRangeGoesFirstUntilItIsRead(t *testing.T) {
 	t.Parallel()
+	const first = 30
 	acme := &budgetAccount{name: "acme", id: 101, objects: 40, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
-	rig := newBudgetRig(t, budgetSetup{cuts: []int{30}}, acme)
+	rig := newBudgetRig(t, budgetSetup{cuts: []int{first}}, acme)
 	rig.seen(acme)
 	rig.step.ReadsPerPass, rig.step.ReadPace = 10, time.Millisecond
-	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
-	if owed := rig.owed("acme", 30); owed != 10 {
-		t.Fatalf("the first pass left %d of the second range's 10 objects owed, want all 10: the first range comes first", owed)
-	}
-	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
-	if owed := rig.owed("acme", 30); owed != 0 {
-		t.Errorf("the second pass left %d of the second range's objects owed, want none: the range the first pass could not read goes first", owed)
+	for n := range 4 {
+		if read, want := rig.pass(t.Context()), budgetIDs(10*n, 10); !slices.Equal(read, want) {
+			t.Errorf("pass %d read %v, want %v", n+1, read, want)
+		}
 	}
 }
 
