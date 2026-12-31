@@ -4,8 +4,8 @@
 package logform
 
 import (
+	"net/url"
 	"strings"
-	"sync"
 
 	"github.com/google/uuid"
 
@@ -19,38 +19,27 @@ const (
 
 // Words are the fixed words of a set of routes, and which of them a name follows.
 type Words struct {
-	patterns, words, naming sync.Map
+	words, naming map[string]bool
 }
 
-// Served are the words of the routes this process serves.
-var Served Words
-
-// WordsOf are the words of the routes of patterns.
+// WordsOf are the words of the routes of patterns. A pattern that is no path adds nothing.
 func WordsOf(patterns ...string) *Words {
-	var words Words
+	v := &Words{words: map[string]bool{}, naming: map[string]bool{}}
 	for _, pattern := range patterns {
-		words.Learn(pattern)
-	}
-	return &words
-}
-
-// Learn adds the words of a route's pattern. A value that is no pattern adds nothing.
-func (v *Words) Learn(pattern string) {
-	if !strings.HasPrefix(pattern, "/") {
-		return
-	}
-	if _, known := v.patterns.LoadOrStore(pattern, true); known {
-		return
-	}
-	previous := ""
-	for segment := range strings.SplitSeq(pattern, "/") {
-		if held, is := placeholder(segment); !is {
-			v.words.Store(segment, true)
-		} else if !holdsID(held) {
-			v.naming.Store(previous, true)
+		if !strings.HasPrefix(pattern, "/") {
+			continue
 		}
-		previous = segment
+		previous := ""
+		for segment := range strings.SplitSeq(pattern, "/") {
+			if held, is := placeholder(segment); !is {
+				v.words[segment] = true
+			} else if shownAs[held] == nil {
+				v.naming[previous] = true
+			}
+			previous = segment
+		}
 	}
+	return v
 }
 
 // Path is the form of a path whose route is not known, such as an address that no route serves.
@@ -60,31 +49,32 @@ func (v *Words) Path(path string) string {
 	shown := make([]string, len(segments))
 	named, lost := false, false
 	for i, segment := range segments {
-		_, word := v.words.Load(segment)
 		switch {
-		case segment == "", uuid.Validate(segment) == nil, !named && !lost && (word || isKey(segment) || isID(segment)):
+		case segment == "", uuid.Validate(segment) == nil, !named && !lost && (v.words[segment] || isKeyOrID(segment)):
 			shown[i] = segment
 		default:
 			shown[i], lost = name, lost || !named
 		}
-		_, named = v.naming.Load(segment)
+		named = v.naming[segment]
 	}
 	return strings.Join(shown, "/")
 }
 
-// Path is the form of a path that the route of pattern served. For a route that is no pattern it
-// is the form that the words of the served routes give.
+// Path is the form of a path that the route of pattern served. A value stands as it was sent only
+// where shownAs names its parameter as an id or a key: every other parameter can hold a name. Of a
+// path that pattern does not serve, it shows keys and ids alone.
 func Path(pattern, path string) string {
 	route, segments := strings.Split(pattern, "/"), strings.Split(path, "/")
 	last := len(route) - 1
 	subtree := last > 0 && route[last] == "" || strings.HasSuffix(route[last], "...}")
 	if !strings.HasPrefix(pattern, "/") || len(segments) < len(route) || len(segments) > len(route) && !subtree {
-		return Served.Path(path)
+		return new(Words).Path(path)
 	}
 	shown := make([]string, len(route))
 	for i, segment := range route {
 		shown[i] = segment
-		if held, is := placeholder(segment); is && shows(held, segments[i]) {
+		held, is := placeholder(segment)
+		if shows := shownAs[held]; is && shows != nil && shows(segments[i]) {
 			shown[i] = segments[i]
 		}
 	}
@@ -94,29 +84,25 @@ func Path(pattern, path string) string {
 	return strings.Join(shown, "/")
 }
 
+var shownAs = map[string]func(string) bool{
+	"key": isKeyOrID, "project": isKeyOrID,
+	"session_id": isSession, "session": isSession,
+	"id": isID, "number": isID, "generation": isID, "place": isID, "run": isID, "receipt": isID,
+	"event_id": isID, "attempt": isID, "room": isID,
+}
+
+func isSession(value string) bool {
+	session, err := url.PathUnescape(value)
+	return err == nil && text.IsSessionID(session)
+}
+
 func placeholder(segment string) (string, bool) {
 	held, opened := strings.CutPrefix(segment, "{")
 	held, closed := strings.CutSuffix(held, "}")
 	return held, opened && closed
 }
 
-func holdsID(held string) bool {
-	switch held {
-	case "key", "project", "session_id", "session", "id", "number", "generation", "place", "run", "receipt", "event_id", "attempt", "room":
-		return true
-	}
-	return false
-}
-
-func shows(held, value string) bool {
-	switch held {
-	case "key", "project":
-		return isKey(value) || isID(value)
-	case "session_id", "session":
-		return true
-	}
-	return holdsID(held) && isID(value)
-}
+func isKeyOrID(value string) bool { return isKey(value) || isID(value) }
 
 func isKey(value string) bool { return text.IsIssueKey(value) || text.IsProjectKey(value) }
 

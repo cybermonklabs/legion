@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -1005,7 +1004,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 		}
 	}
 	if release {
-		d.log().Info("dispatch outbox: event released", "event_id", event.event.ID, "error", logform.Error(errors.Join(failures...)))
+		d.log().Info("dispatch outbox: event released", "event_id", event.event.ID, "error", errors.Join(failures...))
 		result.state = released
 		return result
 	}
@@ -1015,7 +1014,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 		case len(holds) == len(failures):
 			return d.waitForHolders(result, event.pendingEvent, holds, cause)
 		case len(holds)+awaitService == len(failures):
-			d.log().Info(eventAwaitsRoleService, "event_id", event.event.ID, "error", logform.Error(cause))
+			d.log().Info(eventAwaitsRoleService, "event_id", event.event.ID, "error", cause)
 			return d.backOffAttempt(result, event.pendingEvent, cause)
 		}
 		return d.backOff(result, event.pendingEvent, "dispatch outbox: publish event", errors.Join(failures...))
@@ -1038,7 +1037,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 // backOff logs the event's failure at ERROR under what, to the outbox's logger (Deps.Logger), and
 // backs it off (backOffAttempt).
 func (d Deps) backOff(result outcome, item pendingEvent, what string, cause error) outcome {
-	d.log().Error(what, "event_id", item.event.ID, "error", logform.Error(cause))
+	d.log().Error(what, "event_id", item.event.ID, "error", cause)
 	return d.backOffAttempt(result, item, cause)
 }
 
@@ -1056,7 +1055,7 @@ func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleFor
 		states = append(states, hold.heldState)
 	}
 	d.log().Info("dispatch outbox: event waits for its role's holder", "event_id", item.event.ID,
-		"holder", strings.Join(holders, ","), "holder_state", strings.Join(states, ","), "error", logform.Error(cause))
+		"holder", strings.Join(holders, ","), "holder_state", strings.Join(states, ","), "error", cause)
 	return d.backOffAttempt(result, item, cause)
 }
 

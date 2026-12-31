@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 )
 
 const redeliveryPace = time.Second
@@ -179,7 +180,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	sweeper.Logger = slog.New(slog.NewTextHandler(out, nil))
+	sweeper.Logger = slog.New(slog.NewTextHandler(out, logform.Options()))
 	if *continuous {
 		if err := redeliverUntilComplete(ctx, sweeper, database, natsClient.Conn); err != nil {
 			fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)

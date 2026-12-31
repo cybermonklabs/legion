@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -135,25 +134,6 @@ func countingRefusals(deps Deps) (Deps, *metrics.Registry) {
 	deps.PublishFailures = registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
 		"Destinations of an outbox publish attempt that did not reach NATS")
 	return deps, registry
-}
-
-//nolint:paralleltest // it replaces the process's default logger.
-func TestTheLinesOfARefusedDocumentEventHoldNoSlug(t *testing.T) {
-	var logged lockedBuffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	subject := contracts.DispatchDocumentSubject("ACME", "quillwort-plan", "comment.created")
-	refused := fmt.Errorf("%w: %q is past the bound of a subject", bus.ErrRefused, subject)
-	send := &chainSend{event: &batchEvent{}, dest: destination{subject: subject}}
-	Deps{}.replaceRefused(send, refused)
-	Deps{}.backOff(outcome{}, pendingEvent{}, "dispatch outbox: publish event", refused)
-	judgeSend(t.Context(), Deps{}, refused, "event", "event_id", 1)
-	const form = "notifications.dispatch.document.ACME.{slug}.comment.created"
-	if n := loggedLines(&logged, "ERROR", "dispatch outbox: destination refused", "topic="+form); n != 1 {
-		t.Errorf("%d lines of the refusal hold the topic's form, want 1", n)
-	}
-	if held := strings.Count(logged.String(), form); held != 4 || strings.Contains(logged.String(), "quillwort") {
-		t.Errorf("the three lines hold the topic's form %d times, want 4 and no slug:\n%s", held, logged.String())
-	}
 }
 
 func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {

@@ -122,9 +122,6 @@ func TestARefusalOfAnAskOrACheckIsLoggedByItsClassWithoutItsText(t *testing.T) {
 			logger.Warn(line, "error", LoggedError(wrapped.err))
 		}
 	}
-	const unclassed = "an error of the store that quotes a document's address"
-	want[unclassed] = "read the blocks of ACME-1/{slug}: connection reset"
-	logger.Warn(unclassed, "error", LoggedError(errors.New("read the blocks of ACME-1/quillwort-plan: connection reset")))
 	got := map[string]string{}
 	for _, record := range logs.Records() {
 		record.Attrs(func(attribute slog.Attr) bool {

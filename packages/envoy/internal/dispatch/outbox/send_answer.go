@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 )
 
 var (
@@ -74,7 +73,7 @@ func judgeSend(ctx context.Context, deps Deps, err error, what string, attrs ...
 		return sendVerdict{outcome: sendReleased, delay: mentionPendingDelay}
 	case errors.As(err, new(roleServiceWait)):
 		deps.countPublishFailure("role_service")
-		slog.Info(eventAwaitsRoleService, append(attrs, "error", logform.Error(err))...)
+		slog.Info(eventAwaitsRoleService, append(attrs, "error", err)...)
 		return sendVerdict{outcome: sendFailed}
 	case errors.Is(err, bus.ErrPublishDenied):
 		deps.countPublishFailure("denied")
@@ -83,14 +82,14 @@ func judgeSend(ctx context.Context, deps Deps, err error, what string, attrs ...
 		if _, final := endedForGood(err); final {
 			return sendVerdict{outcome: sendEnded}
 		}
-		slog.Error("dispatch outbox: "+what+" refused", append(attrs, "error", logform.Error(err))...)
+		slog.Error("dispatch outbox: "+what+" refused", append(attrs, "error", err)...)
 		return sendVerdict{outcome: sendRefused}
 	case forwardUnanswered(true, err):
 		deps.countPublishFailure("unanswered")
 	default:
 		deps.countPublishFailure("failed")
 	}
-	slog.Error("dispatch outbox: publish "+what, append(attrs, "error", logform.Error(err))...)
+	slog.Error("dispatch outbox: publish "+what, append(attrs, "error", err)...)
 	if errors.Is(err, bus.ErrUnavailable) {
 		return sendVerdict{outcome: sendReleased, delay: retry.BaseDelay}
 	}

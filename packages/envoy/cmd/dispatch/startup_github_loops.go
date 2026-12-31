@@ -23,6 +23,7 @@ import (
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -212,7 +213,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	startup.waitMergeReads = func() { waitForJob(mergeReadsStopped) }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
-	appCtx.Architecture().ScheduledLog = slog.New(slog.NewJSONHandler(startup.log, nil))
+	appCtx.Architecture().ScheduledLog = slog.New(slog.NewJSONHandler(startup.log, logform.Options()))
 	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
 	runner.startJob(jobArchitectureImport, func() {
 		architecture.Run(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.ArchitectureImportAtStart || boot.LeaseInterval > 0, cmp.Or(boot.LeaseInterval, architecture.SyncInterval))
@@ -222,7 +223,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		if gitHub := appCtx.GitHub(); gitHub != nil {
 			slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
 			runner.startJob(jobGitHubRateReading, func() {
-				runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+				runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, logform.Options())),
 					cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset), rateScopes)
 			})
 		} else {

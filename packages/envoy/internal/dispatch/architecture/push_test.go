@@ -294,6 +294,45 @@ func TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
+func TestAPushWhoseNotesAreRefusedLogsNoComponentOfThem(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files map[string]string
+		want  string
+	}{
+		"another source holds the component": {
+			files: map[string]string{"zebra-plan.md": "---\ntitle: Zebra\n---\nMine.\n"},
+			want:  "the component notes are refused: component_of_another_source",
+		},
+		"the notes do not parse": {
+			files: map[string]string{"zebra-plan.md": "x\n", "ZEBRA-PLAN.md": "duplicate\n"},
+			want:  "are refused: parse",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			files := validFiles()
+			files["zebra-plan.md"] = "---\ntitle: Zebra\n---\nTheirs.\n"
+			fake := &fakeSource{t: t, files: files}
+			importer, database := newImporterFixture(t, fake)
+			addSource(t, database, fake, infraRepo, commitInfraOne, infraFiles())
+			if _, err := importer.SyncProject(ctx, "CORE"); err != nil {
+				t.Fatalf("first sync: %v", err)
+			}
+			fake.repos[infraRepo].commit, fake.repos[infraRepo].files = commitInfraTwo, tc.files
+			logged := capturePushLogs(t)
+			if err := importer.Pushed(ctx, infraRepo, "main"); err != nil {
+				t.Fatalf("Pushed answered %v; want nil", err)
+			}
+			waitForPushWorkers(t, importer)
+			line := logged.Lines(importAfterPushFailedMessage)
+			if !strings.Contains(line, tc.want) || strings.Contains(strings.ToLower(line), "zebra") {
+				t.Fatalf("the failed import logged %q; want %q and no component's id", line, tc.want)
+			}
+		})
+	}
+}
+
 func TestAPushWhoseImportFailsOnTheDatabaseLeavesItsSourceDue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -19,6 +19,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -27,7 +28,7 @@ func prepareStartup(build buildOptions) *startupState {
 	if build.holdLines {
 		log.direct = os.Stdout
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(log, nil)))
+	slog.SetDefault(slog.New(slog.NewTextHandler(log, logform.Options())))
 	env := processSettings()
 	boot, err := resolveBootConfig(env)
 	if err != nil {

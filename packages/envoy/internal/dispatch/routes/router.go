@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -48,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -715,6 +717,21 @@ var serverRoots = []string{"/api", "/v1", "/auth", "/ws", "/healthz"}
 
 const unmatchedRoute = "unmatched"
 
+var addressWords = sync.OnceValue(func() *logform.Words {
+	patterns := text.PagePatterns()
+	for _, route := range api.DeclaredRoutes() {
+		patterns = append(patterns, route.Pattern)
+	}
+	return logform.WordsOf(patterns...)
+})
+
+func (r *router) logged(route string, next http.HandlerFunc) http.HandlerFunc {
+	if route == unmatchedRoute {
+		return accesslog.Unserved(route, addressWords(), next, r.ctx.apiDeps.Shares)
+	}
+	return accesslog.HandlerFunc(route, next, r.ctx.apiDeps.Shares)
+}
+
 var assetRoots = []string{"/assets"}
 
 var sourceMapRoots = []string{"/source-maps"}
@@ -729,7 +746,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	requestedPath := req.URL.Path
 	normalized := filepath.Clean("/" + requestedPath)
 	if isReservedPath(normalized, serverRoots) {
-		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
+		r.logged(unmatchedRoute, writeNoRoute)(w, req)
 		return
 	}
 	if isReservedPath(normalized, sourceMapRoots) ||
@@ -1205,7 +1222,7 @@ func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
 		header.Set("Deprecation", apiV1Deprecation)
 		header.Set("Link", apiV1Index)
 		if r.apiV1Ended() {
-			accesslog.HandlerFunc(endedRoute(mux, req), r.answerAPIV1Ended, r.ctx.apiDeps.Shares)(w, req)
+			r.logged(endedRoute(mux, req), r.answerAPIV1Ended)(w, req)
 			return
 		}
 		if sunset := r.apiV1Ending.sunset; sunset != "" {

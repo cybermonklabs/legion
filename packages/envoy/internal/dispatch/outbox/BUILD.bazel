@@ -85,7 +85,6 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/dispatch/text/logform",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/roles",

@@ -104,7 +104,14 @@ func (t *SharedAgentTokens) notePreviousToken(r *http.Request, entry int) {
 		return
 	}
 	slog.Warn("dispatch: request authenticated with a previous shared agent token",
-		"entry", entry, "address", address, "user_agent", userAgent, "path", clipCallerField(logform.Served.Path(r.URL.EscapedPath())))
+		"entry", entry, "address", address, "user_agent", userAgent, "path", clipCallerField(logform.Path(servedPath(r), r.URL.EscapedPath())))
+}
+
+func servedPath(r *http.Request) string {
+	if _, path, method := strings.Cut(r.Pattern, " "); method {
+		return path
+	}
+	return r.Pattern
 }
 
 func ForwardedAddress(r *http.Request) string {

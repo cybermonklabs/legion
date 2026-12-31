@@ -14,7 +14,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -146,10 +145,10 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logged := warnings(t)
 		tokens := sharedTokens(t, "new-token old-token")
-		logform.Served.Learn("/api/v1/projects/{key}/artifacts/{slug}")
 		authenticate := func(path, forwardedFor, userAgent, token string) {
 			t.Helper()
 			request := httptest.NewRequest(http.MethodGet, path, nil)
+			request.Pattern = "GET /api/v1/projects/{key}/artifacts/{slug}"
 			request.RemoteAddr = "192.0.2.4:51000"
 			if forwardedFor != "" {
 				request.Header.Set("X-Forwarded-For", forwardedFor)
@@ -178,7 +177,7 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 			"entry":      float64(2),
 			"address":    "203.0.113.7",
 			"user_agent": "agent/1",
-			"path":       "/api/v1/projects/ACME/artifacts/{name}",
+			"path":       "/api/v1/projects/ACME/artifacts/{slug}",
 		} {
 			if line[key] != want {
 				t.Errorf("log line %s = %v, want %v (line %v)", key, line[key], want, line)

@@ -1,42 +1,92 @@
 package logform
 
 import (
+	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-var (
-	documentTopic   = regexp.MustCompile(`(notifications\.dispatch\.document\.[^.\s]+)\..+?(\.[a-z_]+\.[a-z_]+)([^.\w]|$)`)
-	documentAddress = regexp.MustCompile(`\b((?:` + text.IssueKeyShape + `|` + text.ProjectKeyShape + `)/(?:artifacts?/|documents/)?)[^\s"'` + "`" + `#@,;:)\]/]+(/?)`)
+const (
+	slug = "{slug}"
+
+	separator = `(?:/|%2[Ff])`
+	owner     = `(?:` + text.IssueKeyShape + `|` + text.ProjectKeyShape + `|agent/[^\s/]+)`
+	segment   = `[^\s"'` + "`" + `\\/#@?,;:)\]]*[^\s"'` + "`" + `\\/#@?,;:)\].]`
 )
 
-// Text is s with a placeholder for the slug in each document's topic and each document's address:
-// `<issue or project key>/<slug>`, or the same with `artifact` between the two.
+var (
+	documentTopic   = regexp.MustCompile(`(\bdispatch\.document\.[^.\s]+\.)[^\s"'` + "`" + `\\,;:)\].*>]+`)
+	documentPath    = regexp.MustCompile(`(\b(?:artifacts?|documents)` + separator + `)(` + segment + `)`)
+	documentAddress = regexp.MustCompile(`((?:\b(issues|projects)` + separator + `|\b|%2[Ff])` + owner + separator + `)(` + segment + `)(/\w[\w-]*)?`)
+
+	version = regexp.MustCompile(`^\d+(?:\.\d+)+$`)
+)
+
+// Text is s with a placeholder for the slug in each topic and each address of a document: after
+// `artifact/`, `artifacts/` or `documents/`, and after the document's owner, as in
+// `<issue key>/<slug>` and `agent/<session>/<slug>`. A key after `issues/` or `projects/` is part of
+// a path, so the word after it is a route's and stays.
 func Text(s string) string {
-	s = documentTopic.ReplaceAllString(s, "$1.{slug}$2$3")
-	return documentAddress.ReplaceAllStringFunc(s, func(address string) string {
-		if strings.HasSuffix(address, "/") {
-			return address
+	if strings.Contains(s, "dispatch.document.") {
+		s = documentTopic.ReplaceAllString(s, "${1}"+slug)
+	}
+	if !strings.ContainsAny(s, "/%") {
+		return s
+	}
+	s = documentAddress.ReplaceAllStringFunc(s, func(found string) string {
+		part := documentAddress.FindStringSubmatch(found)
+		before, route, held, after := part[1], part[2], part[3], part[4]
+		switch {
+		case route != "", isPlaceholder(held), version.MatchString(held), isID(strings.TrimPrefix(after, "/")),
+			held == "artifact" || held == "artifacts" || held == "documents":
+			return found
 		}
-		return documentAddress.ReplaceAllString(address, "$1{slug}")
+		return before + slug + after
+	})
+	return documentPath.ReplaceAllStringFunc(s, func(found string) string {
+		part := documentPath.FindStringSubmatch(found)
+		if held := part[2]; isPlaceholder(held) || isKey(held) || uuid.Validate(held) == nil {
+			return found
+		}
+		return part[1] + slug
 	})
 }
 
-// Texts is Text of each of all.
-func Texts(all []string) []string {
-	shown := make([]string, len(all))
-	for i, s := range all {
-		shown[i] = Text(s)
+// Options are those of each handler that Dispatch logs through: every text of a line, its message
+// included, has the form of Text.
+func Options() *slog.HandlerOptions { return &slog.HandlerOptions{ReplaceAttr: shownAttr} }
+
+func shownAttr(_ []string, attr slog.Attr) slog.Attr {
+	switch attr.Value.Kind() {
+	case slog.KindString:
+		attr.Value = slog.StringValue(Text(attr.Value.String()))
+	case slog.KindAny:
+		attr.Value = shownValue(attr.Value)
 	}
-	return shown
+	return attr
 }
 
-// Error is Text of err's message, and "" for nil.
-func Error(err error) string {
-	if err == nil {
-		return ""
+func shownValue(value slog.Value) slog.Value {
+	if list, is := value.Any().([]string); is {
+		shown := make([]string, len(list))
+		for i, s := range list {
+			shown[i] = Text(s)
+		}
+		return slog.AnyValue(shown)
 	}
-	return Text(err.Error())
+	given := fmt.Sprintf("%+v", value.Any())
+	if shown := Text(given); shown != given {
+		return slog.StringValue(shown)
+	}
+	return value
+}
+
+func isPlaceholder(s string) bool {
+	_, is := placeholder(s)
+	return is
 }

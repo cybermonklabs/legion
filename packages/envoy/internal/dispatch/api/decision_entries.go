@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -278,7 +277,7 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 			if options != nil {
 				if err := json.Unmarshal(options, &rawOptions); err != nil {
 					slog.Warn("dispatch: a decision whose stored value does not parse is left out of the read",
-						"issue", key, "node", logform.Text(entry.Node.ID), "err", fmt.Errorf("the ask's options: %w", err))
+						"issue", key, "node", entry.Node.ID, "err", fmt.Errorf("the ask's options: %w", err))
 					continue
 				}
 			}
@@ -291,7 +290,7 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		}
 		if err := entry.readFacts(facts); err != nil {
 			slog.Warn("dispatch: a decision whose stored value does not parse is left out of the read",
-				"issue", key, "kind", entry.Node.Kind, "node", logform.Text(entry.Node.ID), "err", err)
+				"issue", key, "kind", entry.Node.Kind, "node", entry.Node.ID, "err", err)
 			continue
 		}
 		if entry.Node.Kind == graphstore.KindAsk {

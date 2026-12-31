@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -102,7 +101,7 @@ func LoggedError(err error) slog.Value {
 	if class := RefusalClass(err); class != "" {
 		return slog.StringValue(class)
 	}
-	return slog.StringValue(logform.Error(err))
+	return slog.AnyValue(err)
 }
 
 func RefusalClass(err error) string {

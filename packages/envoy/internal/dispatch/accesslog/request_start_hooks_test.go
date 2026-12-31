@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 )
 
 func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
@@ -100,7 +101,7 @@ func TestRequestStartEvidenceRequiresTestHooks(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		}, nil)},
 		{"refused", RefusedRoute, 400, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			Refused(w, r, func(w http.ResponseWriter, _ *http.Request) {
+			Refused(w, r, logform.WordsOf(), func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusBadRequest)
 			}, nil)
 		})},

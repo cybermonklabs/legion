@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -11,7 +12,8 @@ import (
 var dashboardPagesFile []byte
 
 type dashboardPagesShape struct {
-	Tabs []struct {
+	Pages []string `json:"pages"`
+	Tabs  []struct {
 		Page      string `json:"page"`
 		Reference string `json:"reference"`
 	} `json:"tabs"`
@@ -47,18 +49,9 @@ func IssueTab(segment string, reference bool) (page, ref string, ok bool) {
 	return "", "", false
 }
 
-// PagePatterns are the addresses of the dashboard's issue tabs and document pages, with a
-// placeholder for each value that an address holds.
-func PagePatterns() []string {
-	var patterns []string
-	for _, tab := range dashboardPages.Tabs {
-		patterns = append(patterns, "/issues/{key}/"+tab.Page)
-	}
-	for _, pages := range dashboardPages.DocumentPages {
-		patterns = append(patterns, pages...)
-	}
-	return patterns
-}
+// PagePatterns are the addresses of the dashboard's pages, with a placeholder for each value that an
+// address holds.
+func PagePatterns() []string { return slices.Clone(dashboardPages.Pages) }
 
 type DocumentOwner struct {
 	IssueKey, Project, Session, Slug, Role string

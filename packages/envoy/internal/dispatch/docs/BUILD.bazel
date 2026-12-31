@@ -195,7 +195,6 @@ go_library(
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/dispatch/text/logform",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/metrics",

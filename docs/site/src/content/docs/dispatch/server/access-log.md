@@ -45,8 +45,9 @@ In the place of every other value it holds the route's placeholder, as in `/api/
 Where no route served the request, `{name}` stands for each part that no route's pattern explains.
 To find one document's requests, search for its id, which the `/api/v2/artifacts/{id}` routes hold.
 
-The same holds for Dispatch's other lines: a page in a CSP report, the path in the previous-shared-token warning, and the topics, document addresses and errors that a line quotes hold `{name}` or `{slug}` in the place of a name.
-Before you add a line, name a document by its id, and pass an error or an address that can hold a slug through `internal/dispatch/text/logform`.
+The same holds for Dispatch's other lines: a page in a CSP report, the path in the previous-shared-token warning, and each topic, document address and error hold `{name}` or `{slug}` in the place of a document's name.
+The handler of each of Dispatch's loggers puts the slug's placeholder there (`internal/dispatch/text/logform`), so a new line needs no call of its own.
+It knows a slug only by the address or the topic around it: name a document by its id, and log no title, file name or bare slug.
 
 Dashboard pages and assets, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or asset request refused for its `X-Forwarded-For` does write one.
 A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.

@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -103,7 +102,7 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 			return pass, err
 		}
 		if errors.Is(err, errBlockIndexOwed) || errors.Is(err, ErrSchemaChangedDuringWrite) {
-			s.log().Info("dispatch: decisions step left an issue for a later pass", "issue", issue, "reason", logform.Error(err), "dry_run", dryRun)
+			s.log().Info("dispatch: decisions step left an issue for a later pass", "issue", issue, "reason", err, "dry_run", dryRun)
 			pass.Left = append(pass.Left, DecisionIssueLeft{Issue: issue, Reason: err})
 			continue
 		}
@@ -125,9 +124,9 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 		}
 		for _, superseded := range result.Superseded {
 			s.log().Info("dispatch: decisions step superseded an approval",
-				"issue", issue, "document", logform.Text(superseded.Document), "review", superseded.Approval.ReviewID,
+				"issue", issue, "document", superseded.Document, "review", superseded.Approval.ReviewID,
 				"approved_version", superseded.Approval.ApprovedVersion, "carries_version", superseded.CarriesVersionText(),
-				"asks", superseded.Asks, "nodes", logform.Texts(superseded.Nodes))
+				"asks", superseded.Asks, "nodes", superseded.Nodes)
 		}
 		for _, rebuilt := range result.Rebuilt {
 			s.log().Info("dispatch: decisions step rebuilt a document's history past the decode cap",

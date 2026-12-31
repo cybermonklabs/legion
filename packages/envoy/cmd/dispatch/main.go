@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 )
 
 var (
@@ -91,7 +92,7 @@ func serveDispatch(build buildOptions) {
 }
 
 func subcommandMain(args []string, marks []eventline.Option) int {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, logform.Options())))
 	if sub, ok := subcommandNamed(args[0]); ok && sub.writesLines {
 		startLines(marks)
 		defer eventline.Stop()

@@ -47,10 +47,7 @@ var cspBlockedKeywords = []string{
 	"inline", "eval", "wasm-eval", "trusted-types-policy", "trusted-types-sink", "data", "blob", "filesystem",
 }
 
-var pageWords = logform.WordsOf(append(text.PagePatterns(),
-	"/settings", "/delivery", "/priorities/{id}", "/people/{login}", "/machines/{machine}", "/agents/workspace", "/agents/{session}/live",
-	"/issues/{key}/dashboard", "/issues/{key}/threads", "/issues/{key}/ask/{id}", "/issues/{key}/comment/{id}", "/issues/{key}/message/{id}",
-	"/projects/{key}/architecture", "/projects/{key}/access")...)
+var pageWords = logform.WordsOf(text.PagePatterns()...)
 
 func registerCSPReports(registry *metrics.Registry) (reports, refused *metrics.Counter) {
 	if registry == nil {

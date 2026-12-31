@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 )
 
 const blockIndexEventPage = 1000
@@ -292,7 +291,7 @@ func (s *Service) writeObjectNodesAnotherBuildWrote(ctx context.Context, tick *B
 	for _, ref := range orphaned[:min(len(orphaned), orphanedNodesSwept)] {
 		switch err := graphcensus.StateOrphanedGone(ctx, s.store, ref); {
 		case errors.Is(err, graphcensus.ErrNotOrphaned):
-			s.log().Info("dispatch: block index left a document node it read as orphaned", "node", logform.Text(ref), "reason", logform.Error(err))
+			s.log().Info("dispatch: block index left a document node it read as orphaned", "node", ref, "reason", err)
 		case err != nil:
 			failed = append(failed, fmt.Errorf("state the orphaned node of %s gone: %w", ref, err))
 		default:

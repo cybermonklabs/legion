@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
-	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 )
 
 // destination is one subject an event is sent to, named by label and id in what a failure reports
@@ -619,7 +618,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				// Logged here, where the stand-in is answered, rather than where it was made:
 				// only now has it reached NATS.
 				slog.Warn("dispatch outbox: a stand-in went out with the payload left out",
-					"event_id", send.event.event.ID, "topic", logform.Text(send.dest.subject))
+					"event_id", send.event.event.ID, "topic", send.dest.subject)
 			}
 			send.state = reached
 		case errors.Is(err, bus.ErrRefused):
@@ -632,7 +631,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			// logs the refusal again on the next scan, which sends the event again.
 			if send.standIn != nil {
 				slog.Error("dispatch outbox: the stand-in was refused too",
-					"event_id", send.event.event.ID, "topic", logform.Text(send.dest.subject), "error", logform.Error(err))
+					"event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
 				send.state = refused
 				break
 			}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -26,14 +27,14 @@ type LogBuffer = logtest.Buffer
 func CaptureLog(t *testing.T) *LogBuffer {
 	t.Helper()
 	logged := &LogBuffer{}
-	logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+	logtest.SetDefault(t, slog.NewTextHandler(logged, logform.Options()))
 	testcleanup.Add(t, accesslog.SetOutput(logged))
 	return logged
 }
 
 func ServerLog() (*LogBuffer, *slog.Logger) {
 	logged := &LogBuffer{}
-	return logged, slog.New(slog.NewTextHandler(logged, nil))
+	return logged, slog.New(slog.NewTextHandler(logged, logform.Options()))
 }
 
 func AccessLines(t *testing.T, logged *LogBuffer) []string {

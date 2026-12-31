@@ -95,7 +95,8 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					escaped, _, _ := strings.Cut(read, "?")
-					(&memberPanic{path: logform.Served.Path(escaped), value: recovered, stack: debug.Stack()}).holdIn(&panicked)
+					_, route, _ := referenceReadRequest(ctx, r, read, s.ReferenceReads)
+					(&memberPanic{path: logform.Path(route, escaped), value: recovered, stack: debug.Stack()}).holdIn(&panicked)
 				}
 			}()
 			answers[index] = s.referenceRead(ctx, w, r, read)

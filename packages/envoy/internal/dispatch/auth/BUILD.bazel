@@ -40,7 +40,6 @@ go_test(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/dispatch/accesslog",
-        "//packages/envoy/internal/dispatch/text/logform",
         "//packages/envoy/internal/logtest",
     ],
 )

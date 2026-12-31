@@ -7,7 +7,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 )
 
 func routedEnvelope(send *chainSend) contracts.Envelope {
@@ -27,7 +26,7 @@ func routedEnvelope(send *chainSend) contracts.Envelope {
 
 func (d Deps) replaceRefused(send *chainSend, err error) {
 	d.countPublishFailure("refused")
-	slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", logform.Text(send.dest.subject), "error", logform.Error(err))
+	slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
 	standIn := standInEnvelope(send.envelope())
 	send.standIn = &standIn
 }

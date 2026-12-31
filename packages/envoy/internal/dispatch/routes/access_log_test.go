@@ -217,7 +217,7 @@ func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 		path  string
 	}{
 		{"an address no route serves", routeLines(logged, unmatchedRoute), "path=/api/v1/projects/ACME/artifacts/{name}/{name}"},
-		{"a refused page", routeLines(logged, accesslog.RefusedRoute), "path=/issues/ACME-1/{name}/{name}"},
+		{"a refused page", routeLines(logged, accesslog.RefusedRoute), "path=/issues/ACME-1/artifact/{name}"},
 	} {
 		if len(want.lines) == 0 {
 			t.Errorf("%s wrote no line", want.where)

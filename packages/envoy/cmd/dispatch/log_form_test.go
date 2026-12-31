@@ -1,0 +1,87 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestTheServersLinesHoldNoSlugOfADocument(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	server := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{SettleDelay: time.Hour})
+	server.waitHealthy(t)
+	key, _ := server.createIssue(t)
+	write := func(path string, body map[string]any) (id string) {
+		t.Helper()
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("encode the body of POST %s: %v", path, err)
+		}
+		var written struct {
+			ID       string `json:"id"`
+			Artifact struct {
+				ID string `json:"id"`
+			} `json:"artifact"`
+		}
+		answer := server.call(t, http.MethodPost, path, string(encoded), http.StatusCreated)
+		if err := json.Unmarshal(answer, &written); err != nil {
+			t.Fatalf("POST %s answered %s: %v", path, answer, err)
+		}
+		return written.ID + written.Artifact.ID
+	}
+	upload := func(markdown string) string {
+		t.Helper()
+		return write("/api/v1/issues/"+key+"/artifacts", map[string]any{"name": "quillwort-plan.md", "content": markdown})
+	}
+	const kept = ":::requirement{#cut}\nIt holds.\n:::\n\n:::decision{#unread}\nWe keep one.\n:::\n"
+	document := upload(":::requirement{#gone}\nIt goes.\n:::\n\n" + kept)
+
+	stored := key + "/quillwort-plan#"
+	for _, tuple := range [][]any{
+		{stored + "gone", "constrained_by", "constraint", "5d1c1f1e-7c55-4c31-9d1c-0c1a2b3c4d5e"},
+		{stored + "unread", "uncertainty", "value", "none of the three"},
+	} {
+		if _, err := database.Pool.Exec(t.Context(), `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ('block', $1, $2, $3, $4, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true)
+		`, tuple...); err != nil {
+			t.Fatalf("state %v: %v", tuple, err)
+		}
+	}
+	upload(kept)
+	server.call(t, http.MethodGet, "/api/v1/issues/"+key+"/decisions", "", http.StatusOK)
+
+	server.call(t, http.MethodPost, "/api/v1/artifacts/"+document+"/_test/block-cut",
+		`{"block_id":"cut","excerpt":"- [x] <!-- -->","text_gone":true}`, http.StatusOK)
+	comment := write("/api/v1/issues/"+key+"/comments", map[string]any{"body": "See dispatch://" + key + "/artifact/quillwort-plan#b-cut"})
+	read := asUser(dispatchTestLogin)
+	read.Set("Dispatch-Trees", "1")
+	from := url.Values{"from": {"dispatch://" + key + "/comment/" + comment}}
+	if answer := server.send(t, http.MethodGet, "/api/v1/references?"+from.Encode(), "", read); answer.status != http.StatusOK {
+		t.Fatalf("the references of the comment answered %s", answer)
+	}
+	server.awaitLinesQueuedSoFar(t)
+
+	shown := key + "/{slug}#"
+	for _, want := range []lineWant{
+		logLine("dispatch: a block the version no longer holds takes its pointers with it", "block", shown+"gone"),
+		logLine("dispatch: a decision whose stored value does not parse is left out of the read", "node", shown+"unread"),
+		logLine("dispatch: a graph excerpt's cut holds the task form's empty comment", "node", shown+"cut"),
+		logLine("dispatch: a graph excerpt keeps the task form's empty comment with no whole text to decide it", "node", shown+"cut"),
+	} {
+		if len(server.linesMatching(want)) == 0 {
+			t.Errorf("the server logged no line of %s", want)
+		}
+	}
+	for _, line := range server.serverLines() {
+		if strings.Contains(line.Raw, "quillwort") {
+			t.Errorf("a line holds the document's slug: %s", line.Raw)
+		}
+	}
+}

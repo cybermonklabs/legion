@@ -3,14 +3,16 @@ body: |-
   Dispatch's log lines hold the form of a route in place of a document's name. In a request's
   `path`, in the page of a CSP report and in the previous-shared-token warning, only the words of
   the routes, issue and project keys, session ids, UUIDs and numbers stand as they were sent; a
-  placeholder such as `{slug}` or `{name}` stands for every other value. The outbox, the document
-  service, the import of component notes, the command bar and the count of search words name a
-  document by its id or its address's form, and quote no title, file name or word of a text. The
-  lines on an upload that names no token for the version it replaces lose `document` and `file` and
-  keep `artifact`; the line on a copied ask loses `source_document` and keeps `source_ask`; the
-  lines on a project's search words lose `relisted_word`, which the row in `search_word_projects`
-  keeps. A search over the logs that names a document by its slug finds no line of this release:
-  search for its id or its route.
+  placeholder such as `{slug}` or `{name}` stands for every other value. In every other line, each
+  topic, document address and error holds `{slug}` in the place of a document's slug, and no line
+  quotes a title, a file name or a word of a text. Some lines lose a field: `document` and `file`
+  on an upload that names no token for the version it replaces (`artifact` stays);
+  `source_document` on a copied ask (`source_ask` stays); `document` on an approved version that the
+  form of The Spec cannot read (`artifact` stays); `relisted_word` on a project's search words, which
+  the row in `search_word_projects` keeps. `document` becomes `artifact` on a retired document's
+  checks. The error of an approved command-bar change that waits, does not finish or is refused is
+  now its reason, its code and its types, without its text. A search over the logs that names a
+  document by its slug finds no line of this release: search for its id or its route.
 time: 2026-12-31T03:25:00Z
 custom:
     Issue: INFRA-7181
