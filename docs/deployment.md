@@ -1593,10 +1593,11 @@ Until the implementer has started once in the new way, that file is its only cop
 Change `keep_volume`, the microVM or the volume's class and size only after that start.
 When you change one of them before it, each start in that issue that would replace the volume is refused, the implementer's and every other role's.
 The refusal names the claim: put the setting back and start the implementer once, or give the conversation up with a fresh session.
-Where that file is gone, or Legion holds no record of where the conversation is saved, the implementer does not start, and Legion does not replace the conversation on its own.
-A conversation that the session database had and has no more gives way to a new one, and the issue gets a message that says so.
+Where that file is gone, the implementer does not start, and Legion does not replace the conversation on its own.
 The claim then fails, and `legion claims retry --claim <claim> --fresh-session` starts the implementer in a new conversation.
-When you take the implementer out of `acp_roles` again, an implementer whose conversation is only in the session database does not start until you give it [a fresh session](kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md).
+From the first start in the new way on, the conversation is in the session database.
+Where it is gone from there, the implementer starts in a new conversation, and the issue gets a message that says so.
+When you take the implementer out of `acp_roles` again, an implementer whose conversation is only in the session database does not start: put it back to go on with the conversation, or give it [a fresh session](kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md).
 The launcher installs the skills of the role into Codex's home before each start.
 Codex runs with full access inside the role's own namespaces, asks for no approval, and has the Envoy tool server and no `legion` tool.
 
