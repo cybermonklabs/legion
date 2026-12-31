@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/topology"
@@ -213,6 +214,15 @@ func (h *podHub) stored(t *testing.T) map[string]string {
 			require.Contains(t, info.State.Subjects, lease, "the lease that the listener renews by itself")
 			delete(info.State.Subjects, lease)
 			wholes[store.Name()] = fmt.Sprintf("%v beside the listener's own lease, ", info.State.Subjects)
+			continue
+		}
+		if store.Name() == "KV_"+native.PresenceBucket {
+			info, err := stream.Info(rigContext(t), jetstream.WithSubjectFilter(">"))
+			require.NoError(t, err)
+			key, err := native.PresenceKey(podSession, "")
+			require.NoError(t, err)
+			delete(info.State.Subjects, testnats.KVSubject(native.PresenceBucket, key))
+			wholes[store.Name()] = fmt.Sprintf("%v beside the record that the listener writes of the session, ", info.State.Subjects)
 			continue
 		}
 		state := stream.CachedInfo().State

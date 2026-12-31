@@ -52,6 +52,9 @@ func generatedStatements(t *testing.T) []string {
 	}
 	for _, render := range []func() (string, error){
 		RowSecurityDocumentRevisionsSQL,
+		RowSecurityErrorAuthorMarkSQL,
+		RowSecurityDocumentRoomsSQL,
+		RowSecurityRoleHolderRevisionsSQL,
 		func() (string, error) { return RowSecurityClasses.stampSQL("search_coverage_issues") },
 		func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) },
 		func() (string, error) { return RowSecuritySessionTuplesSQL(RowSecurityClasses) },
@@ -75,6 +78,9 @@ func generatedStatements(t *testing.T) []string {
 				statements = append(statements, trigger)
 			}
 		}
+	}
+	for _, function := range onePlanFunctions {
+		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}
 	return statements
 }

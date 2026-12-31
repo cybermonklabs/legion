@@ -8,14 +8,16 @@ import (
 )
 
 // AgentState is what a pod's launcher says about the agent of one run: the connection it says it on,
-// the login it made for the agent, the conversation once it is open, and the turn that runs now. The
-// launcher says it at each new connection and at each change, so the same state comes more than once.
+// the login it made for the agent, the conversation once it is open, and the turn that runs now.
+// WantsTask says that the agent's last question for a task that went to the daemon got no may-start. The
+// launcher says all this at each new connection and at each change, so the same state comes more than once.
 type AgentState struct {
 	Connection   uint64
 	Generation   uint64
 	Session      string
 	Conversation string
 	Turn         string
+	WantsTask    bool
 	Thumbprint   string
 	PodToken     string
 }
@@ -72,6 +74,14 @@ func (a *Agents) Took(token claim.Token, state AgentState) []supervise.Event {
 	}
 	a.seen[token] = state
 	return events
+}
+
+// WantsTask says whether the agent of a claim waits for the message that a task is there. It is false
+// until the launcher has said its state to this daemon.
+func (a *Agents) WantsTask(token claim.Token) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.seen[token].WantsTask
 }
 
 // Forget drops what the daemon holds of a claim's agent, so that its next state tells everything

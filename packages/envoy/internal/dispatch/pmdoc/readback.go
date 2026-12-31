@@ -25,7 +25,9 @@ func (s skip) has(name string) bool { return s.all || s.names[name] }
 type WrittenReadBack struct {
 	Markdown string
 	Tree     *Node
-	manifest *compiledManifest
+	schema   Schema
+
+	DroppedImageLinks int
 }
 
 func ReadBack(doc *Node) (*Node, error) {
@@ -95,21 +97,17 @@ func readBack(doc *Node, spanCells int, kept *WrittenReadBack) (*Node, error) {
 }
 
 func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBack, error) {
-	if kept != nil && kept.Tree != nil && kept.manifest == active.Load() && kept.Markdown == markdown {
+	schema := ServedSchema()
+	if kept != nil && kept.Tree != nil && kept.schema == schema && kept.Markdown == markdown {
 		return *kept, nil
 	}
-	read, err := readStored(doc, markdown)
-	if err == nil && kept != nil {
+	countReadBack(len(markdown))
+	back, err := ParseRendering(markdown)
+	read := WrittenReadBack{Markdown: markdown, Tree: back, schema: schema}
+	if err = renderedNesting(doc, err); err == nil && kept != nil {
 		*kept = read
 	}
 	return read, err
-}
-
-func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
-	countReadBack(len(markdown))
-	manifest := active.Load()
-	back, err := ParseRendering(markdown)
-	return WrittenReadBack{Markdown: markdown, Tree: back, manifest: manifest}, renderedNesting(doc, err)
 }
 
 func NewMisread(before, after *Node) (string, error) {
@@ -170,11 +168,6 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 }
 
 type sameMisread struct{ id, differs string }
-
-func RefuseMisreadDocument(doc *Node) error {
-	_, misread, refused, err := documentMisread(doc)
-	return refuseMisread(misread, refused, err)
-}
 
 func RefuseMisreadWrite(before, after *Node, kept *WrittenReadBack) error {
 	misread, err := newMisread(before, after, 0, kept)

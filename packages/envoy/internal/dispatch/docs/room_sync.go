@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -38,33 +37,6 @@ const (
 	roomSyncSenderApplicationPrefix = store.RoomSyncSenderApplicationPrefix
 )
 
-const roomSyncMembership = `from pg_stat_activity
-	where datname = current_database() and application_name like '` + ListenerApplicationPrefix + `%'`
-
-const roomSyncMembersStatement = `
-	select application_name ` + roomSyncMembership + `
-	order by application_name`
-
-func roomSyncMembers(ctx context.Context, q store.Queryer) ([]string, error) {
-	rows, err := q.Query(ctx, roomSyncMembersStatement)
-	if err != nil {
-		return nil, fmt.Errorf("read the room-sync members: %w", err)
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the room-sync members: %w", err)
-	}
-	return roomSyncMemberIDs(names), nil
-}
-
-func roomSyncMemberIDs(names []string) []string {
-	members := make([]string, 0, len(names))
-	for _, name := range names {
-		members = append(members, strings.TrimPrefix(name, ListenerApplicationPrefix))
-	}
-	return members
-}
-
 const (
 	roomSyncLaneLimit      = 1_024
 	roomSyncQueryLaneLimit = 256
@@ -87,7 +59,6 @@ type roomSyncChannel struct {
 type roomSync struct {
 	service   *Service
 	awareness func(ctx context.Context, payload string)
-	listening func()
 }
 
 func newRoomSync(service *Service) *roomSync {
@@ -142,9 +113,6 @@ func (r *roomSync) documentRemoved(ctx context.Context, room string) {
 func (r *roomSync) connected() {
 	r.service.hooks.countListenStand()
 	r.service.Reread()
-	if r.listening != nil {
-		r.listening()
-	}
 }
 
 func (r *roomSync) heard(lane *roomSyncLane, channel roomSyncChannel) func(payload string) {

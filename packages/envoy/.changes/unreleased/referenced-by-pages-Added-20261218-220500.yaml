@@ -1,0 +1,37 @@
+kind: Added
+body: |-
+  Dispatch reads an issue's Referenced by list one page at a time. `GET /api/v2/reference-rows`
+  (and `GET /api/v1/reference-rows`) answers one page of the list as one surface of the dashboard
+  draws it: `to` names the issue (any other target is `400 INVALID_REFERENCE`), `surface` is
+  `header` (today's issue page) or `details` (the new page, which leaves out the issue's own
+  conversation), and `kind` and `node_kind`, each a required comma list, name the edge kinds and
+  citing node kinds the page draws; a member named again counts once, and a member this build does
+  not read matches no row, so a tab of another build keeps its list during a rolling release. The
+  rows are the edges `GET /api/v1/references?to=<the issue>` answers, grouped by source, each
+  source in the place of its newest edge, each row in that read's shape, with its excerpt's tree
+  and the same footnotes for a caller that sends `Dispatch-Trees: 1`; the page is
+  `{items, total, limit, offset}` with `total` null, `limit` 1 to 200 (default 20), and beside it
+  `node`, `sources`, each `{key, nodes, rows}` with the source's distinct citing nodes and the rows
+  of the whole source the caller may read, and `more`. `GET /api/v2/reference-row-count` (and
+  `GET /api/v1/reference-row-count`) answers `{count}`, the rows the pages hold joined: it tests
+  the issue's own row, then counts the rows in one statement that reads no node. Both apply the
+  whole read's (`GET /api/v1/references`) source access and visibility rules: each row is held to
+  the access rule its source's kind declares, and a restricted member, whom the whole read refuses
+  with `403`, gets the rows it may read. Each read uses the caller's grants in the same snapshot as
+  its rows, and both answer `404 NOT_FOUND` for an issue whose project the caller may not read, as
+  for one that does not exist. A credential that proves a session and names another session in
+  `session` gets `403 ACTOR_SESSION_MISMATCH` from both. A page names an issue's parent only to a
+  caller who may read the parent's project.
+  A failed next-page read preserves the drawn rows and remaining count through Retry and reopening.
+  A delayed page answer draws its rows without reclaiming focus after the reader leaves the control.
+  Each list keeps its read state in one place: a press reads up to its own window, a failed read
+  keeps "Referenced by unavailable." and Retry until a page read answers, and once a press finds
+  that no row follows, Show more stays gone across closing, reopening and eviction until a later
+  answer differs. The new page's Details, opened again after its pages left the cache, reads back up
+  to the rows it was asked for, with Retry where that read fails; Show more names a number only from
+  an answered count, and where that count holds more rows than the pages, a press past them reads
+  the pages again. Today's issue page's header names "Referenced by (N)" from a count read sent after
+  its first page, and a refresh that fails over its rows draws "Referenced by unavailable." with Retry.
+time: 2026-12-18T22:05:00Z
+custom:
+    Issue: referenced-by-pages

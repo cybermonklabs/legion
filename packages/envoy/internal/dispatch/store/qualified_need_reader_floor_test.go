@@ -267,11 +267,10 @@ func TestTheReaderFloorRefusesAnEarlierBuildOnceAPlanNeedsAnotherIssue(t *testin
 }
 
 // TestAnEarlierBuildsRegistrationWaitsForAnInFlightPlanWriteAndIsRefused: while a plan write that
-// adds a need into another issue holds the deployment dependency lock (api's
-// lockDeploymentIssueDependencies) with its plan not yet committed, a registration at block schema
-// 22, holding the registry's lock as d8e9c87e's does, waits for that lock; once the write commits,
-// it is refused with the floor's message. Without the lock the registration reads no need, since
-// the plan is not committed, and registers.
+// adds a need into another issue holds the deployment dependency lock with its plan not yet
+// committed, a registration at block schema 22, holding the registry's lock as d8e9c87e's does,
+// waits for that lock; once the write commits, it is refused with the floor's message. Without the
+// lock the registration reads no need, since the plan is not committed, and registers.
 //
 // Control: with the trigger's creation removed from the migration, or with only the function's
 // take of the deployment dependency lock removed, the registration waits for nothing and
@@ -324,8 +323,6 @@ func TestAnEarlierBuildsRegistrationWaitsForAnInFlightPlanWriteAndIsRefused(t *t
 	}
 }
 
-// awaitDeploymentLockWait waits until backend pid waits for the deployment dependency lock (api's
-// lockDeploymentIssueDependencies), failing t if what answers first.
 func awaitDeploymentLockWait[A any](t *testing.T, pool *store.Pool, pid int32, what string, answered <-chan A) {
 	t.Helper()
 	testwait.UntilBeforeAnswer(t, what+" to wait for the deployment dependency lock", what, answered, func() (bool, bool) {

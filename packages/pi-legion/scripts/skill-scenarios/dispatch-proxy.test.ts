@@ -9,6 +9,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
 import { scoreControllerP0 } from "./controller-p0";
+import { plansRoute } from "./recorded-plans";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { clauseOf } from "./scored-run-fixtures";
 import {
@@ -79,9 +80,11 @@ interface Recording {
   readonly sourceFile: string;
 }
 
-function plantRecording(dir: string): Recording {
-  const planIds = [randomUUID(), randomUUID(), randomUUID()];
-  const raw = goJson(plansAnswer(CAPTURED, (n) => `${CAPTURED}-${n}`, planIds));
+function plantRecording(
+  dir: string,
+  answer: unknown = { project: CAPTURED, issues: [] }
+): Recording {
+  const raw = goJson(answer);
   const answerFile = path.join(dir, "plans-answer.json");
   writeFileSync(answerFile, raw);
   const source: PlansAnswerSource = {
@@ -168,6 +171,95 @@ function startRefused(recording: Recording) {
     stderr: result.stderr.toString(),
   };
 }
+
+const REFUSED_QUERIES = [
+  "limit=0",
+  "limit=201",
+  "limit=-1",
+  "limit=abc",
+  "limit=1&limit=2",
+  "offset=-1",
+  "planned_or_rated=yes",
+  "from=2026-11-01",
+  "from=2026-11-02T00:00:00Z&to=2026-11-01T00:00:00Z",
+  "since=2026-11-01T00:00:00Z",
+];
+
+test("with --plans, answers a run's plans read from the recording under the run's keys, and nothing else", async () => {
+  const dir = freshDir();
+  const planIds = [randomUUID(), randomUUID(), randomUUID()];
+  const recording = plantRecording(dir, {
+    ...plansAnswer(CAPTURED, (n) => `${CAPTURED}-${n}`, planIds),
+    total: 3,
+    finished_total: 9,
+  });
+  const scratch = { project: RUN_PROJECT, issues: [], items: [], total: 0 };
+  const upstream = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch: () => Response.json(scratch),
+  });
+  try {
+    await withProxy(
+      dir,
+      upstream.url.origin,
+      ["--plans", recording.answerFile, RUN_PROJECT],
+      async (url) => {
+        const get = async (route: string) => (await fetch(`${url}${route}`)).json();
+        const page = (query: string) => get(`${plansRoute(RUN_PROJECT)}?${query}`);
+        const { issues, ...answer } = plansAnswer(
+          RUN_PROJECT,
+          (n) => worldIssueKey(40 + n),
+          planIds
+        );
+        const items = issues.map((issue) => ({
+          ...issue,
+          ratings: issue.ratings.map((rating) => ({
+            ...rating,
+            reason: rating.reason.replace(`${RUN_PROJECT}-12`, `${CAPTURED}-12`),
+          })),
+        }));
+        expect(await page("planned_or_rated=true&limit=20")).toEqual({
+          items,
+          total: 3,
+          limit: 20,
+          offset: 0,
+        });
+        expect(await page("limit=1")).toEqual({
+          items: items.slice(0, 1),
+          total: 9,
+          limit: 1,
+          offset: 0,
+        });
+        const window = "from=2026-11-01T00:00:00Z&to=2026-11-02T00:00:00%2B01:00";
+        expect(await page(`limit=200&offset=1&planned_or_rated=false&${window}`)).toEqual({
+          items: items.slice(1),
+          total: 9,
+          limit: 200,
+          offset: 1,
+        });
+        for (const query of ["", "?planned_or_rated=true&limit=20"]) {
+          const old = `/api/v1/projects/${RUN_PROJECT}/plans${query}`;
+          expect(await get(old), old).toEqual({
+            ...answer,
+            issues: items,
+            total: 3,
+            finished_total: 9,
+          });
+        }
+        for (const other of [
+          "/api/v1/projects/OTHER/plans",
+          plansRoute("OTHER"),
+          ...REFUSED_QUERIES.map((query) => `${plansRoute(RUN_PROJECT)}?${query}`),
+        ]) {
+          expect(await get(other), other).toEqual(scratch);
+        }
+      }
+    );
+  } finally {
+    await upstream.stop(true);
+  }
+});
 
 test("a recording that is not JSON stops the proxy before it listens, naming it", () => {
   const recording = plantRecording(freshDir());

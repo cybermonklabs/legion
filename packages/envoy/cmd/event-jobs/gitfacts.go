@@ -510,6 +510,10 @@ func (j *gitFactsJob) prepareClone(ctx context.Context, repo codeRepository, dir
 	if err != nil {
 		return err
 	}
+	return j.keepClone(ctx, repo.name, dir, format)
+}
+
+func (j *gitFactsJob) keepClone(ctx context.Context, repository, dir, format string) error {
 	replaced := dir + ".replaced"
 	if err := os.RemoveAll(replaced); err != nil {
 		return err
@@ -536,7 +540,7 @@ func (j *gitFactsJob) prepareClone(ctx context.Context, repo codeRepository, dir
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		slog.Warn("git facts: replacing an incomplete clone or one of another object format", "repository", repo.name, "kept", kept, "origin", format)
+		slog.Warn("replacing an incomplete clone or one of another object format", "repository", repository, "kept", kept, "want", format)
 		if err := os.Rename(dir, replaced); err != nil {
 			return err
 		}
@@ -549,7 +553,7 @@ func (j *gitFactsJob) prepareClone(ctx context.Context, repo codeRepository, dir
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	_, err = j.gitOutput(ctx, dir, "init", "--quiet", "--bare", "--object-format="+format)
+	_, err := j.gitOutput(ctx, dir, "init", "--quiet", "--bare", "--object-format="+format)
 	return err
 }
 

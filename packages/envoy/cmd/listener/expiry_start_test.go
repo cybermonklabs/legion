@@ -46,7 +46,7 @@ func TestARelaysStartAsksNothingOfTheConsumerBeforeItsFirstMessage(t *testing.T)
 func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsumer(t *testing.T) {
 	t.Parallel()
 	rig := newSlowCreateRig(t)
-	rig.requireNoLoss(t, "at its first host, which confirms", expiryReturn{})
+	requireNoLossIn(t, "at its first host, which confirms", rig.comeBack(t, expiryReturn{confirms: true}))
 	lost, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
 	rig.requireOwed(t, "before it expires", lost)
@@ -61,6 +61,8 @@ func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsu
 	if _, made := testwait.Within(create.Held(), 20*time.Second); !made {
 		t.Fatal("UNKNOWN: a new host beside a frame that waits for its answer makes the relay's restart make no consumer")
 	}
+	// The registration below can read the consumer's info itself, so the number of requests says nothing about the
+	// judgement. None is answered before the first frame is here, so nothing waited for one.
 	info := rig.calls.Withhold(causeInfoSubject(consumer), "")
 	t.Cleanup(info.Release)
 	silent.close()
@@ -70,9 +72,6 @@ func TestALossIsToldOnceWhereTheSessionRegistersWhileARelaysRestartMakesItsConsu
 	create.Release()
 	if frame := standIn.receive(t, 1)[0]; frame.seq != next {
 		t.Fatalf("the first frame is of %d, want the waiting message at %d", frame.seq, next)
-	}
-	if sent := info.Requests(); sent > 0 {
-		t.Errorf("the listener's judgement sent %d requests for the info of the consumer before the waiting message came, want none", sent)
 	}
 	info.Release()
 	requireStatus(t, testwait.Receive(t, "the registration beside the relay's create to answer", answers), http.StatusOK, "the registration beside the relay's create")
@@ -88,7 +87,7 @@ func TestALossIsToldWithNoWaitingMessage(t *testing.T) {
 	rig.requireOwed(t, "before it expires", lost)
 	rig.ageOut(t, lost)
 	standIn := rig.attach(t, answerDone)
-	rig.awaitReport(t)
+	rig.awaitReport(t, 1)
 	later := rig.store(t, rig.inbox())
 	frame := standIn.receive(t, 1)[0]
 	if gap := frame.msg.Header.Get(bus.RelayHeaderGap); frame.seq != later || gap != "true" {

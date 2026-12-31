@@ -15,6 +15,7 @@ import {
   withLiveReader,
 } from "../../../../../proof-editor/tests/live-paste.ts";
 import { parseScriptArgs } from "./args.ts";
+import { browserAttributes } from "./browser-attributes.ts";
 import {
   createEngine,
   createMarkdownReader,
@@ -110,6 +111,7 @@ for (const file of readdirSync(taskFormNear)
 const nextTaskFormNear = `${JSON.stringify(nearFixtures, null, 2)}\n`;
 
 const testdata = join(here, "..", "testdata");
+const browserAttributesOut = join(testdata, "browser-attributes.json");
 const taskFormLiveOut = join(testdata, "task-form-live.json");
 const taskFormPasteOut = join(testdata, "task-form-paste.json");
 const taskForm = taskFormInputs(testdata);
@@ -713,7 +715,8 @@ if (check) {
     readFileSync(taskFormNearOut, "utf8") !== nextTaskFormNear ||
     readFileSync(taskFormLiveOut, "utf8") !== nextTaskFormLive ||
     readFileSync(taskFormPasteOut, "utf8") !== nextTaskFormPaste ||
-    readFileSync(fenceOut, "utf8") !== nextFences
+    readFileSync(fenceOut, "utf8") !== nextFences ||
+    readFileSync(browserAttributesOut, "utf8") !== browserAttributes
   ) {
     console.error("generated pmdoc fixtures are stale: run `bun run gen`");
     process.exit(1);
@@ -737,6 +740,7 @@ if (check) {
   writeFileSync(taskFormLiveOut, nextTaskFormLive);
   writeFileSync(taskFormPasteOut, nextTaskFormPaste);
   writeFileSync(fenceOut, nextFences);
+  writeFileSync(browserAttributesOut, browserAttributes);
   writeFileSync(answersOut, nextAnswers);
   console.log(`wrote ${fixtures.length} documents and ${replaceRangeCases.length} splice cases`);
   console.log(`wrote engine-answers.json (${answers.length} answers)`);
