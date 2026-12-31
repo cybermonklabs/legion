@@ -545,28 +545,53 @@ func TestItemClaimsFollowChangedAnswerWordsWithoutChangingTheHeadFold(t *testing
 	}
 }
 
-func TestAnAnswerWithACutListTakesBackNoKeyOfTheStoredHead(t *testing.T) {
+func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 	t.Parallel()
-	rig := newItemProtectionRig(t)
 	const number = 894
-	rig.link(t, rig.own, firstSourceURL(number))
-	claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title,
+	const head = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title,
 			commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version)
-		values ($1, $2, 'first', 'work', 'main', 'open', 'Work', array[$3::text], '{}', 'first', 'main', $4)`,
-		gadgetsRepo, number, hiddenIssue, attributiontext.Version)
-	fake := newFakeGitHub(t)
-	pull := firstSourcePull{title: "Work", branch: "work", merged: true, commits: slices.Repeat([]string{"feat: work"}, pullRequestCommitsLimit+1)}
-	serveFirstSourcePull(t, fake, number, &pull)
-	requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
-	pulls, err := NewAttributor().ReadPullRequestHead(requestCtx, rig.requests, fake.newTestClient(), &CommitMessageReads{},
-		gadgetsRepo, number, firstSourceMerged.Add(time.Hour), HeadAnswers{})
-	if err != nil || len(pulls.Heads) != 1 {
-		t.Fatalf("read the answer: %+v %v", pulls, err)
+		values ($1, $2, 'first', 'work', 'main', 'open', 'Work', $3, '{}', 'first', 'main', $4)`
+	for _, tc := range []struct {
+		name  string
+		store func(*testing.T, *itemProtectionRig)
+		want  []string
+	}{
+		{"a key of the stored head's list", func(t *testing.T, rig *itemProtectionRig) {
+			claimMarkExec(t, rig.pool, head, gadgetsRepo, number, []string{hiddenIssue}, attributiontext.Version)
+		}, []string{store.EveryProjectTarget, "GDGT", "HIDE"}},
+		{"a key of a commit that an event brought", func(t *testing.T, rig *itemProtectionRig) {
+			claimMarkExec(t, rig.pool, head, gadgetsRepo, number, []string{}, attributiontext.Version)
+			claimMarkExec(t, rig.pool, `select settle_pull_request_item_claim_marks($1, $2)`, gadgetsRepo, number)
+			claimMarkExec(t, rig.pool, `update pull_request_items i set own_inputs = jsonb_build_object('version', $3::integer, 'head_sha', h.head_sha,
+					'base_ref', h.base_ref, 'head_ref', h.head_ref, 'title', h.title, 'read_inputs_digest', h.read_inputs_digest,
+					'url', 'https://github.com/' || h.repo || '/pull/' || h.number, 'inputs', jsonb_build_object('TitleKeys', '[]'::jsonb,
+					'CitedIssues', '[]'::jsonb, 'BranchKeys', '[]'::jsonb, 'CommitKeys', jsonb_build_array($4::text),
+					'CommitTrailerKeys', '[]'::jsonb, 'TitleOnlyKeys', '[]'::jsonb, 'BodyTrailerKeys', '[]'::jsonb, 'HeadRepo', h.repo))
+				from pull_request_heads h where h.repo = $1 and h.number = $2 and i.repo = h.repo and i.number = h.number`,
+				gadgetsRepo, number, attributiontext.Version, hiddenIssue)
+			claimMarkExec(t, rig.pool, `select refresh_pull_request_item_claims($1, $2)`, gadgetsRepo, number)
+		}, []string{"GDGT", "HIDE"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			rig.link(t, rig.own, firstSourceURL(number))
+			tc.store(t, rig)
+			fake := newFakeGitHub(t)
+			pull := firstSourcePull{title: "Work", branch: "work", merged: true, commits: slices.Repeat([]string{"feat: work"}, pullRequestCommitsLimit+1)}
+			serveFirstSourcePull(t, fake, number, &pull)
+			requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
+			pulls, err := NewAttributor().ReadPullRequestHead(requestCtx, rig.requests, fake.newTestClient(), &CommitMessageReads{},
+				gadgetsRepo, number, firstSourceMerged.Add(time.Hour), HeadAnswers{})
+			if err != nil || len(pulls.Heads) != 1 {
+				t.Fatalf("read the answer: %+v %v", pulls, err)
+			}
+			var answers HeadAnswers
+			answers.Add(pulls)
+			requireAnswerItemUse(t, readAnswerItemUse(t, rig, number, answers, []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true),
+				PullRequestItemUse{TargetProjectKeys: tc.want})
+		})
 	}
-	var answers HeadAnswers
-	answers.Add(pulls)
-	requireAnswerItemUse(t, readAnswerItemUse(t, rig, number, answers, []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true),
-		PullRequestItemUse{TargetProjectKeys: []string{store.EveryProjectTarget, "GDGT", "HIDE"}})
 }
 
 func TestItemClaimAnswerStampsPreserveStoredWordsAndUncertainty(t *testing.T) {
