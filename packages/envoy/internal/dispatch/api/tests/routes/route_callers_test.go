@@ -497,7 +497,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a personal token that holds person, for another session", caller: personToken, path: map[string]string{"session_id": "s-2"}, body: "{}", admitted: true},
 			{why: "a person at a browser", caller: person, path: map[string]string{"session_id": "s-2"}, admitted: true},
 		}},
-		{"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}", []callerCase{
+		{"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}", []callerCase{
 			{why: "a broker token proving another session, with no body", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
 			{why: "a broker token proving the path's session, with no body", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, admitted: true},
 			{why: "the shared token naming another session", caller: shared, path: map[string]string{"session_id": "s-2"}, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},

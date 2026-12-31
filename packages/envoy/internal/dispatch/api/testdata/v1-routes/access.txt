@@ -17,7 +17,6 @@ GET /api/v1/people
 GET /api/v1/projects
 GET /api/v1/projects/{key}/access
 GET /api/v1/projects/{key}/membership
-GET /api/v1/projects/{key}/privacy-state
 GET /api/v1/settings/project-default-assignees
 GET /api/v1/signins
 GET /api/v1/users
@@ -32,7 +31,6 @@ POST /api/v1/machine-logins/{id}/revoke
 POST /api/v1/me/agent-tokens
 POST /api/v1/projects
 POST /api/v1/signins/{id}/revoke
-PUT /api/v1/members/{email}
 PUT /api/v1/projects/{key}/access
 PUT /api/v1/projects/{key}/access/persons/{email}
 PUT /api/v1/projects/{key}/default-assignee

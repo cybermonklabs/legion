@@ -3,7 +3,6 @@ GET /api/v1/definitions/{id}
 GET /api/v1/definitions/{id}/stream
 GET /api/v1/lenses
 GET /api/v1/near-copy-checks
-GET /api/v1/near-copy-checks/{id}
 GET /api/v1/people/{login}/nodes
 GET /api/v1/reference-reads
 GET /api/v1/reference-row-count
@@ -11,7 +10,6 @@ GET /api/v1/reference-rows
 GET /api/v1/reference-targets
 GET /api/v1/references
 GET /api/v1/references/questions
-GET /api/v1/words
 POST /api/v1/definitions
 POST /api/v1/markdown/file-round-trip
 POST /api/v1/markdown/round-trip

@@ -1904,7 +1904,6 @@ readonly -a openapi_expected_losers=(
   'GET /api/v1/issues/{key}/subscribers'
   'GET /api/v1/artifacts/{id}/subscribers'
   'DELETE /api/v1/issues/{key}/subscribers/{session_id}'
-  'DELETE /api/v1/artifacts/{id}/subscribers/{session_id}'
   'PATCH /api/v2/artifacts/{id}'
   'PUT /api/v2/comments/{id}/state authority body:state=open'
   'PUT /api/v2/comments/{id}/state authority body:state=accepted'

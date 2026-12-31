@@ -349,7 +349,6 @@ MACHINE_LOGIN_APPROVAL_IN_FLIGHT 409 # INFRA-7414, a removal from an access list
 MEMBER_INPUT 400 # INFRA-7414, an administrator makes a member full or restricted
 MEMBER_NOT_FOUND 404 # INFRA-7414, an administrator makes a member full or restricted
 MEMBER_OWNS 409 # INFRA-7414, a restricted member owns no project and no group
-NEAR_COPY_CHECK_ID_INPUT 400 # #4103, record every answer of the near-copy gate
 NEAR_COPY_CHECK_NOT_FOUND 404 # #4103, record every answer of the near-copy gate
 NEEDS_INPUT 400 # #8958, invalid needs on an issue create or patch
 NEGATIVE_CONTROL_REQUIRED 400 # INFRA-1253, a passing before_merge result states its negative control

@@ -2227,7 +2227,7 @@ func TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts(t *testing.T) {
 	envoyURL, _ := testserver.NewFakeListener(t, nil, nil)
 	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+artifactID+"/subscribers/planner", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+artifactID+"/subscribers/planner", nil, "alice")
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"ARTIFACT_LINKED"`) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}

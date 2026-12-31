@@ -1131,7 +1131,7 @@ func TestNearCopyCheckReadsConcealPrivateParent(t *testing.T) {
 					if at < 0 {
 						t.Fatalf("missing the visible issue's check for %s: %s", want.issue, response.Body)
 					}
-					item := read("/api/"+version+"/near-copy-checks/"+rows[at].ID, authorized)
+					item := read("/api/v2/near-copy-checks/"+rows[at].ID, authorized)
 					for _, row := range []model.NearCopyCheck{rows[at], apitest.DecodeBody[model.NearCopyCheck](t, item)} {
 						if row.Issue == nil || *row.Issue != want.issue ||
 							want.visible && (row.Parent == nil || *row.Parent != want.parent) ||

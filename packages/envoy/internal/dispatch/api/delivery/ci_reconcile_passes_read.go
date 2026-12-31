@@ -12,29 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const recentCIPassesStatement = `
-	select p.id, p.instance::text, p.started_at, p.ended_at, p.outcome,
-	       coalesce(p.rest_requests, 0), coalesce(p.records, 0), coalesce(p.heads, 0), coalesce(p.heads_known, 0),
-	       coalesce(s.heartbeat_at > now() - make_interval(secs => $1), false)
-	from ci_reconcile_passes p
-	left join server_processes s on s.instance = p.instance
-	where p.started_at > now() - make_interval(secs => $2)
-	order by p.started_at desc, p.id desc`
-
-func recentCIPasses(ctx context.Context, pool *store.Pool, liveWindow time.Duration) ([]core.PassRecord, error) {
-	held, err := duty.LeaseHeld(ctx, pool, core.CiReconcileLease)
-	if err != nil {
-		return nil, err
-	}
-	newest := true
-	return readCIPasses(ctx, pool, func(rows pgx.Rows) (core.PassRecord, error) {
-		pass, live, err := core.ScanCIPass(rows)
-		pass.State = core.CiPassStateOf(pass, live && held && newest)
-		newest = false
-		return pass, err
-	}, recentCIPassesStatement, liveWindow.Seconds(), core.CiPassWindow.Seconds())
-}
-
 const ciPassesWithinStatement = `
 	select p.id, p.instance::text, p.started_at, p.ended_at, p.outcome,
 	       coalesce(p.rest_requests, 0), coalesce(p.records, 0), coalesce(p.heads, 0), coalesce(p.heads_known, 0),
