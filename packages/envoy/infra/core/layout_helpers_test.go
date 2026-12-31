@@ -245,9 +245,7 @@ func catchupInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
 	for _, stream := range catchupStoreStreams() {
 		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: "$JS.API.STREAM.INFO." + stream, Target: stream, Response: single})
 		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
-			in.CatchupStorageCalls = append(in.CatchupStorageCalls,
-				natslayout.CatchupStorageCall{Call: "$JS.API.DIRECT.GET." + stream + ".$KV." + bucket + ".>", Target: stream, Response: single},
-			)
+			in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: "$JS.API.DIRECT.GET." + stream + ".$KV." + bucket + ".>", Target: stream, Response: single})
 			if bucket != native.TransfersBucket {
 				in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: "$KV." + bucket + ".>", Target: stream, Response: single})
 			}

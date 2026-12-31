@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -203,7 +203,7 @@ func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T) {
 	t.Parallel()
 	w := newTermsWorld(t, "TERMREAD")
 	ctx := context.Background()
-	comments, _ := api.ParseSearchKindsForTest([]string{"comment"})
+	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "releases embedding", Kinds: comments, Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	narrow := testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest)

@@ -15,7 +15,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -284,20 +285,20 @@ func TestTheLongestAcceptedSummaryFitsTheBoundAtEveryVersion(t *testing.T) {
 	for _, name := range []string{"spec.md", "a", strings.Repeat("n", 100)} {
 		for _, requested := range []int{1, 9, 12345} {
 			refused := sort.Search(contracts.DispatchEventBodyMax+2, func(length int) bool {
-				return api.RefuseLongSummaryForTest(approvalOf(name, requested), strings.Repeat("é", length)) != nil
+				return documents.RefuseLongSummaryForTest(approvalOf(name, requested), strings.Repeat("é", length)) != nil
 			})
 			limit := refused - 1
 			summary := strings.Repeat("é", limit)
-			if err := api.RefuseLongSummaryForTest(approvalOf(name, requested), summary+"é"); err == nil {
+			if err := documents.RefuseLongSummaryForTest(approvalOf(name, requested), summary+"é"); err == nil {
 				t.Fatalf("%s at version %d: one past the %d-unit limit = %v, want CAP_EXCEEDED", name, requested, limit, err)
 			}
-			for boundary := 9; boundary < api.MaxApprovalVersionForTest; boundary = boundary*10 + 9 {
+			for boundary := 9; boundary < documents.MaxApprovalVersionForTest; boundary = boundary*10 + 9 {
 				moved := asks.ApprovalQuestion(approvalOf(name, boundary+1), summary)
 				if units := asks.WordingUnits(moved, asking.ApprovalOptions); units > contracts.DispatchEventBodyMax {
 					t.Fatalf("%s requested at version %d, moved to %d: question and options are %d units, past the %d bound", name, requested, boundary+1, units, contracts.DispatchEventBodyMax)
 				}
 			}
-			longest := asks.ApprovalQuestion(approvalOf(name, api.MaxApprovalVersionForTest), summary)
+			longest := asks.ApprovalQuestion(approvalOf(name, documents.MaxApprovalVersionForTest), summary)
 			if units := asks.WordingUnits(longest, asking.ApprovalOptions); units != contracts.DispatchEventBodyMax {
 				t.Fatalf("%s requested at version %d, moved to the longest version: question and options are %d units, want exactly the %d bound", name, requested, units, contracts.DispatchEventBodyMax)
 			}

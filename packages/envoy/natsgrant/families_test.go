@@ -130,7 +130,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 
 func TestEarlyFamilyListenerLanesAreLostByTheStatedGrantsAlone(t *testing.T) {
 	const relayReceipts = "notifications.envoy.relayreply.>"
-	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"FIXTURE"}, storeWords, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"FIXTURE"}, storeWords, tableDaemonAccount)
 	require.NoError(t, err)
 	for _, lane := range []string{
 		"notifications.envoy.kept.role.>", "notifications.envoy.kept.expired.>", "notifications.envoy.kept.for.>", "notifications.envoy.kept.for.*.role.>",
@@ -168,19 +168,18 @@ func earlyFamilyName(label string) string {
 	case "HeldAPI(Measure())", "HeldAPI(JSRead())", "HeldAPI(StepDown())", "WithFlowControlDeny(HoldProbe())", "WithRoleLeaseKeyDeny(HoldProbe())":
 		return strings.Replace(label, "())", ")", 1)
 	}
-	name, arguments, _ := strings.Cut(label, "(")
+	name, _, _ := strings.Cut(label, "(")
 	switch name {
 	case "WithinProjects":
 		return "WithinProjects(Daemon)"
-	case "DaemonGenerationGrant":
-		connection := arguments[strings.LastIndex(arguments, " ")+1:]
-		return name + "(" + strings.TrimSuffix(connection, "/"+tableGeneration+")") + ")"
 	case "BrokerWake":
 		return "kind:broker-wake"
 	case "RoleStorage":
 		return "kind:role-storage"
 	case "CatchupStore":
 		return "kind:catchup-store"
+	case "SessionMove":
+		return "kind:session-move"
 	}
 	return name
 }
@@ -245,12 +244,12 @@ func TestEarlyFamilyGrants(t *testing.T) {
 	requireEarlyFamilyDenies(t, "Edge", built, earlyFamilyBuilder(t, "Edge"))
 	require.Equal(t, []string{"notifications.envoy.resume.>"}, natsgrant.Dispatch(machine, storeWords).PublishDeny, "a pin rule compares the builder's own list")
 
-	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"FIXTURE"}, storeWords, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"FIXTURE"}, storeWords, tableDaemonAccount)
 	require.NoError(t, err)
 	for label, grant := range grants {
 		name := earlyFamilyName(label)
 		exported := earlyFamilyBuilder(t, name)
-		if _, listener := listeners[name]; listener || slices.Contains([]string{"Host", "Edge", "kind:role-storage", "kind:catchup-store"}, name) {
+		if _, listener := listeners[name]; listener || slices.Contains([]string{"Host", "Edge", "kind:role-storage", "kind:catchup-store", "kind:session-move"}, name) {
 			requireEarlyFamilyDenies(t, name, grant, exported)
 			continue
 		}
@@ -324,20 +323,14 @@ func TestEarlyFamilyExports(t *testing.T) {
 	}
 	require.Equal(t, []string{
 		"AuditDrill", "AuditDrillControl", "AuditRead",
-		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon",
-		"DaemonGenerationGrant(legion-go-FIXTURE-dispatch)", "DaemonGenerationGrant(legion-go-FIXTURE-github)",
-		"DaemonGenerationGrant(legion-go-FIXTURE-kept)",
-		"DaemonGenerationGrant(legion-go-FIXTURE-private-dispatch)", "DaemonGenerationGrant(legion-go-FIXTURE-private-project)",
-		"DaemonGenerationGrant(legion-go-FIXTURE-private-wake)", "DaemonGenerationGrant(legion-go-FIXTURE-project)",
-		"DaemonGenerationGrant(legion-go-FIXTURE-project-access)", "DaemonGenerationGrant(legion-go-FIXTURE-wake)",
-		"DaemonGenerationGrant(legion-go-fixture-answers)",
+		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "Daemon",
 		"Dispatch", "Edge",
-		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
-		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
+		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldClientsOperator", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
+		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "NativeSession", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier",
 		"RoleDispatch", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
-		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:role-storage",
+		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:role-storage", "kind:session-move",
 	}, names)
 	for _, row := range earlyFamilyRows() {
 		for _, builder := range builders {

@@ -129,7 +129,7 @@ func (s *heldSender) answer(t testing.TB, subject string, err error) {
 
 func (s *heldSender) PublishAsync(item contracts.Envelope) <-chan error { return s.take(item.Topic) }
 
-func (s *heldSender) PublishStoredAsync(subject string, _ contracts.Envelope, _ string) <-chan error {
+func (s *heldSender) PublishStoredAsync(subject string, _ contracts.Envelope, _ string, _ *bus.KeptCopyIdentity) <-chan error {
 	return s.take(subject)
 }
 
@@ -735,7 +735,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 					}
 					fake.Advance(time.Second)
 					fence.Delivered(kind)
-					fence.Answered()
+					fence.RunAfterAnswered()
 					close(sent)
 					<-release
 					if settleFails {

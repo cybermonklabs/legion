@@ -6,7 +6,8 @@ import "strconv"
 // the one pull durable catch-up takes requests from, its pull durable of the notification stream's
 // retirement requests, the durable of the mailbox stream that is kept for its reads of old mail,
 // and the bucket of each sender's budget. The account layout places each of them but the durable
-// for old mail. The transfers bucket's name is native.TransfersBucket.
+// for old mail. The records of session moves (native.TransfersBucket) are no store of catch-up's: it
+// may read them, and the tool that moves a session writes them.
 const (
 	CatchupRequestsStream     = "ENVOY_CATCHUP_REQUESTS"
 	CatchupRequestsDurable    = "envoy-catchup"

@@ -221,7 +221,8 @@ func TestEarlyFamilyServer(t *testing.T) {
 	inboxes := map[string]string{
 		"Operator(prepare)": natsgrant.OperatorInbox, "Operator(released)": natsgrant.OperatorInbox, "Operator(held)": natsgrant.OperatorInbox, "OperatorHeldIn": natsgrant.OperatorInbox,
 		"kind:" + natsgrant.KindBrokerWake: bus.BrokerWakeInbox, "kind:" + natsgrant.KindRoleStorage: natsgrant.RoleStorageInbox, "kind:" + natsgrant.KindCatchupStore: natsgrant.CatchupStoreInbox,
-		"WithinProjects(Daemon)": natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon"), "Edge": natsgrant.EdgeInboxPrefix("fixture"),
+		"kind:" + natsgrant.KindSessionMove: natsgrant.SessionMoveInbox,
+		"WithinProjects(Daemon)":            natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon"), "Edge": natsgrant.EdgeInboxPrefix("fixture"),
 	}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
 	exported := make(map[string]natsgrant.Permissions)
@@ -273,7 +274,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 		conn, errs := intakeSeedConnection(t, server.URL(), seeds[name])
 		refused(name, conn, errs)
 	}
-	for _, kind := range []string{natsgrant.KindRoleStorage, natsgrant.KindCatchupStore} {
+	for _, kind := range []string{natsgrant.KindRoleStorage, natsgrant.KindCatchupStore, natsgrant.KindSessionMove} {
 		conn, errs := connected("kind:" + kind)
 		refused("kind:"+kind, conn, errs)
 	}
