@@ -242,7 +242,9 @@ type readBack struct {
 
 func newReadBack(t *testing.T) *readBack {
 	t.Helper()
-	return newReadBackOn(t, migratedPool(t))
+	raw := migratedPool(t)
+	recordIssue(t, raw, "ACME", "ACME-1")
+	return newReadBackOn(t, raw)
 }
 
 func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
