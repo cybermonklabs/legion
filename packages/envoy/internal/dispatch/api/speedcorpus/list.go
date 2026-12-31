@@ -514,6 +514,7 @@ func WriteList(ctx context.Context, database *store.Store, now time.Time) (List,
 	); err != nil {
 		return List{}, fmt.Errorf("read the list corpus census: %w", err)
 	}
+	corpus.Census.HeapPages = 0 // PLANT
 	if err := keepCensus(ctx, database, ListKey, corpus); err != nil {
 		return List{}, err
 	}
