@@ -143,7 +143,10 @@ import {
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
-import { replayPendingTaskReports } from "@legion/pi-shared/legion-phase-ops"
+import {
+  replayPendingTaskReports,
+  taskReportWaitPublisher,
+} from "@legion/pi-shared/legion-phase-ops"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { returnsLog, StopUnreadError, untoldWithdrawals } from "@legion/pi-shared/stop-told"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
@@ -175,7 +178,12 @@ import {
   START_STOPPING,
   sessionAdmission,
 } from "./channel-connection"
-import { CHANNEL_INBOX_LIMIT, type ChannelInboxEntry, channelInboxEntry } from "./channel-inbox"
+import {
+  CHANNEL_INBOX_LIMIT,
+  type ChannelInboxEntry,
+  channelInboxEntry,
+  payloadShownAsTextLine,
+} from "./channel-inbox"
 import {
   type ChannelConnection,
   type ChannelTopicSubscription,
@@ -1362,12 +1370,11 @@ function installDeliveryQueue(input: ChannelDeliveryInput) {
     if (envelope === undefined) return
     const eventId = envelope.event_id
     if (eventId !== undefined && inbox.some((entry) => entry.event_id === eventId)) return
+    const entry = channelInboxEntry(envelope)
     if (rendered.payloadShownAsText !== undefined) {
-      input.stderr(
-        `envoy-channel: message ${eventId ?? "unknown"}'s payload is shown as its text; the card could not lay it out (${rendered.payloadShownAsText})\n`,
-      )
+      input.stderr(payloadShownAsTextLine(entry.event_id, rendered.payloadShownAsText))
     }
-    inbox.unshift(channelInboxEntry(envelope))
+    inbox.unshift(entry)
     if (inbox.length > CHANNEL_INBOX_LIMIT) inbox.pop()
   }
 
@@ -5277,6 +5284,15 @@ export async function runEnvoyChannelServer(): Promise<void> {
     const active = claim?.capability()
     return active?.sessionID === identity.id ? active : undefined
   }
+  const publishWait =
+    daemon === undefined
+      ? undefined
+      : taskReportWaitPublisher(
+          activeClaim,
+          process.env["LEGION_PROJECT"],
+          async () => client.publish,
+          (input, signal) => daemon.owed(input, { signal }),
+        )
   const claimDispatch = async (sessionID: string): Promise<DispatchClient | undefined> => {
     if (sessionID !== identity.id || stopping) return undefined
     return userTurnDispatchClient(
@@ -5336,6 +5352,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         dispatch: claimDispatch,
+        publishWait,
         ...agentTold,
       }
       const answer = await answerLegionTool(
@@ -5706,6 +5723,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
               session: sessionID,
               dispatch: () => claimDispatch(sessionID),
               signal,
+              publishWait,
               ...agentTold,
               warn: logLegionLine,
             })

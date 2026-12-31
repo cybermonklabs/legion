@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -31,7 +30,7 @@ func (g clientsGrant) admits(subject string) bool {
 var rigStaticIdentities = map[string][]string{
 	rigListener:     {reviewed.IdentityListener},
 	rigListenerHost: {reviewed.IdentityListener},
-	rigHost:         {reviewed.IdentityListener},
+	rigHost:         nil,
 	rigWebhook:      {reviewed.IdentityWebhookListener},
 	rigDispatch:     {reviewed.IdentityDispatchListener, reviewed.IdentityDispatchOutbox},
 	rigDaemon:       {reviewed.IdentityDaemon},
@@ -177,7 +176,7 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 			sides, added := storeSides(t, natsLayout(t, step), bus.Stream, "KV_"+bus.PrivateProjectsBucket)
 			r := startStepRig(t, step, nil, "", added...)
 			side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
-			captures := append(bus.StreamCarriedSubjects(), native.NoticePrefix+">")
+			captures := bus.StreamCapturableSubjects()
 			notifications := createIn(t, side.Conn, bus.Stream, captures...)
 			keySide := static(t, r.s.url, sides["KV_"+bus.PrivateProjectsBucket].name, sides["KV_"+bus.PrivateProjectsBucket].seed)
 			privateProjects := createIn(t, keySide.Conn, "KV_"+bus.PrivateProjectsBucket, "$KV."+bus.PrivateProjectsBucket+".>")
