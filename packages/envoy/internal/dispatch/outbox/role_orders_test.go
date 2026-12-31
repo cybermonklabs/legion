@@ -185,7 +185,7 @@ var impossibleOrders = []impossibleOrder{
 	{"f does not hold the role, so it has no post to reply to", orderCounts{}, func(o order) bool {
 		return o.next == nextAnswered && (o.then == thenStays || o.then == thenLeaves || o.then == thenAway)
 	}},
-	{"a Retry waits for the comment's own event, so copies that are still owed go before it, as where they go during the second try", orderCounts{}, func(o order) bool {
+	{"while the first attempt waits, a Retry waits for the comment's own event, so copies that are still owed go before it, as where they go during the second try", orderCounts{}, func(o order) bool {
 		return o.next == nextRetry && o.copies == copiesLast && !o.ends()
 	}},
 	{"an order that stays at listener is not this rule's", orderCounts{}, func(o order) bool {
@@ -288,9 +288,9 @@ var orderLimits = []struct {
 	{"after a lost answer too, a mention that is then kept and the copy for the issue's role are two messages", orderCounts{}, func(o order, wrong string) bool {
 		return o.answerLost() && o.try != stoppedKept && o.then == thenAway && o.reader == aHoldsRoute && shownBoth(wrong)
 	}},
-	{"where Dispatch stops before it records that the post is kept, and the attempt ends by its age or a Retry, the copy for the issue's role goes under the post's key, so a session with both roles that takes the copy first has the text alone, without the mode and the way to reply", orderCounts{}, func(o order, wrong string) bool {
-		return o.reader == aHoldsRoute && o.try == stoppedKept && o.then == thenAway && (o.next == nextAge || o.next == nextRetry) &&
-			wrong == "a has the text of the post alone, by a copy"
+	{"where Dispatch stops before it records that the post is kept, and the attempt ends by its age or a Retry, a copy goes under the post's key, so a session that takes the copy first has the text alone, without the mode and the way to reply", orderCounts{}, func(o order, wrong string) bool {
+		unknown := o.try == stoppedKept && o.then == thenAway && (o.next == nextAge || o.next == nextRetry && o.reader == aHoldsRoute)
+		return unknown && wrong == "a has the text of the post alone, by a copy"
 	}},
 	{"after a lost answer the copy of a follower goes under the post's key, and where the follower takes the role later, it has the text alone, without the mode and the way to reply", orderCounts{}, func(o order, wrong string) bool {
 		return o.answerLost() && o.then == thenLeaves && wrong == "f has the text of the post alone, by a copy"

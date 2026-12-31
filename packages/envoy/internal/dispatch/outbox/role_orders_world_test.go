@@ -600,12 +600,6 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 	case nextAnswered:
 		w.disturb(t, "", repliedDelivered)
 	case nextRetry:
-		if o.copies == copiesLast {
-			w.mu.Lock()
-			w.held = false
-			w.mu.Unlock()
-			w.pass(t)
-		}
 		answer := dispatchAs(t, w.serves[w.service], http.MethodPost, "/api/v1/"+o.kind()+"s/"+w.post+"/deliveries", map[string]any{"target": "role:" + w.role, "delivery": "steer"})
 		if answer.Code != http.StatusCreated {
 			t.Fatalf("%s: the Retry: status=%d body=%s", o, answer.Code, answer.Body.String())
