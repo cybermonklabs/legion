@@ -400,6 +400,9 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 			return w.js.PublishMsg(ctx, msg, jetstream.WithRetryAttempts(0))
 		})
 		if err == nil {
+			err = unanswered.Acked(ack, w.cfg.Stream, pos.seq)
+		}
+		if err == nil {
 			r.Answer = Answer{Outcome: Stored, Seq: ack.Sequence}
 			pos.seq, pos.at = ack.Sequence, r.At
 			if r.isRemoval() {

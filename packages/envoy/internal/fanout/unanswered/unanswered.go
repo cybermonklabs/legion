@@ -26,6 +26,7 @@ var full = []string{"maximum bytes exceeded", "maximum messages exceeded", "maxi
 var missing = []error{
 	ErrLimit, nats.ErrNoResponders, jetstream.ErrNoStreamResponse, nats.ErrTimeout, nats.ErrDisconnected, nats.ErrReconnectBufExceeded,
 	bus.ErrNotFromLeader, bus.ErrOtherAnswer,
+	jetstream.ErrInvalidJSAck, jetstream.ErrInvalidJetStreamResponse, jetstream.ErrConsumerCreationResponseEmpty,
 }
 
 // Is reports whether err is a missing answer, an answer that only the stream's leader could have given and
@@ -61,6 +62,16 @@ func Ask[T any](ctx context.Context, limit time.Duration, request func(context.C
 		err = fmt.Errorf("%w (%s): %w", ErrLimit, limit, err)
 	}
 	return answer, err
+}
+
+// Acked returns nil where ack can answer a write to stream whose sender knew of number known there, and an
+// error that wraps bus.ErrOtherAnswer where it cannot. The answer to another write to the same stream passes
+// where its number is higher: nothing in it shows whose it is.
+func Acked(ack *jetstream.PubAck, stream string, known uint64) error {
+	if ack.Stream != stream || ack.Sequence <= known {
+		return fmt.Errorf("%w: a write to %s above %d was answered with %d of %s", bus.ErrOtherAnswer, stream, known, ack.Sequence, ack.Stream)
+	}
+	return nil
 }
 
 // Kind is what a Note is about.

@@ -20,6 +20,7 @@ go_library(
         "//packages/envoy/internal/fanout/unanswered",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nuid//:nuid",
     ],
 )
 
@@ -66,6 +67,7 @@ go_test_part(
 # keep
 _CONTROLS = [
     ("another-messages-answer-taken", "TestLiveAReadThatGetsAnotherReadsAnswerIsAskedAgain", "after a read that got the answer to a read of 5"),
+    ("another-readers-consumer-taken", "TestLiveAReaderTakesNoOtherConsumerForItsOwn", "Open got another reader's consumer and answers"),
     ("another-stream-taken-for-the-log", "TestLiveAReaderTakesNoOtherStreamForItsLog", "Open got another stream's state and answers"),
     ("deletion-waited-for", "TestLiveNextGoesOnWhereNobodyAnswersARequest", "Next stands still 10s after a request that nobody answers"),
     ("ended-lane-message-waited-for", "TestLiveALaneMessageThatEndsBeforeItsHeaderIsReadIsAHole", "Next stands still 10s after a request that nobody answers"),
