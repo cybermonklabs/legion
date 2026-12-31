@@ -16,7 +16,6 @@ const (
 	RelayListenerApplicationName       = "dispatch-event-relay"
 	DeliveryHubListenerApplicationName = "dispatch-delivery-hub"
 	OutboxListenerApplicationName      = "dispatch-outbox-listen"
-	TestHooksListenerApplicationName   = "dispatch-test-hooks"
 	ListenerApplicationPrefix          = "dispatch-listener "
 	RoomSyncSenderApplicationPrefix    = "dispatch-sender "
 )
@@ -51,7 +50,9 @@ const (
 	textTreesPool
 	githubGraphQLBulkPool
 	githubGraphQLTargetedPool
+	documentChecksPool
 	hnswFreezeConnection
+	indexBuildsPool
 	hubListener
 	roomSyncSenderListener
 	relayListener
@@ -75,7 +76,9 @@ var poolTable = [poolKindCount]PoolRow{
 	textTreesPool:             {"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", textTreePoolSize, 1, "textTrees", "text_trees", "dispatch-text-trees"},
 	githubGraphQLBulkPool:     {"GitHub bulk GraphQL", roles.Set(roles.Worker), false, "", githubGraphQLLanePoolSize, 0, "githubGraphQLBulk", "", "dispatch-github-graphql-bulk"},
 	githubGraphQLTargetedPool: {"GitHub targeted GraphQL", roles.Set(roles.API | roles.Worker), false, "", githubGraphQLLanePoolSize, 0, "githubGraphQLTargeted", "", "dispatch-github-graphql-targeted"},
+	documentChecksPool:        {"document checks", roles.All, false, "", DocumentChecksPoolSize, 0, "documentChecks", "", documentChecksApplicationName},
 	hnswFreezeConnection:      {"HNSW freeze", roles.Set(roles.Worker), false, "", HNSWFreezeConnections, 0, "hnswFreeze", "", "dispatch-hnsw-freeze"},
+	indexBuildsPool:           {"background index builds", roles.Set(roles.Worker), false, "", IndexBuildConnections, 0, "indexBuilds", "", "dispatch-background-builds"},
 	hubListener:               {"listener: hub", roles.All, false, "", 1, 0, "listen", "", ListenerApplicationPrefix},
 	roomSyncSenderListener:    {"listener: room-sync sender", roles.All, false, "", 1, 0, "listen", "", RoomSyncSenderApplicationPrefix},
 	relayListener:             {"listener: event relay", roles.Set(roles.API), false, "", 1, 0, "listen", "", RelayListenerApplicationName},
@@ -92,6 +95,8 @@ func (r PoolRow) checkRoles(set roles.Set) error {
 	return nil
 }
 
+// DefaultFor is the size of the row's setting in a process of the roles that sets none: the lease
+// pool's is the lease callers the roles declare, and every other row's is its Default.
 func (r PoolRow) DefaultFor(set roles.Set) int {
 	if r.Field == "leases" {
 		return LeaseCallersFor(set)
@@ -99,11 +104,26 @@ func (r PoolRow) DefaultFor(set roles.Set) int {
 	return r.Default
 }
 
+// FloorFor is the smallest size of the row's setting that a process of the roles accepts: the
+// lease pool's is the lease callers the roles declare, the shared pool's where the roles include
+// worker is its Floor above the background index builds' pool that the setting counts there
+// (indexBuildsShare), and every other row's is its Floor.
 func (r PoolRow) FloorFor(set roles.Set) int {
 	if r.Field == "leases" {
 		return LeaseCallersFor(set)
 	}
-	return r.Floor
+	return r.Floor + r.indexBuildsShare(set)
+}
+
+// indexBuildsShare is the part of the row's setting that the background index builds' pool takes
+// (IndexBuildConnections): where the roles include worker, the shared pool's setting counts that
+// pool, which the process opens beside it, so its shared pool is the setting less those, set or
+// not, and the two hold together what the shared pool alone holds elsewhere.
+func (r PoolRow) indexBuildsShare(set roles.Set) int {
+	if r.Field == "pool" && set.Has(roles.Worker) {
+		return IndexBuildConnections
+	}
+	return 0
 }
 
 func LeaseCallersFor(set roles.Set) int {
@@ -113,7 +133,7 @@ func LeaseCallersFor(set roles.Set) int {
 		count int
 	}{
 		{roles.Set(roles.API), 3},
-		{roles.Set(roles.Worker), 44},
+		{roles.Set(roles.Worker), 49},
 	} {
 		if set&callers.roles != 0 {
 			count += callers.count
@@ -212,7 +232,11 @@ func (s PoolSizes) Refusals(set roles.Set) []*PoolSizeError {
 			continue
 		}
 		if floor := row.FloorFor(set); *size < floor {
-			refused = append(refused, &PoolSizeError{row.Setting, fmt.Errorf("pool %s size %d is below its floor of %d", row.Name, *size, floor)})
+			reason := fmt.Sprintf("pool %s size %d is below its floor of %d", row.Name, *size, floor)
+			if share := row.indexBuildsShare(set); share != 0 {
+				reason += fmt.Sprintf(": a process whose roles include worker takes the %d connections of its background index builds out of the shared pool; raise it to %d or more, or unset it", share, floor)
+			}
+			refused = append(refused, &PoolSizeError{row.Setting, errors.New(reason)})
 		} else if *size > math.MaxInt32 {
 			refused = append(refused, &PoolSizeError{row.Setting, fmt.Errorf("pool %s size %d exceeds the maximum of %d", row.Name, *size, math.MaxInt32)})
 		}
@@ -228,13 +252,13 @@ func (s PoolSizes) effective(set roles.Set) effectivePoolSizes {
 		if set&row.Roles == 0 {
 			continue
 		}
+		size := row.DefaultFor(set)
 		if row.Configurable {
-			if size := *s.field(poolKind(kind)); size != nil {
-				sizes[kind] = *size
-				continue
+			if setting := *s.field(poolKind(kind)); setting != nil {
+				size = *setting
 			}
 		}
-		sizes[kind] = row.DefaultFor(set)
+		sizes[kind] = size - row.indexBuildsShare(set)
 	}
 	return sizes
 }

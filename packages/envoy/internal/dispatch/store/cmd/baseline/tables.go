@@ -32,8 +32,6 @@ func sortedColumns(varying map[column][]key) []column {
 	return slices.SortedFunc(maps.Keys(varying), func(a, b column) int { return cmp.Compare(a.String(), b.String()) })
 }
 
-// key is a row's primary key: its columns' values as text, in the key's column order, as a JSON
-// array, so that it is comparable and prints as itself.
 type key string
 
 func keyOf(values ...string) key {
@@ -51,9 +49,7 @@ type tableInfo struct {
 	schema, name string
 	sql          string
 	columns      []columnInfo
-	// key holds the index in columns of each column of the primary key, in the key's order; it is
-	// empty where the table has none.
-	key []int
+	key          []int
 }
 
 type columnInfo struct {
@@ -145,8 +141,6 @@ func describeTable(ctx context.Context, q pgmigrate.Querier, schema, name string
 	return table, nil
 }
 
-// tableRows is a table read whole: its description and its rows, each cell as text, nil for a
-// null, in its key's order, or in the order of their text where it has no key.
 type tableRows struct {
 	info tableInfo
 	rows []row
@@ -159,11 +153,6 @@ type row struct {
 	cells []*string
 }
 
-// readTables reads every table a comparison reads of the database databaseURL names: each table of
-// every schema dbcompare.UserSchema admits, the version table aside, whose columns are each
-// runner's own and whose rows the proof compares on their own. A partitioned table is read through
-// its root, which holds every partition's rows, so each row is read once and named by the table a
-// statement names.
 func readTables(ctx context.Context, databaseURL string) (map[string]*tableRows, error) {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)
 	if err != nil {
@@ -172,9 +161,9 @@ func readTables(ctx context.Context, databaseURL string) (map[string]*tableRows,
 	defer func() { _ = conn.Close(ctx) }()
 	listed, err := conn.Query(ctx, `select n.nspname, c.relname
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where c.relkind in ('r', 'p') and not c.relispartition and `+dbcompare.UserSchema("n.nspname")+`
-			and not (n.nspname = 'public' and c.relname = 'schema_migrations')
-		order by 1, 2`)
+		where c.relkind in ('r', 'p') and not c.relispartition and `+userSchema("n.nspname")+`
+			and not (n.nspname = 'public' and c.relname = any($1))
+		order by 1, 2`, runnerTables)
 	if err != nil {
 		return nil, fmt.Errorf("list the tables: %w", err)
 	}
@@ -303,7 +292,6 @@ func placeFacts(ctx context.Context, conn *pgx.Conn, facts *tableRows) error {
 	return nil
 }
 
-// rowText is a row's cells as one text, which tells a null from every string.
 func rowText(cells []*string) string {
 	encoded, _ := json.Marshal(cells)
 	return string(encoded)
@@ -430,8 +418,6 @@ func skipVarying(varying map[column][]key) func(column, key) bool {
 	return func(c column, k key) bool { return slices.Contains(varying[c], k) }
 }
 
-// compareRows compares every cell of every table of the databases a and b name, but varying's
-// cells, which the kinds' assertions hold instead.
 func compareRows(ctx context.Context, aLabel, a, bLabel, b string, varying map[column][]key) ([]finding, error) {
 	ta, err := readPlacedTables(ctx, a)
 	if err != nil {

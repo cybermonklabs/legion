@@ -140,6 +140,9 @@ func (w *world) host(o *Outside, l string, c *hostCall) bool {
 	switch {
 	case w.meets(c.at, "host_not_given"):
 		w.say("the host does not get %s", c.what)
+		if _, waits := w.of[l].unhanded[c.what]; waits {
+			w.of[l].unhanded[c.what] = time.Now()
+		}
 		c.begun, w.untaken[c.what] = w.of[l].begun, true
 		w.judgeTaken(l, c, NotNow)
 		return false
@@ -351,7 +354,7 @@ func (o *Outside) Tell(r Role, t Told) {
 	}
 	w.say("host is told: %s %s", l, t)
 	w.judgeTold(l, t)
-	if t == ToldNewer || t == ToldUnreadable || t == ToldSilent {
+	if t == ToldNewer || t == ToldSilent {
 		return
 	}
 	if t != ToldHeld && w.run.Stuck != "host "+l {
@@ -361,7 +364,7 @@ func (o *Outside) Tell(r Role, t Told) {
 			w.putOff(o, l, row)
 		})
 	}
-	w.of[l].told = t
+	w.of[l].told, w.of[l].toldAt = t, time.Now()
 }
 
 func (w *world) hostAnswers() map[string]string {

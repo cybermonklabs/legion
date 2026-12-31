@@ -67,8 +67,7 @@ const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 // caller was answered no list (R9), and a personal token's list is new with private projects.
 //
 // It names projects by its schema, public.projects, so a statement bound at a cut still reads
-// present projects. Resolve's other access tables have no shadows. Keep the statement in a
-// variable so the keyed-write analyzer can inspect the SQL that Resolve sends.
+// present projects. Resolve's other access tables have no shadows.
 var VisibleProjectsSQL = visibleProjectsMarker + `
 		select resolved.*
 		from (values ($1::text, $2::boolean, $3::boolean, $4::text[]))
@@ -194,6 +193,25 @@ func VisibilityArgument(viewer model.Viewer) []byte {
 	// Strings, booleans and lists of strings: json.Marshal has nothing here to fail on.
 	encoded, _ := json.Marshal(argument)
 	return encoded
+}
+
+// ArgumentViewer reads the viewer a statement returns in VisibilityArgument's form.
+func ArgumentViewer(encoded []byte) (model.Viewer, error) {
+	var argument visibilityArgument
+	if err := json.Unmarshal(encoded, &argument); err != nil {
+		return model.Viewer{}, fmt.Errorf("read the statement's project access: %w", err)
+	}
+	viewer := model.Viewer{
+		Open: argument.Open, Restricted: !argument.Open, All: argument.All,
+		Sees: argument.Sees, AnyPrivate: argument.Private, Lists: argument.Lists,
+	}
+	if argument.Person != nil {
+		viewer.Person = *argument.Person
+	}
+	if argument.Session != nil {
+		viewer.Session = *argument.Session
+	}
+	return viewer, nil
 }
 
 // SeesEveryRow reports whether a read for viewer withholds no row, so it binds none of this
@@ -605,13 +623,23 @@ func PartyClause(partiesExpr, viewerParam string) string {
 		SessionContentClause("substr(party, 9)", viewerParam)))
 }
 
+func readsAsAgent(actor model.Actor) bool {
+	return actor.Kind != "user" || actor.Act != nil && !startedAtSignIn(actor)
+}
+
+func startedAtSignIn(actor model.Actor) bool {
+	act, credential := actor.Act, actor.Credential
+	return act.Agent == model.ActAgentCommandBar && act.TokenID == "" && act.Session == "" &&
+		credential != nil && credential.TokenID == "" && credential.Session == "" && len(credential.Projects) == 0
+}
+
 func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 	if actor.Credential == nil {
 		return visibilityCredential{}, ErrUnresolvedActor
 	}
 	credential := visibilityCredential{
 		Broker: actor.Credential.Session != "",
-		Agent:  actor.Kind != "user" || actor.Act != nil,
+		Agent:  readsAsAgent(actor),
 		Listed: actor.Credential.Projects,
 	}
 	login := ""
@@ -634,8 +662,9 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 // caller as optionalActor resolved it, with its credential: one that carries none is refused with
 // ErrUnresolvedActor before any read. The person is a browser's login or the person an agent
 // credential acts for; a broker token is the credential whose session the broker proved; the list
-// is the credential's Projects. A caller is a browser only when it is a person acting with no
-// agent: a person-scope token acting for its person (actingPerson) is a user that carries an act,
+// is the credential's Projects. A caller is a browser when it is a person at their own sign-in: one
+// acting with no agent, or a run of the command bar started there, which no token, session or list
+// bounds. A person-scope token acting for its person (actingPerson) is a user that carries an act,
 // and it sees what its own list lets it see, never everything its person sees.
 //
 // A list decides what its credential reads (CredentialCovers): for a restricted member's
@@ -677,9 +706,10 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 
 // ResolvesAlike is whether Resolve reads a and b as one caller: the same kind, id and names
 // (model.Actor.SameCredential), a credential on both or on neither, the same list, a broker's
-// session on both or on neither, and an act for a person on both or on neither.
+// session on both or on neither, and a browser, as Resolve tells one from an agent, on both or on
+// neither.
 func ResolvesAlike(a, b model.Actor) bool {
-	if !a.SameCredential(b) || (a.Act == nil) != (b.Act == nil) || (a.Credential == nil) != (b.Credential == nil) {
+	if !a.SameCredential(b) || readsAsAgent(a) != readsAsAgent(b) || (a.Credential == nil) != (b.Credential == nil) {
 		return false
 	}
 	return a.Credential == nil ||

@@ -9,7 +9,7 @@
 # over that captured log.
 #
 # Run from anywhere: .github/scripts/check-private-names-pr-lists.test.sh
-# CI runs it as the Bazel test //:check_private_names_pr_lists_test.
+# CI runs each part as a Bazel test, //:check_private_names_pr_lists_<part>_test.
 set -euo pipefail
 shopt -s inherit_errexit
 # No tracing: a traced run would print the placeholder terms the library sets.

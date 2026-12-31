@@ -414,7 +414,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindAgentMessage, OutboxKindReportRead, OutboxKindReportReturn,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindWaitDue, OutboxKindCoreOutage,
-		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent, OutboxKindGoalCheckDue)
+		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent, OutboxKindGoalCheckDue, OutboxKindSelectedClaimRefresh)
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState, LaneWorker}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
@@ -501,6 +501,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindStateAdmission:           "",
 		OutboxKindStateBoot:                "",
 		OutboxKindWorkerEvent:              "",
+		OutboxKindSelectedClaimRefresh:     "",
 		OutboxKindGatewayClass:             "",
 		OutboxKindWaitDue:                  "every row",
 		OutboxKindGoalCheckDue:             "every row",
@@ -1816,10 +1817,14 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 			reason := fmt.Sprintf("Open children for the %s: %s (todo), %s (backlog)", tc.role, firstChild, secondChild)
 			ended := PhaseEnded{Role: tc.role, From: tc.from, To: phase.AwaitingChildren, Reason: reason}
 			message := ended.Message(issue)
-			for _, want := range []string{issue, string(tc.from), string(phase.AwaitingChildren), "HANDOFF_NOT_CURRENT_PHASE", reason} {
+			for _, want := range []string{issue, string(tc.from), string(phase.AwaitingChildren), "A completion of " + string(tc.from) + " is refused.", reason} {
 				if !strings.Contains(message, want) {
 					t.Errorf("the message = %q, want it to name %q", message, want)
 				}
+			}
+			// The route's refusal code depends on whether the claim serves an imported launch.
+			if strings.Contains(message, "HANDOFF_") {
+				t.Errorf("the message = %q, want it to name no refusal code", message)
 			}
 		})
 	}

@@ -166,7 +166,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 	change, _, err := intake.ReadTaskIssueLifecycle(t.Context(), dispatchClient.IssueEvent, intake.IssueHint{
 		Issue: key, Revision: park.Seq, Event: park.ID, Kind: park.Type, Lifecycle: true,
 	})
-	if err != nil || change != (intake.TaskIssueLifecycle{Parked: true}) {
+	if err != nil || change != (intake.TaskIssueLifecycle{Parked: true, Actor: "user:smoke"}) {
 		t.Fatalf("the person's persisted park of %s gave lifecycle change %+v, %v", key, change, err)
 	}
 

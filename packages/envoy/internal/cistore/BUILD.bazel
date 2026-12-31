@@ -9,6 +9,7 @@ go_library(
         "cached.go",
         "cistore.go",
         "combine.go",
+        "direct_reads.go",
         "head_evidence.go",
         "held_notes.go",
         "legacy_apps.go",
@@ -63,6 +64,7 @@ go_test(
         "grant_test.go",
         "head_evidence_test.go",
         "head_listing_test.go",
+        "held_behind_test.go",
         "held_head_test.go",
         "held_notes_test.go",
         "held_record_test.go",
@@ -88,6 +90,7 @@ go_test(
         "record_trim_test.go",
         "record_wait_bound_test.go",
         "render_test.go",
+        "reread_test.go",
         "retained_status_record_test.go",
         "revisions_test.go",
         "rewatch_bench_test.go",
@@ -121,6 +124,7 @@ go_test(
         "write_close_test.go",
         "write_loss_recovery_test.go",
         "writer_test.go",
+        "wrong_last_sequence_zero_test.go",
     ],
     data = [
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
@@ -158,11 +162,10 @@ go_test(
     name = "cistore_memory_test",
     size = "medium",  # keep
     srcs = ["heap_bound_test.go"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cistore/cistore_memory_test.tsv",
     deadline = 300,  # keep
     embed = [":cistore"],
     tagged = "memory",
-    tags = ["resources:memory:7292"],
+    tags = ["resources:memory:2036"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

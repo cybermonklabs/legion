@@ -3,25 +3,23 @@ package api
 import (
 	"errors"
 	"net/http"
-	"strings"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const closeVerificationDescription = "Dispatch uses the live Verification checks for an issue with no parent in its project when the project gates no step. " +
 	"Other issues use the standing approved Verification version, including after a newer draft. If approval is required and no version is approved, no checks count. "
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: callerRule{Kind: callerIssueCloser}, Versions: onlyV2,
-		Sight: sightPath, Scope: scopeProject, ProjectOf: projectPathIssue,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: core.CallerRule{Kind: core.CallerIssueCloserForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Description: "Close the issue with {request_id, expected_revision, reason?}. The request_id is a UUID and expected_revision " +
 			"is the issue's last_seq. A person or the issue's proven project daemon may request verified close without a reason. " +
 			"Only the current managing parent's proven architect may supply a nonblank reason to cancel unfinished work. An unauthorized caller " +
 			"gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, missing or negative revision, or blank reason gives 400 CLOSE_INPUT. " +
-			"Dispatch stores request IDs in lowercase. A repeat returns the first close record. Changing the actor, revision, or reason " +
+			"Dispatch stores request IDs in lowercase. A repeat returns the first close record, and to a personal token its reason names only what that token may read. Changing the actor, revision, or reason " +
 			"of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
 			closeVerificationDescription +
 			"Dispatch computes the standing check verdicts before taking the issue's lock and compares their inputs under the lock. Repeated changes give 503 ISSUE_CHECKS_CHANGED. " +
@@ -46,18 +44,18 @@ var _ = declareRow(func(s *server) routeRow {
 			"The close record gives 200 for closed or already_closed, and 409 with error for a close refusal. " +
 			"The refusal names only issues the caller may read and counts the rest. A refusal from the shared PATCH status " +
 			"write is returned without a close record.",
-		Handler: s.closeIssue, Resource: "close", Kind: kindSingleton, Key: "{key}",
-		Body: requestBody{Kind: bodyJSON, Type: issueCloseInput{}},
-		Shape: routeShape{
-			Status: http.StatusOK, Response: issueCloseRecord{},
-			Refusals: []routeAnswer{
+		Handler: (&server{Server: s}).closeIssue, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.IssueCloseInput{}},
+		Shape: core.RouteShape{
+			Status: http.StatusOK, Response: core.IssueCloseRecord{},
+			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: issueCloseRefusalBody{}},
-				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
+				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 			},
 		},
 		NoRequestKey: true, NoCommand: "program-only:verified-close",
-		Refusals: documentRefusals(
-			undeclaredKeyRefusal, issueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
+		Refusals: core.DocumentRefusals(
+			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
 			closeRevisionRefusal, closeChildRefusal, closePullRequestRefusal, closeDeliveryRefusal, closeCheckFailedRefusal,
 			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, parentStatusConflictRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
@@ -67,101 +65,37 @@ var _ = declareRow(func(s *server) routeRow {
 	}
 })
 
-type admittedIssueCloseKey struct{}
-
-type admittedIssueClose struct {
-	writer  issueWriter
-	request *issueCloseRequest
-}
-
-func (s *server) prepareIssueClose(w http.ResponseWriter, r *http.Request, key string, input issueCloseInput, writer issueWriter) *issueCloseRequest {
-	ctx := r.Context()
-	if hidesIssue(ctx, key) {
-		writeError(w, r, apicode.IssueNotFound, "issue not found")
-		return nil
-	}
-	pool, err := s.readyPool()
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil
-	}
-	var project string
-	var parent *string
-	if err := pool.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &parent); errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, r, apicode.IssueNotFound, "issue not found")
-		return nil
-	} else if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil
-	}
-	if !isWriteID(input.RequestID) {
-		writeError(w, r, apicode.CloseInput, "request_id must be a UUID: 36 characters, of version 1 to 8 and the RFC 9562 variant")
-		return nil
-	}
-	if input.ExpectedRevision == nil || *input.ExpectedRevision < 0 {
-		writeError(w, r, apicode.CloseInput, "expected_revision is required: the issue's revision (its last_seq) the caller read, zero or more")
-		return nil
-	}
-	request := &issueCloseRequest{requestID: strings.ToLower(input.RequestID), expected: *input.ExpectedRevision,
-		actor: closeActorOf(writer.actor), sees: closeSight(ctx)}
-	if input.Reason != nil {
-		request.reason = *input.Reason
-		if strings.TrimSpace(request.reason) == "" || strings.ContainsRune(request.reason, 0) {
-			writeError(w, r, apicode.CloseInput, "reason must contain text without a NUL character")
-			return nil
-		}
-	}
-	request.parentOnly = request.reason != "" || (!writer.provesProjectDaemon(project) && !writer.credential.IsPerson())
-	held, found, err := readCloseRecord(ctx, pool, key, request.requestID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil
-	}
-	if err := request.authorize(ctx, pool, writer, key, project, parent, held, found); err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil
-	}
-	if found {
-		if err := request.refuseChangedRequest(held); err != nil {
-			s.writeHandlerError(w, r, err)
-			return nil
-		}
-		request.record = &held
-	}
-	return request
-}
-
 func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
-	admission := r.Context().Value(admittedIssueCloseKey{}).(admittedIssueClose)
+	admission := r.Context().Value(core.AdmittedIssueCloseKey{}).(core.AdmittedIssueClose)
 	ctx, key := r.Context(), r.PathValue("key")
-	request := admission.request
+	request := admission.Request
 	if request == nil {
-		request = s.prepareIssueClose(w, r, key, v2Body[issueCloseInput](r), admission.writer)
+		request = s.PrepareIssueClose(w, r, key, core.V2Body[core.IssueCloseInput](r), admission.Writer)
 		if request == nil {
 			return
 		}
 	}
-	if request.record != nil {
-		s.writeCloseRecord(w, *request.record)
+	if request.Record != nil {
+		s.writeCloseRecord(w, r, *request.Record)
 		return
 	}
-	inclusions, err := s.readCloseMergeInclusions(ctx, key, request.expected)
+	inclusions, err := s.readCloseMergeInclusions(ctx, key, request.Expected)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	request.inclusions = inclusions
+	request.Inclusions = inclusions
 	done := "done"
-	if _, err := s.writeIssue(ctx, issueWriteCall{
-		writer: admission.writer, key: key, fields: updateIssueInput{Status: &done},
-		outliving: outlivingTheClient(r), adviceRoute: routeName(ctx), close: request,
+	if _, err := s.WriteIssue(ctx, core.IssueWriteCall{
+		Writer: admission.Writer, Key: key, Fields: core.UpdateIssueInput{Status: &done},
+		Outliving: core.OutlivingTheClient(r), AdviceRoute: core.RouteName(ctx), Close: request,
 	}); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if request.record == nil {
-		s.writeHandlerError(w, r, errors.New("the close wrote no record of its request"))
+	if request.Record == nil {
+		s.WriteHandlerError(w, r, errors.New("the close wrote no record of its request"))
 		return
 	}
-	s.writeCloseRecord(w, *request.record)
+	s.writeCloseRecord(w, r, *request.Record)
 }

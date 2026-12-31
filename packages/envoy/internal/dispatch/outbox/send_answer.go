@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -66,7 +65,7 @@ func judgeSend(ctx context.Context, deps Deps, err error, what string, attrs ...
 	switch {
 	case err == nil:
 		return sendVerdict{outcome: sendReached}
-	case errors.Is(err, errPastHoldDeadline):
+	case errors.Is(err, bus.ErrWindowDeadline), lostToContextEnd(ctx, err):
 		return sendVerdict{outcome: sendReleased}
 	case errors.Is(err, errKeepHeldBack):
 		return sendVerdict{outcome: sendReleased, delay: retry.BaseDelay}
@@ -87,7 +86,7 @@ func judgeSend(ctx context.Context, deps Deps, err error, what string, attrs ...
 		return sendVerdict{outcome: sendRefused}
 	case forwardUnanswered(true, err):
 		deps.countPublishFailure("unanswered")
-	case !lostToContextEnd(ctx, err):
+	default:
 		deps.countPublishFailure("failed")
 	}
 	slog.Error("dispatch outbox: publish "+what, append(attrs, "error", err)...)

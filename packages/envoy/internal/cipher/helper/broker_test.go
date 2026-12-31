@@ -62,6 +62,7 @@ type fakeBroker struct {
 
 	enrollHeldFor     string
 	enrollRestricted  bool
+	enrollBadName     bool
 	enrollUncheckable bool
 	enrollPage        int
 
@@ -138,6 +139,11 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		if f.enrollRestricted {
 			writeJSON(w, 403, map[string]string{"code": "RESTRICTED_MEMBER_ENROLLS_NOTHING",
 				"error": "a restricted member's machine login enrolls no session, and the broker releases no secret to that person's agents: ada@example.com is a restricted member"})
+			return
+		}
+		if f.enrollBadName {
+			writeJSON(w, 400, map[string]string{"code": "SESSION_INVALID",
+				"error": "an enrolment's session name breaks the broker's rule for one: a session name is printable, carries no whitespace, '*' or '>', and is at most 200 bytes; and it holds no '.', is not takeover and does not open subagent~, since the broker sends that session its receipts through Envoy's listener, which refuses each of those as a target"})
 			return
 		}
 		if f.enrollUncheckable {

@@ -198,7 +198,7 @@ func resolvedRoleWrite(role string, event int64, holder string, resolvedAt time.
 		pendingEvent: pendingEvent{event: model.Event{ID: event}},
 		destinationsOf: []destination{{
 			subject: contracts.RoleTopicPrefix + role, role: role,
-			forward: forwardOf(role, contracts.Envelope{}, resolution, nil, resolvedAt),
+			forward: forwardOf("", role, contracts.Envelope{}, resolution, nil, resolvedAt),
 		}},
 	}
 	return deliveredGraph([]*batchEvent{routed}, nil, fixtureTime)

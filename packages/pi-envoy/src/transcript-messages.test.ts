@@ -37,6 +37,25 @@ test("a message another agent sends over IRC names that agent and carries its wo
   expect(JSON.stringify(projected?.content ?? null)).toContain(words);
 });
 
+test("a picture in context a plug-in writes keeps its bytes and its own part in the projection", () => {
+  const picture = { data: "aGVsbG8=", mimeType: "image/png", type: "image" };
+  const entry = {
+    id: "ctx-1",
+    message: {
+      content: [{ text: "The screen it saw:", type: "text" }, picture],
+      role: "developer",
+      timestamp: 20,
+    },
+    parentId: null,
+    timestamp: "2026-12-29T04:39:56.158Z",
+    type: "message",
+  };
+
+  const projected = transcriptMessage(entry) as Projected;
+  const parts = projected?.content;
+  expect(Array.isArray(parts) && parts.at(-1)).toBe(picture);
+});
+
 test("a reminder the Oh My Pi runtime writes is not attributed to a plug-in or hook", () => {
   const projected = transcriptMessage({
     id: "4eda77eb",
@@ -62,6 +81,7 @@ for (const [customType, origin] of [
   ["model-fallback-notice", "Oh My Pi turn recovery"],
   ["memory-recall", "Oh My Pi memory"],
   ["todo-error-reminder", "Oh My Pi todo error reminder"],
+  ["tool-command-mount-notice", "Oh My Pi tool command mount notice"],
   ["legion-cyber-policy-retry", "Legion cyber policy retry"],
 ] as const) {
   test(`a ${customType} row names its known sender, not a plug-in or hook`, () => {
@@ -291,7 +311,9 @@ test("native async results carry recorded jobs and their original words to the s
     if (typeof replay.earlier !== "string") throw new Error("Expected a page of earlier turns");
     const earlier = await restored.history("s1", replay.earlier);
     if (earlier === undefined) throw new Error("Expected earlier transcript frames");
-    expect(shellDetailReads).toEqual([]);
+    expect(shellDetailReads.splice(0)).toEqual(
+      retainResult ? [...expectedResults].reverse().map(([id]) => id) : []
+    );
     expect(toolResults(earlier.frames)).toEqual(expectedResults);
     if (!retainResult) expect(earlier.frames).toContainEqual(expected[0]);
     const retry = await restored.history("s1", replay.earlier);
@@ -656,4 +678,109 @@ test("a kept projection tells its caller whether its branch holds the Dispatch i
   expect(told).toEqual([true, false]);
   projection.messages([...moved, marker, reply(201)], 0, noOrigin);
   expect(told).toEqual([true, false, true]);
+});
+
+test("a runtime notice says it is a notice and a compaction says it is one, live, in a replay and on an earlier page, while words a person or a peer sent carry no kind", async () => {
+  const stamp = (index: number) => new Date(Date.UTC(2026, 11, 30, 8, 0, index)).toISOString();
+  const custom = (id: string, customType: string, index: number) => ({
+    content: `Words of ${id}.`,
+    customType,
+    details: customType === "irc:incoming" ? { from: "Peer", message: `Words of ${id}.` } : {},
+    display: true,
+    id,
+    timestamp: stamp(index),
+    type: "custom_message",
+  });
+  const message = (id: string, body: Record<string, unknown>, index: number) => ({
+    id,
+    message: { ...body, timestamp: Date.parse(stamp(index)) },
+    timestamp: stamp(index),
+    type: "message",
+  });
+  const branch = [
+    message("hook", { content: "Hook words.", role: "hookMessage" }, 1),
+    message("developer", { content: "Developer words.", role: "developer" }, 2),
+    custom("reminder", "eval-state-context", 3),
+    custom("plugin", "some-plugin-context", 4),
+    {
+      id: "dated",
+      data: { reminder: "Today." },
+      customType: "date-cwd-reminder",
+      timestamp: stamp(5),
+      type: "custom",
+    },
+    { id: "branch", summary: "The branch left.", timestamp: stamp(6), type: "branch_summary" },
+    { id: "cut", summary: "What came before.", timestamp: stamp(7), type: "compaction" },
+    custom("peer", "irc:incoming", 8),
+    custom("collab", "collab-prompt", 9),
+    custom("delegated", "live-delegation", 10),
+    custom("background", "async-result", 11),
+    custom("advisor", "advisor", 12),
+    message("generated", { attribution: "agent", content: "Generated words.", role: "user" }, 13),
+    message("shell", { command: "ls", output: "a.ts", role: "bashExecution" }, 14),
+    message("typed", { content: "A person's words.", role: "user" }, 15),
+  ];
+  const expected = [
+    ["e:omp:hook", "notice"],
+    ["e:omp:developer", "notice"],
+    ["e:omp:reminder", "notice"],
+    ["e:omp:plugin", "notice"],
+    ["e:omp:dated", "notice"],
+    ["e:omp:branch", "notice"],
+    ["e:omp:cut", "compaction"],
+    ["e:omp:peer", null],
+    ["e:omp:collab", null],
+    ["e:omp:delegated", null],
+    ["e:omp:background", null],
+    ["e:omp:advisor", null],
+    ["e:omp:generated", null],
+    ["e:omp:shell", null],
+  ];
+  const kinds = (frames: readonly AgentStreamFrame[]) =>
+    frames.flatMap((frame) =>
+      frame.kind === "message" && frame.message.id.startsWith("e:")
+        ? [[frame.message.id, frame.message.eventKind ?? null]]
+        : []
+    );
+  const subject = "agentstream.s1.frames";
+  const published: AgentStreamFrame[] = [];
+  const publisher = new AgentStreamPublisher({
+    journalOrder: true,
+    now: () => Date.parse(stamp(20)),
+    publish: (_subject, payload) => published.push(JSON.parse(payload)),
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  publisher.noteViewer();
+  for (const projected of keptBranchProjection(() => undefined).messages(branch, 0, noOrigin)) {
+    publisher.record(subject, projected, false, undefined, "journal");
+  }
+  expect(kinds(published)).toEqual(expected);
+  expect(kinds(publisher.replay("s1").frames)).toEqual(expected);
+
+  const restored = new AgentStreamPublisher({
+    journalOrder: true,
+    now: () => Date.parse(stamp(20)),
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  const whole = keptBranchProjection(() => undefined);
+  restored.attachHistory(
+    "s1",
+    {
+      read: () => ({
+        messages: whole.messages(branch, 0, noOrigin),
+        withMessageBodies: (use) => use(async (body) => body),
+      }),
+    },
+    () => true
+  );
+  restored.restore(transcriptMessages(branch, branch.slice(-1)).messages, undefined, () =>
+    whole.read(branch, 0, noOrigin)
+  );
+  restored.noteViewer();
+  await until("the whole journal to arm replay", () => restored.watched);
+  const replay = restored.replay("s1");
+  if (typeof replay.earlier !== "string") throw new Error("Expected a page of earlier turns");
+  const earlier = await restored.history("s1", replay.earlier);
+  expect(kinds(earlier?.frames ?? [])).toEqual(expected);
 });

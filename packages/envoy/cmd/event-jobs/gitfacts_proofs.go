@@ -1,22 +1,10 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os/exec"
-	"path"
 	"strings"
-	"time"
-)
-
-const leanExperimentPrefix = "linux-exp-"
-
-const (
-	completeProofs   = "complete"
-	incompleteProofs = "incomplete"
-	noProofPath      = "no_proof_path"
 )
 
 const (
@@ -25,28 +13,6 @@ const (
 	conflictingPull = "conflict"
 )
 
-type gitMergeProofRow struct {
-	Repo         string      `json:"repo"`
-	SHA          string      `json:"sha"`
-	FirstParent  string      `json:"first_parent"`
-	RepositoryID *uint64     `json:"repository_id"`
-	PRState      string      `json:"pr_state"`
-	PR           *uint64     `json:"pr"`
-	MergedAt     *string     `json:"merged_at"`
-	Evidence     string      `json:"evidence"`
-	Files        []proofFile `json:"files"`
-	RunAt        string      `json:"run_at"`
-}
-
-type proofFile struct {
-	OldPath  string  `json:"old_path"`
-	NewPath  string  `json:"new_path"`
-	Status   string  `json:"status"`
-	Before   *uint32 `json:"before_count"`
-	After    *uint32 `json:"after_count"`
-	Complete uint8   `json:"complete"`
-}
-
 type mergedClose struct {
 	Number       uint64 `json:"number"`
 	RepositoryID uint64 `json:"repository_id"`
@@ -54,84 +20,10 @@ type mergedClose struct {
 	MergedMillis int64  `json:"merged_ms"`
 }
 
-type storedJoin struct {
-	mergedClose
-	State string `json:"pr_state"`
-}
-
 type mergedPull struct {
 	state        string
 	number       uint64
 	mergedMillis int64
-}
-
-func (j *gitFactsJob) mergeProofs(ctx context.Context, r *gitRun, read *repoRead, commits []gitBaseCommitRow) ([]gitMergeProofRow, error) {
-	if !strings.HasPrefix(path.Base(read.repo.name), leanExperimentPrefix) {
-		return nil, nil
-	}
-	repositoryID, err := j.store.repositoryID(ctx, read.repo.name)
-	if err != nil {
-		return nil, fmt.Errorf("read the repository's ID: %w", err)
-	}
-	closes, err := j.store.mergedCloses(ctx, read.repo.name)
-	if err != nil {
-		return nil, fmt.Errorf("read the merged pull requests: %w", err)
-	}
-	stored, err := j.store.storedJoins(ctx, read.repo.name)
-	if err != nil {
-		return nil, fmt.Errorf("read the stored merge proofs: %w", err)
-	}
-	for _, was := range stored {
-		closes = append(closes, was.mergedClose)
-	}
-	pulls := mergedPulls(repositoryID, closes)
-	pullOf := func(sha string) mergedPull {
-		if pull, claimed := pulls[sha]; claimed {
-			return pull
-		}
-		return mergedPull{state: noPull}
-	}
-	shas := make(map[string]bool, len(commits))
-	for _, commit := range commits {
-		shas[commit.SHA] = true
-	}
-	for _, was := range stored {
-		if was.State == conflictingPull {
-			pulls[was.SHA] = mergedPull{state: conflictingPull}
-			continue
-		}
-		otherRepository := was.Number != 0 && was.RepositoryID != repositoryID
-		if repositoryID != 0 && (otherRepository || pullOf(was.SHA) != mergedPull{was.State, was.Number, was.MergedMillis}) {
-			shas[was.SHA] = true
-		}
-	}
-	rows := make([]gitMergeProofRow, 0, len(shas))
-	for i, commit := range read.chain {
-		if !shas[commit.SHA] {
-			continue
-		}
-		row := gitMergeProofRow{Repo: read.repo.name, SHA: commit.SHA, RunAt: r.stamp}
-		if i > 0 {
-			row.FirstParent = read.chain[i-1].SHA
-		}
-		if repositoryID != 0 {
-			row.RepositoryID = &repositoryID
-		}
-		pull := pullOf(commit.SHA)
-		row.PRState = pull.state
-		if pull.state == matchedPull {
-			row.PR = &pull.number
-			if pull.mergedMillis != 0 {
-				mergedAt := time.UnixMilli(pull.mergedMillis).UTC().Format(millisLayout)
-				row.MergedAt = &mergedAt
-			}
-		}
-		if row.Evidence, row.Files, err = j.proofFiles(ctx, read, row.FirstParent, commit.SHA); err != nil {
-			return nil, fmt.Errorf("read the proof files of %s: %w", commit.SHA, err)
-		}
-		rows = append(rows, row)
-	}
-	return rows, nil
 }
 
 func mergedPulls(repositoryID uint64, closes []mergedClose) map[string]mergedPull {
@@ -169,59 +61,6 @@ func mergedPulls(repositoryID uint64, closes []mergedClose) map[string]mergedPul
 		}
 	}
 	return pulls
-}
-
-func isProofPath(name string) bool {
-	return path.Base(name) == "Proof.lean" && !strings.HasPrefix(name, "LinuxProof/")
-}
-
-func (j *gitFactsJob) proofFiles(ctx context.Context, read *repoRead, firstParent, sha string) (string, []proofFile, error) {
-	files := []proofFile{}
-	if firstParent == "" {
-		return incompleteProofs, files, nil
-	}
-	out, err := j.gitOutput(ctx, read.dir, "diff-tree", "-r", "-z", "--raw", "--no-abbrev", "-M", "-l0", firstParent, sha)
-	if gitCannotRead(err) {
-		slog.Warn("git facts: a commit's diff cannot be read; its proof evidence is incomplete",
-			"repository", read.repo.name, "commit", sha, "error", err)
-		return incompleteProofs, files, nil
-	}
-	if err != nil {
-		return "", nil, err
-	}
-	changes, err := rawChanges(out)
-	if err != nil {
-		return "", nil, err
-	}
-	evidence := noProofPath
-	for _, change := range changes {
-		if !isProofPath(change.old.path) && !isProofPath(change.current.path) {
-			continue
-		}
-		file := proofFile{OldPath: change.old.path, NewPath: change.current.path, Status: change.status, Complete: 1}
-		for _, side := range []struct {
-			fileSide
-			commit string
-			count  **uint32
-		}{{change.old, firstParent, &file.Before}, {change.current, sha, &file.After}} {
-			if side.path == "" {
-				continue
-			}
-			if *side.count, err = j.placeholders(ctx, read, side.commit, side.fileSide); err != nil {
-				return "", nil, err
-			}
-			if *side.count == nil {
-				file.Complete = 0
-			}
-		}
-		files = append(files, file)
-		if file.Complete == 0 {
-			evidence = incompleteProofs
-		} else if evidence == noProofPath {
-			evidence = completeProofs
-		}
-	}
-	return evidence, files, nil
 }
 
 type fileSide struct{ path, mode, blob string }
@@ -265,44 +104,6 @@ func rawChanges(out []byte) ([]rawChange, error) {
 		changes = append(changes, change)
 	}
 	return changes, nil
-}
-
-func (j *gitFactsJob) placeholders(ctx context.Context, read *repoRead, commit string, side fileSide) (*uint32, error) {
-	if !strings.HasPrefix(side.mode, "100") {
-		return nil, nil
-	}
-	text, err := j.gitOutput(ctx, read.dir, "cat-file", "blob", side.blob)
-	if gitCannotRead(err) {
-		slog.Warn("git facts: a proof file cannot be read; its evidence is incomplete",
-			"repository", read.repo.name, "path", side.path, "blob", side.blob, "error", err)
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	source, unknown := readLean(text, nil), "its own text"
-	if source.rewrites {
-		unknown = "its own text can rewrite the placeholder"
-	}
-	if source.certain {
-		modules, err := j.leanModulesAt(ctx, read, commit)
-		if err != nil {
-			return nil, err
-		}
-		scope := modules.scopeOf(source.imports)
-		if len(scope.interpolators) > 0 {
-			source = readLean(text, scope.interpolators)
-		}
-		if scope.unknown != "" {
-			source.certain, unknown = false, scope.unknown
-		}
-	}
-	if !source.certain {
-		slog.Warn("git facts: a proof file's placeholders cannot be counted with certainty; its evidence is incomplete",
-			"repository", read.repo.name, "commit", commit, "path", side.path, "blob", side.blob, "because", unknown)
-		return nil, nil
-	}
-	return &source.count, nil
 }
 
 const (

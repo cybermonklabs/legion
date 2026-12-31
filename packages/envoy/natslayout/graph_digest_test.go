@@ -3,14 +3,17 @@ package natslayout_test
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nats-io/nats-server/v2/conf"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -49,6 +52,24 @@ func parsedGraph(t *testing.T, text string) map[string]any {
 	return parsed
 }
 
+// The graph holds each setting that a server reads from the accounts, also who may sign in and the
+// crossings of one machine, which the digest leaves out.
+func TestDeclaredGraphHoldsWhatItsDigestLeavesOutOfTheAccounts(t *testing.T) {
+	t.Parallel()
+	machine := natsgrant.EdgeInboxPrefix("example-machine") + ".>"
+	const layout = "PING_MAX: 2\nping_interval: \"2m\"\nno_auth_user: \"example\"\nserver_tags: [\"envoy-layout-first-hold\"]\nserver_metadata: {\"region\": \"example\"}\nMax_Payload: 1024\n"
+	export := `      {"stream": "` + machine + `", "accounts": ["CLIENTS"]}` + "\n"
+	text := strings.Replace(digestGraph, "    exports: [\n", "    exports: [\n"+export, 1)
+	text = strings.Replace(text, "    imports: [\n", "    imports: [\n"+`      {"stream": {"account": "JETSTREAM", "subject": "`+machine+`"}}`+"\n", 1) + layout
+	graph, err := natslayout.DeclaredGraphOf([]byte(text))
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"max_payload": int64(1024)}, graph.Options)
+	require.ElementsMatch(t, []string{"jetstream", "users", "exports", "mappings"}, slices.Collect(maps.Keys(graph.Accounts["JETSTREAM"])))
+	require.Contains(t, graph.Accounts["JETSTREAM"]["exports"], map[string]any{"stream": machine, "accounts": []any{"CLIENTS"}})
+	require.Len(t, graph.Accounts["CLIENTS"]["imports"], 3)
+	require.Equal(t, graphDigest(t, digestGraph+layout), graphDigest(t, text))
+}
+
 func graphJSON(t *testing.T, value any) string {
 	t.Helper()
 	var out bytes.Buffer
@@ -67,6 +88,11 @@ func TestDeclaredGraphDigestTracksOnlyTheDeclaredGraph(t *testing.T) {
 	t.Run("layout tag alone is not graph", func(t *testing.T) {
 		for _, tag := range []string{"first-hold", "containment"} {
 			require.Equal(t, baseline, graphDigest(t, digestGraph+"\nserver_tags: [\"envoy-layout-"+tag+"\"]\n"))
+		}
+	})
+	t.Run("a login level is not graph", func(t *testing.T) {
+		for _, level := range []string{"0", "1"} {
+			require.Equal(t, baseline, graphDigest(t, digestGraph+"\nserver_metadata: {\"envoy-login-level\": \""+level+"\"}\n"))
 		}
 	})
 	t.Run("users credentials and permissions are not graph", func(t *testing.T) {

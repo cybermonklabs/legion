@@ -332,6 +332,24 @@ const LISTS: ListPlace[] = [
   },
 ];
 
+test.each(LISTS)(
+  "$name draws an agent that its reader may not see by its id, with no title and no time",
+  async ({ open }) => {
+    listed = [{ ...PLANNER, last_seen: 0, live: false, title: "" }];
+    const place = await open();
+    try {
+      const row = place.container.querySelector<HTMLElement>(
+        `[data-details-property="subscriber:${AGENT}"]`
+      );
+      expect(row?.querySelector("time")).toBeNull();
+      expect(row?.querySelector(`[href*="${AGENT}"]`)).not.toBeNull();
+      expect(within(row as HTMLElement).getByRole("button", { name: "Unsubscribe" })).toBeEnabled();
+    } finally {
+      place.close();
+    }
+  }
+);
+
 const LINES = [
   {
     line: activityDescription,
@@ -477,7 +495,10 @@ test.each(LISTS)(
         `Unsubscribe Planner from ${place.from}? ${WHAT_A_REQUEST_DOES}`
       );
       expect(sent).toEqual([]);
-      await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+      const confirm = within(dialog).getByRole("button", { name: "Confirm" });
+      expect(confirm).toHaveClass("bg-primary");
+      expect(within(dialog).getByRole("button", { name: "Cancel" })).not.toHaveClass("bg-primary");
+      await user.click(confirm);
 
       expect(await drawnPlace.findByRole("button", { name: "Requesting…" })).toHaveAttribute(
         "aria-disabled",

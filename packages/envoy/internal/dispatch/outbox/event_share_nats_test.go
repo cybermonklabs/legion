@@ -373,9 +373,9 @@ func TestRunStandInKeepsAnAsksSessionsWholeThroughNATS(t *testing.T) {
 	for i := range owners {
 		owners[i] = fmt.Sprintf("01a1e182-0be0-7786-b3f7-%012d", i+1)
 	}
-	if encoded, err := json.Marshal(owners); err != nil || len(encoded) <= standInPayloadFieldBytes {
+	if encoded, err := json.Marshal(owners); err != nil || len(encoded) <= model.StandInFieldBytes {
 		t.Fatalf("the ask's %d sessions encode to %d bytes (%v), want more than the %d a stand-in keeps of another field",
-			len(owners), len(encoded), err, standInPayloadFieldBytes)
+			len(owners), len(encoded), err, model.StandInFieldBytes)
 	}
 	body := strings.Repeat("a", 1_200_000)
 	if int64(len(body)) <= subscriber.MaxPayload() {
@@ -428,9 +428,9 @@ func TestRunStandInKeepsTheDocumentOfADocumentAsksReplyWholeThroughNATS(t *testi
 	seedIssue(t, database, "T-1", nil)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	slug := strings.TrimSuffix(strings.Repeat("design-notes-for-the-queue-", 11), "-")
-	if encoded, err := json.Marshal(slug); err != nil || len(encoded) <= standInPayloadFieldBytes {
+	if encoded, err := json.Marshal(slug); err != nil || len(encoded) <= model.StandInFieldBytes {
 		t.Fatalf("the slug encodes to %d bytes (%v), want more than the %d a stand-in keeps of another field",
-			len(encoded), err, standInPayloadFieldBytes)
+			len(encoded), err, model.StandInFieldBytes)
 	}
 	document := seedDocument(t, database, nil, slug, alice)
 	documentTopic := "notifications.dispatch.document.TT." + slug + ".comment.created"
@@ -489,9 +489,9 @@ func TestRunStandInKeepsAnAnswersNamedPartiesWholeThroughNATS(t *testing.T) {
 	for i := range 7 {
 		named = append(named, fmt.Sprintf("session:01a1e182-0be0-7786-b3f7-%012d", i+1))
 	}
-	if encoded, err := json.Marshal(named); err != nil || len(encoded) <= standInPayloadFieldBytes {
+	if encoded, err := json.Marshal(named); err != nil || len(encoded) <= model.StandInFieldBytes {
 		t.Fatalf("the answer's %d named parties encode to %d bytes (%v), want more than the %d a stand-in keeps of another field",
-			len(named), len(encoded), err, standInPayloadFieldBytes)
+			len(named), len(encoded), err, model.StandInFieldBytes)
 	}
 	controllerTopic := contracts.LegacyAgentSubject(controller)
 	unnamedTopic := contracts.LegacyAgentSubject(unnamed)

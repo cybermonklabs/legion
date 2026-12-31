@@ -147,26 +147,34 @@ func (r *ciRepairs) settle(msg ciRepairMessage, outcome eventline.AckOutcome) bo
 	return err == nil
 }
 
+type ciAnswer struct {
+	topic, eventID string
+	*contracts.CIRepair
+}
+
 func (r *ciRepairs) fold(ctx context.Context, subject string, data []byte) eventline.AckOutcome {
 	var envelope contracts.Envelope
-	if err := json.Unmarshal(data, &envelope); err != nil {
-		r.unread("the message is no envelope", nil, err)
+	err := json.Unmarshal(data, &envelope)
+	answer := ciAnswer{topic: subject, eventID: envelope.EventID}
+	if err != nil {
+		r.unread("the message is no envelope", answer, contracts.DecodeFault(err))
 		return eventline.AckGiveUp
 	}
 	if laneControl(subject, envelope) {
 		return eventline.AckAck
 	}
-	answer, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
+	repair, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
 	if err != nil {
-		r.unread("the envelope carries no repair message", nil, err)
+		r.unread("the envelope carries no repair message", answer, err)
 		return eventline.AckGiveUp
 	}
+	answer.CIRepair = &repair
 	switch {
 	case !answer.IsRead():
-		r.unread("a replay is no read", &answer, nil)
+		r.unread("a replay is no read", answer, nil)
 		return eventline.AckAck
 	case len(answer.Body) == 0:
-		r.unread("the answer carries no body", &answer, nil)
+		r.unread("the answer carries no body", answer, nil)
 		return eventline.AckAck
 	}
 	owner, repo, _ := strings.Cut(answer.Repo, "/")
@@ -174,37 +182,37 @@ func (r *ciRepairs) fold(ctx context.Context, subject string, data []byte) event
 	case contracts.GithubCheckRun, contracts.GithubCheckSuite:
 		var object map[string]any
 		if err := json.Unmarshal(answer.Body, &object); err != nil {
-			r.unread("the body does not decode", &answer, err)
+			r.unread("the body does not decode", answer, contracts.DecodeFault(err))
 			return eventline.AckGiveUp
 		}
 		observation, ok := contracts.GithubCIObservation(answer.Kind, object, owner, repo, "")
 		if !ok {
-			r.unread("the body names nothing the record keeps", &answer, nil)
+			r.unread("the body names nothing the record keeps", answer, nil)
 			return eventline.AckAck
 		}
-		return r.foldCheck(ctx, &answer, observation)
+		return r.foldCheck(ctx, answer, observation)
 	case contracts.GithubStatusKind:
 		list, err := contracts.DecodeStatusListAnswer(answer.Body)
 		if err != nil {
-			r.unread("the body does not decode", &answer, err)
+			r.unread("the body does not decode", answer, err)
 			return eventline.AckGiveUp
 		}
-		return r.foldStatuses(ctx, &answer, owner, repo, list.Statuses)
+		return r.foldStatuses(ctx, answer, owner, repo, list.Statuses)
 	case contracts.GithubWorkflowRun:
 		var run map[string]any
 		if err := json.Unmarshal(answer.Body, &run); err != nil {
-			r.unread("the body does not decode", &answer, err)
+			r.unread("the body does not decode", answer, contracts.DecodeFault(err))
 			return eventline.AckGiveUp
 		}
 		observation, ok := contracts.GithubWorkflowRunObservation(owner, repo, run)
 		if !ok {
-			r.unread("the body names nothing the record keeps", &answer, nil)
+			r.unread("the body names nothing the record keeps", answer, nil)
 			return eventline.AckAck
 		}
 		records, err := r.store.RecordSuiteEventHeld(ctx, observation)
-		return r.written(&answer, changedRecords(records), err)
+		return r.written(answer, changedRecords(records), err)
 	}
-	r.unread("the listener folds no answer of this kind", &answer, nil)
+	r.unread("the listener folds no answer of this kind", answer, nil)
 	return eventline.AckAck
 }
 
@@ -216,7 +224,7 @@ func laneControl(subject string, envelope contracts.Envelope) bool {
 	return err == nil
 }
 
-func (r *ciRepairs) foldStatuses(ctx context.Context, answer *contracts.CIRepair, owner, repo string, statuses []contracts.StatusObservation) eventline.AckOutcome {
+func (r *ciRepairs) foldStatuses(ctx context.Context, answer ciAnswer, owner, repo string, statuses []contracts.StatusObservation) eventline.AckOutcome {
 	if len(statuses) == 0 || !contracts.TerminalStatusState(statuses[0].State) {
 		r.unread("the answer's newest status is in no state the record keeps", answer, nil)
 		return eventline.AckAck
@@ -232,7 +240,7 @@ func (r *ciRepairs) foldStatuses(ctx context.Context, answer *contracts.CIRepair
 	return r.written(answer, changedRecords(records), err)
 }
 
-func (r *ciRepairs) foldCheck(ctx context.Context, answer *contracts.CIRepair, observation contracts.CIObservation) eventline.AckOutcome {
+func (r *ciRepairs) foldCheck(ctx context.Context, answer ciAnswer, observation contracts.CIObservation) eventline.AckOutcome {
 	if observation.CheckName == "" {
 		if observation.Status != "completed" || !contracts.GithubSuiteCanHold(observation.AppID) || contracts.VerdictAppsOwnSuite(observation, r.verdictAppID) {
 			r.unread("the record takes no such suite", answer, nil)
@@ -270,8 +278,8 @@ func changedRecords(records []cistore.HeldRecord) int {
 	return changed
 }
 
-func (r *ciRepairs) written(answer *contracts.CIRepair, records int, err error) eventline.AckOutcome {
-	attributes := append(answerAttributes(answer), "records", records)
+func (r *ciRepairs) written(answer ciAnswer, records int, err error) eventline.AckOutcome {
+	attributes := append(answer.attributes(), "records", records)
 	switch {
 	case errors.Is(err, bus.ErrTooLarge):
 		r.logger.Warn("listener ci repairs: a record's bounds refused the answer", append(attributes, "error", err.Error())...)
@@ -284,18 +292,32 @@ func (r *ciRepairs) written(answer *contracts.CIRepair, records int, err error) 
 	return eventline.AckAck
 }
 
-func (r *ciRepairs) unread(why string, answer *contracts.CIRepair, err error) {
-	attributes := append([]any{"why", why}, answerAttributes(answer)...)
+func (r *ciRepairs) unread(why string, answer ciAnswer, err error) {
+	attributes := append([]any{"why", why}, answer.attributes()...)
 	if err != nil {
 		attributes = append(attributes, "error", err.Error())
 	}
 	r.logger.Info("listener ci repairs: acknowledged an answer unread", attributes...)
 }
 
-func answerAttributes(answer *contracts.CIRepair) []any {
-	if answer == nil {
-		return nil
+func (a ciAnswer) attributes() []any {
+	attributes := []any{"topic", a.topic}
+	if a.eventID != "" {
+		attributes = append(attributes, "event_id", a.eventID)
 	}
-	return []any{"kind", answer.Kind, "repo", answer.Repo, "object_id", answer.ObjectID, "object_name", answer.ObjectName,
-		"head_sha", answer.HeadSHA, "reason", answer.Reason, "status", answer.Status, "attempt", answer.Attempt}
+	if a.CIRepair == nil {
+		return attributes
+	}
+	kind, named := a.Kind, a.Kind != contracts.GithubLaneStartCoverKind
+	if !contracts.CILaneKind(kind) {
+		kind, named = "unknown", false
+	}
+	attributes = append(attributes, "kind", kind, "repo", a.Repo, "object_id", a.ObjectID, "reason", a.Reason, "status", a.Status, "attempt", a.Attempt)
+	if named {
+		attributes = append(attributes, "object_name", a.ObjectName)
+	}
+	if contracts.ValidCommitID(a.HeadSHA) {
+		attributes = append(attributes, "head_sha", a.HeadSHA)
+	}
+	return attributes
 }

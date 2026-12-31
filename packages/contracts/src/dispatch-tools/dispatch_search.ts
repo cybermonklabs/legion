@@ -1,0 +1,70 @@
+import { SEARCH_BROADENED_NOTICE } from "../dispatch-api-constants";
+import { SEARCH_KINDS, SEARCH_QUERY_MAX } from "../dispatch-tools-constants";
+import {
+  asOfArgument,
+  type DispatchToolSpec,
+  projectKeyValidation,
+  SEARCH_QUERY_HINT,
+  SEARCH_TOTAL_CAP,
+} from "./shared";
+
+export function dispatch_search() {
+  return {
+    name: "dispatch_search",
+    order: 4300,
+    example: { query: "astrolabe" },
+    description:
+      "Search issues, documents, comments, asks and messages before filing work or to find where something was written. Results link to each match. " +
+      "An issue key alone puts that issue first.\n\n" +
+      "A live query of plain words can match any query word, or match by meaning alone. A phrase, exclusion or OR filters both kinds of match. " +
+      "Each OR alternative has its own conditions. In `alpha OR beta gamma`, `alpha` alone can match. " +
+      `If no item matches the conditions and a search by the positive words finds hits, Dispatch can drop the conditions and print: "${SEARCH_BROADENED_NOTICE}" ` +
+      "Open a result to check that it meets the original conditions.\n\n" +
+      "Live comments and documents must match by keyword first. Meaning can change their rank. " +
+      "A document result can link to a block. A comment result opens the comment itself. " +
+      "Live search puts an issue immediately above its highest-ranked matching document unless the issue already ranks higher. " +
+      "If the server enables it, live search can also add the issue when the issue itself does not match and the query has no quoted phrase, exclusion or OR. " +
+      "If any of the issue's matching documents are on the page, the issue shows the matched passage of the highest-ranked one on that page instead of its title. " +
+      "Ask matches show their state and any answer, with its author, time, options and text. A closed ask can show its last answer.\n\n" +
+      `Dispatch caps the live keyword count at ${SEARCH_TOTAL_CAP} and adds results the keyword count misses. A + marks a capped count. ` +
+      "Continue with the offset in `Next page:` until that line is absent. Narrow the query or name a project to reach other matches. " +
+      "Changes between pages can repeat or skip a match. " +
+      "On SEARCH_BUSY or SEARCH_TIMEOUT, continue without a search result. Do not retry or reword that search. " +
+      "dispatch issue and dispatch ask run their own related-item checks.",
+    arguments: (z) => ({
+      query: z
+        .string({
+          min: 2,
+          max: SEARCH_QUERY_MAX,
+          maxHint: SEARCH_QUERY_HINT,
+        })
+        .describe(
+          `Enter 2 to ${SEARCH_QUERY_MAX} characters. Start with the subject and problem. Quote a "phrase", write -excluded to exclude a word, or join alternatives with uppercase OR. Other spellings of or are ordinary words.`
+        ),
+      project: z.string().describe("Optional project key to search within.").optional(),
+      kind: z
+        .array(z.enum(SEARCH_KINDS), { min: 1, max: SEARCH_KINDS.length })
+        .describe(`Kinds to search, any of ${SEARCH_KINDS.join(", ")}; every kind when absent.`)
+        .optional(),
+      limit: z
+        .number({ int: true, min: 1, max: 50 })
+        .describe("Maximum results, 1-50; default 20.")
+        .optional(),
+      offset: z
+        .number({ int: true, min: 0 })
+        .describe("Results to skip before the page; nonnegative integer; default 0.")
+        .optional(),
+      as_of: asOfArgument(
+        z,
+        "Search text as it stood then. Without OR, a keyword match must include all plain words. The count has no cap. Comments and documents match by keyword alone and have no block link from meaning search. Issues, asks and messages can still match by meaning. AS_OF_SEARCH_NOT_FILLED gives no result for that time. Try again later, or use the earlier time Dispatch names if it answers your question."
+      ),
+    }),
+    validation: {
+      check: (value) => {
+        const { project } = value as { readonly project?: unknown };
+        return project === "" || projectKeyValidation.check(value);
+      },
+      message: projectKeyValidation.message,
+    },
+  } as const satisfies DispatchToolSpec;
+}

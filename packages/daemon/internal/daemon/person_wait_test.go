@@ -237,7 +237,9 @@ func TestArchitectPersonWait(t *testing.T) {
 	if after := acknowledged(event); after != seq {
 		t.Fatalf("a live copy of the answer arrived after registration at %d, before %d", after, seq)
 	}
-	other := r.create(asSession, "A different release", nil).Key
+	other := r.create(asSession, "A different release", map[string]any{
+		"spec": "The nightly backup moves to another region.\n",
+	}).Key
 	var foreign struct {
 		ID string `json:"id"`
 	}

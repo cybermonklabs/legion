@@ -39,14 +39,17 @@ Every test of the package runs in parallel beside the others.
 
 Under Bazel, `cmd/dispatch` splits its default untagged tests among `dispatch_test` and `dispatch_test_shard_*`.
 Each shard owns its PostgreSQL server and runs up to eight tests at once unless the command sets `-test.parallel`.
+Each shard reserves two CPUs (`cpu:2`) of the machine that runs Bazel, since most of its tests run a built Dispatch beside the shard's PostgreSQL server.
+The targets that take `dispatch_test`'s tags and give none of their own reserve the same: its shared parts, `dispatch_openapi_document_test` and the `dispatch_production_build_test` part of it, and the 16 shards of `dispatch_multiprocess_test`.
+A target that lists its own tags reserves what they say.
 The wall-clock and transaction-ID checks run in `dispatch_alone_test`, `dispatch_autovacuum_test`, `dispatch_process_bounds_test`, and `dispatch_migrate_bounds_test`.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
 `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`connection_budget_test.go`) stays serial and reserves all `testlimits.MaxProcessesAtOnce` slots before its shared `cmdtest.Build`, so no start sets `requireRunsAlone`'s environment marker and every start's memo lookup sees the environment of that build.
-The held-lines stop tests of `log_exit_test.go` run beside no other test, each in a part of its own (`dispatch_signalled_stop_test`, `dispatch_failed_serve_stop_test`), since their ordered stop must end before the Log's drain deadline, which another Dispatch's work beside them can push it past.
+The held-lines stop tests of `log_exit_hooks_test.go` run beside no other test, each in a part of its own (`dispatch_signalled_stop_test`, `dispatch_failed_serve_stop_test`), since their ordered stop must end before the Log's drain deadline, which another Dispatch's work beside them can push it past.
 The rows of the failed-serve test run beside each other.
 Their held-lines builds pass a full, unread pipe onto actual standard error before the event Log starts.
-The event Log keeps its normal handler and pipe-write path; only these builds send synchronous legacy diagnostics to standard output, so startup and deferred cleanup can finish while event output remains blocked.
-The signalled-stop test observes the return from `runDispatch`, after its deferred cleanup and before the final Log drain, and requires that endpoint to leave at least half a second of its grace.
+The event Log keeps its normal handler and pipe-write path; only these builds send queued diagnostics to standard output, so startup and deferred cleanup can finish while event output remains blocked.
+The signalled-stop test observes the end of `runDispatch`'s deferred cleanup, all but the emptying of the diagnostic and stop-report queues, before the final Log drain, and requires that endpoint to leave at least half a second of its grace.
 
 `TestAnOlderBuildServesOverANewerStoreSchema` builds an overlaid Dispatch binary under `go test`.
 Under Bazel, `dispatch_checkout_builds_test` gives it that binary from the build graph (`dispatch_checkout_builds`, `packages/envoy/cmd/dispatch/server_variants.bzl`, named by `DISPATCH_CHECKOUT_BUILDS`), and gives `TestLegionObservationsProcess` a stamped binary and the commit it is stamped with, so neither test runs a go command there.

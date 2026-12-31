@@ -1,0 +1,655 @@
+//go:build testhooks
+
+package conversations_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type unsubscribeRequestRow struct {
+	EventID     string    `json:"event_id"`
+	Topics      []string  `json:"topics"`
+	RequestedAt time.Time `json:"requested_at"`
+}
+
+type unsubscribeRequestPage struct {
+	Items  []unsubscribeRequestRow `json:"items"`
+	Total  int                     `json:"total"`
+	Limit  int                     `json:"limit"`
+	Offset int                     `json:"offset"`
+}
+
+func TestUnsubscribeRequestsListsOpenFormsOldestFirstAndExcludesClosed(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+	fixture := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Open unsubscribe requests")
+	caller := testserver.NewBrokerCaller(t)
+	const token = "unsub-list-session-token"
+	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
+
+	own := core.IssueOwnerForTest(fixture.Issue)
+	user := model.Actor{Kind: "user", ID: "alice"}
+	session := model.Actor{Kind: "session", ID: apitest.BrokerTestSession}
+	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	issueTopic := "notifications.dispatch.issue." + fixture.Issue + ".>"
+	docTopic := "notifications.dispatch.document.BRK.notes.>"
+
+	kind3Closed := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.remove_requested", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{issueTopic}, "pending": true,
+	}, base.Add(1*time.Minute))
+	kind2WithRequestID := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{issueTopic}, "request_event_id": kind3Closed.ID,
+	}, base.Add(4*time.Minute))
+
+	kind1Open := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.remove_requested", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{docTopic},
+	}, base.Add(2*time.Minute))
+	kind1PendingFalse := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.remove_requested", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{issueTopic}, "pending": false,
+	}, base.Add(3*time.Minute))
+	kind1Closed := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.remove_requested", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{issueTopic},
+	}, base.Add(5*time.Minute))
+	_ = testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", session, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": session, "topics": []string{issueTopic},
+		"request_event_id": kind1Closed.ID, "reported": true,
+	}, base.Add(6*time.Minute))
+	kind1PlainNamed := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.remove_requested", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{issueTopic},
+	}, base.Add(7*time.Minute))
+	plainNamingKind1 := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{issueTopic},
+		"request_event_id": kind1PlainNamed.ID,
+	}, base.Add(8*time.Minute))
+
+	kind2Open := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{issueTopic},
+	}, base.Add(9*time.Minute))
+	kind2Closed := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{issueTopic},
+	}, base.Add(10*time.Minute))
+	_ = testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", session, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": session, "topics": []string{issueTopic},
+		"request_event_id": kind2Closed.ID, "reported": true,
+	}, base.Add(11*time.Minute))
+	kind2PlainNamed := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{issueTopic},
+	}, base.Add(12*time.Minute))
+	plainNamingKind2 := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{issueTopic},
+		"request_event_id": kind2PlainNamed.ID,
+	}, base.Add(13*time.Minute))
+
+	kind3Open := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.remove_requested", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{docTopic}, "pending": true,
+	}, base.Add(14*time.Minute))
+
+	_ = testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": "ses_other", "by": user, "topics": []string{issueTopic},
+	}, base.Add(15*time.Minute))
+
+	response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests", token, nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET unsubscribe-requests: status=%d body=%s", response.Code, response.Body.String())
+	}
+	got := apitest.DecodeBody[unsubscribeRequestPage](t, response)
+	wantIDs := []string{
+		fmt.Sprintf("dispatch-%d", kind1Open.ID),
+		fmt.Sprintf("dispatch-%d", kind1PendingFalse.ID),
+		fmt.Sprintf("dispatch-%d", kind2WithRequestID.ID),
+		fmt.Sprintf("dispatch-%d", kind1PlainNamed.ID),
+		fmt.Sprintf("dispatch-%d", plainNamingKind1.ID),
+		fmt.Sprintf("dispatch-%d", kind2Open.ID),
+		fmt.Sprintf("dispatch-%d", kind2PlainNamed.ID),
+		fmt.Sprintf("dispatch-%d", plainNamingKind2.ID),
+		fmt.Sprintf("dispatch-%d", kind3Open.ID),
+	}
+	if got.Total != len(wantIDs) || len(got.Items) != len(wantIDs) || got.Limit != 50 || got.Offset != 0 {
+		t.Fatalf("page = %+v, want %d open requests (%v)", got, len(wantIDs), wantIDs)
+	}
+	for i, wantID := range wantIDs {
+		if got.Items[i].EventID != wantID {
+			t.Fatalf("item %d event_id = %q, want %q (all=%+v)", i, got.Items[i].EventID, wantID, got.Items)
+		}
+	}
+	if !got.Items[0].RequestedAt.Equal(kind1Open.CreatedAt) || !reflect.DeepEqual(got.Items[0].Topics, []string{docTopic}) {
+		t.Fatalf("first item = %+v, want requested_at %v and document topics", got.Items[0], kind1Open.CreatedAt)
+	}
+
+	paged := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests?limit=1&offset=1", token, nil))
+	if paged.Code != http.StatusOK {
+		t.Fatalf("paged GET unsubscribe-requests: status=%d body=%s", paged.Code, paged.Body.String())
+	}
+	gotPaged := apitest.DecodeBody[unsubscribeRequestPage](t, paged)
+	if gotPaged.Total != len(wantIDs) || gotPaged.Limit != 1 || gotPaged.Offset != 1 || len(gotPaged.Items) != 1 || gotPaged.Items[0].EventID != wantIDs[1] {
+		t.Fatalf("paged = %+v, want total=%d limit=1 offset=1 item=%q", gotPaged, len(wantIDs), wantIDs[1])
+	}
+
+	shared := apitest.AgentRequest(t, rig.Handler, http.MethodGet,
+		"/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests", nil, "agent-token")
+	if shared.Code != http.StatusOK {
+		t.Fatalf("shared token reading path session: status=%d body=%s", shared.Code, shared.Body.String())
+	}
+	if sharedPage := apitest.DecodeBody[unsubscribeRequestPage](t, shared); sharedPage.Total != len(wantIDs) {
+		t.Fatalf("shared token page = %+v, want %d items", sharedPage, len(wantIDs))
+	}
+
+	reportKind1 := rig.Serve(caller.Presenting(t, http.MethodPut,
+		"/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests/"+fmt.Sprintf("dispatch-%d", kind1Open.ID)+"/report",
+		token, nil))
+	if reportKind1.Code != http.StatusNoContent {
+		t.Fatalf("report kind 1 request: status=%d body=%s, want 204", reportKind1.Code, reportKind1.Body.String())
+	}
+	afterKind1 := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests", token, nil))
+	if afterKind1.Code != http.StatusOK {
+		t.Fatalf("GET after reporting kind 1: status=%d body=%s", afterKind1.Code, afterKind1.Body.String())
+	}
+	if page := apitest.DecodeBody[unsubscribeRequestPage](t, afterKind1); page.Total != len(wantIDs)-1 {
+		t.Fatalf("after reporting kind 1 = %+v, want %d open requests", page, len(wantIDs)-1)
+	}
+}
+
+func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+	fixture := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Report idempotency")
+	caller := testserver.NewBrokerCaller(t)
+	const token = "unsub-report-session-token"
+	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
+
+	own := core.IssueOwnerForTest(fixture.Issue)
+	user := model.Actor{Kind: "user", ID: "alice"}
+	topics := []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")}
+	req := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": topics,
+	}, time.Time{})
+	eventID := fmt.Sprintf("dispatch-%d", req.ID)
+	reportPath := "/api/v2/agents/" + apitest.BrokerTestSession + "/unsubscribe-requests/" + eventID + "/report"
+
+	feed, stopFeed := rig.Deps.Events.Subscribe()
+	defer stopFeed()
+	registry := metrics.New()
+	rig.Deps.Events.Count(registry)
+
+	first := rig.Serve(caller.Presenting(t, http.MethodPut, reportPath, token, nil))
+	if first.Code != http.StatusNoContent {
+		t.Fatalf("first report: status=%d body=%s, want 204", first.Code, first.Body.String())
+	}
+
+	live := testwait.Receive(t, "the report event on the browser feed", feed)
+	if live.Type != "subscription.removed" || live.IssueKey == nil || *live.IssueKey != fixture.Issue {
+		t.Fatalf("feed event = %+v, want subscription.removed on %s", live, fixture.Issue)
+	}
+
+	countReports := func(requestID int64) int {
+		t.Helper()
+		var n int
+		if err := rig.Database.Pool.QueryRow(context.Background(), `
+			select count(*) from events
+			where issue_key = $1
+			  and type = 'subscription.removed'
+			  and payload -> 'reported' = 'true'::jsonb
+			  and (payload ->> 'request_event_id')::bigint = $2
+		`, fixture.Issue, requestID).Scan(&n); err != nil {
+			t.Fatalf("count reports: %v", err)
+		}
+		return n
+	}
+	if n := countReports(req.ID); n != 1 {
+		t.Fatalf("report count after first PUT = %d, want 1", n)
+	}
+
+	var rawPayload []byte
+	var publishedAt *time.Time
+	if err := rig.Database.Pool.QueryRow(context.Background(), `
+		select payload, published_at from events
+		where issue_key = $1
+		  and type = 'subscription.removed'
+		  and payload -> 'reported' = 'true'::jsonb
+		  and (payload ->> 'request_event_id')::bigint = $2
+	`, fixture.Issue, req.ID).Scan(&rawPayload, &publishedAt); err != nil {
+		t.Fatalf("read stored report: %v", err)
+	}
+	var stored struct {
+		SessionID      string      `json:"session_id"`
+		By             model.Actor `json:"by"`
+		Topics         []string    `json:"topics"`
+		RequestEventID int64       `json:"request_event_id"`
+		Reported       bool        `json:"reported"`
+	}
+	if err := json.Unmarshal(rawPayload, &stored); err != nil {
+		t.Fatalf("decode stored report: %v", err)
+	}
+	if !stored.Reported || stored.SessionID != apitest.BrokerTestSession || stored.By.Kind != "session" || stored.By.ID != apitest.BrokerTestSession ||
+		stored.RequestEventID != req.ID || !reflect.DeepEqual(stored.Topics, topics) || publishedAt == nil {
+		t.Fatalf("stored report = %+v published_at=%v, want reported=true for %s topics=%v request_event_id=%d published",
+			stored, publishedAt, apitest.BrokerTestSession, topics, req.ID)
+	}
+
+	repeat := rig.Serve(caller.Presenting(t, http.MethodPut, reportPath, token, nil))
+	if repeat.Code != http.StatusNoContent {
+		t.Fatalf("repeat report: status=%d body=%s, want 204", repeat.Code, repeat.Body.String())
+	}
+	if n := countReports(req.ID); n != 1 {
+		t.Fatalf("report count after repeat PUT = %d, want 1", n)
+	}
+
+	req2 := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": topics,
+	}, time.Time{})
+	reportPath2 := "/api/v2/agents/" + apitest.BrokerTestSession + "/unsubscribe-requests/" + fmt.Sprintf("dispatch-%d", req2.ID) + "/report"
+
+	ctx := context.Background()
+	holder, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin owner lock holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(fixture.Issue)); err != nil {
+		t.Fatalf("lock issue owner: %v", err)
+	}
+
+	bodyBytes, err := json.Marshal(map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.BrokerTestSession}})
+	if err != nil {
+		t.Fatalf("marshal report body: %v", err)
+	}
+	responses := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		req := httptest.NewRequest(http.MethodPut, reportPath2, strings.NewReader(string(bodyBytes)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer agent-token")
+		go func(r *http.Request) {
+			responses <- rig.Serve(r)
+		}(req)
+	}
+	storetest.WaitForLockWaiters(t, holder, 2)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("release owner lock: %v", err)
+	}
+	for i := range 2 {
+		resp := testwait.Receive(t, fmt.Sprintf("concurrent report %d", i+1), responses)
+		if resp.Code != http.StatusNoContent {
+			t.Fatalf("concurrent report %d: status=%d body=%s, want 204", i+1, resp.Code, resp.Body.String())
+		}
+	}
+	if n := countReports(req2.ID); n != 1 {
+		t.Fatalf("report count after two concurrent PUTs = %d, want 1", n)
+	}
+	if counts := apitest.CommittedCounts(t, registry); counts["subscription.removed"] != 2 {
+		t.Fatalf("counted %v, want subscription.removed 2, one for each request reported", counts)
+	}
+}
+
+func TestReportUnsubscribeRequestEndsOnlyTheNamedRequest(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+	fixture := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Two open requests")
+	caller := testserver.NewBrokerCaller(t)
+	const token = "unsub-two-requests-token"
+	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
+
+	own := core.IssueOwnerForTest(fixture.Issue)
+	docOwn := core.DocumentOwnerForTest(fixture.Document)
+	user := model.Actor{Kind: "user", ID: "alice"}
+	issueTopic := contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")
+	docTopic := "notifications.dispatch.document.BRK.doc.>"
+	base := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	first := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{issueTopic},
+	}, base)
+	second := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.remove_requested", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{issueTopic}, "pending": true,
+	}, base.Add(time.Minute))
+	third := testserver.SeedUnsubscribeEvent(t, rig.Database, docOwn, "subscription.remove_requested", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{docTopic},
+	}, base.Add(2*time.Minute))
+
+	reportOne := func(id int64) {
+		t.Helper()
+		resp := rig.Serve(caller.Presenting(t, http.MethodPut,
+			"/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests/"+fmt.Sprintf("dispatch-%d", id)+"/report",
+			token, nil))
+		if resp.Code != http.StatusNoContent {
+			t.Fatalf("report %d: status=%d body=%s, want 204", id, resp.Code, resp.Body.String())
+		}
+	}
+	listIDs := func() []string {
+		t.Helper()
+		list := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests", token, nil))
+		if list.Code != http.StatusOK {
+			t.Fatalf("list: status=%d body=%s", list.Code, list.Body.String())
+		}
+		got := apitest.DecodeBody[unsubscribeRequestPage](t, list)
+		ids := make([]string, len(got.Items))
+		for i, item := range got.Items {
+			ids[i] = item.EventID
+		}
+		return ids
+	}
+
+	reportOne(first.ID)
+	if got, want := listIDs(), []string{fmt.Sprintf("dispatch-%d", second.ID), fmt.Sprintf("dispatch-%d", third.ID)}; !slices.Equal(got, want) {
+		t.Fatalf("after reporting kind 2 = %v, want %v", got, want)
+	}
+	reportOne(second.ID)
+	if got, want := listIDs(), []string{fmt.Sprintf("dispatch-%d", third.ID)}; !slices.Equal(got, want) {
+		t.Fatalf("after reporting kind 3 = %v, want %v", got, want)
+	}
+	reportOne(third.ID)
+	if got := listIDs(); len(got) != 0 {
+		t.Fatalf("after reporting document kind 1 = %v, want empty", got)
+	}
+	var docReports int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select count(*) from events
+		where artifact_id = $1 and type = 'subscription.removed'
+		  and payload -> 'reported' = 'true'::jsonb
+		  and payload ->> 'request_event_id' = $2
+	`, fixture.Document, fmt.Sprint(third.ID)).Scan(&docReports); err != nil {
+		t.Fatalf("count document reports: %v", err)
+	}
+	if docReports != 1 {
+		t.Fatalf("document report count = %d, want 1", docReports)
+	}
+}
+
+func TestReportUnsubscribeRequestReturnsNotFoundForInvalidOrOtherEventID(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+	fixture := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Not found report cases")
+	caller := testserver.NewBrokerCaller(t)
+	const token = "unsub-notfound-token"
+	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
+
+	own := core.IssueOwnerForTest(fixture.Issue)
+	user := model.Actor{Kind: "user", ID: "alice"}
+	session := model.Actor{Kind: "session", ID: apitest.BrokerTestSession}
+	otherReq := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": "ses_someone_else", "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")},
+	}, time.Time{})
+	ownReq := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")},
+	}, time.Time{})
+	ownReport := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", session, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": session, "topics": []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")},
+		"request_event_id": ownReq.ID, "reported": true,
+	}, time.Time{})
+	ownOther := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "thread.follower_added", session, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": session,
+	}, time.Time{})
+	var issueCreatedID int64
+	if err := rig.Database.Pool.QueryRow(context.Background(), `
+		select id from events where issue_key = $1 and type = 'issue.created' limit 1
+	`, fixture.Issue).Scan(&issueCreatedID); err != nil {
+		t.Fatalf("find issue.created event: %v", err)
+	}
+	ctx := context.Background()
+	holder, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin owner lock holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(fixture.Issue)); err != nil {
+		t.Fatalf("lock issue owner: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		eventID string
+	}{
+		{name: "unknown id", eventID: "dispatch-999999999"},
+		{name: "malformed bare number", eventID: "7"},
+		{name: "malformed non-prefixed", eventID: fmt.Sprintf("%d", ownReq.ID)},
+		{name: "malformed text", eventID: "not-an-event-id"},
+		{name: "malformed zero", eventID: "dispatch-0"},
+		{name: "malformed leading zeros", eventID: "dispatch-007"},
+		{name: "malformed plus sign", eventID: "dispatch-+7"},
+		{name: "another event type", eventID: fmt.Sprintf("dispatch-%d", issueCreatedID)},
+		{name: "another event type that names the session", eventID: fmt.Sprintf("dispatch-%d", ownOther.ID)},
+		{name: "a report event itself", eventID: fmt.Sprintf("dispatch-%d", ownReport.ID)},
+		{name: "another session's request", eventID: fmt.Sprintf("dispatch-%d", otherReq.ID)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := "/api/v2/agents/" + apitest.BrokerTestSession + "/unsubscribe-requests/" + tc.eventID + "/report"
+			request := caller.Presenting(t, http.MethodPut, path, token, nil)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- rig.Serve(request) }()
+			var resp *httptest.ResponseRecorder
+			testwait.Eventually(t, "the refusal, while the test holds the lock of the event's owner", func() bool {
+				select {
+				case resp = <-answered:
+					return true
+				default:
+				}
+				waiting, err := storetest.LockWaiters(ctx, holder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if waiting > 0 {
+					t.Fatalf("PUT %s waits for the lock of the event's owner before it is refused", path)
+				}
+				return false
+			})
+			code, _ := testserver.RefusalOf(t, resp)
+			if resp.Code != http.StatusNotFound || code != "UNSUBSCRIBE_REQUEST_NOT_FOUND" {
+				t.Fatalf("PUT %s: status=%d code=%q body=%s, want 404 UNSUBSCRIBE_REQUEST_NOT_FOUND",
+					path, resp.Code, code, resp.Body.String())
+			}
+		})
+	}
+}
+
+func TestUnsubscribeRequestsAndReportRefuseAnotherSessionAndCookie(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+	fixture := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Auth refusals")
+	ownerCaller := testserver.NewBrokerCaller(t)
+	const ownerToken = "unsub-owner-token"
+	rig.Broker.Says(ownerToken, apitest.LiveNamedToken(ownerCaller.Jkt))
+
+	otherCaller := testserver.NewBrokerCaller(t)
+	const otherToken = "unsub-other-token"
+	otherAnswer := apitest.LiveNamedToken(otherCaller.Jkt)
+	otherAnswer.Session = "ses_intruder"
+	rig.Broker.Says(otherToken, otherAnswer)
+
+	own := core.IssueOwnerForTest(fixture.Issue)
+	user := model.Actor{Kind: "user", ID: "alice"}
+	req := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")},
+	}, time.Time{})
+	listPath := "/api/v2/agents/" + apitest.BrokerTestSession + "/unsubscribe-requests"
+	reportPath := listPath + "/" + fmt.Sprintf("dispatch-%d", req.ID) + "/report"
+
+	for _, tc := range []struct {
+		name string
+		send func() *httptest.ResponseRecorder
+	}{
+		{
+			name: "GET by another proven session",
+			send: func() *httptest.ResponseRecorder {
+				return rig.Serve(otherCaller.Presenting(t, http.MethodGet, listPath, otherToken, nil))
+			},
+		},
+		{
+			name: "GET by shared token naming another session",
+			send: func() *httptest.ResponseRecorder {
+				return apitest.AgentRequest(t, rig.Handler, http.MethodGet, listPath+"?session=ses_intruder", nil, "agent-token")
+			},
+		},
+		{
+			name: "GET by person cookie",
+			send: func() *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, listPath, nil, "alice")
+			},
+		},
+		{
+			name: "PUT by another proven session",
+			send: func() *httptest.ResponseRecorder {
+				return rig.Serve(otherCaller.Presenting(t, http.MethodPut, reportPath, otherToken, nil))
+			},
+		},
+		{
+			name: "PUT by shared token naming another session",
+			send: func() *httptest.ResponseRecorder {
+				return apitest.AgentRequest(t, rig.Handler, http.MethodPut, reportPath,
+					map[string]any{"actor": map[string]any{"kind": "session", "id": "ses_intruder"}}, "agent-token")
+			},
+		},
+		{
+			name: "PUT by person cookie",
+			send: func() *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodPut, reportPath, nil, "alice")
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := tc.send()
+			if code, _ := testserver.RefusalOf(t, resp); resp.Code != http.StatusForbidden || code != apicode.SessionScope.Name() {
+				t.Fatalf("%s: status=%d code=%q body=%s, want 403 %s", tc.name, resp.Code, code, resp.Body.String(), apicode.SessionScope.Name())
+			}
+		})
+	}
+
+	stillOpen := rig.Serve(ownerCaller.Presenting(t, http.MethodGet, listPath, ownerToken, nil))
+	if stillOpen.Code != http.StatusOK {
+		t.Fatalf("owner GET after refusals: status=%d body=%s", stillOpen.Code, stillOpen.Body.String())
+	}
+	if page := apitest.DecodeBody[unsubscribeRequestPage](t, stillOpen); page.Total != 1 || page.Items[0].EventID != fmt.Sprintf("dispatch-%d", req.ID) {
+		t.Fatalf("request did not stay open after refusals: %+v", page)
+	}
+}
+
+func TestUnsubscribeRequestsAndReportIgnoreProjectScopeAndPrivateVisibility(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+	ownFixture := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Named project")
+	otherFixture := testserver.SeedProject(t, rig, "OTHR", "Other public project")
+	privateFixture := testserver.SeedProject(t, rig, "PRIV", "Private project")
+	apitest.SeedExec(t, rig.Database, "make PRIV private and owned by bob", `
+		update projects set owner = 'bob', visibility = 'private' where key = 'PRIV'
+	`)
+
+	caller := testserver.NewBrokerCaller(t)
+	const token = "unsub-project-scoped-token"
+	answer := apitest.LiveNamedToken(caller.Jkt)
+	answer.Projects = []string{apitest.BrokerTestProject}
+	rig.Broker.Says(token, answer)
+
+	user := model.Actor{Kind: "user", ID: "alice"}
+	base := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
+	reqOwn := testserver.SeedUnsubscribeEvent(t, rig.Database, core.IssueOwnerForTest(ownFixture.Issue), "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(ownFixture.Issue, ">")},
+	}, base)
+	reqOther := testserver.SeedUnsubscribeEvent(t, rig.Database, core.IssueOwnerForTest(otherFixture.Issue), "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(otherFixture.Issue, ">")},
+	}, base.Add(time.Minute))
+	reqPrivate := testserver.SeedUnsubscribeEvent(t, rig.Database, core.IssueOwnerForTest(privateFixture.Issue), "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(privateFixture.Issue, ">")},
+	}, base.Add(2*time.Minute))
+
+	list := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests", token, nil))
+	if list.Code != http.StatusOK {
+		t.Fatalf("GET unsubscribe-requests with project-named token: status=%d body=%s", list.Code, list.Body.String())
+	}
+	got := apitest.DecodeBody[unsubscribeRequestPage](t, list)
+	wantIDs := []string{
+		fmt.Sprintf("dispatch-%d", reqOwn.ID),
+		fmt.Sprintf("dispatch-%d", reqOther.ID),
+		fmt.Sprintf("dispatch-%d", reqPrivate.ID),
+	}
+	if got.Total != 3 || len(got.Items) != 3 {
+		t.Fatalf("page = %+v, want all 3 requests across named, other, and private projects", got)
+	}
+	for i, wantID := range wantIDs {
+		if got.Items[i].EventID != wantID {
+			t.Fatalf("item %d = %q, want %q", i, got.Items[i].EventID, wantID)
+		}
+	}
+
+	reportPrivate := rig.Serve(caller.Presenting(t, http.MethodPut,
+		"/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests/"+wantIDs[2]+"/report", token, nil))
+	if reportPrivate.Code != http.StatusNoContent {
+		t.Fatalf("PUT report on private-project request: status=%d body=%s, want 204", reportPrivate.Code, reportPrivate.Body.String())
+	}
+
+	after := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests", token, nil))
+	if after.Code != http.StatusOK {
+		t.Fatalf("GET after reporting private request: status=%d body=%s", after.Code, after.Body.String())
+	}
+	if page := apitest.DecodeBody[unsubscribeRequestPage](t, after); page.Total != 2 || len(page.Items) != 2 {
+		t.Fatalf("after reporting private request = %+v, want 2 remaining", page)
+	}
+}
+
+func TestUnsubscribeRequestsPagesByOffsetWithLimitOneOldestFirst(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
+	fixture := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Offset pagination")
+	caller := testserver.NewBrokerCaller(t)
+	const token = "unsub-paging-token"
+	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
+
+	own := core.IssueOwnerForTest(fixture.Issue)
+	user := model.Actor{Kind: "user", ID: "alice"}
+	base := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
+	r1 := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")},
+	}, base)
+	r2 := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")},
+	}, base.Add(time.Minute))
+	r3 := testserver.SeedUnsubscribeEvent(t, rig.Database, own, "subscription.removed", user, map[string]any{
+		"session_id": apitest.BrokerTestSession, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(fixture.Issue, ">")},
+	}, base.Add(time.Minute))
+
+	wantIDs := []string{
+		fmt.Sprintf("dispatch-%d", r1.ID),
+		fmt.Sprintf("dispatch-%d", r2.ID),
+		fmt.Sprintf("dispatch-%d", r3.ID),
+	}
+	var seen []string
+	for offset := 0; offset < len(wantIDs); offset++ {
+		path := fmt.Sprintf("/api/v2/agents/%s/unsubscribe-requests?limit=1&offset=%d", apitest.BrokerTestSession, offset)
+		resp := rig.Serve(caller.Presenting(t, http.MethodGet, path, token, nil))
+		if resp.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", path, resp.Code, resp.Body.String())
+		}
+		page := apitest.DecodeBody[unsubscribeRequestPage](t, resp)
+		if page.Total != 3 || page.Limit != 1 || page.Offset != offset || len(page.Items) != 1 {
+			t.Fatalf("offset %d page = %+v, want total=3 limit=1 offset=%d len(items)=1", offset, page, offset)
+		}
+		seen = append(seen, page.Items[0].EventID)
+	}
+	if !slices.Equal(seen, wantIDs) {
+		t.Fatalf("paged ids = %v, want %v (oldest first, then by id)", seen, wantIDs)
+	}
+	past := rig.Serve(caller.Presenting(t, http.MethodGet,
+		"/api/v2/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests?limit=1&offset=3", token, nil))
+	if past.Code != http.StatusOK {
+		t.Fatalf("past-end GET: status=%d body=%s", past.Code, past.Body.String())
+	}
+	if page := apitest.DecodeBody[unsubscribeRequestPage](t, past); page.Total != 3 || len(page.Items) != 0 {
+		t.Fatalf("past-end page = %+v, want total=3 and empty items", page)
+	}
+}

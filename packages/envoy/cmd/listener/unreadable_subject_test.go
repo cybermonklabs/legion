@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -210,15 +209,15 @@ func TestATakeoverPassDoesNotFinishOnAFormsMessageItCannotRead(t *testing.T) {
 				record := r.write(t, miss.record(r.first))
 				reads.Fail(miss.kind, unread, -1)
 				if miss.listed {
-					mail, err := listFormMail(testwait.Context(t), harness.client)
-					if err != nil || !slices.Equal(mail.forms[r.previous], []string{stored}) {
-						t.Fatalf("UNKNOWN: the list of the forms that hold a message = %+v, %v; want it to name %s", mail, err, stored)
+					mail, err := listAllMail(testwait.Context(t), harness.client)
+					if err != nil || !slices.Equal(mail.bySession[r.previous], []string{stored}) {
+						t.Fatalf("UNKNOWN: the list of the mail = %+v, %v; want it to name %s", mail, err, stored)
 					}
-					r.harness.config.formMail = &formMail{last: mail.last}
+					r.harness.config.mailList = &mailList{last: mail.last}
 					if _, err := runTakeoverPass(testwait.Context(t), r.harness.config, record); err != nil {
-						t.Fatalf("UNKNOWN: a pass whose list leaves %s out answered %v; want nil, since it reads no form that its list leaves out", stored, err)
+						t.Fatalf("UNKNOWN: a pass whose list leaves %s out answered %v; want nil, since it reads no subject that its list leaves out", stored, err)
 					}
-					r.harness.config.formMail = mail
+					r.harness.config.mailList = mail
 				}
 				r.requireNotFinishedOnTheMiss(t, record)
 				lines := linesIn(logs.String(), "envoy nats the stream's leader lists a message on the subject but cannot read it", nil)
@@ -782,6 +781,8 @@ func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions
 	reply := httptest.NewRecorder()
 	met.Handler().ServeHTTP(reply, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body := reply.Body.String()
+	client := bus.ClientUnreadableSeries("listener")
+	counts := map[string]int{"listener_session": sessions, "listener_role": roles}
 	for _, name := range []string{"envoy_unreadable_subject_total", "envoy_unreadable_subjects"} {
 		series := 0
 		for line := range strings.Lines(body) {
@@ -789,13 +790,22 @@ func requireUnreadableOwnerMetrics(t *testing.T, met *metrics.Registry, sessions
 				series++
 			}
 		}
-		if series != 2 {
-			t.Errorf("%s exports %d series; want only the two bounded stream/writer series:\n%s", name, series, body)
+		if series != len(client) {
+			t.Errorf("%s exports %d series; want only the client's %d bounded stream/writer series:\n%s", name, series, len(client), body)
 		}
-		for writer, want := range map[string]int{"listener_session": sessions, "listener_role": roles} {
+		for writer, want := range counts {
 			key := name + `{stream="ENVOY_NOTIFICATIONS",writer="` + writer + `"}`
 			if got, present := bodySeriesValue(body, key); !present || got != float64(want) {
 				t.Errorf("%s = %g (present %t); want %d:\n%s", key, got, present, want, body)
+			}
+		}
+		for _, guarded := range client {
+			if _, read := counts[guarded.Writer]; read {
+				continue
+			}
+			key := fmt.Sprintf("%s{stream=%q,writer=%q}", name, guarded.Stream, guarded.Writer)
+			if got, present := bodySeriesValue(body, key); !present || got != 0 {
+				t.Errorf("%s = %g (present %t); want 0 on a guarded write's series:\n%s", key, got, present, body)
 			}
 		}
 	}
@@ -1009,7 +1019,7 @@ func TestADuplicateSweptWakeReadKeepsItsRoleAndWarningPolicy(t *testing.T) {
 	policy := harness.logs.String()[policyBefore:]
 	warnings := linesIn(policy, "legion wake report not published", map[string]any{"level": "WARN", "role": role})
 	if len(warnings) != 1 || warnings[0]["attempts"] != float64(1) ||
-		len(linesIn(policy, "legion wake report not published; retrying until the bus takes it", nil)) != 0 {
+		len(linesIn(policy, reportKeptLine, nil)) != 0 {
 		t.Errorf("the duplicate swept wake changed its one-warning/return policy:\n%s", policy)
 	}
 	if again := copies(); again.seq != shared.seq {
@@ -1038,31 +1048,24 @@ func TestADuplicateWakeReportReadKeepsItsSessionAndRetries(t *testing.T) {
 	reportLogs := &lockedBuffer{}
 	logger := logging.NewWithWriter("wake-owner-test", reportLogs)
 	reportClock := clocktest.New(time.Now())
-	lifetime, stop := context.WithCancel(testwait.Context(t))
-	defer stop()
-	wakeStore{}.publishWakeReport(lifetime, reportClock, harness.client, logger, report, key, project)
+	keeper := newTestReportKeeper(t, reportClock)
+	publishWakeReport(keeper, harness.client, logger, report, key, project)
 	shared := requireOneWakeOnEachSubject(t, "the original agent wake", storedWakeCopies(t, harness.client, wakeKindAgent, sessionID),
 		wakeRaised{kind: wakeKindAgent, name: sessionID, key: key}, wakeRowProjectSubject)
 	requireUnreadableOwnerMetrics(t, met, 0, 0)
 	before, policyBefore := logs.Len(), reportLogs.Len()
 	reads.Fail(bustest.NextRead, bus.LegionWakeTopic, -1)
-	reported := make(chan struct{})
-	go func() {
-		defer close(reported)
-		wakeStore{}.publishWakeReport(lifetime, reportClock, harness.client, logger, report, key, project)
-	}()
-	retry := reportClock.Now().Add(wakeReportRetry)
-	reportClock.AwaitArmedAt(t, "the unreadable duplicate report's retry", retry)
+	publishWakeReport(keeper, harness.client, logger, report, key, project)
+	reportClock.AwaitArmedAt(t, "the unreadable duplicate report's retry", reportClock.Now().Add(reportRetry))
 	requireUnreadableOwnerLine(t, logs.String()[before:], bus.LegionWakeTopic, "legion wake", "session_id", sessionID, "listener_session", shared.seq, shared.seq)
 	requireUnreadableOwnerMetrics(t, met, 1, 0)
 	policy := reportLogs.String()[policyBefore:]
-	warnings := linesIn(policy, "legion wake report not published; retrying until the bus takes it", map[string]any{"level": "WARN"})
-	if len(warnings) != 1 || warnings[0]["attempts"] != float64(1) {
+	if warnings := linesIn(policy, reportKeptLine, map[string]any{"level": "WARN", "session": sessionID}); len(warnings) != 1 {
 		t.Errorf("the report did not keep its retry policy after the unreadable copy:\n%s", policy)
 	}
 	reads.Heal()
-	reportClock.Advance(wakeReportRetry)
-	testwait.Receive(t, "the healed report to finish its retry", reported)
+	reportClock.Advance(reportRetry)
+	awaitNothingUnsent(t, keeper)
 	published := linesIn(reportLogs.String()[policyBefore:], "legion wake report was already stored", nil)
 	if len(published) != 1 || published[0]["attempts"] != float64(2) {
 		t.Errorf("the healed report did not finish on its second attempt:\n%s", reportLogs.String()[policyBefore:])
@@ -1071,9 +1074,10 @@ func TestADuplicateWakeReportReadKeepsItsSessionAndRetries(t *testing.T) {
 	requireUnreadableOwnerMetrics(t, met, 1, 0)
 	before = logs.Len()
 	reads.Fail(bustest.NextRead, bus.LegionWakeTopic, 1)
-	wakeStore{}.publishWakeReport(lifetime, clock.Real(), harness.client, logger, report, key, project)
+	healed := newTestReportKeeper(t, clock.Real())
+	publishWakeReport(healed, harness.client, logger, report, key, project)
 	reads.Heal()
-	wakeStore{}.publishWakeReport(lifetime, clock.Real(), harness.client, logger, report, key, project)
+	publishWakeReport(healed, harness.client, logger, report, key, project)
 	requireNoUnreadableOwnerLine(t, logs.String()[before:])
 	requireUnreadableOwnerMetrics(t, met, 1, 0)
 	again := requireOneWakeOnEachSubject(t, "the recovered agent wake", storedWakeCopies(t, harness.client, wakeKindAgent, sessionID),

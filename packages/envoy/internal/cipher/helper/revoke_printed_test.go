@@ -201,7 +201,12 @@ func TestARefusalBesideAnAddressWithACredentialIsStillARefusal(t *testing.T) {
 		t.Errorf("the refusal beside an address with a credential = %q, which prints the broker's words", err)
 	}
 	clean := cipheraddr.New("https://broker.example")
-	if got := settled(oauthBrokerError(refusal, clean)); !strings.HasPrefix(got.Error(), "broker 400 LOGIN_PENDING: a login is already pending") {
+	if got := settled(oauthBrokerError(refusal, clean)); got.Error() != "broker 400" {
+		t.Errorf("the refusal that echoes the credential beside a clean address = %q, want \"broker 400\"", got)
+	}
+	plain := *refusal
+	plain.ErrorDescription = "LOGIN_PENDING: a login is already pending"
+	if got := settled(oauthBrokerError(&plain, clean)); got.Error() != "broker 400 LOGIN_PENDING: a login is already pending" {
 		t.Errorf("the refusal beside a clean address = %q, want its code and words", got)
 	}
 	pointing := &oauth2.RetrieveError{

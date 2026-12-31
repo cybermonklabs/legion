@@ -14,7 +14,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|fold-orphans|fold-check|no-credential> ...}
+command=${1:?usage: release-push.sh <scan-release|add-asset|aws-provider-decision|push-pin|pin-commit|check-built|extract-built|handed|legion-targets|infra-targets|gather-assets|fold-orphans|fold-check|no-credential> ...}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -356,29 +356,105 @@ extract_built() {
   tar -xf "$tar_file" -C packages/claude-envoy --no-same-owner || fail_error "extracting $shown_tar into packages/claude-envoy failed"
 }
 
-legion_targets() {
-  local file listed entry
+release_targets() {
+  local name=$1 key=$2 file listed entry
   local -a entries targets=()
-  file="$(dirname -- "${BASH_SOURCE[0]}")/../go-release-targets.json"
+  local -A seen=()
+  local refuse="::error file=.github/$name::release-push.sh $command"
+  file="$(dirname -- "${BASH_SOURCE[0]}")/../$name"
   # One line for each entry, as JSON, so an entry that holds a newline or is no string is still
   # one line, and is refused below.
-  if ! listed=$(jq -r '.legion | if type == "array" then .[] | tojson else error("its legion key is no list") end' "$file" 2>&1); then
-    echo "::error file=.github/go-release-targets.json::release-push.sh legion-targets: could not read the legion targets of $file: $listed" >&2
+  if ! listed=$(jq -rs --arg key "$key" 'if length != 1 then error("it holds \(length) JSON documents, not one") else .[0] end | .[$key] | if type == "array" then .[] | tojson else error("its \($key) key is no list") end' "$file" 2>&1); then
+    echo "$refuse: could not read the $key targets of $file: $listed" >&2
     exit 1
   fi
   if [ -z "$listed" ]; then
-    echo "::error file=.github/go-release-targets.json::release-push.sh legion-targets: .github/go-release-targets.json lists no legion target; refusing the list" >&2
+    echo "$refuse: .github/$name lists no $key target; refusing the list" >&2
     exit 1
   fi
   mapfile -t entries <<<"$listed"
   for entry in "${entries[@]}"; do
     if ! [[ $entry =~ ^\"([a-z0-9]+/[a-z0-9]+)\"$ ]]; then
-      echo "::error file=.github/go-release-targets.json::release-push.sh legion-targets: the legion target $entry is not <os>/<arch>, two names of lower-case letters and digits on each side of one /; refusing the list" >&2
+      echo "$refuse: the $key target $entry is not <os>/<arch>, a name of lower-case letters and digits on each side of one /; refusing the list" >&2
       exit 1
     fi
+    if [ -n "${seen[${BASH_REMATCH[1]}]+x}" ]; then
+      echo "$refuse: the $key target $entry is listed twice, and each target is built once; refusing the list" >&2
+      exit 1
+    fi
+    seen[${BASH_REMATCH[1]}]=1
     targets+=("${BASH_REMATCH[1]}")
   done
+  if [ -z "${seen[linux/amd64]+x}" ]; then
+    echo "$refuse: .github/$name lists no linux/amd64 $key target, and the release smoke-tests the $key build of linux/amd64; refusing the list" >&2
+    exit 1
+  fi
   printf '%s\n' "${targets[@]}"
+}
+
+gather_assets() {
+  local from=${1%/} to=${2%/} prefix=$3 file entry name index
+  local -a templates=() targets=() dirs=() unexpected=() missing=() files sources=() gathered=()
+  local -A wanted=()
+  shift 3
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    templates+=("$1")
+    shift
+  done
+  [ $# -gt 0 ] || fail_error "usage: release-push.sh gather-assets <from> <to> <artifact-prefix> <file>... -- <target>..."
+  shift
+  targets=("$@")
+  if [ -L "$from" ] || { [ -e "$from" ] && [ ! -d "$from" ]; }; then
+    fail_error "$(quote_all "$from") is not a directory"
+  fi
+  [ ! -e "$to" ] && [ ! -L "$to" ] || fail_error "$(quote_all "$to") is there already; gather-assets makes it"
+
+  for index in "${!targets[@]}"; do
+    dirs+=("$from/$prefix$index")
+    wanted[$prefix$index]=1
+  done
+  if [ ! -d "$from" ]; then
+    for index in "${!targets[@]}"; do
+      missing+=("$prefix$index")
+    done
+  elif [ ${#targets[@]} -eq 1 ] && [ ! -e "${dirs[0]}" ] && [ ! -L "${dirs[0]}" ] &&
+    [ -n "$(find "$from" -mindepth 1 -maxdepth 1 ! -type d -print -quit)" ]; then
+    dirs=("$from")
+  else
+    if ! find "$from" -mindepth 1 -maxdepth 1 -printf '%f\0' | sort -z |
+      while IFS= read -r -d '' entry; do
+        [ -n "${wanted[$entry]+x}" ] || unexpected+=("$entry")
+      done; then
+      fail_error "listing $(quote_all "$from") failed"
+    fi
+    for index in "${!targets[@]}"; do
+      [ -e "${dirs[index]}" ] || [ -L "${dirs[index]}" ] || missing+=("$prefix$index")
+    done
+  fi
+  if [ ${#missing[@]} -gt 0 ] || [ ${#unexpected[@]} -gt 0 ]; then
+    [ ${#missing[@]} -eq 0 ] ||
+      echo "::error::release-push.sh $command: $(quote_all "$from") lacks the artifacts $(quote_all "${missing[@]}")" >&2
+    [ ${#unexpected[@]} -eq 0 ] ||
+      echo "::error::release-push.sh $command: $(quote_all "$from") holds artifacts the build does not upload: $(quote_all "${unexpected[@]}")" >&2
+    exit 1
+  fi
+
+  for index in "${!targets[@]}"; do
+    files=()
+    for file in "${templates[@]}"; do
+      files+=("${file//\{\}/${targets[index]/\//-}}")
+    done
+    check_hand_over "${dirs[index]}" "the build of ${targets[index]} does not make" "${files[@]}"
+    for name in "${files[@]}"; do
+      [ -s "${dirs[index]}/$name" ] || fail_error "$(quote_all "${dirs[index]}/$name") is empty"
+      sources+=("${dirs[index]}/$name")
+      gathered+=("$name")
+    done
+  done
+  mkdir -- "$to" || fail_error "making $(quote_all "$to") failed"
+  for index in "${!sources[@]}"; do
+    mv -- "${sources[index]}" "$to/${gathered[index]}" || fail_error "moving $(quote_all "${sources[index]}") into $(quote_all "$to") failed"
+  done
 }
 
 check_hand_over() {
@@ -907,12 +983,20 @@ case "$command" in
     handed_version "$2" "$3"
     handed_tag "$2" "$3" "$4" "${@:5}"
     ;;
-  legion-targets)
+  legion-targets | infra-targets)
     if [ $# -ne 1 ]; then
-      echo "::error::release-push.sh legion-targets takes no argument; usage: release-push.sh legion-targets" >&2
+      echo "::error::release-push.sh $command takes no argument; usage: release-push.sh $command" >&2
       exit 1
     fi
-    legion_targets
+    if [ "$command" = legion-targets ]; then
+      release_targets go-release-targets.json legion
+    else
+      release_targets envoy-infra-targets.json envoy-infra
+    fi
+    ;;
+  gather-assets)
+    [ $# -ge 6 ] || fail_error "usage: release-push.sh gather-assets <from> <to> <artifact-prefix> <file>... -- <target>..."
+    gather_assets "${@:2}"
     ;;
   fold-orphans)
     shift

@@ -26,12 +26,10 @@ type runsClient struct {
 	mu     sync.Mutex
 	down   bool
 	events *nativeclient.Events
-
-	unreadable map[string]bool
 }
 
 func startRunsClient(out *rolemailruns.Outside, env rolemailruns.Env) rolemailruns.Client {
-	l := &runsClient{out: out, unreadable: map[string]bool{}}
+	l := &runsClient{out: out}
 	roles := make([]nativeclient.Role, len(env.Roles))
 	for i, r := range env.Roles {
 		roles[i] = nativeclient.Role(r)
@@ -155,13 +153,6 @@ func (l *runsClient) Give(_ context.Context, item nativeclient.Item, answer func
 	given := false
 	switch role := rolemailruns.Role(item.Role); {
 	case item.Unreadable != nil:
-		l.mu.Lock()
-		isKnown := l.unreadable[item.Unreadable.MessageID]
-		l.unreadable[item.Unreadable.MessageID] = true
-		l.mu.Unlock()
-		if !isKnown {
-			l.out.Tell(role, rolemailruns.ToldUnreadable)
-		}
 		answer(nativeclient.Handled)
 		given = true
 	case item.Copy == nil:

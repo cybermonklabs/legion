@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -36,7 +38,6 @@ const (
 	heldEdit       = "THE EDIT THE STORE DOES NOT HOLD YET"
 	secondHeldEdit = "THE SECOND EDIT THE STORE DOES NOT HOLD YET"
 	broadcastBytes = "BYTES THE ROOM BROADCASTS AND NEVER APPLIES"
-	hocuspocusAuth = 2
 )
 
 type storeHoldRig struct {
@@ -335,7 +336,7 @@ func awaitJoined(t *testing.T, frames *heldFrames, who string) {
 
 func (r *storeHoldRig) writerSocket(t *testing.T) *gws.Conn {
 	t.Helper()
-	connection := mustDialPage(t, r.serverURL, r.artifactID, page(pmdoc.SchemaVersion(), -1))
+	connection := mustDialPage(t, r.serverURL, r.artifactID, page(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()))
 	if !tokenWritable(t, connection, r.artifactID, strconv.Itoa(pmdoc.SchemaVersion())) {
 		t.Fatal("the writing socket was admitted read-only, so the room would take none of its edits")
 	}

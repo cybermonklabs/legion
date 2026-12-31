@@ -33,7 +33,6 @@ const (
 	ToldLost       Told = "lost"
 	ToldNotAllowed Told = "not allowed"
 	ToldNewer      Told = "a message waits for a newer release"
-	ToldUnreadable Told = "a message could not be read"
 	ToldSilent     Told = "no answer"
 )
 
@@ -100,6 +99,7 @@ type sent struct {
 }
 
 const (
+	goneAfter    = time.Hour
 	silentAfter  = 2 * time.Minute
 	gapPushes    = 5 * time.Minute
 	otherSession = "01a2a80a-e8ad-7241-9081-1218b905fdad"
@@ -121,7 +121,13 @@ type world struct {
 	of         map[string]*role
 	lastEpoch  uint64
 	leasesLost time.Time
-	seq        uint64
+	// ownUntil is how long the service refuses each claim in the name of the session and process that asks.
+	ownUntil time.Time
+	// claimsWait is how long the service tells each claim to wait.
+	claimsWait time.Time
+	// otherGone says that the other session has ended its process.
+	otherGone bool
+	seq       uint64
 
 	calls     int
 	count     map[string]int
@@ -165,8 +171,7 @@ type role struct {
 	forced time.Time
 	gaveUp time.Time
 
-	gapsSaved   []uint64
-	heardBroken int
+	gapsSaved []uint64
 
 	answers []answered
 
@@ -201,7 +206,7 @@ type present struct {
 	gapsKnown map[uint64]namedGap
 	gapsDue   []uint64
 	reading   reading
-	unhanded  map[string]bool
+	unhanded  map[string]time.Time
 	savedHere []uint64
 
 	back, taken, carried, onWay int
@@ -240,7 +245,6 @@ type present struct {
 	lostAgain     bool
 	named, lostTo string
 	toldNewer     bool
-	toldBroken    int
 	silentAt      time.Time
 	supersededOf  string
 	supersededAt  time.Time
@@ -255,8 +259,23 @@ type present struct {
 	began              map[string]time.Time
 	besideFrom         time.Time
 	steppedAt          time.Time
-	newerTold          int
-	pushedAt           time.Time
+	// ownSince is since when the service has answered the claims of a role with nothing but refusals in the name of this session
+	// and process: the host hears nothing of those, so the role stands still.
+	ownSince time.Time
+	// yields says that a soft claim still wins against the holder that the last answer named: he is not live, has handed the role
+	// back or is the last session of this process.
+	yields bool
+	// givenUp says that the last claim was refused because its live holder has handed the role back and still counts.
+	givenUp bool
+	// keeper says that a read has named a holder that keeps the role against the soft claim that waits: the word lost then ends the
+	// wish.
+	keeper bool
+	// keeperRead says that the last read since the host asked has named such a holder, and ifEpoch is what the last claim named.
+	keeperRead bool
+	ifEpoch    *uint64
+	toldAt     time.Time
+	newerTold  int
+	pushedAt   time.Time
 }
 
 type known struct {
@@ -527,7 +546,7 @@ func (w *world) givesUp(l string, handBack bool) {
 		w.of[l].period++
 	}
 	w.of[l].handsBack, w.of[l].modeAt = handBack, time.Now()
-	w.of[l].told, w.of[l].askMode, w.of[l].lost, w.of[l].askUnclear = "", "", false, false
+	w.of[l].told, w.of[l].askMode, w.of[l].lost, w.of[l].askUnclear, w.of[l].ownSince = "", "", false, false, time.Time{}
 	w.judgeGoes(l)
 }
 
@@ -689,7 +708,7 @@ func (w *world) standing() standing { return standing{w.conn, w.reconnects} }
 
 func (w *world) forget() {
 	for _, r := range w.of {
-		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, unhanded: map[string]bool{}, gapsKnown: map[uint64]namedGap{}, began: map[string]time.Time{}, steppedAt: time.Now()}
+		r.present = present{unanswered: map[string]time.Time{}, owed: map[string]time.Time{}, unhanded: map[string]time.Time{}, gapsKnown: map[uint64]namedGap{}, began: map[string]time.Time{}, steppedAt: time.Now()}
 	}
 	w.known = known{
 		waits: map[string]bool{}, untaken: map[string]bool{}, decidedAt: map[string]time.Time{}, brought: map[string][]native.RoleMailCopy{}, firstPages: map[string]int{}, heldAtStop: map[string]bool{}, ready: map[string]bool{}, ends: map[string]uint64{}, mayWait: map[string]time.Time{},

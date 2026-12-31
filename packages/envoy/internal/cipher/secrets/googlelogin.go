@@ -34,7 +34,7 @@ type googleTokenResponse struct {
 	AccessToken string `json:"access_token"`
 	// ExpiresIn is how many seconds from now Google's answer says the access token lasts. An
 	// answer that carries none leaves it zero, and the token is minted with no expiry: the
-	// proxy then holds it until the policy's own reread replaces it.
+	// proxy then holds it as it holds a stored value, for ten minutes from its read.
 	ExpiresIn int64 `json:"expires_in"`
 }
 

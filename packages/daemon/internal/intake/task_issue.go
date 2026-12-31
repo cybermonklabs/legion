@@ -23,15 +23,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// IssueHint names an issue to read again and what asked for the read. Revision is the least revision
+// that the read must show, and 0 where none is known: the seq of a task dependency wake is no
+// revision of Issue.
 type IssueHint struct {
-	Issue     string
-	Revision  int64
-	Event     int64
-	Kind      string
-	Reload    bool
-	Labelled  bool
-	Lifecycle bool
-	Priority  bool
+	Issue         string
+	Revision      int64
+	Event         int64
+	Kind          string
+	Reload        bool
+	Labelled      bool
+	Lifecycle     bool
+	Priority      bool
+	ParentChanged bool
 }
 
 type taskRootReopen struct {
@@ -433,7 +437,7 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 
 // ReadTaskIssueLifecycle takes the transition from the event Dispatch committed.
 func ReadTaskIssueLifecycle(ctx context.Context, read taskIssueEventReader, hint IssueHint) (TaskIssueLifecycle, DispatchIssue, error) {
-	if !hint.Lifecycle || hint.Kind != "issue.updated" {
+	if (hint.Kind != "issue.updated" && hint.Kind != "issue.closed") || (!hint.Lifecycle && !hint.ParentChanged) {
 		return TaskIssueLifecycle{}, DispatchIssue{}, nil
 	}
 	event, found, err := readTaskIssueEvent(ctx, read, hint)
@@ -988,10 +992,10 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 		}
 		expected := "notifications.dispatch.issue." + dependency.Project + "." + dependency.IssueKey + "." + report.TaskDependencyChangedEvent
 		if !projectIssueKey(key, dependency.Project) || dependency.Type != report.TaskDependencyChangedEvent ||
-			event.Seq != 0 || subject != expected || intakeSubject(project, envelope.Topic) != expected {
+			event.Seq != 0 && event.Seq != 1 || subject != expected || intakeSubject(project, envelope.Topic) != expected {
 			return IssueHint{}, true, fmt.Errorf("the Dispatch dependency notification does not name the affected issue %s", key)
 		}
-		hint.Reload = true
+		hint.Revision, hint.Reload = 0, true
 		return hint, true, nil
 	}
 	if event.Type == "" || event.Seq <= 0 {
@@ -1000,19 +1004,22 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 	switch event.Type {
 	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
 		hint.Reload = true
-	case "issue.updated":
+	case "issue.updated", "issue.closed":
 		payload, err := taskLifecyclePayloadOf(event)
 		if err != nil {
 			return IssueHint{}, true, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
 		}
-		hint.Labelled = payload.labelsTriageIssue()
-		hint.Lifecycle = payload.canChangeWork()
-		hint.Priority = payload.changesPriority()
+		hint.ParentChanged = slices.Contains(payload.Changed, "parent")
+		if event.Type == "issue.updated" {
+			hint.Labelled = payload.labelsTriageIssue()
+			hint.Lifecycle = payload.canChangeWork()
+			hint.Priority = payload.changesPriority()
+		}
 	}
 	return hint, true, nil
 }
 
-func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, progress *consumerProgress) bool {
+func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, progress *consumerProgress) bool {
 	handoff := c.spec.HandoffIssue
 	if handoff == nil {
 		return false
@@ -1026,7 +1033,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if c.spec.DispatchGap != nil {
 			c.spec.DispatchGap()
 		}
-		if ackMessage(c.spec.Logger, message, metadata) {
+		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{}) {
 			progress.settle(metadata, c.spec.Clock.Now())
 		}
 		return true
@@ -1041,7 +1048,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			c.returnDispatchMessage(message, metadata)
 			return
 		}
-		if ackMessage(c.spec.Logger, message, metadata) {
+		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
 			progress.settle(metadata, c.spec.Clock.Now())
 		}
 	}
@@ -1056,7 +1063,7 @@ func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetst
 		logMessage(c.spec.Logger, slog.LevelWarn, "intake: could not return a Dispatch notification to JetStream", message, "error", err)
 		return
 	}
-	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckNak).Write()
+	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }
 
 type taskStreamGaps struct {
@@ -1120,11 +1127,10 @@ func (c *Consumers) taskStreamSequenceMissing(ctx context.Context, first, last u
 	if state.NumDeleted == 0 {
 		return false, nil
 	}
-	info, err := stream.Info(ctx, jetstream.WithDeletedDetails(true))
+	state, err = readDeletedSequences(ctx, stream)
 	if err != nil {
 		return false, err
 	}
-	state = info.State
 	return state.FirstSeq > first || state.NumDeleted > len(state.Deleted) ||
 		slices.ContainsFunc(state.Deleted, func(sequence uint64) bool { return first <= sequence && sequence <= last }), nil
 }
@@ -1140,7 +1146,8 @@ func (c *Consumers) checkTaskDispatchPosition(ctx context.Context) {
 		}
 	} else {
 		tail := stream.CachedInfo().State.LastSeq
-		for _, lane := range c.lanes {
+		for i := range c.lanes {
+			lane := &c.lanes[i]
 			if !lane.dispatch {
 				continue
 			}
@@ -1198,11 +1205,11 @@ func (c *Consumers) WatchTaskDispatchConnection(ctx context.Context) {
 
 func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, failed bool) bool {
 	if r.spec.HandoffIssue == nil {
-		return acknowledged(ctx, message, metadata, r, failed, true)
+		return acknowledged(message, metadata, r, failed)
 	}
 	hint := r.sourceIssueHint(decoded.Fact)
 	if !projectIssueKey(hint.Issue, r.spec.Project) {
-		return acknowledged(ctx, message, metadata, r, failed, true)
+		return acknowledged(message, metadata, r, failed)
 	}
 	if !r.spec.HandoffIssue(ctx, hint, func(err error) {
 		if ctx.Err() != nil {
@@ -1212,7 +1219,7 @@ func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstrea
 			r.returnTaskSource(message, metadata, err)
 			return
 		}
-		acknowledged(ctx, message, metadata, r, failed, true)
+		acknowledged(message, metadata, r, failed)
 	}) {
 		r.returnTaskSource(message, metadata, nil)
 	}
@@ -1238,5 +1245,5 @@ func (r consumerRun) returnTaskSource(message jetstream.Msg, metadata *jetstream
 		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not return the retained event to JetStream", message, "error", err)
 		return
 	}
-	eventline.NewDurableAck(ackLineDurable(metadata), message.Subject(), metadata, eventline.AckNak).Write()
+	eventline.NewDurableAck(logicalConsumer(metadata), message.Subject(), metadata, eventline.AckNak).Write()
 }

@@ -71,7 +71,9 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - `packages/contracts/ARCHITECTURE.md`: the shapes the TypeScript and the Go code share, each with one source, and the Go generated from them; that file names the copies written by hand.
 
-- `packages/envoy-client/ARCHITECTURE.md`: the one layer through which every agent host reaches the Envoy listener and Dispatch, with the `dispatch` command.
+- `packages/envoy-client/ARCHITECTURE.md`: the one layer through which every agent host reaches the Envoy listener; the `dispatch` command source modules are here until a later map moves them to `dispatch-client`.
+
+- `packages/dispatch-client/ARCHITECTURE.md`: the `dispatch` command bundle and HTTP client package, whose `BUILD.bazel` bundles from `envoy-client`'s sources until the source modules move here.
 
 - `packages/cipher-client/ARCHITECTURE.md`: the TypeScript client of the secrets broker's token exchange.
 
@@ -103,7 +105,8 @@ Each package below belongs to one part or is shared by several; its line names t
 
 - Every TypeScript package but `packages/test-fixtures` and `packages/design` imports the shapes it shares with another component from `@legion/contracts`.
 
-- An agent session reaches the Envoy listener and Dispatch through `@legion/envoy-client`, which pi-envoy, pi-dispatch, pi-legion, pi-shared and claude-envoy build on.
+- An agent session reaches the Envoy listener through `@legion/envoy-client`, which pi-envoy, pi-legion, pi-shared and claude-envoy build on.
+  The `dispatch` command bundle is in `@legion/dispatch-client`, which pi-dispatch and claude-envoy build on; its source modules are in envoy-client until a later map moves them.
   It trades the machine's identity, or the sign-in of a person on the machine, for a broker token through `@legion/cipher-client`.
 
 - The daemon calls Dispatch's HTTP API and the listener's `/v1` API, and takes Dispatch and GitHub events from Envoy's stream.
@@ -111,7 +114,7 @@ Each package below belongs to one part or is shared by several; its line names t
 - `packages/daemon` and `packages/envoy` are two Go modules.
   The daemon imports only packages of the Envoy module that are outside `packages/envoy/internal/`, since Go's internal rule bars it from those.
 
-- `packages/test-fixtures` depends on no workspace package, and each of the ten other TypeScript packages but `packages/design` depends on it for its tests alone.
+- `packages/test-fixtures` depends on no workspace package, and each of the ten other TypeScript packages but `packages/design` and `packages/dispatch-client` depends on it for its tests alone.
 
 ## How it is built and run
 
@@ -124,13 +127,15 @@ Each package below belongs to one part or is shared by several; its line names t
   `.github/workflows/worker-image.yaml` publishes the Legion worker payload as a separate distribution image so another image can copy it onto its own base.
   `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the Dispatch server with the web app's build, the broker and `agent-secrets`.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra` and publishes the PostgreSQL fixture for Kubernetes load tests.
-  Automatic runs of `release.yaml` go one after another, and no newer push stops one that has started.
-  Only the newest push run waits; it carries the changes of the waiting runs it replaced, and it can wait for the whole run before it.
-  Each manual test-image run is in a concurrency group of its own, apart from the automatic releases.
-  `.github/workflows/release-plan-reserve.yaml` holds `release-production` with `queue: max`, which the AWS provider's reservation shares, while a read-only job freezes the seven automatic-version plans and a dependency-free job reserves their exact source tags.
+  Automatic runs of `release.yaml` go one after another in each of two groups, one for pushes whose squash commit message ends with the line `Release-Lane: urgent` and one for every other push, and no newer push stops one that has started.
+  `docs/kubernetes/how-it-is-built--and-the-iteration-rule.md` says which run waits meanwhile, which changes it carries, what that costs, and how manual builds stay apart.
+  The `plan_and_reserve` job in `.github/workflows/release.yaml` holds `release-production` with `queue: max`, which the AWS provider's reservation shares, while it calls `.github/workflows/dispatch-grant-backfill.yaml`.
+  The called workflow freezes the seven automatic-version plans in a read-only job and reserves their exact source tags in a dependency-free job.
+  Direct Dispatch grant backfills keep their own queue with one pending run.
   Builds run concurrently outside that lock.
   Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener`, `release-publish-infra`) and revalidates its exact tag and public-release coverage before each versioned write it makes.
   The worker image's commit and version tags, the Legion release and distribution image, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, outside the signers' queues; the worker and Listener jobs run their own exact-tag check first.
+  The worker's `publish_worker` job holds `release-publish-legion`, so the Legion releases of both groups go one at a time.
   A skipped plugin supplies its previous public version; a superseded or deferred plugin cannot be embedded in a Legion release or worker image.
   Bare tags, drafts and prereleases reserve names but never establish that changes shipped.
   Proven workflow drift defers an automatic family; other reservation refusals fail.
@@ -157,7 +162,14 @@ The root notes are:
 - `.dispatch/architecture/session-scripts.md`: the scripts under `scripts/sessions` that read agent sessions and their archive, which no package holds.
 
 When a component's code layout or dependencies change, update the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note in the same pull request.
-Write `depends_on` on one line, giving each edge its kind, as in `{a: build, b: runtime}` or `{}`.
+Write each edge of `depends_on` on a line of its own, sorted by target, with its kind, or write `depends_on: {}` where there is none:
+
+```yaml
+depends_on:
+  contracts: build
+  daemon: runtime
+```
+
 An edge is `build` where the note's code imports or may import the target's code.
 An edge is `runtime` where the component reaches the target only as it runs: events, HTTP calls, a deploy, a wire contract.
 An edge of both kinds is `build`.
