@@ -103,8 +103,8 @@ func TestAMembersWritesReachTheRoomStateOfAPrivateDocument(t *testing.T) {
 				want  seenRoomState
 			}{
 				{"a save", func(ctx context.Context, tx pgx.Tx) error {
-					_, err := tx.Exec(ctx, appendUpdatesStatement, roomStateDocument, roomStateDocument, int64(1),
-						[]int64{1}, [][]byte{{0, 0}}, []bool{true}, false, "a process")
+					_, err := tx.Exec(ctx, appendUpdatesStatement, roomStateDocument, int64(1),
+						[]int64{1}, [][]byte{{0, 0}}, []bool{true}, false)
 					return err
 				}, seenRoomState{stands: true, head: 1}},
 				{"a replaced history", replace(2), seenRoomState{stands: true, generation: 1, head: 2}},
