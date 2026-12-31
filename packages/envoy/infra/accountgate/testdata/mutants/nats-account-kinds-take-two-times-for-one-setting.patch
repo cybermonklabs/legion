@@ -1,0 +1,24 @@
+# nats-account-kinds-take-two-times-for-one-setting: two settings that differ in a time alone count as one.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsKeepATimeOutOfAChange
+# must fail: TestAccountGateKindsMoveATimeOrTakeItBack
+--- a/packages/envoy/infra/accountgate/kinds_look.go
++++ b/packages/envoy/infra/accountgate/kinds_look.go
+@@ -129,7 +129,16 @@
+ }
+ 
+ func (s setting) shownAs(other setting) bool {
+-	return s.native == other.native && natslayout.KindsWord(s.kinds) == natslayout.KindsWord(other.kinds)
++	kinds := func(s setting) string {
++		var words []string
++		for word := range strings.FieldsSeq(s.kinds.String()) {
++			kind, _, _ := strings.Cut(word, "@")
++			words = append(words, kind)
++		}
++		slices.Sort(words)
++		return strings.Join(words, " ")
++	}
++	return s.native == other.native && kinds(s) == kinds(other)
+ }
+ 
+ func (s setting) same(other setting) bool { return s.shared == other.shared && s.shownAs(other) }

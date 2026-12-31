@@ -1,0 +1,14 @@
+# nats-account-kinds-keep-a-setting-that-no-copy-has: a step that was taken back before a copy had it blocks the last step.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWriteNoLastKeyAfterACountThatWasOvertaken
+--- a/packages/envoy/infra/accountgate/kinds_records.go
++++ b/packages/envoy/infra/accountgate/kinds_records.go
+@@ -153,7 +153,7 @@
+ 			}
+ 		}
+ 		if shows {
+-			held.shown, held.let = &last, []setting{last}
++			held.shown = &last
+ 			next.logins[program] = held
+ 		}
+ 	}

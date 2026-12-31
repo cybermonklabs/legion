@@ -1,0 +1,15 @@
+# nats-account-kinds-count-one-program-of-two: only the copies of the program that is deployed count.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -286,6 +286,9 @@
+ 	}
+ 	var last time.Time
+ 	for _, c := range j.look.copies() {
++		if c.Program != j.program {
++			continue
++		}
+ 		if c.runs() && (c.Unreadable || !settled(c.setting)) {
+ 			not("a running copy of " + c.Program)
+ 			continue

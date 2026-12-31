@@ -1,0 +1,14 @@
+# nats-account-kinds-count-running-copies-alone: a program that was let go with an earlier setting, and has no copy with it yet, does not count.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -298,7 +298,7 @@
+ 		if j.first && program == j.program {
+ 			continue
+ 		}
+-		if slices.ContainsFunc(held.let, func(entry setting) bool { return !settled(entry) }) {
++		if len(held.let) == 0 {
+ 			not(program + " as it was let go last, or a copy may still have it,")
+ 		}
+ 	}

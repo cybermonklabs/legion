@@ -1,0 +1,15 @@
+# nats-account-kinds-refuse-a-second-program-its-time: a second login program does not get the time that the first one shows.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsKeepATimeOutOfAChange
+# must fail: TestAccountGateKindsLetAFirstDeployStart
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -370,7 +370,7 @@
+ 		}
+ 		shown = shown || at.until.Equal(next.until)
+ 	}
+-	return shown
++	return shown && kind == ""
+ }
+ 
+ func (j *judgement) rolloutsOf(kind string, before standing) (total time.Duration, unknown string) {

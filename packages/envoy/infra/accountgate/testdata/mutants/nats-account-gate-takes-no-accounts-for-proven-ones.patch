@@ -1,0 +1,12 @@
+# nats-account-gate-takes-no-accounts-for-proven-ones: a key that stands for a file without accounts lets the listener make streams in the first deploy that gives some.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsRefusesAListenerThatWouldMakeTheStreamsOfNewAccounts
+--- a/packages/envoy/infra/accountgate/listener.go
++++ b/packages/envoy/infra/accountgate/listener.go
+@@ -61,5 +61,5 @@
+ 		return false, err
+ 	}
+ 	accounts, err := AccountsOf([]byte(file.AuthConf))
+-	return err == nil && accounts != NoAccounts && accounts == held.Data[natsproof.LayoutKey], err
++	return err == nil && accounts == held.Data[natsproof.LayoutKey], err
+ }

@@ -1,0 +1,14 @@
+# nats-account-kinds-never-pass-with-a-short-list: a server whose list is always too short holds each step up for ever.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -310,7 +310,7 @@
+ 	}
+ 	if short := j.look.shortLists(j.now.Add(-j.wait)); len(short) > 0 {
+ 		since, noted := j.records.left[leftKey(other, !own)]
+-		if passes := since.Add(j.wait); !noted || passes.After(j.now) {
++		if passes := since.Add(j.wait); !noted || passes.After(j.now) || passes.After(since) {
+ 			until := ""
+ 			if noted {
+ 				until = ", which will be so at " + clockText(passes)

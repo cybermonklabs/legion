@@ -17,13 +17,12 @@ import (
 
 const (
 	command      = "accounts-compare"
-	linePrefix   = "envoy-infra " + command + ": "
-	passed       = linePrefix + "passed, the digest of the accounts is "
+	resultPrefix = command + "-digest: "
 	compareBound = 5 * time.Minute
 	monitorPort  = 8222
 )
 
-var passForm = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(passed) + `([0-9a-f]{64})$`)
+var resultForm = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(resultPrefix) + `([0-9a-f]{64})$`)
 
 const usageText = `usage: envoy-infra ` + command + ` --namespace <ns> --statefulset <name> --service <name> [--monitor-port <port>] [--timeout <duration>]
   Compares the accounts that each server of a clustered hub runs with those that the hub's file declares.
@@ -32,7 +31,8 @@ const usageText = `usage: envoy-infra ` + command + ` --namespace <ns> --statefu
   port. It signs in nowhere and writes nothing.
   Exit 0 when every server runs exactly these accounts, 1 when one does not, when a server runs that the
   StatefulSet does not declare, or when the comparison cannot be made before --timeout, and 2 for a wrong
-  command line. The output names servers, accounts and kinds of difference, and no subject.
+  command line. The output names servers, accounts and kinds of difference, and no subject. On exit 0 its last
+  line is "` + resultPrefix + `" and the digest of the accounts.
 `
 
 // Opener opens the cluster that holds the hub.
@@ -40,22 +40,41 @@ type Opener func() (kubernetes.Interface, error)
 
 // Command is envoy-infra accounts-compare. Gate starts it in a Job and reads its output.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, open Opener) int {
-	flags := flag.NewFlagSet("envoy-infra "+command, flag.ContinueOnError)
+	call := hubCall{name: command, usage: usageText, bound: compareBound, boundIs: "how long to wait for each server to run the hub's file"}
+	return call.run(ctx, args, stderr, open, func(ctx context.Context, hub Hub, client kubernetes.Interface, port int) error {
+		digest, err := hub.compare(ctx, client, port)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(stdout, "%severy server runs exactly the accounts of the hub's file\n%s%s\n", linePrefix(command), resultPrefix, digest); err != nil {
+			return errors.New("could not print the result")
+		}
+		return nil
+	})
+}
+
+type hubCall struct {
+	name, usage, boundIs string
+	bound                time.Duration
+}
+
+func (c hubCall) run(ctx context.Context, args []string, stderr io.Writer, open Opener, work func(ctx context.Context, hub Hub, client kubernetes.Interface, port int) error) int {
+	flags := flag.NewFlagSet("envoy-infra "+c.name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var hub Hub
 	flags.StringVar(&hub.Namespace, "namespace", "", "the hub's namespace")
 	flags.StringVar(&hub.StatefulSet, "statefulset", "", "the hub's StatefulSet")
 	flags.StringVar(&hub.Service, "service", "", "a Service that selects the hub's pods")
 	port := flags.Int("monitor-port", monitorPort, "the servers' monitoring port")
-	bound := flags.Duration("timeout", compareBound, "how long to wait for each server to run the hub's file")
+	bound := flags.Duration("timeout", c.bound, c.boundIs)
 	usage := func(problem string) int {
-		write(stderr, problem)
-		_, _ = io.WriteString(stderr, usageText)
+		c.write(stderr, problem)
+		_, _ = io.WriteString(stderr, c.usage)
 		return 2
 	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			_, _ = io.WriteString(stderr, usageText)
+			_, _ = io.WriteString(stderr, c.usage)
 			return 0
 		}
 		if name := flagerr.Malformed(flags, err); name != "" {
@@ -74,39 +93,32 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, open 
 		return usage("--timeout is more than 0")
 	}
 	client, err := open()
-	if err != nil {
-		write(stderr, err.Error())
-		return 1
+	if err == nil {
+		bounded, cancel := context.WithTimeout(ctx, *bound)
+		defer cancel()
+		err = work(bounded, hub, client, *port)
 	}
-	bounded, cancel := context.WithTimeout(ctx, *bound)
-	defer cancel()
-	digest, err := hub.compare(bounded, client, *port)
 	if err != nil {
-		write(stderr, err.Error())
-		return 1
-	}
-	if _, err := fmt.Fprintln(stdout, passed+digest); err != nil {
-		write(stderr, "could not print the result")
+		c.write(stderr, err.Error())
 		return 1
 	}
 	return 0
 }
 
-func write(out io.Writer, text string) {
+func linePrefix(name string) string { return "envoy-infra " + name + ": " }
+
+func (c hubCall) write(out io.Writer, text string) {
 	for line := range strings.Lines(text) {
-		_, _ = fmt.Fprintln(out, linePrefix+strings.TrimSuffix(line, "\n"))
+		_, _ = fmt.Fprintln(out, linePrefix(c.name)+strings.TrimSuffix(line, "\n"))
 	}
 }
 
-func resultOf(output string) (digest, findings string) {
-	if pass := passForm.FindStringSubmatch(output); pass != nil {
-		return pass[1], ""
-	}
+func findingsOf(name, output string) string {
 	var lines []string
 	for line := range strings.Lines(output) {
-		if finding, ok := strings.CutPrefix(line, linePrefix); ok {
+		if finding, ok := strings.CutPrefix(line, linePrefix(name)); ok {
 			lines = append(lines, strings.TrimSuffix(finding, "\n"))
 		}
 	}
-	return "", strings.Join(lines, "\n")
+	return strings.Join(lines, "\n")
 }

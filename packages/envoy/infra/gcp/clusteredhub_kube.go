@@ -197,11 +197,11 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if s.privateProjects {
 		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{policy}))
 	}
-	withdraw, err := withdrawProofsFirst(ctx, name, s.namespace, kubeconfig)
+	hooks, err := newHubHooks(ctx, name, s, kubeconfig)
 	if err != nil {
 		return err
 	}
-	chartOpts = append(chartOpts, pulumi.Transforms([]pulumi.ResourceTransform{withdraw}))
+	chartOpts = append(chartOpts, pulumi.Transforms([]pulumi.ResourceTransform{hooks.beforeTheStatefulSet()}))
 	if s.fileConfigMap != "" {
 		file, err := newClusteredHubFile(ctx, comp, kubeconfig, s)
 		if err != nil {
@@ -234,7 +234,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 		return nil
 	}
 	if s.bucketProvisioning == nil {
-		_, err := newClusteredHubListener(ctx, s, classRead, child...)
+		_, err := newClusteredHubListener(ctx, s, hooks, classRead, child...)
 		return err
 	}
 	jobWaits := append([]pulumi.Resource{chart, policy}, classRead...)
@@ -242,7 +242,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if err != nil {
 		return err
 	}
-	listener, err := newClusteredHubListener(ctx, s, append(classRead, job), child...)
+	listener, err := newClusteredHubListener(ctx, s, hooks, append(classRead, job), child...)
 	if err != nil {
 		return err
 	}

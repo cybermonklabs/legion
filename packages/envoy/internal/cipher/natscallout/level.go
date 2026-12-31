@@ -84,6 +84,6 @@ func levelsLabel(levels []answerableLevel) (string, error) {
 	return string(text), err
 }
 
-func loginName(levels []int) string {
-	return natslevel.OfferName(connectionName, slices.Min(levels), slices.Max(levels))
+func loginName(service string, levels []int) string {
+	return natslevel.OfferName(service, slices.Min(levels), slices.Max(levels))
 }

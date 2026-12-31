@@ -1,0 +1,15 @@
+# nats-account-kinds-refuse-a-first-time-that-has-come: a first time that has come already is refused.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsKeepATimeOutOfAChange
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -173,6 +173,9 @@
+ 			return
+ 		}
+ 	}
++	if j.asked.kinds.At(j.at.Add(-24*time.Hour)).Has(kind) != j.asked.kinds.At(j.at).Has(kind) && way != unchanged {
++		j.no("the time of %s has come", kind)
++	}
+ 	switch way {
+ 	case forward:
+ 		j.fitting()

@@ -1,0 +1,12 @@
+# nats-account-gate-lets-a-listener-make-the-streams-of-new-accounts: a listener that makes streams starts beside accounts that no server is shown to run.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsRefusesAListenerThatWouldMakeTheStreamsOfNewAccounts
+--- a/packages/envoy/infra/accountgate/listener.go
++++ b/packages/envoy/infra/accountgate/listener.go
+@@ -61,5 +61,5 @@
+ 		return false, err
+ 	}
+ 	accounts, err := AccountsOf([]byte(file.AuthConf))
+-	return err == nil && accounts != NoAccounts && accounts == held.Data[natsproof.LayoutKey], err
++	return err == nil && accounts != NoAccounts, err
+ }

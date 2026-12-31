@@ -37,6 +37,12 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The Job prints a digest and the deploy writes the proof, so an account that can start pods with the Job's identity can write no proof.
   The Job finds the servers by the Endpoints of a Service and not by the pods, because its identity holds no right on pods.
   It reads no EndpointSlices, though Kubernetes deprecates Endpoints for them: their names are generated, so a Role could not name the ones of one Service.
+  `accountgate` also decides when a login program may let a kind of client change its account.
+  The rule is a pure function of one look at the hub's connections and of the records beside the proofs, so each rule has a test without a server.
+  It goes by what the running copies show and by what each program was let go with, because Pulumi's record says neither after a deploy that was cut off or copies that somebody undid.
+  A client counts by the user that the servers checked, never by the name that it gives itself.
+  The records, the proofs and the mark of a count stand in one ConfigMap, and each writer replaces the version that it read: so of an update of the hub and a step at one time, only one passes.
+  The servers' clocks decide whether a time has come, since the deploy's own can be wrong.
 
 - From a clustered hub's first file with accounts on, a server takes a new file only by a restart.
   A server that takes an account in at a reload does not learn what clients on the other servers follow in it, and a message that no store keeps then gets lost.
@@ -67,6 +73,8 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - A component asks the Kubernetes API itself, beside its Pulumi provider, only where a change could stop what runs in the cluster and none of its inputs shows it.
   It asks in a preview too, once the preview knows the kubeconfig, needs no more than `get`, and refuses before it changes anything, also where it cannot read.
   `gcp:ClusteredNatsHub` does so through `internal/kubeclient` and `hubfile` while `dropSharedAuthConf` is set, because a server that lacks the new pod template still starts with the text that the setting takes away.
+  The hooks of `gcp/clusteredhub_proofs.go` are the second case, and ask in an update alone: Pulumi runs no hook in a preview.
+  They need `update` on the ConfigMap of the proofs too, because no proof may stand while a server changes.
 
 - A kubeconfig that `gcp:Dispatch` renders, or that `gcp:ClusteredNatsHub` renders from `gkeCluster`, reaches the component's Kubernetes provider plain (`pulumi.Unsecret`), also where the CA certificate came as a secret.
   A preview's event log writes a secret provider input as `[secret]`, so a reader of the log, such as a check that names the cluster that a refused Kubernetes write goes to, can read only a plain kubeconfig.

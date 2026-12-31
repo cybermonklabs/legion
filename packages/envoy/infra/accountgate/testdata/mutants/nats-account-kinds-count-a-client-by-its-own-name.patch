@@ -1,0 +1,15 @@
+# nats-account-kinds-count-a-client-by-its-own-name: a client counts by the name that it gives itself.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsCountAClientByTheUserThatTheServersChecked
+# must fail: TestAccountGateKindsGoForwardAndBackOverRealCopies
+--- a/packages/envoy/infra/accountgate/kinds_command.go
++++ b/packages/envoy/infra/accountgate/kinds_command.go
+@@ -165,7 +165,7 @@
+ 	if kind, ok := u[c.User]; ok {
+ 		return kind
+ 	}
+-	if admitted := kindForm.FindStringSubmatch(c.User); admitted != nil {
++	if admitted := kindForm.FindStringSubmatch(c.Name); admitted != nil {
+ 		return admitted[1]
+ 	}
+ 	return ClientUnknown

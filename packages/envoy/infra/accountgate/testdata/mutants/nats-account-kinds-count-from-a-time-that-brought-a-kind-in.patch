@@ -1,0 +1,15 @@
+# nats-account-kinds-count-from-a-time-that-brought-a-kind-in: the 20 minutes count from the time that let a kind into the account, and not from the end of the copy.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsKeepATimeOutOfAChange
+--- a/packages/envoy/natslayout/kinds_order.go
++++ b/packages/envoy/natslayout/kinds_order.go
+@@ -43,6 +43,9 @@
+ // none: a kind that left the account at a moment counts until then, and one that came back counts again.
+ func (k Kinds) LastPlaced(kind string, own bool, started, ended time.Time) (last time.Time, ever bool) {
+ 	if k.At(ended).Has(kind) == own {
++		if until := k.At(started).Until(kind); !until.IsZero() {
++			return until, true
++		}
+ 		return ended, true
+ 	}
+ 	if k.At(started).Has(kind) != own {

@@ -1,0 +1,14 @@
+# nats-account-kinds-take-a-cut-off-deploy-for-an-undone-one: a copy of a deploy that was cut off counts as one that somebody undid.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsGiveACopyThatCameBackItsSettingAgain
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -195,7 +195,7 @@
+ 
+ func (j *judgement) returned(from setting) bool {
+ 	held := j.records.logins[j.program]
+-	return held.shown != nil && j.asked.same(*held.shown) && !slices.ContainsFunc(held.let, from.shownAs)
++	return held.shown != nil && j.asked.same(*held.shown)
+ }
+ 
+ func (j *judgement) judgeForward(kind string) {

@@ -1,0 +1,15 @@
+# nats-account-kinds-refuse-the-later-of-two-times: a program that shows the earlier of two times never gets the later one.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsKeepATimeOutOfAChange
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -339,6 +339,9 @@
+ 	if before.own == next.own && before.until.Equal(next.until) {
+ 		return
+ 	}
++	if next.timed() && before.timed() && !before.until.Equal(next.until) && slices.ContainsFunc(j.look.running(), func(c loginCopy) bool { return c.setting.of(kind, j.at).until.Equal(next.until) }) {
++		j.no("%s has two times", kind)
++	}
+ 	if next.timed() {
+ 		later := before.own == next.own && before.timed() && before.until.Before(next.until)
+ 		if room := j.now.Add(j.rollout + loginLasts); !later && next.until.Before(room) && !j.earliest(kind, next) {

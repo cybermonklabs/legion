@@ -1,0 +1,14 @@
+# nats-account-kinds-skip-the-sessions-on-native: a kind goes back while a session is on native.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsAskForTheSessionsOnNative
+--- a/packages/envoy/infra/accountgate/kinds_gate.go
++++ b/packages/envoy/infra/accountgate/kinds_gate.go
+@@ -161,7 +161,7 @@
+ 			fileShared: hub.users.count(ClientShared), look: look, records: held, wait: g.wait,
+ 		}
+ 		given := q.answer()
+-		if refusals = given.refusals; len(refusals) == 0 && given.countsSessions {
++		if refusals = given.refusals; len(refusals) == 0 && given.countsSessions && sessions != nil {
+ 			if sessions == nil {
+ 				sessions = new(g.nativeSessions(ctx, r))
+ 			}

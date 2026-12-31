@@ -11,7 +11,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -39,6 +38,15 @@ func WithoutAddress(err error) error {
 		return request.Err
 	}
 	return err
+}
+
+// StatefulSet is the StatefulSet namespace/name. An error names it.
+func StatefulSet(ctx context.Context, client kubernetes.Interface, namespace, name string) (*appsv1.StatefulSet, error) {
+	held, err := client.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("the StatefulSet %s/%s: %w", namespace, name, WithoutAddress(err))
+	}
+	return held, nil
 }
 
 // DeclaredRange is the range of ordinals that a StatefulSet declares: count servers, from first on. It
@@ -74,12 +82,12 @@ func EndOf(job *batchv1.Job) (ended batchv1.JobCondition, done bool) {
 	return batchv1.JobCondition{}, false
 }
 
-// DeleteJob removes the Job that has this UID, after its pods. It leaves another Job of the same name.
-func DeleteJob(ctx context.Context, client kubernetes.Interface, namespace, name string, uid types.UID) error {
-	if uid == "" {
+// DeleteJob removes this Job, after its pods. It leaves another Job of the same name.
+func DeleteJob(ctx context.Context, client kubernetes.Interface, job *batchv1.Job) error {
+	if job.UID == "" {
 		return errors.New("the Job has no UID to delete it by")
 	}
-	return client.BatchV1().Jobs(namespace).Delete(ctx, name, metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(uid)), PropagationPolicy: new(metav1.DeletePropagationForeground)})
+	return client.BatchV1().Jobs(job.Namespace).Delete(ctx, job.Name, metav1.DeleteOptions{Preconditions: metav1.NewUIDPreconditions(string(job.UID)), PropagationPolicy: new(metav1.DeletePropagationForeground)})
 }
 
 // PodsOf are the pods that this Job itself started.

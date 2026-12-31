@@ -1,0 +1,17 @@
+# nats-account-kinds-count-a-shared-login-by-its-connections: a shared login of the hub's file that is not signed in does not count.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+# must fail: TestAccountGateKindsCountAClientByTheUserThatTheServersChecked
+# must fail: TestAccountGateKindsMoveATimeOrTakeItBack
+# must fail: TestAccountGateKindsLetAFirstDeployStart
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -208,7 +208,7 @@
+ 	if count := j.clients(false, func(k string) bool { return k == ClientShared }); count != "" {
+ 		j.no("%s may not change over while a shared login is left: %s", kind, count)
+ 	}
+-	if j.fileShared > 0 {
++	if j.fileShared < 0 {
+ 		j.no("%s may not change over while a shared login is left: the hub's file holds %d", kind, j.fileShared)
+ 	}
+ 	if j.asked.shared {

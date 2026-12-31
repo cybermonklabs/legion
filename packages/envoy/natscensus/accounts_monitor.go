@@ -20,6 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
+const monitorAnswerBound = 32 << 20
+
+var errMonitorAnswerBound = fmt.Errorf("more than %d bytes", monitorAnswerBound)
+
 // MonitoredServer is a declared server and the URL of its monitoring port, "" where no address of it is
 // known.
 type MonitoredServer struct{ Name, URL string }
@@ -29,7 +33,7 @@ type MonitoredServer struct{ Name, URL string }
 // waits wait, bus.RequestTimeout where it is 0.
 //
 // It refuses a server that has no address or does not answer, a URL at which another server answers, an
-// answer that is an error, a server that is not ready, and a server to which one of servers has a route and
+// answer that is an error or is longer than 32 MiB, a server that is not ready, and a server to which one of servers has a route and
 // that is none of them: one of another name, or a second one of the same name. Beside a refusal, and beside
 // the end of ctx, it gives what ReadAccounts gives there.
 //
@@ -86,6 +90,9 @@ type varz struct {
 	Version  string            `json:"version"`
 	Metadata map[string]string `json:"metadata"`
 	Loaded   string            `json:"config_load_time"`
+	Started  time.Time         `json:"start"`
+	Open     uint64            `json:"connections"`
+	Total    uint64            `json:"total_connections"`
 }
 
 func (m monitor) read(ctx context.Context) (read ServerAccounts, peers []peer, err error) {
@@ -135,8 +142,7 @@ func (v varz) identity() ServerIdentity {
 	return ServerIdentity{ID: v.ID, Version: v.Version, Metadata: v.Metadata}
 }
 
-func (m monitor) varz(ctx context.Context) (varz, error) {
-	var v varz
+func (m monitor) varz(ctx context.Context) (v varz, err error) {
 	raw, err := m.get(ctx, "/varz", nil)
 	if err != nil {
 		return v, err
@@ -197,42 +203,60 @@ func (m monitor) peers(ctx context.Context) ([]peer, error) {
 	return answer.Routes, nil
 }
 
-func (m monitor) get(ctx context.Context, path string, query url.Values) ([]byte, error) {
+func (m monitor) get(ctx context.Context, path string, query url.Values) (body []byte, err error) {
+	return body, m.ask(ctx, path, query, func(answer io.Reader) (err error) {
+		body, err = io.ReadAll(io.LimitReader(answer, monitorAnswerBound+1))
+		if err == nil && len(body) > monitorAnswerBound {
+			err = errMonitorAnswerBound
+		}
+		return err
+	})
+}
+
+func (m monitor) ask(ctx context.Context, path string, query url.Values, read func(answer io.Reader) error) error {
 	if m.URL == "" {
-		return nil, silent{fmt.Errorf("%w: %q has no address", ErrPartial, m.Name)}
+		return silent{fmt.Errorf("%w: %q has no address", ErrPartial, m.Name)}
 	}
 	bounded, cancel := clock.Real().WithTimeout(ctx, m.wait)
 	defer cancel()
-	status, body, err := m.fetch(bounded, strings.TrimSuffix(m.URL, "/")+path+"?"+query.Encode())
-	switch {
-	case err != nil && ctx.Err() != nil:
-		return nil, fmt.Errorf("natscensus: %q's %s: %w", m.Name, path, ctx.Err())
-	case err != nil && bounded.Err() != nil:
-		return nil, silent{fmt.Errorf("%w: %q did not answer %s within %s", ErrPartial, m.Name, path, m.wait)}
-	case err != nil:
-		if request, ok := errors.AsType[*url.Error](err); ok {
-			err = request.Err
-		}
-		if connection, ok := errors.AsType[*net.OpError](err); ok {
-			err = connection.Err
-		}
-		return nil, silent{fmt.Errorf("%w: %q did not answer %s: %w", ErrPartial, m.Name, path, err)}
-	case status != http.StatusOK:
-		return nil, fmt.Errorf("%w: %q answered %s with the status %d", ErrPartial, m.Name, path, status)
+	err := m.fetch(bounded, strings.TrimSuffix(m.URL, "/")+path+"?"+query.Encode(), read)
+	switch refused, isStatus := errors.AsType[statusError](err); {
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		return fmt.Errorf("natscensus: %q's %s: %w", m.Name, path, ctx.Err())
+	case bounded.Err() != nil:
+		return silent{fmt.Errorf("%w: %q did not answer %s within %s", ErrPartial, m.Name, path, m.wait)}
+	case isStatus:
+		return fmt.Errorf("%w: %q answered %s with %w", ErrPartial, m.Name, path, refused)
+	case errors.Is(err, errMonitorAnswerBound) || errors.Is(err, errNoList):
+		return fmt.Errorf("%w: %q answered %s with %w", ErrPartial, m.Name, path, err)
 	}
-	return body, nil
+	if request, ok := errors.AsType[*url.Error](err); ok {
+		err = request.Err
+	}
+	if connection, ok := errors.AsType[*net.OpError](err); ok {
+		err = connection.Err
+	}
+	return silent{fmt.Errorf("%w: %q did not answer %s: %w", ErrPartial, m.Name, path, err)}
 }
 
-func (m monitor) fetch(ctx context.Context, at string) (status int, body []byte, err error) {
+type statusError int
+
+func (s statusError) Error() string { return fmt.Sprintf("the status %d", int(s)) }
+
+func (m monitor) fetch(ctx context.Context, at string, read func(answer io.Reader) error) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, at, nil)
 	if err != nil {
-		return 0, nil, err
+		return err
 	}
 	answer, err := m.client.Do(request)
 	if err != nil {
-		return 0, nil, err
+		return err
 	}
 	defer func() { _ = answer.Body.Close() }()
-	body, err = io.ReadAll(answer.Body)
-	return answer.StatusCode, body, err
+	if answer.StatusCode != http.StatusOK {
+		return statusError(answer.StatusCode)
+	}
+	return read(answer.Body)
 }

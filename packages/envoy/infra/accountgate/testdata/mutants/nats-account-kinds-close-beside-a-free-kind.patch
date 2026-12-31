@@ -1,0 +1,15 @@
+# nats-account-kinds-close-beside-a-free-kind: $G counts as closed though a kind without an order may come into it.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWriteTheLastKeyInALaterUpdateOfTheHub
+# must fail: TestAccountGateKindsWriteNoLastKeyAfterACountThatWasOvertaken
+--- a/packages/envoy/infra/accountgate/kinds_apart.go
++++ b/packages/envoy/infra/accountgate/kinds_apart.go
+@@ -152,7 +152,7 @@
+ func (s setting) lets(now time.Time) string {
+ 	var kinds []string
+ 	for _, kind := range natslayout.ChangingKinds() {
+-		if !s.of(kind, now).settled(true) {
++		if !s.of(kind, now).settled(true) && len(natslayout.KindsBefore(kind))+len(natslayout.KindsAfter(kind)) > 0 {
+ 			kinds = append(kinds, kind)
+ 		}
+ 	}

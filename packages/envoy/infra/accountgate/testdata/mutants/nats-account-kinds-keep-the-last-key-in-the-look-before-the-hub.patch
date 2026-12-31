@@ -1,0 +1,15 @@
+# nats-account-kinds-keep-the-last-key-in-the-look-before-the-hub: the look before the hub leaves the key apart beside a copy that lets a kind into $G.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWriteTheLastKeyInALaterUpdateOfTheHub
+--- a/packages/envoy/infra/accountgate/kinds_gate.go
++++ b/packages/envoy/infra/accountgate/kinds_gate.go
+@@ -364,9 +364,6 @@
+ 		for _, c := range look.running() {
+ 			held.ahead = appendAhead(held.ahead, c.setting, look.now())
+ 		}
+-		if !look.closes() {
+-			data = natsproof.WithoutApart(data)
+-		}
+ 		return held.into(data)
+ 	})
+ }

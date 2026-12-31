@@ -1,0 +1,15 @@
+# nats-account-kinds-take-a-short-list-for-whole: a list of ended connections that began a moment ago says that none ended before.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+# must fail: TestAccountGateKindsWriteTheLastKeyInALaterUpdateOfTheHub
+--- a/packages/envoy/infra/accountgate/kinds_look.go
++++ b/packages/envoy/infra/accountgate/kinds_look.go
+@@ -100,7 +100,7 @@
+ 
+ func (l ClientsLook) shortLists(since time.Time) (names []string) {
+ 	for _, server := range l.Servers {
+-		if !server.Silent && server.EndedSince.After(since) {
++		if server.Silent && server.EndedSince.After(since) {
+ 			names = append(names, server.Name)
+ 		}
+ 	}

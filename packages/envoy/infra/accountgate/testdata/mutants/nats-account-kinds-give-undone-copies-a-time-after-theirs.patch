@@ -1,0 +1,25 @@
+# nats-account-kinds-give-undone-copies-a-time-after-theirs: copies whose time has come get one ahead again.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsGiveACopyThatCameBackItsSettingAgain
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -164,7 +164,7 @@
+ 
+ func (j *judgement) judgeChange(kind string, from setting, next standing) {
+ 	way := from.of(kind, j.at).to(next)
+-	if way != unchanged && next.timed() {
++	if way != unchanged && next.timed() && !j.returned(from) {
+ 		if j.rollout <= 0 {
+ 			j.no("%s is to move at a time, and the stack does not say how long a rollout of %s can take: set rolloutSeconds", kind, j.program)
+ 		}
+@@ -189,7 +189,9 @@
+ 		}
+ 		j.answers()
+ 	case gone:
+-		j.wrongWay(kind, next)
++		if !j.returned(from) {
++			j.wrongWay(kind, next)
++		}
+ 	}
+ }
+ 

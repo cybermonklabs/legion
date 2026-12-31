@@ -1,0 +1,16 @@
+# nats-account-kinds-note-a-setting-that-a-copy-lacks: a setting counts as the one of each copy while one copy still shows another.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsGiveCopiesThatCameBackTheirSettingAgain
+--- a/packages/envoy/infra/accountgate/kinds_records.go
++++ b/packages/envoy/infra/accountgate/kinds_records.go
+@@ -147,9 +147,7 @@
+ 		shows, last := false, held.last()
+ 		for _, c := range look.running() {
+ 			if c.Program == program {
+-				if shows = !c.Unreadable && c.setting.shownAs(last); !shows {
+-					break
+-				}
++				shows = shows || !c.Unreadable && c.setting.shownAs(last)
+ 			}
+ 		}
+ 		if shows {

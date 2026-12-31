@@ -1,0 +1,15 @@
+# nats-account-kinds-refuse-a-hub-with-private-projects: a hub with privateProjects takes no step.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsGoTheSameWayOnAHubWithPrivateProjects
+--- a/packages/envoy/infra/accountgate/kinds_gate.go
++++ b/packages/envoy/infra/accountgate/kinds_gate.go
+@@ -207,6 +207,9 @@
+ 	if err != nil || accounts == NoAccounts {
+ 		return liveHub{accounts: accounts}, err
+ 	}
++	if strings.Contains(file.AuthConf, "server_tags") {
++		return liveHub{}, errors.New("the hub has private projects")
++	}
+ 	users, err := fileUsersOf([]byte(file.AuthConf))
+ 	return liveHub{accounts, users}, err
+ }

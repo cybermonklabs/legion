@@ -18,6 +18,7 @@ type clusteredHubListener struct {
 	env                           []string
 	credential                    *clusteredHubListenerCredential
 	replaceUnderHold              bool
+	streamsOperatorMade           bool
 }
 
 type clusteredHubListenerCredential struct {
@@ -127,14 +128,15 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 		}
 	}
 	listener := &clusteredHubListener{
-		image:            l.Image,
-		machineID:        machineID,
-		seedSecretName:   l.SeedSecretName,
-		seedSecretKey:    l.SeedSecretKey,
-		natsAudience:     l.NatsAudience,
-		clientNamespaces: l.ClientNamespaces,
-		credential:       credential,
-		replaceUnderHold: l.ReplaceUnderHold,
+		image:               l.Image,
+		machineID:           machineID,
+		seedSecretName:      l.SeedSecretName,
+		seedSecretKey:       l.SeedSecretKey,
+		natsAudience:        l.NatsAudience,
+		clientNamespaces:    l.ClientNamespaces,
+		credential:          credential,
+		replaceUnderHold:    l.ReplaceUnderHold,
+		streamsOperatorMade: args.StreamsOperatorMade != nil && *args.StreamsOperatorMade,
 	}
 	if listener.cpu, listener.memory, err = autopilotPodSize(autopilotPod{
 		name:     "the listener pod",
@@ -159,7 +161,7 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 		NotificationsRetention:  s.notificationsRetention,
 		SenderMessagesPerMinute: rate,
 		SenderMessageBurst:      burst,
-		StreamsOperatorMade:     args.StreamsOperatorMade != nil && *args.StreamsOperatorMade,
+		StreamsOperatorMade:     listener.streamsOperatorMade,
 		ConsumerNames:           l.ConsumerNames,
 		SourceCheck:             l.SourceCheck,
 	}).Env([]string{s.serviceURL}); err != nil {

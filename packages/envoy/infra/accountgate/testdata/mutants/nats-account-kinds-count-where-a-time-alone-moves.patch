@@ -1,0 +1,21 @@
+# nats-account-kinds-count-where-a-time-alone-moves: a time that moves asks for the kinds before.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsMoveATimeOrTakeItBack
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -183,11 +183,13 @@
+ 		if j.answers() && !j.returned(from) {
+ 			j.judgeBack(kind)
+ 		}
+-	case sooner:
++	case sooner, stays:
+ 		if !next.own {
+ 			j.fitting()
+ 		}
+-		j.answers()
++		if j.answers() && !next.own {
++			j.judgeForward(kind)
++		}
+ 	case gone:
+ 		j.wrongWay(kind, next)
+ 	}

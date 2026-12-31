@@ -1,0 +1,14 @@
+# nats-account-kinds-close-after-a-step-back: $G counts as closed after a deploy let a kind go back into it, as long as no copy shows it.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWriteTheLastKeyInALaterUpdateOfTheHub
+--- a/packages/envoy/infra/accountgate/kinds_apart.go
++++ b/packages/envoy/infra/accountgate/kinds_apart.go
+@@ -98,7 +98,7 @@
+ 			missing = append(missing, program+" is a login program that loginPrograms does not name")
+ 		}
+ 		for _, entry := range r.logins[program].let {
+-			if why := entry.lets(now); why != "" {
++			if why := entry.lets(now); why == program {
+ 				missing = append(missing, program+" was let go with a setting that lets "+why+" into "+globalAccount)
+ 			}
+ 		}

@@ -1,0 +1,14 @@
+# nats-account-kinds-refuse-a-whole-first-setting: a stack without a copy has to take one step after another.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsLetAFirstDeployStart
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -281,7 +281,7 @@
+ 	if !settled(j.asked) {
+ 		not("this update")
+ 	}
+-	if !j.first && slices.ContainsFunc(j.replaced(), func(from setting) bool { return !settled(from) }) {
++	if j.first && !own || slices.ContainsFunc(append(j.replaced(), setting{}), func(s setting) bool { return j.first && !settled(s) }) || slices.ContainsFunc(j.replaced(), func(from setting) bool { return !settled(from) }) {
+ 		not("a copy of " + j.program + " that it replaces")
+ 	}
+ 	var last time.Time

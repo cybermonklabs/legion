@@ -1,0 +1,14 @@
+# nats-account-kinds-take-two-steps-forward: two steps of one order go forward in one update.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsTakeOneStepOfEachOrder
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -277,7 +277,7 @@
+ 	not := func(who string) {
+ 		j.no("%s may not move yet: %s has not %s in the setting of %s. One update takes one step of an order", kind, other, moved, who)
+ 	}
+-	settled := func(s setting) bool { return s.of(other, j.at).settled(own) }
++	settled := func(s setting) bool { return own || s.of(other, j.at).settled(own) }
+ 	if !settled(j.asked) {
+ 		not("this update")
+ 	}

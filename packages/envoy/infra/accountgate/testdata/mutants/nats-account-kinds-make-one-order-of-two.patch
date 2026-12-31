@@ -1,0 +1,15 @@
+# nats-account-kinds-make-one-order-of-two: the stores wait for the sessions.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsTakeOneStepOfEachOrder
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+--- a/packages/envoy/natslayout/kinds_order.go
++++ b/packages/envoy/natslayout/kinds_order.go
+@@ -18,7 +18,7 @@
+ 	case slices.Contains(senderKinds, kind):
+ 		return []string{KindSession}
+ 	case kind == natsgrant.KindTopology:
+-		return []string{natsgrant.KindJSRead}
++		return []string{natsgrant.KindJSRead, KindSession}
+ 	}
+ 	return nil
+ }

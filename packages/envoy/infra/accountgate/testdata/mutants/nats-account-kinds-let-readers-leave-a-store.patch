@@ -1,0 +1,14 @@
+# nats-account-kinds-let-readers-leave-a-store: the readers go back while a store stands in an account of its own.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -236,7 +236,7 @@
+ 	case kind == natsgrant.KindJSRead:
+ 		for _, server := range j.look.Servers {
+ 			for _, account := range server.Stores {
+-				if account != globalAccount {
++				if account == "" {
+ 					j.no("%s does not go back any more: a store stands in the account %s", kind, account)
+ 				}
+ 			}

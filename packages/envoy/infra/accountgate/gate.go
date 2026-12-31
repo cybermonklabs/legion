@@ -6,12 +6,13 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
@@ -31,6 +32,9 @@ const (
 // this deploy gives the hub, or NoAccounts, and FileConfigMap the name of the ConfigMap that holds it.
 // RollPartition is the partition at which the stack's setting
 // holds the roll of the StatefulSet, 0 where it holds none. Stores is nil where no Job makes stores.
+//
+// LoginPrograms are the names (KindsRequest.Program) of each login program that the stack deploys. Where it
+// is empty, Gate leaves natsproof.ApartKey alone.
 type Request struct {
 	Hub
 	Accounts      string
@@ -38,16 +42,19 @@ type Request struct {
 	RollPartition int
 	Job           Job
 	Stores        *StoresJob
+	LoginPrograms []string
 }
 
 // StoresJob is the Job that makes the hub's stores. Hash changes with all that this Job is told to make.
 type StoresJob struct{ Namespace, Name, Hash string }
 
 // Passed is what the last comparison that passed was of: the hub's StatefulSet as it saw it, and
-// Request.Stores, zero where that was nil. It is zero where no comparison has passed.
+// Request.Stores, zero where that was nil. Run is the mark of its natsproof.Run, by which the next deploy
+// knows its proof. UID is empty where no comparison has passed.
 type Passed struct {
 	UID        string
 	Generation int64
+	Run        string
 	Stores     StoresJob
 }
 
@@ -55,7 +62,10 @@ func (p Passed) sees(hub *appsv1.StatefulSet) bool {
 	return p.UID == string(hub.UID) && p.Generation == hub.Generation
 }
 
-var accountsForm = regexp.MustCompile(`^(?:[0-9a-f]{64}|` + NoAccounts + `)$`)
+var (
+	accountsForm = regexp.MustCompile(`^(?:[0-9a-f]{64}|` + NoAccounts + `)$`)
+	imageForm    = regexp.MustCompile(`^[^\s@]+@sha256:[0-9a-f]{64}$`)
+)
 
 // AccountsOf is Request.Accounts for a hub whose file is authConf. A file with a login level alone declares
 // no accounts.
@@ -70,29 +80,38 @@ func AccountsOf(authConf []byte) (string, error) {
 	return natslayout.DeclaredGraphDigestOf(authConf)
 }
 
-// Refusal says what is wrong with r, by the input's name, before anything of the hub is read.
-func (r Request) Refusal() (input, problem string) {
-	if !accountsForm.MatchString(r.Accounts) {
-		return "accounts", "it is the digest that declaredGraphDigest gives of the hub's file, or " + NoAccounts + " for a hub without accounts"
+// Refusal is what is wrong with one input.
+type Refusal struct{ Input, Problem string }
+
+// Refusals are all that is wrong with r, before anything of the hub is read.
+func (r Request) Refusals() (refusals []Refusal) {
+	for _, rule := range []struct {
+		wrong bool
+		Refusal
+	}{
+		{!accountsForm.MatchString(r.Accounts), Refusal{"accounts", "it is the digest that declaredGraphDigest gives of the hub's file, or " + NoAccounts + " for a hub without accounts"}},
+		{r.FileConfigMap == "", Refusal{"fileConfigMapName", "it is the output fileConfigMapName of the hub, and is not empty"}},
+		{r.RollPartition < 0, Refusal{"rollPartition", "it is 0 or more"}},
+		{!imageForm.MatchString(r.Job.Image), Refusal{"compareJob", "its image is pinned by digest, as <name>@sha256:<64 lowercase hex digits>"}},
+		{r.Stores != nil && r.Stores.Hash == "", Refusal{"storesJob", "its hash is empty, and it changes with all that the Job is told to make"}},
+	} {
+		if rule.wrong {
+			refusals = append(refusals, rule.Refusal)
+		}
 	}
-	if r.FileConfigMap == "" {
-		return "fileConfigMapName", "it is the output fileConfigMapName of the hub, and is not empty"
-	}
-	if r.RollPartition < 0 {
-		return "rollPartition", "it is 0 or more"
-	}
-	if r.Stores != nil && r.Stores.Hash == "" {
-		return "storesJob", "its hash is empty, and it changes with all that the Job is told to make"
-	}
-	return "", ""
+	return refusals
 }
 
 type gate struct {
+	cluster
 	request Request
-	client  kubernetes.Interface
 	proofs  proofs
-	clock   clock.Clock
 	say     func(line string)
+	wait    time.Duration
+}
+
+func (g gate) kept(lacks bool) keptProofs {
+	return keptProofs{proofs: g.proofs, cluster: g.cluster, hub: g.request.Hub, ends: g.request.Accounts == NoAccounts, lacks: lacks}
 }
 
 // Gate lets a deploy go on, or fails it. It gives back what the next deploy names as last, and nothing
@@ -102,30 +121,39 @@ type gate struct {
 // r.FileConfigMap: a deploy that did not end can have written it, and Pulumi's record does not show that.
 //
 // It compares, by a Job, where natsproof.LayoutKey is missing or is not r.Accounts, where the StatefulSet
-// is not the one of last, and where the Job that makes stores is not the one of last, shows another hash
-// or has not succeeded. The key is gone before the Job starts, and stands again only after a pass.
+// is not the one of last, where the proof is not the one of last, and where the Job that makes stores is
+// not the one of last, shows another hash or has not succeeded. The key is gone before the Job starts, and
+// stands again only after a pass.
 //
-// Where servers lack the pod template of now, it takes the proofs away. It waits for those that nothing
-// holds, and fails where the StatefulSet does not give them the template, or not within ten minutes. It
-// passes without a comparison where r.RollPartition or an entry of topology.LackingServers holds each of
-// the others, and names them. The Job that makes stores then has to ask for the key itself. Only where a
-// comparison is due does a server lack the template that has no pod and comes back with it, or that has it
-// and would come back without it. Where each server has the template and a comparison is due, it waits as
-// long until the StatefulSet counts no more pods than it declares servers.
+// Where servers lack the pod template of now, it takes the proofs away. It waits for each to which the
+// StatefulSet gives the template, whatever holds the roll, as long as a deploy of the StatefulSet may take
+// (core.NATSDeploymentWait). It fails where the StatefulSet does not give one the template and nothing holds
+// that server, and passes without a comparison where r.RollPartition or an entry of topology.LackingServers
+// holds each such server, and names them. The Job that makes stores then has to ask for the key itself. Only
+// where a comparison is due does a server lack the template that has no pod and comes back with it, or that
+// has it and would come back without it. Where each server has the template and a comparison is due, it waits
+// as long until the StatefulSet counts no more pods than it declares servers.
 //
 // On a hub without accounts it takes the proofs away where they still stand, and compares nothing.
 func Gate(ctx context.Context, kubeconfig string, r Request, last Passed, now clock.Clock, say func(line string)) (Passed, error) {
-	if input, problem := r.Refusal(); input != "" {
-		return Passed{}, fmt.Errorf("%s: %s", input, problem)
+	return letHubGo(ctx, kubeconfig, r, last, now, say, kindsWait)
+}
+
+func letHubGo(ctx context.Context, kubeconfig string, r Request, last Passed, now clock.Clock, say func(line string), wait time.Duration) (Passed, error) {
+	if refusals := r.Refusals(); len(refusals) > 0 {
+		return Passed{}, fmt.Errorf("%s: %s", refusals[0].Input, refusals[0].Problem)
 	}
 	client, err := kubeclient.Open(kubeconfig)
 	if err != nil {
 		return Passed{}, err
 	}
-	g := gate{request: r, client: client, proofs: proofs{client.CoreV1().ConfigMaps(r.Namespace)}, clock: now, say: say}
+	g := gate{cluster: cluster{client, now}, request: r, proofs: proofs{client.CoreV1().ConfigMaps(r.Namespace)}, say: say, wait: wait}
 	passed, err := g.pass(ctx, last)
 	if errors.Is(err, errAnotherFile) {
-		return Passed{}, errors.Join(err, withdraw(ctx, g.proofs))
+		return Passed{}, errors.Join(err, withdraw(ctx, g.kept(true)))
+	}
+	if err == nil && passed.UID != "" {
+		err = g.closeGlobal(ctx)
 	}
 	return passed, err
 }
@@ -141,7 +169,7 @@ func (g gate) pass(ctx context.Context, last Passed) (Passed, error) {
 }
 
 func (g gate) withdrawStanding(ctx context.Context) error {
-	held, err := g.proofs.Get(ctx)
+	held, err := g.kept(false).Get(ctx)
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -151,7 +179,7 @@ func (g gate) withdrawStanding(ctx context.Context) error {
 	if !held.HoldsProof() {
 		return nil
 	}
-	return withdraw(ctx, g.proofs)
+	return withdraw(ctx, g.kept(false))
 }
 
 func (g gate) ask(ctx context.Context, last Passed) (Passed, error) {
@@ -168,12 +196,12 @@ func (g gate) ask(ctx context.Context, last Passed) (Passed, error) {
 		return Passed{}, fmt.Errorf("the ConfigMap %s/%s: %w", g.request.Namespace, natsproof.ProofsConfigMap, err)
 	}
 	why := "a server lacked the pod template of " + g.name()
-	if !slices.ContainsFunc(lacking, func(s server) bool { return !s.onlyIfDue }) {
+	if !slices.ContainsFunc(lacking, func(s server) bool { return !s.onlyIfDue() }) {
 		if why, err = g.due(ctx, held, last, hub); err != nil {
 			return Passed{}, err
 		}
 		if why == "" {
-			return g.passed(hub), nil
+			return g.passed(hub, last.Run), nil
 		}
 	}
 	waits := len(lacking) > 0 || statusGap(hub) != ""
@@ -181,44 +209,48 @@ func (g gate) ask(ctx context.Context, last Passed) (Passed, error) {
 		if !last.sees(hub) && last.UID != "" && held.HoldsProof() {
 			g.say("The proofs of the hub's accounts still stood after " + g.name() + " had changed. Either something outside this deploy changed it, such as a restart by hand, or the hook that takes them away before did not run: a transform of this stack that gives the StatefulSet other options drops the hooks of those that it got.")
 		}
-		if err := withdraw(ctx, g.proofs); err != nil {
+		if err := withdraw(ctx, g.kept(len(lacking) > 0)); err != nil {
 			return Passed{}, err
 		}
 	}
 	if waits {
-		var held bool
-		if hub, held, err = g.rolled(ctx); err != nil || held {
+		var serversHeld bool
+		if hub, serversHeld, err = g.rolled(ctx); err != nil || serversHeld {
 			return Passed{}, err
 		}
 	}
-	now := g.passed(hub)
-	if err := g.prove(ctx, now); err != nil {
+	now, err := g.prove(ctx, hub)
+	if err != nil {
 		return Passed{}, fmt.Errorf("the deploy ends here, before a store opens in a new account or a kind of client changes over. The accounts of the servers were compared because %s: %w", why, err)
 	}
 	g.say("Each server of the hub runs the accounts of its file. They were compared because " + why + ".")
 	return now, nil
 }
 
-func (g gate) prove(ctx context.Context, now Passed) error {
-	version, err := natsproof.Remove(ctx, g.proofs)
-	if err != nil {
+func (g gate) prove(ctx context.Context, hub *appsv1.StatefulSet) (Passed, error) {
+	var run natsproof.Run
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() (err error) {
+		run, err = natsproof.Remove(ctx, g.kept(false))
 		return err
+	}); err != nil {
+		return Passed{}, err
 	}
-	digest, err := g.runJob(ctx)
+	now := g.passed(hub, run.Mark)
+	digest, err := g.compare(ctx)
 	if err != nil {
-		return err
+		return Passed{}, err
 	}
 	if digest != g.request.Accounts {
-		return errors.New("each server runs the accounts of the hub's file, and that file is not the one of this deploy: its digest is not the input accounts")
+		return Passed{}, errors.New("each server runs the accounts of the hub's file, and that file is not the one of this deploy: its digest is not the input accounts")
 	}
 	after, err := g.hub(ctx)
 	if err != nil {
-		return err
+		return Passed{}, err
 	}
 	if !now.sees(after) {
-		return fmt.Errorf("%s changed while its servers were compared", g.name())
+		return Passed{}, fmt.Errorf("%s changed while its servers were compared", g.name())
 	}
-	return natsproof.Write(ctx, g.proofs, version, digest)
+	return now, retry.RetryOnConflict(retry.DefaultRetry, func() error { return natsproof.Write(ctx, g.proofs, run, digest) })
 }
 
 func (g gate) due(ctx context.Context, held natsproof.ConfigMap, last Passed, hub *appsv1.StatefulSet) (why string, err error) {
@@ -229,6 +261,8 @@ func (g gate) due(ctx context.Context, held natsproof.ConfigMap, last Passed, hu
 		return "the proof of them is of another file", nil
 	case !last.sees(hub):
 		return g.name() + " is not the one of the last comparison that passed in a deploy", nil
+	case held.Data[natsproof.LayoutRunKey] != last.Run:
+		return "the proof of them is not from the last comparison that passed in a deploy", nil
 	case g.request.Stores == nil:
 		return "", nil
 	}

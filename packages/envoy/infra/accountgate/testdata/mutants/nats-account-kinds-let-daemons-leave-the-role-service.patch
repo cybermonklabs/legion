@@ -1,0 +1,14 @@
+# nats-account-kinds-let-daemons-leave-the-role-service: the daemons go back while a project uses the role service.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -241,7 +241,7 @@
+ 				}
+ 			}
+ 		}
+-	case kind == natsgrant.KindDaemon && j.roleService:
++	case kind == "" && j.roleService:
+ 		j.no("%s may not go back while a project of the stack uses the role service", kind)
+ 	}
+ }

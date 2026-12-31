@@ -1,0 +1,14 @@
+# nats-account-kinds-forget-a-time-that-a-copy-shows: a time that only a running copy shows does not hold the hub.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsKeepTheHubsProofUntilATimeHasCome
+--- a/packages/envoy/infra/accountgate/kinds_ahead.go
++++ b/packages/envoy/infra/accountgate/kinds_ahead.go
+@@ -28,7 +28,7 @@
+ 	if err != nil {
+ 		return object, err
+ 	}
+-	now, ahead := k.clock.Now(), held.ahead
++	now, ahead := k.clock.Now(), []moment(nil)
+ 	for _, program := range held.logins {
+ 		ahead = appendAhead(ahead, program.last(), now)
+ 	}

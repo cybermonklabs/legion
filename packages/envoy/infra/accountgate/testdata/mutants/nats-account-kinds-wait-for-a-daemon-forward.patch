@@ -1,0 +1,14 @@
+# nats-account-kinds-wait-for-a-daemon-forward: a daemon in $G holds the listeners up.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+--- a/packages/envoy/natslayout/kinds_order.go
++++ b/packages/envoy/natslayout/kinds_order.go
+@@ -16,7 +16,7 @@
+ func KindsBefore(kind string) []string {
+ 	switch {
+ 	case slices.Contains(senderKinds, kind):
+-		return []string{KindSession}
++		return []string{KindSession, natsgrant.KindDaemon}
+ 	case kind == natsgrant.KindTopology:
+ 		return []string{natsgrant.KindJSRead}
+ 	}

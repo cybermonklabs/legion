@@ -486,6 +486,7 @@ _GCPAUTOMATION_DEPS = [
 _GCPAUTOMATION_PARTS = {
     "gcp_gcpautomation_closed_limit_test": "TestFinalHelmConfigMapRefusesUnsafeClosedLimitBeforeAPI",
     "gcp_gcpautomation_cut_off_deploy_test": "TestAccountGateCompareAfterADeployThatWasCutOff",
+    "gcp_gcpautomation_own_listener_test": "TestAccountGateKindsGivesNoAccountsBesideAListenerThatMakesStreams",
 }
 
 # keep

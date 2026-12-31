@@ -556,15 +556,13 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
-	holder := hubfile.SharedConfigMapName(s.name)
 	if auth.Layout != natslayout.StepNone {
 		if s.fileConfigMap, err = hubfile.ConfigMapName(s.name, []byte(s.authConf)); err != nil {
 			return clusteredHubSettings{}, err
 		}
-		holder = s.fileConfigMap
 	}
 	if auth.LoginLevel != nil || auth.Layout != natslayout.StepNone {
-		named, err := natslayout.WithFileEntry(holder, []byte(s.authConf))
+		named, err := natslayout.WithFileEntry(s.fileHolder(), []byte(s.authConf))
 		if err != nil {
 			return clusteredHubSettings{}, err
 		}

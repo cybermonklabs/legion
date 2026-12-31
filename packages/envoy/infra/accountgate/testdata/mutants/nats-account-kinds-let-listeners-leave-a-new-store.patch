@@ -1,0 +1,14 @@
+# nats-account-kinds-let-listeners-leave-a-new-store: a kind goes back while its settings use a store of the new path.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsGiveACopyThatCameBackItsSettingAgain
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -263,7 +263,7 @@
+ 			offers(program + ", as it was last let go,")
+ 		}
+ 	}
+-	if slices.Contains(j.newPath, kind) {
++	if slices.Contains(j.newPath, "") {
+ 		j.no("%s may not go back while its settings use a store or a service of the new path", kind)
+ 	}
+ 	j.countsSessions = true

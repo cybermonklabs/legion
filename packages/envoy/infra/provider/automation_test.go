@@ -272,6 +272,27 @@ func TestCensusGateEnginePreviewsWithoutReadingAndRepeatsUpdate(t *testing.T) {
 	require.Equal(t, before, fixture.Effects())
 }
 
+func storedDropUsers(t *testing.T, stack *auto.Stack, id string) string {
+	t.Helper()
+	var checkpoint struct {
+		Checkpoint struct {
+			Latest struct {
+				Resources []struct {
+					ID     string
+					Inputs map[string]json.RawMessage
+				}
+			}
+		}
+	}
+	require.NoError(t, json.Unmarshal(censusCheckpoint(t, stack), &checkpoint))
+	for _, item := range checkpoint.Checkpoint.Latest.Resources {
+		if item.ID == id {
+			return string(item.Inputs["dropUsers"])
+		}
+	}
+	return "absent"
+}
+
 func TestCensusGateEngineKeepsAnExistingDependentUntilItsGatePasses(t *testing.T) {
 	good := censusLiteralEnvelope(t, censusLiteralReading(nil), nil, "9007199254740993", "2", censusCommit)
 	program := func(output, user string) pulumi.RunFunc {
@@ -286,25 +307,6 @@ func TestCensusGateEngineKeepsAnExistingDependentUntilItsGatePasses(t *testing.T
 		}
 	}
 	stack := censusAutomationStack(t, nil, program(good, "before-user"))
-	dependentUsers := func() string {
-		var checkpoint struct {
-			Checkpoint struct {
-				Latest struct {
-					Resources []struct {
-						ID     string
-						Inputs map[string]json.RawMessage
-					}
-				}
-			}
-		}
-		require.NoError(t, json.Unmarshal(censusCheckpoint(t, &stack), &checkpoint))
-		for _, item := range checkpoint.Checkpoint.Latest.Resources {
-			if item.ID == "existing-dependent" {
-				return string(item.Inputs["dropUsers"])
-			}
-		}
-		return "absent"
-	}
 	for _, update := range []struct{ output, user, refusal, want string }{
 		{good, "before-user", "", `["before-user"]`},
 		{"", "after-user", "censusOutput is required for source=output", `["before-user"]`},
@@ -317,7 +319,7 @@ func TestCensusGateEngineKeepsAnExistingDependentUntilItsGatePasses(t *testing.T
 		} else {
 			require.ErrorContains(t, err, update.refusal)
 		}
-		require.Equal(t, update.want, dependentUsers(), "the dependent's input after an update whose gate was refused with %q", update.refusal)
+		require.Equal(t, update.want, storedDropUsers(t, &stack, "existing-dependent"), "the dependent's input after an update whose gate was refused with %q", update.refusal)
 	}
 }
 

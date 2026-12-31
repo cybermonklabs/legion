@@ -48,17 +48,27 @@ func (p proofs) Update(ctx context.Context, object natsproof.ConfigMap) (natspro
 	return natsproof.ConfigMap{Version: held.ResourceVersion, Data: held.Data}, nil
 }
 
-// Withdraw takes the proofs of namespace's hub away, as natsproof.Withdraw does, before the hub's
-// StatefulSet is written. Where there is no ConfigMap natsproof.ProofsConfigMap, no proof stands. It ends
-// within a minute, also where the cluster does not answer.
-func Withdraw(ctx context.Context, kubeconfig, namespace string, now clock.Clock) error {
+// Withdraw takes the proofs of a hub away, as natsproof.Withdraw does, before its StatefulSet is written.
+// accounts is Request.Accounts of the file that this write gives it. Where there is no ConfigMap
+// natsproof.ProofsConfigMap, no proof stands. It ends within a minute, also where the cluster does not
+// answer.
+//
+// It refuses, and takes nothing away, while a kind of client changes over at a time that lies ahead, in a
+// running copy of a login program at the last TimesLook or in what one was last let go with, and the proof
+// of the file that the hub still has stands. Beside such a time for either way it refuses a file without
+// accounts, whether a proof stands or not.
+func Withdraw(ctx context.Context, kubeconfig, namespace, statefulSet, accounts string, now clock.Clock) error {
 	client, err := kubeclient.Open(kubeconfig)
 	if err != nil {
 		return err
 	}
 	bounded, cancel := now.WithTimeoutCause(ctx, withdrawBound, errWithdrawBound)
 	defer cancel()
-	if err = withdraw(bounded, proofs{client.CoreV1().ConfigMaps(namespace)}); err == nil {
+	kept := keptProofs{
+		proofs: proofs{client.CoreV1().ConfigMaps(namespace)}, cluster: cluster{client, now},
+		hub: Hub{Namespace: namespace, StatefulSet: statefulSet}, ends: accounts == NoAccounts,
+	}
+	if err = withdraw(bounded, kept); err == nil {
 		return nil
 	}
 	if cause := context.Cause(bounded); cause != nil {
@@ -67,7 +77,7 @@ func Withdraw(ctx context.Context, kubeconfig, namespace string, now clock.Clock
 	return fmt.Errorf("take the proofs of the hub's accounts out of the ConfigMap %s/%s, for which the account of this deploy needs get and update on it: %w", namespace, natsproof.ProofsConfigMap, err)
 }
 
-func withdraw(ctx context.Context, held proofs) error {
+func withdraw(ctx context.Context, held natsproof.Proofs) error {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error { return natsproof.Withdraw(ctx, held) })
 	if apierrors.IsNotFound(err) {
 		return nil

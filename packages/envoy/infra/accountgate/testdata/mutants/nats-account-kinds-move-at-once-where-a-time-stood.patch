@@ -1,0 +1,14 @@
+# nats-account-kinds-move-at-once-where-a-time-stood: a kind whose word had a time moves at once with no question.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsMoveATimeOrTakeItBack
+--- a/packages/envoy/infra/accountgate/kinds_look.go
++++ b/packages/envoy/infra/accountgate/kinds_look.go
+@@ -167,6 +167,8 @@
+ 		return unchanged
+ 	case moves && next.timed():
+ 		return gone
++	case moves && s.timed():
++		return stays
+ 	case moves || next.timed() && !s.timed():
+ 		if s.own {
+ 			return back

@@ -1,0 +1,17 @@
+# nats-kinds-name-unreadable-taken-for-none: a list that cannot be read passes for a copy without kinds.
+# package: ./natslayout/
+# must fail: TestAListOfKindsThatCannotBeReadIsAnError/an_unknown_kind
+# must fail: TestAListOfKindsThatCannotBeReadIsAnError/a_moment_in_another_form
+# must fail: TestAListOfKindsThatCannotBeReadIsAnError/a_kind_twice
+# must fail: TestAListOfKindsThatCannotBeReadIsAnError/another_separator
+--- a/packages/envoy/natslayout/login_name.go
++++ b/packages/envoy/natslayout/login_name.go
+@@ -42,7 +42,7 @@
+ 		return Kinds{}, true, fmt.Errorf("natslayout: the connection's name shows %s%s, a list with an empty word", kindsPrefix, list)
+ 	}
+ 	if kinds, err = ParseKinds(strings.Join(words, " ")); err != nil {
+-		return Kinds{}, true, fmt.Errorf("natslayout: the connection's name shows %s%s: %w", kindsPrefix, list, err)
++		return Kinds{}, true, nil
+ 	}
+ 	return kinds, true, nil
+ }

@@ -1,0 +1,15 @@
+# nats-account-kinds-give-the-later-time-beside-a-near-one: a program gets the later of two times while the earlier one is near.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsKeepATimeOutOfAChange
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -365,9 +365,6 @@
+ 		if at.own != next.own || !at.timed() {
+ 			continue
+ 		}
+-		if at.until.Before(next.until) {
+-			return false
+-		}
+ 		shown = shown || at.until.Equal(next.until)
+ 	}
+ 	return shown

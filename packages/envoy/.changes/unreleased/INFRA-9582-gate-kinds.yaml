@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  A deploy moves a kind of client to an account of its own, or back to the global account `$G`, only once the hub is ready for it.
+  The new resource `envoy-infra:index:AccountKindsGate` stands before the Deployment of each login service.
+  It fails the update, before a copy has the new `BROKER_NATS_OWN_ACCOUNT_KINDS`, where the update takes more than one step of an order, where a kind that has to move first is not through at each server and each login program, or where a server does not answer.
+  The error names each reason.
+  `envoy-infra:index:AccountKindsShown`, after that Deployment, writes down that each copy shows the setting.
+  `envoy-infra:index:AccountTimesLook`, before the hub, writes down the times at which a kind is still to move.
+  `AccountGate` takes the new input `loginPrograms`, and then writes the key `apart` into `envoy-deny-proofs` once nobody but the administrator, the backup and the login service is left in `$G`.
+  Until then each update of the hub passes and says what is missing.
+
+  **While a kind is to move at a time that lies ahead, an update of the hub that would restart its servers fails before it changes one.**
+  Wait until the time has come, or take it out of the setting first.
+
+  The looks at the hub run the new command `envoy-infra accounts-clients` in a Job.
+  It reads the servers' monitoring ports, signs in nowhere, and prints kinds, accounts and counts, and no client.
+  `docs/nats-hub.md`, "How a kind of client changes its account", has the inputs, the rights and the order of the resources.
+
+  In Go, `accountgate.Withdraw` takes the StatefulSet's name and the digest of the accounts that the deploy gives the hub too, `natsproof.Run` holds the mark of a run alone, and `natscallout.Settings` takes the first words of the login service's connection name.
+time: 2026-12-31T23:30:00Z
+custom:
+  Issue: INFRA-9582

@@ -1,0 +1,14 @@
+# nats-account-kinds-close-beside-an-unnamed-program: $G counts as closed beside a login program that the hub does not know.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWriteTheLastKeyInALaterUpdateOfTheHub
+--- a/packages/envoy/infra/accountgate/kinds_apart.go
++++ b/packages/envoy/infra/accountgate/kinds_apart.go
+@@ -120,8 +120,6 @@
+ 		}
+ 		switch {
+ 		case !c.runs():
+-		case !slices.Contains(programs, c.Program):
+-			missing = append(missing, "a copy of "+c.Program+" runs, which loginPrograms does not name")
+ 		case c.Unreadable:
+ 			missing = append(missing, "a copy of "+c.Program+" shows a setting that this release cannot read")
+ 		default:

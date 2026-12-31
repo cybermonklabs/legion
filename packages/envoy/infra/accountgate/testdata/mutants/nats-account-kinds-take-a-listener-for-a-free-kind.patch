@@ -1,0 +1,25 @@
+# nats-account-kinds-take-a-listener-for-a-free-kind: the edge listener changes over before the sessions.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsGiveACopyThatCameBackItsSettingAgain
+--- a/packages/envoy/natslayout/kinds_order.go
++++ b/packages/envoy/natslayout/kinds_order.go
+@@ -15,7 +15,7 @@
+ // Dispatch, and the readers before the provisioning job. Every other kind has none.
+ func KindsBefore(kind string) []string {
+ 	switch {
+-	case slices.Contains(senderKinds, kind):
++	case slices.Contains(senderKinds, kind) && kind != natsgrant.KindEdgeListener:
+ 		return []string{KindSession}
+ 	case kind == natsgrant.KindTopology:
+ 		return []string{natsgrant.KindJSRead}
+@@ -36,7 +36,9 @@
+ 
+ // NativeNeeds reports whether a session on the native path needs kind in its own account: the sessions,
+ // each kind of listener and Dispatch.
+-func NativeNeeds(kind string) bool { return slices.Contains(nativeKinds, kind) }
++func NativeNeeds(kind string) bool {
++	return slices.Contains(nativeKinds, kind) && kind != natsgrant.KindEdgeListener
++}
+ 
+ // LastPlaced is the last moment from started to ended at which a program with the setting k gave a login
+ // of kind an account of its own, where own is true, or else the global one. ever is false where it gave

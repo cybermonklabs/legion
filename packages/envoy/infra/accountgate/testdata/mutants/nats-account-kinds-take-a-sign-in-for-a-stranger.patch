@@ -1,0 +1,14 @@
+# nats-account-kinds-take-a-sign-in-for-a-stranger: a client that signs in just then counts as one that nobody knows.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsReadAClientThatStillSignsInAgain
+--- a/packages/envoy/infra/accountgate/kinds_command.go
++++ b/packages/envoy/infra/accountgate/kinds_command.go
+@@ -193,7 +193,7 @@
+ 		return r.failed == silentTries
+ 	}
+ 	return !slices.ContainsFunc(r.open(), func(c natscensus.ServerClient) bool {
+-		return users.kindOf(c) == ClientUnknown && c.Account == globalAccount && r.last.Now.Sub(c.Started) < signInBound
++		return users.kindOf(c) == ClientUnknown && c.Account == globalAccount && r.last.Now.Sub(c.Started) < 0
+ 	})
+ }
+ 

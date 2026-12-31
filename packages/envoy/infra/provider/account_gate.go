@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/infra/accountgate"
 )
 
-// AccountGateJob is where and as whom the comparison runs.
+// AccountGateJob is where and as whom a comparison or a look runs.
 type AccountGateJob struct {
 	Namespace          string            `pulumi:"namespace"`
 	ServiceAccountName string            `pulumi:"serviceAccountName"`
@@ -21,6 +21,10 @@ type AccountGateJob struct {
 // Annotate describes the type in the schema.
 func (*AccountGateJob) Annotate(annotation infer.Annotator) {
 	annotation.SetToken("index", "AccountGateJob")
+}
+
+func (j AccountGateJob) job() accountgate.Job {
+	return accountgate.Job{Namespace: j.Namespace, ServiceAccount: j.ServiceAccountName, Image: j.Image, PodLabels: j.PodLabels}
 }
 
 // AccountGateStoresJob is the Job that makes the hub's stores.
@@ -46,13 +50,15 @@ type AccountGateInputs struct {
 	RollPartition     int                   `pulumi:"rollPartition,optional"`
 	CompareJob        AccountGateJob        `pulumi:"compareJob"`
 	StoresJob         *AccountGateStoresJob `pulumi:"storesJob,optional"`
+	LoginPrograms     []string              `pulumi:"loginPrograms,optional"`
 }
 
-// AccountGateState is the inputs of the last update that passed, and the hub's StatefulSet as its comparison saw it.
+// AccountGateState is the inputs of the last update that passed, the hub's StatefulSet as its comparison saw it, and the mark of that comparison's proof.
 type AccountGateState struct {
 	AccountGateInputs
 	PassedUID        string `pulumi:"passedUid,optional"`
 	PassedGeneration int    `pulumi:"passedGeneration,optional"`
+	PassedRun        string `pulumi:"passedRun,optional"`
 }
 
 // AccountGate fails an update in which a server of the hub does not run the accounts of the hub's file.
@@ -66,14 +72,20 @@ func (*AccountGate) Annotate(annotation infer.Annotator) {
 
 // Check refuses an input that no hub can have.
 func (*AccountGate) Check(ctx context.Context, request infer.CheckRequest) (infer.CheckResponse[AccountGateInputs], error) {
-	inputs, failures, err := infer.DefaultCheck[AccountGateInputs](ctx, request.NewInputs)
+	return checked(ctx, request, func(inputs AccountGateInputs) []accountgate.Refusal { return requestOf(inputs).Refusals() })
+}
+
+func checked[I any](ctx context.Context, request infer.CheckRequest, refusals func(inputs I) []accountgate.Refusal) (infer.CheckResponse[I], error) {
+	inputs, failures, err := infer.DefaultCheck[I](ctx, request.NewInputs)
 	if err != nil || len(failures) != 0 {
-		return infer.CheckResponse[AccountGateInputs]{Inputs: inputs, Failures: failures}, err
+		return infer.CheckResponse[I]{Inputs: inputs, Failures: failures}, err
 	}
-	if input, problem := requestOf(inputs).Refusal(); input != "" && !request.NewInputs.Get(input).HasComputed() {
-		failures = append(failures, p.CheckFailure{Property: input, Reason: problem})
+	for _, refusal := range refusals(inputs) {
+		if !request.NewInputs.Get(refusal.Input).HasComputed() {
+			failures = append(failures, p.CheckFailure{Property: refusal.Input, Reason: refusal.Problem})
+		}
 	}
-	return infer.CheckResponse[AccountGateInputs]{Inputs: inputs, Failures: failures}, nil
+	return infer.CheckResponse[I]{Inputs: inputs, Failures: failures}, nil
 }
 
 // Diff makes each update ask.
@@ -94,11 +106,10 @@ func (*AccountGate) Update(ctx context.Context, request infer.UpdateRequest[Acco
 }
 
 func requestOf(inputs AccountGateInputs) accountgate.Request {
-	job := inputs.CompareJob
 	request := accountgate.Request{
 		Hub:      accountgate.Hub{Namespace: inputs.Namespace, StatefulSet: inputs.StatefulSetName, Service: inputs.ServiceName},
 		Accounts: inputs.Accounts, FileConfigMap: inputs.FileConfigMapName, RollPartition: inputs.RollPartition,
-		Job: accountgate.Job{Namespace: job.Namespace, ServiceAccount: job.ServiceAccountName, Image: job.Image, PodLabels: job.PodLabels},
+		Job: inputs.CompareJob.job(), LoginPrograms: inputs.LoginPrograms,
 	}
 	if stores := inputs.StoresJob; stores != nil {
 		request.Stores = &accountgate.StoresJob{Namespace: stores.Namespace, Name: stores.Name, Hash: stores.Hash}
@@ -107,11 +118,11 @@ func requestOf(inputs AccountGateInputs) accountgate.Request {
 }
 
 func askAccountGate(ctx context.Context, inputs AccountGateInputs, last AccountGateState, preview bool) (AccountGateState, error) {
-	state := AccountGateState{AccountGateInputs: inputs, PassedUID: last.PassedUID, PassedGeneration: last.PassedGeneration}
+	state := AccountGateState{AccountGateInputs: inputs, PassedUID: last.PassedUID, PassedGeneration: last.PassedGeneration, PassedRun: last.PassedRun}
 	if preview {
 		return state, nil
 	}
-	before := accountgate.Passed{UID: last.PassedUID, Generation: int64(last.PassedGeneration)}
+	before := accountgate.Passed{UID: last.PassedUID, Generation: int64(last.PassedGeneration), Run: last.PassedRun}
 	if stores := requestOf(last.AccountGateInputs).Stores; stores != nil {
 		before.Stores = *stores
 	}
@@ -119,6 +130,6 @@ func askAccountGate(ctx context.Context, inputs AccountGateInputs, last AccountG
 	if err != nil {
 		return AccountGateState{}, err
 	}
-	state.PassedUID, state.PassedGeneration = passed.UID, int(passed.Generation)
+	state.PassedUID, state.PassedGeneration, state.PassedRun = passed.UID, int(passed.Generation), passed.Run
 	return state, nil
 }

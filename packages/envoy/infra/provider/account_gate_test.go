@@ -37,13 +37,17 @@ func accountGateStores(hash property.Value) property.Value {
 }
 
 func accountGateInputs(kubeconfig, accounts, file string) property.Map {
+	labels := map[string]property.Value{}
+	for name, value := range accountgatetest.JobPodLabels {
+		labels[name] = property.New(value)
+	}
 	return property.NewMap(map[string]property.Value{
 		"kubeconfig": property.New(kubeconfig).WithSecret(true), "namespace": property.New(accountgatetest.Namespace),
 		"statefulSetName": property.New(accountgatetest.StatefulSet), "serviceName": property.New(accountgatetest.Service),
 		"accounts": property.New(accounts), "fileConfigMapName": property.New(file), "rollPartition": property.New(0.0),
 		"compareJob": object(map[string]property.Value{
 			"namespace": property.New(accountgatetest.JobNamespace), "serviceAccountName": property.New(accountgatetest.JobAccount),
-			"image": property.New(accountgatetest.Image), "podLabels": object(map[string]property.Value{"example": property.New("label")}),
+			"image": property.New(accountgatetest.Image), "podLabels": object(labels),
 		}),
 	})
 }
@@ -118,6 +122,18 @@ func TestAccountGateCompareAsksInAnUpdateAndNeverInAPreview(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, row.jobs, hub.Jobs(), row.hash)
 	}
+
+	inputs = inputs.Set("storesJob", accountGateStores(property.New("second")))
+	_, err = update(later, false)
+	require.NoError(t, err)
+	inputs = inputs.Set("storesJob", accountGateStores(property.New("first")))
+	hub.Jobs()
+	later, err = update(later, false)
+	require.NoError(t, err)
+	require.Equal(t, 1, hub.Jobs(), "the state of an update that was killed is not saved")
+	_, err = update(later, false)
+	require.NoError(t, err)
+	require.Zero(t, hub.Jobs())
 }
 
 // A preview in which the hub's file or the hash of the stores' Job is not known yet passes the check, and an input of another form does

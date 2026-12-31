@@ -1,0 +1,14 @@
+# nats-account-kinds-keep-the-last-key-beside-a-step-back: the key apart stands while a kind goes back into $G.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWriteTheLastKeyInALaterUpdateOfTheHub
+--- a/packages/envoy/infra/accountgate/kinds_gate.go
++++ b/packages/envoy/infra/accountgate/kinds_gate.go
+@@ -177,7 +177,7 @@
+ 			}
+ 			next.rollout = r.Rollout
+ 			held.logins[r.Program] = next
+-			closes = closes && asked.closes(look.now())
++			closes = closes && next.last().same(asked)
+ 		}
+ 		if !closes {
+ 			data = natsproof.WithoutApart(data)

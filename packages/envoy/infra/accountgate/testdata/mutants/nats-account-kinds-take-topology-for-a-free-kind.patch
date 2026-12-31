@@ -1,0 +1,14 @@
+# nats-account-kinds-take-topology-for-a-free-kind: the job that makes the stores changes over before its readers.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsTakeOneStepOfEachOrder
+--- a/packages/envoy/natslayout/kinds_order.go
++++ b/packages/envoy/natslayout/kinds_order.go
+@@ -17,8 +17,6 @@
+ 	switch {
+ 	case slices.Contains(senderKinds, kind):
+ 		return []string{KindSession}
+-	case kind == natsgrant.KindTopology:
+-		return []string{natsgrant.KindJSRead}
+ 	}
+ 	return nil
+ }

@@ -1,0 +1,14 @@
+# nats-account-kinds-take-a-proof-that-is-gone: a step passes though the hub lost its key layout during the look.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsLetOneOfTwoDeploysAtOneTimePass
+--- a/packages/envoy/infra/accountgate/kinds_gate.go
++++ b/packages/envoy/infra/accountgate/kinds_gate.go
+@@ -157,7 +157,7 @@
+ 		held = held.noting(look, g.wait)
+ 		q := question{
+ 			program: r.Program, asked: asked, rollout: r.Rollout, newPath: r.NewPathKinds, roleService: r.UsesRoleService,
+-			fits:       before.Data[natsproof.LayoutKey] == hub.accounts && data[natsproof.LayoutKey] == hub.accounts,
++			fits:       before.Data[natsproof.LayoutKey] == hub.accounts,
+ 			fileShared: hub.users.count(ClientShared), look: look, records: held, wait: g.wait,
+ 		}
+ 		given := q.answer()

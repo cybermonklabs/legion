@@ -1,0 +1,14 @@
+# nats-account-kinds-let-a-time-come-before-the-logins-end: a time comes while a login from before can last.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsKeepATimeOutOfAChange
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -341,7 +341,7 @@
+ 	}
+ 	if next.timed() {
+ 		later := before.own == next.own && before.timed() && before.until.Before(next.until)
+-		if room := j.now.Add(j.rollout + loginLasts); !later && next.until.Before(room) && !j.earliest(kind, next) {
++		if room := j.now.Add(j.rollout); !later && next.until.Before(room) && !j.earliest(kind, next) {
+ 			j.no("the time of %s is too near: a login from before could outlast it. It would pass with a time from %s on", kind, clockText(room))
+ 		}
+ 	}

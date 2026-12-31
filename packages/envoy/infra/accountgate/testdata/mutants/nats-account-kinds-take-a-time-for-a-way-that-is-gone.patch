@@ -1,0 +1,23 @@
+# nats-account-kinds-take-a-time-for-a-way-that-is-gone: a kind that has changed over takes a time for the way there.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsMoveATimeOrTakeItBack
+# must fail: TestAccountGateKindsKeepATimeOutOfAChange
+# must fail: TestAccountGateKindsGiveACopyThatCameBackItsSettingAgain
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -169,7 +169,6 @@
+ 			j.no("%s is to move at a time, and the stack does not say how long a rollout of %s can take: set rolloutSeconds", kind, j.program)
+ 		}
+ 		if slices.ContainsFunc(j.look.running(), func(c loginCopy) bool { return !c.Unreadable && c.setting.of(kind, j.at).own != next.own }) {
+-			j.wrongWay(kind, next)
+ 			return
+ 		}
+ 	}
+@@ -189,7 +188,6 @@
+ 		}
+ 		j.answers()
+ 	case gone:
+-		j.wrongWay(kind, next)
+ 	}
+ }
+ 

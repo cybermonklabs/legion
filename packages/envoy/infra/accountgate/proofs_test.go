@@ -29,7 +29,7 @@ func TestAccountGateCompareWithdrawsBothProofsOfAHub(t *testing.T) {
 	t.Parallel()
 	kube := accountgatetest.NewKube(t)
 	withdraw := func() error {
-		return accountgate.Withdraw(testwait.Context(t), kube.Kubeconfig, accountgatetest.Namespace, clock.Real())
+		return accountgate.Withdraw(testwait.Context(t), kube.Kubeconfig, accountgatetest.Namespace, accountgatetest.StatefulSet, exampleAccounts, clock.Real())
 	}
 	standing := map[string]string{natsproof.LayoutKey: "example", natsproof.ApartKey: "example", "other": "kept"}
 	kube.SetProofs(accountgatetest.Namespace, standing)
@@ -55,7 +55,7 @@ func TestAccountGateCompareWithdrawalOutlastsAnotherWriter(t *testing.T) {
 	kube := accountgatetest.NewKube(t)
 	kube.SetProofs(accountgatetest.Namespace, map[string]string{natsproof.LayoutKey: "example", natsproof.ApartKey: "example", "other": "kept"})
 	kube.RaceProofs(2)
-	require.NoError(t, accountgate.Withdraw(testwait.Context(t), kube.Kubeconfig, accountgatetest.Namespace, clock.Real()))
+	require.NoError(t, accountgate.Withdraw(testwait.Context(t), kube.Kubeconfig, accountgatetest.Namespace, accountgatetest.StatefulSet, exampleAccounts, clock.Real()))
 	require.Equal(t, map[string]string{"other": "kept"}, kube.Proofs(accountgatetest.Namespace))
 }
 
@@ -72,7 +72,7 @@ func TestAccountGateCompareWithdrawalEndsWhereTheClusterDoesNotAnswer(t *testing
 	now := clocktest.Held()
 	ended := make(chan error, 1)
 	go func() {
-		ended <- accountgate.Withdraw(testwait.Context(t), kubeconfig, accountgatetest.Namespace, now)
+		ended <- accountgate.Withdraw(testwait.Context(t), kubeconfig, accountgatetest.Namespace, accountgatetest.StatefulSet, exampleAccounts, now)
 	}()
 	<-asked
 	now.Advance(time.Minute)
@@ -85,7 +85,7 @@ func (s *stack) compareAsJob(extra ...string) (code int, stdout, stderr string) 
 	s.t.Helper()
 	args := append([]string{"--namespace", accountgatetest.Namespace, "--statefulset", accountgatetest.StatefulSet, "--service", accountgatetest.Service}, extra...)
 	var out, diagnostic bytes.Buffer
-	code = accountgate.Command(testwait.Context(s.t), args, &out, &diagnostic, s.OpenAsJob)
+	code = s.Command(testwait.Context(s.t), args, &out, &diagnostic)
 	accountgatetest.RequireNoPrivate(s.t, out.String()+diagnostic.String())
 	return code, out.String(), diagnostic.String()
 }
@@ -113,7 +113,8 @@ func TestAccountGateCompareCommandReadsTheServersAndSignsInNowhere(t *testing.T)
 	require.Contains(t, stderr, accountgatetest.Members[1])
 	require.Contains(t, stderr, "EXAMPLE_NEW")
 
-	code, _, stderr = s.compareAsJob("--monitor-port", "1", "--timeout", shortLimit.String())
+	s.Readings = 1
+	code, _, stderr = s.compareAsJob("--monitor-port", "1")
 	require.Equal(t, 1, code)
 	require.Contains(t, stderr, "did not answer")
 	require.Equal(t, before, s.Connections(), "the connections that the servers have taken")

@@ -1,0 +1,14 @@
+# nats-account-gate-starts-the-listener-without-asking: the listener does not wait for the answer, so it can start in a deploy that the hub refuses.
+# package: ./infra/gcp/
+# must fail: TestAccountGateKindsAsksForTheListenerBeforeItTakesTheProofsAway
+--- a/packages/envoy/infra/gcp/clusteredhub_proofs.go
++++ b/packages/envoy/infra/gcp/clusteredhub_proofs.go
+@@ -76,7 +76,7 @@
+ 
+ func (h hubHooks) beforeTheListener() pulumi.ResourceOption {
+ 	hooks := &pulumi.ResourceHookBinding{}
+-	if h.listener != nil {
++	if false {
+ 		hooks.BeforeCreate = []*pulumi.ResourceHook{h.listener}
+ 		hooks.BeforeUpdate = []*pulumi.ResourceHook{h.listener}
+ 	}

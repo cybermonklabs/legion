@@ -1,0 +1,14 @@
+# nats-account-kinds-count-the-rollout-of-one-program: the rollouts of the other programs that show the time do not count.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsKeepATimeOutOfAChange
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -377,7 +377,7 @@
+ 	lengths := map[string]time.Duration{j.program: j.rollout}
+ 	shows := func(program string, s setting) {
+ 		at := s.of(kind, j.at)
+-		if program != j.program && at.own == before.own && at.until.Equal(before.until) {
++		if program == "" && at.own == before.own && at.until.Equal(before.until) {
+ 			lengths[program] = j.records.logins[program].rollout
+ 		}
+ 	}

@@ -1,0 +1,14 @@
+# nats-account-kinds-keep-the-last-key-before-a-way-back: the key apart stands until a time for the way back has come.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWriteTheLastKeyInALaterUpdateOfTheHub
+--- a/packages/envoy/infra/accountgate/kinds_apart.go
++++ b/packages/envoy/infra/accountgate/kinds_apart.go
+@@ -152,7 +152,7 @@
+ func (s setting) lets(now time.Time) string {
+ 	var kinds []string
+ 	for _, kind := range natslayout.ChangingKinds() {
+-		if !s.of(kind, now).settled(true) {
++		if !s.of(kind, now).own {
+ 			kinds = append(kinds, kind)
+ 		}
+ 	}

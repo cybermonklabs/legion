@@ -1,0 +1,14 @@
+# nats-account-kinds-go-back-while-native-is-offered: a kind goes back in the update that still offers native.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsGiveACopyThatCameBackItsSettingAgain
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -250,7 +250,7 @@
+ 	offers := func(who string) {
+ 		j.no("%s may not go back while %s offers native. Take the offer away first, in an update of its own", kind, who)
+ 	}
+-	if j.asked.native {
++	if j.asked.native && j.first {
+ 		offers("this update of " + j.program)
+ 	}
+ 	for _, c := range j.look.running() {
