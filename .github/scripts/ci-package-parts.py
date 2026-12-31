@@ -39,11 +39,13 @@ def plan(packages):
     dispatch = PROGRAMS + '/dispatch' in packages
     if dispatch and touches(API):
         packages = packages | {API}
+    plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
     if WEB in packages and not touches(ENVOY):
+        if plugins and {'', 'scripts', CLIENT} <= packages:
+            return ['layout', 'web', 'plugins', 'other']
         if any(not inside(package, WEB) for package in packages):
             return ['layout', 'web', 'other']
         return ['layout', 'other']
-    plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
     mixed_scripts = 'scripts' in packages and (dispatch or (plugins and {'packages/daemon', ENVOY} <= packages))
     infra_subpackage = any(package.startswith(INFRA + '/') for package in packages)
     mixed_listener = PROGRAMS + '/listener' in packages and (
@@ -70,6 +72,9 @@ def plan(packages):
             return ['programs', 'other']
         if plugins and {'', 'scripts', CLIENT, BUS} <= packages:
             return ['plugins', 'other']
+        if (CLIENT not in packages and not touches(INFRA) and
+                {'packages/daemon', 'packages/daemon/internal/daemon', ENVOY} <= packages):
+            return ['vets', 'other']
         if {'', 'packages/daemon/internal/daemon', INFRA + '/gcp'} <= packages:
             return ['tools', 'other']
         if {CLIENT, API, 'packages/pi-legion'} <= packages:
@@ -121,6 +126,8 @@ def assign(label, parts, *, separate_listener, listener_on_tools, share_tools):
                                                '//packages/dispatch:e2e_multiprocess_dashboard_')):
         return 'layout'
     if 'vets' in parts and label.startswith('//packages/envoy:go_vet_'):
+        return 'vets'
+    if parts == ['vets', 'other'] and label.startswith('//packages/daemon:go_vet_'):
         return 'vets'
     if 'events' in parts and (inside(package, BUS) or inside(package, TELEMETRY)):
         return 'events'

@@ -281,6 +281,11 @@ if [ -n "${DISPATCH_TEST_DELIVERY_SHORT_HOLDS:-}" ]; then
   delivery_reconcile_env+=(DISPATCH_TEST_DELIVERY_SHORT_HOLDS="$DISPATCH_TEST_DELIVERY_SHORT_HOLDS")
 fi
 
+block_index_wake_env=()
+if [ -n "${DISPATCH_TEST_BLOCK_INDEX_WAKE:-}" ]; then
+  block_index_wake_env=(DISPATCH_TEST_BLOCK_INDEX_WAKE="$DISPATCH_TEST_BLOCK_INDEX_WAKE")
+fi
+
 process_heartbeat_env=()
 if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
   process_heartbeat_env=(DISPATCH_TEST_PROCESS_HEARTBEAT="$DISPATCH_TEST_PROCESS_HEARTBEAT")
@@ -453,6 +458,7 @@ exec "${listen[@]}" env \
   "${nats_env[@]}" \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
+  "${block_index_wake_env[@]}" \
   "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
