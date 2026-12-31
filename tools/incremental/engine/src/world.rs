@@ -3447,9 +3447,17 @@ pub fn check(path: &Path, digest: &str) -> io::Result<Option<(Stamp, u64)>> {
 /// system sees every writer in a lease ([`has_true_leases`]). False where it gives none: somebody has the file open for
 /// writing or mapped so, it is somebody else's, or it has no leases.
 fn lease(file: &File, there: &Metadata) -> bool {
+    there.mode() & 0o222 == 0 && lease_own(file)
+}
+
+/// Takes a lease for reading of this open file as [`lease`] does, whatever its mode: for a file of the store's own, which only
+/// the store writes, so a writer who waits for it is nobody's work. False where the file system gives no true lease
+/// ([`has_true_leases`]), or somebody has the file open for writing or mapped so: the store itself too, as the lease is no
+/// lease then.
+pub(crate) fn lease_own(file: &File) -> bool {
     // Which signal says that somebody waits for the lease (`fcntl(2)`); `libc` has no name for it.
     const F_SETSIG: libc::c_int = 10;
-    if there.mode() & 0o222 != 0 || !has_true_leases(file) {
+    if !has_true_leases(file) {
         return false;
     }
     let fd = file.as_raw_fd();
@@ -3481,7 +3489,7 @@ fn has_true_leases(file: &File) -> bool {
 }
 
 /// Whether the lease of [`lease`] still holds: nobody waits to open the file for writing or to cut it.
-fn is_still_leased(file: &File) -> bool {
+pub(crate) fn is_still_leased(file: &File) -> bool {
     unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLEASE) == libc::c_int::from(libc::F_RDLCK) }
 }
 

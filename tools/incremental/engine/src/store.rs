@@ -1291,17 +1291,24 @@ impl Store {
         let placed = self.object(&digest);
         // The store wrote it itself, under a name that nobody else has. The look right before the rename, the clock, the
         // rename, the clock, the look after: where only its time of a change moved, and within the two clocks, it still has
-        // the bytes that were written ([`world::is_named_between`]). Else the first use reads it.
+        // the bytes that were written ([`world::is_named_between`]). Else the first use reads it. Once renamed, the object has
+        // a name that anybody can find, and who writes it then and puts its times back moves no more than the rename does:
+        // so the store holds a lease for reading of it from before the first look to after the last, and the looks count only
+        // where nobody waited to open it for writing in between ([`world::lease_own`]). Without a lease the first use reads it.
+        let held = fs::File::open(&scratch).ok().filter(world::lease_own);
         let before = fs::metadata(&scratch).ok().map(|there| world::Stamp::of(&there));
         let from = SystemTime::now();
         fs::rename(&scratch, &placed)?;
         let to = SystemTime::now();
-        if let Some(before) = before
+        if let Some(held) = &held
+            && let Some(before) = before
             && let Ok(there) = fs::metadata(&placed)
             && world::is_named_between(&before, &world::Stamp::of(&there), from, to)
+            && world::is_still_leased(held)
         {
             self.checked.borrow_mut().insert(digest.clone(), (world::Stamp::of(&there), there.nlink()));
         }
+        drop(held);
         Ok(digest)
     }
 
