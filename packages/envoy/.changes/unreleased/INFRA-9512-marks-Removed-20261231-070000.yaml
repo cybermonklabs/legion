@@ -6,7 +6,7 @@ body: |-
   - The command `envoy-infra fanout`, with `marks end` and `marks complete`.
   - The Go packages `marks`, `marks/markstore` and `marks/markowner`. In `topology`: `SessionMarks`,
     `OwnerReaders` and `WithMarkOwners`. In `listenerwire/native`: the mark, its answers, its keys and
-    `MarksBucket`.
+    `MarksBucket`. In `listenerwire`: `CheckOwnerEndKey`.
   - The row of the store `envoy_session_marks` in the account layout. Every other store keeps its place and
     its rights.
   - What `envoy-admin session give-again` said of a `suspended` session.

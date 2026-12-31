@@ -1,8 +1,8 @@
 {
-  "description": "Raw header blocks of stored mark sources, as a stream message get's hdrs answers them, fed as they stand to listenerwire.CheckStoredHeaderBlock with the mark reader's set, Nats-Msg-Id alone. An empty block is a message with no header. An accepted row gives the header the check answers; a row with no refused field is accepted. A row with allowed feeds that set instead, so a direct-get header that the set names is refused by the direct-get rule alone.",
+  "description": "Raw header blocks of stored messages, as a stream message get's hdrs answers them, fed as they stand to listenerwire.CheckStoredHeaderBlock with Nats-Msg-Id the one allowed key. An empty block is a message with no header. An accepted row gives the header the check answers; a row with no refused field is accepted. A row with allowed feeds that set instead, so a direct-get header that the set names is refused by the direct-get rule alone.",
   "rows": [
     {
-      "name": "a mark source's Nats-Msg-Id alone",
+      "name": "a Nats-Msg-Id alone",
       "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
       "header": { "Nats-Msg-Id": ["5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91"] }
     },
@@ -122,13 +122,13 @@
     {
       "name": "a Nats-Stream that the allowed set names",
       "allowed": ["Nats-Msg-Id", "Nats-Stream"],
-      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nNats-Stream: KV_envoy_session_ends\r\n\r\n",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nNats-Stream: KV_example\r\n\r\n",
       "refused": true
     },
     {
       "name": "a Nats-Subject that the allowed set names",
       "allowed": ["Nats-Msg-Id", "Nats-Subject"],
-      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nNats-Subject: $KV.envoy_session_ends.end.legion.ses_mark_a\r\n\r\n",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nNats-Subject: $KV.example.key\r\n\r\n",
       "refused": true
     },
     {
@@ -146,7 +146,7 @@
     {
       "name": "a nats-stream that the allowed set names",
       "allowed": ["Nats-Msg-Id", "nats-stream"],
-      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nnats-stream: KV_envoy_session_ends\r\n\r\n",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nnats-stream: KV_example\r\n\r\n",
       "refused": true
     },
     {

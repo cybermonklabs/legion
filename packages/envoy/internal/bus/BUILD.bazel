@@ -449,6 +449,7 @@ go_test(
         "stream_unanswered_test.go",
         "stream_update_overlap_test.go",
         "stream_values_limit_test.go",
+        "stream_values_test.go",
         "subject_guard_leader_test.go",
         "subject_guard_refusal_test.go",
         "subject_guard_test.go",
