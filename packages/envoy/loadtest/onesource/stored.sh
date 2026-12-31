@@ -27,7 +27,7 @@ for one in $BUILDS; do
       git -C "$root" cat-file -e "$commit^{commit}" 2>/dev/null || git -C "$root" fetch -q --depth 1 origin "$commit"
       git -C "$root" worktree add -q --detach "$W/tree-$commit" "$commit"
     }
-    (cd "$W/tree-$commit/packages/envoy" && go build -o "$B/envoy-dispatch-$commit" ./cmd/dispatch)
+    (cd "$W/tree-$commit/packages/envoy" && GOTOOLCHAIN=auto go build -o "$B/envoy-dispatch-$commit" ./cmd/dispatch)
   fi
   servers+=(-server "$build=$B/envoy-dispatch-$commit")
 done
@@ -96,9 +96,9 @@ if [ -n "${MINUTES:-}" ]; then
   mkdir -p "$W/minutes"
   now=$(($(date -u +%s) / 60 * 60))
   for one in $MINUTES; do
-    clone=${one%%=*}
-    jq -nc --arg clone "$clone" --argjson share "${one#*=}" --argjson now "$now" \
-      '{instance: $clone, points: [range(0; 3000) | {at: ($now + . * 60 | todate), utilization: $share}]}' >"$W/minutes/$clone.json"
+    IFS='=/' read -r clone share every <<<"$one"
+    jq -nc --arg clone "$clone" --argjson share "$share" --argjson every "${every:-0}" --argjson now "$now" \
+      '{instance: $clone, points: [range(0; 3000) | select($every == 0 or . % $every != 0) | {at: ($now + . * 60 | todate), utilization: $share}]}' >"$W/minutes/$clone.json"
   done
 fi
 
@@ -109,6 +109,7 @@ if [ "$PROGRAM" = values-kept ]; then
 else
   [ -z "${MIX:-}" ] || common+=(-load-file "$W/load.json")
   [ -z "${MINUTES:-}" ] || common+=(-minutes-dir "$W/minutes")
+  [ -z "${FIRST_LOST:-}" ] || jq -nc '{first: {started: (now - 600 | todate)}}' | gzip >"$OUT/record"
   "$B/loadgen" one-source-lists -clone-file "$W/first" -clone-id first -clone-file "$W/second" -clone-id second "${common[@]}" -record "$OUT/record" "$@"
 fi
 step "done"

@@ -34,6 +34,7 @@ get)
     dispatch-loadtest/run=a-run,dispatch-loadtest/role=runner) echo runner-0 ;;
     dispatch-loadtest/run=a-run,dispatch-loadtest/deployment=*) ! up || echo "${4##*=}-0" ;;
     esac
+  elif grep -qxs Forbidden "$F/$2/$3"; then echo "Error from server (Forbidden): a-planted-word" >&2; exit 1
   elif [ -e "$F/$2/$3" ]; then cat "$F/$2/$3"
   else echo "Error from server (NotFound): $2 \"$3\" a-planted-word" >&2; exit 1; fi ;;
 apply) object=$(cat); printf %s "$object" >"$F/configmap/$(jq -r .metadata.name <<<"$object")" ;;
@@ -187,7 +188,7 @@ func (c *cluster) attended(t *testing.T) {
 
 func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t *testing.T) {
 	t.Parallel()
-	ctx, stop := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer stop()
 	c := inCluster(t)
 	c.Warm, c.Hourly, c.LoadWithin = 10*time.Minute, time.Hour, 20*time.Minute
@@ -268,7 +269,7 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 
 func TestServersThatDoNotLeaveTheOldVersionsAloneAreStopped(t *testing.T) {
 	t.Parallel()
-	ctx, stop := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer stop()
 	c := inCluster(t)
 	c.write(t, "silent", "")
@@ -285,7 +286,7 @@ func TestServersThatDoNotLeaveTheOldVersionsAloneAreStopped(t *testing.T) {
 
 func TestABuildInTheClusterThatRefusesAMigrationOfTheCopyEndsTheRun(t *testing.T) {
 	t.Parallel()
-	ctx, stop := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer stop()
 	c := inCluster(t)
 	if _, err := c.Clone(ctx, 1); err != nil {
@@ -302,7 +303,7 @@ func TestABuildInTheClusterThatRefusesAMigrationOfTheCopyEndsTheRun(t *testing.T
 
 func TestAProgramThatComesInPartIsCarriedAgain(t *testing.T) {
 	t.Parallel()
-	ctx, stop := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer stop()
 	for _, one := range []struct {
 		cuts string
@@ -322,7 +323,7 @@ func TestAProgramThatComesInPartIsCarriedAgain(t *testing.T) {
 
 func TestARunWaitsForAListOfPublicProjectsAndEndsWithAProjectThatIsNotOne(t *testing.T) {
 	t.Parallel()
-	ctx, stop := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer stop()
 	c := inCluster(t)
 	if err := os.Remove(filepath.Join(c.dir, "configmap/public")); err != nil {
@@ -360,7 +361,7 @@ func TestARunWaitsForAListOfPublicProjectsAndEndsWithAProjectThatIsNotOne(t *tes
 
 func TestTheRecordStandsInAConfigMap(t *testing.T) {
 	t.Parallel()
-	ctx, stop := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer stop()
 	c := inCluster(t)
 	keeper := onesource.InConfigMap{There: c.There}

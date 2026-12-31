@@ -120,7 +120,8 @@ func (l *Log) counted(half Word, clone string, hours []Hour) {
 func (l *Log) verdicts(all []Verdict) {
 	for _, v := range all {
 		l.Say("part 2", Name("number", Word(v.Number)), Yes("pass", v.Pass), Name("by", v.By), Count("limit", v.Limit), Count("head", v.Head), Count("original", v.Original),
-			Count("spread", v.Spread), Name("first_hour", v.First), Count("original_first_minutes", v.OriginalFirstMinutes))
+			Count("spread", v.Spread), Name("first_hour", v.First), Count("original_first_minutes", v.OriginalFirstMinutes),
+			Count("incomplete_hours", v.IncompleteHours), Yes("first_hour_incomplete", v.FirstIncomplete))
 	}
 }
 
@@ -262,7 +263,7 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 			return nil, Refuse("the longer course has too few hours")
 		}
 		original[0].Numbers = append(original[0].Numbers, limits...)
-		return JudgeLonger(original[0], original[1:], head), nil
+		return incomplete(JudgeLonger(original[0], original[1:], head), original, head), nil
 	}
 	if len(original) == 0 {
 		if original, err = of("first", Original, 1, first); err != nil {
@@ -277,5 +278,18 @@ func JudgeProcessors(log *Log, logs [][]byte, first, second Minutes) ([]Verdict,
 			v.By = byRepeats
 		}
 	}
-	return verdicts, nil
+	return incomplete(verdicts, original, head), nil
+}
+
+func incomplete(verdicts []Verdict, original, head []Hour) []Verdict {
+	hours := 0
+	for _, hour := range slices.Concat(original, head) {
+		if hour.holes {
+			hours++
+		}
+	}
+	for i := range verdicts {
+		verdicts[i].IncompleteHours, verdicts[i].FirstIncomplete = hours, head[0].holes
+	}
+	return verdicts
 }

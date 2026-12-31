@@ -68,7 +68,7 @@ func TestARecordOfMadeUpRowsAimsWritesAtEveryEventAndStartsALoad(t *testing.T) {
 
 func TestOnlyADatabaseOnThisMachineIsOneOfMadeUpRows(t *testing.T) {
 	t.Parallel()
-	for host, good := range map[string]bool{"127.0.0.1": true, "[::1]": true, "10.0.0.1": false, "database.example": false} {
+	for host, good := range map[string]bool{"127.0.0.1": true, "[::1]": true, "localhost": true, "localhost.example": false, "10.0.0.1": false, "database.example": false} {
 		_, err := sameMachineCopyTarget{DSN: "postgres://somebody@" + host + ":5432/dispatch"}.guard(context.Background(), nil)
 		if good != (err == nil) || err != nil && !errors.Is(err, errNotSameMachine) {
 			t.Errorf("%s: %v", host, err)

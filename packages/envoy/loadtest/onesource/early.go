@@ -13,7 +13,6 @@ import (
 
 const lookForMinutes = 20 * time.Second
 
-// The reasons for which a build runs further hours, or none.
 const (
 	keptAll        Word = "every limit is kept"
 	brokeOff       Word = "the hour broke off"
@@ -23,6 +22,11 @@ const (
 )
 
 var cloneName = regexp.MustCompile(`\A[a-z][a-z0-9-]{0,97}\z`)
+
+var (
+	errNoPlace = Refuse("nobody names where the minutes of the clones are")
+	errNotYet  = Refuse("the ConfigMap with the minutes of the clones is not there")
+)
 
 func nameOf(clone string) Word {
 	if !cloneName.MatchString(clone) {
@@ -56,7 +60,7 @@ func minutesOf(clone string, files map[string][]byte) (minutes []Minute, others 
 // Minutes reads the minutes that a clone has up to now from the files *.json of the directory, and counts the files of other clones.
 func (h *Here) Minutes(_ context.Context, clone string) (minutes []Minute, others int, err error) {
 	if h.Early == "" {
-		return nil, 0, nil
+		return nil, 0, errNoPlace
 	}
 	paths, err := filepath.Glob(filepath.Join(h.Early, "*.json"))
 	files := map[string][]byte{}
@@ -71,11 +75,11 @@ func (h *Here) Minutes(_ context.Context, clone string) (minutes []Minute, other
 // Minutes reads the minutes that a clone has up to now from the ConfigMap that gains them, and counts the keys of other clones.
 func (t *There) Minutes(ctx context.Context, clone string) (minutes []Minute, others int, err error) {
 	if t.Early == "" {
-		return nil, 0, nil
+		return nil, 0, errNoPlace
 	}
 	raw, err := t.got(ctx, "get", "configmap", t.Early, "-o", "json")
 	if notThere(err) {
-		return nil, 0, nil
+		return nil, 0, errNotYet
 	}
 	var object struct {
 		Data map[string]string `json:"data"`

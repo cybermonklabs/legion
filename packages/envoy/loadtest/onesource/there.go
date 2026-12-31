@@ -170,6 +170,9 @@ func (t *There) Rights(ctx context.Context) error {
 	if _, err := t.got(ctx, "get", "configmap", t.Public, "-o", "name"); err != nil && !notThere(err) {
 		return Fail("asking for the list of the public projects", err)
 	}
+	if _, _, err := t.Minutes(ctx, ""); err != nil {
+		t.Log.Say("the minutes of the clones cannot be read now", Failure("why", err))
+	}
 	return nil
 }
 
@@ -347,6 +350,9 @@ func (t *There) serve(ctx context.Context, build Build) error {
 	if err := t.deferred(ctx, since); err != nil {
 		return err
 	}
+	if err := t.searched(ctx); err != nil {
+		return err
+	}
 	if t.distant == nil {
 		if err := t.attend(ctx); err != nil {
 			return err
@@ -405,6 +411,10 @@ func (t *There) pods(ctx context.Context, which string) ([]string, error) {
 		return nil, Refuse("no such pod of the run is running")
 	}
 	return names, nil
+}
+
+func (t *There) searched(ctx context.Context) error {
+	return t.on(ctx, func(db *pgx.Conn) error { return Searched(ctx, t.Log, db, searchedStill, searchedEvery) })
 }
 
 func (t *There) deferred(ctx context.Context, since time.Time) error {
@@ -727,7 +737,7 @@ func (t *There) Roll(ctx context.Context, to Build) (Waits, error) {
 		return waits, Fail("moving the servers to a later build", err)
 	}
 	t.build = to
-	if err := errors.Join(t.deferred(ctx, since), t.carry(ctx, to)); err != nil {
+	if err := errors.Join(t.deferred(ctx, since), t.searched(ctx), t.carry(ctx, to)); err != nil {
 		return waits, err
 	}
 	return waits, t.knows(ctx)

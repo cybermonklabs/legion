@@ -162,6 +162,8 @@ func TestTheProcessorsAreJudgedLaterFromTheLogsAndTheMinutesOfTheClones(t *testi
 			for line := range strings.Lines(said.String()) {
 				var one struct {
 					What, Number, By, Result string
+					Incomplete               int  `json:"incomplete_hours"`
+					First                    bool `json:"first_hour_incomplete"`
 					Pass                     bool
 				}
 				if json.Unmarshal([]byte(line), &one) != nil || one.What != "part 2" {
@@ -171,6 +173,9 @@ func TestTheProcessorsAreJudgedLaterFromTheLogsAndTheMinutesOfTheClones(t *testi
 					continue
 				}
 				got[one.Number] = one.Pass
+				if one.Incomplete != len(tc.gaps) || one.First != slices.Contains(tc.gaps, "graph-1") {
+					t.Errorf("%q names %d incomplete hours, the first one among them: %v; want %q", one.Number, one.Incomplete, one.First, tc.gaps)
+				}
 				about := theP95
 				if tc.p95 && !tc.max {
 					about = theMax

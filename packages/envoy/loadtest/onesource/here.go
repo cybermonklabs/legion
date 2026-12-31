@@ -70,7 +70,10 @@ func (h *Here) start(ctx context.Context, build Build) (err error) {
 	}
 	h.serving, err = h.Station.Serve(ctx, build, "all", h.dsn())
 	h.build = build
-	return err
+	if err != nil {
+		return err
+	}
+	return h.on(ctx, func(db *pgx.Conn) error { return Searched(ctx, h.Log, db, searchedStill, searchedEvery) })
 }
 
 func (h *Here) stop() error {

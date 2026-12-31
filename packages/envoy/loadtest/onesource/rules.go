@@ -104,6 +104,8 @@ type Verdict struct {
 	Spread               float64 `json:"spread,omitempty"`
 	First                Word    `json:"first,omitempty"`
 	OriginalFirstMinutes int     `json:"original_first_minutes,omitempty"`
+	IncompleteHours      int     `json:"incomplete_hours,omitempty"`
+	FirstIncomplete      bool    `json:"first_incomplete,omitempty"`
 }
 
 const (

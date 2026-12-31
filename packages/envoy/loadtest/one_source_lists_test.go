@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,7 +21,7 @@ func TestEachListOfTheOneSourceRunCountsForAFamilyOfTheJudge(t *testing.T) {
 			continue
 		}
 		call := list.Request(onesource.Target{ID: "0197c5a4-1111-7abc-8def-0123456789ab", Who: "somebody@example.invalid"}, onesource.Times{Newest: time.Now(), Since: time.Now()})
-		if familyOfRequest(call.Method, call.Path) == "" {
+		if familyOfRequest(call.Method, strings.Replace(call.Path, "//", "/a-run/", 1)) == "" {
 			t.Errorf("%s: %s %s is in no family", list.Name, call.Method, call.Path)
 		}
 	}

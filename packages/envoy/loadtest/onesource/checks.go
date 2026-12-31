@@ -2,6 +2,7 @@ package onesource
 
 import (
 	"context"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -22,7 +23,11 @@ type Expected struct {
 // SilentLogs are the settings of a masked copy on Cloud SQL.
 var SilentLogs = map[string]string{"log_min_messages": "log", "log_min_error_statement": "panic", "log_error_verbosity": "terse"}
 
-const sizeAtLeast = 0.9
+const (
+	sizeAtLeast   = 0.9
+	searchedStill = 2 * time.Minute
+	searchedEvery = 10 * time.Second
+)
 
 // Ready refuses a clone that is no fair place for a measurement, or whose log would hold a row.
 func (e Expected) Ready(ctx context.Context, log *Log, db *pgx.Conn) error {
@@ -127,6 +132,33 @@ func Whole(ctx context.Context, db *pgx.Conn) error {
 		}
 	}
 	return nil
+}
+
+// Searched waits until the worker has written the row of the search for each text file, so that no
+// measurement has that work beside it. PostgreSQL can refuse a file: once the count has not fallen for
+// that long, Searched prints the rest and goes on.
+func Searched(ctx context.Context, log *Log, db *pgx.Conn, still, every time.Duration) error {
+	const step = "the rows of the search for the text files"
+	least, since := int64(math.MaxInt64), time.Now()
+	for {
+		var rows int64
+		if err := db.QueryRow(ctx, `select count(*) from public.artifacts a
+			join public.file_text f on f.artifact_id = a.id and f.state = 'text'
+			join public.artifact_versions v on v.artifact_id = a.id and v.number = f.number
+			where a.kind = 'file' and not exists (select from public.search_items s where s.kind = 'document' and s.id = a.id::text)`).Scan(&rows); err != nil {
+			return Fail(step, err)
+		}
+		if rows < least {
+			least, since = rows, time.Now()
+		}
+		if rows == 0 || time.Since(since) >= still {
+			log.Say(step, Count("missing", rows))
+			return nil
+		}
+		if err := pause(ctx, every); err != nil {
+			return err
+		}
+	}
 }
 
 // Untaken prints the rows of a queue that only a later build empties. On a server without it they grow

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"log"
 	"net"
@@ -33,7 +32,7 @@ func (t sameMachineCopyTarget) guard(context.Context, copyTargetProbe) (copyTarg
 	if err != nil {
 		return copyTargetInfo{}, errors.New("the address of the database cannot be read")
 	}
-	if address := net.ParseIP(config.Host); !strings.HasPrefix(config.Host, "/") && (address == nil || !address.IsLoopback()) {
+	if address := net.ParseIP(config.Host); config.Host != "localhost" && !strings.HasPrefix(config.Host, "/") && (address == nil || !address.IsLoopback()) {
 		return copyTargetInfo{}, errNotSameMachine
 	}
 	return copyTargetInfo{Tier: t.targetKind(), DatabaseName: config.Database}, nil
@@ -50,9 +49,6 @@ elsewhere and one that was restored from a dump of production.`)
 	credentials := fs.String("credentials", "", "the directory for the credentials, of mode 700")
 	lifetime := fs.Duration("lifetime", 48*time.Hour, "how long the credentials are good for")
 	if err := parseCommandFlags(fs, args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
 		return err
 	}
 	if *pgFile == "" || *out == "" || *credentials == "" || *lifetime <= 0 || fs.NArg() > 0 {

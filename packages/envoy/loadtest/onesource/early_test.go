@@ -39,6 +39,9 @@ func TestAMinuteThatNobodyKnowsYetPicksMoreHoursAndFailsNothing(t *testing.T) {
 		{"with no first half, those of the original build come later", func(w *world) {
 			w.kept.First, w.late = lostHalf(w.now), map[string]time.Duration{"original-1-try1": 10 * time.Minute}
 		}, "short", 1, kept, kept, 10 * time.Minute},
+		{"with no first half, a minute of the original build is missing", func(w *world) {
+			w.kept.First, w.lacking = lostHalf(w.now), map[string]bool{"original-1-try1": true}
+		}, "longer", 7, unknown, "", 30 * time.Minute},
 		{"a first result by hand that names no hour", func(w *world) {
 			w.kept.First = resultOf(w.now, 200)
 			w.kept.First.Hour = nil
@@ -122,21 +125,21 @@ func TestTheMinutesOfOneCloneAreReadFromItsFileAlone(t *testing.T) {
 func TestTheMinutesInTheClusterComeFromAConfigMap(t *testing.T) {
 	t.Parallel()
 	c := inCluster(t)
-	read := func() (int, int) {
+	refused := func(want string) {
 		t.Helper()
-		minutes, others, err := c.Minutes(t.Context(), "a-clone")
-		if err != nil {
-			t.Fatal(err)
+		if minutes, _, err := c.Minutes(t.Context(), "a-clone"); len(minutes) != 0 || err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%d minutes come with %v; want none, and %q", len(minutes), err, want)
 		}
-		return len(minutes), others
+		c.out.Reset()
+		if err := c.Rights(t.Context()); err != nil || !strings.Contains(c.out.String(), want) {
+			t.Errorf("the rights end with %v and say %q; want no stop, and %q", err, c.out, want)
+		}
 	}
-	if minutes, _ := read(); minutes != 0 {
-		t.Errorf("no ConfigMap is named, and %d minutes come", minutes)
-	}
+	refused("nobody names where")
 	c.Early = "minutes"
-	if minutes, _ := read(); minutes != 0 {
-		t.Errorf("the ConfigMap is not there yet, and %d minutes come", minutes)
-	}
+	refused("is not there")
+	c.write(t, "configmap/minutes", "Forbidden")
+	refused("Forbidden")
 	point := `{"at": "2027-01-13T17:01:00Z", "utilization": 0.4}`
 	raw, err := json.Marshal(map[string]any{"data": map[string]string{
 		"one": `{"instance": "a-clone", "points": [` + point + `]}`, "two": `{"instance": "another", "points": [` + point + `]}`,
@@ -145,7 +148,7 @@ func TestTheMinutesInTheClusterComeFromAConfigMap(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.write(t, "configmap/minutes", string(raw))
-	if minutes, others := read(); minutes != 1 || others != 1 {
-		t.Errorf("the clone has %d minutes beside %d other clones; want 1 beside 1", minutes, others)
+	if minutes, others, err := c.Minutes(t.Context(), "a-clone"); len(minutes) != 1 || others != 1 || err != nil {
+		t.Errorf("the clone has %d minutes beside %d other clones, %v; want 1 beside 1", len(minutes), others, err)
 	}
 }

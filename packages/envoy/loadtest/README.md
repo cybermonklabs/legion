@@ -954,6 +954,8 @@ With `-cluster-file` the servers and the load are those of a run of `cluster.sh`
 It is started by the runner of tests outside the pod: `FROM` names the stored dump, and `BUILDS` each build as `<build>=<commit>`, in the order in which the copy meets them.
 `MIX` names a file of *testdata/mix* with the mix of a day: then the program measures beside the load of that mix, at `RATE` and `SESSIONS` times the day, and each hour is judged.
 `MINUTES` makes up the processors of the two databases, as `clone-1=<share> clone-2=<share>`; without it the original build takes the longer course, since nobody knows its processors.
+A `/<n>` behind a share leaves out each `<n>`th minute.
+`FIRST_LOST=1` starts from the record of a first half whose pod was lost.
 What stands behind the script's name goes to the program.
 `loadgen seeded-copy` writes the *copy.json* and the credentials that such a load needs, since `loadgen copy` multiplies no database on the same machine.
 `loadgen one-source-lists -h` gives its inputs.
@@ -976,6 +978,9 @@ A saved row is a fingerprint of each field, so its output holds no value either.
 A copy can be migrated only once, so each run needs a fresh one; `PROGRAM=values-kept onesource/stored.sh` makes one from a stored dump of made-up rows.
 `onesource/on_clone.sh` runs it in a Job of its own on a masked copy on another server, and then prints no line of a log, since one can hold a text of a row.
 With `-stops-on` it shows instead, each in a new small database, that the last build's migrations stop on each fault of `-stop` and name its row.
+
+Both programs start each server with `DISPATCH_VERSION_PASS=off` and `DISPATCH_FILE_SEARCH=all`, as the copies of the load test expect it.
+In the cluster `up` needs both, each with a `--dispatch-env` of its own.
 
 ## The GitHub fake and the results check
 

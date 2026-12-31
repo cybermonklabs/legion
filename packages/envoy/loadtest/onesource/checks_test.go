@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/loadtest/onesource"
 )
 
@@ -66,6 +68,44 @@ func TestADatabaseWithAMissingIndexIsNotMeasured(t *testing.T) {
 	mustExec(t, conn, `insert into index_build_declarations (version, schema, table_name, index_name, owed_since) values (1, 'public', 'comments', 'not_there', now())`)
 	if err := onesource.Whole(ctx, conn); err == nil || !strings.Contains(err.Error(), "is not built") {
 		t.Errorf("a declared index that is missing: %v", err)
+	}
+}
+
+func TestNothingIsMeasuredBeforeEachTextFileHasItsRowOfTheSearch(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	mustExec(t, conn, `alter table public.artifacts rename to gone_1; alter table public.file_text rename to gone_2; alter table public.artifact_versions rename to gone_3; alter table public.search_items rename to gone_4;
+		create table public.artifacts as select n as id, case when n = 5 then 'doc' else 'file' end as kind from generate_series(1, 5) n;
+		create table public.file_text as select n as artifact_id, 1 as number, case when n = 4 then 'pending' else 'text' end as state from generate_series(1, 5) n;
+		create table public.artifact_versions as select n as artifact_id, 1 as number from generate_series(1, 5) n;
+		create table public.search_items as select 'document' as kind, '1' as id union all select 'comment', '2'`)
+	writer, err := pgx.ConnectConfig(context.Background(), conn.Config().Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close(context.Background()) })
+	waited := func(still time.Duration) string {
+		var log bytes.Buffer
+		if err := onesource.Searched(context.Background(), onesource.NewLog(&log, time.Now), conn, still, 20*time.Millisecond); err != nil {
+			t.Error(err)
+		}
+		return log.String()
+	}
+
+	if said := waited(100 * time.Millisecond); !strings.Contains(said, `"missing":2`) {
+		t.Errorf("with two files that get no row the log says %q", said)
+	}
+	written := make(chan error, 1)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		_, err := writer.Exec(context.Background(), `insert into public.search_items values ('document', '2'), ('document', '3')`)
+		written <- err
+	}()
+	if said := waited(time.Minute); !strings.Contains(said, `"missing":0`) {
+		t.Errorf("once each file has its row the log says %q", said)
+	}
+	if err := <-written; err != nil {
+		t.Fatal(err)
 	}
 }
 
