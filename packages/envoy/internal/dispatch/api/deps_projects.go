@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -8,6 +10,8 @@ type ProjectsDepsInput struct {
 	Admins                   []string
 	AccessAccounts           []core.ServiceSubject
 	PrivacyStores            core.PrivacyStores
+	PrivateSwitch            []string
+	AwaitPrivateListed       func(ctx context.Context, project string) (visibility string, err error)
 	ProjectRepositoryReaders []core.ServiceSubject
 	SessionMoveConsumers     []core.ServiceSubject
 	ExclusionRosterReaders   map[string]string
