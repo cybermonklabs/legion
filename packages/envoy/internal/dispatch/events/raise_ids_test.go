@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -182,8 +183,8 @@ func TestARaiseBehindAHungRaiseEndsInTimeAndNamesItsCause(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = hung.Rollback(context.Background()) }()
-	var held bool
-	if err := hung.QueryRow(t.Context(), tryRaiseLock).Scan(&held); err != nil || !held {
+	held, err := advisorystore.TryEventIDsRaise().Try(t.Context(), hung)
+	if err != nil || !held {
 		t.Fatalf("take the lock of the hung raise: held %t, error %v", held, err)
 	}
 	patient, refused := signalsItsRefusal(t, database)
@@ -223,8 +224,9 @@ func signalsItsRefusal(t *testing.T, database *store.Store) (pool *store.Pool, r
 	t.Helper()
 	gate := storetest.NewStatementGate()
 	secondTry, tries := make(chan struct{}), 0
+	raiseLock, _ := advisorystore.TryEventIDsRaise().Fragment()
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		if data.SQL == tryRaiseLock {
+		if data.SQL == raiseLock {
 			tries++
 		}
 		return tries == 2

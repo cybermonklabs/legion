@@ -4,10 +4,12 @@
 // its row, which becomes visible only when the transaction commits. Two writes that do not wait
 // for each other can therefore commit out of id order: the write that drew id 7 can still be open
 // after the write that drew id 8 has committed. A reader that pages the log by a global id cursor
-// (id > cursor), read 8 and moved its cursor there would never read 7. Such a reader reads only
-// up to the safe horizon H, the highest id at or below which every event is final: committed and
+// (id > cursor), read 8 and moved its cursor there would never read 7. Such a reader moves its cursor
+// only up to the safe horizon H, the highest id at or below which every event is final: committed and
 // visible to every later statement, or rolled back for good. A Horizon computes H from Postgres's
-// own bookkeeping of the transactions of Dispatch's database that write the event log.
+// own bookkeeping of the transactions of Dispatch's database that write the event log. Most readers
+// also read only up to H; one that acts on an event above it keeps what it took apart from its
+// cursor (Taken, and the relay's read ahead for SubscribeCommitted).
 //
 // An observation is one transaction of its own, sent as one batch, that runs two statements. The
 // first (markSQL) reads A, the newest id visible to its snapshot S, the created_at of the event at
@@ -109,21 +111,25 @@
 // writer older than its observer is still open: the reader observes again at once rather than
 // after a delay. When an older observation is still unproven (GapHeld), an event writer older than
 // that observation's observer was still open when the newest read ran, and observing again proves
-// nothing until that writer ends: the reader waits for a commit to be announced, which every
-// event write does (pg_notify on dispatch_events), with a bounded fallback for one that ends
-// unannounced, as a rollback does. Await runs the same cadence with its backoff as that fallback.
+// nothing until that writer ends: the reader waits for its next wake, which comes with each commit
+// and every 250 ms while H stands below the newest id (LogWaker), with a bounded fallback of its own.
+// Await runs the same cadence with its backoff as that fallback.
 //
 // # Costs
 //
 // Only Dispatch's own event writes hold H back. A transaction in another database on the Postgres
 // instance (another service's on the same Cloud SQL instance, an operator's open psql session, a
 // database being dropped) holds no event id, and neither does a transaction of this database that
-// only reads or writes other tables: none of them holds H back, whatever transaction id it holds.
-// So H trails the longest event write open in Dispatch's database. That delays live readers only;
-// it blocks no writer. A pending observation older than five seconds logs a warning naming the event
-// writer that began first and what it waits for, so a stall can be found. An observation that fails
-// logs its error, and an Await whose received observations have all failed for ten seconds returns
-// the last error rather than wait on. One whose statements have run ten seconds without an answer
+// writes no row of events, itself or through a trigger: none of them holds H back, whatever
+// transaction id it holds. A transaction that adds a session, or changes who may read one, does
+// hold H back: the trigger of agent_sessions updates the events that name that session, and that
+// statement takes the writers' lock even when it finds none.
+// So H trails the longest event write open in Dispatch's database. That delays only the readers
+// that read up to H; it blocks no writer. A pending observation older than five seconds logs a
+// warning naming the event writer that began first and what it waits for, so a stall can be found.
+// An observation that fails logs its error, and an Await whose received observations have all failed
+// for ten seconds returns the last error rather than wait on. One whose statements have run ten
+// seconds without an answer
 // (horizonObservationBound) is passed over: its callers start another beside it, with a warning
 // that names it, and send it no cancel. Its eventual result is dropped and counts as neither a
 // success nor a failure for Await's failure interval.
@@ -138,11 +144,13 @@
 // lock held in shared mode while it does, so its cost grows with every lock held on the instance:
 // on PostgreSQL 18.6, with 5,000 locks held in another database, the whole observation took 2 to
 // 6.4 ms with that read and under 0.9 ms without it (pull request #4913). A Horizon observes only
-// when a caller asks it to (Safe, Await): the relay on each dispatch_events
-// notification and, while a gap is open, at once (GapUnproven) or every 10 to 250 ms (GapHeld);
-// a references read since a cursor, the suggestion outcome sweep and the keyword fill on their
-// own reads. No timer of its own starts one, so a process whose readers are idle observes
-// nothing, and concurrent callers share one observation.
+// when a caller asks it to (Safe, Await): the relay on each wake and, while a gap is open, at once
+// (GapUnproven) or every 10 to 250 ms (GapHeld); the delivery hub as it starts and while it holds
+// events above its position; a references read since a cursor, the Legion facts, the suggestion
+// outcome sweep and the keyword fill on their own reads. No timer of its own starts one, and
+// concurrent callers share one observation. A process's LogWaker observes on a Horizon of its own,
+// only while the newest id stands above that Horizon's H, so while no event is written a process
+// observes nothing.
 //
 // # Primary only
 //
@@ -510,10 +518,10 @@ func (h *Horizon) PersistProven() { h.persist = true }
 // alone and one that sets neither keeps horizonStallAfter and horizonWarnEvery. Call it before
 // the Horizon is shared.
 //
-// A test process needs shorter ones: warnedAt is one field of the one Horizon per process, shared
-// with the delivery hub's event seed, so at the production horizonWarnEvery a warning logged for
-// the hub can hold the next one back for 30 s, and a test that keys on the warning would then see
-// no signal while a transaction genuinely held the horizon.
+// A test process needs shorter ones: warnedAt is one field of the Horizon that a process's readers
+// share, so at the production horizonWarnEvery a warning logged for one reader can hold the next one
+// back for 30 s, and a test that keys on the warning would then see no signal while a transaction
+// genuinely held the horizon.
 func (h *Horizon) SetStallWarning(stallAfter, warnEvery time.Duration) {
 	if stallAfter > 0 {
 		h.stallAfter = stallAfter
@@ -776,12 +784,11 @@ func (h *Horizon) Newest() int64 {
 // HeldBack reports whether a reader that read the log up to safe, the H a Safe, Await or
 // SafeOrAwait of this Horizon answered it, may have left an event unread: one that committed
 // while a lower id was still open, which the reader's pages stopped below. Such a reader asks for
-// another pass a gap of its own away, because the end of those open writes need not wake it: an
-// event writer older than the observation holds H back until it ends, and one that ends
-// unannounced, as a rollback does, wakes no pass, so the event would wait for an unrelated wake
-// (the package documentation's "Cadence" section). A gap rather than at once, so a horizon held
-// back costs one pass per gap rather than a loop re-reading as fast as it can. A pass that finds
-// nothing new when it comes reads nothing and writes nothing.
+// another pass a gap of its own away: an event writer older than the observation holds H back until
+// it ends, and the wake that its end brings (LogWaker, the package documentation's "Cadence"
+// section) can come while the reader's pass still runs, or fail to come. A gap rather than at once,
+// so a horizon held back costs one pass per gap rather than a loop re-reading as fast as it can. A
+// pass that finds nothing new when it comes reads nothing and writes nothing.
 //
 // Three answers say an id can stand above safe, and the reader needs each: an observation having
 // seen an id above H (a Gap other than GapNone); H now proven past safe, which is what Gap reads as
@@ -1042,6 +1049,16 @@ func (h *Horizon) forgetLocked() {
 	h.persistedSafe = 0
 }
 
+func (h *Horizon) enterLogLocked(log string) {
+	if log == h.logID {
+		return
+	}
+	if h.logID != "" {
+		h.forgetLocked()
+	}
+	h.logID = log
+}
+
 // run takes flight's observation and, unless a Reset came between its start and its end or a
 // caller passed it over, records it when it succeeded and leaves flight as h.ended, failed or
 // not. One of another log than h.logID first forgets what was recorded of that one, as a Reset does,
@@ -1105,12 +1122,9 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	}
 	flight.err, flight.abandoned, flight.passedOver = err, abandoned, passedOver
 	current := !passedOver && flight.generation == h.generation
-	if err == nil && current && observation.log != h.logID {
-		if h.logID != "" {
-			h.forgetLocked()
-			flight.generation = h.generation
-		}
-		h.logID = observation.log
+	if err == nil && current {
+		h.enterLogLocked(observation.log)
+		flight.generation = h.generation
 	}
 	if current && !abandoned {
 		h.ended, flight.stoodEnded = flight, true
@@ -1167,6 +1181,24 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 		h.writePersisted(toPersist, toPersistAt, generation)
 	}
 	close(flight.finished)
+}
+
+func (h *Horizon) observeAlone(ctx context.Context) error {
+	conn, err := h.acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("observe event horizon: %w", err)
+	}
+	observation, oldest, err := h.take(ctx, conn)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.enterLogLocked(observation.log)
+	h.started++
+	observation.number, observation.at = h.started, h.clock.Now()
+	h.record(observation, oldest)
+	return nil
 }
 
 // writePersisted writes safe to event_horizon (persistHorizonSQL) with safeAt, the created_at of
