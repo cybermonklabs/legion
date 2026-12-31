@@ -157,6 +157,7 @@ A claim of an issue that left the workflow which the next boot leaves stopped ca
 So does a claim on the step of a stopped task, which the next boot leaves to the task's restart (below).
 A root architect whose issue's task custody holds it is left by the next boot to the issue's task roster, so its line says the next boot starts it only where the roster would: a ready task whose attempt Dispatch opens runs on the architect, the issue holds an admission slot, and no stop a person gave after the architect's last start holds that task.
 Where only Dispatch can tell which worker a ready task gets, or only admission can tell when the issue gets the slot the roster needs, the release cannot tell, and the line ends `project_release (whether the next boot starts it is not known)` and gives the reason in parentheses; `legion state --json` shows such a line with `bootStartUnknown` true and `bootStarts` false.
+A root architect that waits for a task import of its issue that the daemon has still to finish gets that line too, with that wait as the reason: the import alone decides whether the next boot starts the architect.
 A claim that failed during the release, or that another end left queued first, names that state and carries `(the next boot does not start it)`.
 When the release recorded a detail for a claim, such as a stop that was not stored in time, the line appends that detail in parentheses after those words.
 When the release could not read the claims at its end, each claim's line says that how the claim stands is not known, and names the error.
