@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { type HostRecord, projectRecords } from "@legion/envoy-client/host/records";
 import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
+import { STOP_WITHDREW } from "@legion/pi-shared/stop-told";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { until } from "@legion/test-fixtures/wait";
+import { FOLLOW_SAVE_WAIT_MS } from "../src/follow-saves";
 import { STOP_SAVE_WAIT_MS } from "../src/unwritten-frames";
 import {
   bootRecordedHost,
@@ -21,9 +23,13 @@ import {
 } from "./confirmed-host";
 import { rowProbe, useExtensionHarness } from "./extension-harness";
 
-let passHeldStops: () => void;
+const HELD_LIMITS = [STOP_SAVE_WAIT_MS, FOLLOW_SAVE_WAIT_MS];
 
-export const passStopLimit = (): void => passHeldStops();
+let passHeld: (limitMs: number) => number;
+
+export const passStopLimit = (): number => passHeld(STOP_SAVE_WAIT_MS);
+
+export const passFollowLimit = (): number => passHeld(FOLLOW_SAVE_WAIT_MS);
 
 export const MINUTE = 60_000;
 
@@ -50,7 +56,7 @@ export const names = (row: JournalRow, id: string): boolean => JSON.stringify(ro
 
 export type Reached = "nothing" | "stored" | "answered";
 
-export function dispatchReaching(step: "accept" | "reply", reached: Reached) {
+export function dispatchReaching(step: "accept" | "state" | "reply", reached: Reached) {
   const dispatch = new RecordedDispatch();
   const answer = dispatch.answer.bind(dispatch);
   const asked = Promise.withResolvers<void>();
@@ -193,9 +199,17 @@ export async function bringTo(
   return { inbox, letGo: () => picture?.letGo() };
 }
 
-export const toldNotKnown = (id = RECORDED_MESSAGE, post = false) => ({
-  path: post ? `/api/v1/comments/${id}/direct-replies` : `/api/v1/messages/${id}/reply`,
-  body: expect.objectContaining({ attempt: 1, error: expect.stringContaining("not known") }),
+const replyPath = (id: string, post: boolean): string =>
+  post ? `/api/v1/comments/${id}/direct-replies` : `/api/v1/messages/${id}/reply`;
+
+export const toldNotKnown = (id = RECORDED_MESSAGE, post = false, attempt = 1) => ({
+  path: replyPath(id, post),
+  body: expect.objectContaining({ attempt, error: expect.stringContaining("not known") }),
+});
+
+export const toldWithdrawn = (post = false) => ({
+  path: replyPath(RECORDED_MESSAGE, post),
+  body: expect.objectContaining({ attempt: 1, error: STOP_WITHDREW }),
 });
 
 export async function leftOut(host: StoppedHost, post = false): Promise<void> {
@@ -284,13 +298,16 @@ export function useRecordedRows(): void {
   restoreEnvironment(["ENVOY_ROLE_TOPICS"]);
   beforeEach(() => {
     const arm = globalThis.setTimeout;
-    const held: (() => void)[] = [];
-    passHeldStops = () => {
-      for (const pass of held.splice(0)) pass();
+    const held = new Map(HELD_LIMITS.map((limitMs) => [limitMs, [] as (() => void)[]]));
+    passHeld = (limitMs) => {
+      const waits = held.get(limitMs)?.splice(0) ?? [];
+      for (const pass of waits) pass();
+      return waits.length;
     };
     globalThis.setTimeout = ((run: () => void, ms?: number, ...rest: []) => {
-      if (ms !== STOP_SAVE_WAIT_MS) return arm(run, ms, ...rest);
-      held.push(run);
+      const limit = ms === undefined ? undefined : held.get(ms);
+      if (limit === undefined) return arm(run, ms, ...rest);
+      limit.push(run);
       return arm(() => undefined, 0);
     }) as unknown as typeof setTimeout;
   });

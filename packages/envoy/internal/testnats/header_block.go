@@ -16,7 +16,8 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// PublishHeaderBlock publishes on subject, as the nkey user whose seed is seed, a message whose
+// PublishHeaderBlock publishes on subject, as the nkey user whose seed is seed or, for an empty
+// seed, as the user that uri names, if any, a message whose
 // header block is block byte for byte and whose payload is data, on a connection of its own to uri
 // that speaks the client protocol itself, and closes the connection once the server has taken the
 // message: its PING after the HPUB is answered. nats.go writes a message's header block from its
@@ -47,22 +48,28 @@ func PublishHeaderBlock(t testing.TB, uri, seed, subject string, block, data []b
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(strings.TrimSpace(info), "INFO ")), &greeting); err != nil {
 		t.Fatalf("decode the server's INFO %q: %v", info, err)
 	}
-	user, err := nkeys.FromSeed([]byte(seed))
-	if err != nil {
-		t.Fatalf("read the seed: %v", err)
+	options := map[string]any{
+		"verbose": false, "pedantic": false, "protocol": 1, "headers": true, "no_responders": true, "name": t.Name() + " raw publish",
 	}
-	public, err := user.PublicKey()
-	if err != nil {
-		t.Fatalf("read the seed's public key: %v", err)
+	if password, ok := parsed.User.Password(); ok {
+		options["user"], options["pass"] = parsed.User.Username(), password
 	}
-	signed, err := user.Sign([]byte(greeting.Nonce))
-	if err != nil {
-		t.Fatalf("sign the server's nonce: %v", err)
+	if seed != "" {
+		user, err := nkeys.FromSeed([]byte(seed))
+		if err != nil {
+			t.Fatalf("read the seed: %v", err)
+		}
+		public, err := user.PublicKey()
+		if err != nil {
+			t.Fatalf("read the seed's public key: %v", err)
+		}
+		signed, err := user.Sign([]byte(greeting.Nonce))
+		if err != nil {
+			t.Fatalf("sign the server's nonce: %v", err)
+		}
+		options["nkey"], options["sig"] = public, base64.RawURLEncoding.EncodeToString(signed)
 	}
-	connect, err := json.Marshal(map[string]any{
-		"verbose": false, "pedantic": false, "protocol": 1, "headers": true, "no_responders": true,
-		"name": t.Name() + " raw publish", "nkey": public, "sig": base64.RawURLEncoding.EncodeToString(signed),
-	})
+	connect, err := json.Marshal(options)
 	if err != nil {
 		t.Fatal(err)
 	}
