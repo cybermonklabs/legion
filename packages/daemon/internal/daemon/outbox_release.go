@@ -153,9 +153,6 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 	return time.Time{}, err == nil && !left, err
 }
 
-// releasedArchitectStartComes says whether a start comes for a root architect a project release stopped, in a tree
-// that runs, by the decision the release's forecast makes (bootLeaves): releasedArchitectRouteTx, then
-// releasedArchitectStarts. A start the forecast cannot tell is not waited for.
 func (r *outbox) releasedArchitectStartComes(ctx context.Context, root record.Issue, held supervise.ClaimView) (bool, error) {
 	c := &record.RoleClaim{State: held.State, Launch: held.Generation, Session: held.Session, LastStartRow: held.LastStartRow,
 		StoppedStartRow: held.StoppedStartRow, ProjectReleaseStopped: held.ProjectReleaseStopped}
@@ -172,22 +169,14 @@ func (r *outbox) releasedArchitectStartComes(ctx context.Context, root record.Is
 	return starts, err
 }
 
-// releasedArchitectRoute is the way a start can come for a root architect a project release stopped.
 type releasedArchitectRoute int
 
 const (
-	// releasedArchitectLeft: no start comes.
 	releasedArchitectLeft releasedArchitectRoute = iota
-	// releasedArchitectRestart: the boot restarts it (workflow.BootRestartsReleasedArchitect), or the supervisor
-	// relaunches it as the boot owes.
 	releasedArchitectRestart
-	// releasedArchitectRoster: native task custody holds the claim, so only the task roster can start it.
 	releasedArchitectRoster
 )
 
-// releasedArchitectRouteTx reads the way a start can come for the root architect token of issue, with its claim as
-// released and its tree's run as runs. Native task custody comes first: the boot does not restart a claim it holds,
-// and the supervisor yields such a claim's launch to the roster (supervise.Machine.launchGated).
 func releasedArchitectRouteTx(ctx context.Context, tx pgx.Tx, issue record.Issue, runs bool, token claim.Token,
 	released *record.RoleClaim, relaunchOwed bool) (releasedArchitectRoute, error) {
 	if !workflow.ReleasedArchitectMayStart(issue, runs, released) {
@@ -205,10 +194,6 @@ func releasedArchitectRouteTx(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return releasedArchitectLeft, nil
 }
 
-// releasedArchitectStarts says whether the start route names comes for the claim token, as released: Dispatch must
-// still hold the issue in the workflow, as the launch gate checks (checkArchitectProcessStart), and where the roster
-// decides, its launch must run on the claim (nativeArchitectBootStarts). It reports why where only Dispatch or
-// admission can tell.
 func (r *outbox) releasedArchitectStarts(ctx context.Context, issue record.Issue, token claim.Token,
 	released *record.RoleClaim, route releasedArchitectRoute) (bool, string, error) {
 	if route == releasedArchitectLeft {
