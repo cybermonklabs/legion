@@ -151,7 +151,7 @@ func (p *legionIssuePage) requireNoRecomputeSince(t *testing.T, start int, row s
 
 func announce(t *testing.T, rig *testserver.HubRig, project string) time.Time {
 	t.Helper()
-	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, project)
+	apitest.AnnounceLegionRead(t, rig.Database, project)
 	return time.Now()
 }
 
@@ -392,7 +392,7 @@ func legionLiveViewRows(t *testing.T) {
 	from = notesAt()
 	apitest.NameLegionDaemon(t, rig.Handler, "BARE", "http://legion-bare.invalid:13370")
 	stored = time.Now()
-	passQuietWindow(from, legion.StateChannel, "BARE")
+	passQuietWindow(from, legion.StateChannel, "")
 	named := legionIssueBody{configured: true, state: &legionIssueWant{
 		phase: "implementing", since: started, roles: []apitest.WireLegionRole{{Role: "implementer", State: "working"}}, blockedBy: []string{},
 	}, read: &apitest.WireLegionRead{At: firstRead, OK: true}}
@@ -409,7 +409,7 @@ func legionLiveViewRows(t *testing.T) {
 		t.Fatalf("L-18: remove BARE's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 	}
 	stored = time.Now()
-	passQuietWindow(from, legion.StateChannel, "BARE")
+	passQuietWindow(from, legion.StateChannel, "")
 	for _, page := range barePages {
 		if after := page.step(t, stored, bare, "configured", "read", "state").RunsRevision; after != revisions[page] {
 			t.Fatalf("L-18: %s's runs revision went from %d to %d as its daemon was removed, want it kept", page.what(), revisions[page], after)
@@ -484,6 +484,44 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 	page.step(t, stored, legionIssueBody{configured: true, read: read, state: &legionIssueWant{
 		phase: "planning", since: phased, roles: []apitest.WireLegionRole{}, blockedBy: []string{},
 	}}, "state")
+}
+
+func TestTheHubTakesAnOlderServersKeysAndPassesOverANumberWithNoRow(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewStillHubRig(t, nil)
+	apitest.SeedLegionProjects(t, rig.Handler, "LIVE", "OTHER")
+	for _, project := range []string{"LIVE", "OTHER"} {
+		apitest.NameLegionDaemon(t, rig.Handler, project, "http://legion-"+strings.ToLower(project)+".invalid:13370")
+	}
+	key := apitest.SeedLegionIssue(t, rig.Database, "LIVE", 5, "An issue two builds write", "a", nil, "")
+	read := &apitest.WireLegionRead{At: time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC), OK: true}
+	apitest.SeedLegionRead(t, rig.Database, "LIVE", read.At, "")
+	page := openLegionIssuePage(t, "A", rig, key)
+	settleLegionHub(t, rig)
+
+	phased := read.At.Add(time.Minute)
+	apitest.SeedLegionObservation(t, rig.Database, "LIVE", key, legion.FieldPhase, `"planning"`, phased)
+	from := rig.Mark()
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "LIVE")
+	stored := time.Now()
+	passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "LIVE")
+	page.step(t, stored, legionIssueBody{configured: true, read: read, state: &legionIssueWant{
+		phase: "planning", since: phased, roles: []apitest.WireLegionRole{}, blockedBy: []string{},
+	}}, "state")
+
+	from = page.Mark(t)
+	apitest.NotifyChannel(t, rig.Database, workflowstore.RunsChannel, key)
+	passLegionQuietWindow(t, rig, "the hub", from, workflowstore.RunsChannel, key)
+	rig.WaitFor(t, from, "the reread that the key of the issue asks for", func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && core.DeliveryHubNoteViewForTest(&note) == page.view
+	})
+
+	from = page.Mark(t)
+	const noRow = "9000000000000"
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, noRow)
+	apitest.NotifyChannel(t, rig.Database, workflowstore.RunsChannel, noRow)
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "OTHER")
+	page.unread(t, from, "two numbers with no row, then the key of another project", legion.StateChannel, "OTHER")
 }
 
 func passLegionQuietWindow(t *testing.T, rig *testserver.HubRig, hub string, from int, channel, payload string) {

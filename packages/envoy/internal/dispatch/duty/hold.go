@@ -15,9 +15,10 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-// HoldReleasedChannel is the channel Release notifies, with the hold's name as the payload, in the
-// statement that deletes the hold: a standby that listens here takes a released name at once
-// rather than waiting for a lapse that will never come.
+// HoldReleasedChannel is the channel Release notifies, with the hold's name up to its first colon as
+// the payload, in the statement that deletes the hold: a standby that listens here takes a released
+// name at once rather than waiting for a lapse that will never come. What follows a colon can be
+// whom the hold is for, and every login that can connect to the database can listen here.
 const HoldReleasedChannel = "dispatch_duty_holds"
 
 // Holds is the slice of a connection pool a hold needs, named here so this package depends on no
@@ -125,13 +126,13 @@ const (
 	// from before the column takes under a holder of its own.
 	releaseHold = `with released as (
 			delete from duty_holds where name = $1 and holder = $2 and token_write <= $3 returning name)
-		select pg_notify('` + HoldReleasedChannel + `', name) from released`
+		select pg_notify('` + HoldReleasedChannel + `', split_part(name, ':', 1)) from released`
 	// lapseHold ends the row's hold now, keeping the row and its token, only while releaseHold would
 	// delete it, and notifies as releaseHold does. now() is this statement's transaction's start,
 	// so every later statement finds the row lapsed (expires_at <= now()).
 	lapseHold = `with lapsed as (
 			update duty_holds set expires_at = now() where name = $1 and holder = $2 and token_write <= $3 returning name)
-		select pg_notify('` + HoldReleasedChannel + `', name) from lapsed`
+		select pg_notify('` + HoldReleasedChannel + `', split_part(name, ':', 1)) from lapsed`
 	// holdLeft is how long name's hold has left, in microseconds on the database's clock, read
 	// from its row: what holdExpiry and holdToken select.
 	holdLeft = `(extract(epoch from expires_at - now()) * 1000000)::bigint

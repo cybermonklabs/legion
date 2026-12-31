@@ -147,8 +147,8 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 		got := wakes()
 		return got, len(got) > 0
 	})
-	if !slices.Equal(got, []string{mergewindowtest.Repo}) {
-		t.Fatalf("the link woke the window's refresh %q, want once for %s", got, mergewindowtest.Repo)
+	if !slices.Equal(got, []string{""}) {
+		t.Fatalf("the link woke the window's refresh %q, want once, with no repository's name", got)
 	}
 	h.Pass()
 	for _, posted := range h.Posted()[w.seen:] {

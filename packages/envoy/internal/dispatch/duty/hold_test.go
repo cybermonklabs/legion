@@ -406,6 +406,33 @@ func TestHoldLapseFreesAtOnceAndKeepsTheToken(t *testing.T) {
 	mustTakeHold(t, second.Pool, uuid.New(), opts)
 }
 
+func TestTheEndOfAPersonsHoldNamesNoPerson(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	listener := storetest.LoginWithNoRights(t, database)
+	if _, err := listener.Exec(ctx, `listen `+duty.HoldReleasedChannel); err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	for _, end := range []struct {
+		how string
+		end func(*duty.Hold, context.Context) error
+	}{{"release", (*duty.Hold).Release}, {"lapse", (*duty.Hold).Lapse}} {
+		hold, err := duty.TryHold(ctx, database.Pool, "short-card:thistledown", uuid.New(),
+			duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second})
+		if err != nil || hold == nil {
+			t.Fatalf("take the hold before its %s: %v, %v", end.how, hold, err)
+		}
+		if err := end.end(hold, ctx); err != nil {
+			t.Fatalf("%s: %v", end.how, err)
+		}
+		notice, err := listener.WaitForNotification(ctx)
+		if err != nil || notice.Payload != "short-card" {
+			t.Errorf("the %s of a person's hold sends %+v (%v), want its fixed part, short-card", end.how, notice, err)
+		}
+	}
+}
+
 func TestAHoldTakeThatComparesTheTokenTakesOnlyARowThatStillRecordsIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
