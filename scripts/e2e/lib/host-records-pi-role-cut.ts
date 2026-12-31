@@ -27,10 +27,17 @@ const FOLDERS: Readonly<Record<AnsweredCut, string>> = {
   "the-claims-line": "claim-not-stored",
 };
 
+/** A read that fails, such as a slow answer of the listener, counts as not yet. */
 async function soon(read: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
-  for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(100))
-    if (await read()) return true;
-  return read();
+  const isSo = async (): Promise<boolean> => {
+    try {
+      return await read();
+    } catch {
+      return false;
+    }
+  };
+  for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(200)) if (await isSo()) return true;
+  return isSo();
 }
 
 interface Fate {
@@ -130,21 +137,36 @@ class RoleSession {
     await Bun.sleep(QUIET_MS);
     return { to, rows: await rows(), isDone: isDone(), cameAgain: this.frames(words, from).length > 0 };
   }
-  /** Whether the session holds its role again, and what became of a post on the topic from then on. */
   /** The next process gives an older role back only once the listener would give that one to it, too. */
   leavesWithin(): number {
     return Math.max(ROUTED_MS, this.startedAt + CONFIRMS_MS + ROUTED_MS - Date.now());
   }
-  async afterTheStart(): Promise<{ readonly isHeld: boolean; readonly later: Fate | null }> {
+  /** Whether the session holds its role again, and what became of the posts from then on. One goes while the listener still refuses the role. */
+  async afterTheStart(): Promise<{
+    readonly isHeld: boolean;
+    readonly early: Fate | null;
+    readonly later: Fate | null;
+    readonly toTheRole: Fate | null;
+  }> {
+    const answersWith = (code: number): boolean =>
+      this.claims().some(({ at, status }) => Number(at) >= this.startedAt && status === code);
+    const count = (): number => this.scenarios.relay.deliveries.length;
+    await soon(() => answersWith(409) || answersWith(200), CLAIMED_MS);
+    let early: Fate | null = null;
+    if (answersWith(409) && !answersWith(200) && (await this.isHolder())) {
+      const from = count();
+      early = await this.fateOf("role", await this.post("role", "while-the-claim-is-refused"), from);
+    }
     // The listener can still name the session as the holder from before the kill, so only an answer to its next process counts.
-    const isConfirmed = (): boolean => this.claims().some(({ at, status }) => Number(at) >= this.startedAt && status === 200);
     const isHeld = await soon(
-      async () => isConfirmed() && (await this.isHolder()) && (await this.hasTopic()),
+      async () => answersWith(200) && (await this.isHolder()) && (await this.hasTopic()),
       CONFIRMS_MS
     );
-    if (!isHeld) return { isHeld, later: null };
-    const from = this.scenarios.relay.deliveries.length;
-    return { isHeld, later: await this.fateOf("topic", await this.post("topic", "after-the-start"), from) };
+    if (!isHeld) return { isHeld, early, later: null, toTheRole: null };
+    const from = count();
+    const later = await this.fateOf("topic", await this.post("topic", "after-the-start"), from);
+    const second = count();
+    return { isHeld, early, later, toTheRole: await this.fateOf("role", await this.post("role", "after-the-start-to-the-role"), second) };
   }
   refuseASecondCall(seen: Json): void {
     if (this.calls() > 1)
@@ -156,6 +178,10 @@ class RoleSession {
 function judgeShownOnce({ to, rows, isDone, cameAgain }: Fate, seen: Json): void {
   const isKept = rows === 0 && !isDone && !cameAgain;
   assert.equal(rows, 1, `A post on the ${to} that Envoy owed the session did not show once${isKept ? ", and Envoy did not give it to the session again" : ""}: ${JSON.stringify(seen)}`);
+}
+
+function judgeAfterTheStart(seen: Json): void {
+  for (const fate of [seen.early, seen.later, seen.toTheRole]) if (fate !== null) judgeShownOnce(fate, seen);
 }
 
 /**
@@ -249,11 +275,11 @@ async function killedAtTheCut(session: RoleSession, cut: AnsweredCut, line: Line
   };
   record(join(session.dir, "role-claim-cut.jsonl"), seen);
   for (const fate of owed) judgeShownOnce(fate, seen);
-  assert(seen.isHeld, `The session does not hold the role again after the kill: ${JSON.stringify(seen)}`);
-  judgeShownOnce(seen.later, seen);
-  assert(seen.claimsAfterTheKill.length > 0, `The next start did not ask for the role again: ${JSON.stringify(seen)}`);
   if (seen.gaveUpBeforeTheKill)
     throw new Refusal(`The session gave up its request before the kill: ${JSON.stringify(seen)}`);
+  assert(seen.isHeld, `The session does not hold the role again after the kill: ${JSON.stringify(seen)}`);
+  judgeAfterTheStart(seen);
+  assert(seen.claimsAfterTheKill.length > 0, `The next start did not ask for the role again: ${JSON.stringify(seen)}`);
   if (!isAtTheCut || !isHolder)
     throw new Refusal(`The process did not die at its cut, with the role given: ${JSON.stringify(seen)}`);
   if (isLineStillHeld === false || hasTheLine === true)
@@ -308,7 +334,7 @@ async function killedBeforeTheClaim(
   if (!isAsked) throw new Refusal(`The session sent no request: ${JSON.stringify(seen)}`);
   assert(keptTheOlder !== false, `The session gave its role back before it had the new one: ${JSON.stringify(seen)}`);
   assert(seen.isHeld, `After a kill during its request, the session did not ask for the role again: ${JSON.stringify(seen)}`);
-  judgeShownOnce(seen.later, seen);
+  judgeAfterTheStart(seen);
   assert.equal(seen.holdsTheOlder, false, "The session holds the role that it left, too");
   if (heldAtTheKill !== undefined)
     throw new Refusal(`The kill did not come before the listener had the claim: ${JSON.stringify(seen)}`);
@@ -397,7 +423,7 @@ async function killedBeforeItLeaves(scenarios: PiScenarios, dir: string): Promis
   const isGiven = await soon(() => session.isHolder(), ROUTED_MS);
   const leaves = (): Json[] =>
     gate.calls.filter(({ path, topics }) => path === LEAVE && topics?.includes(`notifications.role.${older}`) === true);
-  const isLeaving = await soon(() => leaves().some(({ held }) => held === true), CLAIMED_MS);
+  const isLeaving = await soon(() => leaves().some(({ held }) => held === true), session.leavesWithin());
   const heldTheOlderAtTheKill = (await scenarios.holder(older)) === host.id;
   await session.restart(async () => {
     gate.drop();
@@ -416,7 +442,7 @@ async function killedBeforeItLeaves(scenarios: PiScenarios, dir: string): Promis
   };
   record(join(place, "role-claim-cut.jsonl"), seen);
   assert(seen.isHeld, `The session does not hold its second role after the second kill: ${JSON.stringify(seen)}`);
-  judgeShownOnce(seen.later, seen);
+  judgeAfterTheStart(seen);
   assert.equal(seen.holdsTheOlder, false, `The session holds the role that it left, too: ${JSON.stringify(seen)}`);
   if (!isAsked || !isGiven || !isLeaving || !heldTheOlderAtTheKill)
     throw new Refusal(`The second kill did not come between the new role and the end of the older one: ${JSON.stringify(seen)}`);

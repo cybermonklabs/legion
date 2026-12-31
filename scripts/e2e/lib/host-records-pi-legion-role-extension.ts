@@ -16,6 +16,8 @@ interface Bridge {
   readonly managedSessions: Set<string>;
 }
 
+/** The listener refuses a role to the next process of the same session for 5 minutes. */
+const TRIES = 760;
 const INTERFACE = Symbol.for("legion.pi-shared.envoy-plugin-interface");
 
 /** Claims a role for the session at each start by the plugin's own way for Legion's plugin, as `claimEnvoyRole` of packages/pi-shared does. */
@@ -29,7 +31,7 @@ export default function legionRole(pi: ExtensionApi): void {
     );
   const claim = async (context: Context): Promise<void> => {
     const session = context.sessionManager.getSessionId();
-    for (let tries = 0; tries < 60; tries += 1) {
+    for (let tries = 0; tries < TRIES; tries += 1) {
       const bridge: Bridge | undefined = Reflect.get(globalThis, INTERFACE)?.roleClaim;
       const instance = bridge?.instances.findLast((each) => each.sessionID() === session);
       if (bridge !== undefined && instance !== undefined)

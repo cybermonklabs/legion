@@ -35,10 +35,17 @@ export interface MovingSession {
 /** The three moments of a move at which the process dies. */
 const CUTS = ["before-the-claim", "before-its-answer", "before-the-older-role-is-given-back"] as const;
 
+/** A read that fails, such as a slow answer of the listener, counts as not yet. */
 async function soon(read: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
-  for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(200))
-    if (await read()) return true;
-  return read();
+  const isSo = async (): Promise<boolean> => {
+    try {
+      return await read();
+    } catch {
+      return false;
+    }
+  };
+  for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(200)) if (await isSo()) return true;
+  return isSo();
 }
 
 const named = (what: string): string => `host-records-${what}-${randomUUID().slice(0, 8)}`;
@@ -66,10 +73,14 @@ const releasedIn = (answer: string): string | null =>
   /released\\*"\s*:\s*\\*"([^"\\]+)/.exec(answer)?.[1] ?? null;
 
 class Roles<Host extends Omit<MovingSession, "asksFor">> {
+  /** Each role that the session asked for. */
+  readonly asked = new Set<string>();
   constructor(readonly host: Host) {}
   async holder(role: string): Promise<string | undefined> {
     const answer = await fetch(`${this.host.relay.rig.listener}/v1/roles/${role}`, {
       signal: AbortSignal.timeout(10_000),
+    }).catch((error: unknown) => {
+      throw new Refusal(`GET /v1/roles/${role}: ${error}`);
     });
     if (answer.status === 404) return undefined;
     if (!answer.ok) throw new Refusal(`GET /v1/roles/${role}: HTTP ${answer.status}`);
@@ -93,13 +104,14 @@ class Roles<Host extends Omit<MovingSession, "asksFor">> {
   /** Has the agent ask for the role, and returns the tool's answer to that call alone. A later request repeats each older answer. */
   async ask(role: string): Promise<string> {
     // Two calls for one role can have one id, so the row counts the results that a request repeats.
-    const asked = this.host.requests();
-    const known = Math.max(0, ...asked.map((each) => toolResults(each).length));
+    const asked = this.host.requests().length;
+    const known = Math.max(0, ...this.host.requests().map((each) => toolResults(each).length));
+    this.asked.add(role);
     let answer: string | undefined;
     const isAnswered = (): boolean =>
       (answer ??= this.host
         .requests()
-        .slice(asked.length)
+        .slice(asked)
         .map((each) => toolResults(each)[known]?.said)
         .find((said) => said !== undefined)) !== undefined;
     const watching = soon(isAnswered, ANSWERS_MS);
@@ -111,6 +123,13 @@ class Roles<Host extends Omit<MovingSession, "asksFor">> {
     const answer = await this.ask(role);
     const isHeld = await soon(() => this.has(role), CLAIMED_MS);
     return { answer, released: releasedIn(answer), isHeld };
+  }
+  /** The listener names the session through a kill, so only its answer to the next process shows that the session asked for the role again. */
+  async hasAgain(role: string, since: number): Promise<boolean> {
+    return soon(
+      async () => this.host.gate.roleCalls.some((call) => call.at >= since && takesRole(call, role) && isOk(call)) && (await this.has(role)),
+      TAKES_AGAIN_MS
+    );
   }
   /** How often a post shows, once it had its time to show and to show again. */
   async rowsOf(words: string): Promise<number> {
@@ -126,7 +145,7 @@ class Roles<Host extends Omit<MovingSession, "asksFor">> {
 const isOk = ({ status }: RoleCall): boolean => status !== undefined && status >= 200 && status < 300;
 const takesRole = (call: RoleCall, role: string): boolean => call.role === role || call.role === `_.${role}`;
 const givesBack = ({ topics }: RoleCall, role: string): boolean =>
-  topics.some((topic) => topic === `notifications.role.${role}` || topic === `role.${role}`);
+  topics.some((topic) => topic.replace(/^notifications\./, "").replace(/^role\.(_\.)?/, "") === role);
 
 /** Whether the older role was given back before the listener had given the new one. */
 function wasLeftFirst(calls: readonly RoleCall[], older: string, newer: string): boolean {
@@ -156,8 +175,9 @@ async function moves(roles: Roles<MovingSession>, note: Note): Promise<void> {
   const isLeftFirst = wasLeftFirst(host.gate.roleCalls.slice(from), older, newer);
   const again = await roles.take(newer);
   await host.leave();
+  const leftAt = Date.now();
   await host.comeBack();
-  const hasTheNewer = await soon(() => roles.has(newer), SETTLES_MS);
+  const hasTheNewer = await roles.hasAgain(newer, leftAt);
   await Bun.sleep(QUIET_MS);
   const seen = {
     older,
@@ -186,7 +206,7 @@ async function moves(roles: Roles<MovingSession>, note: Note): Promise<void> {
 /** The listener refuses the second role. The session keeps the first one, also after a restart. */
 async function refused(roles: Roles<MovingSession>, note: Note): Promise<void> {
   const { host } = roles;
-  const [older, newer] = [named("older"), named("refused")];
+  const [older, newer] = [named("older"), named("other")];
   await roles.startsWith(older);
   const from = host.gate.roleCalls.length;
   host.gate.refusedRole = newer;
@@ -201,8 +221,9 @@ async function refused(roles: Roles<MovingSession>, note: Note): Promise<void> {
   // From here on the listener would give the role, and the session asks for it no more.
   host.gate.refusedRole = undefined;
   await host.leave();
+  const leftAt = Date.now();
   await host.comeBack();
-  const hasTheOlder = await soon(() => roles.has(older), SETTLES_MS);
+  const hasTheOlder = await roles.hasAgain(older, leftAt);
   await Bun.sleep(QUIET_MS);
   const seen = {
     older,
@@ -222,8 +243,9 @@ async function refused(roles: Roles<MovingSession>, note: Note): Promise<void> {
     !seen.afterARestart.hasTheNewer,
     `The session asked again for a role that it was refused: ${JSON.stringify(seen)}`
   );
+  const said = answer.replaceAll(older, "").replaceAll(newer, "");
   assert(
-    /refus|not (get|have|hold|allow|taken)|no such role|fail|403|error/i.test(answer) && !/\bnow (hold|ha[sv])/i.test(answer),
+    /refus|not (get|have|hold|allow|taken)|no such role|fail|403|error/i.test(said) && !/\bnow (hold|ha[sv])/i.test(said),
     `The agent does not read that it did not get the role: ${JSON.stringify(seen)}`
   );
   if (!isRefused) throw new Refusal(`The session never asked for the second role: ${JSON.stringify(seen)}`);
@@ -239,6 +261,7 @@ async function diesInTheMove(roles: Roles<MovingSession>, note: Note, cut: (type
   const calls = () => gate.roleCalls.slice(from);
   if (cut === "before-the-older-role-is-given-back") gate.hold("gives-back");
   else gate.hold("takes", cut === "before-the-claim" ? "request" : "answer");
+  roles.asked.add(newer);
   await host.asksFor(newer);
   const isAtTheCut = await soon(
     () =>
@@ -255,13 +278,19 @@ async function diesInTheMove(roles: Roles<MovingSession>, note: Note, cut: (type
   const killedAt = Date.now();
   await host.comeBack();
   // The listener names the session, and it refuses the claim of the session's next process for minutes. A post must come all the same.
-  const early = (await roles.has(newer)) ? await roles.post(newer, "while-the-claim-is-refused") : undefined;
+  const answersNow = (status: number): boolean =>
+    calls().some((call) => call.at >= killedAt && takesRole(call, newer) && call.status === status);
+  await soon(() => answersNow(409) || answersNow(200), CLAIMED_MS);
+  const early =
+    answersNow(409) && !answersNow(200) && (await roles.has(newer))
+      ? { at: Date.now(), words: await roles.post(newer, "while-the-claim-is-refused") }
+      : undefined;
+  const earlyShownAfterMs =
+    early !== undefined && (await soon(async () => (await host.rows(early.words)) > 0, SHOWS_MS))
+      ? Date.now() - early.at
+      : null;
   // The listener can still name the session as the holder from before the kill, so only an answer to its next process counts.
-  const hasTheNewer = await soon(
-    async () =>
-      calls().some((call) => call.at >= killedAt && takesRole(call, newer) && isOk(call)) && (await roles.has(newer)),
-    TAKES_AGAIN_MS
-  );
+  const hasTheNewer = await roles.hasAgain(newer, killedAt);
   // The next process gives the older role back only once the listener would give that one to it, too.
   const leftTheOlder = await soon(
     async () => !(await roles.has(older)),
@@ -278,9 +307,13 @@ async function diesInTheMove(roles: Roles<MovingSession>, note: Note, cut: (type
     hasTheNewer,
     leftTheOlder,
     leftAfterMs,
-    isLeftFirst: wasLeftFirst(calls(), older, newer),
+    isLeftFirst: [
+      calls().filter(({ at }) => at < killedAt),
+      calls().filter(({ at }) => at >= killedAt),
+    ].some((each) => wasLeftFirst(each, older, newer)),
     rowsOfTheNewer: words === undefined ? null : await roles.rowsOf(words),
-    rowsWhileTheClaimWasRefused: early === undefined ? null : await roles.rowsOf(early),
+    earlyShownAfterMs,
+    rowsWhileTheClaimWasRefused: early === undefined ? null : await roles.rowsOf(early.words),
     refusals: calls().filter((call) => call.at >= killedAt && call.status === 409).length,
     callsAfterTheKill: calls()
       .filter((call) => call.at >= killedAt && call.status !== 409)
@@ -301,12 +334,27 @@ async function diesInTheMove(roles: Roles<MovingSession>, note: Note, cut: (type
   assert(leftTheOlder, `After a kill in the move, the session has the role that it left, too: ${JSON.stringify(seen)}`);
   assert.equal(seen.rowsOfTheNewer, 1, `A post to the role after the kill did not show once: ${JSON.stringify(seen)}`);
   assert(
-    (seen.rowsWhileTheClaimWasRefused ?? 1) === 1,
+    early === undefined || (earlyShownAfterMs !== null && seen.rowsWhileTheClaimWasRefused === 1),
     `A post to the role before the listener gave it to the next process did not show once: ${JSON.stringify(seen)}`
   );
+  if (cut !== "before-the-claim" && early === undefined)
+    throw new Refusal(`No post went to the role while the listener refused it to the next process: ${JSON.stringify(seen)}`);
   if (!isAtTheCut) throw new Refusal(`The process did not die at its moment of the move: ${JSON.stringify(seen)}`);
   if (atTheKill.hasTheNewer !== (cut !== "before-the-claim"))
     throw new Refusal(`The listener did not stand as the cut needs it: ${JSON.stringify(seen)}`);
+}
+
+/** After all moves the session has at most one of all the roles that it asked for. */
+async function hasOneRole(roles: Roles<MovingSession>, note: Note): Promise<void> {
+  const held = async (): Promise<string[]> => {
+    const names: string[] = [];
+    for (const role of roles.asked) if (await roles.has(role)) names.push(role);
+    return names;
+  };
+  await soon(async () => (await held()).length <= 1, LEAVES_MS);
+  const seen = { asked: roles.asked.size, held: await held() };
+  note("at-the-end", seen);
+  assert(seen.held.length <= 1, `The session has more than one role: ${JSON.stringify(seen)}`);
 }
 
 /** A session has one role: the one that its agent asked for last and got. */
@@ -318,6 +366,7 @@ export async function roleMoves(host: MovingSession): Promise<void> {
     ["moves", () => moves(roles, note)],
     ["refused", () => refused(roles, note)],
     ...CUTS.map((cut) => [cut, () => diesInTheMove(roles, note, cut)] as const),
+    ["at-the-end", () => hasOneRole(roles, note)],
   ];
   for (const [part, run] of parts)
     try {
@@ -347,14 +396,10 @@ export async function legionRoleStays(host: Omit<MovingSession, "asksFor">, give
   const afterIt = { hasLegions: await roles.has(given), hasTheNewer: (await roles.holder(newer)) !== undefined };
   const words = await roles.post(given, "after-it-asked").catch(() => undefined);
   const rowsOfLegions = words === undefined ? null : await roles.rowsOf(words);
-  const isGivenBack = calls().some((call) => givesBack(call, given));
   await host.leave();
   const leftAt = Date.now();
   await host.comeBack();
-  const hasLegions = await soon(
-    async () => calls().some((call) => call.at >= leftAt && takesRole(call, given) && isOk(call)) && (await roles.has(given)),
-    TAKES_AGAIN_MS
-  );
+  const hasLegions = await roles.hasAgain(given, leftAt);
   await Bun.sleep(QUIET_MS);
   const seen = {
     given,
@@ -362,7 +407,7 @@ export async function legionRoleStays(host: Omit<MovingSession, "asksFor">, give
     answer,
     isTold: answer.includes(`Legion gave this agent the role ${given}, and it stays`),
     isAskedFor: calls().some((call) => takesRole(call, newer)),
-    isGivenBack,
+    isGivenBack: calls().some((call) => givesBack(call, given)),
     afterIt,
     rowsOfLegions,
     afterARestart: { hasLegions, hasTheNewer: (await roles.holder(newer)) !== undefined },
@@ -370,7 +415,7 @@ export async function legionRoleStays(host: Omit<MovingSession, "asksFor">, give
   record(join(host.dir, "legion-role-stays.jsonl"), { at: Date.now(), ...seen });
   assert(afterIt.hasLegions && hasLegions, `The session lost the role that Legion gave it: ${JSON.stringify(seen)}`);
   assert.equal(rowsOfLegions, 1, `A post to Legion's role did not show once: ${JSON.stringify(seen)}`);
-  assert(!isGivenBack, `The session gave Legion's role back: ${JSON.stringify(seen)}`);
+  assert(!seen.isGivenBack, `The session gave Legion's role back: ${JSON.stringify(seen)}`);
   assert(
     !seen.isAskedFor && !afterIt.hasTheNewer && !seen.afterARestart.hasTheNewer,
     `The session asked for a second role beside the one that Legion gave it: ${JSON.stringify(seen)}`

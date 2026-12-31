@@ -85,6 +85,10 @@ async function besideIt(scenarios: Scenarios, host: Host, dir: string, place: (t
     const isTheOtherStillAtWork = other.abortedAt === undefined && model.held.has(task);
     model.release(task);
     await Bun.sleep(QUIET_MS * 2);
+    const linesWith = (isIt: (door: unknown) => boolean): number =>
+      model.toldByThePlugin
+        .slice(since)
+        .filter(({ kind, door, text }) => kind === "line" && isIt(door) && String(text).includes(words)).length;
     const timesIn = (request: Json | undefined): number =>
       request === undefined ? 0 : JSON.stringify(request.input.messages).split(words).length - 1;
     return {
@@ -96,6 +100,8 @@ async function besideIt(scenarios: Scenarios, host: Host, dir: string, place: (t
       timesAtTheEnd: timesIn(reading().at(-1)),
       requests: reading().length,
       isDone: relay.answered(host.id, words) !== undefined,
+      cards: linesWith((door) => door === "note"),
+      quotes: linesWith((door) => door !== "note"),
     };
   } finally {
     model.release(busy);
@@ -138,8 +144,8 @@ export async function claudeBesideABackgroundAgent(
   );
   assert(
     tested.every(
-      ({ place, timesAtFirst, timesAtTheEnd }) =>
-        timesAtFirst === timesAtTheEnd && timesAtFirst <= (place === "in-the-last-answer" ? CARD_AND_QUOTE : 1)
+      ({ place, timesAtFirst, timesAtTheEnd, cards, quotes }) =>
+        cards <= 1 && quotes <= 1 && timesAtFirst === timesAtTheEnd && timesAtFirst <= (place === "in-the-last-answer" ? CARD_AND_QUOTE : 1)
     ),
     `The agent read a message beside a background agent more than once: ${told}`
   );

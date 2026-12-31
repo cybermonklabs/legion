@@ -131,7 +131,7 @@ export class ListenerGate {
     const { role, topics } = JSON.parse(body.toString("utf8")) as Json;
     const call: RoleCall = { at: Date.now(), path, role, topics: (topics ?? []) as string[] };
     this.roleCalls.push(call);
-    if (path.startsWith(SET_ROLE) && role === this.refusedRole) {
+    if (path.startsWith(SET_ROLE) && this.refusedRole !== undefined && [this.refusedRole, `_.${this.refusedRole}`].includes(role)) {
       call.status = 403;
       this.note({ ...call, isRefusedHere: true });
       answer.writeHead(403, { "content-type": "application/json" });

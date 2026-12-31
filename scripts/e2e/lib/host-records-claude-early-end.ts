@@ -3112,6 +3112,7 @@ async function unsavedOnItsLine(
     await host.prompt(`${typed} HOST-RECORDS-SHELL:${call}`);
     await orRefuse("The agent ran no tool", () => model.ran(call) > 0);
     const asked = model.requests.length;
+    const toldBefore = model.toldByThePlugin.length;
     const { isRead, rows } = shows(scenarios, host, words, asked);
     const sent = await send(scenarios, host, "person", words);
     await Bun.sleep(SETTLE_MS);
@@ -3137,14 +3138,16 @@ async function unsavedOnItsLine(
     await orRefuse("Claude Code started no new server during the turn", () => serversOf(host).length > 0);
     const backAfterMs = Date.now() - letGoAt;
     const isReplaced = (): boolean =>
-      [...model.requests.slice(asked).map(({ input }) => input.messages), ...model.toldByThePlugin].some((each) =>
+      [...model.requests.slice(asked).map(({ input }) => input.messages), ...model.toldByThePlugin.slice(toldBefore)].some((each) =>
         JSON.stringify(each).includes(REPLACED)
       );
     const isRefused = (): boolean =>
       linesOf(scenarios, words, letGoAt).some(({ kind, door }) => kind === "denied-line" && door !== "note");
-    await orRefuse("The plugin refused and replaced no line of the message", () => isRefused() || isReplaced());
+    // A session that goes on is judged to its end, also where the plugin did nothing with the line.
+    const comes = then === "goes-on" ? (_: string, read: () => boolean) => soon(read, COMES_AGAIN_MS) : orRefuse;
+    await comes("The plugin refused and replaced no line of the message", () => isRefused() || isReplaced());
     if (then !== "a-stop-at-once") {
-      await orRefuse("The turn asked the model nothing after its call", () =>
+      await comes("The turn asked the model nothing after its call", () =>
         model.requests.slice(asked).some((each) => reads(each, typed))
       );
       if (running !== undefined) await orRefuse("The request after the call was not held", () => model.hasWorked(typed));
@@ -3190,18 +3193,23 @@ async function unsavedOnItsLine(
     };
     record(join(host.dir, "unsaved-line.jsonl"), { at: Date.now(), words, ...seen });
     await host.capture("final");
+    const isToldNotRun = end?.isTakenBack === true || seen.told.some(saysNotRun);
+    assert(
+      !isToldNotRun || !isReadByItself,
+      `The person reads that the message did not run, and the agent had it: ${JSON.stringify(seen)}`
+    );
     if (next.didThePromptCarryIt || next.wasInComposer)
       throw new Refusal(`The composer or the driver's prompt held the message: ${JSON.stringify(seen)}`);
     assert(
-      (end?.isTakenBack !== true && !seen.told.some(saysNotRun)) || !seen.isRead,
-      `The person reads that the message did not run, and the agent had it: ${JSON.stringify(seen)}`
+      !isToldNotRun || !seen.isRead,
+      `The person reads that the message did not run, and the agent had it later: ${JSON.stringify(seen)}`
     );
     assert(
       seen.mostInOneRequest <= 1 && seen.timesInTheLastRequest <= 1,
       `The agent reads the person's message twice: ${JSON.stringify(seen)}`
     );
     assert(
-      seen.isRead || end?.isTakenBack === true || end?.isNotKnown === true,
+      seen.isRead || isToldNotRun || end?.isNotKnown === true,
       `The person's message is lost: ${JSON.stringify(seen)}`
     );
     assert(
@@ -3210,6 +3218,8 @@ async function unsavedOnItsLine(
     );
     if (stopped !== undefined && stopped.outcome !== "stopped")
       throw new Refusal(`The Stop ended no turn: ${JSON.stringify(seen)}`);
+    if (then === "a-stop" && !wasReadBeforeTheStop && !seen.isReplaced)
+      throw new Refusal(`The agent did not have the message before the Stop: ${JSON.stringify(seen)}`);
     if (!isRefused() && !seen.isReplaced)
       throw new Refusal(`The plugin refused and replaced no line of the message: ${JSON.stringify(seen)}`);
   } finally {
@@ -3267,6 +3277,9 @@ async function stoppedOnTheWayIn(scenarios: Scenarios, dir: string): Promise<voi
     await host.capture("the-line-has-its-answer");
     if (wasReadBefore) throw new Refusal("The agent had the message before the Stop");
     const isReadByItself = isRead();
+    const startedByItself = model.requests
+      .slice(asked)
+      .some((each) => holds(each, words) && each.at > stoppedAt + stopAnsweredAfterMs + SETTLE_MS);
     const next = await typedOn(scenarios, host, "the-session-goes-on", words);
     await Bun.sleep(QUIET_MS);
     const last = model.requests.filter(({ input }) => (input.tools ?? []).length > 0).at(-1)!;
@@ -3278,6 +3291,7 @@ async function stoppedOnTheWayIn(scenarios: Scenarios, dir: string): Promise<voi
       stopAnsweredAfterMs,
       letGoAfterTheStopMs: letGoAt - stoppedAt,
       isReadByItself,
+      startedByItself,
       isRead: isRead(),
       timesInTheLastRequest: JSON.stringify(last.input.messages).split(words).length - 1,
       rows: await rows(),
@@ -3287,15 +3301,20 @@ async function stoppedOnTheWayIn(scenarios: Scenarios, dir: string): Promise<voi
     };
     record(join(host.dir, "stopped-on-the-way-in.jsonl"), { at: Date.now(), words, ...seen });
     await host.capture("final");
+    const isToldNotRun = end.isTakenBack || seen.told.some(saysNotRun);
+    assert(
+      !isToldNotRun || !isReadByItself,
+      `The person reads that the message did not run, and the agent had it: ${JSON.stringify(seen)}`
+    );
+    assert(!startedByItself, `The message started a turn by itself after the Stop: ${JSON.stringify(seen)}`);
     if (next.didThePromptCarryIt || next.wasInComposer)
       throw new Refusal(`The composer or the driver's prompt held the message: ${JSON.stringify(seen)}`);
     assert(
-      (!end.isTakenBack && !seen.told.some(saysNotRun)) || !seen.isRead,
-      `The person reads that the message did not run, and the agent had it: ${JSON.stringify(seen)}`
+      !isToldNotRun || !seen.isRead,
+      `The person reads that the message did not run, and the agent had it later: ${JSON.stringify(seen)}`
     );
-    assert(!isReadByItself, `The message started a turn by itself after the Stop: ${JSON.stringify(seen)}`);
     assert(seen.timesInTheLastRequest <= 1, `The agent reads the message twice after the Stop: ${JSON.stringify(seen)}`);
-    assert(end.isTakenBack || end.isNotKnown, `The person is told nothing of the message: ${JSON.stringify(seen)}`);
+    assert(isToldNotRun || end.isNotKnown, `The person is told nothing of the message: ${JSON.stringify(seen)}`);
     if (stopped.outcome !== "stopped") throw new Refusal(`The Stop ended no turn: ${JSON.stringify(seen)}`);
   } finally {
     letGo();
