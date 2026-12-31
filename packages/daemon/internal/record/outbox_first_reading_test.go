@@ -63,6 +63,14 @@ func TestARowKeepsTheReadingOfItsFirstAttemptUntilItIsGone(t *testing.T) {
 	if kept, err := keep(run.LeaseToken, 7); err != nil || kept != 5 {
 		t.Fatalf("a second keep under the same lease = %d, %v; want the first reading 5 kept as it was", kept, err)
 	}
+	if kept, err := keep(run.LeaseToken, 3); err != nil || kept != 3 {
+		t.Fatalf("a keep of an earlier reading = %d, %v; want 3: an earlier attempt's record, such as one the release before wrote, read the issue before the kept reading", kept, err)
+	}
+	if reading := stored(); reading == nil {
+		t.Fatal("after the keep of an earlier reading the row keeps no reading, want 3")
+	} else if *reading != 3 {
+		t.Fatalf("after the keep of an earlier reading the row keeps %d, want 3", *reading)
+	}
 	if _, err := keep("another-lease", 7); !errors.Is(err, ErrOutboxLeaseLost) {
 		t.Fatalf("a keep under a lease that does not hold the row = %v, want ErrOutboxLeaseLost", err)
 	}
@@ -71,8 +79,8 @@ func TestARowKeepsTheReadingOfItsFirstAttemptUntilItIsGone(t *testing.T) {
 		must(t, records.RetryOutbox(ctx, tx, id, run.LeaseToken, now, "Dispatch's reply was lost", nil))
 	})
 	again := claim()
-	if kept, err := keep(again.LeaseToken, 9); err != nil || kept != 5 {
-		t.Fatalf("the keep of the retry = %d, %v; want the first attempt's reading 5", kept, err)
+	if kept, err := keep(again.LeaseToken, 9); err != nil || kept != 3 {
+		t.Fatalf("the keep of the retry = %d, %v; want the earliest reading 3", kept, err)
 	}
 
 	queue("artifact-spec-2")
