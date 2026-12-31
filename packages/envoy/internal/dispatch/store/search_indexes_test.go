@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -1188,28 +1189,32 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 func waitForAClosedClientsCheck(t *testing.T, store *Store) {
 	t.Helper()
 	ctx := context.Background()
-	client, err := pgx.Connect(ctx, store.Pool.Config().ConnString())
-	if err != nil {
-		t.Fatalf("connect the client whose close Postgres checks: %v", err)
-	}
-	pid := int32(client.PgConn().PID())
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		_, _ = client.Exec(ctx, "select pg_sleep(3600)")
-	}()
-	testwait.Until(t, fmt.Sprintf("backend %d to sleep in its client's statement", pid), func() (string, bool) {
-		var waits string
-		if err := store.Pool.QueryRow(ctx, "select coalesce(wait_event, '') from pg_stat_activity where pid = $1", pid).Scan(&waits); err != nil {
-			t.Fatalf("read what backend %d waits for: %v", pid, err)
+	for range 2 {
+		connected, err := pgconn.Connect(ctx, store.Pool.Config().ConnString())
+		if err != nil {
+			t.Fatalf("connect the client whose close Postgres checks: %v", err)
 		}
-		return waits, waits == "PgSleep"
-	})
-	if err := client.PgConn().Conn().Close(); err != nil {
-		t.Fatalf("close the client of backend %d: %v", pid, err)
+		client, err := connected.Hijack()
+		if err != nil {
+			t.Fatalf("take the connection from pgx, which cancels a statement whose connection breaks, so that a check alone ends it: %v", err)
+		}
+		pid := int32(client.PID)
+		client.Frontend.SendQuery(&pgproto3.Query{String: "select pg_sleep(3600)"})
+		if err := client.Frontend.Flush(); err != nil {
+			t.Fatalf("send the statement of backend %d: %v", pid, err)
+		}
+		testwait.Until(t, fmt.Sprintf("backend %d to sleep in its client's statement", pid), func() (string, bool) {
+			var waits string
+			if err := store.Pool.QueryRow(ctx, "select coalesce(wait_event, '') from pg_stat_activity where pid = $1", pid).Scan(&waits); err != nil {
+				t.Fatalf("read what backend %d waits for: %v", pid, err)
+			}
+			return waits, waits == "PgSleep"
+		})
+		if err := client.Conn.Close(); err != nil {
+			t.Fatalf("close the client of backend %d: %v", pid, err)
+		}
+		waitForGoneBackend(t, store, pid, "Postgres has not checked for its client's close")
 	}
-	testwait.Receive(t, "the closed client's statement to end", ended)
-	waitForGoneBackend(t, store, pid, "Postgres has not checked for its client's close")
 }
 
 //nolint:paralleltest // it runs only as the child process TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid starts with -test.run naming this test alone, and kills.
