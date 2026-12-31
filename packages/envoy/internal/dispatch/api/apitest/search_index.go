@@ -247,6 +247,12 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 	}
 	word := nearCopyPlanWordSQL
 	for _, step := range []struct{ what, statement string }{
+		{"the issues with the triggers off whose tables no plan here reads", `alter table issues disable trigger issues_embeddings_enqueue,
+			disable trigger issues_issue_resolved_insert, disable trigger meaning_vectors_issue_insert, disable trigger search_coverage_issues_rows`},
+		{"the specs with the triggers off whose tables no plan here reads", `alter table artifacts disable trigger artifacts_question_revisions_inserted,
+			disable trigger artifacts_scope_marks, disable trigger search_coverage_artifacts_rows`},
+		{"the specs' text with the triggers off whose tables no plan here reads", `alter table artifact_versions disable trigger artifact_versions_issue_embeddings_enqueue,
+			disable trigger artifact_versions_question_revisions_written, disable trigger search_coverage_artifact_versions_rows`},
 		{"the projects", `insert into projects (key, name, default_assignee)
 			select 'GATE', 'Gate', 'alice' union all select 'OTH' || n, 'Other ' || n, 'alice' from generate_series(1, 60) n`},
 		{"the issues", `insert into issues (key, project_key, number, title, status, created_by, rank)
@@ -262,6 +268,7 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 			select a.id, 1, 'Notes on ' || ` + word("i.number * 7 % 60") + ` || ' and ' || ` + word("(i.number * 11 + 3) % 60") + ` || '. ' ||
 			       (select string_agg('h' || substr(md5(i.key || ':' || f), 1, 10), ' ') from generate_series(1, ` + strconv.Itoa(filler) + `) f) || chr(10), '[]'
 			  from artifacts a join issues i on i.key = a.issue_key where a.slug like 'spec-%'`},
+		{"the queue with each item's first row alone", `delete from search_items_queue where id not in (select min(id) from search_items_queue group by kind, item_id)`},
 	} {
 		SeedExec(t, database, step.what, step.statement)
 	}
