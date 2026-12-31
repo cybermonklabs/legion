@@ -21,7 +21,9 @@ export function ComposerReplyRow({
   const cancelLeft = useFocusHandOff(() => field.current?.textarea(), cancelled);
   if (replyQuote === false) return null;
   return (
-    <div className="flex items-center gap-1 any-pointer-coarse:min-h-11 xl:any-pointer-coarse:gap-3">
+    <div
+      className={`flex items-center gap-1 ${standing ? "" : "any-pointer-coarse:min-h-11 xl:any-pointer-coarse:gap-3"}`}
+    >
       {replyQuote}
       {}
       {standing ? null : (
