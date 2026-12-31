@@ -59,7 +59,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		if !payload.PacedAt.IsZero() {
 			r.wakeRan(row, payload)
 		}
-		if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
+		if payload.NamesKept() {
 			return r.toldKept(ctx, tree.root.Key, key)
 		}
 		return nil
@@ -118,7 +118,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 func (r *outbox) noticeUnread(ctx context.Context, row record.OutboxRow, payload record.Notice, tree treeSnapshot, architect claim.Token, outcome string) error {
 	r.log.Info("outbox notice finished with no session told: the decisions it names stay owed",
 		"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "outcome", outcome)
-	if payload.CatchUp != nil && payload.CatchUp.Kept != nil {
+	if payload.NamesKept() {
 		_, key := payload.Published(row.ID)
 		return r.writeSettlement(ctx, tree.root.Key, row.ID, func(ctx context.Context, tx pgx.Tx) error {
 			first, err := r.records.MarkProcessed(ctx, tx, record.KeptUnreadSource, key)
@@ -296,7 +296,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 				return err
 			}
 		}
-		if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
+		if notice.NamesKept() {
 			return r.records.MoveKeptClaims(ctx, tx, reported.claims, id)
 		}
 		return nil
@@ -307,7 +307,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		}
 		return queue(ctx, tx)
 	}
-	if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
+	if notice.NamesKept() {
 		err = store.TransactKept(ctx, r.pool, "copy a catch-up with what it claims", requeue)
 	} else {
 		err = store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, requeue)
@@ -337,7 +337,7 @@ func (r *outbox) endNotice(ctx context.Context, reported reportedNotice, outcome
 		return fmt.Errorf("end the notice for %s: the key %q of the attempt that ended names no outbox row (%s)", reported.issue, reported.key, outcome)
 	}
 	key, notice := record.OutboxKey(source), reported.notice
-	if notice.CatchUp != nil && notice.CatchUp.Kept != nil {
+	if notice.NamesKept() {
 		return r.handOverUntold(ctx, reported.issue, reported.claims, key)
 	}
 	return nil
@@ -560,18 +560,21 @@ func (r *outbox) releaseNotices(ctx context.Context, attempted int64, architects
 		return nil
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var ids []int64
 		for _, row := range released {
-			if _, err := r.records.ExpediteOutbox(ctx, tx, row, now); err != nil {
+			moved, err := r.records.ExpediteOutbox(ctx, tx, row, now)
+			if err != nil {
 				return err
 			}
-		}
-		pg.OnCommit(ctx, func() {
-			ids := make([]int64, len(released))
-			for i, row := range released {
-				ids[i] = row.ID
+			if moved {
+				ids = append(ids, row.ID)
 			}
-			r.log.Info("outbox notices released: their architect is ready", "architects", architects, "rows", ids)
-		})
+		}
+		if len(ids) > 0 {
+			pg.OnCommit(ctx, func() {
+				r.log.Info("outbox notices released: their architect is ready", "architects", architects, "rows", ids)
+			})
+		}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("release the notices waiting for %v: %w", architects, err)

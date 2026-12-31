@@ -160,7 +160,7 @@ func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 }
 
 func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
-	if payload.CatchUp == nil || payload.CatchUp.Kept == nil {
+	if !payload.NamesKept() {
 		return nil
 	}
 	root := row.Issue
