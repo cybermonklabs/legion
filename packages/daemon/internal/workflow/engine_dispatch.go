@@ -361,17 +361,20 @@ func StoppedTodoEvent(issue record.Issue, fact intake.DispatchIssue) bool {
 // still shows Dispatch's todo, so the event is outdated and neither the workflow nor admission
 // would take it (R36: a stopped root resumes on a person's todo move). The fact it returns applies
 // the move at the record's sequence, with the event's mover and status change, and the move itself
-// as the todo it re-admits on (TodoMoveSeq). It carries none of the event's links: the read gave the
-// record the links Dispatch showed after the move (R53). The custody write that clears the stop still
-// checks the move's own event; WithTodoPassedByRead lets the workflow and admission take the returned
-// fact.
+// as the todo it re-admits on (TodoMoveSeq). It carries the record's title, rank, priority,
+// resolution and handover, and none of the event's links: the read gave the record the facts and
+// links Dispatch showed after the move (R53), and the apply may meet a record that an admission pass
+// already re-admitted from them, so no field of the older event writes over them. The custody write
+// that clears the stop still checks the move's own event; WithTodoPassedByRead lets the workflow and
+// admission take the returned fact.
 func TodoPassedByRead(issue record.Issue, fact intake.DispatchIssue) (intake.DispatchIssue, bool) {
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Parent != nil || fact.Parent != "" || fact.DispatchUser() == "" ||
 		!authorizedStoppedTodo(issue, fact) || !issue.Outdates(record.EventSeq, fact.Seq) || issue.DispatchStatus != "todo" {
 		return fact, false
 	}
 	passed := fact
-	passed.Seq = issue.LastDispatchSeq
+	passed.Seq, passed.Title, passed.Rank, passed.Priority, passed.Resolved, passed.HandedOver =
+		issue.LastDispatchSeq, issue.Title, issue.Rank, issue.Priority, issue.Resolved, issue.HandedOver
 	passed.TodoMoveSeq = max(fact.TodoMove(), issue.TodoMoveSeq)
 	passed.Links, passed.LinksKnown = nil, false
 	return passed, true
