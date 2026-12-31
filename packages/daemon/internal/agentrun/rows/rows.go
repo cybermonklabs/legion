@@ -8,15 +8,19 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
+	"iter"
 	"slices"
+	"sync"
+
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 // Read gives visit each line of the file from the byte from on, until visit returns false, and returns
 // the byte after the last line that it read. It leaves out a line that has none of marks, and one that
 // is no JSON of this kind. A line without its end is for the next call.
 func Read[Row any](path string, from int64, marks []string, visit func(Row) bool) (int64, error) {
-	file, err := os.Open(path)
+	file, err := rolefile.OpenFile(path, unix.O_RDONLY, 0)
 	if err != nil {
 		return from, err
 	}
@@ -42,4 +46,40 @@ func Read[Row any](path string, from int64, marks []string, visit func(Row) bool
 			return from, nil
 		}
 	}
+}
+
+// Disk puts the messages of a conversation onto the disk, so that a hard end of the machine takes none of which the
+// launcher said that it is saved. Sync is the function Sync, except in a test.
+type Disk struct {
+	Sync func(path string) error
+
+	mu   sync.Mutex
+	kept map[string]bool
+}
+
+// Keep syncs the file in which a reader found this message, once for all messages that were in it then.
+func (d *Disk) Keep(path, message string, there iter.Seq[string]) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.kept[message] {
+		return nil
+	}
+	if err := d.Sync(path); err != nil {
+		return err
+	}
+	if d.kept == nil {
+		d.kept = make(map[string]bool)
+	}
+	for each := range there {
+		d.kept[each] = true
+	}
+	return nil
+}
+
+func Sync(path string) error {
+	file, err := rolefile.OpenFile(path, unix.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(file.Sync(), file.Close())
 }

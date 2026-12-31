@@ -4,6 +4,7 @@ package claudecode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
@@ -56,15 +58,16 @@ type Settings struct {
 type Claude struct {
 	settings Settings
 	roleText string
+	route    claudelaunch.ModelRouteSettings
 
-	mu      sync.Mutex
-	session acp.SessionId
-	turn    turn
-	over    []turn
-	spent   float64
-	jobs    []agentrun.Job
-	unread  []agentrun.Job // those that ended after the agent's last request to the model
-	missed  int            // how many of unread had ended before the last result
+	mu       sync.Mutex
+	turn     turn
+	over     []turn
+	spent    float64
+	children map[acp.SessionId]bool
+	jobs     []agentrun.Job
+	unread   []agentrun.Job // those that ended after the agent's last request to the model
+	missed   int            // how many of unread had ended before the last result
 
 	// An idle names no turn. That of a result can come after the first output of the next turn, and then it ends
 	// nothing. While a subagent runs, a result has no idle of its own.
@@ -74,6 +77,7 @@ type Claude struct {
 
 	reading sync.Mutex
 	kept    conversation
+	disk    rows.Disk
 }
 
 // Prepare reads the role's text and gives the program for one run.
@@ -82,7 +86,14 @@ func Prepare(settings Settings) (*Claude, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	return &Claude{settings: settings, roleText: string(text)}, nil
+	return &Claude{settings: settings, roleText: string(text), children: make(map[acp.SessionId]bool), disk: rows.Disk{Sync: rows.Sync}}, nil
+}
+
+// UseModelRoute gives the program the deployment's route to the model: what Claude Code reads as settings, and
+// the environment with the rest of it. Both come from claudelaunch.PrepareModelRouteOfRole, which runs a command
+// of the role. That command can change the files of the start, so the call comes after Prepare.
+func (c *Claude) UseModelRoute(route claudelaunch.ModelRouteSettings, env []string) {
+	c.route, c.settings.Environment = route, env
 }
 
 // Skills names Claude Code's own directory of skills.
@@ -92,9 +103,14 @@ func (c *Claude) Skills() (host, directory string) {
 
 // Capabilities let the adapter answer a prompt at its own result while a subagent still runs. Without
 // subagents it holds that answer back until Claude Code has worked on the subagent's end. Each update of a
-// subagent then comes on a session of its own.
+// subagent then comes on a session of its own. They also ask for the output of a command while it runs.
+// They do not name JetBrains AIR, for which the adapter sends its updates in another form and leaves out the
+// text of a file that Claude Code read.
 func (c *Claude) Capabilities() acp.ClientCapabilities {
-	return acp.ClientCapabilities{Subagents: &acp.SubagentCapabilities{}}
+	return acp.ClientCapabilities{
+		Subagents: &acp.SubagentCapabilities{},
+		Meta:      acp.Meta{"terminal_output_delta": json.RawMessage("true")},
+	}
 }
 
 // Background gives the jobs of Claude Code's own list, and each one that left it until the model has its result:
@@ -111,7 +127,7 @@ func (c *Claude) Command() agentrun.Command {
 	env := slices.DeleteFunc(slices.Clone(c.settings.Environment), func(entry string) bool {
 		return strings.HasPrefix(entry, claudebridge.InboxVariable+"=")
 	})
-	env = append(claudelaunch.HoldModelRoute(env), claudelaunch.Environment(c.settings.ConfigDir)...)
+	env = append(env, claudelaunch.Environment(c.settings.ConfigDir)...)
 	return agentrun.Command{
 		Argv: c.settings.Adapter,
 		Environment: append(env,
@@ -147,9 +163,6 @@ func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*ac
 	if err != nil {
 		return nil, err
 	}
-	c.mu.Lock()
-	c.session = session.ID()
-	c.mu.Unlock()
 	if err := session.SetOption(ctx, modeOption, modeAllowed); err != nil {
 		return nil, fmt.Errorf("let Claude Code use its tools without a question: %w", err)
 	}
@@ -179,6 +192,12 @@ func (c *Claude) meta() map[string]any {
 	if c.settings.Model != "" {
 		options["model"] = c.settings.Model
 	}
+	switch {
+	case c.route.File != "":
+		options["settings"] = c.route.File
+	case c.route.Inline != "":
+		options["settings"] = json.RawMessage(c.route.Inline)
+	}
 	return map[string]any{
 		"systemPrompt": map[string]any{"append": c.roleText},
 		"claudeCode": map[string]any{
@@ -203,6 +222,9 @@ func (c *Claude) Ask(ctx context.Context, _ *acpclient.Conn, session *acpclient.
 	}
 	return err
 }
+
+// Withholds names nothing: Claude Code has no command that turns its plan mode on.
+func (c *Claude) Withholds() map[string]string { return nil }
 
 // Takes follows the adapter, which drops a sound, and each picture and file of a kind that the
 // model's API does not know, without a word.
@@ -233,6 +255,11 @@ func isDocument(kind string) bool {
 			"application/pdf", "application/json", "application/xml", "application/javascript", "application/typescript",
 			"application/x-yaml", "application/yaml", "application/toml", "application/x-sh", "application/sql", "application/graphql",
 		}, kind)
+}
+
+func isPDF(file *acp.ContentBlockResource) bool {
+	return file.Resource.BlobResourceContents != nil && file.Resource.BlobResourceContents.MimeType != nil &&
+		plain(*file.Resource.BlobResourceContents.MimeType) == "application/pdf"
 }
 
 func plain(kind string) string {

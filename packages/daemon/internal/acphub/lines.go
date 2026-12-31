@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
+	"maps"
+	"path/filepath"
 	"slices"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
 const (
@@ -50,11 +53,16 @@ func newLines(dir string) *lines {
 }
 
 func newFile(dir string) (file, error) {
-	made, err := os.CreateTemp(dir, "lines-")
+	held, err := rolefile.OpenDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Remove(made.Name()); err != nil {
+	defer func() { _ = held.Close() }()
+	made, err := rolefile.CreateTemp(int(held.Fd()), dir, "lines-")
+	if err != nil {
+		return nil, err
+	}
+	if err := rolefile.Unlinkat(int(held.Fd()), filepath.Base(made.Name()), 0); err != nil {
 		return nil, errors.Join(err, made.Close())
 	}
 	return made, nil
@@ -193,34 +201,50 @@ func (l *lines) newest(from, to, limit int64) (first int64, found span) {
 type fields = map[string]json.RawMessage
 
 func number(params json.RawMessage, line int64, at time.Time) ([]byte, error) {
-	var update fields
-	if err := json.Unmarshal(params, &update); err != nil {
-		return nil, fmt.Errorf("read an update: %w", err)
-	}
-	if update == nil {
-		return nil, errors.New("an update has no fields")
-	}
-	meta := make(fields, 2)
-	if held, found := update["_meta"]; found {
-		if err := json.Unmarshal(held, &meta); err != nil {
-			return nil, fmt.Errorf("read the _meta of an update: %w", err)
-		}
-	}
 	numbered := metaOf(legionacp.KeyLine, line)
 	if !at.IsZero() {
 		numbered = metaOf(legionacp.KeyLine, line, legionacp.KeyAt, at.UnixMilli())
 	}
-	for key, value := range meta {
-		if _, ours := numbered[key]; !ours {
-			numbered[key] = value
+	return withMeta(params, numbered)
+}
+
+func withMeta(object json.RawMessage, ours acp.Meta) ([]byte, error) {
+	var held fields
+	if err := json.Unmarshal(object, &held); err != nil {
+		return nil, fmt.Errorf("read an update: %w", err)
+	}
+	if held == nil {
+		return nil, errors.New("an update has no fields")
+	}
+	meta := make(fields, len(ours))
+	if theirs, found := held["_meta"]; found {
+		if err := json.Unmarshal(theirs, &meta); err != nil {
+			return nil, fmt.Errorf("read the _meta of an update: %w", err)
 		}
 	}
-	held, err := encode(numbered)
+	if meta == nil {
+		meta = make(fields, len(ours))
+	}
+	maps.Copy(meta, ours)
+	encoded, err := encode(meta)
 	if err != nil {
 		return nil, err
 	}
-	update["_meta"] = held
-	return encode(update)
+	held["_meta"] = encoded
+	return encode(held)
+}
+
+func inUpdate(params json.RawMessage, ours acp.Meta) ([]byte, error) {
+	var held fields
+	if err := json.Unmarshal(params, &held); err != nil {
+		return nil, fmt.Errorf("read an update: %w", err)
+	}
+	update, err := withMeta(held["update"], ours)
+	if err != nil {
+		return nil, err
+	}
+	held["update"] = update
+	return encode(held)
 }
 
 func encode(value any) ([]byte, error) {

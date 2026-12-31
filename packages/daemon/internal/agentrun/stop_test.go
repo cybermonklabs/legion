@@ -544,7 +544,7 @@ func TestStoppedWorkOfClaudeCodeDoesNotStartAgain(t *testing.T) {
 				r.turn("m-1", "Begin.").next()
 				pass(time.Second)
 				var answer func(acp.StopReason)
-				r.agent.Aside = func(answers func(acp.StopReason)) { answer = answers }
+				r.agent.Aside = func(_ string, answers func(acp.StopReason)) { answer = answers }
 				r.agent.Jobs("local_agent")
 				r.turn("m-2", "And this.")
 				pass(20 * time.Millisecond)

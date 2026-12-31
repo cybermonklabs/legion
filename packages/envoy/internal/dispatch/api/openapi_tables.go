@@ -12,7 +12,14 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
@@ -38,7 +45,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(issues.StateInput{}):                    "IssueStateInput",
 	reflect.TypeOf(invocations.Response{}):                 "InvocationRead",
 	reflect.TypeOf(invocations.Step{}):                     "InvocationStep",
-	reflect.TypeOf(issueWorkflowRead{}):                    "IssueWorkflowSnapshot",
+	reflect.TypeOf(apilegion.IssueWorkflowRead{}):          "IssueWorkflowSnapshot",
 
 	reflect.TypeOf(core.AcceptedComment{}):          "AcceptSuggestionResponse",
 	reflect.TypeOf(core.AcceptedDelivery{}):         "AcceptedMessageDelivery",
@@ -155,44 +162,44 @@ type rawField struct {
 }
 
 var rawFieldSchemas = map[rawFieldKeyOf]rawField{
-	{reflect.TypeOf(acceptDeliveryInput{}), "envoy_stored_at"}: rawField{Fragment: openAPITimestamp},
-	{reflect.TypeOf(acceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: map[string]any{
-		"type": "number", "minimum": 0, "maximum": maxPluginReceiptToAcceptMS,
+	{reflect.TypeOf(conversations.AcceptDeliveryInput{}), "envoy_stored_at"}: rawField{Fragment: openAPITimestamp},
+	{reflect.TypeOf(conversations.AcceptDeliveryInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: map[string]any{
+		"type": "number", "minimum": 0, "maximum": conversations.MaxPluginReceiptToAcceptMS,
 		"description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
 	}},
-	{reflect.TypeOf(askroutes.AnswerAskInput{}), "expected_answer_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
-	{reflect.TypeOf(askroutes.AnswerAskInput{}), "expected_edited_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
-	{reflect.TypeOf(askMarkV2Input{}), "snoozed_until"}:                rawField{Fragment: openAPITimestamp, Nullable: true},
-	{reflect.TypeOf(core.CreateIssueInput{}), "assignee"}:              rawField{Fragment: openAPIPersonEmail, Nullable: true},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "assignee"}:              rawField{Fragment: openAPIPersonEmail, Nullable: true},
-	{reflect.TypeOf(core.CreateIssueInput{}), "components"}:            rawField{GoType: core.IssueComponentsInput{}, Nullable: true},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "components"}:            rawField{GoType: core.IssueComponentsInput{}, Nullable: true},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "parent"}:                rawField{Fragment: openAPIIssueKey, Nullable: true},
-	{reflect.TypeOf(core.CreateIssueInput{}), "priority"}:              rawField{Fragment: openAPIIssuePriority, Nullable: true},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "priority"}:              rawField{Fragment: openAPIIssuePriority, Nullable: true},
-	{reflect.TypeOf(core.CreateIssueInput{}), "repo"}:                  rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "repo"}:                  rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(projectDefaultRepositoryInput{}), "repo"}:          rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(patchProjectV2Input{}), "default_repository"}:      rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(core.CreateIssueInput{}), "due_date"}:              rawField{Fragment: openAPIDay, Nullable: true},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "due_date"}:              rawField{Fragment: openAPIDay, Nullable: true},
-	{reflect.TypeOf(core.CreateIssueInput{}), "blocked_by"}:            rawField{Fragment: openAPICreateIssueDependencies},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "blocked_by"}:            rawField{Fragment: openAPIUpdateIssueDependencies},
-	{reflect.TypeOf(core.CreateIssueInput{}), "needs"}:                 rawField{Fragment: openAPICreateIssueDependencies},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "needs"}:                 rawField{Fragment: openAPIUpdateIssueDependencies},
-	{reflect.TypeOf(core.ProjectControllerInput{}), "session"}:         rawField{Fragment: map[string]any{"type": "string", "minLength": 1}, Nullable: true},
-	{reflect.TypeOf(core.ProjectControllerInput{}), "revision"}:        rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},
-	{reflect.TypeOf(core.JsonArtifactUpload{}), "primary"}:             uploadPrimaryField,
-	{reflect.TypeOf(core.JsonAgentArtifactUpload{}), "primary"}:        uploadPrimaryField,
-	{reflect.TypeOf(createBroadcastInput{}), "idempotency_key"}: rawField{Fragment: map[string]any{
+	{reflect.TypeOf(askroutes.AnswerAskInput{}), "expected_answer_at"}:      rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(askroutes.AnswerAskInput{}), "expected_edited_at"}:      rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(apiinbox.AskMarkV2Input{}), "snoozed_until"}:            rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(core.CreateIssueInput{}), "assignee"}:                   rawField{Fragment: openAPIPersonEmail, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "assignee"}:                   rawField{Fragment: openAPIPersonEmail, Nullable: true},
+	{reflect.TypeOf(core.CreateIssueInput{}), "components"}:                 rawField{GoType: core.IssueComponentsInput{}, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "components"}:                 rawField{GoType: core.IssueComponentsInput{}, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "parent"}:                     rawField{Fragment: openAPIIssueKey, Nullable: true},
+	{reflect.TypeOf(core.CreateIssueInput{}), "priority"}:                   rawField{Fragment: openAPIIssuePriority, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "priority"}:                   rawField{Fragment: openAPIIssuePriority, Nullable: true},
+	{reflect.TypeOf(core.CreateIssueInput{}), "repo"}:                       rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "repo"}:                       rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(apiaccess.ProjectDefaultRepositoryInput{}), "repo"}:     rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(apiaccess.PatchProjectV2Input{}), "default_repository"}: rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(core.CreateIssueInput{}), "due_date"}:                   rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "due_date"}:                   rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(core.CreateIssueInput{}), "blocked_by"}:                 rawField{Fragment: openAPICreateIssueDependencies},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "blocked_by"}:                 rawField{Fragment: openAPIUpdateIssueDependencies},
+	{reflect.TypeOf(core.CreateIssueInput{}), "needs"}:                      rawField{Fragment: openAPICreateIssueDependencies},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "needs"}:                      rawField{Fragment: openAPIUpdateIssueDependencies},
+	{reflect.TypeOf(core.ProjectControllerInput{}), "session"}:              rawField{Fragment: map[string]any{"type": "string", "minLength": 1}, Nullable: true},
+	{reflect.TypeOf(core.ProjectControllerInput{}), "revision"}:             rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},
+	{reflect.TypeOf(core.JsonArtifactUpload{}), "primary"}:                  uploadPrimaryField,
+	{reflect.TypeOf(core.JsonAgentArtifactUpload{}), "primary"}:             uploadPrimaryField,
+	{reflect.TypeOf(conversations.CreateBroadcastInput{}), "idempotency_key"}: rawField{Fragment: map[string]any{
 		"type": "string",
 		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
 			"key is the Idempotency-Key header and never a body member",
 	}},
-	{reflect.TypeOf(premortemConvertInput{}), "prevented_by"}: rawField{GoType: []PremortemEntry{}},
-	{reflect.TypeOf(patchPriorityExpected{}), "title"}:        rawField{Fragment: openAPIExpectedValues, Nullable: true},
-	{reflect.TypeOf(patchPriorityExpected{}), "description"}:  rawField{Fragment: openAPIExpectedValues, Nullable: true},
-	{reflect.TypeOf(referenceRead{}), "body"}: rawField{Fragment: map[string]any{
+	{reflect.TypeOf(documents.PremortemConvertInput{}), "prevented_by"}: rawField{GoType: []documents.PremortemEntry{}},
+	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "title"}:        rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "description"}:  rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	{reflect.TypeOf(graph.ReferenceRead{}), "body"}: rawField{Fragment: map[string]any{
 		"type":                 "object",
 		"additionalProperties": map[string]any{},
 		"description": "the JSON body the single read named by read answers, as its own route " +
@@ -206,7 +213,12 @@ type itemUnion struct {
 }
 
 var itemUnions = map[reflect.Type]itemUnion{
-	reflect.TypeOf(markItemV2{}): {Key: "kind", Arms: markArms},
+	reflect.TypeOf(apiinbox.MarkItemV2{}): {Key: "kind", Arms: apiinbox.MarkArms},
+}
+
+func multipartFieldDeclared(name string) bool {
+	_, declared := MultipartSchema(false)["properties"].(map[string]any)[name]
+	return declared
 }
 
 var (

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // oneSourceOwedRows is every row of the one source rule's live queue as "kind id", with its
@@ -71,7 +72,7 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	stored.comment = createRawComment(t, database, "Run `CORE-3` first.\n\n```\ndispatch://CORE-4\n```\n")
 	stored.plain = createRawComment(t, database, "Blocked on CORE-4.")
 
-	service.refsFormsTick(ctx, newFormsDuty())
+	runFormsDutyToItsEnd(ctx, t, service)
 	requireFormsQueuesEmpty(t, database, "after this build indexed the texts")
 	if refs := refsFrom(t, database, "ask", stored.ask); len(refs) != 0 {
 		t.Fatalf("this build's index of the block's ask wrote the edges %#v, want none: the document is its question's one source", refs)
@@ -117,6 +118,17 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	}
 	exec("put the seed's cursor back at the start", storedBeforeTheRelease)
 	return stored
+}
+
+// runFormsDutyToItsEnd ticks the forms duty until a tick asks for its idle wait. The parts of the one source step share
+// 500 ms of real time, so on a busy machine a tick can leave texts owed and asks for the next one at once.
+func runFormsDutyToItsEnd(ctx context.Context, t *testing.T, service *Service) {
+	t.Helper()
+	duty := newFormsDuty()
+	testwait.Until(t, "the forms duty to index every text that it owes", func() (time.Duration, bool) {
+		wait := service.refsFormsTick(ctx, duty)
+		return wait, wait == BlockIndexReconcileInterval
+	})
 }
 
 // requireFormsQueuesEmpty fails unless each queue the forms duty drains is empty. The queues are
@@ -260,9 +272,7 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 			}
 
 			if row.drain {
-				if wait := service.refsFormsTick(ctx, newFormsDuty()); wait != BlockIndexReconcileInterval {
-					t.Fatalf("the tick asks to wait %v, want the interval %v: no queue was full", wait, BlockIndexReconcileInterval)
-				}
+				runFormsDutyToItsEnd(ctx, t, service)
 			} else {
 				for _, drain := range newFormsDuty().drains {
 					service.formsDrainPass(ctx, drain, 0, clock.Real())

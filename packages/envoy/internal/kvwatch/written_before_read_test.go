@@ -146,7 +146,7 @@ func TestAKeyWrittenThroughBetweenAReadsCreateAndItsBeginSurvivesTheRead(t *test
 				t.Fatalf("the write into the copy came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
 			}
 		},
-		options: []kvwatch.Option{kvwatch.WithStreamProbeInterval(0)},
+		options: []kvwatch.Option{kvwatchtest.WithoutStreamProbe()},
 	})
 	if r.w.Following() {
 		t.Fatal("the read completed at its scan's end, before its watcher delivered the record stored after its create")

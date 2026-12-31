@@ -1318,18 +1318,20 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     );
 
     await patchIssue(two, { status: "done" });
+    expect((await getIssue(two)).labels ?? []).toEqual([]);
     await reopen(two);
     await closeDetails(page);
     await page.keyboard.press("l");
     await nextFrames(page);
-    await expect(marginShell(page), "l opened Details on a closed issue").toBeHidden();
+    await expect(marginShell(page), "l opened Details on a Done issue with no labels").toBeHidden();
     await openDetails(page);
     await expect(
       detailsRow(page, PROPERTY_LABELS.labels).getByRole("button", {
-        name: labelsControlName(two, { labels: [], saving: false, words: CONTROL_NAME_WORDS }),
+        name: "Edit labels",
+        exact: true,
       }),
-      "a closed issue's labels can be edited"
-    ).toBeDisabled();
+      "a Done issue with no labels offers an active label picker"
+    ).toHaveAttribute("aria-disabled", "true");
     await expect(addControl(page), "a closed issue draws the add control").toHaveCount(0);
   });
 });

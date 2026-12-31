@@ -33,7 +33,8 @@ import (
 // The live tests run a real agent program behind its real ACP adapter, with a real model. Each one
 // skips without the variables that name them:
 //
-//	LEGION_TEST_CODEX_ACP          the directory of an install of @agentclientprotocol/codex-acp
+//	LEGION_TEST_CODEX_ACP          the directory of an install of @agentclientprotocol/codex-acp that
+//	                               docker/change-acp-adapter.sh changed
 //	LEGION_TEST_CODEX              the program of Codex, the one of that install when it is empty
 //	LEGION_TEST_CLAUDE_ACP         the directory of an install of @agentclientprotocol/claude-agent-acp
 //	LEGION_TEST_MODEL_URL          the model gateway, which speaks the APIs of OpenAI and Anthropic under /v1
