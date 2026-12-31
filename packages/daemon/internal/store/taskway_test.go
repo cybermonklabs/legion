@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -135,7 +136,11 @@ func TestAnAttemptKeepsTheFirstTurnAfterWhichItsAgentIsAsked(t *testing.T) {
 		{"the first end once more", first, "turn-1", true},
 		{"an end of the next attempt", next, "turn-3", true},
 	} {
-		if asked, err := s.AskedForReport(ctx, step.launch, step.turn); err != nil || asked != step.want {
+		over := errors.New("the agent works again")
+		if _, err := s.AskedForReport(ctx, step.launch, step.turn, func() error { return over }); !errors.Is(err, over) {
+			t.Errorf("%s: an agent that works again gives the error %v, want %v", step.name, err, over)
+		}
+		if asked, err := s.AskedForReport(ctx, step.launch, step.turn, func() error { return nil }); err != nil || asked != step.want {
 			t.Errorf("%s: asked %t, %v; want %t", step.name, asked, err, step.want)
 		}
 	}

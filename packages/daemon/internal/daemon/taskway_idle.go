@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -20,9 +21,11 @@ import (
 
 const idleBeforeQuestion = 30 * time.Second
 
+var errNoLongerIdle = errors.New("the agent is no longer idle")
+
 type taskwayTurnEnds interface {
 	TurnEndOf(ctx context.Context, session, turn string) (shimwire.LauncherTurnEnd, bool, error)
-	AskedForReport(ctx context.Context, launch claim.TaskLaunch, turn string) (bool, error)
+	AskedForReport(ctx context.Context, launch claim.TaskLaunch, turn string, still func() error) (bool, error)
 }
 
 type idleAgents struct {
@@ -58,14 +61,19 @@ func (n *taskwayNotices) restOf(ctx context.Context, token claim.Token, run task
 		return agentRest{}, fmt.Errorf("read the last ended turn of %s: %w", token, err)
 	}
 	rest := agentRest{state: state, end: end}
-	connection, connected := n.idle.connection(token)
 	itself := end.Reason == launcherwire.EndReasonCompleted || end.Reason == launcherwire.EndReasonInterrupted
-	if !saved || !itself || state.Turn != "" || !connected || connection != state.Connection {
+	if !saved || !itself || state.Turn != "" || !n.stands(token, state) {
 		n.atRest(token, "")
 		return rest, nil
 	}
 	rest.idle = n.atRest(token, end.Turn) >= idleBeforeQuestion
 	return rest, nil
+}
+
+func (n *taskwayNotices) stands(token claim.Token, state taskway.AgentState) bool {
+	now, _ := n.agents.State(token)
+	connection, connected := n.idle.connection(token)
+	return now == state && connected && connection == state.Connection
 }
 
 func (n *taskwayNotices) atRest(token claim.Token, after string) time.Duration {
@@ -114,14 +122,18 @@ func (n *taskwayNotices) tellOfNoReport(ctx context.Context, token claim.Token, 
 	case hasOpenWait(snapshot, token, row, n.now()):
 		return false, nil
 	}
-	if state, _ := n.agents.State(token); state != rest.state {
+	first, err := n.idle.ends.AskedForReport(ctx, row.TaskLaunch, rest.end.Turn, func() error {
+		if !n.stands(token, rest.state) {
+			return errNoLongerIdle
+		}
+		return nil
+	})
+	switch {
+	case errors.Is(err, errNoLongerIdle):
 		return false, nil
-	}
-	first, err := n.idle.ends.AskedForReport(ctx, row.TaskLaunch, rest.end.Turn)
-	if err != nil {
+	case err != nil:
 		return false, err
-	}
-	if first {
+	case first:
 		return true, n.askOnce(ctx, row)
 	}
 	issue, held := token.IssueKey()
