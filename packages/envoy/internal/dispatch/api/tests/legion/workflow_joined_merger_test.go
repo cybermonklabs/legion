@@ -103,6 +103,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "land_after_carry", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after carry", wantCarries: 5},
 		{name: "land_after_switch_on", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after switch on", wantCarries: 5},
 		{name: "land_after_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after carry retracted", wantCarries: 5},
+		{name: "land_after_base_moved_and_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after base moved and carry retracted", wantCarries: 5},
 		{name: "missing_runner", wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
@@ -1655,7 +1656,11 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						t.Fatalf("after the carry at %s the settler recorded %d joined approvals, want 1", next, n)
 					}
 					if tc.land != "" {
-						if tc.land == "after carry retracted" {
+						if tc.land == "after base moved and carry retracted" {
+							advanceMain(h.Origin.Commit(t, work, currentBase, "Advance protected main under the approved head",
+								map[string]string{"main-under-approved-head.txt": "main moved under the approved head\n"}))
+						}
+						if tc.land == "after carry retracted" || tc.land == "after base moved and carry retracted" {
 							retract(carried)
 						}
 						land(gate)
