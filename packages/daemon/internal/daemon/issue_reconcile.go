@@ -256,7 +256,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 	}
 	if w.taskIssues != nil {
 		if keys == nil {
-			read, err := w.readBehindRows(ctx, cause, issues, reads, owe)
+			read, err := w.readListedMoves(ctx, cause, issues, reads, owe)
 			if err != nil {
 				if ctx.Err() == nil {
 					w.log.Warn("workflow: the issue reconcile could not read the records; it reads them again", "cause", cause, "error", err)
@@ -404,28 +404,32 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 	return left
 }
 
-// readBehindRows reads the row of each listed issue whose record is behind Dispatch, as the legacy
-// reconcile's gap reads do. A listing carries no links, and the row's go with the read whether or not
-// it moves the record (reconcileReadTaskAdmission), so a link whose only notification was lost comes
-// with the next listing (R53). A record level with Dispatch costs no read. An issue whose row
-// Dispatch does not answer is left out of this pass and owed a read of its own, as the legacy
-// reconcile's gap reads leave it out, so that no listing moves its record without its links.
-func (w *workflowRuntime) readBehindRows(ctx context.Context, cause string, issues []dispatch.IssueSummary,
+// readListedMoves reads the row of each listed issue whose record the native reconcile may move: a
+// recorded issue behind Dispatch whose listing admission takes (an admission-bound todo) or whose
+// status, label or parent the listing changes (issueStale). A listing carries no links; the row's go
+// with the move (reconcileReadTaskAdmission). An issue whose row Dispatch does not answer is left out
+// of this pass and owed a read of its own, as the legacy reconcile's gap reads leave it out, so that
+// no listing moves its record without its links.
+func (w *workflowRuntime) readListedMoves(ctx context.Context, cause string, issues []dispatch.IssueSummary,
 	reads map[string]intake.DispatchIssue, owe func(string)) ([]dispatch.IssueSummary, error) {
 	records, err := w.issueRecords(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var behind []string
+	var moves []string
 	for _, summary := range issues {
-		if recorded := records[summary.Key]; recorded != nil && recorded.Behind(summary.LastSeq) {
-			behind = append(behind, summary.Key)
+		recorded := records[summary.Key]
+		if recorded == nil || !recorded.Behind(summary.LastSeq) {
+			continue
+		}
+		if intake.ListedIssue(summary).AdmissionBound() || issueStale(*recorded, summary) {
+			moves = append(moves, summary.Key)
 		}
 	}
-	slices.Sort(behind)
+	slices.Sort(moves)
 	rows := map[string]dispatch.IssueSummary{}
 	unread := map[string]bool{}
-	for at, key := range behind {
+	for at, key := range moves {
 		row, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
 		issue, err := w.dispatch.IssueRow(row, key)
 		cancel()
@@ -433,15 +437,15 @@ func (w *workflowRuntime) readBehindRows(ctx context.Context, cause string, issu
 			var transient *dispatch.TransientError
 			answered := !errors.As(err, &transient)
 			if ctx.Err() == nil {
-				w.log.Warn("workflow: the issue reconcile could not read the row of an issue behind Dispatch; it reads it again",
-					"cause", cause, "issue", key, "answered", answered, "left", len(behind)-at-1, "error", err)
+				w.log.Warn("workflow: the issue reconcile could not read the row of an issue its listing moves; it reads it again",
+					"cause", cause, "issue", key, "answered", answered, "left", len(moves)-at-1, "error", err)
 			}
 			owe(key)
 			unread[key] = true
 			if answered {
 				continue
 			}
-			for _, rest := range behind[at+1:] {
+			for _, rest := range moves[at+1:] {
 				owe(rest)
 				unread[rest] = true
 			}
