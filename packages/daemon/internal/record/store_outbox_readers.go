@@ -132,14 +132,6 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, ki
 	return queued, nil
 }
 
-// HeldRefreshPending reports whether the issue's architect still owes the refresh notice.
-func (s *Postgres) HeldRefreshPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	var pending bool
-	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1
-		and kind = $2 and payload->>'kind' = $3)`, issue, string(OutboxKindNotice), string(RefreshHeldNotice)).Scan(&pending)
-	return pending, err
-}
-
 func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
