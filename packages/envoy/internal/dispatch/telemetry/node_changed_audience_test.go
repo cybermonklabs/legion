@@ -210,6 +210,23 @@ func refreshedTables(t *testing.T, store *telemetrytest.Store, refreshes []strin
 	return stored, logs
 }
 
+func conversationRefreshIDs(t *testing.T, store *telemetrytest.Store) map[string][]string {
+	t.Helper()
+	store.FlushLogs(t)
+	rows := store.Query(t, telemetrytest.Admin, "SELECT DISTINCT splitByChar(' ', log_comment)[3], query_id FROM system.query_log "+
+		"WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND exception_code = 0 AND startsWith(log_comment, 'refresh of events.') ORDER BY 1, 2")
+	ids := map[string][]string{}
+	for line := range strings.Lines(rows) {
+		table, id, ok := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		view, inEvents := strings.CutPrefix(table, "events.")
+		if !ok || !inEvents || view == "" || id == "" {
+			t.Fatalf("invalid refresh completion: %q", line)
+		}
+		ids[view] = append(ids[view], id)
+	}
+	return ids
+}
+
 // unreachableStores names each stored table that NAPRIV-1's events cannot reach, with the reason.
 var unreachableStores = map[string]string{
 	"issue_blocker_wait_rows":    "it holds an issue's waits on the issues its blocked_by names, and NAPRIV-1's names none",
@@ -245,12 +262,14 @@ var unreachableStores = map[string]string{
 //nolint:paralleltest // migratedStore leases one shared event store and refuses concurrent tests.
 func TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads(t *testing.T) {
 	store := migratedStore(t)
+	if !store.HoldsViews() {
+		t.Fatal("the conversation trees fixture must hold its refreshable views at startup")
+	}
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "NAPUB", EventID: 1, Visibility: model.ProjectPublic}, {Project: "NAPRIV", EventID: 1, Visibility: model.ProjectPrivate}}); err != nil {
 		t.Fatal(err)
 	}
 	refreshes := refreshableViews(t, store)
-	holdRefreshes(t, store, refreshes...)
 	public := conversationTreeEvents("NAPUB", "0a0a0a0a", 97100, model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "session", ID: "ses_napub02"})
 	private := conversationTreeEvents("NAPRIV", "0b0b0b0b", 97200, model.Actor{Kind: "session", ID: "ses_napriv01"}, model.Actor{Kind: "user", ID: "bob"})
 	sent, begun := map[string][]string{}, time.Now().UTC()
@@ -312,8 +331,22 @@ func TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads
 	}
 
 	const privateRow = "positionCaseInsensitive(row, 'napriv') > 0 OR position(row, '0b0b0b0b') > 0"
+	needViews(t, store, refreshes...)
+	before := conversationRefreshIDs(t, store)
 	for _, view := range refreshes {
-		runRefreshable(t, store, view)
+		refreshView(t, store, view)
+	}
+	completed := conversationRefreshIDs(t, store)
+	for _, view := range refreshes {
+		var newIDs []string
+		for _, id := range completed[view] {
+			if !slices.Contains(before[view], id) {
+				newIDs = append(newIDs, id)
+			}
+		}
+		if len(newIDs) != 1 {
+			t.Errorf("events.%s completed %d successful refreshes after the fixture was inserted, want 1: %v", view, len(newIDs), newIDs)
+		}
 	}
 	snapshots, logs := refreshedTables(t, store, refreshes)
 	var holding []string
@@ -333,6 +366,10 @@ func TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads
 		t.Fatalf("UNKNOWN: no table the refreshes alone write, of %v, holds a row of NAPRIV-1 after them, so the search cannot see a stored view show one", snapshots)
 	}
 	t.Logf("after the refreshes %s, the admin reads rows of NAPRIV-1 in %s", strings.Join(refreshes, " "), strings.Join(holding, " "))
+	publicRoot := fmt.Sprintf("SELECT issue_key, root FROM events.issue_roots_public(issues = 'NAPUB-%%', at = '%s') WHERE issue_key = 'NAPUB-1'", until.Format(time.DateTime))
+	if got, want := store.Query(t, telemetrytest.Reader, publicRoot), "NAPUB-1\tNAPUB-1"; got != want {
+		t.Errorf("legion_reader reads the stored root of NAPUB-1 as %q, want %q", got, want)
+	}
 	matched := func(login telemetry.Login, table, id, where string) string {
 		t.Helper()
 		return store.Query(t, login, "SELECT arrayStringConcat(arraySort(groupUniqArray(toString(id))), ',') FROM (SELECT "+id+
