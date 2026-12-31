@@ -2781,7 +2781,7 @@ in at that level can publish on a subject of the list, except one with an exempt
 `loginLevel` the hub's file names no level, and every auth service that has the login key answers.
 
 An auth service says which levels it offers in two places: in the name of its connection, as in
-`envoy-broker-callout levels=0-3`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
+`envoy-broker-callout levels=0-4`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
 also names the broker setting that a level needs. An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own. On each new connection it asks for the
 queue of each level that it offers, and keeps the one that the hub accepts.
@@ -2795,8 +2795,9 @@ queue of each level that it offers, and keeps the one that the hub accepts.
   A stack without the census or that line cannot pass the deployed-grant check.
 
 - You can stay at the new level.
-  **On a hub that has the stream ENVOY_NOTIFICATIONS, level 1 is one-way.**
-  That stream already captures subject families whose deny level 0 does not promise, so the hub never goes back to level 0.
+  **On a hub that has the stream ENVOY_NOTIFICATIONS, no way leads back from level 4, or from any level to 0.**
+  That stream already captures subject families whose deny the lower level does not promise.
+  From level 3 to 2, and from either to 1, the check below decides.
 
 **To raise the level:**
 
@@ -2814,8 +2815,12 @@ whose deny the lower level does not promise:
 - The listener's own list of the subjects of ENVOY_NOTIFICATIONS does not hold it.
 - No layout step of the hub needs the level.
 
-On a hub that has ENVOY_NOTIFICATIONS, level 1 always fails this check. Never lower level 1 there. Where
-the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply. Never unset it. A
+On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step down from level 4 and for a
+step from any level to 0. Never take one there. From level 3 to 2 it passes, since both deny the same
+subjects. From level 3 or 2 to 1 it fails once the hub holds
+`envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes` or `envoy_role_groups`, the four
+stores whose keys level 2 denies and level 1 does not.
+Where the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply. Never unset it. A
 file with no level lets in every auth service, those from before the levels included, and the component
 cannot see that the hub had a level.
 
@@ -2842,8 +2847,8 @@ refuses. Take the first of these ways that applies:
    hub does not change.
 2. Where no such release exists, and nothing needs the level by the check above, lower it, and take the
    auth service back to a release that offers the lower level. Apply the hub first and then the auth
-   service. Sign-ins fail until the second apply. This way never applies to level 1 on a hub that has
-   ENVOY_NOTIFICATIONS: only ways 1 and 3 remain there.
+   service. Sign-ins fail until the second apply. On a hub that has ENVOY_NOTIFICATIONS, this
+   way can apply from level 3 to 2, and from either to 1: from the other levels only ways 1 and 3 remain.
 3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
 
 **Which release may be restored.** On a hub that has a level above 0, restore no auth service whose
