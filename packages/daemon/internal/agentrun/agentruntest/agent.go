@@ -286,13 +286,13 @@ func (l *live) name(meta map[string]json.RawMessage) string {
 func (l *live) named(text string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	i := slices.IndexFunc(l.steered, func(message steered) bool { return message.text == text })
-	if i < 0 {
-		return uuid.NewString()
+	for i, message := range slices.Backward(l.steered) {
+		if message.text == text {
+			l.steered = slices.Delete(l.steered, i, i+1)
+			return message.id
+		}
 	}
-	id := l.steered[i].id
-	l.steered = slices.Delete(l.steered, i, i+1)
-	return id
+	return uuid.NewString()
 }
 
 func (l *live) send(message map[string]any) {

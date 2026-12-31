@@ -611,6 +611,36 @@ func TestAJobThatEndsAfterAStopIsNotLost(t *testing.T) {
 	}
 }
 
+func TestAResultThatAStoppedTurnDroppedGoesIntoTheNextOneOnce(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Do it." {
+				return turn.Hold()
+			}
+			select {
+			case text := <-turn.Steers():
+				turn.ShowSteered(text)
+			case <-time.After(time.Minute):
+			}
+			return agentruntest.Outcome{}
+		}
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		r.jobEnds("job:call_1", result)
+		wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+		r.turn("m-2", "Go on.").next()
+		pass(time.Hour)
+		wantPrompts(t, r, "Do it.", "Go on.")
+		wantShown(t, r, result, 1)
+		wantHeld(t, r)
+		wantMarks(t, r)
+	})
+}
+
 func TestEachJobGoesInOnce(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
