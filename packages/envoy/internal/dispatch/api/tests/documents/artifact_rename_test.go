@@ -97,6 +97,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		if node.Kind != "artifact" || node.ID != document.ID {
 			t.Fatalf("%s answers %#v, want the corrected document %s", reference, node, document.ID)
 		}
+		apitest.ReadNode(t, handler, reference)
 		bySlug := apitest.DispatchRequest(t, handler, http.MethodGet, owner+"/artifacts/"+document.Slug, nil, "alice")
 		if bySlug.Code != http.StatusOK {
 			t.Fatalf("read %s by its first title's slug: status=%d body=%s", document.ID, bySlug.Code, bySlug.Body.String())
