@@ -101,12 +101,20 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 	if refused {
 		return
 	}
-	if held, unchecked := s.refuseHeldAnswer(w, r, account.Operator()); held {
-		if unchecked {
-			giveBackLogin()
-			giveBackAddress()
+	if operator := account.Operator(); operator != "" {
+		if err := login.CheckTokenLogin(account, body.Request); err != nil {
+			if !tokenLoginEnded(w, r) {
+				writeTokenLoginRefusal(w, err)
+			}
+			return
 		}
-		return
+		if held, unchecked := s.refuseHeldAnswer(w, r, operator); held {
+			if unchecked {
+				giveBackLogin()
+				giveBackAddress()
+			}
+			return
+		}
 	}
 	cred, err := login.TokenLogin(r.Context(), account, body.Request)
 	if err != nil {
