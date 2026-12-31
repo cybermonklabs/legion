@@ -27,12 +27,13 @@ function Card({
     sent.push(askId);
     landing.set(askId, submitGuard.release);
   };
+  const answer = () => held || submitGuard.guard(send);
   return (
     <>
       <button
-        onClick={() => submitGuard.guard(send)}
+        onClick={answer}
         onKeyDown={({ ctrlKey, key }) => {
-          if (ctrlKey && key === "Enter") submitGuard.guard(send);
+          if (ctrlKey && key === "Enter") answer();
         }}
         type="button"
       >
@@ -144,6 +145,34 @@ test("a question held when it comes takes no press like the one that sent until 
   await press("Answer second", { ...SPOT, clientX: 288 });
   expect(sent).toEqual(["first", "second"]);
 });
+
+test.each([
+  ["nothing", undefined, ["first"]],
+  ["Tab", () => pressKeys("{Tab}"), ["first", "second"]],
+  ["another key", () => pressKeys("{ArrowDown}"), ["first", "second"]],
+  ["a click elsewhere", () => pressBeside(20), ["first", "second"]],
+] as const)(
+  "with %s between Enter on a held question and Enter as its hold ends, the second Enter sends as before",
+  async (_, between, expected) => {
+    const { hold, sent, show } = onePlace();
+    screen.getByRole("button", { name: "Answer first" }).focus();
+    await pressKeys("{Enter}");
+    hold(true);
+    show("second");
+    const next = screen.getByRole("button", { name: "Answer second" });
+    next.focus();
+    await tick(1_500);
+    await pressKeys("{Enter}");
+    expect(sent).toEqual(["first"]);
+
+    await tick(1_500);
+    hold(false);
+    await between?.();
+    next.focus();
+    await pressKeys("{Enter}");
+    expect(sent).toEqual([...expected]);
+  }
+);
 
 test("a Retry of the question just sent works at once at the same spot when its hold ends after the send", async () => {
   const { hold, landing, sent } = onePlace();

@@ -27,6 +27,7 @@ import {
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { issueDocumentAsksQuery, myAsksKey, myInboxKey } from "../../api/queries";
 import type {
@@ -48,6 +49,7 @@ import type {
   MyReplyThreadRow,
   Version,
 } from "../../api/types";
+import { FRAME_WAIT_MS } from "../../components/after-components";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
@@ -2252,10 +2254,12 @@ for (const [shape, ask, reads] of [
   ["one document", () => approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS), ["artifact-1"]],
   ["two documents", () => twoDocumentApproval(), ["artifact-1", "artifact-v"]],
 ] as const) {
-  test(`Approve on a request of ${shape} keeps the focus it has while a document is read, and sends once each is read`, async () => {
+  test(`Approve on a request of ${shape} keeps the focus it has while a document is read, takes no Enter as it comes free, and sends a second later`, async () => {
     await warmMarkdownRenderer();
-    const user = userEvent.setup();
-    const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const approval = Promise.withResolvers<Ask>();
+    const answerAsk = answerAskAnswers().mockReturnValue(approval.promise);
     const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
       async (_artifactId: string, number: number) => versionText(number, "# Spec\n")
     );
@@ -2274,24 +2278,34 @@ for (const [shape, ask, reads] of [
       const approve = within(heldFoot()).getByRole("button", { name: "Approve" });
       act(() => approve.focus());
       for (const id of reads) {
-        await waitFor(() => expect(getArtifact).toHaveBeenCalledWith(id));
+        await tick(DOCUMENT_SETTLE_MS);
+        expect(getArtifact).toHaveBeenCalledWith(id);
         expect(approve).toHaveAttribute("aria-disabled", "true");
         await user.keyboard("{Enter}");
         await act(async () => landing[id].resolve(read[id]));
-        await afterFrameAndTasks();
+        await tick(FRAME_WAIT_MS);
         expect(approve).toHaveFocus();
       }
-      await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
-      expect(answerAsk).not.toHaveBeenCalled();
+      expect(approve).not.toHaveAttribute("aria-disabled");
       await user.keyboard("{Enter}");
-      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(answered).toHaveLength(1));
-      await waitFor(() => expect(client.isFetching()).toBe(0));
+      await tick(FRAME_WAIT_MS);
+      expect(answerAsk).not.toHaveBeenCalled();
+      expect(approve).toHaveFocus();
+
+      await tick(1_000);
+      await user.keyboard("{Enter}");
+      await tick(FRAME_WAIT_MS);
+      expect(answerAsk).toHaveBeenCalledTimes(1);
+      await act(async () => approval.resolve({} as Ask));
+      await tick(FRAME_WAIT_MS);
+      expect(answered).toHaveLength(1);
+      expect(client.isFetching()).toBe(0);
     } finally {
       view.unmount();
       stopFixup();
       answerAsk.mockRestore();
       getArtifactVersion.mockRestore();
+      realClock();
     }
   });
 }
