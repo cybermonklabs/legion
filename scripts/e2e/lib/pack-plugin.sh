@@ -24,6 +24,28 @@ if compgen -G "$out/*.tgz" >/dev/null; then
   refuse "<out dir> $out already holds a tarball, so the one this run packs could not be told apart"
 fi
 
+if [ -n "${ENVOY_PAIR:-}" ]; then
+  pair=$root/scripts/e2e/testdata/envoy-pair
+  case "$ENVOY_PAIR/$package" in
+  */pi-legion | old/pi-envoy) cp "$pair/image-$package.tgz" "$out/$package.tgz" ;;
+  new11/pi-envoy | new12/pi-envoy)
+    t=$(mktemp -d)
+    curl --retry 3 --retry-all-errors --max-time 60 -fsSL -o "$t/plugin.tgz" \
+      https://github.com/cybermonklabs/legion/releases/download/pi-envoy-v39.0.1/sjawhar-pi-envoy-39.0.1.tgz
+    printf '%s  %s\n' 881291085ca1ef824941d887faaa559ad9ebf3dcfdef177387eda0ac0425642e "$t/plugin.tgz" | sha256sum --check --strict >&2
+    tar -xzf "$t/plugin.tgz" -C "$t"
+    [ "$(grep -o 'ENVOY_PLUGIN_INTERFACE_VERSION=12;' "$t/package/dist/envoy.js" | wc -l)" = 1 ]
+    [ "$ENVOY_PAIR" = new12 ] || sed -i 's/ENVOY_PLUGIN_INTERFACE_VERSION=12;/ENVOY_PLUGIN_INTERFACE_VERSION=11;/' "$t/package/dist/envoy.js"
+    tar -C "$t" -czf "$out/$package.tgz" package
+    rm -rf "$t"
+    ;;
+  *) refuse "ENVOY_PAIR is $ENVOY_PAIR; it is old, new11 or new12" ;;
+  esac
+  echo "$me: ENVOY_PAIR=$ENVOY_PAIR handed out $package $(tar -xOzf "$out/$package.tgz" package/package.json | jq -r .version)" >&2
+  printf '%s\n' "$out/$package.tgz"
+  exit 0
+fi
+
 src=$root/packages/$package
 manifest=$src/package.json
 for modules in "$root/node_modules" "$src/node_modules"; do
