@@ -902,6 +902,7 @@ func TestAReleaseThatCannotBeSavedIsNotRefusedOnTheSavedHold(t *testing.T) {
 	if err := noTimeLeft(); err != nil {
 		t.Fatalf("a fresh Check(%s) with 0.3 s left, after a release whose save failed = %v, want nil: Dispatch's latest answer releases her", ada, err)
 	}
+	r.awaitKept(t)
 
 	allowWrites(t, st)
 	if err := noTimeLeft(); err != nil {

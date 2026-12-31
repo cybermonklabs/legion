@@ -2005,13 +2005,13 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		place, requests := rig.places[0], "/api/v2/agents/"+session+"/unsubscribe-requests"
 		rig.Follow(session, place.topic)
 		rig.requireUnsubscribeTaken(t, "the press", place, session, rig.press(t, place, session))
-		open := func() unsubscribeRequestPage {
+		open := func() core.PageForTest[api.UnsubscribeRequestForTest] {
 			t.Helper()
 			read := bearer("agent-token", nil)(t, http.MethodGet, requests)
 			if read.Code != http.StatusOK {
 				t.Fatalf("read the open requests with the shared token: status=%d body=%s, want 200", read.Code, read.Body.String())
 			}
-			return apitest.DecodeBody[unsubscribeRequestPage](t, read)
+			return apitest.DecodeBody[core.PageForTest[api.UnsubscribeRequestForTest]](t, read)
 		}
 		before := open()
 		if len(before.Items) == 0 {

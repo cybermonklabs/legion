@@ -466,7 +466,7 @@ func answersMessage(line keptLine, fact ackFact) bool {
 	return f["event"] == "envoy.durable_ack" && f["durable"] == fact.durable && f["stream_seq"] == float64(fact.seq)
 }
 
-func answerOf(line keptLine, fact ackFact) bool {
+func answersWithOutcome(line keptLine, fact ackFact) bool {
 	return answersMessage(line, fact) && line.fields["outcome"] == fact.outcome
 }
 
