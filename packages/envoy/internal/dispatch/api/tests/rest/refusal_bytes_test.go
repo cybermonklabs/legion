@@ -579,8 +579,8 @@ func apiArchitectureSourceRefusalRows(t *testing.T, rows apiRefusalRows, databas
 		t.Errorf("the kept SOURCE_ACCESS was answered %q, then %q", first.Body, again.Body)
 	}
 	rows.Record(t, "v1/kept-source-sync-access-replayed", "SOURCE_ACCESS", http.StatusConflict, again)
-	rows.Record(t, "v1/delivery-settings-access", "DELIVERY_SETTINGS_ACCESS", http.StatusConflict,
-		apitest.DispatchRequest(t, architecture, http.MethodPut, "/api/v1/settings/delivery", map[string]any{
+	rows.Record(t, "v2/delivery-settings-access", "DELIVERY_SETTINGS_ACCESS", http.StatusConflict,
+		apitest.DispatchRequest(t, architecture, http.MethodPut, "/api/v2/settings/delivery", map[string]any{
 			"deploy_repo": "acme/widgets", "deploy_workflow_path": ".github/workflows/deploy.yml",
 			"production_job_names":    []string{"widgets-release / widgets-release"},
 			"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},
@@ -645,9 +645,9 @@ func apiSubscriberRefusalRows(t *testing.T, rows apiRefusalRows, database *store
 	key := testserver.CreateTestIssue(t, subscribers, "TEST", "Remove a subscription")
 	subscription := "notifications.dispatch.issue." + key + ".>"
 	topic.Store(&subscription)
-	removal := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
+	removal := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/planner", nil, "alice")
 	removal.Header.Set(contracts.DispatchWebBuildHeader, apitest.EarlierPageBuild)
-	rows.Record(t, "v1/unsubscribe-earlier-page", "EARLIER_PAGE_REFUSED", http.StatusConflict, serveRefusalRequest(subscribers, removal))
+	rows.Record(t, "v2/unsubscribe-earlier-page", "EARLIER_PAGE_REFUSED", http.StatusConflict, serveRefusalRequest(subscribers, removal))
 	rows.Record(t, "v1/agents-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
 		apitest.DispatchRequest(t, testserver.AgentsHandlerWithStore(t, listener.URL, database), http.MethodGet, "/api/v1/agents", nil, "alice"))
 }

@@ -59,6 +59,7 @@ A rebuild is refused in the same way while a process of another build is live, a
 What several processes share, and what each keeps of its own:
 
 - One `worker` process publishes the events outbox at a time, and another takes over once its hold lapses or is released.
+  A process that takes a lapsed hold first ends the replaced process's sessions that wait for their client inside a transaction begun before the lapse, and leaves work in progress to end.
   An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
   JetStream's message-id deduplication lasts only `DeliveryDuplicateWindow`; it is not an exactly-once guarantee across crashes or ledger loss.
   A role claim's drain can run before an outbox keep reaches the lane; an edge claim starts no drain, so the copy can wait for a later handover while the holder receives newer events.
@@ -232,7 +233,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   By default Dispatch ignores a JSON body member that the route does not declare, because a newer build's page or command can reach an older build during a roll.
   Some routes refuse one instead, such as a delegated token's write and `POST /projects/{key}/results`.
   A member whose loss changes the requested action needs a new route unless an exception below makes ignoring it safe: an older build can ignore an undeclared member and act without its guard.
-  A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.
+  A task attestation naming a pull request uses `PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}`, so a build without that route refuses it instead of storing it under no pull request.
   A Dispatch that serves numeric task sizes requires every consuming daemon to include `43928698342277ea5c06069c2241f43becdad700` or a later compatible build: the earlier decoder accepts only JSON strings, so a number fails its plan read.
 
 - An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
@@ -430,7 +431,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.
   A browser edit's append takes the document's room lock alone.
   A build that changes how it serialises an owner's writers registers a new protocol and keeps taking what the protocols still live take.
-  From the rollback floor on, a write that names an issue in its path or body reads without a lock that the issue exists, and answers a missing one before it takes that issue's owner lock (`refuseMissingIssue` and `readPatchIssues` in `internal/dispatch/api`), except in a build with #13801's admission regression ([Running more than one process](#running-more-than-one-process)).
+  From the rollback floor on, a write that names an issue in its path or body reads without a lock that the issue exists, and answers a missing one before it takes that issue's owner lock (`RefuseMissingIssue` and `firstIssueRead.look` in `internal/dispatch/api`), except in a build with #13801's admission regression ([Running more than one process](#running-more-than-one-process)).
   Such a build can lock a task write's path issue, a task take's `team_issue` and an issue update's `folded_into` before it finds that they exist.
 
 - **Board moves between equal neighbours.**
