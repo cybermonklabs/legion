@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -550,6 +551,52 @@ func TestADefiniteRefusalEndsTheCopyAndHoldsItsSession(t *testing.T) {
 	closeWriter(t, w)
 }
 
+func TestACopyOfAHeldSessionEndsInTheSessionsTurn(t *testing.T) {
+	js, _ := clusterWriter(t)
+	var writes atomic.Int32
+	w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+		if writes.Add(1) == 1 {
+			return nil, &jetstream.APIError{Code: 400, ErrorCode: 10052, Description: "no"}
+		}
+		return js.PublishMsg(ctx, msg, opts...)
+	}}, Config{MailboxID: "mailbox"})
+	c, m := copyFor("session", strings.Repeat("a", 64), 1)
+	if got := send(t, w, c, m); got.Answer.Outcome != Refused {
+		t.Fatalf("the refused copy: %+v", got)
+	}
+	for busy := true; busy; time.Sleep(time.Millisecond) {
+		w.mu.Lock()
+		busy = w.sessions["session"].busy
+		w.mu.Unlock()
+	}
+	during, over := make(chan struct{}), make(chan struct{})
+	end := sync.OnceFunc(func() { close(over) })
+	defer end()
+	next, closed := make(chan Result, 1), make(chan error, 1)
+	go w.Send(c, m, func(Result) {
+		w.Known("session", 0, 0)
+		w.Send(c, m, func(r Result) { next <- r })
+		close(during)
+		<-over
+	})
+	<-during
+	go func() { closed <- w.Close(t.Context()) }()
+	select {
+	case got := <-next:
+		t.Fatalf("the session's next copy ended during that callback: %+v", got)
+	case err := <-closed:
+		t.Fatalf("Close returned during that callback: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	end()
+	if got := result(t, next); got.Answer.Outcome != Stored {
+		t.Errorf("the copy sent after Known: %+v", got)
+	}
+	if err := <-closed; err != nil {
+		t.Error(err)
+	}
+}
+
 func TestKnownTakesEffectOnceNoCopyOfTheSessionIsWithoutAResult(t *testing.T) {
 	js, _ := clusterWriter(t)
 	refusal := &jetstream.APIError{Code: 400, ErrorCode: 10052, Description: "no"}
@@ -582,7 +629,7 @@ func TestKnownTakesEffectOnceNoCopyOfTheSessionIsWithoutAResult(t *testing.T) {
 	for _, want := range []struct {
 		from  string
 		takes bool
-	}{{"the refused copy, with another behind it", false}, {"the last copy that ended", true}, {"the copy stored after that Known", false}} {
+	}{{"the refused copy, with another behind it", false}, {"the last copy that ended", true}, {"the last copy, stored after that Known", true}} {
 		select {
 		case got := <-took:
 			if got != want.takes {

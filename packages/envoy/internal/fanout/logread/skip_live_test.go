@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -77,5 +79,32 @@ func TestLiveReaderReportsOnlyLeaderConfirmedHole(t *testing.T) {
 	var hole *Hole
 	if !errors.As(err, &hole) || hole.First != 3 || hole.Last != 4 {
 		t.Fatalf("leader-confirmed hole: %+v %v", hole, err)
+	}
+}
+
+func TestLiveAReadThatGetsAnotherReadsAnswerIsAskedAgain(t *testing.T) {
+	rig := newOneServerRig(t)
+	rig.publish(t, 6)
+	rig.crossFirst(t, apiGet+"LOG", apiGet+"LOG", `{"seq":5}`)
+	r := openReader(t, rig, 3)
+	plantConsumerSkip(t, rig, r, 6)
+	for seq := uint64(3); seq <= 6; seq++ {
+		if got, err := r.Next(testwait.Context(t)); err != nil || got.Seq != seq {
+			t.Fatalf("the reader gave message %d (%v), want %d after a read that got the answer to a read of 5", got.Seq, err, seq)
+		}
+	}
+}
+
+func TestLiveAReaderTakesNoOtherStreamForItsLog(t *testing.T) {
+	rig := newOneServerRig(t)
+	if _, err := rig.js.CreateStream(testwait.Context(t), jetstream.StreamConfig{Name: "OTHER", Subjects: []string{"other"}, Metadata: map[string]string{bus.StreamIDMetadataKey: "another-identity"}}); err != nil {
+		t.Fatal(err)
+	}
+	rig.crossFirst(t, "$JS.API.STREAM.INFO.LOG", "$JS.API.STREAM.INFO.OTHER", "")
+	if _, err := Open(testwait.Context(t), rig.js, "LOG", 1); !unanswered.Is(err) {
+		t.Fatalf("Open got another stream's state and answers %v, want a missing answer", err)
+	}
+	if info, err := openReader(t, rig, 1).Info(testwait.Context(t)); err != nil || info.LogID != "log-identity" {
+		t.Fatalf("the log's state: %+v, %v", info, err)
 	}
 }

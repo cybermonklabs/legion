@@ -393,22 +393,23 @@ func (f *firstAnswer) RequestWithContext(ctx context.Context, subject string, da
 }
 
 func TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone(t *testing.T) {
-	const ended = `{"config":{"num_replicas":1},"state":{"first_seq":1,"last_seq":1},"cluster":{"leader":"n1","replicas":[%s]}}`
+	const ended = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"%s","num_replicas":1},"state":{"first_seq":1,"last_seq":1},"cluster":{"leader":"n1","replicas":[%s]}}`
 	gap := func() (route.Copy, route.Message) { return gapFor(t, 10, 0, 3) }
 	word := func() (route.Copy, route.Message) { return removalWord(t, "ACME", 1) }
 	for _, tc := range []struct {
-		name, others string
-		want         int
+		name, stream, others string
+		want                 int
 	}{
-		{"the leader's stream ends before the known entry", ``, 3},
-		{"another server's stream ends before the known entry", `{"name":"n1"}`, 2},
+		{"the leader's stream ends before the known entry", "ENVOY_MAILBOXES", ``, 3},
+		{"another server's stream ends before the known entry", "ENVOY_MAILBOXES", `{"name":"n1"}`, 2},
+		{"another stream ends before the known entry", "OTHER", ``, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			js, reads := clusterWriter(t)
 			stood := store(t, js, "session", gap, word)
 			w := New(js, Config{MailboxID: "mailbox"})
 			defer closeWriter(t, w)
-			w.leader.Requests = &firstAnswer{Requester: w.leader.Requests, answer: fmt.Sprintf(ended, tc.others)}
+			w.leader.Requests = &firstAnswer{Requester: w.leader.Requests, answer: fmt.Sprintf(ended, tc.stream, tc.others)}
 			w.Known("session", stood[2], 0)
 			var lookups atomic.Int32
 			w.reads = checkedReads{reads, func() error {
@@ -423,6 +424,57 @@ func TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone(t *testing.T) {
 			}
 			if standing := kinds(held(t, reads, "session")); len(standing) != tc.want {
 				t.Fatalf("the mailbox holds %q, want %d entries", standing, tc.want)
+			}
+		})
+	}
+}
+
+type crossedReads struct {
+	nats.JetStreamContext
+	other *nats.RawStreamMsg
+	asked atomic.Int32
+}
+
+func (r *crossedReads) GetLastMsg(stream, subject string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	if r.asked.Add(1) == 1 {
+		return r.other, nil
+	}
+	return r.JetStreamContext.GetLastMsg(stream, subject, opts...)
+}
+
+func (r *crossedReads) GetMsg(stream string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	if r.asked.Add(1) == 1 {
+		return r.other, nil
+	}
+	return r.JetStreamContext.GetMsg(stream, seq, opts...)
+}
+
+func TestAReadThatGetsAnotherReadsAnswerIsAskedAgain(t *testing.T) {
+	gap := func() (route.Copy, route.Message) { return gapFor(t, 10, 0, 3) }
+	for _, tc := range []struct {
+		name string
+		lost bool
+	}{{"the read of the known entry", false}, {"the read of the newest entry after a lost answer", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			js, reads := clusterWriter(t)
+			other, err := reads.GetMsg("ENVOY_MAILBOXES", store(t, js, "other", gap)[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+				ack, err := js.PublishMsg(ctx, msg, opts...)
+				return ack, errors.Join(err, jetstream.ErrNoStreamResponse)
+			}}, Config{MailboxID: "mailbox"})
+			defer closeWriter(t, w)
+			if !tc.lost {
+				w.Known("session", store(t, js, "session", gap)[1], 0)
+			}
+			crossed := &crossedReads{JetStreamContext: reads, other: other}
+			w.reads = crossed
+			c, m := gap()
+			got := send(t, w, c, m)
+			if standing := kinds(held(t, reads, "session")); got.Answer.Outcome != Stored || len(standing) != 1 || crossed.asked.Load() < 2 {
+				t.Fatalf("%s got the entry of another session: %+v after %d reads, and the mailbox holds %q; want the gap found once", tc.name, got, crossed.asked.Load(), standing)
 			}
 		})
 	}

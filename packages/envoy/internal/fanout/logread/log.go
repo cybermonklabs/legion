@@ -272,6 +272,9 @@ func (r *Reader) Info(ctx context.Context) (Info, error) {
 		return Info{}, err
 	}
 	info := stream.CachedInfo()
+	if info.Config.Name != r.stream {
+		return Info{}, fmt.Errorf("%w: the question for stream %s was answered with %s", bus.ErrOtherAnswer, r.stream, info.Config.Name)
+	}
 	id := info.Config.Metadata[bus.StreamIDMetadataKey]
 	if id == "" {
 		return Info{}, fmt.Errorf("log %s has no %s identity", r.stream, bus.StreamIDMetadataKey)
@@ -428,6 +431,9 @@ func (r *Reader) raw(ctx context.Context, seq uint64) (*storedMessage, error) {
 	}
 	if response.Message.Header == nil {
 		response.Message.Header = []byte{}
+	}
+	if response.Message.Sequence != seq {
+		return nil, fmt.Errorf("%w: the read of message %d was answered with message %d", bus.ErrOtherAnswer, seq, response.Message.Sequence)
 	}
 	return response.Message, nil
 }
