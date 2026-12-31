@@ -35,14 +35,16 @@ const (
 	claimIssue      = http.MethodPut + " " + issueClaim
 	releaseIssue    = http.MethodDelete + " " + issueClaim
 	askFollower     = "/api/v2/asks/{id}/followers/{session_id}"
+	commentFollower = "/api/v2/comments/{id}/followers/{session_id}"
 	suggestionState = "/api/v2/comments/{id}/state"
 )
 
 type fieldWrite struct {
-	class  WriteClass
-	undo   UndoKind
-	event  string
-	routes []Route
+	class     WriteClass
+	undo      UndoKind
+	event     string
+	routes    []Route
+	unplanned []Route
 }
 
 func (write fieldWrite) tool(spec toolspec.DispatchTool) Tool {
@@ -111,12 +113,16 @@ var fieldWrites = map[string]fieldWrite{
 			},
 		},
 	},
-	// Following records a choice by the calling session. Comment-thread rows have no v2 successor.
+	// Following records a choice by the calling session.
 	"dispatch_follow": {
 		class: Link, undo: NotUndone, event: "ask.follower_added",
 		routes: []Route{{
 			Method: http.MethodPut, Pattern: askFollower,
 			Path: map[string]string{"id": "ask", "session_id": CallerSession}, Relations: []string{"followed_by"},
+		}},
+		unplanned: []Route{{
+			Method: http.MethodPut, Pattern: commentFollower,
+			Path: map[string]string{"id": "comment", "session_id": CallerSession},
 		}},
 	},
 	"dispatch_unfollow": {
@@ -124,6 +130,10 @@ var fieldWrites = map[string]fieldWrite{
 		routes: []Route{{
 			Method: http.MethodDelete, Pattern: askFollower,
 			Path: map[string]string{"id": "ask", "session_id": CallerSession}, Relations: []string{"followed_by"},
+		}},
+		unplanned: []Route{{
+			Method: http.MethodDelete, Pattern: commentFollower,
+			Path: map[string]string{"id": "comment", "session_id": CallerSession},
 		}},
 	},
 	"dispatch_suggest": {
