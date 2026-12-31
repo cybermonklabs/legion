@@ -13,7 +13,7 @@ import {
   useRef,
   useState,
 } from "react";
-
+import { MODIFIER_KEYS } from "../features/shell/keymap";
 import { focusOnDocument } from "../features/shell/roving";
 import { useMediaQuery } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
@@ -29,7 +29,6 @@ import {
   focusedOutOfSight,
   focusNoScroll,
   focusOwnStop,
-  LONE_MODIFIERS,
   landNearest,
   outOfSight,
   pressIsArmedOwn,
@@ -516,7 +515,7 @@ const READER_ACTS = ["pointerdown", "keydown", "wheel"] as const;
 
 function readerActed(event: Event): boolean {
   if (event.type !== "wheel" && pressIsArmedOwn(event.target)) return false;
-  return !(event instanceof globalThis.KeyboardEvent && LONE_MODIFIERS[event.key] === true);
+  return !(event instanceof globalThis.KeyboardEvent && MODIFIER_KEYS[event.key] === true);
 }
 
 function afterAnswer(

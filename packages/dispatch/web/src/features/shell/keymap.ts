@@ -109,7 +109,7 @@ interface Registration {
   texts: readonly { prefixes: readonly string[]; whole: string }[];
 }
 
-const MODIFIER_KEYS: Record<string, true> = {
+export const MODIFIER_KEYS: Readonly<Record<string, true>> = {
   Alt: true,
   AltGraph: true,
   Control: true,
