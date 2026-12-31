@@ -840,6 +840,10 @@ func MeaningQueueCancelsForTest(v *meaningQueue) *[]context.CancelFunc { return 
 
 func MeaningQueueChangedForTest(v *meaningQueue) **sync.Cond { return &v.changed }
 
+func MeaningQueueColdSpentForTest(v *meaningQueue) *time.Duration { return &v.coldSpent }
+
+var MeaningQueueColdTimeoutForTest = (*meaningQueue).coldTimeout
+
 var MeaningQueueDegradedForTest = (*meaningQueue).degraded
 
 func MeaningQueueHelpersHeldForTest(v *meaningQueue) *atomic.Int64 { return &v.helpersHeld }
@@ -852,7 +856,11 @@ var MeaningQueueMergeForTest = (*meaningQueue).merge
 
 func MeaningQueueMuForTest(v *meaningQueue) *sync.Mutex { return &v.mu }
 
+var MeaningQueueNextForTest = (*meaningQueue).next
+
 var MeaningQueueOpenHelperForTest = (*meaningQueue).openHelper
+
+var MeaningQueueQueueForTest = (*meaningQueue).queue
 
 var MeaningQueueRecordColdDropsForTest = (*meaningQueue).recordColdDrops
 
@@ -871,8 +879,6 @@ var MeaningQueueSetVectorForTest = (*meaningQueue).setVector
 var MeaningQueueSettleForTest = (*meaningQueue).settle
 
 func MeaningQueueSharedForTest(v *meaningQueue) []*meaningItem { return v.shared }
-
-func MeaningQueueStartedForTest(v *meaningQueue) *time.Time { return &v.started }
 
 var MeaningQueueStatementForTest = (*meaningQueue).statement
 
@@ -1166,6 +1172,8 @@ const MeaningFilteredFirstSearchForTest = meaningFilteredFirstSearch
 
 const MeaningFilteredIndexesMissingForTest = meaningFilteredIndexesMissing
 
+const MeaningFilteredKeptForTest = meaningFilteredKept
+
 type MeaningFilteredOutcomeForTest = meaningFilteredOutcome
 
 const MeaningFilteredPassForTest = meaningFilteredPass
@@ -1195,6 +1203,8 @@ const MeaningItemReleaseForTest = meaningItemRelease
 const MeaningItemSavepointForTest = meaningItemSavepoint
 
 type MeaningItemSeenForTest = meaningItemSeen
+
+const MeaningKeptItemForTest = meaningKeptItem
 
 const MeaningOtherHelperForTest = meaningOtherHelper
 
@@ -1247,6 +1257,8 @@ var MeaningVectorReachedForTest = meaningVectorReached
 var MeaningVectorReadProjectsForTest = meaningVectorReadProjects
 
 const MeaningVectorRowsBatchForTest = meaningVectorRowsBatch
+
+var MeaningWalkBreakEvenVectorsForTest = meaningWalkBreakEvenVectors
 
 const MeaningWalkItemForTest = meaningWalkItem
 
