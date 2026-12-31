@@ -159,6 +159,11 @@ type AcceptDeliveryStateInput struct {
 	FirstHandling           string          `json:"first_handling,omitempty"`
 }
 
+type AcceptedMessageDeliveryV2 struct {
+	core.AcceptedDelivery
+	AlreadyAccepted bool `json:"already_accepted,omitempty" description:"True where an earlier request of this session accepted the attempt. A caller that got that request's answer carries nothing out. Left out otherwise."`
+}
+
 type MessageRepliesV2Query struct {
 	FollowUp bool `query:"follow_up"`
 }
@@ -681,33 +686,31 @@ func (s *Server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAnsweredMessageV2(w, r, id, body.Actor) {
 		return
 	}
-	attempt, ok := s.deliveryAttemptV2(w, r, id, r.PathValue("attempt"))
-	if !ok {
+	if _, ok := s.deliveryAttemptV2(w, r, id, r.PathValue("attempt")); !ok {
 		return
 	}
 	actor, ok := s.RequireActor(w, r, body.Actor)
 	if !ok {
 		return
 	}
-	if attempt.AcceptedAt != nil && core.Deref(attempt.AcceptedAs) == AcceptedAsUserTurn {
-		message, err := s.LoadMessage(r.Context(), s.Deps.Store.Pool, "", id)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		present := body
-		present.State = "accepted"
-		accepter := apiform.SetBy("")
-		if AttemptIsFor(attempt.SessionID, actor.ID) {
-			accepter = apiform.SetBy(apiform.IdentityOf(actor))
-		}
-		if apiform.ChangesNothing(body, present, accepter, apiform.IdentityOf(actor)) {
-			core.WriteJSON(w, http.StatusOK, core.AcceptedDelivery{MessageDelivery: attempt, Body: message.Body})
-			return
-		}
-	}
 	storedAt, elapsedMs := acceptTimingOf(body.EnvoyStoredAt, body.PluginReceiptToAcceptMS)
-	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, body.FirstHandling)
+	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, body.FirstHandling, s.answerRepeatedAcceptV2)
+}
+
+func (s *Server) answerRepeatedAcceptV2(w http.ResponseWriter, r *http.Request, tx pgx.Tx, message model.Message, number int) {
+	attempt, err := core.LoadMessageDeliveryAttempt(r.Context(), tx, message.ID, number)
+	if err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("read the accepted attempt: %w", err))
+		return
+	}
+	if err := tx.Rollback(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, AcceptedMessageDeliveryV2{
+		AcceptedDelivery: core.AcceptedDelivery{MessageDelivery: attempt, Body: message.Body},
+		AlreadyAccepted:  true,
+	})
 }
 
 func (s *Server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messageID, number string) (model.MessageDelivery, bool) {

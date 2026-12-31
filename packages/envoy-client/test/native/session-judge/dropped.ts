@@ -4,7 +4,8 @@ import type { Host } from "./host";
 import { readingOf } from "./reading";
 
 /** @internal A copy that a page or a live message which counted has shown. `link` is the connection that has shown it last, and
- * `isPutOff` holds from a "not now" that drops it from memory until it is shown again, and `isPast` from another mailbox on. */
+ * `isPutOff` holds from a "not now" that drops it from memory until it is shown again, `isPast` from another mailbox on, and
+ * `isBefore` from a page from the start that ends below it: that begins the present reading, which has not shown it. */
 export interface ObservedCopy {
   readonly store: string;
   readonly copy: SessionMailCopy;
@@ -13,7 +14,11 @@ export interface ObservedCopy {
   readonly signIn: number;
   readonly isPutOff: boolean;
   readonly isPast: boolean;
+  readonly isBefore: boolean;
 }
+
+/** @internal What a copy says of itself while the present reading shows it. */
+export const UNTOUCHED = { isPutOff: false, isPast: false, isBefore: false };
 
 interface Shown extends NumberedCopy {
   readonly id: string;

@@ -86,7 +86,7 @@ func (s *Server) getIssueMap(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) readIssueMap(ctx context.Context, key string) (issueMapRows, error) {
 	pool := s.Deps.Store.Pool
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return issueMapRows{}, err
 	}
