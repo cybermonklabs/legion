@@ -6,21 +6,25 @@ import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
 
 export type ChipTone = "danger" | "muted" | "neutral";
+export type StatedTone = ChipTone | "refused" | "success" | "waiting";
 
 const RESTING = "border-border bg-surface-hover text-ink-muted-strong";
 
-const SELECTED: Readonly<Record<ChipTone, string>> = {
+const SELECTED: Readonly<Partial<Record<StatedTone, string>>> = {
   danger: "border-transparent bg-badge-danger-raised text-badge-danger-ink",
   muted: "border-transparent bg-surface-hover text-text-muted",
   neutral: "border-border-strong bg-surface-muted-strong text-text-muted",
-};
+} satisfies Record<ChipTone, string>;
 
 const PAGE_RESTING = "border-border-strong bg-surface text-text-muted";
 const PAGE_SELECTED = "border-primary bg-primary text-on-primary";
-const PAGE_STATED: Readonly<Record<ChipTone, string>> = {
+const PAGE_STATED: Readonly<Record<StatedTone, string>> = {
   danger: "border-border bg-surface-hover text-danger",
   muted: RESTING,
   neutral: "border-transparent bg-surface-muted-strong text-text-muted",
+  refused: "border-danger bg-transparent text-danger",
+  success: "border-success bg-transparent text-success",
+  waiting: "border-warning-line bg-attention-tint text-attention-text",
 };
 
 const ONE_LINE = "shrink-0 whitespace-nowrap";
@@ -29,7 +33,7 @@ const WRAPPED = "min-h-9 min-w-0 py-1 text-left wrap-anywhere md:min-h-7";
 interface Look {
   readonly selected: boolean | undefined;
   readonly size: BarSize | "page";
-  readonly tone: ChipTone;
+  readonly tone: StatedTone;
   readonly wrap: boolean;
 }
 
@@ -75,7 +79,7 @@ export type ChipProps = Omit<
     | {
         readonly selected?: never;
         readonly size: "page";
-        readonly tone?: ChipTone;
+        readonly tone?: StatedTone;
         readonly value?: ReactNode;
         readonly wrap?: boolean;
       }

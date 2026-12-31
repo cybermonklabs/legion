@@ -1,6 +1,7 @@
 export { Badge } from "./Badge";
 export { Button, type ButtonProps, type ButtonVariant, type InlineButtonProps } from "./Button";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
+export type { StatedTone } from "./Chip";
 export { Chip, type ChipProps, type ChipTone } from "./Chip";
 export { CHOICE, CHOICE_ROW } from "./control-size";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";

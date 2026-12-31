@@ -5,6 +5,7 @@ import {
   CONTROL_ROW,
   CONTROL_WRAP,
   PaletteScope,
+  type StatedTone,
 } from "@legion/design/ui";
 import { useState } from "react";
 
@@ -23,9 +24,19 @@ const PALETTE = `[data-palette="sample"] {
   --color-border: var(--color-border-choice);
   --color-ink-muted-strong: var(--color-text);
   --color-on-primary: var(--color-bg);
+  --color-success: var(--color-text);
+  --color-warning-line: var(--color-danger);
+  --color-attention-tint: var(--color-bg);
+  --color-attention-text: var(--color-text-muted);
 }`;
 
 const CHOICES = ["All", "Failing", "Passing"] as const;
+
+const STATES = [
+  ["Approved", "success"],
+  ["Awaiting approval", "waiting"],
+  ["Changes requested", "refused"],
+] as const satisfies readonly (readonly [string, StatedTone])[];
 
 const LONG_NAME = "Nightly release pipeline on the shared build cluster";
 
@@ -64,6 +75,11 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
           tone="danger"
           wrap
         />
+      </div>
+      <div className={CONTROL_WRAP} data-row="states">
+        {STATES.map(([label, tone]) => (
+          <Chip key={tone} label={label} onClick={onPress} size="page" tone={tone} wrap />
+        ))}
       </div>
       <div className="flex w-48 flex-col items-start gap-6" data-row="narrow">
         <Chip label="Owner" onClick={onPress} size="page" value={LONG_NAME} wrap />

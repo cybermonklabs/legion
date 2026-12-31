@@ -23,6 +23,8 @@ const PAGE_COLOURS = {
     onChosen: "on-primary",
     quiet: ["border", "surface-hover", "ink-muted-strong"],
     stated: "surface-muted-strong",
+    success: "success",
+    waiting: ["warning-line", "attention-tint", "attention-text"],
   },
   "page palette": {
     chosen: "text",
@@ -33,10 +35,13 @@ const PAGE_COLOURS = {
     onChosen: "bg",
     quiet: ["border-choice", "surface-recessed", "text"],
     stated: "surface-recessed",
+    success: "text",
+    waiting: ["danger", "bg", "danger"],
   },
 } as const;
 const PAGE_SETS = ["page", "page palette"] as const;
-const NO_LINE = "rgba(0, 0, 0, 0)";
+const NO_FILL = "rgba(0, 0, 0, 0)";
+const NO_LINE = NO_FILL;
 
 const row = (page: Page, set: (typeof PAGE_SETS)[number], name: string) =>
   page
@@ -64,8 +69,10 @@ for (const scheme of SCHEMES) {
     test(`the chips of a page have the colours of the ${set} in ${scheme}`, async ({ page }) => {
       await open(page, 1440, scheme);
       const roles = await expectedRoles(page, scheme);
-      const { chosen, danger, edge, face, muted, onChosen, quiet, stated } = PAGE_COLOURS[set];
-      const [quietEdge, quietFace, quietInk] = quiet;
+      const colours = PAGE_COLOURS[set];
+      const { chosen, danger, edge, face, muted, onChosen, stated, success } = colours;
+      const [quietEdge, quietFace, quietInk] = colours.quiet;
+      const [waitingEdge, waitingFace, waitingInk] = colours.waiting;
       expect(new Set([chosen, edge, face, muted].map((role) => roles[role])).size).toBe(4);
       expect(await looks(row(page, set, "choices"))).toEqual([
         ["All", "14px 600", `solid ${roles[edge]}`, roles[face], roles[muted]],
@@ -77,6 +84,17 @@ for (const scheme of SCHEMES) {
         ["Owner Ada", "12px 500", `solid ${NO_LINE}`, roles[stated], roles[muted]],
         ["Planner", "12px 500", `solid ${roles[quietEdge]}`, roles[quietFace], roles[quietInk]],
         ["Silent", "12px 500", `solid ${roles[quietEdge]}`, roles[quietFace], roles[danger]],
+      ]);
+      expect(await looks(row(page, set, "states"))).toEqual([
+        ["Approved", "12px 500", `solid ${roles[success]}`, NO_FILL, roles[success]],
+        [
+          "Awaiting approval",
+          "12px 500",
+          `solid ${roles[waitingEdge]}`,
+          roles[waitingFace],
+          roles[waitingInk],
+        ],
+        ["Changes requested", "12px 500", `solid ${roles[danger]}`, NO_FILL, roles[danger]],
       ]);
       const value = row(page, set, "choices").nth(1).getByText("1", { exact: true });
       await expect(value).toHaveCSS("font-size", "12px");
@@ -102,6 +120,7 @@ for (const [width, height] of [
       );
     expect(await heights("choices")).toEqual([height, height, height]);
     expect(await heights("stated")).toEqual([height, height, height, height]);
+    expect(await heights("states")).toEqual([height, height, height]);
     const [wrapped, cut] = await row(page, "page", "narrow").evaluateAll((faces) =>
       faces.map((face) => {
         const words = document.createRange();
@@ -204,7 +223,7 @@ test.describe("with a touch screen", () => {
   for (const width of [1440, 390]) {
     test(`each chip keeps a 44 px target of its own at ${width} px`, async ({ page }) => {
       await open(page, width);
-      await expectOwnTouchTargets(page, 52);
+      await expectOwnTouchTargets(page, 58);
     });
   }
 });
