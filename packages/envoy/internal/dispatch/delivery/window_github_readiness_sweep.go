@@ -146,6 +146,8 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 			cost.readinessSubjects++
 			if scope.candidate(p) {
 				cost.readinessCandidates++
+				// The batch keeps the rules read before its facts (githubReadiness).
+				r.readinessRules(ctx, scope, windowReadinessRulesRef(p), cost)
 				candidates = append(candidates, p.Number)
 				listed[p.Number] = scope.censusHead(p)
 				if len(candidates) == cap(candidates) {
@@ -388,20 +390,12 @@ func readinessCoverageError(uncovered map[int]error) error {
 	return fmt.Errorf("%w: %v", errReadinessIncomplete, uncovered[first])
 }
 
-// readReadinessBatch reads and stores the GitHub facts of numbers. It reads the rules each fact
-// keeps before the query of the facts (githubReadiness): the trunk's, and each task pull request's
-// base's. A pull request whose facts answer rules of another branch, whose rules the pass has not
-// read, is read again once those rules are read.
+// readReadinessBatch reads and stores the GitHub facts of numbers. The facts keep only rules read
+// before their query (githubReadiness), so the caller reads the rules it knows the batch needs
+// first (readinessRulesFirst). A candidate whose rules the pass has not read is read again, once
+// its rules are read.
 func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int,
 	expected map[int]windowReadinessCensusHead, cost *windowPassCost) (map[int]error, error) {
-	if repo.trunk != "" {
-		r.readinessRules(ctx, repo, repo.trunk, cost)
-	}
-	for _, n := range numbers {
-		if task, ok := repo.taskSubjects[n]; ok && task.base != "" {
-			r.readinessRules(ctx, repo, task.base, cost)
-		}
-	}
 	missing, late, err := r.readReadinessFacts(ctx, repo, numbers, expected, cost)
 	if err != nil || len(late) == 0 {
 		return missing, err
@@ -412,6 +406,19 @@ func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowRea
 		missing[n] = fmt.Errorf("the rules #%d's facts answer could not be read before them", n)
 	}
 	return missing, err
+}
+
+// readinessRulesFirst reads, before a batch of numbers whose pull requests are not known yet, the
+// rules their facts most likely keep: the trunk's, and each task pull request's base's.
+func (r *WindowReconcile) readinessRulesFirst(ctx context.Context, repo windowReadinessRepo, numbers []int, cost *windowPassCost) {
+	if repo.trunk != "" {
+		r.readinessRules(ctx, repo, repo.trunk, cost)
+	}
+	for _, n := range numbers {
+		if task, ok := repo.taskSubjects[n]; ok && task.base != "" {
+			r.readinessRules(ctx, repo, task.base, cost)
+		}
+	}
 }
 
 // readReadinessFacts reads the facts of numbers in one query and stores them. A candidate whose

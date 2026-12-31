@@ -137,6 +137,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 			errs = append(errs, err)
 			continue
 		}
+		r.readinessRulesFirst(cost.requests.Observe(ctx, repo.full), scope, numbers[:n], &cost)
 		for start := 0; start < n; start += windowReadinessCheckBatch {
 			end := min(n, start+windowReadinessCheckBatch)
 			uncovered, err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), scope, numbers[start:end], nil, &cost)

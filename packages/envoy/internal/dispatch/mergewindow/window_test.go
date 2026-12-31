@@ -680,6 +680,7 @@ func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 		o.Review, o.Rules.Reviews = "NONE", mergewindow.ReviewRules{}
 		o.Rules.Required = append(o.Rules.Required, "dispatch-approval")
 		o.Rules.Checks.CheckApps["dispatch-approval"] = []int64{7}
+		o.Rules.Checks.Version = mergewindowtest.RulesVersion(*o.Rules)
 	}
 	checked := func(p *mergewindow.PullRequest) {
 		checkRules(p)
