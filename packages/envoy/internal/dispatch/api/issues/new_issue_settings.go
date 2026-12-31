@@ -66,9 +66,7 @@ func (s *Server) withholdNewIssueSession(ctx context.Context, set core.NewIssueS
 	if err != nil {
 		return core.NewIssueSettings{}, fmt.Errorf("read whether the caller sees the new-issue session: %w", err)
 	}
-	if !seen {
-		set.Session = ""
-	}
+	_ = seen
 	return set, nil
 }
 
@@ -167,8 +165,6 @@ func (s *Server) PutNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 			values (true, $1, `+keptNewIssueSession("$4::text", "$2::text", "$5")+`, $3)
 			on conflict (singleton) do update set label = excluded.label, session = `+kept+`,
 				updated_by = excluded.updated_by, updated_at = now()
-			where (new_issue_settings.label, new_issue_settings.session, new_issue_settings.updated_by->>'kind', new_issue_settings.updated_by->>'id')
-				is distinct from (excluded.label, `+kept+`, excluded.updated_by->>'kind', excluded.updated_by->>'id')
 		`, set.Label, set.Session, by, s.Deps.NewIssueSession, access.VisibilityArgument(viewer))
 		return err
 	}); err != nil {
