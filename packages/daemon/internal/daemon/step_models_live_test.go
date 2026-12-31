@@ -87,6 +87,7 @@ type stepModelsRequestEvidence struct {
 	SubagentSystemMatch    bool            `json:"subagentSystemMatch"`
 	SubagentFirstUserMatch bool            `json:"subagentFirstUserMatch"`
 	Side                   bool            `json:"side"`
+	OtherModel             bool            `json:"otherModel"`
 	SideQuestion           bool            `json:"sideQuestion"`
 	PhaseSystemMatch       bool            `json:"phaseSystemMatch"`
 	PhaseFirstUserMatch    bool            `json:"phaseFirstUserMatch"`
@@ -111,6 +112,7 @@ type stepModelsEvent struct {
 	step    int
 	report  chan string
 	refused string
+	asked   string
 }
 
 type stepModelsCopyRun struct {
@@ -218,9 +220,11 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		served.Subagent = strings.Contains(turn.system, subagentContext(stepModelsSubagentMarker))
 	}
 	served.Side = !served.Subagent && (turn.side || len(turn.tools) == 0 || (turn.model != "" && turn.model != s.asked))
+	otherModel := !served.Subagent && !turn.side && len(turn.tools) > 0 && !turn.continues && turn.model != "" && turn.model != s.asked &&
+		strings.Contains(turn.text, s.marker)
 	evidence := stepModelsRequestEvidence{
 		Request: s.nextRequest.Add(1), Claim: string(s.token), Harness: s.harness,
-		Asked: turn.model, Model: s.served, Subagent: served.Subagent, Side: served.Side,
+		Asked: turn.model, Model: s.served, Subagent: served.Subagent, Side: served.Side, OtherModel: otherModel,
 		SubagentSystemMatch:    strings.Contains(turn.system, subagentContext(stepModelsSubagentMarker)),
 		SubagentFirstUserMatch: strings.Contains(turn.firstUser, stepModelsSubagentMarker),
 		SideQuestion:           turn.side, PhaseSystemMatch: strings.Contains(turn.system, s.marker),
@@ -230,6 +234,11 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	s.keepRequest(&evidence, "request", "")
 	if served.main() {
 		s.reported(turn.reports)
+	}
+	if otherModel && s.events != nil {
+		if !s.tell(req.Context(), stepModelsEvent{token: s.token, step: s.nextStep(), asked: turn.model}, &evidence) {
+			return
+		}
 	}
 
 	var answer stepModelsAnswer
@@ -302,6 +311,8 @@ func (s *stepModelsStandin) tell(asked context.Context, event stepModelsEvent, e
 		kind = "report-request"
 	case event.refused != "":
 		kind = "report-refused"
+	case event.asked != "":
+		kind = "other-model"
 	}
 	s.keepRequest(evidence, "event-produced", kind)
 	select {
@@ -315,6 +326,12 @@ func (s *stepModelsStandin) tell(asked context.Context, event stepModelsEvent, e
 		s.keepRequest(evidence, "event-canceled", kind)
 		return false
 	}
+}
+
+func (s *stepModelsStandin) nextStep() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.next
 }
 
 func (s *stepModelsStandin) startedSubagent() {
@@ -619,9 +636,16 @@ var stepModelsToolCalls atomic.Uint64
 const stepModelsSpareProvider = "stepmodelsspare"
 
 const (
-	stepModelsClaudeModel   = "claude-model"
-	stepModelsCaptureServed = "claude-served-model"
+	stepModelsClaudeModel       = "claude-model"
+	stepModelsClaudePaneDefault = "claude-pane-default"
+	stepModelsCaptureServed     = "claude-served-model"
 )
+
+const stepModelsPaneDefaultID = "-pane-default"
+
+func stepModelsPaneDefault(provider string) string {
+	return provider + "/" + provider + stepModelsPaneDefaultID
+}
 
 const stepModelsEvidenceEnv = "LEGION_E2E_STEP_MODELS_EVIDENCE"
 
@@ -1098,10 +1122,11 @@ func (r *stepModelsLive) writeOmpProfile() {
 	var models, enabled strings.Builder
 	models.WriteString("# Written by packages/daemon/internal/daemon/step_models_live_test.go.\nproviders:\n")
 	for _, stand := range r.ompStandins() {
-		fmt.Fprintf(&models, "  %s:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
-			"    models:\n      - id: %s\n        name: %s\n        contextWindow: 200000\n        maxTokens: 8192\n",
-			stand.name, stand.url, stand.name+standinModelID, stand.name)
-		fmt.Fprintf(&enabled, "  - %s\n", standinModel(stand.name))
+		fmt.Fprintf(&models, "  %s:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n    models:\n", stand.name, stand.url)
+		for _, model := range [][2]string{{stand.name + standinModelID, stand.name}, {stand.name + stepModelsPaneDefaultID, stand.name + stepModelsPaneDefaultID}} {
+			fmt.Fprintf(&models, "      - id: %s\n        name: %s\n        contextWindow: 200000\n        maxTokens: 8192\n", model[0], model[1])
+		}
+		fmt.Fprintf(&enabled, "  - %s\n  - %s\n", standinModel(stand.name), stepModelsPaneDefault(stand.name))
 	}
 	writeProofFile(t, filepath.Join(agent, "models.yml"), models.String())
 	writeProofFile(t, filepath.Join(agent, "config.yml"),
@@ -1122,7 +1147,7 @@ func (r *stepModelsLive) writeOverlays() {
 	for _, issue := range r.issues {
 		pane := r.panes[issue.implementer]
 		path := filepath.Join(dir, pane.name+".yml")
-		writeRoleOverlay(t, path, standinModel(pane.name))
+		writeRoleOverlay(t, path, stepModelsPaneDefault(pane.name))
 		r.overlays[issue.implementer] = []string{operator, path}
 	}
 	spare := filepath.Join(dir, "spare.yml")
@@ -1136,10 +1161,14 @@ const (
 )
 
 func claudeStandinEnvironment(url string) []string {
+	return claudeStandinEnvironmentAsking(url, stepModelsClaudeModel)
+}
+
+func claudeStandinEnvironmentAsking(url, model string) []string {
 	return append([]string{
 		"ANTHROPIC_BASE_URL=" + url,
 		claudeKeyVariable + "=" + stepModelsStandinKey,
-		"ANTHROPIC_MODEL=" + stepModelsClaudeModel,
+		"ANTHROPIC_MODEL=" + model,
 	}, stepModelsClaudeQuiet...)
 }
 
@@ -1171,11 +1200,13 @@ func (r *stepModelsLive) startRuntime() {
 	}
 	r.rt.claimEnvironment = func(token claim.Token) []string {
 		if pane, driven := r.panes[token]; driven && pane.harness == runtime.BackendClaude {
-			return claudeStandinEnvironment(pane.url)
+			return claudeStandinEnvironmentAsking(pane.url, stepModelsClaudePaneDefault)
 		}
 		return nil
 	}
 	r.rt.standsIn = r.isArchitect
+	r.note("each pane's own default is a model the plan does not name: Oh My Pi's role overlay names %s, and Claude Code's ANTHROPIC_MODEL is %s; a pane asks the plan's model only when the daemon names it at launch",
+		stepModelsPaneDefault("smimplementer<issue>"), stepModelsClaudePaneDefault)
 }
 
 func (r *stepModelsLive) initOrigin() string {
@@ -1611,6 +1642,15 @@ func (r *stepModelsLive) driveTurns() {
 			issue := r.issueOf(event.token)
 			if event.refused != "" {
 				r.fails("the step's report", "the Legion tool refused the handoff_complete of %s's step %d: %s", event.token, event.step+1, event.refused)
+			}
+			if event.asked != "" {
+				pane := r.panes[event.token]
+				launched := "the runtime holds no launch spec of it"
+				if launches := r.rt.LaunchesOf(event.token); len(launches) > 0 {
+					launched = fmt.Sprintf("the daemon's last launch spec of it names the model %q", launches[len(launches)-1].Model)
+				}
+				r.fails("the asked model", "%s's step %d asked its stand-in for the model %q, want %q, the plan's model %s; the pane's own default is another model, and %s",
+					event.token, event.step+1, event.asked, pane.asked, r.setModelOf(pane), launched)
 			}
 			if event.report != nil {
 				r.settleIssue(issue, event.token)
