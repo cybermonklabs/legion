@@ -14,5 +14,6 @@ type ProjectsDepsInput struct {
 	AwaitPrivateListed       func(ctx context.Context, project string) (visibility string, err error)
 	ProjectRepositoryReaders []core.ServiceSubject
 	SessionMoveConsumers     []core.ServiceSubject
+	SessionMoveLegacy        core.SessionMoveLegacy
 	ExclusionRosterReaders   map[string]string
 }

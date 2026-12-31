@@ -10,8 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, with string, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
+func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, with string) (*pmdoc.Node, error) {
 	tree := valid.Node()
+	budget := pmdoc.NewWriteBudget()
 	at, ok := pmdoc.ContainingTextblock(tree, match.From)
 	if !ok {
 		return nil, &ErrInvalidOp{Field: "quote", Reason: "the quote must start in a text block"}
@@ -24,7 +25,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	var err error
 	if code {
 		replacement = codeReplacement(acceptedCode(tree, with, at, match))
-	} else if replacement, err = inlineAware(with, pmdoc.WithoutLinkDefinitions(with), edgesOf(at, match), opensDocument(tree, match.From), nil, budget, tree); err != nil {
+	} else if replacement, err = inlineAware(with, pmdoc.WithoutLinkDefinitions(with), edgesOf(at, match), opensDocument(valid, match.From), nil, budget, tree); err != nil {
 		return nil, err
 	}
 	inline := code || isInlineDocument(replacement)
@@ -71,6 +72,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 		return nil, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
 	}
 	if !inline {
+		next = next.Clone()
 		carryReplacedBlockIDs(next, at, match, replacement)
 	}
 	if err := refuseBrokenAsks(tree, next); err != nil {

@@ -383,31 +383,30 @@ type Server struct {
 	// (list_answers.go). Every server register mounts has one; a server a test builds directly
 	// (directServer) has none, and every method of the cache takes a nil one, which keeps
 	// nothing.
-	ListAnswers               *ListAnswerCache `json:"-" dispatch:"private"`
-	ServerRouteState          `dispatch:"private"`
-	ServerSearchState         `dispatch:"private"`
-	ServerReadWorkersState    `dispatch:"private"`
-	ServerSourceMapsState     `dispatch:"private"`
-	ServerDeliveryState       `dispatch:"private"`
-	ServerDeliveryCommitState `dispatch:"private"`
-	ServerCommentsState       `dispatch:"private"`
-	ServerEventState          `dispatch:"private"`
-	ServerLiveState           `dispatch:"private"`
-	ServerWriteState          `dispatch:"private"`
-	ServerPrioritiesState     `dispatch:"private"`
-	ServerNoticeState         `dispatch:"private"`
-	ServerResultsState        `dispatch:"private"`
-	ServerQuestionsState      `dispatch:"private"`
-	ServerFenceState          `dispatch:"private"`
-	ServerAuthState           `dispatch:"private"`
-	ServerIssueMapsState      `dispatch:"private"`
-	ServerBroadcastState      `dispatch:"private"`
-	ServerGitHubState         `dispatch:"private"`
-	ServerDocumentsState      `dispatch:"private"`
-	ServerAgentsState         `dispatch:"private"`
-	ServerGoingState          `dispatch:"private"`
-	ServerIssueListState      `dispatch:"private"`
-	ServerSessionsState       `dispatch:"private"`
+	ListAnswers            *ListAnswerCache `json:"-" dispatch:"private"`
+	ServerRouteState       `dispatch:"private"`
+	ServerSearchState      `dispatch:"private"`
+	ServerReadWorkersState `dispatch:"private"`
+	ServerSourceMapsState  `dispatch:"private"`
+	ServerDeliveryState    `dispatch:"private"`
+	ServerCommentsState    `dispatch:"private"`
+	ServerEventState       `dispatch:"private"`
+	ServerLiveState        `dispatch:"private"`
+	ServerWriteState       `dispatch:"private"`
+	ServerPrioritiesState  `dispatch:"private"`
+	ServerNoticeState      `dispatch:"private"`
+	ServerResultsState     `dispatch:"private"`
+	ServerQuestionsState   `dispatch:"private"`
+	ServerFenceState       `dispatch:"private"`
+	ServerAuthState        `dispatch:"private"`
+	ServerIssueMapsState   `dispatch:"private"`
+	ServerBroadcastState   `dispatch:"private"`
+	ServerGitHubState      `dispatch:"private"`
+	ServerDocumentsState   `dispatch:"private"`
+	ServerAgentsState      `dispatch:"private"`
+	ServerGoingState       `dispatch:"private"`
+	ServerIssueListState   `dispatch:"private"`
+	ServerSessionsState    `dispatch:"private"`
 }
 
 // Queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
@@ -427,9 +426,10 @@ type Queryer interface {
 // db_wait_ms, whether they run before its line is written or after. None of that work notes a
 // caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
 // nothing else from it. It is without the request's auth timer too (withoutAuthTime), so its access
-// reads add nothing to that request's time.
+// reads add nothing to that request's time, and without the write check (store.WithoutBeforeWrite), so
+// the work goes on after the request's credential has ended.
 func DetachedFrom(ctx context.Context) context.Context {
-	return store.WithBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))), nil)
+	return store.WithoutBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))))
 }
 
 // GoReadWorker runs work in a goroutine of its own, which ReadWorkers counts. Only tests wait on

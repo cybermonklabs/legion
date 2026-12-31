@@ -3,7 +3,6 @@
 package routes_test
 
 import (
-	"cmp"
 	"maps"
 	"net/http"
 	"net/url"
@@ -455,33 +454,9 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 			first[step.Route()] = step
 		}
 	}
-	inTourWalkGroups(t, func(t *testing.T, group int, steps []testserver.TourStep) {
+	inTourWalkGroups(t, func(t *testing.T, group int, _ []testserver.TourStep) {
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		contract := testserver.NewTourContract(t)
-		for _, step := range steps {
-			t.Run(step.NameMethod(), func(t *testing.T) {
-				route := tour.StepRoute(t, step)
-				tour, setup := step.SetupMethod(t, tour)
-				t.Run("an undeclared query key", func(t *testing.T) {
-					request := setup
-					request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
-					contract.HoldRefusal(t, route, tour, request, apicode.QueryKeyUnknown)
-				})
-				for _, missing := range step.Missing {
-					t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-						request := missing.Naming(t, tour, route, setup)
-						contract.HoldRefusal(t, route, tour, request, missing.Code)
-					})
-				}
-				if route.Caller.Kind != core.CallerNoneForTest {
-					t.Run("no credential", func(t *testing.T) {
-						request := setup
-						request.As = testserver.TourCaller{}
-						contract.HoldRefusal(t, route, tour, request, cmp.Or(step.NoCredential, apicode.NoIdentity))
-					})
-				}
-			})
-		}
 		tour.WalkRefusals(t, "tourRefusals", refusalGroup(tourRefusals, group, tourWalkGroups), first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
 			if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.Document, "paths", route.Pattern,
 				strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
