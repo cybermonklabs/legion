@@ -1447,7 +1447,7 @@ A `nats-*.patch` is a NATS mutant.
 It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
 `natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `natsproof`,
 `internal/cipher/natscallout`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
-`internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/ciphertoken`, `internal/cipherclient`, `natscred`, `internal/bus`,
+`internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/ciphertoken`, `internal/cipherclient`, `natscred`, `internal/bus`, `internal/catchup/mailrules`,
 `scripts/testdata/revocation-probe`, `infra/core`, `infra/gcp`, `infra/barrierread`, `infra/census` and `infra/hubfile`.
 Its header names each package whose tests must fail, each followed by its tests:
 
@@ -2483,7 +2483,7 @@ packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve-tag
 ```
 
 `--previous-release` builds the newest public `legion-envoy-v*` release whose tag is an ancestor of the merge base of `HEAD` and `origin/main`.
-`newest-public-release.sh` reads each tag's GitHub release with `gh`, newest first, and skips absent releases, drafts and prereleases.
+`newest-public-release.sh` walks the tags newest first and stops at the first public release; it asks GitHub about up to 100 tags in each `gh api graphql` request, and skips absent releases, drafts and prereleases.
 Any other failed read ends the script rather than selecting an older release.
 Bare reservation tags therefore never become comparison builds.
 `GITHUB_REPOSITORY` names the repository to read, or `cybermonklabs/legion` when unset.

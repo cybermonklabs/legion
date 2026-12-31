@@ -32,7 +32,6 @@ func answersDeliveries(route core.ApiRoute) bool {
 		reached[reflect.TypeFor[core.AcceptedDelivery]()]
 }
 
-// withoutHiddenReasons is body without the reason of each failed delivery to an agent that its caller does not see.
 func (s *server) withoutHiddenReasons(ctx context.Context, header http.Header, body []byte) ([]byte, error) {
 	reasons, err := failureReasonsOf(body)
 	if err != nil {
