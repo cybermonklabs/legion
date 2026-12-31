@@ -1324,11 +1324,11 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 				[]string{"2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=goal-check schema=LEGION-801"}),
 		},
 		{
-			name:       "two store logger records with other messages and no fields",
+			name:       "two store logger records with the same level, other messages and no fields",
 			notCovered: []string{test},
-			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 ERROR legion: second pooled connection requested while one is held")),
+			baseline:   run(false, measured("18.93s", captured, "2026/12/31 01:00:44 WARN legion: a session's connection could not be given back clean, so it is closed and not returned to the pool")),
 			migrated:   run(true, measured("8.82s", captured, "2026/12/31 01:14:17 WARN legion: a write transaction committed with no write statement; open it read-only")),
-			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 ERROR legion: second pooled connection requested while one is held"},
+			wantError: recordsDiffer([]string{"2026/12/31 01:00:44 WARN legion: a session's connection could not be given back clean, so it is closed and not returned to the pool"},
 				[]string{"2026/12/31 01:14:17 WARN legion: a write transaction committed with no write statement; open it read-only"}),
 		},
 		{
@@ -1862,8 +1862,9 @@ func TestTheDatabaseHookAppendsEachNameToTheReplaysFileAndNeedsIt(t *testing.T) 
 // schema run with testdb's "migrated template <prefix>" lines, and the names file through
 // readReplayDatabases. The comparison prints the count of names and of templates on every run. It does
 // not judge them: each package's test process judges its own names file when it ends
-// (TestEachPackageProcessJudgesItsOwnNamesFile), so a run with too few names refuses once: runReplayTests
-// merges the packages' names, and the comparison adds nothing for them, even for an empty file.
+// (TestEachPackageProcessJudgesItsOwnNamesFile), so each file with too few names gives one UNKNOWN,
+// from its own process. runReplayTests merges the packages' names, and the comparison adds no UNKNOWN
+// for them, even for an empty file.
 func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
@@ -1961,26 +1962,26 @@ func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *
 // package, unless the case has no template, and appends to its own names file the template names and
 // clone names that the case gives it. testdb draws <prefix>_template_<16 hex> through RandomName before
 // it prints that line, so a file with fewer such names than lines lost names on the way: the run says
-// UNKNOWN for that package's file, once, however many other names the file holds, template names with
-// the other package's prefix among them, and whatever the other package's file holds. With every file
-// full, the run reads every name cleanly. When each binary also appends a line that testdb.RandomName
-// does not draw, the run returns that parse error, though every file holds enough names for its
-// templates.
+// UNKNOWN for that package's file, once, with that package's label, however many other names the file
+// holds, template names with the other package's prefix among them, and whatever the other package's
+// file holds. With every file full, the run reads every name cleanly. When each binary also appends a
+// line that testdb.RandomName does not draw, the run returns that parse error and no UNKNOWN, as every
+// file holds enough names for its templates.
 func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 	t.Parallel()
 	unknown := func(drawn int, pkg, schema string) string {
-		return fmt.Sprintf("UNKNOWN: the database hook wrote %d legion_%s_test_template_ names for 1 migrated legion_%s_test templates on the %s schema", drawn, pkg, pkg, schema)
+		return fmt.Sprintf("run replay tests in github.com/sjawhar/legion/daemon/internal/%s: UNKNOWN: the database hook wrote %d legion_%s_test_template_ names for 1 migrated legion_%s_test templates on the %s schema", pkg, drawn, pkg, pkg, schema)
 	}
 	type drawn struct{ templates, clones int }
 	for _, tc := range []struct {
-		name          string
-		migrated      bool
-		noTemplate    bool
-		store, record drawn
-		other         map[string][]string // template names with the other package's prefix, by package
-		malformed     string
-		wantUnknown   []string
-		wantError     string
+		name              string
+		migrated          bool
+		noTemplate        bool
+		store, record     drawn
+		otherPrefixByFile map[string][]string // by the package whose names file receives them: template names with the other package's prefix
+		malformed         string
+		wantUnknown       []string
+		wantError         string
 	}{
 		{name: "both packages' files are empty",
 			wantUnknown: []string{unknown(0, "store", "untouched"), unknown(0, "record", "untouched")}},
@@ -1995,8 +1996,8 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 		{name: "files with more template names than templates", store: drawn{2, 0}, record: drawn{3, 2}},
 		{name: "no migrated template and no name", noTemplate: true},
 		{name: "each package's file holds a template name with the other package's prefix", store: drawn{1, 0},
-			other:       map[string][]string{"store": {"legion_record_test_template_0000000000000000"}, "record": {"legion_store_test_template_0000000000000001"}},
-			wantUnknown: []string{unknown(0, "record", "untouched")}},
+			otherPrefixByFile: map[string][]string{"store": {"legion_record_test_template_0000000000000000"}, "record": {"legion_store_test_template_0000000000000001"}},
+			wantUnknown:       []string{unknown(0, "record", "untouched")}},
 		{name: "both packages' files are full and end with a line that is not a drawn name", store: drawn{1, 50}, record: drawn{1, 50},
 			malformed: "rollback replay database outbox_0123456789abcdef",
 			wantError: `hold "rollback replay database outbox_0123456789abcdef", which testdb.RandomName does not draw`},
@@ -2020,7 +2021,7 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 				for i := range names.clones {
 					file = append(file, fmt.Sprintf("legion_%s_test_%016x", short, i+1))
 				}
-				file = append(file, tc.other[short]...)
+				file = append(file, tc.otherPrefixByFile[short]...)
 				if tc.malformed != "" {
 					file = append(file, tc.malformed)
 				}
@@ -2039,28 +2040,25 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 			suite, err := runReplayTests(io.Discard, tree, build, "", migrations, 0)
 			switch {
 			case tc.wantError != "":
-				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
-					t.Errorf("runReplayTests = %v, want it to hold %q", err, tc.wantError)
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || strings.Contains(err.Error(), "UNKNOWN: the database hook") {
+					t.Errorf("runReplayTests = %v, want it to hold %q and no UNKNOWN about the hook", err, tc.wantError)
 				}
 			case len(tc.wantUnknown) > 0:
-				// Each line of the error is "run replay tests in <package>: <problem>". The problems must
-				// be the wanted UNKNOWN lines, each once, and nothing else.
-				var problems []string
+				// runReplayTests wraps each package process's error as "run replay tests in <package>:
+				// <error>". When that error has several lines, only its first line holds the label, so a
+				// continuation line matches no wanted line. The lines must be the wanted UNKNOWN lines,
+				// each under the label of the package whose file fell short, each once, and nothing else.
+				var lines []string
 				if err != nil {
-					for _, line := range strings.Split(err.Error(), "\n") {
-						if rest, found := strings.CutPrefix(line, "run replay tests in "); found {
-							_, line, _ = strings.Cut(rest, ": ")
-						}
-						problems = append(problems, line)
-					}
+					lines = strings.Split(err.Error(), "\n")
 				}
-				if want := slices.Sorted(slices.Values(tc.wantUnknown)); !slices.Equal(slices.Sorted(slices.Values(problems)), want) {
+				if want := slices.Sorted(slices.Values(tc.wantUnknown)); !slices.Equal(slices.Sorted(slices.Values(lines)), want) {
 					t.Errorf("runReplayTests = %v, want exactly %q, each once", err, want)
 				}
 			case err != nil:
 				t.Errorf("runReplayTests = %v, want nil", err)
 			}
-			if want := tc.store.templates + tc.store.clones + tc.record.templates + tc.record.clones + len(tc.other["store"]) + len(tc.other["record"]); len(suite.databases) != want {
+			if want := tc.store.templates + tc.store.clones + tc.record.templates + tc.record.clones + len(tc.otherPrefixByFile["store"]) + len(tc.otherPrefixByFile["record"]); len(suite.databases) != want {
 				t.Errorf("runReplayTests read %d names, want %d", len(suite.databases), want)
 			}
 		})
