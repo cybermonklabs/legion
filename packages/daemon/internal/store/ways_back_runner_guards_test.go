@@ -814,10 +814,12 @@ func TestTheRunnerRefusesASequenceItCannotHold(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			st := migratedStore(t)
-			o := waysback.Options{Manifest: runnerManifest(runnerVersions(t, everyVersion)),
-				Migrations: plantMigrations(t, st, plantWithTable(plantedVersion+1, "stranger", "runner_stranger_rows", 1))}
-			if tc.writesNothing {
-				o = waysback.Options{Manifest: runnerManifest(runnerVersions(t, func(v int) bool { return v != admissionBlockersVersion }))}
+			// A run that writes nothing plants no migration: the store would record a version that
+			// this release does not hold, and the run would refuse it.
+			o := waysback.Options{Manifest: runnerManifest(runnerVersions(t, func(v int) bool { return v != admissionBlockersVersion }))}
+			if !tc.writesNothing {
+				o = waysback.Options{Manifest: runnerManifest(runnerVersions(t, everyVersion)),
+					Migrations: plantMigrations(t, st, plantWithTable(plantedVersion+1, "stranger", "runner_stranger_rows", 1))}
 			}
 			names := make([]string, 3)
 			for i, prefix := range []string{"ways_back_runner", "ways_back_stranger", "login"} {
@@ -889,6 +891,13 @@ func TestTheRunnerRefusesASequenceItCannotHold(t *testing.T) {
 			}
 			if result.Code != waysback.ExitRefused {
 				t.Fatalf("the runner exited %d, want 3", result.Code)
+			}
+			// The run's role also cannot alter the store's own sequences, which the test's login does
+			// not own, and the run refuses those too; any other refusal would hide why it exited 3.
+			for _, line := range strings.Split(out, "\n") {
+				if strings.HasPrefix(line, "refused: ") && !strings.HasPrefix(line, "refused: sequence ") {
+					t.Errorf("the runner refused a step that is no sequence, so the case does not show the sequence's refusal alone: %s", line)
+				}
 			}
 			if strings.Contains(out, "ran the way back of") {
 				t.Fatal("a way back ran before the runner refused the sequence it cannot alter")

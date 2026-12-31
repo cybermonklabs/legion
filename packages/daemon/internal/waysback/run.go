@@ -565,16 +565,18 @@ func (r *runner) lockLedger(ctx context.Context, tx *pg.MigrationTx) (bool, erro
 	if _, err := tx.Exec(ctx, `rollback to savepoint ways_back_ledger`); err != nil {
 		return false, err
 	}
-	// A prepared transaction holds its locks with no session: pg_locks gives it no pid and the
-	// virtual transaction -1/<its transaction ID>. A session that only waits for the ledger holds
-	// nothing, and a lock of another database names a relation of that database.
+	// A prepared transaction holds its locks with no session: pg_locks gives it no pid, and the
+	// virtual transaction of the session that prepared it, under which it also holds the lock on its
+	// own transaction ID, the ID pg_prepared_xacts names it by. A session that only waits for the
+	// ledger holds nothing, and a lock of another database names a relation of that database.
 	rows, err := tx.Query(ctx, `select distinct case
 			when a.pid is not null then format('pid %s, application_name %L', a.pid, a.application_name)
-			when p.gid is not null then format('the prepared transaction %L', p.gid)
-			else format('virtual transaction %s', l.virtualtransaction) end
+			else coalesce((select format('the prepared transaction %L', p.gid)
+				from pg_locks x join pg_prepared_xacts p on p.transaction = x.transactionid
+				where l.pid is null and x.pid is null and x.locktype = 'transactionid' and x.virtualtransaction = l.virtualtransaction
+				limit 1), format('virtual transaction %s', l.virtualtransaction)) end
 		from pg_locks l
 		left join pg_stat_activity a on a.pid = l.pid
-		left join pg_prepared_xacts p on l.pid is null and l.virtualtransaction = '-1/' || p.transaction::text
 		where l.locktype = 'relation' and l.relation = 'schema_version'::regclass and l.granted
 			and l.database = (select oid from pg_database where datname = current_database())
 			and l.pid is distinct from pg_backend_pid()
