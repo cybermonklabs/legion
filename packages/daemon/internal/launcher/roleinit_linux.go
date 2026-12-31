@@ -113,9 +113,8 @@ func provisionOutsideRepository(ctx context.Context, dir, name string) error {
 	if err != nil {
 		return err
 	}
-	const root = workspace.VirtualStateDir
 	issue := os.Getenv("LEGION_ISSUE")
-	where, err := workspace.Location(root, repo, issue)
+	where, err := workspace.Location(virtualStateDir, repo, issue)
 	if err != nil {
 		return err
 	}
@@ -135,9 +134,9 @@ func provisionOutsideRepository(ctx context.Context, dir, name string) error {
 	run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout,
 		map[string]string{"git": git, "jj": jj}, enterRoleUserNamespace(0))
 	_, err = workspace.ProvisionOutsideRepository(ctx, run, workspace.Request{
-		StateDir: root, Repo: repo, Issue: issue, DefaultBranch: os.Getenv(workspace.TaskDefaultBranchVariable),
+		StateDir: virtualStateDir, Repo: repo, Issue: issue, DefaultBranch: os.Getenv(workspace.TaskDefaultBranchVariable),
 		CredentialHelper: workspace.GitHubCredentialHelper,
-		Source:           workspace.ForIssuePod(token, os.TempDir(), "", "", clock.Real(), 0, procgroup.NoReaper, log),
+		Source:           workspace.ForIssuePod(token, "/dev/shm", "", "", clock.Real(), 0, procgroup.NoReaper, log),
 		Log:              log, Origin: origin,
 	})
 	return err
