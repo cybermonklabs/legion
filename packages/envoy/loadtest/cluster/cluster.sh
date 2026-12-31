@@ -324,11 +324,17 @@
 #   cluster.sh restore --namespace NS (--dump-bucket BUCKET | --dump-claim CLAIM) --dump-prefix dumps/<snapshot>/
 #                      [--restore-service-account dispatch-copy-restore] [--jobs 4]
 #       Loads a dump of production's dispatch database (agent-infra's dump Job writes one prefix of
-#       the bucket per snapshot) into the run's database. --dump-claim takes the dump from a
-#       PersistentVolumeClaim of the namespace instead of the bucket: the claim's root holds the
-#       dump's manifest.json and parts, and --dump-prefix is then only the name that the copy's
-#       source records. For the copy's Postgres pod it stops
-#       Dispatch and both listeners, makes database dispatch empty, creates the restore Job
+#       the bucket per snapshot) into the run's database, or one that loadgen dump wrote: of a
+#       seeded database, which the copy's source then records as a seed, or, with -of-copy, of a
+#       scrubbed copy, whose restore keeps the snapshot and the dump of production that the copy's
+#       source names and takes its own start as the build's, so that loadgen copy finds the scrub
+#       done and only multiplies. Before the load it refuses a copy that other scrub rules than this
+#       loadgen's made; its last log line names the copy's id and the flags that loadgen copy must be
+#       given again.
+#       --dump-claim takes the dump from a PersistentVolumeClaim of the namespace instead of the
+#       bucket: the claim's root holds the dump's manifest.json and parts, and --dump-prefix is then
+#       only the name that the copy's source records. For the copy's Postgres pod it stops Dispatch
+#       and both listeners, makes database dispatch empty, creates the restore Job
 #       (manifests/restore.yaml: one pod of the Postgres image, as the restore identity's
 #       ServiceAccount, the one account of the namespace that may read the bucket, with the dump's
 #       prefix alone mounted read-only through the Cloud Storage FUSE CSI driver), copies the run's
