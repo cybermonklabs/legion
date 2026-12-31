@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -107,12 +108,11 @@ func (r *RetryLater) Error() string { return r.Err.Error() }
 func (r *RetryLater) Unwrap() error { return r.Err }
 
 type Consumers struct {
-	spec     ConsumerSpec
-	pool     store.TxPool
-	js       jetstream.JetStream
-	messages nats.JetStreamContext
-	lanes    []intakeLane
-	names    consumerNaming
+	spec  ConsumerSpec
+	pool  store.TxPool
+	js    jetstream.JetStream
+	lanes []intakeLane
+	names consumerNaming
 
 	remade      *remadeFailures
 	sweepEvery  time.Duration
@@ -173,9 +173,6 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 			consumers.Close()
 		}
 	}()
-	if consumers.messages, err = js.Conn().JetStream(); err != nil {
-		return nil, fmt.Errorf("open the reads of stored messages: %w", err)
-	}
 
 	dispatch := dispatchConsumerConfig(spec, nil)
 	consumers.dispatchTopics = dispatch.FilterSubjects
@@ -226,6 +223,8 @@ func (c *Consumers) openLanes(ctx context.Context, dispatch jetstream.ConsumerCo
 				}
 			case !c.spec.Scoped && row.Name == dispatch.Durable:
 				config = dispatch
+			case !c.spec.Scoped && row.Filter == legionWakeSubject:
+				config.FilterSubject, config.FilterSubjects = "", []string{row.Filter, "private." + c.spec.Project + "." + row.Filter}
 			}
 			if err := c.openLane(ctx, config, row.Dispatch); err != nil {
 				return err
@@ -366,7 +365,11 @@ func consumerDeleteSubject(name string) string {
 func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.ConsumerConfig {
 	keys := append(slices.Clone(projects), spec.Project)
 	slices.Sort(keys)
-	filters := []string{"notifications.dispatch.issue.>"}
+	private := "private." + spec.Project + "."
+	filters := []string{"notifications.dispatch.issue.>", private + "notifications.dispatch.issue.>"}
+	for _, eventType := range projectRankEventTypes {
+		filters = append(filters, private+projectEventSubject(spec.Project, eventType))
+	}
 	for _, project := range slices.Compact(keys) {
 		for _, eventType := range projectRankEventTypes {
 			filters = append(filters, projectEventSubject(project, eventType))
@@ -673,7 +676,10 @@ type coverageBackoff struct {
 	until  time.Time
 }
 
-const dispatchCoverageRetry = 10 * time.Second
+const (
+	dispatchCoverageBound = time.Second
+	dispatchCoverageRetry = 10 * time.Second
+)
 
 func (c *Consumers) sharedDispatchPosition(ctx context.Context, barrier RecoveryBarrier) (DispatchConsumerPosition, error) {
 	c.positionMu.Lock()
@@ -715,7 +721,7 @@ func (c *Consumers) dispatchCovers(ctx context.Context, info *jetstream.Consumer
 	if ctx.Err() != nil || c.spec.Clock.Now().Before(c.coverage.until) {
 		return false
 	}
-	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
+	read, cancel := c.spec.Clock.WithTimeout(ctx, dispatchCoverageBound)
 	defer cancel()
 	latest, err := c.readSharedDispatchLast(read, info, fence, position.Source)
 	if ctx.Err() != nil {
@@ -841,16 +847,13 @@ type Clock interface {
 const (
 	consumerLagBound = 2 * time.Second
 
-	consumerOldestBound = time.Second
-
 	dispatchTargetBound = 5 * time.Second
 
 	consumerStallAfter = 60 * time.Second
 )
 
-// OldestNotHeld is a ConsumerLag's Unavailable where messages wait and the oldest is neither held by
-// this process nor named by the stream's number after the consumer's ack floor, which a scoped daemon
-// does not read.
+// OldestNotHeld is a ConsumerLag's Unavailable where messages wait and this process does not hold
+// the oldest of them.
 const OldestNotHeld = "the age of the oldest waiting message is not known: NATS answers and keeps the waiting messages, and this daemon is still to receive the oldest of them"
 
 var errOldestNotHeld = errors.New(OldestNotHeld)
@@ -918,15 +921,12 @@ func (p *consumerProgress) lastHandled() time.Time {
 	return p.handled
 }
 
-// Lag is how far each durable consumer is behind its stream. It never searches the stream by
-// subject: for a quiet filter the server reads to the stream's end under the stream's lock. The
-// oldest waiting message is the oldest this process was delivered and has not settled. Where it
-// holds none, or the server counts more unacknowledged messages than it holds, that is the message
-// after the consumer's ack floor, if a filter takes it: JetStream keeps the floor just below the
-// oldest message it delivered and has not settled, or at the last it delivered once all are settled.
-// If no filter takes it, the floor dates from before a quiet time and that message's time says
-// nothing. A scoped daemon's grant holds no STREAM.MSG.GET, and it opens no probe for the age, so
-// there only a message that this process holds has an age.
+// Lag is how far each durable consumer is behind its stream. The oldest waiting message is the
+// oldest this process was delivered and has not settled. Where it holds none, or the server counts
+// more unacknowledged messages than it holds, the age is not known, unless the oldest it holds is
+// right after the consumer's ack floor, since nothing older can wait. Lag reads no message from the
+// stream: the message at a number can be a private one of another project, and for a quiet filter
+// the server reads to the stream's end under the stream's lock.
 func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
 	lags := make([]ConsumerLag, len(c.lanes))
 	var reads sync.WaitGroup
@@ -958,7 +958,7 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 		since = progress.opened
 	}
 	lag.Stalled = now.Sub(since) >= consumerStallAfter
-	oldest, err := c.oldestWaiting(ctx, progress, info)
+	oldest, err := progress.oldestWaiting(info)
 	if err != nil {
 		lag.Unavailable = err.Error()
 		return lag
@@ -967,29 +967,12 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 	return lag
 }
 
-func (c *Consumers) oldestWaiting(ctx context.Context, progress *consumerProgress, info *jetstream.ConsumerInfo) (time.Time, error) {
-	next := info.AckFloor.Stream + 1
-	oldest, stored, held := progress.oldestHeld(info)
-	if oldest == next || oldest != 0 && held >= info.NumAckPending {
+func (p *consumerProgress) oldestWaiting(info *jetstream.ConsumerInfo) (time.Time, error) {
+	oldest, stored, held := p.oldestHeld(info)
+	if oldest == info.AckFloor.Stream+1 || oldest != 0 && held >= info.NumAckPending {
 		return stored, nil
 	}
-	if c.spec.Scoped {
-		return time.Time{}, errOldestNotHeld
-	}
-	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
-	defer cancel()
-	message, err := c.messages.GetMsg(notificationStream, next, nats.Context(read))
-	eventline.APIError("Consumers.oldestWaiting", "STREAM.MSG.GET", err)
-	if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
-		return time.Time{}, errOldestNotHeld
-	}
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read the oldest waiting message: %w", err)
-	}
-	if !slices.ContainsFunc(consumerFilters(info.Config), func(filter string) bool { return filterTakes(filter, message.Subject) }) {
-		return time.Time{}, errOldestNotHeld
-	}
-	return message.Time, nil
+	return time.Time{}, errOldestNotHeld
 }
 
 func consumerFilters(config jetstream.ConsumerConfig) []string {
@@ -1253,12 +1236,11 @@ func (c *Consumers) wantsDelivery(subject string) bool {
 }
 
 func intakeSubject(project, subject string) string {
-	if private, found := strings.CutPrefix(subject, "private."); found {
-		if key, plain, _ := strings.Cut(private, "."); key == project {
-			return plain
-		}
+	plain, found := strings.CutPrefix(subject, "private."+project+".")
+	if _, legacy, _ := subjectforms.IssueEventKey(plain); !found || legacy {
+		return subject
 	}
-	return subject
+	return plain
 }
 
 type issueNames struct {

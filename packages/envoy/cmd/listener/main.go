@@ -731,7 +731,7 @@ func main() {
 	if err := validateEdgeMode(cfg.EdgeProjects, os.Environ()); err != nil {
 		fatalListener(err)
 	}
-	logger := logging.New(cfg.MachineID, logging.WithInstance(instance))
+	logger := newListenerLogger(cfg.MachineID, instance, os.Stderr)
 	process := metrics.NewProcessIdentity()
 	records := newCensusRecords(logger, lines.LifetimeID(), lines.LifetimeStart(), instance, listenerCensusProcessRecordInterval())
 	warnIgnoredEnv(logger, "ENVOY_HOST_BRIDGE", "the listener no longer pushes a message to a session's serve port, so it opens no connection this would address")
@@ -880,6 +880,7 @@ func main() {
 	met.NewGaugeSetFunc(startTimeMetric, "When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment", func() []metrics.GaugeSample { return startSample })
 	fanoutUnresponsiveSkips := met.NewCounter("envoy_fanout_unresponsive_skipped_total", "Topic fan-outs skipped for a session past the live window; the message is stored for the session either way")
 	wakesWithoutProject := newWakesWithoutProjectCounter(met)
+	privateWakesUnsent := newPrivateWakesUnsentCounter(met)
 	roleKeptExpired := met.NewCounter("envoy_role_kept_expired_total", "Kept role copies a walk dropped at the end of their keep window, whether or not a session held the role, by who kept them (kept_by: listener, Dispatch's delivery of a post through the publish route and a Legion daemon's copy kept for its keep time among them, dispatch_outbox, or dispatch_keep_for for a copy Dispatch asked a keep time for) and whether the keep window had ended more than an hour before the drop with no walk's claim on the copy (stale)")
 	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, at a terminal key conflict, or because its forward does not fit the server's max payload")
 	roleDeadLetters := met.NewCounter("envoy_role_dead_letters_total", "Dead letters sent to the sender session of a kept role copy a walk dropped, by result: stored, or refused for good and not sent again")
@@ -1275,6 +1276,7 @@ func main() {
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
+		privateWakesUnsent:      privateWakesUnsent,
 		wakeStore:               wakeStorage,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,

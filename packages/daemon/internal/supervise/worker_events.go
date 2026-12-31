@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -51,6 +52,9 @@ func (d Delivery) promptReason(role claim.Role) string {
 	switch {
 	case d.Reason != "":
 		reason = d.Reason
+		if strings.HasPrefix(reason, "wake ") {
+			reason, _, _ = strings.Cut(reason, ": ")
+		}
 	case d.Relaunch():
 		reason = "relaunch after process end"
 	case d.RetroWake():

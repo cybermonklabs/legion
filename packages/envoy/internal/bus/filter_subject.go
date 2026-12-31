@@ -64,11 +64,22 @@ func ReduceFilterSubjects(subjects []string) []string {
 }
 
 func reduceFilters(subjects []string, fedBy []int) []filterSubject {
+	size := 0
+	for _, subject := range subjects {
+		size += strings.Count(subject, ".") + 1
+	}
+	tokens := make([]string, 0, size)
 	reduced := make([]filterSubject, 0, len(subjects))
 	for index, subject := range subjects {
-		filter := filterSubject{subject: subject, tokens: strings.Split(subject, ".")}
+		start := len(tokens)
+		for rest, more := subject, true; more; {
+			var token string
+			token, rest, more = strings.Cut(rest, ".")
+			tokens = append(tokens, token)
+		}
+		filter := filterSubject{subject: subject, tokens: tokens[start:len(tokens):len(tokens)]}
 		if fedBy != nil {
-			filter.fed = []int{fedBy[index]}
+			filter.fed = fedBy[index : index+1 : index+1]
 		}
 		reduced = append(reduced, filter)
 	}
@@ -127,6 +138,7 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 				gone[j] = true
 			case TokensContain(b.tokens, a.tokens):
 				gone[i] = true
+			case strings.HasPrefix(a.subject, contracts.PrivatePrefix) && strings.HasPrefix(b.subject, contracts.PrivatePrefix):
 			default:
 				var fed []int
 				if a.fed != nil || b.fed != nil {

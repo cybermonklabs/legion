@@ -36,11 +36,18 @@ func (c *Client) payloadLimit() int64 {
 	return limit
 }
 
-func (c *Client) payloadLimitOf(conn *nats.Conn) (limit int64, answered bool) {
+// serverPayloadLimit is the server's own max payload, which nats.go holds every send to, without
+// the cap of WithMaxPayloadCap.
+func (c *Client) serverPayloadLimit(conn *nats.Conn) (limit int64, answered bool) {
 	limit, answered = readPayloadLimit(context.Background(), conn)
 	if !answered {
 		limit = c.maxPayload.Load()
 	}
+	return limit, answered
+}
+
+func (c *Client) payloadLimitOf(conn *nats.Conn) (limit int64, answered bool) {
+	limit, answered = c.serverPayloadLimit(conn)
 	if c.maxPayloadCap > 0 && limit > c.maxPayloadCap {
 		limit = c.maxPayloadCap
 	}
