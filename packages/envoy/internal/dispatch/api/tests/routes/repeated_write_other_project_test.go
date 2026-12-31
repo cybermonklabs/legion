@@ -7,16 +7,19 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -172,7 +175,10 @@ func walkWithOtherProjectsHidden(t *testing.T, part int) {
 				return
 			}
 			walked[write] = true
-			repeatSeeingOnly(t, tour.Database, own, sent, func() *httptest.ResponseRecorder { return tour.Send(t, route, request, key) }, nil)
+			again := repeatSeeingOnly(t, tour.Database, own, sent, func() *httptest.ResponseRecorder { return tour.Send(t, route, request, key) }, nil)
+			if !isKeptAnswer(again, step.Status) {
+				t.Errorf("the repeat answers %d %s, want the kept %d", again.Code, again.Body.String(), step.Status)
+			}
 		})
 	}
 	for _, write := range otherProjectWalkChecks {
@@ -205,13 +211,29 @@ func memberOrder(t *testing.T, body []byte) (names []string) {
 	return names
 }
 
-func firstRowOrder(t *testing.T, body []byte) []string {
+func firstRow(t *testing.T, body []byte) []byte {
 	t.Helper()
 	var plan struct{ Rows []json.RawMessage }
 	if err := json.Unmarshal(body, &plan); err != nil || len(plan.Rows) == 0 {
 		t.Fatalf("the answer holds no row (%v): %s", err, body)
 	}
-	return memberOrder(t, plan.Rows[0])
+	return plan.Rows[0]
+}
+
+func firstRowOrder(t *testing.T, body []byte) []string {
+	t.Helper()
+	return memberOrder(t, firstRow(t, body))
+}
+
+func firstRowReason(t *testing.T, body []byte) string {
+	t.Helper()
+	var row struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(firstRow(t, body), &row); err != nil {
+		t.Fatalf("read the reason of the answer's first row: %v\n%s", err, body)
+	}
+	return row.Reason
 }
 
 // TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees1 and the three tests after it each walk a quarter of the
@@ -238,6 +260,9 @@ func TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees4(t *testing.T) {
 	walkWithOtherProjectsHidden(t, 4)
 }
 
+// TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees keeps a review that names an issue of another project in its
+// titles and in the reason of a row, whose landing tells that reason too. Once that project is a stranger's, the repeat
+// tells the row's reason as a fresh read of the plan tells it, and leaves out the issue's title.
 func TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
@@ -249,25 +274,130 @@ func TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees(t *testing.T) {
 	send := func() *httptest.ResponseRecorder {
 		return apitest.KeyedRequest(t, w.Alice, http.MethodPut, path+"/plan-review", review, "", key)
 	}
+	read := func() []byte {
+		return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "").Body.Bytes()
+	}
 	first := send()
 	requireWritten(t, "reject the plan", first, http.StatusOK)
 	whole, needs := first.Body.String(), `"needs":[]`
 	if !strings.Contains(whole, `"write_recipients"`) || !strings.Contains(whole, `"titles":{`) || !strings.Contains(whole, needs) {
 		t.Fatalf("the review answers no recipients, titles or row needs: %s", whole)
 	}
+	reason := fmt.Sprintf("would create a cycle: %s, %s, %s", issue, other, issue)
+	landed, err := json.Marshal(agentwire.CallAnswer{Status: http.StatusConflict, Body: fmt.Appendf(nil, `{"message":%q}`, reason)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apitest.SeedExec(t, w.Db, "the row's landing, refused in words that name an issue of another project",
+		`insert into going_plan_landings (run_id, plan, row, step, call, answer) values ($1::uuid, $2, $3, 1, 1, $4::jsonb)`,
+		plan.Run, plan.Number, plan.Rows[0].Number, string(landed))
+	if told := firstRowReason(t, read()); told != reason {
+		t.Fatalf("while the other project is public, a fresh read of the plan tells the row's reason %q, want the landing's %q", told, reason)
+	}
 	held := strings.Replace(strings.Replace(whole, `"titles":{`, fmt.Sprintf(`"titles":{%q:"Private chart",`, other), 1),
-		needs, needs+`,"reason":"would create a cycle: `+issue+`, `+other+`, `+issue+`"`, 1)
+		needs, needs+fmt.Sprintf(`,"reason":%q`, reason), 1)
 	apitest.SeedExec(t, w.Db, "the kept review names an issue of another project and its title",
 		`update request_keys set response = convert_to($2, 'UTF8') where idempotency_key like '%' || $1`, key, held)
 	if again := send(); !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), held) {
 		t.Fatalf("while the other project is public, the repeat answers %d %s, want the kept review %s", again.Code, again.Body.String(), held)
 	}
+	var shown []byte
 	again := repeatSeeingOnly(t, w.Db, []string{apitest.CommandWitnessProject}, "", send, func() []byte {
-		return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "").Body.Bytes()
+		shown = read()
+		return shown
 	})
-	want := strings.Replace(whole, needs, needs+`,"reason":"Dispatch refused this change."`, 1)
-	if !isKeptAnswer(again, http.StatusOK) || again.Body.String() != want {
-		t.Errorf("the repeat answers %d %s\nwant the kept review without the other project's issue, in the kept answer's order: %s", again.Code, again.Body.String(), want)
+	told := firstRowReason(t, shown)
+	if told == reason {
+		t.Fatalf("once the other project is a stranger's, a fresh read of the plan still tells the row's reason %q", told)
+	}
+	if !isKeptAnswer(again, http.StatusOK) {
+		t.Fatalf("the repeat answers %d %s, want the kept review", again.Code, again.Body.String())
+	}
+	if got := firstRowReason(t, again.Body.Bytes()); got != told {
+		t.Errorf("the repeat tells the row's reason %q, want the fresh read's %q", got, told)
+	}
+	if want := strings.Replace(whole, needs, needs+fmt.Sprintf(`,"reason":%q`, told), 1); again.Body.String() != want {
+		t.Errorf("the repeat answers %s\nwant the kept review without the other project's issue, in the kept answer's order: %s", again.Body.String(), want)
+	}
+}
+
+// TestACutRepeatedReviewCarriesWhatEveryRepeatCarries repeats a review whose kept answer names an issue of another
+// project and holds headers of its own, first while that project is public and then once it is a stranger's, each time
+// with and without the preference for the write's recipients. The cut repeat carries what the uncut one carries: the
+// kept headers, one Vary field, the length of its own body and the same form for the preference. Of the answer, only
+// the members that the cut changed differ, and of its row only the reason.
+func TestACutRepeatedReviewCarriesWhatEveryRepeatCarries(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original chart")
+	other := testserver.CreateTestIssue(t, w.Bob, "VAULT", "Private chart")
+	path, _ := w.Propose(t, "Rename the chart", apitest.E4Rename(t, issue, "Renamed chart"))
+	plan := w.ReadPlan(t, path)
+	review, err := json.Marshal(map[string]any{"decision": "reject", "plan": plan.Number, "version": plan.Version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := uuid.NewString()
+	send := func(prefer bool) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPut, path+"/plan-review", bytes.NewReader(review))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		if prefer {
+			request.Header.Set("Prefer", core.RecipientPreference)
+		}
+		answer := httptest.NewRecorder()
+		w.Alice.ServeHTTP(answer, request)
+		return answer
+	}
+	first := send(false)
+	requireWritten(t, "reject the plan", first, http.StatusOK)
+	whole, needs := first.Body.String(), `"needs":[]`
+	if !strings.Contains(whole, `"titles":{`) || !strings.Contains(whole, needs) {
+		t.Fatalf("the review answers no titles or row needs: %s", whole)
+	}
+	held := strings.Replace(strings.Replace(whole, `"titles":{`, fmt.Sprintf(`"titles":{%q:"Private chart",`, other), 1),
+		needs, needs+fmt.Sprintf(`,"reason":"would create a cycle: %s, %s, %s"`, issue, other, issue), 1)
+	apitest.SeedExec(t, w.Db, "the kept review names an issue of another project and holds headers of its own",
+		`update request_keys set response = convert_to($2, 'UTF8'), headers = headers || $3::jsonb where idempotency_key like '%' || $1`,
+		key, held, http.Header{"Cache-Control": {"no-store"}, "Content-Length": {strconv.Itoa(len(held))}})
+	uncut := map[bool]*httptest.ResponseRecorder{}
+	for _, prefer := range []bool{false, true} {
+		again := send(prefer)
+		if !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), held) || again.Result().Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("while the other project is public, the repeat with the preference %t answers %d %v %s, want the kept review and its headers %s",
+				prefer, again.Code, again.Result().Header, again.Body.String(), held)
+		}
+		uncut[prefer] = again
+	}
+	apitest.SeedExec(t, w.Db, "the other project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
+		where key = split_part($1, '-', 1)`, other)
+	for _, prefer := range []bool{false, true} {
+		kept, again := uncut[prefer], send(prefer)
+		if !isKeptAnswer(again, http.StatusOK) || holdsName(again.Body.Bytes(), other) {
+			t.Errorf("the repeat with the preference %t answers %d %s, want the kept review without %s", prefer, again.Code, again.Body.String(), other)
+			continue
+		}
+		if got, want := again.Result().Header.Values("Vary"), kept.Result().Header.Values("Vary"); !slices.Equal(got, want) {
+			t.Errorf("the cut repeat with the preference %t varies on %q, want the uncut repeat's %q", prefer, got, want)
+		}
+		for name, answer := range map[string]*httptest.ResponseRecorder{"cut": again, "uncut": kept} {
+			if length := answer.Result().Header.Get("Content-Length"); length != strconv.Itoa(answer.Body.Len()) {
+				t.Errorf("the %s repeat with the preference %t says Content-Length %q of a body of %d bytes", name, prefer, length, answer.Body.Len())
+			}
+		}
+		got, want := again.Result().Header.Clone(), kept.Result().Header.Clone()
+		got.Del("Content-Length")
+		want.Del("Content-Length")
+		if !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+			t.Errorf("the cut repeat with the preference %t has the headers %v, want the uncut repeat's %v", prefer, got, want)
+		}
+		if differing := membersThatDiffer(t, kept.Body.Bytes(), again.Body.Bytes()); !slices.Equal(differing, []string{"rows", "titles"}) {
+			t.Errorf("the cut repeat with the preference %t differs from the uncut one in %q, want the cut members rows and titles alone:\n%s\n%s",
+				prefer, differing, again.Body.String(), kept.Body.String())
+		}
+		if differing := membersThatDiffer(t, firstRow(t, kept.Body.Bytes()), firstRow(t, again.Body.Bytes())); !slices.Equal(differing, []string{"reason"}) {
+			t.Errorf("the cut repeat's row with the preference %t differs from the uncut one's in %q, want its reason alone", prefer, differing)
+		}
 	}
 }
 

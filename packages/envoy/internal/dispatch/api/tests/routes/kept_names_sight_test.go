@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -283,10 +284,32 @@ func finalizedOn(t *testing.T, tour *testserver.RouteTour, issue string) string 
 	return strconv.FormatInt(event.ID, 10)
 }
 
+func dependencyEvidence(t *testing.T, plan []byte) (evidence [][]string) {
+	t.Helper()
+	var read struct {
+		Tasks []struct {
+			DependencyInputs []struct {
+				Evidence string `json:"evidence"`
+			} `json:"dependency_inputs"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(plan, &read); err != nil {
+		t.Fatalf("read the dependency inputs of a plan: %v\n%s", err, plan)
+	}
+	for _, task := range read.Tasks {
+		named := []string{}
+		for _, input := range task.DependencyInputs {
+			named = append(named, input.Evidence)
+		}
+		evidence = append(evidence, named)
+	}
+	return evidence
+}
+
 // TestAKeptPlanHoldsNoInputThatAHiddenIssueDelivered keeps a plan whose task holds an input of its own issue, with
 // the evidence that a merge of another project's issue delivered it, as a pull request that lands in another issue's
-// does. The task workflow's read leaves out such an input for a reader who doesn't see that other issue, and so must
-// the repeat.
+// does, and stores the plan with that input too. The task workflow's read leaves out such an input for a reader who
+// doesn't see that other issue, and so must the repeat.
 func TestAKeptPlanHoldsNoInputThatAHiddenIssueDelivered(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
@@ -306,12 +329,38 @@ func TestAKeptPlanHoldsNoInputThatAHiddenIssueDelivered(t *testing.T) {
 	held := strings.Replace(whole, `"tasks":[{`, `"tasks":[{"dependency_inputs":[`+input+`],`, 1)
 	apitest.SeedExec(t, tour.Database, "the kept plan holds an input that the other project's merge delivered",
 		`update request_keys set response = convert_to($2, 'UTF8') where idempotency_key = $1`, key, held)
+	stored, err := tour.Database.Pool.Exec(t.Context(), `update workflow_nodes
+		set attributes = jsonb_set(attributes, '{tasks,0,dependency_inputs}', jsonb_build_array($2::jsonb))
+		where kind = 'plan' and id = $1`, request.Path["id"], input)
+	if err != nil || stored.RowsAffected() != 1 {
+		t.Fatalf("store the plan with the input: %v, %d rows", err, stored.RowsAffected())
+	}
+	workflow := func() [][]string {
+		read := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/issues/"+request.Path["key"]+"/workflow", nil, "alice")
+		var answer struct {
+			Plan json.RawMessage `json:"plan"`
+		}
+		if err := json.Unmarshal(read.Body.Bytes(), &answer); err != nil || read.Code != http.StatusOK || answer.Plan == nil {
+			t.Fatalf("read the issue's workflow: %d %s (%v)", read.Code, read.Body.String(), err)
+		}
+		return dependencyEvidence(t, answer.Plan)
+	}
+	if read := workflow(); len(read) == 0 || !slices.Equal(read[0], []string{evidence}) {
+		t.Fatalf("while every project is public, the workflow read holds the inputs %q, want the input %s in the first task", read, input)
+	}
 	if again := tour.Send(t, route, request, key); !isKeptAnswer(again, http.StatusOK) || !strings.Contains(again.Body.String(), `"evidence":"`+evidence+`"`) {
 		t.Fatalf("while every project is public, the repeat answers %d %s, want the kept plan with the input %s", again.Code, again.Body.String(), input)
 	}
 	apitest.SeedExec(t, tour.Database, "the other project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
 		where key = split_part($1, '-', 1)`, hidden)
-	if again := tour.Send(t, route, request, key); !isKeptAnswer(again, http.StatusOK) || again.Body.String() != whole {
-		t.Errorf("the repeat answers %d %q, want the kept plan without the input whose evidence %s recorded, %q", again.Code, again.Body.String(), hidden, whole)
+	again, read := tour.Send(t, route, request, key), workflow()
+	if !isKeptAnswer(again, http.StatusOK) {
+		t.Fatalf("the repeat answers %d %s, want the kept plan", again.Code, again.Body.String())
+	}
+	if got := dependencyEvidence(t, again.Body.Bytes()); !slices.EqualFunc(got, read, slices.Equal[[]string]) {
+		t.Errorf("the repeat's tasks hold inputs of the evidence %q, want the workflow read's %q", got, read)
+	}
+	if again.Body.String() != whole {
+		t.Errorf("the repeat answers %q, want the kept plan without the input whose evidence %s recorded, %q", again.Body.String(), hidden, whole)
 	}
 }
