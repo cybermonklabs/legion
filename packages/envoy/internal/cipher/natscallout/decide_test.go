@@ -357,17 +357,16 @@ func TestDaemonDashGrantUsesTheVerifiedAccountsExchangeProjects(t *testing.T) {
 	require.NoError(t, err)
 	request := serviceRequest("daemon-token")
 	const generation = "0123456789abcdefghijkl"
-	request.ClientName = "legion-go-ACME-github/" + generation
+	request.ClientName = "legion-go-ACME-dispatch/" + generation
 	got, err := Decide(t.Context(), deps, services, request)
 	require.NoError(t, err)
-	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-github~"+generation+".notifications.github.>")
-	require.NotContains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-github")
-	request.ClientName = "legion-go-PEER-github/" + generation
-	_, err = Decide(t.Context(), deps, services, request)
-	require.Error(t, err)
-	request.ClientName = "legion-go-ACME-github/*"
-	_, err = Decide(t.Context(), deps, services, request)
-	require.Error(t, err)
+	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch~"+generation+".notifications.dispatch.issue.>")
+	require.NotContains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch")
+	for _, name := range []string{"legion-go-PEER-dispatch/" + generation, "legion-go-ACME-dispatch/*", "legion-go-ACME-github/" + generation} {
+		request.ClientName = name
+		_, err = Decide(t.Context(), deps, services, request)
+		require.Error(t, err, name)
+	}
 	request.ClientName = ""
 	for _, test := range []struct {
 		name    string

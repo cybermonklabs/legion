@@ -502,8 +502,8 @@ func TestScopedDaemonFreshConnectionOpensOnlyItsGeneration(t *testing.T) {
 	if _, err := admin.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}}); err != nil {
 		t.Fatal(err)
 	}
-	const name = "legion-go-CAPTURE-github~0123456789abcdefghijkl"
-	const otherGeneration = "legion-go-CAPTURE-github~0123456789abcdefghijkm"
+	const name = "legion-go-CAPTURE-dispatch~0123456789abcdefghijkl"
+	const otherGeneration = "legion-go-CAPTURE-dispatch~0123456789abcdefghijkm"
 	refusals := make(chan error, 4)
 	conn, err := natsauth.ConnectService([]string{hub.URL()}, daemonGrantTokenFile(t), natsauth.ServiceTokenFileKey,
 		natsauth.ConnectionName(GenerationConnection(name), "0123456789abcdef0123456789abcdef01234567"),
@@ -517,12 +517,12 @@ func TestScopedDaemonFreshConnectionOpensOnlyItsGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := jetstream.ConsumerConfig{Durable: name, FilterSubject: "notifications.github.>", AckPolicy: jetstream.AckExplicitPolicy}
+	config := jetstream.ConsumerConfig{Durable: name, FilterSubject: "notifications.dispatch.issue.>", AckPolicy: jetstream.AckExplicitPolicy}
 	consumer, err := js.CreateConsumer(ctx, notificationStream, config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	publish(t, admin, "notifications.github.sjawhar.legion.pr.42", []byte("own generation's message"))
+	publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte("own generation's message"))
 	msg, err := consumer.Next(jetstream.FetchContext(ctx))
 	if err != nil || string(msg.Data()) != "own generation's message" {
 		t.Fatalf("pull on the named fresh generation: %v, %v", msg, err)
@@ -541,6 +541,103 @@ func TestScopedDaemonFreshConnectionOpensOnlyItsGeneration(t *testing.T) {
 	denied := testwait.Receive(t, "permission refusal for another physical generation", refusals)
 	if !strings.Contains(denied.Error(), subject) {
 		t.Fatalf("wanted a refusal naming %s, got %v", subject, denied)
+	}
+}
+
+func TestADaemonsOwnLoginReadsNoGitHubNotificationButTheRepositoryCaches(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		scope   string
+		refused bool
+	}{{"-", true}, {"*", false}} {
+		t.Run("broker scope "+row.scope, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			hub := testnatscallout.Start(t, "daemon/-/"+row.scope+"="+daemonGrantAccount, readDaemonGrantToken,
+				testnatscallout.DaemonProjects(daemonGrantAccount, "CAPTURE"))
+			admin, err := jetstream.New(hub.Admin(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := admin.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			const lane, cache = "notifications.github.>", "notifications.github.repository_cache"
+			reader := githubConsumerName("CAPTURE")
+			generation := reader + "~0123456789abcdefghijkl"
+			for _, left := range []string{reader, generation} {
+				if _, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{Durable: left, FilterSubject: lane, AckPolicy: jetstream.AckExplicitPolicy}); err != nil {
+					t.Fatalf("leave the reader %s: %v", left, err)
+				}
+			}
+			connect := func(name string) (*nats.Conn, error) {
+				conn, err := natsauth.ConnectService([]string{hub.URL()}, daemonGrantTokenFile(t), natsauth.ServiceTokenFileKey, name,
+					nats.CustomInboxPrefix(natsgrant.InboxPrefix(daemonGrantAccount)))
+				if err == nil {
+					t.Cleanup(conn.Close)
+				}
+				return conn, err
+			}
+			conn, err := connect(t.Name())
+			if err != nil {
+				t.Fatalf("connect the daemon: %v\n%s", err, hub.ServiceLog())
+			}
+			refused := func(subject string, call func() error) bool {
+				t.Helper()
+				if err := errors.Join(call(), conn.FlushWithContext(ctx)); err != nil {
+					t.Fatalf("send %s: %v", subject, err)
+				}
+				err := conn.LastError()
+				return errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), subject)
+			}
+
+			for _, name := range []string{reader, reader + "-probe", reader + "-probe-leader", generation} {
+				on := notificationStream + "." + name
+				for _, subject := range []string{
+					"$JS.API.CONSUMER.CREATE." + on + "." + lane, "$JS.API.CONSUMER.INFO." + on, "$JS.API.CONSUMER.MSG.NEXT." + on, "$JS.ACK." + on + ".1.1.1.1.0",
+				} {
+					if got := refused(subject, func() error { return conn.Publish(subject, []byte("{}")) }); got != row.refused {
+						t.Errorf("the hub refuses the daemon %s: %t, want %t", subject, got, row.refused)
+					}
+				}
+			}
+			_, err = connect(natsauth.ConnectionName(GenerationConnection(generation), "0123456789abcdef0123456789abcdef01234567"))
+			if row.refused && (!errors.Is(err, nats.ErrAuthorization) || hub.Refused(t, "held_to_projects") == 0) || !row.refused && err != nil {
+				t.Errorf("the connection of %s: %v, want it refused for its projects: %t\n%s", generation, err, row.refused, hub.ServiceLog())
+			}
+
+			if !refused(lane, func() error { _, err := conn.SubscribeSync(lane); return err }) {
+				t.Errorf("the hub lets the daemon subscribe %s", lane)
+			}
+			var heard *nats.Subscription
+			if refused(cache, func() (err error) { heard, err = conn.SubscribeSync(cache); return err }) {
+				t.Fatalf("the hub refuses the daemon %s", cache)
+			}
+			publish(t, admin, "notifications.github.example.other.pr.42", []byte("another repository's notification"))
+			publish(t, admin, cache, []byte("a repository changed"))
+			if msg, err := heard.NextMsgWithContext(ctx); err != nil || string(msg.Data) != "a repository changed" {
+				t.Fatalf("the daemon hears %v on %s, %v", msg, cache, err)
+			}
+			if row.refused {
+				return
+			}
+			js, err := jetstream.New(conn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			consumer, err := js.Consumer(ctx, notificationStream, reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg, err := consumer.Next(jetstream.FetchContext(ctx))
+			if err != nil || string(msg.Data()) != "another repository's notification" {
+				t.Fatalf("the wide login reads %v through %s, %v", msg, reader, err)
+			}
+			if err := msg.DoubleAck(ctx); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
