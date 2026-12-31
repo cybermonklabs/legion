@@ -11,13 +11,13 @@ import (
 
 const issue = "LEGION-208"
 
-// launches keeps what the daemon records of each launch, by task key, as task_agent_launches does.
-type launches map[string][]Launch
+// launches keeps what the daemon records of each task launch of the issue, as task_agent_launches does.
+type launches struct{ all []Launch }
 
-func (l launches) start(t *testing.T, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, placement report.Placement) Choice {
+func (l *launches) start(t *testing.T, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, placement report.Placement) Choice {
 	t.Helper()
-	chosen := Choose(snapshot, attempt, placement, l[attempt.TaskKey])
-	l[attempt.TaskKey] = append(l[attempt.TaskKey], Launch{Attempt: attempt.ID, Branch: &chosen.Branch})
+	chosen := Choose(snapshot, attempt, placement, l.all)
+	l.all = append(l.all, Launch{TaskKey: attempt.TaskKey, Attempt: attempt.ID, Branch: &chosen.Branch})
 	return chosen
 }
 
@@ -39,7 +39,7 @@ var issuePlacement = report.Placement{Workspace: "issue", PlaceKey: issue, Repos
 func TestTwoTasksGetTheSameBranchesInEitherStartOrder(t *testing.T) {
 	want := map[string]string{"a": "legion/LEGION-208.a", "b": "legion/LEGION-208.b"}
 	for _, order := range [][]string{{"a", "b"}, {"b", "a"}} {
-		recorded, snapshot := launches{}, planOf(1, "a", "b")
+		recorded, snapshot := &launches{}, planOf(1, "a", "b")
 		for _, task := range order {
 			chosen := recorded.start(t, snapshot, attemptOf("attempt-"+task, task), issuePlacement)
 			if chosen.Branch != want[task] || chosen.Pull != nil || chosen.Earlier {
@@ -50,7 +50,7 @@ func TestTwoTasksGetTheSameBranchesInEitherStartOrder(t *testing.T) {
 }
 
 func TestATaskAddedLaterDoesNotMoveTheBranchOrPullRequestOfAnother(t *testing.T) {
-	recorded := launches{}
+	recorded := &launches{}
 	a := attemptOf("attempt-a", "a")
 	if got := recorded.start(t, planOf(1, "a", "b"), a, issuePlacement); got.Branch != "legion/LEGION-208.a" {
 		t.Fatalf("task a got %+v, want legion/LEGION-208.a", got)
@@ -74,7 +74,7 @@ func TestATaskAddedLaterDoesNotMoveTheBranchOrPullRequestOfAnother(t *testing.T)
 }
 
 func TestARenamedTaskKeepsItsBranchAndItsOpenPullRequest(t *testing.T) {
-	recorded := launches{}
+	recorded := &launches{}
 	first := attemptOf("attempt-1", "a")
 	if got := recorded.start(t, planOf(1, "a"), first, issuePlacement); got.Branch != "legion/LEGION-208.a" {
 		t.Fatalf("task a got %+v, want legion/LEGION-208.a", got)
@@ -86,6 +86,11 @@ func TestARenamedTaskKeepsItsBranchAndItsOpenPullRequest(t *testing.T) {
 	if got := recorded.start(t, edited, renamed, issuePlacement); got.Branch != "legion/LEGION-208.a" {
 		t.Errorf("task a renamed to alpha got %+v, want the branch it had, legion/LEGION-208.a", got)
 	}
+	reused := attemptOf("attempt-new-a", "a")
+	reused.TaskKey = "default/a-added"
+	if got := recorded.start(t, edited, reused, issuePlacement); got.Branch == "legion/LEGION-208.a" || got.Branch != Of(issue, reused.TaskKey, 1) {
+		t.Errorf("a new task a added after the rename got %+v, want a branch of its own, %s", got, Of(issue, reused.TaskKey, 1))
+	}
 
 	pull := &report.ResultPullRequest{Repository: "acme/widgets", Number: 9}
 	first.Report = &report.Receipt{Facts: report.Facts{PullRequest: pull}}
@@ -93,6 +98,11 @@ func TestARenamedTaskKeepsItsBranchAndItsOpenPullRequest(t *testing.T) {
 	if got := recorded.start(t, edited, renamed, issuePlacement); got.Pull == nil || *got.Pull != *pull {
 		t.Errorf("the renamed task whose earlier attempt opened acme/widgets#9 got %+v, want that pull request's branch", got)
 	}
+	edited.PullRequests = []dispatch.WorkflowPull{{Repository: "acme/widgets", Number: 9, State: "closed"}}
+	if got := recorded.start(t, edited, renamed, issuePlacement); got.Branch != "legion/LEGION-208.a" || got.Pull != nil {
+		t.Errorf("the renamed task whose earlier pull request is closed got %+v, want its branch legion/LEGION-208.a", got)
+	}
+	edited.PullRequests = nil
 	merged := *pull
 	merged.MergeCommit = strings.Repeat("c", 40)
 	first.Report.PullRequest = &merged
@@ -103,7 +113,7 @@ func TestARenamedTaskKeepsItsBranchAndItsOpenPullRequest(t *testing.T) {
 
 func TestALaunchFromBeforeTheUpgradeStaysOnItsBranch(t *testing.T) {
 	a := attemptOf("attempt-a", "a")
-	before := []Launch{{Attempt: a.ID, RanBefore: true}}
+	before := []Launch{{TaskKey: a.TaskKey, Attempt: a.ID, RanBefore: true}}
 	got := Choose(planOf(1, "a"), a, issuePlacement, before)
 	if got.Branch != "legion/LEGION-208.a" || !got.Earlier || got.OwnCopy(issuePlacement) {
 		t.Fatalf("a task that ran before the upgrade got %+v, want legion/LEGION-208.a in the working copy it used", got)
@@ -114,7 +124,7 @@ func TestALaunchFromBeforeTheUpgradeStaysOnItsBranch(t *testing.T) {
 	}
 
 	branch := "legion/LEGION-208.a"
-	since := Choose(planOf(1, "a"), a, issuePlacement, []Launch{{Attempt: a.ID, Branch: &branch}})
+	since := Choose(planOf(1, "a"), a, issuePlacement, []Launch{{TaskKey: a.TaskKey, Attempt: a.ID, Branch: &branch}})
 	at := issuePlacement
 	at.Revision = strings.Repeat("a", 40)
 	if since.Earlier || !since.OwnCopy(at) || since.Brief(at) != "Your task's branch is `legion/LEGION-208.a`. Before your first edit, run "+
@@ -129,6 +139,19 @@ func TestALaunchFromBeforeTheUpgradeStaysOnItsBranch(t *testing.T) {
 	a.Launches = []dispatch.WorkflowLaunch{{Number: 1, Placement: &report.Placement{Workspace: "worktree", PlaceKey: "legion/LEGION-208.b"}}}
 	if got := Choose(planOf(1, "a"), a, issuePlacement, nil); got.Branch != "legion/LEGION-208.b" {
 		t.Errorf("a task whose imported launch holds legion/LEGION-208.b got %+v, want that branch", got)
+	}
+	assigned := issuePlacement
+	assigned.PullRequest = 17
+	if got := Choose(planOf(1, "a"), a, assigned, nil); got.Pull == nil || got.Pull.Number != 17 || got.OwnCopy(assigned) {
+		t.Errorf("an imported task assigned acme/widgets#17 got %+v, want that pull request's branch", got)
+	}
+
+	outside := attemptOf("attempt-outside", "a")
+	outside.TeamIssue = "LEGION-300"
+	got = Choose(planOf(1, "a"), outside, issuePlacement, nil)
+	if got.Branch != "legion/LEGION-208.a" || got.OwnCopy(issuePlacement) || strings.Contains(got.Brief(issuePlacement), "working-copy") {
+		t.Errorf("a task that another issue's team runs got %+v and the brief %q, want its branch without the issue's working-copy command",
+			got, got.Brief(issuePlacement))
 	}
 }
 

@@ -49,11 +49,17 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 	after := start("after", false)
 	read := func(saved SavedTaskLaunch) taskbranch.Launch {
 		t.Helper()
-		got, err := st.TaskLaunchBranches(ctx, saved.Issue, saved.Task)
-		if err != nil || len(got) != 1 || got[0].Attempt != saved.Attempt {
-			t.Fatalf("the launches of task %s = %+v, %v, want its one launch", saved.Task, got, err)
+		got, err := st.TaskLaunchBranches(ctx, saved.Issue)
+		if err != nil || len(got) != 3 {
+			t.Fatalf("the launches of %s = %+v, %v, want three", saved.Issue, got, err)
 		}
-		return got[0]
+		for _, l := range got {
+			if l.TaskKey == saved.Task && l.Attempt == saved.Attempt {
+				return l
+			}
+		}
+		t.Fatalf("the launches of %s = %+v, want one of task %s", saved.Issue, got, saved.Task)
+		return taskbranch.Launch{}
 	}
 	for _, tc := range []struct {
 		saved  SavedTaskLaunch

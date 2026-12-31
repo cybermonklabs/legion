@@ -8,19 +8,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/taskbranch"
 )
 
-// TaskLaunchBranches reads the branch recorded for each launch of a task of issue. A launch that is
+// TaskLaunchBranches reads the branch recorded for each task launch of issue. A launch that is
 // bound to a session or process without a branch started before the daemon recorded branches.
-func (s *Store) TaskLaunchBranches(ctx context.Context, issue, task string) ([]taskbranch.Launch, error) {
+func (s *Store) TaskLaunchBranches(ctx context.Context, issue string) ([]taskbranch.Launch, error) {
 	return ReadOnly(ctx, s.pool, "read the branches of a task's launches", func(ctx context.Context, tx pgx.Tx) ([]taskbranch.Launch, error) {
-		rows, err := tx.Query(ctx, `select attempt::text, branch, branch is null and (session <> '' or process_generation > 0 or process_locator is not null)
-			from task_agent_launches where issue = $1 and task_key = $2 order by attempt, launch`, issue, task)
-		if err != nil {
-			return nil, err
-		}
-		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (taskbranch.Launch, error) {
-			var l taskbranch.Launch
-			return l, row.Scan(&l.Attempt, &l.Branch, &l.RanBefore)
-		})
+		return TaskLaunchBranchesIn(ctx, tx, issue)
+	})
+}
+
+// TaskLaunchBranchesIn is TaskLaunchBranches inside the caller's transaction.
+func TaskLaunchBranchesIn(ctx context.Context, tx pgx.Tx, issue string) ([]taskbranch.Launch, error) {
+	rows, err := tx.Query(ctx, `select task_key, attempt::text, branch, branch is null and (session <> '' or process_generation > 0 or process_locator is not null)
+		from task_agent_launches where issue = $1 order by task_key, attempt, launch`, issue)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (taskbranch.Launch, error) {
+		var l taskbranch.Launch
+		return l, row.Scan(&l.TaskKey, &l.Attempt, &l.Branch, &l.RanBefore)
 	})
 }
 

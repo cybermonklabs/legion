@@ -7,6 +7,7 @@ package taskbranch
 import (
 	"cmp"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -16,10 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// Launch is what the daemon recorded of one launch of a task. Branch is nil until a brief names
-// one and empty where the brief named the head branch of a pull request. RanBefore says that the
-// launch ran before the daemon named branches, so its agent chose its branch.
+// Launch is what the daemon recorded of one launch of a task of the issue. Branch is nil until a
+// brief names one and empty where the brief named the head branch of a pull request. RanBefore
+// says that the launch ran before the daemon named branches, so its agent chose its branch.
 type Launch struct {
+	TaskKey   string
 	Attempt   string
 	Branch    *string
 	RanBefore bool
@@ -27,11 +29,13 @@ type Launch struct {
 
 // Choice is the branch a task's brief assigns: Branch, or the head branch of Pull. Earlier says
 // that a launch of the task ran before the daemon named branches, so its work can be on a branch
-// that its agent chose.
+// that its agent chose. Outside says that another issue's team runs the task, in its own working
+// copy.
 type Choice struct {
 	Branch  string
 	Pull    *report.ResultPullRequest
 	Earlier bool
+	Outside bool
 }
 
 // Of is the branch the id of a task of issue gives in the plan of generation: legion/<KEY>.<slug>,
@@ -46,16 +50,23 @@ func ProducesWork(task dispatch.WorkflowTask) bool {
 	return task.Role == "implementer" || task.Role == "joiner" || task.Type == "implementation" || task.Type == "joining"
 }
 
-// Choose names the branch of attempt, in this order: the branch its confirmed placement or an
-// earlier launch of the task was placed on (a task imported from the daemon's step engine, whose
-// branch that engine gave), the head branch of the pull request its placement assigns, the head
-// branch of the open pull request an earlier attempt of the task reported, the first branch
-// recorded for a launch of the task in this plan, and last the branch its id gives. The id of the
-// task decides the last one, so two tasks get the same branches in either start order.
+// Choose names the branch of attempt from the launches recorded for the tasks of its issue, in
+// this order: the branch its confirmed placement names (a task imported from the daemon's step
+// engine, whose branch that engine gave), the head branch of the pull request its placement
+// assigns, the branch an earlier launch of the task was placed on by that import, the head branch
+// of the open pull request an earlier attempt of the task reported, the first branch recorded for
+// a launch of the task in this plan, and last the branch its id gives. The id decides the last
+// one, so two tasks get the same branches in either start order. Where another task of the issue
+// recorded that branch already, as after a rename gave a new task the old task's id, the branch
+// comes from the task's key instead.
 func Choose(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, placement report.Placement, launches []Launch) Choice {
 	issue := snapshot.Issue
+	outside := attempt.TeamIssue != "" && attempt.TeamIssue != issue
 	if issueBranch(issue, placement.PlaceKey) {
-		return Choice{Branch: placement.PlaceKey}
+		return Choice{Branch: placement.PlaceKey, Outside: outside}
+	}
+	if placement.PullRequest != 0 {
+		return Choice{Pull: &report.ResultPullRequest{Repository: placement.Repository, Number: placement.PullRequest}, Outside: outside}
 	}
 	ours := map[string]bool{attempt.ID: true}
 	task := []dispatch.WorkflowAttempt{attempt}
@@ -68,24 +79,29 @@ func Choose(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt
 	for _, other := range task {
 		for _, prior := range other.Launches {
 			if prior.Placement != nil && issueBranch(issue, prior.Placement.PlaceKey) {
-				return Choice{Branch: prior.Placement.PlaceKey}
+				return Choice{Branch: prior.Placement.PlaceKey, Outside: outside}
 			}
 		}
 	}
-	if placement.PullRequest != 0 {
-		return Choice{Pull: &report.ResultPullRequest{Repository: placement.Repository, Number: placement.PullRequest}}
-	}
 	for i := len(task) - 1; i >= 1; i-- {
-		if r := task[i].Report; r != nil && r.PullRequest != nil && r.PullRequest.MergeCommit == "" {
-			return Choice{Pull: &report.ResultPullRequest{Repository: r.PullRequest.Repository, Number: r.PullRequest.Number}}
+		if r := task[i].Report; r != nil && r.PullRequest != nil && openPull(snapshot, *r.PullRequest) {
+			return Choice{Pull: &report.ResultPullRequest{Repository: r.PullRequest.Repository, Number: r.PullRequest.Number}, Outside: outside}
 		}
 	}
-	var c Choice
+	c := Choice{Outside: outside}
+	taken := map[string]bool{}
 	for _, l := range launches {
-		c.Earlier = c.Earlier || ours[l.Attempt] && l.RanBefore
+		switch {
+		case l.TaskKey != attempt.TaskKey:
+			if l.Branch != nil && *l.Branch != "" {
+				taken[*l.Branch] = true
+			}
+		case ours[l.Attempt]:
+			c.Earlier = c.Earlier || l.RanBefore
+		}
 	}
 	for _, l := range launches {
-		if ours[l.Attempt] && l.Branch != nil && *l.Branch != "" {
+		if l.TaskKey == attempt.TaskKey && ours[l.Attempt] && l.Branch != nil && *l.Branch != "" {
 			c.Branch = *l.Branch
 			return c
 		}
@@ -95,7 +111,22 @@ func Choose(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt
 		generation = snapshot.Plan.Generation
 	}
 	c.Branch = Of(issue, cmp.Or(attempt.Definition.ID, attempt.Task), generation)
+	if taken[c.Branch] {
+		c.Branch = Of(issue, attempt.TaskKey, generation)
+	}
 	return c
+}
+
+func openPull(snapshot dispatch.WorkflowSnapshot, pull report.ResultPullRequest) bool {
+	if pull.MergeCommit != "" {
+		return false
+	}
+	for _, known := range snapshot.PullRequests {
+		if known.Number == pull.Number && strings.EqualFold(known.Repository, pull.Repository) {
+			return known.State == "open"
+		}
+	}
+	return true
 }
 
 func issueBranch(issue, name string) bool {
@@ -104,10 +135,11 @@ func issueBranch(issue, name string) bool {
 }
 
 // OwnCopy reports whether the brief sends the agent to the branch's own working copy: a branch the
-// daemon names, for a task placed in the issue's working copy. A task that ran before the daemon
-// named branches stays in the working copy its agent used, which can hold its pushed work.
+// daemon names, for a task of the issue placed in the issue's working copy. A task that ran before
+// the daemon named branches stays in the working copy its agent used, which can hold its pushed
+// work.
 func (c Choice) OwnCopy(placement report.Placement) bool {
-	return c.Pull == nil && !c.Earlier && (placement.Workspace == "" || placement.Workspace == "issue")
+	return c.Pull == nil && !c.Earlier && !c.Outside && (placement.Workspace == "" || placement.Workspace == "issue")
 }
 
 // Brief is the text that tells the agent its branch.

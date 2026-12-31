@@ -50,7 +50,7 @@ func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatc
 	if !taskbranch.ProducesWork(taskLaunchDefinition(snapshot, attempt)) {
 		return nil, nil
 	}
-	launches, err := w.bootStore.TaskLaunchBranches(ctx, launch.Issue, launch.Task)
+	launches, err := w.bootStore.TaskLaunchBranches(ctx, launch.Issue)
 	if err != nil {
 		return nil, err
 	}
