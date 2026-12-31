@@ -25,11 +25,16 @@ import (
 
 func witnessedTour(t *testing.T) *testserver.RouteTour {
 	t.Helper()
-	return witnessed(t, testserver.NewRouteTourServing(t, apptest.RegisterModules))
+	return witnessed(t, testserver.NewRouteTourServingWithGenericPlans(t, apptest.RegisterModules, nil))
 }
 
 func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 	t.Helper()
+	var mode string
+	if err := tour.Database.Pool.QueryRow(t.Context(), `show plan_cache_mode`).Scan(&mode); err != nil || mode != "force_generic_plan" {
+		t.Fatalf("tour database plan_cache_mode = %q, want force_generic_plan: %v", mode, err)
+	}
+	t.Logf("TOUR_PLAN_MODE %s %s", t.Name(), mode)
 	apitest.InstallDependencyWitness(t, tour.Database, apitest.WitnessTrees)
 	return tour
 }
@@ -66,7 +71,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
 		gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
-		tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates)).Walking(table)
+		tour := witnessed(t, testserver.NewRouteTourServingWithGenericPlans(t, apptest.RegisterModules, gates)).Walking(table)
 		steps := testserver.TourSteps()
 		contract := testserver.NewTourContract(t)
 		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)

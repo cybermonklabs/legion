@@ -110,27 +110,32 @@ func (tour *RouteTour) ExpectedTie(token string) string {
 
 func NewRouteTour(t *testing.T) *RouteTour {
 	t.Helper()
-	return newRouteTourOn(t, nil, nil)
+	return newRouteTourOn(t, nil, nil, nil)
 }
 
 func NewRouteTourServing(t *testing.T, register RegisterServer) *RouteTour {
 	t.Helper()
-	return newRouteTourOn(t, register, nil)
+	return newRouteTourOn(t, register, nil, nil)
 }
 
 func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 	t.Helper()
-	return newRouteTourOn(t, nil, queryTracer)
+	return newRouteTourOn(t, nil, queryTracer, nil)
 }
 
 // NewRouteTourTimed is NewRouteTourServing with gates, which sees each request's access reads and
 // the timer that is open on them.
 func NewRouteTourTimed(t *testing.T, register RegisterServer, gates *GateReads) *RouteTour {
 	t.Helper()
-	return newRouteTourOn(t, register, gates)
+	return newRouteTourOn(t, register, gates, nil)
 }
 
-func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer) *RouteTour {
+func NewRouteTourServingWithGenericPlans(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer) *RouteTour {
+	t.Helper()
+	return newRouteTourOn(t, register, queryTracer, map[string]string{"plan_cache_mode": "force_generic_plan"})
+}
+
+func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer, runtimeParams map[string]string) *RouteTour {
 	t.Helper()
 	fakeURL, listener := NewFakeListener(t, nil, nil)
 	moveRegistrations := &sync.Map{}
@@ -182,6 +187,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		Identity:                 principals,
 		Admins:                   []string{"alice"},
 		Tracer:                   tracer,
+		tracedRuntimeParams:      runtimeParams,
 		Metrics:                  metrics.New(),
 		CiStamps:                 StampedCIStamps{},
 		PushPublicKey:            apitest.PushTestPublicKey,
