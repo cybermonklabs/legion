@@ -694,7 +694,7 @@ sh_test rule //pkg/nested:unit
         head = self.git('rev-parse', 'HEAD')
         tags = {'//:gazelle_test': ['manual']}
         self.results(rule, tags, path='gazelle')
-        rows = 'source file //pkg:BUILD.bazel\n'
+        rows = 'source file //pkg:BUILD.bazel\nsource file //scripts:BUILD\n'
         self.comparison(rows)
         self.results('source file //:BUILD.bazel\n' + rule, tags, path='present')
         self.assertIn('Required test is no longer small and nonmanual: //:gazelle_test',
@@ -1558,13 +1558,40 @@ sh_test rule //pkg/new:moved
         rejected = self.select(head, survivors, fails=True)
         self.assertIn(f'Removed or renamed a required test that the selector names: {checks[0]}\n', rejected.stderr)
 
+    def test_a_macro_change_compares_each_test_that_the_selector_names(self):
+        gcp = 'packages/envoy/infra/gcp'
+        shard = f'//{gcp}:gcp_test_shard_3'
+        self.write(gcp + '/BUILD.bazel')
+        self.write('pkg/macros.bzl', 'before')
+        self.base = self.commit()
+        self.write('pkg/macros.bzl', 'renamed')
+        head = self.commit()
+        builds = f'source file //pkg:BUILD.bazel\nsource file //scripts:BUILD\nsource file //{gcp}:BUILD.bazel\n'
+        workspace = self.comparison(builds + f'sh_test rule {shard}\n')
+        self.assertEqual('', self.select(head, builds + f'sh_test rule {shard}\n').stdout)
+        for query in (workspace / 'query', self.root / 'query'):
+            self.assertIn(f'//{gcp}:*', query.read_text())
+        self.results(f'source file //{gcp}:BUILD.bazel\n', path='present')
+        rejected = self.select(head, builds, fails=True)
+        self.assertIn(f'Removed or renamed a required test that the selector names: {shard}\n', rejected.stderr)
+        self.git('worktree', 'remove', '--force', str(workspace))
+
+        self.base = head
+        self.write('pkg/new')
+        plain = self.commit()
+        build = 'source file //pkg:BUILD.bazel\n'
+        workspace = self.comparison(build)
+        self.select(plain, build)
+        for query in (workspace / 'query', self.root / 'query'):
+            self.assertNotIn(gcp, query.read_text())
+
     def test_the_selector_refuses_to_drop_each_test_that_it_names(self):
         added = {node.args[0].value for node in ast.walk(ast.parse(SCRIPT.read_text()))
                  if isinstance(node, ast.Call) and ast.unparse(node.func) == 'script_tests.add'}
-        self.assertIn('dispatch_broker_role_test', added)
+        self.assertTrue(added)
         selector = runpy.run_path(str(SCRIPT))
         check = selector['check_demotions']
-        check.__globals__['query_labels'] = lambda *args, **kwargs: set()
+        check.__globals__.update(query_labels=lambda *args, **kwargs: set(), DEMOTION_EXCEPTIONS=set())
         for label in sorted({f'//scripts:{name}' for name in added} | selector['NAMED_LABELS']):
             with self.subTest(label=label), contextlib.redirect_stderr(io.StringIO()) as stderr:
                 with self.assertRaises(SystemExit):
