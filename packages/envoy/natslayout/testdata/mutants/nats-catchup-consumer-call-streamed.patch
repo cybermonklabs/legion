@@ -1,0 +1,17 @@
+# nats-catchup-consumer-call-streamed: the state, the reset and the move of a consumer, which answer once, cross as streams of answers.
+# package: ./natslayout/
+# must fail: TestEachCatchupStorageCallTakesItsResponseFromTheCall/consumer-info
+# must fail: TestEachCatchupStorageCallTakesItsResponseFromTheCall/consumer-reset
+# must fail: TestEachCatchupStorageCallTakesItsResponseFromTheCall/consumer-step-down
+# must fail: TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -50,7 +50,7 @@
+ 	operation := strings.TrimPrefix(call, jsAPI)
+ 	switch {
+ 	case strings.HasPrefix(operation, "CONSUMER.INFO."), strings.HasPrefix(operation, "CONSUMER.RESET."), strings.HasPrefix(operation, "CONSUMER.LEADER.STEPDOWN."):
+-		return topology.ResponseSingleton, nil
++		return topology.ResponseStream, nil
+ 	case !strings.HasPrefix(call, jsSubjects):
+ 		return topology.ResponseSingleton, nil
+ 	case strings.HasPrefix(operation, "CONSUMER.MSG.NEXT."):

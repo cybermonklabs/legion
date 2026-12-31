@@ -69,16 +69,19 @@ func TestOneTokenOfTheReadServiceGetsEachOfItsTwoLogins(t *testing.T) {
 				Now:          func() time.Time { return now },
 				ServiceToken: serviceTokens(map[string]platformToken{"token": {account: catchupAccount, issued: now, expiry: now.Add(row.token)}}),
 			}
-			for user, grant := range map[string]natsgrant.Permissions{
-				"catchup-store":  natsgrant.CatchupStore(),
-				"catchup-answer": natsgrant.CatchupAnswer(),
+			for user, want := range map[string]struct {
+				grant natsgrant.Permissions
+				owner natsgrant.ConsumerOwner
+			}{
+				"catchup-store":  {natsgrant.CatchupStore(), natsgrant.CatchupStoreOwner()},
+				"catchup-answer": {grant: natsgrant.CatchupAnswer()},
 			} {
 				req := requestAs(user, "token")
 				req.Received = now
 				decision, err := Decide(t.Context(), deps, catchupServices(t), req)
 				require.NoError(t, err, user)
-				require.Equal(t, Decision{Name: user + "/" + catchupAccount, Grant: grant, Expires: now.Add(row.login)}, decision)
-				require.Equal(t, grant, issued(fixtureInventory(t), decision), "the grant that %s is issued", user)
+				require.Equal(t, Decision{Name: user + "/" + catchupAccount, Grant: want.grant, Owner: want.owner, Expires: now.Add(row.login)}, decision)
+				require.Equal(t, want.grant, issued(fixtureInventory(t), decision), "the grant that %s is issued", user)
 				require.Nil(t, guard(config.GlobalNATSAccount, decision), user)
 			}
 		})

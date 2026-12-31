@@ -49,6 +49,8 @@ func catchupStorageInputs(publish []string) (Inputs, error) {
 func catchupResponseType(call string) (topology.ResponseType, error) {
 	operation := strings.TrimPrefix(call, jsAPI)
 	switch {
+	case strings.HasPrefix(operation, "CONSUMER.INFO."), strings.HasPrefix(operation, "CONSUMER.RESET."), strings.HasPrefix(operation, "CONSUMER.LEADER.STEPDOWN."):
+		return topology.ResponseSingleton, nil
 	case !strings.HasPrefix(call, jsSubjects):
 		return topology.ResponseSingleton, nil
 	case strings.HasPrefix(operation, "CONSUMER.MSG.NEXT."):

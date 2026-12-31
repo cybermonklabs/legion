@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "topology",
     srcs = [
+        "catchup_old_mail.go",
         "context_source.go",
         "control_names.go",
         "fanout_names.go",
@@ -30,6 +31,7 @@ go_test(
     name = "topology_test",
     size = "small",
     srcs = [
+        "catchup_old_mail_test.go",
         "fanout_slice_test.go",
         "fixed_infra-9512_test.go",
         "lacking_servers_test.go",

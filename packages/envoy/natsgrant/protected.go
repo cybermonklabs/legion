@@ -93,6 +93,7 @@ const (
 	ownerOSSVFind
 	ownerOSSVFindConsumers
 	ownerTopology
+	ownerCatchupStore
 )
 
 type ConsumerOwner struct {
@@ -144,6 +145,10 @@ func OSSVFindConsumersOwner() ConsumerOwner {
 
 func TopologyOwner() ConsumerOwner {
 	return ConsumerOwner{kind: ownerTopology}
+}
+
+func CatchupStoreOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerCatchupStore}
 }
 
 var protectedProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -349,6 +354,10 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 	case ownerTopology:
 		if name.family == consumerProvisioned {
 			return consumerCreate
+		}
+	case ownerCatchupStore:
+		if name.family == consumerCatchup {
+			return consumerReset | consumerPull
 		}
 	}
 	return 0
