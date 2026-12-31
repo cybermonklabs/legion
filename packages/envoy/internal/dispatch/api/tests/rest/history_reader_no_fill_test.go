@@ -257,7 +257,7 @@ func TestBothVersionAPIsReadFilledMixedStampHistoryByExactNumber(t *testing.T) {
 	noFillClearMaps(t, database, plan.ID)
 	noFillCheckMissing(t, database, plan.ID, versionCount, qualified)
 	ctx := testwait.Context(t)
-	if _, err := store.FillTaskRunStarts(ctx, database.Pool); err != nil {
+	if _, err := (&store.TaskRunStartsFiller{}).Fill(ctx, database.Pool, time.Now, time.Time{}); err != nil {
 		t.Fatalf("fill the mixed-stamp history: %v", err)
 	}
 	var filled, distinctBodies, stamps int
@@ -341,6 +341,44 @@ func TestBothVersionAPIsUseFilledRestartAfterMalformedMaplessBoundary(t *testing
 	for _, number := range []int{3, 4} {
 		for _, path := range noFillVersionPaths(plan.ID, number) {
 			noFillAssertReviewIdentity(t, path, apitest.CountedGet(t, handler, path), plan.RefKey+"#review@3")
+		}
+	}
+}
+
+func TestBothVersionAPIsEndEveryRunAtAMalformedPredecessorWithNoPlanTask(t *testing.T) {
+	t.Parallel()
+	const markerless = ":::unknown\nHistorical content.\n:::\n"
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateArtifactIssue(t, handler)
+	for _, fixture := range []struct {
+		name   string
+		saved  bool
+		starts string
+	}{
+		{name: "the-fills-record", starts: `{"1": {"review": 1}, "2": null, "3": {"review": 3}}`},
+		{name: "a-saves-empty-value", saved: true, starts: `{"1": {"review": 1}, "2": {}, "3": {"review": 3}}`},
+	} {
+		plan := testserver.CreateIssueDocument(t, handler, issue.Key, fixture.name+".md", noFillTask)
+		apitest.SeedExec(t, database, "store a malformed version with no plan_task and a plan version after it, both with no value", `
+			insert into artifact_versions (artifact_id, number, markdown) values ($1, 2, $2), ($1, 3, $3)`, plan.ID, markerless, noFillTask)
+		if _, err := (&store.TaskRunStartsFiller{}).Fill(testwait.Context(t), database.Pool, time.Now, time.Time{}); err != nil {
+			t.Fatalf("%s: fill the versions: %v", fixture.name, err)
+		}
+		if fixture.saved {
+			apitest.SeedExec(t, database, "give the malformed version the empty value a save of its text stores", `
+				insert into artifact_version_forms (version_id, task_run_starts)
+				select id, '{}'::jsonb from artifact_versions where artifact_id = $1 and number = 2
+				on conflict (version_id) do update set task_run_starts = excluded.task_run_starts`, plan.ID)
+		}
+		var starts string
+		if err := database.Pool.QueryRow(testwait.Context(t), `
+			select jsonb_object_agg(v.number, f.task_run_starts)::text
+			from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+			where v.artifact_id = $1`, plan.ID).Scan(&starts); err != nil || starts != fixture.starts {
+			t.Fatalf("%s: the versions hold %s, want %s: %v", fixture.name, starts, fixture.starts, err)
+		}
+		for _, path := range noFillVersionPaths(plan.ID, 3) {
+			noFillAssertReviewIdentity(t, fixture.name+" "+path, apitest.CountedGet(t, handler, path), plan.RefKey+"#review@3")
 		}
 	}
 }
