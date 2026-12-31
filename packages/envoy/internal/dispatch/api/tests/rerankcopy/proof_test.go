@@ -1,0 +1,508 @@
+//go:build testhooks
+
+package rerankcopy
+
+import (
+	"bytes"
+	"compress/gzip"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/binary"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const (
+	proofMarker = "zqxmarker7"
+	proofWord   = "harrier"
+)
+
+var proofPlant = plantedToken()
+
+func plantedToken() string {
+	const letters = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	sum := sha256.Sum256([]byte("rerankcopy planted token"))
+	out := []byte("gh" + "p_")
+	for i := range 36 {
+		out = append(out, letters[int(sum[i%32]+byte(i*7))%len(letters)])
+	}
+	return string(out)
+}
+
+type proofRun struct {
+	t       *testing.T
+	dir     string
+	stay    string
+	env     map[string]string
+	outputs []string
+	logs    []string
+}
+
+func (p *proofRun) run(mode string, extra map[string]string) []map[string]any {
+	p.t.Helper()
+	out := filepath.Join(p.dir, fmt.Sprintf("%s-%d.jsonl", mode, len(p.outputs)))
+	env := []string{"PATH=/usr/bin:/bin", "HOME=" + p.dir, "TMPDIR=" + p.dir, "COMPARE_MODE=" + mode, "COMPARE_OUT=" + out, "COMPARE_STAY=" + p.stay}
+	for name, value := range p.env {
+		env = append(env, name+"="+value)
+	}
+	for name, value := range extra {
+		env = append(env, name+"="+value)
+	}
+	command := exec.Command(os.Args[0], "-test.run", "^TestRerankCopy$", "-test.count", "1")
+	command.Env = env
+	logs, _ := command.CombinedOutput()
+	p.outputs = append(p.outputs, out)
+	p.logs = append(p.logs, string(logs))
+	lines := []map[string]any{}
+	if err := eachLine(out, false, func(raw []byte) error {
+		var line map[string]any
+		if err := json.Unmarshal(raw, &line); err != nil {
+			return err
+		}
+		lines = append(lines, line)
+		return nil
+	}); err != nil {
+		p.t.Fatalf("%s: the output does not read: %v", mode, err)
+	}
+	return lines
+}
+
+func stopped(lines []map[string]any) string {
+	for _, line := range lines {
+		if why, ok := line["STOPPED"].(string); ok {
+			return why
+		}
+	}
+	return ""
+}
+
+func pages(lines []map[string]any, arm string) map[string][]string {
+	out := map[string][]string{}
+	for _, line := range lines {
+		if line["arm"] != arm || line["reading"] != float64(1) {
+			continue
+		}
+		rows, _ := line["rows"].([]any)
+		ids := []string{}
+		for _, row := range rows {
+			cells := row.([]any)
+			ids = append(ids, fmt.Sprint(cells[1], " ", cells[2]))
+		}
+		out[line["search"].(string)] = ids
+	}
+	return out
+}
+
+func pageRows(lines []map[string]any, arm string) map[string][][3]string {
+	out := map[string][][3]string{}
+	for _, line := range lines {
+		if line["arm"] != arm || line["reading"] != float64(1) {
+			continue
+		}
+		rows, _ := line["rows"].([]any)
+		held := [][3]string{}
+		for _, row := range rows {
+			cells := row.([]any)
+			issue, _ := cells[3].(string)
+			held = append(held, [3]string{fmt.Sprint(cells[1]), fmt.Sprint(cells[2]), issue})
+		}
+		out[line["search"].(string)] = held
+	}
+	return out
+}
+
+func reversedPlacement(rows [][3]string) []string {
+	issues := map[string]int{}
+	for i, row := range rows {
+		if row[0] == "issue" {
+			issues[row[1]] = i
+		}
+	}
+	placed, out := make([]bool, len(rows)), []string{}
+	put := func(i int) {
+		if !placed[i] {
+			placed[i] = true
+			out = append(out, rows[i][0]+" "+rows[i][1])
+		}
+	}
+	for i := len(rows) - 1; i >= 0; i-- {
+		if issue, found := issues[rows[i][2]]; found && rows[i][0] == "document" {
+			put(issue)
+		}
+		put(i)
+	}
+	return out
+}
+
+func tableCounts(t *testing.T, database *store.Store) map[string]int64 {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select format('%I.%I', schemaname, tablename) from pg_tables where schemaname not in ('pg_catalog', 'information_schema') order by 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+	}
+	rows.Close()
+	counts := map[string]int64{}
+	for _, name := range names {
+		var n int64
+		if err := database.Pool.QueryRow(t.Context(), "select count(*) from "+name).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", name, err)
+		}
+		counts[name] = n
+	}
+	return counts
+}
+
+func openSealed(t *testing.T, private *rsa.PrivateKey, path string) []sealedLine {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil || !bytes.HasPrefix(raw, []byte("DXRR1\n")) {
+		t.Fatalf("the ciphertext does not read: %v", err)
+	}
+	raw = raw[6:]
+	size := int(binary.BigEndian.Uint16(raw))
+	keyAndDigest, err := rsa.DecryptOAEP(sha256.New(), nil, private, raw[2:2+size], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	iv, body := raw[2+size:2+size+aes.BlockSize], slices.Clone(raw[2+size+aes.BlockSize:])
+	block, _ := aes.NewCipher(keyAndDigest[:32])
+	cipher.NewCBCDecrypter(block, iv).CryptBlocks(body, body)
+	body = body[:len(body)-int(body[len(body)-1])]
+	if digest := sha256.Sum256(body); !bytes.Equal(digest[:], keyAndDigest[32:]) {
+		t.Fatal("the ciphertext's digest does not match")
+	}
+	unzipped, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, _ := io.ReadAll(unzipped)
+	out := []sealedLine{}
+	for _, raw := range bytes.Split(bytes.TrimSpace(plain), []byte("\n")) {
+		var line sealedLine
+		if err := json.Unmarshal(raw, &line); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func writeAnswers(t *testing.T, path string, sealed []sealedLine, score func(index, documents int) (float64, bool)) {
+	t.Helper()
+	var buffer bytes.Buffer
+	zipped := gzip.NewWriter(&buffer)
+	for _, line := range sealed {
+		results := [][2]float64{}
+		for i := range line.Documents {
+			if s, keep := score(i, line.Documents); keep {
+				results = append(results, [2]float64{float64(i), s})
+			}
+		}
+		raw, _ := json.Marshal(answerLine{Hash: line.Hash, Status: 200, Results: results})
+		_, _ = zipped.Write(append(raw, '\n'))
+	}
+	_ = zipped.Close()
+	if err := os.WriteFile(path, buffer.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRerankCopyLocalProof runs the program the way the copy's Job does, against a small database of this tree's schema
+// under a login with read rights alone, and checks its controls. It runs only where RERANK_COPY_PROOF=1.
+func TestRerankCopyLocalProof(t *testing.T) {
+	if os.Getenv("RERANK_COPY_PROOF") != "1" {
+		t.Skip("RERANK_COPY_PROOF is not 1")
+	}
+	gitleaks := os.Getenv("RERANK_COPY_GITLEAKS")
+	embedder := &apitest.FakeEmbedder{}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ACME", "name": "Acme"}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project ACME: status=%d body=%s", response.Code, response.Body.String())
+	}
+	issues := []string{}
+	for n := range 24 {
+		body := fmt.Sprintf("The %s survey %d counts nests along the shore. %s", proofWord, n, strings.Repeat("Tide and wind notes. ", 20))
+		if n == 3 {
+			body += " The " + proofMarker + " note is here."
+		}
+		issues = append(issues, apitest.CreateSearchIssue(t, handler, "ACME", fmt.Sprintf("Harrier count %d", n), body))
+	}
+	apitest.CreateSearchIssue(t, handler, "ACME", "Osprey ledger", "The osprey ledger token is "+proofPlant+" for the ledger.")
+	apitest.CreateSearchIssue(t, handler, "ACME", "Osprey ledger notes", "More osprey ledger notes.")
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "VLX", "name": "Left out"}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project VLX: status=%d body=%s", response.Code, response.Body.String())
+	}
+	leftOutIssue := apitest.CreateSearchIssue(t, handler, "VLX", "Harrier survey of the left-out project", "The "+proofWord+" survey of a left-out project.")
+	orphanFile := readerSeedRow(t, database, "a file of an agent's own conversation",
+		`insert into artifacts (session_id, slug, name, kind, created_by) values ($1, 'proof-own-md', 'proof-own.md', 'file',
+			jsonb_build_object('kind', 'session', 'id', $1::text)) returning id::text`, readerSession)
+	orphanComment := readerSeedRow(t, database, "a comment of no project",
+		`insert into comments (artifact_id, author, body) values ($1::uuid, '{"kind":"user","id":"alice"}'::jsonb, $2) returning id::text`,
+		orphanFile, "The "+proofWord+" survey of an agent's own file.")
+	testserver.AwaitBackgroundWrites(t, served)
+	apitest.DrainSearchItems(t, t.Context(), database)
+	apitest.ProcessAllPending(t, database, embedder)
+	if schema := os.Getenv("RERANK_COPY_SCHEMA_SQL"); schema != "" {
+		readerPsql(t, database, schema)
+		t.Logf("applied %s, so the program reads a database of that schema", filepath.Base(schema))
+	}
+
+	dir := t.TempDir()
+	stay := filepath.Join(dir, "stay")
+	if err := os.Mkdir(stay, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var model, columns string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce((select model from embeddings where kind = 'document_block' and embedding is not null order by embedded_at desc nulls last limit 1), 'none'),
+		(select atttypmod::text from pg_attribute where attrelid = 'embeddings'::regclass and attname = 'embedding')`).Scan(&model, &columns); err != nil {
+		t.Fatal(err)
+	}
+	searchDir := filepath.Join(dir, "searches")
+	_ = os.Mkdir(searchDir, 0o700)
+	searchTexts := map[string]string{"s-plain": proofWord + " survey", "s-marker": proofMarker + " " + proofWord, "s-shore": "shore nests " + proofWord, "s-leak": "osprey ledger"}
+	var searchLines, argLines, vectorLines []string
+	for _, id := range []string{"s-plain", "s-marker", "s-shore", "s-leak"} {
+		raw, _ := json.Marshal(map[string]string{"id": id, "text": searchTexts[id]})
+		searchLines = append(searchLines, string(raw))
+		raw, _ = json.Marshal(map[string]string{"id": id, "ranked": "yes"})
+		argLines = append(argLines, string(raw))
+		raw, _ = json.Marshal(map[string]any{"id": id, "model": model, "vector": apitest.QueryVector()})
+		vectorLines = append(vectorLines, string(raw))
+	}
+	for name, lines := range map[string][]string{"searches.jsonl": searchLines, "args.jsonl": argLines} {
+		if err := os.WriteFile(filepath.Join(searchDir, name), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vectors := filepath.Join(dir, "vectors.jsonl")
+	if err := os.WriteFile(vectors, []byte(strings.Join(vectorLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(embed.Dimension) != columns {
+		t.Logf("the column holds %s values and the embedder gives %d", columns, embed.Dimension)
+	}
+	forbiddenSQL := filepath.Join(readerSQLDir(t), "forbidden_items.sql")
+
+	var prepared bool
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce((select rolbypassrls and pg_has_role('rerank_copy_reader', 'pg_read_all_data', 'member')
+		from pg_roles where rolname = 'rerank_copy_reader'), false)`).Scan(&prepared); err != nil || !prepared {
+		t.Fatalf("make the login first, as a superuser: create role rerank_copy_reader login bypassrls; grant pg_read_all_data to rerank_copy_reader (%v)", err)
+	}
+	config := database.Pool.Config().ConnConfig
+	values := url.Values{"host": {config.Host}, "user": {"rerank_copy_reader"}, "options": {"-c default_transaction_read_only=on"}}
+	if config.Port != 0 {
+		values.Set("port", fmt.Sprint(config.Port))
+	}
+	dsn := "postgres:///" + config.Database + "?" + strings.ReplaceAll(values.Encode(), "+", "%20")
+
+	private, err := rsa.GenerateKey(rand.Reader, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, _ := x509.MarshalPKIXPublicKey(&private.PublicKey)
+	publicPath := filepath.Join(dir, "public.pem")
+	if err := os.WriteFile(publicPath, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	p := &proofRun{t: t, dir: dir, stay: stay, env: map[string]string{
+		"COMPARE_DSN": dsn, "COMPARE_SEARCHES": searchDir, "COMPARE_VECTORS": vectors, "COMPARE_PERSON": readerControl, "COMPARE_LIMIT": "50",
+		"COMPARE_LEFT_OUT": "VLX,VLXB", "COMPARE_FORBIDDEN_SQL": forbiddenSQL, "COMPARE_DEPLOYMENT": "stand-in-model",
+		"COMPARE_RERANK_TIMEOUT": "1000ms", "COMPARE_GITLEAKS": gitleaks, "COMPARE_PUBLIC_KEY": publicPath,
+	}}
+
+	control := p.run("record", nil)
+	why := stopped(control)
+	seen, counted, blocked := map[string]bool{}, 0.0, 0.0
+	for _, line := range control {
+		if n, ok := line["forbidden_rows"].(float64); ok {
+			counted += n
+		}
+		if n, ok := line["rerank_blocked"].(float64); ok {
+			blocked += n
+		}
+		rows, _ := line["rows"].([]any)
+		for _, row := range rows {
+			seen[fmt.Sprint(row.([]any)[1], "/", row.([]any)[2])] = true
+		}
+	}
+	_, recordErr := os.Stat(filepath.Join(stay, "record.jsonl"))
+	t.Logf("CONTROL as %s: stopped %q; rows counted against forbidden_items.sql %v; rerank requests refused by the guard %v; the comment of no project answered %v; the left-out issue answered %v",
+		readerControl, why, counted, blocked, seen["comment/"+orphanComment], seen["issue/"+leftOutIssue])
+	if why == "" || counted == 0 || !seen["comment/"+orphanComment] || !seen["issue/"+leftOutIssue] || !errors.Is(recordErr, os.ErrNotExist) {
+		t.Fatalf("CONTROL: a reader who sees the comment of no project and the left-out issue must stop the record with nothing written")
+	}
+
+	withoutReader := tableCounts(t, database)
+	readerPsql(t, database, filepath.Join(readerSQLDir(t), "add_reader.sql"), "left_out=VLX,VLXB")
+	p.env["COMPARE_PERSON"] = readerEmail
+	before := tableCounts(t, database)
+	recorded := p.run("record", nil)
+	for _, line := range recorded {
+		if n, _ := line["forbidden_rows"].(float64); n > 0 {
+			t.Errorf("the reader's search %v answered %v forbidden rows", line["search"], n)
+		}
+		rows, _ := line["rows"].([]any)
+		for _, row := range rows {
+			if id := row.([]any)[2]; id == orphanComment || id == leftOutIssue {
+				t.Errorf("the reader's search %v answered %v", line["search"], id)
+			}
+		}
+	}
+	if why := stopped(recorded); why != "" {
+		t.Fatalf("record stopped: %s\n%s", why, p.logs[len(p.logs)-1])
+	}
+	record, err := os.ReadFile(filepath.Join(stay, "record.jsonl"))
+	if err != nil || !bytes.Contains(record, []byte(proofMarker)) {
+		t.Fatalf("CONTROL: the plain record does not hold the marker, so the marker test could not fail: %v", err)
+	}
+	markerFound := false
+	for _, line := range recorded {
+		if line["search"] == "s-marker" {
+			rows, _ := line["rows"].([]any)
+			for _, row := range rows {
+				if row.([]any)[2] == issues[3] {
+					markerFound = true
+				}
+			}
+		}
+	}
+	if !markerFound {
+		t.Errorf("CONTROL: the search for the marker does not find the issue %s that holds it", issues[3])
+	}
+
+	sealedRun := p.run("seal", nil)
+	if why := stopped(sealedRun); why != "" {
+		t.Fatalf("seal stopped: %s\n%s", why, p.logs[len(p.logs)-1])
+	}
+	t.Logf("seal: %v", sealedRun[len(sealedRun)-1])
+	sealed := openSealed(t, private, filepath.Join(stay, "requests.dxrr"))
+	var flagged []string
+	raw, _ := os.ReadFile(filepath.Join(stay, "flagged.json"))
+	_ = json.Unmarshal(raw, &flagged)
+	t.Logf("searches left out by the credential scan: %v; requests sealed: %d", flagged, len(sealed))
+	if !slices.Equal(flagged, []string{"s-leak"}) {
+		t.Errorf("CONTROL: the credential scan left out %v, want exactly the search that finds the planted token", flagged)
+	}
+	for _, line := range sealed {
+		if strings.Contains(line.Body, proofPlant) {
+			t.Errorf("a sealed request holds the planted key")
+		}
+	}
+
+	for _, name := range []string{"record.jsonl", "requests.dxrr"} {
+		if err := os.Remove(filepath.Join(stay, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answers := filepath.Join(dir, "answers.jsonl.gz")
+	writeAnswers(t, answers, sealed, func(i, _ int) (float64, bool) { return float64(i), true })
+	reversed := p.run("replay", map[string]string{"COMPARE_ANSWERS": answers, "COMPARE_READINGS": "1"})
+	if why := stopped(reversed); why != "" {
+		t.Fatalf("replay stopped: %s\n%s", why, p.logs[len(p.logs)-1])
+	}
+	plain, rer := pageRows(reversed, armPlain), pages(reversed, armPlainReranked)
+	checked := 0
+	for search, rows := range plain {
+		if slices.Contains(flagged, search) || len(rows) < 2 {
+			continue
+		}
+		want := reversedPlacement(rows)
+		if !slices.Equal(rer[search], want) {
+			t.Errorf("CONTROL: with scores that reverse the order, search %s reranked is %v, want %v", search, rer[search], want)
+		}
+		checked++
+	}
+	if checked == 0 {
+		t.Error("CONTROL: no search was checked against the reversed order")
+	}
+
+	writeAnswers(t, answers, sealed, func(i, n int) (float64, bool) { return float64(i), i != n-1 })
+	dropped := p.run("replay", map[string]string{"COMPARE_ANSWERS": answers, "COMPARE_READINGS": "1"})
+	fallbacks, missing := 0, 0.0
+	for _, line := range dropped {
+		if line["rerank_fallback"] == "failed" {
+			fallbacks++
+		}
+		if m, ok := line["rerank_missing"].(float64); ok {
+			missing += m
+		}
+	}
+	if fallbacks == 0 || missing == 0 {
+		t.Errorf("CONTROL: a text without a score gave %d fallbacks and %v missing, want both above 0", fallbacks, missing)
+	}
+	plainDropped, rerDropped := pages(dropped, armPlain), pages(dropped, armPlainReranked)
+	for search, ids := range plainDropped {
+		if !slices.Contains(flagged, search) && !slices.Equal(rerDropped[search], ids) {
+			t.Errorf("with a refused rerank, search %s keeps %v, want the fused %v", search, rerDropped[search], ids)
+		}
+	}
+
+	refused := 0.0
+	for _, lines := range [][]map[string]any{recorded, reversed, dropped} {
+		for _, line := range lines {
+			if broken, ok := line["statements_that_failed"].(map[string]any); ok {
+				if n, ok := broken["25006"].(float64); ok {
+					refused += n
+				}
+			}
+		}
+	}
+	after := tableCounts(t, database)
+	for name, n := range before {
+		if after[name] != n {
+			t.Errorf("table %s held %d rows before the runs and %d after", name, n, after[name])
+		}
+	}
+	t.Logf("writes the database refused (SQLSTATE 25006): %v; tables compared: %d", refused, len(before))
+
+	for i, out := range p.outputs {
+		text, _ := os.ReadFile(out)
+		for _, secret := range []string{proofMarker, proofPlant, "shore nests", "osprey"} {
+			if bytes.Contains(text, []byte(secret)) || strings.Contains(p.logs[i], secret) {
+				t.Errorf("run %d's output or log holds %q", i, secret)
+			}
+		}
+	}
+	for _, name := range []string{"index.jsonl", "flagged.json"} {
+		text, _ := os.ReadFile(filepath.Join(stay, name))
+		if bytes.Contains(text, []byte(proofMarker)) {
+			t.Errorf("%s holds the marker", name)
+		}
+	}
+	readerPsql(t, database, filepath.Join(readerSQLDir(t), "remove_reader.sql"))
+	for name, n := range tableCounts(t, database) {
+		if withoutReader[name] != n {
+			t.Errorf("table %s held %d rows before add_reader.sql and %d after remove_reader.sql", name, withoutReader[name], n)
+		}
+	}
+
+}

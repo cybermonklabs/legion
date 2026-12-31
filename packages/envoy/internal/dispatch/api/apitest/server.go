@@ -92,8 +92,14 @@ func HeaderIdentity(database *store.Store) identity.HeaderIdentity {
 
 var TestServerPeople = []string{"alice", "bob"}
 
+// SeedPeopleOff makes SeedPeople write nothing, for a program that serves a database it may not write.
+var SeedPeopleOff bool
+
 func SeedPeople(t testing.TB, database *store.Store, emails ...string) {
 	t.Helper()
+	if SeedPeopleOff {
+		return
+	}
 	people := peoplestore.NewPgPeopleStore(database.Pool, TestSigningKey, nil)
 	for _, email := range emails {
 		if err := people.Record(context.Background(), email); err != nil {
