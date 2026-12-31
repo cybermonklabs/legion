@@ -205,6 +205,18 @@ go_test(
     ],
 )
 
+go_test_part(
+    name = "store_old_writer_control_test",
+    of = "store_test",
+    args = [
+        "-test.run",
+        "^(TestAWindowWriteRestoresStoredTextAndIncomingBlocksOnceSwitched|TestPreparedWindowInvocationCrossesTheSwitchFunctionsBeforeItsProbe|TestAWriteOpenAcrossTheFunctionsAndTheSwitchKeepsItsText)$$",
+        "-test.v",
+    ],
+    deadline = 240,
+    tags = [],
+)
+
 # keep
 [
     go_test_part(
