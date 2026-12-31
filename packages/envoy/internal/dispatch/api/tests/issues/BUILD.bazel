@@ -15,6 +15,7 @@ go_test(
         "close_checks_test.go",
         "close_schema_install_test.go",
         "closed_issue_writes_test.go",
+        "controller_feed_test.go",
         "direct_schema_routes_test.go",
         "display_trees_routes_seed_test.go",
         "display_trees_routes_test.go",
