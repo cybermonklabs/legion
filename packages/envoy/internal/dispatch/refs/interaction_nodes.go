@@ -43,7 +43,7 @@ func loadInteractionNodes(read *nodeRead, _ string, _ bool, ids []string, nodes 
 	if err != nil {
 		return err
 	}
-	read.queue(graphstore.KindInteraction, `
+	load := read.queue(graphstore.KindInteraction, `
 		select id, made_by, made_at, state, visibility, project_key, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
 		from graph_nodes held
 		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4")+readable, args, func(row pgx.CollectableRow) error {
@@ -65,6 +65,7 @@ func loadInteractionNodes(read *nodeRead, _ string, _ bool, ids []string, nodes 
 		nodes[[2]string{graphstore.KindInteraction, node.ID}] = resolvedNode{GraphNode: node, text: words, wholeText: true}
 		return nil
 	})
+	load.identity = rowIs(graphstore.KindInteraction, `node_id, _, _, _, _, node_project`)
 	return nil
 }
 

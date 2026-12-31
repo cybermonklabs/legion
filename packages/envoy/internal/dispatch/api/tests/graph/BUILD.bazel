@@ -61,6 +61,7 @@ go_test(
         "references_real_size_test.go",
         "references_reasoning_kinds_test.go",
         "references_settings_test.go",
+        "references_summary_test.go",
         "references_test.go",
         "responds_to_test.go",
         "tree_order_test.go",

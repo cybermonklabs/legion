@@ -34,6 +34,12 @@ func issuesTourSteps() []TourStep {
 			return request
 		}
 	}
+	onIssueCitingADocument := func(t *testing.T, tour *RouteTour) TourRequest {
+		issue, project := tour.Issue(t), tour.Project(t)
+		cited := CreateProjectDocument(t, tour.Handler, project, "Tour cited notes.md", "# Cited\n\nWhat the issue cites.\n")
+		apitest.CreateReferenceAPIComment(t, tour.Handler, issue.Key, "dispatch://"+project+"/artifact/"+cited.Slug)
+		return TourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+	}
 	withChecks := func(query url.Values) func(*testing.T, *RouteTour) TourRequest {
 		return func(t *testing.T, tour *RouteTour) TourRequest {
 			issue := tour.Issue(t)
@@ -339,13 +345,11 @@ func issuesTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/references", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				issue, project := tour.Issue(t), tour.Project(t)
-				cited := CreateProjectDocument(t, tour.Handler, project, "Tour cited notes.md", "# Cited\n\nWhat the issue cites.\n")
-				apitest.CreateReferenceAPIComment(t, tour.Handler, issue.Key, "dispatch://"+project+"/artifact/"+cited.Slug)
-				return TourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
-			},
-			Missing: issueMissing,
+			Setup: onIssueCitingADocument, Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/reference-summary", Status: http.StatusOK,
+			Setup: onIssueCitingADocument, Missing: issueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/checks", Status: http.StatusOK,

@@ -672,6 +672,14 @@ func scopedReadInventory() []scopedRead {
 				return "/api/v2/issues/" + f.target + "/references?relation=linked_from&limit=200"
 			},
 			texts: []scopedTextAt{{path: "items[].node"}}, expect: mentioning, etag: true},
+		{route: "/api/v2/issues/{key}/references", form: "mentions in", kinds: every(),
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/issues/" + f.target + "/references?relation=mentions_in&limit=200"
+			},
+			texts: []scopedTextAt{{path: "items[].node"}}, expect: mentioning, etag: true},
+		{route: "/api/v2/issues/{key}/reference-summary", kinds: every(),
+			target: func(f *scopedReadFixture) string { return "/api/v2/issues/" + f.target + "/reference-summary" },
+			texts:  []scopedTextAt{{path: "linked_from.mentions.items[].node"}}, expect: mentioning, etag: true},
 
 		{route: "/api/v1/people/{login}/nodes", kinds: comment, target: fixed("/api/v1/people/alice/nodes"),
 			texts: []scopedTextAt{{path: "rows[]"}}, expect: scopedNames("cS", "cD2", "cD3")},
@@ -774,6 +782,7 @@ var scopedTextParts = slices.Concat(
 		{Schema: "ReferenceLink", Path: "linked_from[]", Holders: []string{"linked_from[].node"}},
 		{Schema: "ReferenceLink", Path: "items[].row", Holders: []string{"items[].row.node"}},
 		{Schema: "ReferenceRowV2", Path: "items[]", Holders: []string{"items[].node"}},
+		{Schema: "ReferenceSummaryRowV2", Path: "linked_from.mentions.items[]", Holders: []string{"linked_from.mentions.items[].node"}},
 	},
 )
 

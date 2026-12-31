@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues/{key}/reference-summary` answers an issue's links, both ways, without every
+  mention: each node that a link of a kind other than `mentions` joins to the issue whole, and of
+  the mentions the count and the 50 with the newest link. `relation=mentions_out` and
+  `relation=mentions_in` on `GET /api/v2/issues/{key}/references` page through the mentions, newest
+  first. Both decide which nodes the caller may read before they load any, and load only the rows
+  they answer, so an issue with thousands of mentions costs less than its whole list.
+time: 2026-12-31T10:00:00Z
+custom:
+    Issue: reference-summary
