@@ -495,7 +495,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	}
 	step := ownerStepOfRow(row)
 	finishing := r.finishing
-	if finished != nil && finished.news != nil {
+	if finished != nil && finished.news != nil && !record.NamesKept(row) {
 		finishing = func(ctx context.Context, _ record.OutboxRow, write func(context.Context, pgx.Tx) error) error {
 			return store.TransactScoped(ctx, r.pool, "finish an outbox row that tells of the design", treelock.Exclusive(), write)
 		}
