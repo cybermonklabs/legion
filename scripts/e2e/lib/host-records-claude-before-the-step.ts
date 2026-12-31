@@ -8,7 +8,6 @@ import {
   Refusal,
   record,
   sideBySide,
-  until,
 } from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
 import { addSecondPlugin } from "./host-records-second-plugin";
@@ -54,6 +53,8 @@ async function orRefuse(what: string, read: () => boolean): Promise<void> {
 
 interface Outcome {
   readonly stuck?: string;
+  /** The two cards of one turn's end came in two turns. */
+  readonly apart?: string;
   /** Whether the message stood as a card before the turn was let go. */
   readonly wasCardInTime: boolean;
 }
@@ -107,7 +108,7 @@ async function broughtAt(
       if (startedBy !== "a-typed-prompt" && !isRead(ahead)) return { stuck: `${name}: the message ahead of it`, wasCardInTime: false };
       throw new Refusal(`The turn did not stop at its place: ${name}`);
     }
-    await Bun.sleep(STEP_WAITS_MS);
+    if (place !== "its-start") await Bun.sleep(STEP_WAITS_MS);
     const asked = model.requests.length;
     for (const each of all) {
       if (from === "person") await relay.person(host.id, each, "steer");
@@ -116,37 +117,42 @@ async function broughtAt(
     }
     const areCards = (): boolean =>
       all.every((each) => told("line", ({ door, text }) => door === "note" && String(text).includes(each)));
-    const wasCardInTime = await soon(areCards, LINE_MS);
+    const wasCardInTime = from !== "person" && (await soon(areCards, LINE_MS));
     seen.wasCardInTime = wasCardInTime;
     await Bun.sleep(KEPT_MS);
-    if (ofTheAgent(asked).length > 0) throw new Refusal(`The hold ended by itself: ${name}`);
+    const endedByItself = ofTheAgent(asked).length > 0;
     const letGoAt = Date.now();
     letGo();
-    if (!isAnswer)
-      await orRefuse(`The second plugin did not let the turn go: ${name}`, () => told("let-turn-go"));
+    const wasLetGo = isAnswer || (await soon(() => told("let-turn-go"), REACHED_MS));
     const isCarried = await soon(() => all.every(isRead), COMES_MS);
     const later = ofTheAgent(asked);
-    if (!isAnswer && later[0] !== undefined && !reads(later[0], ahead))
-      throw new Refusal(`Another turn was kept than the one that the row started: ${name}`);
+    const wasAnotherTurn = !isAnswer && later[0] !== undefined && !reads(later[0], ahead);
     const carriers = all.map((what) => later.findIndex((each) => reads(each, what)));
     const carrying = Math.max(...carriers);
     Object.assign(seen, {
       isCarried,
+      endedByItself,
+      wasLetGo,
+      wasAnotherTurn,
       cameAfterMs: isCarried ? later[carrying]!.at - letGoAt : null,
       inRequest: isCarried ? carrying + 1 : null,
       requests: later.length,
       carriers,
       held: heldNotes(await host.stored("transcript")).filter((each) => each.includes(words)).length,
     });
-    if (isCarried && wasCardInTime && new Set(carriers).size > 1)
-      return { stuck: `${name}: the two cards did not come together`, wasCardInTime };
-    if (isCarried) return { wasCardInTime };
-    const prompt = tag(`${name}-prompt`);
-    await host.prompt(prompt);
-    await until("the turn of the next prompt", () => (isRead(prompt) ? true : undefined));
-    await Bun.sleep(TAKEN_MS);
-    seen.cameWithTheNextPrompt = all.map(isRead);
-    return { stuck: name, wasCardInTime };
+    if (!isCarried) {
+      const prompt = tag(`${name}-prompt`);
+      await host.prompt(prompt).catch(() => undefined);
+      await soon(() => isRead(prompt), REACHED_MS);
+      await Bun.sleep(TAKEN_MS);
+      seen.cameWithTheNextPrompt = all.map(isRead);
+      return { stuck: name, wasCardInTime };
+    }
+    if (endedByItself) throw new Refusal(`The hold ended by itself: ${name}`);
+    if (!wasLetGo) throw new Refusal(`The second plugin did not let the turn go: ${name}`);
+    if (wasAnotherTurn) throw new Refusal(`Another turn was kept than the one that the row started: ${name}`);
+    if (wasCardInTime && new Set(carriers).size > 1) return { apart: name, wasCardInTime };
+    return { wasCardInTime };
   } finally {
     letGo();
     model.release(busy);
@@ -168,8 +174,9 @@ async function beforeTheStep(scenarios: Scenarios, dir: string, loads: Loads): P
   const own = join(dir, `the-other-plugin-loads-${loads}`);
   const host: Host = scenarios.host(own, true);
   const stuck: string[] = [];
+  const apart: string[] = [];
   const refused: string[] = [];
-  const placesWithACard = new Set<string>();
+  const withoutACard: string[] = [];
   try {
     addSecondPlugin(host, model.url, loads);
     model.looksAtTurnEnds = LOOKS;
@@ -180,15 +187,17 @@ async function beforeTheStep(scenarios: Scenarios, dir: string, loads: Loads): P
       try {
         const outcome = await broughtAt(scenarios, host, own, each);
         if (outcome.stuck !== undefined) stuck.push(outcome.stuck);
-        if (outcome.wasCardInTime) placesWithACard.add(each.place);
+        if (outcome.apart !== undefined) apart.push(outcome.apart);
+        if (each.from === "person" || outcome.wasCardInTime) continue;
+        const what = `${each.place}-of-${each.startedBy}-from-${each.from}`;
+        if (each.place === "its-start" && loads === "first") withoutACard.push(what);
+        else refused.push(`The card did not stand in time: ${what}`);
       } catch (error) {
         refused.push(error instanceof Error ? error.message : String(error));
       }
-    for (const place of PLACES)
-      if (!placesWithACard.has(place)) refused.push(`No card stood while the turn was kept at ${place}`);
   } finally {
     model.looksAtTurnEnds = false;
-    record(join(own, "end.json"), { cases: CASES.length, stuck, refused });
+    record(join(own, "end.json"), { cases: CASES.length, stuck, apart, refused, withoutACard });
     await host.kill();
   }
   assert.deepEqual(
@@ -196,6 +205,8 @@ async function beforeTheStep(scenarios: Scenarios, dir: string, loads: Loads): P
     [],
     `A message that came before a turn's first answer waited ${COMES_MS} ms in an idle session, and nothing woke the agent`
   );
+  assert.deepEqual(apart, [], "Two cards that waited at one turn's end came in two turns");
+  if (LOOKS) refused.push("The look delays the turn's end, so this run gives no verdict");
   if (refused.length > 0) throw new Refusal(refused.join("; "));
 }
 

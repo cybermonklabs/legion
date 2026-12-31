@@ -161,12 +161,15 @@ async function killedAfterTheClaim(scenarios: PiScenarios, dir: string, cut: Ans
     const words = await session.post(to, `owed-to-the-${to}`);
     posts.push({ to, words, isOnItsWay: await session.isOnItsWay(words) });
   }
-  let killedAt = 0;
+  const shownBefore: number[] = [];
+  for (const { words } of posts) shownBefore.push((await scenarios.rows(host, words)).length);
+  const killedAt = Date.now();
+  let deadAt = 0;
   await scenarios.restart(host, async () => {
-    killedAt = Date.now();
+    deadAt = Date.now();
     gate.release();
   });
-  const from = scenarios.relay.deliveries.findIndex(({ at }) => Number(at) >= killedAt);
+  const from = scenarios.relay.deliveries.findIndex(({ at }) => Number(at) >= deadAt);
   const owed: Fate[] = [];
   for (const { to, words } of posts) owed.push(await session.fateOf(to, words, from < 0 ? scenarios.relay.deliveries.length : from));
   const seen: Json = {
@@ -175,22 +178,25 @@ async function killedAfterTheClaim(scenarios: PiScenarios, dir: string, cut: Ans
     isAtTheCut,
     isHolder,
     hasTopic,
+    shownBefore,
     onTheirWay: posts.map(({ to, isOnItsWay }) => ({ to, isOnItsWay })),
     owed,
     ...(await session.afterTheStart()),
-    claimsAfterTheKill: session.claims().filter(({ at, status }) => at >= killedAt && status === 200).length,
-    gaveUpBeforeTheKill: session.claims().some(({ abortedAt }) => abortedAt !== undefined && abortedAt < killedAt - 2_000),
+    claimsAfterTheKill: session.claims().filter(({ at, status }) => at >= deadAt && status === 200).length,
+    gaveUpBeforeTheKill: session.claims().some(({ abortedAt }) => abortedAt !== undefined && abortedAt < killedAt),
   };
   record(join(session.dir, "role-claim-cut.jsonl"), seen);
+  for (const fate of owed) judgeShownOnce(fate, seen);
   if (seen.gaveUpBeforeTheKill)
     throw new Refusal(`The session gave up its request before the kill: ${JSON.stringify(seen)}`);
+  assert(seen.isHeld, `The session does not hold the role again after the kill: ${JSON.stringify(seen)}`);
+  judgeShownOnce(seen.later, seen);
   if (!isAtTheCut || !isHolder)
     throw new Refusal(`The process did not die at its cut, with the role given: ${JSON.stringify(seen)}`);
-  session.refuseASecondCall(seen);
-  for (const fate of owed) judgeShownOnce(fate, seen);
-  assert(seen.isHeld, `The session does not hold the role again after the kill: ${JSON.stringify(seen)}`);
   assert(seen.claimsAfterTheKill > 0, `The next start did not ask for the role again: ${JSON.stringify(seen)}`);
-  judgeShownOnce(seen.later, seen);
+  if (shownBefore.some((rows) => rows > 0))
+    throw new Refusal(`A post showed before the kill, so the next start is not tested: ${JSON.stringify(seen)}`);
+  session.refuseASecondCall(seen);
   if (cut !== "the-answer" && !hasTopic)
     throw new Refusal(`The listener had not the role's topic at the kill, so its start time is not tested: ${JSON.stringify(seen)}`);
 }
@@ -231,12 +237,13 @@ async function killedBeforeTheClaim(
     holdsTheOlder: (await scenarios.holder(older)) === host.id,
   };
   record(join(session.dir, "role-claim-cut.jsonl"), seen);
-  if (!isAsked || heldAtTheKill !== undefined || seen.isAbandoned !== true)
-    throw new Refusal(`The kill did not come before the listener had the claim: ${JSON.stringify(seen)}`);
-  session.refuseASecondCall(seen);
+  if (!isAsked) throw new Refusal(`The session sent no request: ${JSON.stringify(seen)}`);
   assert(seen.isHeld, `After a kill during its request, the session did not ask for the role again: ${JSON.stringify(seen)}`);
   judgeShownOnce(seen.later, seen);
   assert.equal(seen.holdsTheOlder, false, "The session holds the role that it left, too");
+  if (heldAtTheKill !== undefined)
+    throw new Refusal(`The kill did not come before the listener had the claim: ${JSON.stringify(seen)}`);
+  session.refuseASecondCall(seen);
 }
 
 export async function piRoleClaimCut(scenarios: PiScenarios, dir: string): Promise<void> {

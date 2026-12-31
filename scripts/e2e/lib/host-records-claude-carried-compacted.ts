@@ -60,18 +60,20 @@ async function carried(
     await orRefuse("The turn did not make its calls after the card", () => model.ran(calls.at(-1)!) === 1);
     if (isCompacted)
       await orRefuse("Claude Code did not compact in the turn", () => all().some(isSummary));
-    await orRefuse("The turn did not end", () => told("turn-complete").length > 0);
-    const endedAt = Number(told("turn-complete")[0]!.when);
+    const ends = (): Json[] => told("turn-complete").filter(({ agentId }) => agentId === undefined);
+    await orRefuse("The turn did not end", () => ends().length > 0);
+    const endedAt = Number(ends()[0]!.when);
     await Bun.sleep(IDLE_MS);
     const later = ofTheAgent().filter(({ at }) => at > endedAt);
     const summedUpAt = Math.max(0, ...all().filter(isSummary).map(({ at }) => at));
     const next = ofTheAgent().find(({ at }) => at > summedUpAt && at <= endedAt);
     const isKept = isCompacted && next !== undefined && names(next);
-    if (part === "a-compaction-far-below" && (next === undefined || isKept))
-      throw new Refusal(`The compaction did not drop the card: ${next === undefined ? "no request followed it" : "the next request has it"}`);
     return {
       part,
-      reason: told("turn-complete")[0]!.reason,
+      reason: ends()[0]!.reason,
+      ends: ends().length,
+      lines: told("line").filter(({ text }) => String(text).includes(words)).map(({ door }) => door),
+      isCompacted: isCompacted && next !== undefined,
       requests: ofTheAgent().map((each) => ({ hasTheCard: names(each), sinceTheEndMs: each.at - endedAt })),
       summaries: all().filter(isSummary).length,
       turnsLater: later.length,
@@ -122,5 +124,15 @@ export async function claudeCarriedThenCompacted(
     parts.every(({ turnsLater }) => turnsLater === 0),
     `A card that a request had carried started a turn after the turn's end: ${JSON.stringify(parts)}`
   );
+  assert(
+    parts.every(({ lines }) => lines.length === 1),
+    `A card that a request had carried was written again: ${JSON.stringify(parts)}`
+  );
+  for (const { part, reason, ends, isCompacted, isKept } of parts) {
+    if (ends !== 1 || reason !== "answer") refused.push(`${part}: ${ends} turns ended, the first by ${reason}`);
+    if (part !== "no-compaction" && !isCompacted) refused.push(`${part}: no request followed the summary in the turn`);
+    if (part === "a-compaction-far-below" && isKept) refused.push(`${part}: the compaction kept the card`);
+  }
+  if (LOOKS) refused.push("The look delays the turn's end, so this run gives no verdict");
   if (refused.length > 0) throw new Refusal(refused.join("; "));
 }
