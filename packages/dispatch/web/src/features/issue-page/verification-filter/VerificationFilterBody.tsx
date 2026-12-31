@@ -1,4 +1,4 @@
-import { Button, PaletteScope } from "@legion/design/ui";
+import { Button, Chip, CONTROL_WRAP, PaletteScope } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -11,7 +11,7 @@ import {
 } from "react";
 
 import type { Actor, CheckBlock } from "../../../api/types";
-import { Chip } from "../../../components/Chip";
+import { CONTROL } from "../../../components/control-names";
 import { shortCommit } from "../../../lib/commits";
 import {
   pageFailedText,
@@ -675,28 +675,29 @@ function Chips({
   total: number;
 }): ReactNode {
   return (
-    <div className="my-[14px] flex min-w-0 flex-wrap gap-1.5" data-verification-chips="">
-      {VERIFICATION_CHIP_ORDER.map((state) => {
-        const selected = state === onlyState;
-        const name = state ?? "all";
-        return (
-          <Chip
-            hooks={{ "data-verification-chip": name }}
-            key={name}
-            onClick={() => onPress(selected ? undefined : state)}
-            pageShape="pill"
-            selected={selected}
-          >
-            <span {...pageChrome}>
-              {state === undefined ? VERIFICATION_WORDS.all : VERIFICATION_WORDS.states[state]}
-            </span>{" "}
-            <span className="text-xs font-medium" {...authorText}>
-              {state === undefined ? total : counts[state]}
-            </span>
-          </Chip>
-        );
-      })}
-    </div>
+    <PaletteScope name="page">
+      <div className={`${CONTROL_WRAP} my-3 min-w-0`} data-verification-chips="">
+        {VERIFICATION_CHIP_ORDER.map((state) => {
+          const selected = state === onlyState;
+          const name = state ?? "all";
+          return (
+            <Chip
+              {...pageChrome}
+              data-control={CONTROL.chip}
+              data-verification-chip={name}
+              key={name}
+              label={
+                state === undefined ? VERIFICATION_WORDS.all : VERIFICATION_WORDS.states[state]
+              }
+              onClick={() => onPress(selected ? undefined : state)}
+              selected={selected}
+              size="page"
+              value={<span {...authorText}>{state === undefined ? total : counts[state]}</span>}
+            />
+          );
+        })}
+      </div>
+    </PaletteScope>
   );
 }
 

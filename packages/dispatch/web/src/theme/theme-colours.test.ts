@@ -430,9 +430,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › errorCodeBlockText": ["text=slate-900/rose-300"],
   "classes.ts › focusBorder": ["focus:border=sky-600/sky-400"],
   "classes.ts › focusRing": ["focus:ring=sky-600/sky-400"],
-  "classes.ts › forcedColorsPressedOutline": [
-    "forced-colors:aria-pressed:outline=CanvasText/CanvasText",
-  ],
   "classes.ts › hasFocusVisibleRing": ["has-focus-visible:ring=sky-600/sky-400"],
   "classes.ts › highlightRing": ["ring=sky-400/sky-400"],
   "classes.ts › hoverToDangerText": ["hover:text=rose-700/rose-400"],
