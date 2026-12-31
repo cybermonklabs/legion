@@ -147,23 +147,24 @@ type startupState struct {
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
-	intakes          *intakeJoin
-	waitFill         func()
-	waitCounts       func()
-	waitPush         func()
-	waitKeepWarm     func()
-	waitCancel       func()
-	waitMergeReads   func()
-	waitMergeBot     func()
-	upkeepStopped    <-chan struct{}
-	embeddingStopped <-chan struct{}
-	stopGitHubRate   func()
-	exitAfterIntakes func()
-	announcer        *startup.Announcer
-	background       api.Background
-	routesHandler    http.Handler
-	serving          chan struct{}
-	exitDeadline     time.Time
+	intakes            *intakeJoin
+	waitFill           func()
+	waitCounts         func()
+	waitPush           func()
+	waitKeepWarm       func()
+	waitCancel         func()
+	waitMergeReads     func()
+	waitMergeBot       func()
+	upkeepStopped      <-chan struct{}
+	testerWaitsStopped <-chan struct{}
+	embeddingStopped   <-chan struct{}
+	stopGitHubRate     func()
+	exitAfterIntakes   func()
+	announcer          *startup.Announcer
+	background         api.Background
+	routesHandler      http.Handler
+	serving            chan struct{}
+	exitDeadline       time.Time
 }
 
 type startupWakes struct {
