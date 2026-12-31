@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -226,7 +227,7 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 
 	for _, repo := range []string{"legion/arch", "other/repo"} {
 		again := apitest.DispatchRequest(t, handler, http.MethodDelete, apitest.SourcePath("CORE", repo), nil, "alice")
-		if again.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBody](t, again).Code != "SOURCE_NOT_FOUND" {
+		if again.Code != http.StatusNotFound || apitest.DecodeBody[apirefusal.ErrorBody](t, again).Code != "SOURCE_NOT_FOUND" {
 			t.Fatalf("delete %s, not a source: status=%d body=%s", repo, again.Code, again.Body.String())
 		}
 	}

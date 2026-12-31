@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -203,7 +204,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		} {
 			before := apitest.ReadDocument(t, handler, refused.artifactID)
 			response := apitest.CorrectTitle(t, handler, refused.artifactID, refused.name)
-			refusal := apitest.DecodeBody[core.ErrorBody](t, response)
+			refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, response)
 			if response.Code != refused.status || refusal.Code != refused.code || refusal.Error != refused.sentence {
 				t.Fatalf("the correction to %s: status=%d body=%s, want %d %s %q",
 					refused.what, response.Code, response.Body.String(), refused.status, refused.code, refused.sentence)
@@ -241,7 +242,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 		session := apitest.SessionActor()["id"].(string)
 
 		unnamed := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "Nobody's title"})
-		if refusal := apitest.DecodeBody[core.ErrorBody](t, unnamed); unnamed.Code != http.StatusBadRequest || refusal.Code != "ACTOR_KIND" {
+		if refusal := apitest.DecodeBody[apirefusal.ErrorBody](t, unnamed); unnamed.Code != http.StatusBadRequest || refusal.Code != "ACTOR_KIND" {
 			t.Fatalf("the shared token's correction naming no writer: status=%d body=%s, want 400 ACTOR_KIND", unnamed.Code, unnamed.Body.String())
 		}
 		if stored := apitest.ReadDocument(t, handler, document.ID); stored.Name != "Launch notes" {
@@ -308,7 +309,7 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 				accepted++
 			case http.StatusConflict:
 				refused++
-				if code := apitest.DecodeBody[core.ErrorBody](t, response).Code; code != "ARTIFACT_NAME_TAKEN" {
+				if code := apitest.DecodeBody[apirefusal.ErrorBody](t, response).Code; code != "ARTIFACT_NAME_TAKEN" {
 					t.Fatalf("the refused correction answered %q, want ARTIFACT_NAME_TAKEN", code)
 				}
 			default:
