@@ -152,7 +152,7 @@ impl Threads {
         let (threads, begin, tid) = (self.clone(), begin.clone(), Arc::new(AtomicI32::new(0)));
         let own = tid.clone();
         let thread = std::thread::Builder::new().spawn(move || {
-            own.store(unsafe { gettid() }, SeqCst);
+            own.store(guard::own_tid(), SeqCst);
             if let Some(shared) = begin.wait() {
                 SERVES.set(Some((threads.clone(), begin.clone())));
                 shared.serve(&threads);

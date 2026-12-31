@@ -182,7 +182,7 @@ impl Guard {
         if self.running.get().is_none() {
             let ((orders, ordered), (say, said), shared) = (channel(), channel(), self.shared.clone());
             let serves = move || {
-                let _ = say.send(unsafe { gettid() });
+                let _ = say.send(own_tid());
                 Tracer { shared, leaving: HashSet::new(), awaited: Vec::new(), asked: HashMap::new() }.serve(&ordered);
             };
             let thread = std::thread::Builder::new().spawn(serves).ok()?;
@@ -402,7 +402,7 @@ fn can_wait(path: &[u8]) -> bool {
 
 /// Whether this thread is traced by the one that asks.
 fn is_own(tid: i32) -> bool {
-    is_traced_by(tid, unsafe { gettid() })
+    is_traced_by(tid, own_tid())
 }
 
 fn is_traced_by(tid: i32, by: i32) -> bool {
@@ -543,4 +543,9 @@ pub mod tests {
         waits.join().unwrap().ok();
         assert_eq!(gave, Ok(None), "the thread is gone, and nobody can say what the kernel gave for its call");
     }
+}
+
+/// The calling thread, by the number of the call: the C library of the build service has no function for it.
+pub fn own_tid() -> pid_t {
+    unsafe { syscall(SYS_gettid) as pid_t }
 }
