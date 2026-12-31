@@ -24,8 +24,6 @@ import {
   type AskTodayDecision,
   type AskTodaySeed,
   awaitDecisions,
-  type MainHolds,
-  mainHolds,
   READER,
   seedAskToday,
   writeDecision,
@@ -70,15 +68,10 @@ const inventoryFile = process.env.ASK_INVENTORY_FILE;
 const recording = process.env.ASK_INVENTORY === "record";
 const inventoryMode = recording || inventoryFile !== undefined;
 
-let holds: MainHolds | undefined;
 test.use({ signedIn: READER });
-test.beforeAll(async () => {
-  holds = await mainHolds();
-});
 
 async function seed(): Promise<AskTodaySeed> {
-  if (holds === undefined) throw new Error("The server probe did not run");
-  return seedAskToday(holds);
+  return seedAskToday();
 }
 
 function button(scope: Locator, name: string): Locator {
@@ -744,7 +737,6 @@ test("in today's comments margin an agent's decision keeps each word of its head
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
-  if (holds === undefined) throw new Error("The server probe did not run");
   const heading = "Keep the internationalization troubleshooting section in the runbook";
   const why = "Chosen so a reader finds each fix where they look for it.";
   await createProject({ key: "WHOLE", name: "Whole words" });
@@ -757,11 +749,10 @@ test("in today's comments margin an agent's decision keeps each word of its head
   await writeDecision(
     issue.key,
     { spec: issue.primary_artifact_id ?? "" },
-    holds,
     { heading, id: "d-whole", shaped, words: `${why} Shapes ${shaped}.` },
     WHOLE_WORDS_AGENT
   );
-  await awaitDecisions(issue.key, holds, "the seeded decision with its tie", (decisions) =>
+  await awaitDecisions(issue.key, "the seeded decision with its tie", (decisions) =>
     decisions.some((decision) => decision.id === "d-whole")
   );
   await wide(page);
@@ -1418,7 +1409,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
         citedByPersonAnswer(sent, path)
       );
     }
-    if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
+    if (issuePage.has(path)) return true;
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
     if (specSurface && path === askRead(data.decisions.person)) return true;

@@ -490,7 +490,6 @@ func (s *server) refusePositionalPlan(r *http.Request, issue, project string, ac
 	return core.Errorf(apicode.PlanInput, "a positional plan cannot replace the selected task workflow of %s", issue)
 }
 
-// planSelection is one plan write that syncSelectedPlan checks after PutPlan stored it.
 type planSelection struct {
 	issue, project string
 	actor          *model.Actor
@@ -503,12 +502,6 @@ type planSelection struct {
 	pullReads      taskPullReads
 }
 
-// syncSelectedPlan runs under the issue owner lock. It checks the plan that would
-// actually be selected, so a positional write cannot hide task custody or receipts.
-// For a selected task plan it then guards the removed tasks, binds the planned pull
-// requests, syncs the task slots, appends the eligibility events, ends the approvals
-// the change ends and owes check states for a changed graph. It answers the selected
-// plan, or nil when the write selected none, and the eligibility events it appended.
 func (s *server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelection, eligibility []model.Event) (*workflowstore.Plan, []model.Event, error) {
 	ctx := r.Context()
 	if !write.taskForm && !write.previous.TaskForm() {
@@ -624,8 +617,6 @@ func samePlanTaskStructure(left, right []workflowstore.PlanTask) bool {
 	})
 }
 
-// heldAttestForms answers tasks with each empty attestation list in the form its held task has.
-// Storage omits an empty attestation list, so both forms name no targets.
 func heldAttestForms(held, tasks []workflowstore.PlanTask) []workflowstore.PlanTask {
 	if len(held) != len(tasks) {
 		return tasks
@@ -699,7 +690,7 @@ func (s *server) readPlanTaskBlocks(ctx context.Context, q core.Queryer, issue s
 	if err != nil {
 		return "", "", nil, err
 	}
-	markdown, blocks, err := docs.VersionBlocks(*stored)
+	markdown, blocks, err := docs.VersionBlocks(id.String(), *stored)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -768,7 +759,6 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 	if held.ProductionCheckRole != "" {
 		productionRole = &held.ProductionCheckRole
 	}
-	// A queued launch still needs to confirm against the original slot revision.
 	written, set, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
 		ID: held.ID, Issue: issue, Project: &project, Source: &held.Source, Generation: &held.Generation,
 		Document: document, Tasks: tasks, Group: held.Group,

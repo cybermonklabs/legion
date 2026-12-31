@@ -121,16 +121,9 @@ type Deps struct {
 	PushEndpointOrigins []string
 	PushCanonicalOrigin string   `json:"-" dispatch:"private"`
 	PushFormerOrigins   []string `json:"-" dispatch:"private"`
-	// ReferenceReadGate wraps each single read a read of several records runs
-	// (GET /api/v2/reference-reads, referenceReadsMux), outside that read's mount and layers: the
-	// gate the router holds every /api/v1 path to before its mux runs (routes: gateAPIV1Member,
-	// beside endAPIV1), so a member is refused as its single read sent alone is - once /api/v1 has
-	// ended, 410 API_V1_ENDED. The router sets it as it registers the API; nil, as a test that
-	// mounts the API with no router leaves it, wraps nothing.
-	ReferenceReadGate func(http.Handler) http.Handler
-	Routes            []Route
-	Reads             func(name string) Read
-	BoundHandlers     map[HandlerKey]http.HandlerFunc
+	Routes              []Route
+	Reads               func(name string) Read
+	BoundHandlers       map[HandlerKey]http.HandlerFunc
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
@@ -164,15 +157,19 @@ type Deps struct {
 	// registered before the hub runs. Nil is a server that hears none.
 	Notices *pglisten.Hub
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
-	// (whileCallerResolves), each closing at the first check that refuses the caller, and how long
-	// after its caller last resolved a write's body asks again as more of it comes (lateBodyAsk),
-	// the write refused where the caller no longer resolves. The check
-	// reads the identity cache (IdentityCache) and a broker token's kept answer
+	// (whileCallerResolves). Each closes at the first check that refuses the caller.
+	//
+	// It is also how old a write's last credential resolution may be when more of its body comes
+	// (lateBodyAsk), before its first storing write takes a connection after a GitHub read or
+	// archive check, or, on a broker token, before that write commits (withWriteCredentialCheck). A
+	// credential that no longer resolves refuses the write.
+	//
+	// The check reads the identity cache (IdentityCache) and a broker token's kept answer
 	// (ciphertoken.Verifier.LiveKeptUntil), so a check inside an entry's life costs no statement
-	// and no introspection, but for the read of its session's move (session_moves) that a late
-	// body on a person's pod's token makes each time (callerResolvesAgain). How soon a revoked credential's sockets close at
-	// defaultCredentialCheck is said there for a broker token, and at defaultSocketCheckBound for a
-	// sign-in and a personal token.
+	// and no introspection. A late body on a person's pod's token still reads its session's move
+	// (session_moves) each time (callerResolvesAgain). How soon a revoked credential's sockets
+	// close is said at defaultCredentialCheck for a broker token, and at defaultSocketCheckBound
+	// for a sign-in and a personal token.
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
@@ -222,9 +219,10 @@ type Deps struct {
 	// neither Clock nor LiveSocketClock, so a test that holds a socket's reads or moves the
 	// server's clock still has its sockets pinged on the wall clock.
 	LiveSocketPingClock clock.Clock
-	// SocketAccessClock is what the check of what open sockets may see runs on. Nil is
-	// clock.Real(), as a deployment leaves it; only a test sets another. It is not Clock, so a test
-	// that moves the server's clock from one timer to the next meets none of this check's.
+	// SocketAccessClock is what the check of what open sockets may see runs on, and the limit of
+	// an agent view's question whether its reader may see the agent. Nil is clock.Real(), as a
+	// deployment leaves it; only a test sets another. It is not Clock, so a test that moves the
+	// server's clock from one timer to the next meets none of the check's and cuts no question.
 	SocketAccessClock clock.Clock
 	// GoingStreamPollClock is what an open going stream's poll runs on: the wait of goingStreamPoll
 	// between two reads of the record for the frames its run stored since the last
@@ -432,7 +430,7 @@ type Queryer interface {
 // nothing else from it. It is without the request's auth timer too (withoutAuthTime), so its access
 // reads add nothing to that request's time.
 func DetachedFrom(ctx context.Context) context.Context {
-	return WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx)))
+	return store.WithBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))), nil)
 }
 
 // goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
@@ -639,6 +637,7 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	defer func() {
 		if err == nil {
 			HoldCaller(r.Context(), actor, human)
+			s.CredentialResolved(r)
 		}
 	}()
 	timed := AuthTimeOf(r.Context())
@@ -684,7 +683,7 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	return signedInPerson(login), true, nil
 }
 
-// credentialKind is the credential a request presents, as presentedCredential names it.
+// credentialKind is the credential a request presents, as PresentedCredential names it.
 type credentialKind int
 
 const (
@@ -706,7 +705,7 @@ const (
 	credentialPersonalToken
 )
 
-// presentedCredential names the credential r presents to a server of deps, with the bearer token it
+// PresentedCredential names the credential r presents to a server of deps, with the bearer token it
 // carries where optionalActor reads one, in the order optionalActor resolves them, on r's timer. It
 // is the one place that order is written: optionalActor resolves a request by it, the read-only gate
 // resolves a personal token before the route does by it (resolvePersonalToken), and a refusal of a
@@ -1260,7 +1259,7 @@ func CutText(cut time.Time) string {
 // resolvePersonalToken is r with its personal token resolved through optionalActor and carried on
 // its context (resolvedCallerKey), its refusal included, where nothing has decided r's caller yet,
 // the server has a store, and r presents a personal token as optionalActor reads it
-// (presentedCredential); any other r is answered as it is. optionalActor answers a later call with what
+// (PresentedCredential); any other r is answered as it is. optionalActor answers a later call with what
 // this carried, so the token is looked up once a request, as a DPoP proof is presented once. A
 // server with no store holds no personal token, so it resolves none here, and a row that takes no
 // credential answers as it did before the gate rather than reach for a store it lacks.
