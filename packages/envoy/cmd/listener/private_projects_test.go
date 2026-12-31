@@ -98,10 +98,10 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	switch {
 	case options.relay != nil:
 		rig = newEdgeRigServingOn(t, nil, options.relay, configure)
-	case options.url == "":
-		rig = newEdgeRigServing(t, nil, configure)
-	default:
+	case options.url != "":
 		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
+	default:
+		rig = newEdgeRigServing(t, nil, configure)
 	}
 	conn = rig.harness.client.Connection
 	if options.operatorMade {
@@ -115,7 +115,7 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 			t.Fatalf("connect with %s=1: %v", bus.StreamsOperatorMadeEnvVar, err)
 		}
 		t.Cleanup(client.Close)
-		conn, private.operatorMade = client.Connection, client.StreamsOperatorMade()
+		conn = client.Connection
 	}
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
@@ -258,9 +258,9 @@ func (p *privateRig) claimAs(t *testing.T, token, session, role string) *httptes
 
 func requirePrivateProjectsUnknown(t *testing.T, answer *httptest.ResponseRecorder, what string) {
 	t.Helper()
-	requireStatus(t, answer, http.StatusServiceUnavailable, what)
-	if !strings.Contains(answer.Body.String(), privateProjectsUnknown) || answer.Header().Get("Retry-After") != "1" {
-		t.Errorf("%s answered %s (Retry-After %q), want private_projects_unknown, Retry-After 1", what, answer.Body.String(), answer.Header().Get("Retry-After"))
+	requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, wantUnknownReason, what)
+	if retry := answer.Header().Get("Retry-After"); retry != "1" {
+		t.Errorf("%s: Retry-After = %q, want 1", what, retry)
 	}
 }
 
@@ -520,7 +520,7 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 	}{
 		{"before the first read", privateRigOptions{unread: true}, func() {}},
 		{"past the stale bound", privateRigOptions{now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }}, func() {
-			offset.Store(int64(privateProjectsStale + time.Minute))
+			offset.Store(int64(documentedStaleBound + time.Minute))
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -545,7 +545,7 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 				"the agents of an issue of PRIV":       rig.call(t, http.MethodGet, token, "/v1/legion/agents?issue=PRIV-7", ""),
 				"the agents of a role of PRIV":         rig.call(t, http.MethodGet, token, "/v1/legion/agents/roles/"+privRole, ""),
 			} {
-				requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, privateProjectsUnknown, name)
+				requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, wantUnknownReason, name)
 				if answer.Header().Get("Retry-After") != "1" {
 					t.Errorf("%s: Retry-After %q, want 1", name, answer.Header().Get("Retry-After"))
 				}
@@ -571,6 +571,177 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 			}
 			requireStatus(t, rig.subscribe(t, token, privIntruder, issueWild), http.StatusOK, "a wildcard registration while the list is unknown")
 			requireStatus(t, rig.callDispatch(t, http.MethodGet, "/v1/sessions", ""), http.StatusOK, "Dispatch's list while the private-project list is unknown")
+		})
+	}
+}
+
+// TestARegistrationRenewsItsOwnProjectsClaimsWhileItCannotReadThePrivateProjects: a heartbeat past
+// the stale bound renews a claim of the token's own project and of no project, and a list the
+// listener cannot read frees no claim.
+func TestARegistrationRenewsItsOwnProjectsClaimsWhileItCannotReadThePrivateProjects(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		role  string
+		blind bool
+	}{
+		{"PRIV's role while the list reads PRIV public (control)", privRole, false},
+		{"INFRA's own role past the stale bound", "legion-infra-infra-3-architect", true},
+		{"a role of no project past the stale bound", "lead-reviewer", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var offset atomic.Int64
+			rig := newPrivateRigWith(t, privateRigOptions{now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }})
+			token := rig.namedToken(privIntruder, "INFRA")
+			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the INFRA session's registration")
+			requireStatus(t, rig.claimAs(t, token, privIntruder, row.role), http.StatusOK, "the INFRA session's claim while its project is public")
+			lane := contracts.RoleTopicPrefix + row.role
+			requireLane := func(want bool) {
+				t.Helper()
+				stored, _, err := rig.deps.registry.FromLeader(t.Context(), privIntruder)
+				if err != nil {
+					t.Fatalf("control: read the stored topics for %s: %v", privIntruder, err)
+				}
+				if present := slices.Contains(stored.Topics, lane); present != want {
+					t.Fatalf("control: stored topics %v contain the role lane %q: %t, want %t", stored.Topics, lane, present, want)
+				}
+			}
+			requireLane(true)
+			requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/interests/unsubscribe",
+				fmt.Sprintf(`{"session_id":%q,"topics":[]}`, privIntruder)), http.StatusOK, "the INFRA session's deregistration")
+			requireLane(false)
+			if holder := rig.holder(t, row.role); holder != privIntruder {
+				t.Fatalf("control: the deregistration left the claim of %s naming %q, want %s still holding it", row.role, holder, privIntruder)
+			}
+			if row.blind {
+				offset.Store(int64(documentedStaleBound + time.Minute))
+				if projects, ok := rig.private.current(); ok {
+					t.Fatalf("control: past the stale bound the copy still holds a list it may act on: %v", projects)
+				}
+			}
+			before, err := rig.deps.registry.RoleClaim(t.Context(), row.role)
+			if err != nil {
+				t.Fatalf("read the claim of %s: %v", row.role, err)
+			}
+			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the INFRA session's heartbeat")
+			after, err := rig.deps.registry.RoleClaim(t.Context(), row.role)
+			if err != nil {
+				t.Fatalf("read the claim of %s after the heartbeat: %v", row.role, err)
+			}
+			if after.HolderSessionID != privIntruder {
+				t.Errorf("the heartbeat left the claim of %s naming %q, want %s: a list the listener cannot read frees no claim", row.role, after.HolderSessionID, privIntruder)
+			}
+			if after.Revision == before.Revision {
+				t.Errorf("the heartbeat left the claim of %s at revision %d, want it renewed", row.role, before.Revision)
+			}
+		})
+	}
+}
+
+// TestASecondProcessOfASessionCannotTakeARoleItsFirstProcessHoldsThroughAPrivateListOutage: an
+// INFRA token's session holds a role of PUB, a project the token does not name, in its first
+// process, which keeps sending heartbeats through an outage of the private-project list that
+// outlasts the live window. Once the list reads again, the session's second process cannot take the
+// role, whether the heartbeats state the role's holder epoch or not, and whether the session's
+// interest row still holds the role's lane topic or not. The row judges who holds the role and
+// nothing of how the listener keeps it. Its control sends no heartbeat in the outage, and there the
+// second process takes the role, so the refusals come from the heartbeats.
+func TestASecondProcessOfASessionCannotTakeARoleItsFirstProcessHoldsThroughAPrivateListOutage(t *testing.T) {
+	t.Parallel()
+	const role = "legion-pub-pub-4-architect"
+	for _, row := range []struct {
+		name      string
+		heartbeat bool
+		states    bool
+		// laneLeft is whether the session's interest row still holds the role's lane topic in the
+		// outage, as the claim left it; without it the session deregistered its topics first.
+		laneLeft bool
+	}{
+		{"its heartbeats state no holder epoch, its row holding no lane of the role", true, false, false},
+		{"its heartbeats state no holder epoch, its row holding the role's lane", true, false, true},
+		{"its heartbeats state the role's holder epoch, its row holding the role's lane", true, true, true},
+		{"it sends no heartbeat in the outage (control)", false, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var offset atomic.Int64
+			rig := newPrivateRigWith(t, privateRigOptions{now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }})
+			token := rig.namedToken(privIntruder, "INFRA")
+			register := func(epochs map[string]uint64) *httptest.ResponseRecorder {
+				t.Helper()
+				var body map[string]any
+				if err := json.Unmarshal([]byte(consumerRegistration(privIntruder, "epoch-1")), &body); err != nil {
+					t.Fatal(err)
+				}
+				body["client_instance_id"] = holdingProcess
+				if epochs != nil {
+					body["holder_epochs"] = epochs
+				}
+				encoded, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", string(encoded))
+			}
+			claim := func(process string) *httptest.ResponseRecorder {
+				t.Helper()
+				return rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"client_instance_id":%q}`, privIntruder, role, process))
+			}
+			requireStatus(t, register(nil), http.StatusOK, "the first process's registration")
+			requireStatus(t, claim(holdingProcess), http.StatusOK, "the first process's claim while PUB reads public")
+			held, err := rig.deps.registry.RoleClaim(t.Context(), role)
+			if err != nil || held.HolderSessionID != privIntruder || held.ClientInstanceID != holdingProcess {
+				t.Fatalf("UNKNOWN: the claim of %s is %+v (%v), not the first process's, so the row tests nothing", role, held, err)
+			}
+			if !row.laneLeft {
+				requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/interests/unsubscribe",
+					fmt.Sprintf(`{"session_id":%q,"topics":[]}`, privIntruder)), http.StatusOK, "the session's deregistration")
+			}
+			stored, _, err := rig.deps.registry.FromLeader(t.Context(), privIntruder)
+			if err != nil {
+				t.Fatalf("UNKNOWN: read the session's stored topics: %v", err)
+			}
+			if lane := slices.ContainsFunc(stored.Topics, func(topic string) bool {
+				return strings.HasPrefix(topic, contracts.RoleTopicPrefix) && strings.HasSuffix(topic, role)
+			}); lane != row.laneLeft {
+				t.Fatalf("UNKNOWN: the session's stored topics %v hold a lane of %s: %t, want %t", stored.Topics, role, lane, row.laneLeft)
+			}
+			offset.Store(int64(documentedStaleBound + time.Minute))
+			if projects, ok := rig.private.current(); ok {
+				t.Fatalf("UNKNOWN: past the stale bound the copy still holds a list it may act on, %v, so there is no outage", projects)
+			}
+			// The outage outlasts the live window: the claim's last renewal is older than it, as it
+			// is when nothing renews the claim for that long.
+			ageRoleClaim(t, rig.deps, role, 2*roleClaimLiveWindow(rig.deps))
+			if row.heartbeat {
+				var epochs map[string]uint64
+				if row.states {
+					epochs = map[string]uint64{role: max(held.HolderEpoch(), 1)}
+				}
+				answer := register(epochs)
+				t.Logf("the first process's heartbeat in the outage answered %d %s", answer.Code, strings.TrimSpace(answer.Body.String()))
+			}
+			offset.Store(0)
+			rig.read(t)
+
+			answer := claim(secondProcess)
+
+			after, err := rig.deps.registry.RoleClaim(t.Context(), role)
+			if err != nil {
+				t.Fatalf("read the claim of %s: %v", role, err)
+			}
+			wantProcess := secondProcess
+			if row.heartbeat {
+				wantProcess = holdingProcess
+			}
+			if after.HolderSessionID != privIntruder || after.ClientInstanceID != wantProcess {
+				t.Errorf("once the list read again, the second process's claim answered %d %s and the claim names %q's process %q; want %q's process %q",
+					answer.Code, strings.TrimSpace(answer.Body.String()), after.HolderSessionID, after.ClientInstanceID, privIntruder, wantProcess)
+			}
+			if !row.heartbeat {
+				requireStatus(t, answer, http.StatusOK, "the second process's claim without a heartbeat from the first process")
+			}
 		})
 	}
 }
@@ -837,8 +1008,8 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 		return private.current()
 	}
 	writer := connect(writerSeed)
-	if projects, ok := read(writer, false); !ok || len(projects) != 0 {
-		t.Errorf("a bucket no program created reads as private projects %v (a list: %t), want none private", projects, ok)
+	if projects, ok := read(writer, false); ok {
+		t.Errorf("a missing bucket gives a list it may act on, %v, want none", projects)
 	}
 	js, err := writer.JetStream()
 	if err != nil {
@@ -851,8 +1022,8 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	if _, err := bucket.Put("PRIV", []byte("private")); err != nil {
 		t.Fatal(err)
 	}
-	if projects, ok := read(writer, false); !ok || len(projects) != 0 {
-		t.Errorf("an unfinished bucket reads as private projects %v (a list: %t), want none private", projects, ok)
+	if projects, ok := read(writer, false); ok {
+		t.Errorf("a bucket with no completion marker gives a list it may act on, %v, want none", projects)
 	}
 	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
 		t.Fatal(err)
@@ -874,6 +1045,20 @@ func TestWhatTheCopyReadsFromEachBucketAHubCanHold(t *testing.T) {
 	}
 }
 
+// wantUnknownReason is the wire reason of the 503 a listener answers while it holds no list of
+// private projects it may act on, as clients and the docs read it. The tests spell it here rather
+// than read privateProjectsUnknown, so a change of the production constant fails them.
+const wantUnknownReason = "private_projects_unknown"
+
+// documentedStaleBound is how long a listener keeps serving its last synced listing after a read
+// fails, as ARCHITECTURE.md states it, and documentedUnknownLine the WARN line it logs while it
+// holds no list. The tests spell them here rather than read privateProjectsStale and
+// privateProjectsUnknownLine, so a change of either production constant fails them.
+const (
+	documentedStaleBound  = 30 * time.Second
+	documentedUnknownLine = "listener holds no list of private projects it may act on"
+)
+
 func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
 	t.Parallel()
 	const stream = "KV_" + bus.PrivateProjectsBucket
@@ -888,9 +1073,9 @@ func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
 		}
 		return js
 	}
-	put := func(js natsgo.JetStreamContext, key string) *natsgo.StreamInfo {
+	put := func(js natsgo.JetStreamContext, key, value string) *natsgo.StreamInfo {
 		t.Helper()
-		if _, err := js.Publish("$KV."+bus.PrivateProjectsBucket+"."+key, []byte("1 committed")); err != nil {
+		if _, err := js.Publish("$KV."+bus.PrivateProjectsBucket+"."+key, []byte(value)); err != nil {
 			t.Fatalf("put %s: %v", key, err)
 		}
 		info, err := js.StreamInfo(stream)
@@ -920,12 +1105,12 @@ func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
 		}
 	}
 
-	put(js, "AA")
-	kept := put(js, bus.PrivateProjectsSyncedKey)
-	listed := put(js, "BB")
+	put(js, "AA", "1 committed")
+	kept := put(js, bus.PrivateProjectsSyncedKey, "2026-12-21T00:00:00Z")
+	listed := put(js, "BB", "1 committed")
 	requireRead("AA", "BB")
 	server.CutStream(t, stream, func(int64) int64 { return int64(kept.State.Bytes) })
-	again := put(admin(), "CC")
+	again := put(admin(), "CC", "1 committed")
 	if !again.Created.Equal(listed.Created) || again.State.FirstSeq != listed.State.FirstSeq ||
 		again.State.LastSeq != listed.State.LastSeq || again.State.Msgs != listed.State.Msgs {
 		t.Fatalf("control: the stream of %v holds %+v, want that of %v with the counters of %+v", again.Created, again.State, listed.Created, listed.State)
@@ -935,13 +1120,15 @@ func TestTheListenerListsAgainAfterARewindWithEqualCounters(t *testing.T) {
 
 func TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute(t *testing.T) {
 	t.Parallel()
+	const missingBucket = "KV_envoy_private_projects is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: " +
+		"the topology Job makes it from its table, and a change to the Job's pod template runs the Job again (nats: bucket not found)"
 	for _, row := range []struct {
 		name     string
 		unsynced bool
 		cause    string
 	}{
-		{"a missing bucket", false, bus.MissingStore("KV_"+bus.PrivateProjectsBucket, true, false, nil).Error()},
-		{"a bucket with no completion marker", true, "completion marker"},
+		{"a missing bucket", false, missingBucket},
+		{"a bucket with no completion marker", true, `the bucket holds no "synced" completion marker`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -958,8 +1145,8 @@ func TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute(t *testing.T
 			for lines := 0; now.Sub(start) <= 2*time.Minute; now = now.Add(privateProjectsRefresh) {
 				rig.private.refresh(t.Context())
 				got := 0
-				for line := range strings.Lines(logs.String()) {
-					if strings.Contains(line, privateProjectsUnknownLine) && strings.Contains(line, row.cause) {
+				for _, line := range logtest.JSONLines(t, logs.String()) {
+					if line["level"] == "WARN" && line["msg"] == documentedUnknownLine && line["error"] == row.cause {
 						got++
 					}
 				}
@@ -975,17 +1162,14 @@ func TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute(t *testing.T
 	}
 }
 
-func TestThePrivateProjectsReaderTakesTheOperatorMadeSetting(t *testing.T) {
+func TestThePrivateProjectsReaderHoldsNoListOverAMissingBucketWhateverTheOperatorMadeSetting(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	for _, tc := range []struct {
-		setting string
-		acts    bool
-	}{{"", true}, {"1", false}} {
-		t.Run(fmt.Sprintf("%s=%q", bus.StreamsOperatorMadeEnvVar, tc.setting), func(t *testing.T) {
+	for _, setting := range []string{"", "1"} {
+		t.Run(fmt.Sprintf("%s=%q", bus.StreamsOperatorMadeEnvVar, setting), func(t *testing.T) {
 			lookup := func(key string) (string, bool) {
 				if key == bus.StreamsOperatorMadeEnvVar {
-					return tc.setting, true
+					return setting, true
 				}
 				return "", false
 			}
@@ -996,8 +1180,8 @@ func TestThePrivateProjectsReaderTakesTheOperatorMadeSetting(t *testing.T) {
 			t.Cleanup(client.Close)
 			private := privateProjectsFor(config.Service{}, client, logging.New("test"), lookup)
 			private.refresh(t.Context())
-			if projects, acts := private.current(); acts != tc.acts || len(projects) != 0 {
-				t.Errorf("over a hub with no %s the reader holds %v (a list it may act on: %t), want none and %t", bus.PrivateProjectsBucket, projects, acts, tc.acts)
+			if projects, acts := private.current(); acts || len(projects) != 0 {
+				t.Errorf("over a hub with no %s the reader holds %v (a list it may act on: %t), want no list", bus.PrivateProjectsBucket, projects, acts)
 			}
 		})
 	}
@@ -1011,8 +1195,8 @@ func TestAColdListenerOnAnOperatorMadeHubKnowsNoListBeforeTheFirstSyncedListing(
 	requireUnknown := func(role, over string) {
 		t.Helper()
 		rig.private.refresh(t.Context())
-		if absent, unknown := rig.private.absent(), rig.private.unknown(); absent != 0 || unknown != 1 {
-			t.Errorf("%s: envoy_private_projects_absent reads %d and envoy_private_projects_unknown %d, want 0 and 1", over, absent, unknown)
+		if unknown := rig.private.unknown(); unknown != 1 {
+			t.Errorf("%s: envoy_private_projects_unknown reads %d, want 1", over, unknown)
 		}
 		requirePrivateProjectsUnknown(t, rig.claimAs(t, token, claimant, role), "the INFRA token's claim of a PUB role over "+over)
 	}
@@ -1023,61 +1207,51 @@ func TestAColdListenerOnAnOperatorMadeHubKnowsNoListBeforeTheFirstSyncedListing(
 	requireStatus(t, rig.callDispatch(t, http.MethodGet, "/v1/sessions", ""), http.StatusOK, "Dispatch's list of sessions")
 	bucket := createUnsyncedBucket(t, rig.harness.client.JS())
 	requireUnknown("legion-pub-pub-2-architect", "a bucket with no completion marker")
-	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("synced")); err != nil {
+	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
 		t.Fatal(err)
 	}
 	rig.read(t)
 	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-3-architect"), http.StatusOK, "the INFRA token's claim of a PUB role once the bucket is finished")
 }
 
-func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
+func TestAColdListenerHoldsUnnamedProjectsUnknownUntilASyncedListing(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRigWith(t, privateRigOptions{noBucket: true})
-	logs := &logtest.Buffer{}
-	rig.private.logger = logging.NewWithWriter("test", logs)
-	requireGauges := func(what string, absent, unknown int64) {
-		t.Helper()
-		if got := rig.private.absent(); got != absent {
-			t.Errorf("%s: envoy_private_projects_absent reads %d, want %d", what, got, absent)
-		}
-		if got := rig.private.unknown(); got != unknown {
-			t.Errorf("%s: envoy_private_projects_unknown reads %d, want %d", what, got, unknown)
-		}
-	}
-	rig.private.refresh(t.Context())
-	rig.private.refresh(t.Context())
-	if projects, ok := rig.private.current(); !ok || len(projects) != 0 {
-		t.Fatalf("the copy over an absent bucket holds %v (a list it may act on: %t), want no project private", projects, ok)
-	}
-	requireGauges("an absent bucket", 1, 0)
-	if got := strings.Count(logs.String(), privateProjectsAbsentLine); got != 1 {
-		t.Errorf("two reads of an absent bucket logged %q %d times, want once:\n%s", privateProjectsAbsentLine, got, logs.String())
-	}
 	const claimant, service = "ses_cold_claimant", "ses_cold_service"
 	token := rig.namedToken(claimant, "INFRA")
 	requireStatus(t, rig.subscribe(t, token, claimant), http.StatusOK, "the claimant's registration")
-	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-1-architect"), http.StatusOK, "the INFRA token's claim of a PUB role over an absent bucket")
 	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(service, "epoch-1")), http.StatusOK, "the service's registration")
+	requireUnknown := func(t *testing.T, answer *httptest.ResponseRecorder, what string) {
+		t.Helper()
+		requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, wantUnknownReason, what)
+		if retry := answer.Header().Get("Retry-After"); retry != "1" {
+			t.Errorf("%s: Retry-After = %q, want 1", what, retry)
+		}
+	}
+	checkColdClaim := func(t *testing.T) {
+		requireStatus(t, rig.claimAs(t, token, claimant, "legion-infra-infra-1-architect"), http.StatusOK, "control: the INFRA token's claim of its own role")
+		// The shared bearer has no broker token of its own, so it names no private project, and
+		// with no list it cannot tell PUB from a private project; Dispatch's verified principal
+		// keeps access.
+		claim := fmt.Sprintf(`{"session_id":%q,"role":%q}`, service, "legion-pub-pub-3-architect")
+		requireUnknown(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", claim), "the shared bearer's claim of a PUB role")
+		requireStatus(t, rig.callDispatch(t, http.MethodPost, "/v1/roles/set", claim), http.StatusOK, "control: Dispatch's claim of a PUB role")
+		requireUnknown(t, rig.claimAs(t, token, claimant, privRole), "the INFRA token's claim of a PRIV role")
+	}
+	rig.private.refresh(t.Context())
+	t.Run("missing bucket", checkColdClaim)
 	if _, err := rig.harness.client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.PrivateProjectsBucket, Storage: natsgo.MemoryStorage}); err != nil {
 		t.Fatalf("create %s: %v", bus.PrivateProjectsBucket, err)
 	}
 	rig.private.refresh(t.Context())
-	if projects, ok := rig.private.current(); !ok || len(projects) != 0 {
-		t.Errorf("the copy over an unsynced bucket holds %v (a list it may act on: %t), want no project private", projects, ok)
-	}
-	requireGauges("a bucket with no completion marker", 1, 0)
-	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-2-architect"), http.StatusOK, "the INFRA token's claim of a PUB role over an unfinished bucket")
-	requireStatus(t, rig.claimAs(t, token, claimant, "legion-infra-infra-1-architect"), http.StatusOK, "control: the INFRA token's claim of INFRA's role")
-	requireStatus(t, rig.callShared(t, http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q}`, service, "legion-pub-pub-3-architect")), http.StatusOK, "control: the shared bearer's claim of a PUB role")
+	t.Run("unsynced bucket", checkColdClaim)
 	if err := rig.harness.client.JS().DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
 		t.Fatalf("delete %s: %v", bus.PrivateProjectsBucket, err)
 	}
 	rig.private.refresh(t.Context())
-	requireGauges("a bucket deleted before a synced listing", 1, 0)
-	requireStatus(t, rig.claimAs(t, token, claimant, "legion-pub-pub-4-architect"), http.StatusOK, "the INFRA token's claim over a bucket deleted before a synced listing")
+	t.Run("bucket deleted before the first sync", checkColdClaim)
 	createSyncedBucket(t, rig.harness.client.JS())
 	rig.read(t)
-	requireGauges("a finished bucket", 0, 0)
 	if projects, _ := rig.private.current(); len(projects) != 0 {
 		t.Errorf("the copy reads private projects %v, want none: the completion marker is no project", projects)
 	}
@@ -1090,9 +1264,8 @@ func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 		t.Fatal(err)
 	}
 	rig.private.refresh(t.Context())
-	requireGauges("an unsynced bucket after a synced listing", 0, 1)
-	requirePrivateProjectsUnknown(t, rig.claimAs(t, token, claimant, "legion-pub-pub-6-architect"), "a claim after the completion marker disappears")
-	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("synced")); err != nil {
+	requireUnknown(t, rig.claimAs(t, token, claimant, "legion-pub-pub-6-architect"), "a claim after the completion marker disappears")
+	if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
 		t.Fatal(err)
 	}
 	rig.read(t)
@@ -1100,8 +1273,7 @@ func TestAColdListenerActsAsBeforeUntilTheFirstSyncedListing(t *testing.T) {
 		t.Fatal(err)
 	}
 	rig.private.refresh(t.Context())
-	requireGauges("a missing bucket after a synced listing", 0, 1)
-	requirePrivateProjectsUnknown(t, rig.claimAs(t, token, claimant, "legion-pub-pub-7-architect"), "a claim after the synced bucket disappears")
+	requireUnknown(t, rig.claimAs(t, token, claimant, "legion-pub-pub-7-architect"), "a claim after the synced bucket disappears")
 }
 
 func TestAPurgedCompletionMarkerMakesThePrivateProjectsUnknown(t *testing.T) {
@@ -1136,7 +1308,7 @@ func TestAPurgedCompletionMarkerMakesThePrivateProjectsUnknown(t *testing.T) {
 	}
 	answer := rig.claimAs(t, intruder, privIntruder, privRole)
 	requireStatus(t, answer, http.StatusServiceUnavailable, "a claim after the marker is purged")
-	if !strings.Contains(answer.Body.String(), privateProjectsUnknown) {
+	if !strings.Contains(answer.Body.String(), wantUnknownReason) {
 		t.Errorf("claim after purge answered %s, want private_projects_unknown", answer.Body.String())
 	}
 }
@@ -1211,7 +1383,7 @@ func TestAPrivateHoldRechecksTheListBeforeEachDecision(t *testing.T) {
 	if refused, err := hold.topicRefused(privIntruder, privTopic); !refused || err != nil {
 		t.Errorf("a hold made before PRIV became private judged its topic as %v, %v", refused, err)
 	}
-	now = now.Add(privateProjectsStale + time.Nanosecond)
+	now = now.Add(documentedStaleBound + time.Nanosecond)
 	if refusal := hold.roleRefusal(privRole); refusal == nil || refusal.status != http.StatusServiceUnavailable {
 		t.Errorf("a hold outliving its list did not refuse with 503: %+v", refusal)
 	}
@@ -1225,6 +1397,55 @@ func TestAPrivateHoldRechecksTheListBeforeEachDecision(t *testing.T) {
 	if refusal := hold.roleRefusal(privRole); refusal != nil {
 		t.Errorf("a hold whose list recovered still refused a public project's role: %+v", refusal)
 	}
+}
+
+func TestAPrivateHoldsRoleRuleJudgesOnlyWhatTheListShows(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	private := newPrivateProjects(nil, logging.New("test"))
+	private.now = func() time.Time { return now }
+	private.recordRead([]string{"PRIV"}, "", now)
+	hold := &edgeTopicHold{private: &privateHold{allowed: []string{"INFRA"}, source: private}}
+	const pubRole, infraRole, noProjectRole = "legion-pub-pub-4-architect", "legion-infra-infra-3-architect", "lead-reviewer"
+	// answer is what the rule says of a role: held, or an error that it cannot judge the role.
+	type answer struct {
+		held    bool
+		unknown bool
+	}
+	check := func(when string, want map[string]answer) {
+		t.Helper()
+		for role, want := range want {
+			held, err := hold.roleRule()(store.RoleClaimKeyOf(role))
+			if err != nil && !errors.Is(err, errPrivateProjectsUnknown) {
+				t.Fatalf("the rule answered %v for %s, want nil or an unknown list", err, role)
+			}
+			got := answer{held: held && err == nil, unknown: err != nil}
+			if got != want {
+				t.Errorf("%s, the rule answers %s %+v, want %+v", when, role, got, want)
+			}
+		}
+	}
+	held, refused, unknown := answer{held: true}, answer{}, answer{unknown: true}
+	read := map[string]answer{
+		privRole:      refused,
+		pubRole:       held,
+		infraRole:     held,
+		noProjectRole: held,
+	}
+	check("with the list read", read)
+	// The list's last usable moment is just before its stale bound; the bound itself is left out,
+	// so the test holds whether the list ends at the bound or just after it.
+	now = now.Add(documentedStaleBound - time.Nanosecond)
+	check("just before the stale bound", read)
+	now = now.Add(2 * time.Nanosecond)
+	// Past the bound the rule cannot judge an unnamed project's role, so the release frees
+	// nothing (store.ReleaseRefusedRoleClaims).
+	check("past the stale bound", map[string]answer{
+		privRole:      unknown,
+		pubRole:       unknown,
+		infraRole:     held,
+		noProjectRole: held,
+	})
 }
 
 func TestARoleHeldByAPrivateProjectsSessionReadsAsUnclaimed(t *testing.T) {
@@ -1674,5 +1895,80 @@ func TestARunningCopyFollowsTheBucketItsLoopReads(t *testing.T) {
 	}
 	if code := readRole(secretRole); code != http.StatusForbidden {
 		t.Errorf("the read of SECRET's role once the bucket was made again with it answered %d, want 403", code)
+	}
+}
+
+var privateListLosses = []struct {
+	name    string
+	lose    func(*testing.T, *privateRig)
+	restore func(t *testing.T, js natsgo.JetStreamContext, private ...string)
+}{
+	{"the bucket is deleted", func(t *testing.T, rig *privateRig) {
+		t.Helper()
+		if err := rig.harness.client.JS().DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+			t.Fatalf("delete %s: %v", bus.PrivateProjectsBucket, err)
+		}
+	}, func(t *testing.T, js natsgo.JetStreamContext, private ...string) {
+		t.Helper()
+		bucket := createSyncedBucket(t, js)
+		for _, project := range private {
+			if _, err := bucket.Put(project, []byte("private")); err != nil {
+				t.Fatalf("make %s private: %v", project, err)
+			}
+		}
+	}},
+	{"its completion marker is deleted", func(t *testing.T, rig *privateRig) {
+		t.Helper()
+		if err := rig.bucket.Delete(bus.PrivateProjectsSyncedKey); err != nil {
+			t.Fatalf("delete %s's completion marker: %v", bus.PrivateProjectsBucket, err)
+		}
+	}, func(t *testing.T, js natsgo.JetStreamContext, private ...string) {
+		t.Helper()
+		bucket, err := js.KeyValue(bus.PrivateProjectsBucket)
+		if err != nil {
+			t.Fatalf("open %s: %v", bus.PrivateProjectsBucket, err)
+		}
+		for _, project := range private {
+			if _, err := bucket.Put(project, []byte("private")); err != nil {
+				t.Fatalf("make %s private: %v", project, err)
+			}
+		}
+		if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
+			t.Fatalf("put %s's completion marker: %v", bus.PrivateProjectsBucket, err)
+		}
+	}},
+}
+
+func TestAListenerThatStartsAfterThePrivateListIsLostKnowsNoList(t *testing.T) {
+	t.Parallel()
+	for _, row := range privateListLosses {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			seen := newPrivateRig(t)
+			const claimant, laterClaimant = "ses_list_lost_claimant", "ses_list_lost_later"
+			seenToken := seen.namedToken(claimant, "INFRA")
+			requireStatus(t, seen.subscribe(t, seenToken, claimant), http.StatusOK, "the claimant's registration")
+			requireStatus(t, seen.claimAs(t, seenToken, claimant, "legion-pub-pub-1-architect"), http.StatusOK, "control: the INFRA token's claim of a PUB role while the list reads")
+			row.lose(t, seen)
+			seen.private.refresh(t.Context())
+			requirePrivateProjectsUnknown(t, seen.claimAs(t, seenToken, claimant, "legion-pub-pub-2-architect"), "the listener that saw the list, once it is lost")
+
+			later := newPrivateRigWith(t, privateRigOptions{url: seen.url, noBucket: true})
+			later.private.refresh(t.Context())
+			if projects, ok := later.private.current(); ok {
+				t.Errorf("the listener that started after the list was lost acts on %v as the private projects, want no list", projects)
+			}
+			if got := later.private.unknown(); got != 1 {
+				t.Errorf("the listener that started after the list was lost reads envoy_private_projects_unknown %d, want 1", got)
+			}
+			laterToken := later.namedToken(laterClaimant, "INFRA")
+			requireStatus(t, later.subscribe(t, laterToken, laterClaimant), http.StatusOK, "the claimant's registration at the listener that started later")
+			requireStatus(t, later.claimAs(t, laterToken, laterClaimant, "legion-infra-infra-1-architect"), http.StatusOK, "control: the INFRA token's claim of INFRA's role")
+			requirePrivateProjectsUnknown(t, later.claimAs(t, laterToken, laterClaimant, "legion-pub-pub-3-architect"), "the listener that started after the list was lost")
+
+			row.restore(t, seen.harness.client.JS())
+			later.read(t)
+			requireStatus(t, later.claimAs(t, laterToken, laterClaimant, "legion-pub-pub-4-architect"), http.StatusOK, "the INFRA token's claim of a PUB role once the list is synced again")
+		})
 	}
 }

@@ -659,7 +659,7 @@ func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing
 		"$JS.API.DIRECT.GET."+bucket+".>", "$KV."+bus.LegionAgentBucket+".>",
 	), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
-	listener := startListenerProcess(t, promptListenerBinary(t), uri, "no-registry-grant")
+	listener := startListenerProcessFinished(t, promptListenerBinary(t), uri, "no-registry-grant")
 	listener.waitHealthy(t)
 	ctx := testwait.Context(t)
 

@@ -384,7 +384,7 @@ func TestAListenerProcessKeepsItsReportsThroughALongStopOfNATS(t *testing.T) {
 	url := testnats.URL(t)
 	reader := setupPublishTestClientOn(t, url)
 	hold := testnats.StartReplyHold(t, url)
-	listener := startListenerProcess(t, fastHealthHeldWindowsListenerBinary(t), hold.URL(), "reports-long-stop")
+	listener := startListenerProcessFinished(t, fastHealthHeldWindowsListenerBinary(t), hold.URL(), "reports-long-stop")
 	listener.waitHealthy(t)
 	output := func() string {
 		text := listener.Output.String()
@@ -1268,7 +1268,7 @@ func TestAListenerThatEndsItselfNamesTheReportsItKeeps(t *testing.T) {
 		t.Fatalf("create the selection bucket of a store that is not converted: %v", err)
 	}
 	hold := testnats.StartReplyHold(t, url)
-	listener := startListenerProcess(t, fastHealthHeldWindowsListenerBinary(t), hold.URL(), "reports-converted")
+	listener := startListenerProcessFinished(t, fastHealthHeldWindowsListenerBinary(t), hold.URL(), "reports-converted")
 	listener.waitHealthy(t)
 	role := legionclaim.RoleToken(wakeRowProject, "ACME-2", "reviewer")
 	held := hold.Hold(bus.LegionWakeTopic)
@@ -1316,7 +1316,7 @@ func TestAListenersStopNamesItsReportsBeforeItsStoppingRecord(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	hold := testnats.StartReplyHold(t, url)
-	listener := startListenerProcess(t, fastHealthHeldWindowsListenerBinary(t), hold.URL(), "reports-stopping-record")
+	listener := startListenerProcessFinished(t, fastHealthHeldWindowsListenerBinary(t), hold.URL(), "reports-stopping-record")
 	listener.waitHealthy(t)
 	role := legionclaim.RoleToken(wakeRowProject, "ACME-4", "reviewer")
 	held := hold.Hold(bus.LegionWakeTopic)

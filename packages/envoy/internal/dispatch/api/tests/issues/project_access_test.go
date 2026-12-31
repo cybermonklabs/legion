@@ -5,6 +5,7 @@ package issues_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -253,13 +254,186 @@ func TestACreateMakesNoRestrictedMemberAProjectsOwner(t *testing.T) {
 	}
 }
 
-// No release before E6b makes a project private: the route refuses the switch to the owner's and
-// an administrator's sign-in alike, at both versions, and leaves the project's visibility, access
-// record and event log as they were. A switch to public of a project already private (seeded at
-// the store) stands. E6b lifts the refusal, and its test of a successful switch comes with it.
-func TestTheSwitchToPrivateIsNotYetAvailable(t *testing.T) {
+// The owner's and an administrator's switch, at both versions, makes a project private and public
+// again: while it is private, a full member whom its list does not name is answered for it and for
+// its issue as for a key no project holds, and a person the list names reads both.
+func TestTheSwitchMakesAProjectPrivateAndPublicAgain(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET"}})
+	issue := f.Project(t, "SECRET")
+	const listed = "listed@example.com"
+	testserver.SeedMember(t, f.Database, f.Deps, listed, "full", "")
+	apitest.WantAccess(t, "the owner lists a person", f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access/persons/"+listed,
+		nil, apitest.AccessOwner), http.StatusOK, apicode.Code{})
+	reads := func(t *testing.T, login string, status int, project, of apicode.Code) {
+		t.Helper()
+		apitest.WantAccess(t, login+" reads the project", f.Send(t, http.MethodGet, "/api/v2/projects/SECRET/access", nil, login), status, project)
+		apitest.WantAccess(t, login+" reads its issue", f.Send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, login), status, of)
+	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		apitest.WantAccess(t, version+": a listed person makes SECRET private", f.Send(t, http.MethodPut, version+"/projects/SECRET/access",
+			map[string]any{"visibility": model.ProjectPrivate}, listed), http.StatusForbidden, apicode.ProjectOwnerRequired)
+		for _, login := range []string{apitest.AccessOwner, apitest.AccessAdmin} {
+			for _, visibility := range []string{model.ProjectPrivate, model.ProjectPublic} {
+				what := fmt.Sprintf("%s: %s makes SECRET %s", version, login, visibility)
+				answer := f.Send(t, http.MethodPut, version+"/projects/SECRET/access", map[string]any{"visibility": visibility}, login)
+				apitest.WantAccess(t, what, answer, http.StatusOK, apicode.Code{})
+				if record := apitest.DecodeBody[model.ProjectAccess](t, answer); record.Visibility != visibility || record.Owner != apitest.AccessOwner {
+					t.Errorf("%s answers %+v, want it %s and still its owner's", what, record, visibility)
+				}
+				reads(t, listed, http.StatusOK, apicode.Code{}, apicode.Code{})
+				if visibility == model.ProjectPrivate {
+					reads(t, apitest.AccessFull, http.StatusNotFound, apicode.ProjectNotFound, apicode.IssueNotFound)
+				} else {
+					reads(t, apitest.AccessFull, http.StatusOK, apicode.Code{}, apicode.Code{})
+				}
+			}
+		}
+	}
+	given := f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access",
+		map[string]any{"visibility": model.ProjectPrivate, "owner": apitest.AccessFull}, apitest.AccessOwner)
+	apitest.WantAccess(t, "a switch to private beside a new owner", given, http.StatusOK, apicode.Code{})
+	if record := apitest.DecodeBody[model.ProjectAccess](t, given); record.Visibility != model.ProjectPrivate || record.Owner != apitest.AccessFull {
+		t.Errorf("a switch to private beside a new owner answers %+v, want it private and owned by %s", record, apitest.AccessFull)
+	}
+}
+
+// Only a switch to private is answered after the wait for Envoy's list. Where the list does not hold
+// the project in time, the project is private all the same, a repeat under the same key gets the
+// same refusal and does not read as done, and the next switch asks again.
+func TestTheSwitchToPrivateAnswersOnceEnvoysListHoldsTheProject(t *testing.T) {
+	t.Parallel()
+	var f testserver.AccessFixture
+	var asked []string
+	behind := errors.New("no key")
+	f = testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET"},
+		AwaitPrivateListed: func(ctx context.Context, project string) (string, error) {
+			record, err := access.ReadProject(ctx, f.Database.Pool, project, access.VisibilityArgument(*model.ServerViewer))
+			asked = append(asked, project+" "+record.Visibility)
+			return record.Visibility, errors.Join(err, behind)
+		}})
+	f.Project(t, "SECRET")
+	switchTo := func(what, visibility, key string, status int, code apicode.Code, wantAsked ...string) {
+		t.Helper()
+		asked = nil
+		apitest.WantAccess(t, what, apitest.KeyedRequest(t, f.Handler, http.MethodPut, "/api/v2/projects/SECRET/access",
+			map[string]any{"visibility": visibility}, apitest.AccessOwner, key), status, code)
+		if !slices.Equal(asked, wantAsked) {
+			t.Errorf("%s asked for %q, want %q", what, asked, wantAsked)
+		}
+	}
+	const private, public = model.ProjectPrivate, model.ProjectPublic
+	switchTo("a switch the list does not hold", private, "first", http.StatusConflict, apicode.PrivateListBehind, "SECRET private")
+	switchTo("its repeat under the same key", private, "first", http.StatusConflict, apicode.PrivateListBehind)
+	apitest.WantAccess(t, "a full member reads the project", f.Send(t, http.MethodGet, "/api/v2/projects/SECRET/access", nil, apitest.AccessFull),
+		http.StatusNotFound, apicode.ProjectNotFound)
+	behind = nil
+	switchTo("the next switch", private, "second", http.StatusOK, apicode.Code{}, "SECRET private")
+	switchTo("the switch to public", public, "third", http.StatusOK, apicode.Code{})
+	switchTo("the switch before it, sent again", private, "second", http.StatusOK, apicode.Code{})
+	apitest.WantAccess(t, "a full member reads the project after the repeat", f.Send(t, http.MethodGet, "/api/v2/projects/SECRET/access", nil, apitest.AccessFull),
+		http.StatusOK, apicode.Code{})
+
+	given := map[string]any{"visibility": private, "owner": apitest.AccessFull}
+	behind = errors.New("no key")
+	apitest.WantAccess(t, "a switch beside a new owner that the list does not hold", f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access", given, apitest.AccessOwner),
+		http.StatusConflict, apicode.PrivateListBehind)
+	behind = nil
+	for _, login := range []string{apitest.AccessFull, apitest.AccessAdmin} {
+		answer := f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access", map[string]any{"visibility": private, "owner": apitest.AccessOwner}, login)
+		apitest.WantAccess(t, login+"'s switch beside a new owner", answer, http.StatusOK, apicode.Code{})
+		if record := apitest.DecodeBody[model.ProjectAccess](t, answer); record.Visibility != private || record.Owner != apitest.AccessOwner {
+			t.Errorf("%s's switch beside a new owner answers %+v, want it private and owned by %s", login, record, apitest.AccessOwner)
+		}
+		apitest.WantAccess(t, "the owner gives the project back", f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access",
+			map[string]any{"owner": apitest.AccessFull}, apitest.AccessOwner), http.StatusOK, apicode.Code{})
+	}
+}
+
+// What others change while a switch to private waits for Envoy's list decides its answer: the record
+// as it is after the wait where the caller may still read the project, with the visibility the wait
+// ended on, and the record as the switch left it for a caller who no longer may.
+func TestTheSwitchToPrivateAnswersWithTheRightsAndTheRecordAfterTheWait(t *testing.T) {
+	t.Parallel()
+	const private, public = model.ProjectPrivate, model.ProjectPublic
+	var f testserver.AccessFixture
+	var meanwhile func() (visibility string)
+	f = testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"SECRET"},
+		AwaitPrivateListed: func(context.Context, string) (string, error) { return meanwhile(), nil }})
+	f.Project(t, "SECRET")
+	administers := func(method, path string, body any) {
+		t.Helper()
+		apitest.WantAccess(t, method+" "+path+" by an administrator during the wait",
+			f.Send(t, method, "/api/v2/projects/SECRET/access"+path, body, apitest.AccessAdmin), http.StatusOK, apicode.Code{})
+	}
+	for _, test := range []struct {
+		what              string
+		meanwhile         func() string
+		visibility, owner string
+	}{
+		{"made public", func() string {
+			administers(http.MethodPut, "", map[string]any{"visibility": public})
+			return public
+		}, public, apitest.AccessOwner},
+		{"made public once the wait found it private", func() string {
+			administers(http.MethodPut, "", map[string]any{"visibility": public})
+			return private
+		}, private, apitest.AccessOwner},
+		{"given to somebody else, with its owner on the list", func() string {
+			administers(http.MethodPut, "/persons/"+apitest.AccessOwner, nil)
+			administers(http.MethodPut, "", map[string]any{"owner": apitest.AccessFull})
+			return private
+		}, private, apitest.AccessFull},
+		{"given to somebody else", func() string {
+			administers(http.MethodPut, "", map[string]any{"owner": apitest.AccessFull})
+			administers(http.MethodDelete, "/persons/"+apitest.AccessOwner, nil)
+			return private
+		}, private, apitest.AccessOwner},
+	} {
+		meanwhile = test.meanwhile
+		answer := f.Send(t, http.MethodPut, "/api/v2/projects/SECRET/access", map[string]any{"visibility": private}, apitest.AccessOwner)
+		apitest.WantAccess(t, "the switch of a project "+test.what, answer, http.StatusOK, apicode.Code{})
+		if record := apitest.DecodeBody[model.ProjectAccess](t, answer); record.Visibility != test.visibility || record.Owner != test.owner {
+			t.Errorf("the switch of a project %s answers %+v, want it %s and owned by %s", test.what, record, test.visibility, test.owner)
+		}
+		administers(http.MethodPut, "", map[string]any{"owner": apitest.AccessOwner})
+	}
+}
+
+// A write of the access list that a page sends again under its key changes nothing a second time,
+// so it undoes no newer change.
+func TestAnAccessListWriteSentAgainUndoesNoNewerOne(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	f.Project(t, "OPEN")
+	const person = "/api/v2/projects/OPEN/access/persons/" + apitest.AccessFull
+	send := func(method, key string) {
+		t.Helper()
+		apitest.WantAccess(t, method+" "+key, apitest.KeyedRequest(t, f.Handler, method, person, nil, apitest.AccessOwner, key), http.StatusOK, apicode.Code{})
+	}
+	listed := func(after string, want bool) {
+		t.Helper()
+		record := apitest.DecodeBody[model.ProjectAccess](t, f.Send(t, http.MethodGet, "/api/v2/projects/OPEN/access", nil, apitest.AccessOwner))
+		if slices.Contains(record.People, apitest.AccessFull) != want {
+			t.Errorf("after %s the list is %q, want the person on it: %v", after, record.People, want)
+		}
+	}
+	send(http.MethodPut, "add")
+	send(http.MethodDelete, "remove")
+	send(http.MethodPut, "add")
+	listed("the add sent again", false)
+	send(http.MethodPut, "add-later")
+	send(http.MethodDelete, "remove")
+	listed("the remove sent again", true)
+}
+
+// For a project that DISPATCH_PRIVATE_SWITCH does not name, the route refuses the switch to the
+// owner's and an administrator's sign-in alike, at both versions, and leaves the project's
+// visibility, access record and event log as they were. A switch to public of a project already
+// private (seeded at the store) stands.
+func TestTheSwitchToPrivateIsRefusedForAProjectTheSettingDoesNotName(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{PrivateSwitch: []string{"NAMED"}})
 	f.Project(t, "SECRET")
 	record := func(key string) model.ProjectAccess {
 		t.Helper()
@@ -390,7 +564,7 @@ func TestAPutOfPublicCancelsAPreparingSwitchOfAPublicProject(t *testing.T) {
 
 // A private project's list, which its owner writes, decides which full member reads it: one it
 // does not name reads none of it and is answered as for a key no project holds, and one it names
-// reads it until taken off. The project is made private at the store, as E6b's switch will.
+// reads it until taken off.
 func TestTheOwnersListDecidesWhoReadsAPrivateProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})

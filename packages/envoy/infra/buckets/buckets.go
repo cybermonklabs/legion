@@ -120,9 +120,20 @@ check nothing:
                        listener's user, which subscribes _INBOX.>)
   --bucket NAME        a copied bucket to act on, repeatable (default: every one, for create)
   --replicas N         the copies a bucket is created with, 1 to 5 (default ENVOY_NATS_REPLICAS, else 1)
+  --empty-private-projects
+                       create's alone, for a hub that no Dispatch serves (single-node compose):
+                       also make envoy_private_projects where it is absent, and write in it the
+                       completion marker alone, a finished list that names no private project. The
+                       marker lands only in a bucket that has never held a message. A bucket whose
+                       marker's value is a time holds a finished list, alone or with the project
+                       keys of a Dispatch beside the hub, and is left as it is (exit 0); one without
+                       such a marker, such as one with a project's key alone, is left as it is and
+                       refuses the run (exit 1)
 
-create sends a request its user's grant refuses again every 5s, for up to 180s from its start, since
-a grant just applied reaches a hub at its next reload; then the refusal fails the run.
+create sends a read or a create of a bucket's stream that its user's grant refuses again every 5s, for
+up to 180s from its start, since a grant just applied reaches a hub at its next reload; then the
+refusal fails the run. The completion marker that --empty-private-projects writes, and its read of a
+bucket that has held a message, are sent once.
 
 Until the auth service's cutover, create runs with a listener's credential instead:
   --break-glass        run create as a listener's NATS user (NATS_NKEY_SEED_FILE or
@@ -158,7 +169,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 	var f fence
 	var buckets stringList
 	var natsURL, operator, inboxPrefix string
-	var breakGlass bool
+	var breakGlass, emptyPrivate bool
 	replicas := 0
 	flags.Var((*stringList)(&f.kubeContexts), "kube-context", "a Kubernetes context to check")
 	flags.Var((*stringList)(&f.hosts), "host", "a machine to query through ssh")
@@ -172,6 +183,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 	flags.IntVar(&replicas, "replicas", 0, "the copies a bucket is created with")
 	flags.BoolVar(&breakGlass, "break-glass", false, "run create as a listener's NATS user")
 	flags.StringVar(&operator, "operator", "", "who runs a --break-glass create")
+	flags.BoolVar(&emptyPrivate, "empty-private-projects", false, "also make envoy_private_projects and finish an empty list in it, for a hub no Dispatch serves")
 	err := flags.Parse(args[1:])
 	if action == "check" {
 		stderrf(stderr, "%s", bestEffortWarning)
@@ -252,7 +264,11 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 		}
 	}
 	if action == "create" {
-		return createCommand(ctx, clk, stdout, stderr, natsURL, options, breakGlass, operator, buckets, replicas)
+		code := createCommand(ctx, clk, stdout, stderr, natsURL, options, breakGlass, operator, buckets, replicas)
+		if code != 0 || !emptyPrivate {
+			return code
+		}
+		return createEmptyPrivateProjects(ctx, clk, stdout, stderr, natsURL, options, replicas)
 	}
 	if len(f.kubeContexts) == 0 && len(f.hosts) == 0 && !f.thisMachine {
 		stderrf(stderr, "envoy-infra buckets: name every place a writer of the deployment runs: --kube-context for each cluster, --host for each machine and --this-machine for the one the command runs on; --first-deployment proves no writer absent and needs them too\n")
@@ -290,6 +306,11 @@ func refuse(stderr io.Writer, blockers []string) {
 func createUsage(flags *flag.FlagSet, action string, breakGlass bool, operator string, buckets int) string {
 	if !breakGlass && operator != "" {
 		return "--operator names who runs a --break-glass create; leave it off without --break-glass"
+	}
+	emptyPrivate := false
+	flags.Visit(func(set *flag.Flag) { emptyPrivate = emptyPrivate || set.Name == "empty-private-projects" })
+	if emptyPrivate && (action != "create" || breakGlass) {
+		return "--empty-private-projects is create's alone, without --break-glass: it writes a finished list in envoy_private_projects, for a hub that no Dispatch serves"
 	}
 	if breakGlass && action != "create" {
 		return "--break-glass is create's alone: it creates an absent bucket and does nothing else, so it does not prove that no writer runs (check)"
@@ -354,6 +375,15 @@ func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 		}
 	}
 	return createBuckets(ctx, clk, stdout, stderr, nc.Conn, nc.JS(), buckets, replicas, announce)
+}
+
+func createEmptyPrivateProjects(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, natsURL string, options []bus.ConnectOption, replicas int) int {
+	nc := connect(stderr, natsURL, append(options, bus.WithName(connectionName), bus.WithDialClock(clk), bus.WithPublishRefusalsUnlogged())...)
+	if nc == nil {
+		return 1
+	}
+	defer nc.Close()
+	return emptyPrivateProjects(ctx, clk, stdout, stderr, nc.Conn, nc.JS(), replicas)
 }
 
 func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, conn *nats.Conn, js nats.JetStreamContext, buckets []string, replicas int, announce func(bucket string)) int {

@@ -720,7 +720,7 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		{"the edge's rule", func(scope copyScope) frameVerdict { return edgeFrameVerdict(nil, projects, scope) }},
 		{"the rule for private projects", func(scope copyScope) frameVerdict {
 			return privateFrameVerdict(mailAccess{known: true, receives: []string{"INFRA"}},
-				func() ([]string, bool) { return projects, true }, func() bool { return true }, scope)
+				func() ([]string, bool) { return projects, true }, scope)
 		}},
 	} {
 		for _, row := range []struct {

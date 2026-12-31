@@ -340,7 +340,17 @@ type aloneRig struct {
 
 func startAloneRig(t *testing.T) *aloneRig {
 	t.Helper()
+	return startAloneRigOn(t, false)
+}
+
+// startAloneRigOn is startAloneRig whose server, with finished, holds a finished list of private
+// projects that names none before its listeners start (bustest.FinishPrivateProjects).
+func startAloneRigOn(t *testing.T, finished bool) *aloneRig {
+	t.Helper()
 	_, uri := testnats.Start(t)
+	if finished {
+		bustest.FinishPrivateProjects(t, uri)
+	}
 	binary := aloneListenerBinary(t)
 	rig := &aloneRig{processRig: processRig{uri: uri, acks: watchAcks(t, uri), consumers: observeConsumers(t, uri)}}
 	rig.a, rig.b = startAloneListener(t, binary, uri, "A", aloneMachineA), startAloneListener(t, binary, uri, "B", aloneMachineB)

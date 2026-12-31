@@ -302,11 +302,31 @@ start_process() {
   record_start "$!" || started_at[$!]=gone
 }
 
+# provision_fixture_buckets <fixturebuckets> <nats-url> [log] [flag...]: the buckets a listener copies, with
+# the flags after the log. A rig names the private-projects flag it needs, and gets none by default: one
+# whose Dispatch writes the private-projects list gives -private-projects, the empty bucket, which that
+# Dispatch fills; one that runs no Dispatch and needs a list gives -private-projects-synced, the bucket with
+# a finished list that names no private project. A listener that reads no finished list refuses each act
+# that needs it (503 private_projects_unknown). A fixturebuckets built from a release before one of those
+# flags has no such flag; the listener of that release reads a missing list as no private project, so the
+# flag is left out.
 provision_fixture_buckets() {
+  local help flag
+  local -a asked=("${@:4}") flags=()
+  # -h prints the flags and exits 1; take its text whatever its status, so pipefail cannot hide a flag.
+  help=$("$1" -h 2>&1) || true
+  for flag in "${asked[@]}"; do
+    case $flag in
+    -private-projects | -private-projects-synced)
+      [[ $help == *"$flag"[[:space:]]* ]] || continue
+      ;;
+    esac
+    flags+=("$flag")
+  done
   if [ -n "${3:-}" ]; then
-    "$1" -url "$2" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the buckets a listener copies; see $3"
+    "$1" -url "$2" "${flags[@]}" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the buckets a listener copies; see $3"
   else
-    "$1" -url "$2" >/dev/null || fail "fixturebuckets could not provision $2 with the buckets a listener copies"
+    "$1" -url "$2" "${flags[@]}" >/dev/null || fail "fixturebuckets could not provision $2 with the buckets a listener copies"
   fi
 }
 

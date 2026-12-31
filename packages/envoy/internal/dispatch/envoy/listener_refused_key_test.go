@@ -11,7 +11,7 @@ import (
 func TestTheSessionListKeepsASessionWhoseIDTheInterestBucketRefuses(t *testing.T) {
 	t.Parallel()
 	const invalidKey = "ses:bad"
-	server := listenerservertest.Start(t)
+	server := listenerservertest.Start(t, listenerservertest.WithFinishedPrivateProjects())
 	_, unreadableLegacy := listenerservertest.LegacySessionIDs()
 	for _, id := range []string{unreadableLegacy, invalidKey} {
 		server.StoreSession(t, id, "refused")
