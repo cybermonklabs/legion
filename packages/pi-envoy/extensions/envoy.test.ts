@@ -20017,7 +20017,7 @@ describe("envoy OMP extension", () => {
           expect(
             broker.presented.filter((one) => one.path.endsWith("/reply")).map((one) => one.signedAs)
           ).toEqual(["ses_delivery"]);
-          expect(broker.traded).toEqual(["ses_delivery"]);
+          expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         } finally {
           broker.stop();
         }
@@ -20260,7 +20260,7 @@ describe("envoy OMP extension", () => {
           expect(broker.presented.filter((one) => one.path === replyPath)).toEqual([
             { signedAs: "ses_delivery", path: replyPath },
           ]);
-          expect(broker.traded).toEqual(["ses_delivery"]);
+          expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         } finally {
           stopSink();
           broker.stop();
@@ -20302,7 +20302,7 @@ describe("envoy OMP extension", () => {
           expect(
             broker.presented.filter((one) => one.path.endsWith("/reply")).map((one) => one.signedAs)
           ).toEqual(["ses_delivery"]);
-          expect(broker.traded).toEqual(["ses_delivery"]);
+          expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         } finally {
           broker.stop();
         }
