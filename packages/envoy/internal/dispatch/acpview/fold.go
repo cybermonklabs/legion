@@ -723,7 +723,7 @@ func (f *fold) left(records []record) int {
 
 func (f *fold) forget(rows int) {
 	records := f.records()
-	oldest, size := f.left(records), 0
+	oldest, size := len(records), 0
 	for kept := 0; oldest > 0 && kept < 2*rows && size < 2*contracts.AgentStreamHistoryBytes; kept++ {
 		oldest--
 		size += records[oldest].size()
