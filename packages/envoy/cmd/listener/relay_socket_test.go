@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -665,8 +666,23 @@ func TestARelaySocketUpgradeIsRefusedAsTheWireSays(t *testing.T) {
 			t.Fatalf("a socket the listener's stop closed got %d %q, want %d %q", code, text, websocket.CloseServiceRestart, relaySocketReasonStopping)
 		}
 	}
-	if _, response, err := rig.dialAs(t, session, rig.upgradeHeader(t, session, token), relaySubprotocol); err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
+	_, response, err = rig.dialAs(t, session, rig.upgradeHeader(t, session, token), relaySubprotocol)
+	if err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("an upgrade after the listener's stop = %v (%s), want 503", err, describeUpgrade(response))
+	}
+	requireUpgradeCode(t, "an upgrade after the listener's stop", response, listenerwire.CodeListenerStopping)
+}
+
+// requireUpgradeCode reads the code of the answer to an upgrade the listener refused.
+func requireUpgradeCode(t *testing.T, what string, response *http.Response, code string) {
+	t.Helper()
+	var answer listenerwire.APIError
+	body, err := io.ReadAll(response.Body)
+	if err == nil {
+		err = json.Unmarshal(body, &answer)
+	}
+	if err != nil || answer.Code != code {
+		t.Fatalf("%s answered %s (%v), want code %q", what, body, err, code)
 	}
 }
 
@@ -1098,9 +1114,11 @@ func TestARelaySocketPastTheListenersCapIsRefused503(t *testing.T) {
 	const third = "ses_edge_cap_c"
 	token := "access-token-of-the-socket-past-the-cap"
 	rig.broker.Says(token, relaySocketAnswer(third, rig.caller.JKT(), time.Hour, relaySocketProject))
-	if _, response, err := rig.dialAs(t, third, rig.upgradeHeader(t, third, token), relaySubprotocol); err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
+	_, response, err := rig.dialAs(t, third, rig.upgradeHeader(t, third, token), relaySubprotocol)
+	if err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("a socket past the replica's cap of 2 = %v (%s), want 503", err, describeUpgrade(response))
 	}
+	requireUpgradeCode(t, "a socket past the replica's cap of 2", response, listenerwire.CodeRelaySocketsFull)
 	if err := first.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)); err != nil {
 		t.Fatalf("close the first socket: %v", err)
 	}

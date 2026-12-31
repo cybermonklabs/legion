@@ -1,0 +1,8 @@
+--- a/packages/envoy/cmd/listener/finished_body_limit.go
++++ b/packages/envoy/cmd/listener/finished_body_limit.go
+@@ -33,3 +33,4 @@
+ func finishedBodyTooLarge(item contracts.Envelope) error {
+-	size, tooLarge, err := copyrules.FinishedBody(item)
++	size, err := copyrules.EncodedBytes(item)
++	tooLarge := size > copyrules.MaxFinishedBody
+ 	if err != nil || !tooLarge {

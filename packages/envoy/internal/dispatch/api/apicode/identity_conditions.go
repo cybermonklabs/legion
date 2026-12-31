@@ -41,7 +41,7 @@ var (
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own
-	// ServiceAccount token, which it cannot read.
+	// ServiceAccount token, which it cannot read or which is at its expiry.
 	ServiceAccountTokenUnreadable = Condition{"service account token unreadable"}
 	// BrokerRefusalUndeclared is a credential route's call the secrets broker refused under a
 	// code, or at a status, that the call does not declare (brokerCall in the api package).
