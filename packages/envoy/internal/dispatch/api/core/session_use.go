@@ -29,7 +29,7 @@ const (
 type missedRecord struct{ what, reason string }
 
 func heldToOneProject(caller ciphertoken.Caller) bool {
-	return (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
+	return boundToItsList(caller.ProjectScope, caller.ResultsOnly) && len(caller.Projects) == 1
 }
 
 func lostEveryProject(caller ciphertoken.Caller) bool {
