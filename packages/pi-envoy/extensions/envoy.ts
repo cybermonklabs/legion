@@ -8218,7 +8218,7 @@ function installReconcile(
     if (heartbeatRegistered) return;
     let heartbeatOutageNotified = false;
     let stallNotified = false;
-    let heldInOutage: string | undefined;
+    let heldInOutage: boolean | undefined;
     let healing = false;
     let refreshing = false;
     const writeHeartbeatTitle = dispatchTitleWriter();
@@ -8298,12 +8298,12 @@ function installReconcile(
           (error: unknown) => {
             if (error instanceof InboundError) return settled(error.decided);
             if (taskWasAbandoned(error)) {
-              heldInOutage = registrationState.heldRole();
+              heldInOutage = true;
               noteStall(messageFor(error));
               return;
             }
             if (error instanceof RegistrationError) {
-              heldInOutage = registrationState.heldRole();
+              heldInOutage = true;
               registrationReachedNothing = error.cause instanceof EnvoyUnreachedError;
             }
             throw error instanceof RegistrationError ? error.cause : error;
@@ -8711,7 +8711,7 @@ function installReconcile(
 
   interface PassCause {
     readonly heartbeat?: boolean;
-    readonly heldInOutage?: string;
+    readonly heldInOutage?: boolean;
     readonly registeredSince?: number;
   }
 
@@ -9240,7 +9240,7 @@ function installReconcile(
     ) {
       handle.markRoleSettled(host);
       if (cause.heartbeat !== true) return { decided: true, role: desired };
-      const checked = await handle.reassertRole(desired, cause.heldInOutage === desired);
+      const checked = await handle.reassertRole(desired, cause.heldInOutage === true);
       const { regain } = checked;
       if (vars.shuttingDown) return { decided: false, role: desired };
       const regained = regain === undefined ? undefined : legionRoleClaimBridge().regained;
