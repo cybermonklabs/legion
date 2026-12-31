@@ -246,6 +246,10 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 
 func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, standing string) {
 	t.Helper()
+	r.tasks.report(issue.key, issue.role)()
+	idleRigEventually(t, "the daemon to settle the "+string(issue.role)+" task launch of "+issue.key+", whose report Dispatch holds", func() bool {
+		return r.api.claim(r.token(issue)).Pending == nil
+	})
 	at, status := phase.Done, "done"
 	var until *time.Time
 	if standing == "verifying" {
