@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -100,13 +101,15 @@ func TestAPausesEndOfAStartItCutShortEndsTheStartWhenTheResumeLandsMeanwhile(t *
 	const pause = int64(7)
 	ended := fmt.Errorf("pause %d: %w", pause, ErrPauseEnded)
 	for _, tc := range []struct {
-		name   string
-		answer error
-		lags   bool
+		name       string
+		answer     error
+		lags       bool
+		controller bool
 	}{
 		{name: "the resume cleared the pause's flag", answer: ended},
 		{name: "the pause's flag lags the resume", answer: ended, lags: true},
 		{name: "the resume cleared the pause's flag and the store cannot answer", answer: errors.New("planted: the store cannot be reached")},
+		{name: "control: the controller under an operator's pause is owed no launch", answer: ended, controller: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -124,7 +127,11 @@ func TestAPausesEndOfAStartItCutShortEndsTheStartWhenTheResumeLandsMeanwhile(t *
 					flag.set(0)
 				}
 			}}
-			h, f := pauseHarness(t, queuedClaim(), owed.deps, func(d *Deps) {
+			c := queuedClaim()
+			if tc.controller {
+				c = Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateQueued}
+			}
+			h, f := pauseHarness(t, c, owed.deps, func(d *Deps) {
 				d.PauseStands = func(ctx context.Context, p int64) error {
 					mu.Lock()
 					err := stands
@@ -141,7 +148,11 @@ func TestAPausesEndOfAStartItCutShortEndsTheStartWhenTheResumeLandsMeanwhile(t *
 			launched := make(chan error, 1)
 			go func() { launched <- h.m.Handle(h.ctx, RequestSpawn{Claim: h.token}) }()
 			testwait.Receive(t, "the launch reaching the runtime", start.entered)
-			flag.set(pause)
+			if tc.controller {
+				flag.setByOperator(pause)
+			} else {
+				flag.set(pause)
+			}
 			answered := make(chan error, 1)
 			go func() { answered <- h.m.Handle(h.ctx, pauseEnd(h.token, pause)) }()
 			launchErr := testwait.Receive(t, "the cut-short launch's answer", launched)
@@ -155,7 +166,7 @@ func TestAPausesEndOfAStartItCutShortEndsTheStartWhenTheResumeLandsMeanwhile(t *
 			if stored := h.store.load(h.token); stored.State != StateQueued {
 				t.Fatalf("the store holds the claim %s, want it queued", stored.State)
 			}
-			owed.want(t, pause, true)
+			owed.want(t, pause, !tc.controller)
 		})
 	}
 }
