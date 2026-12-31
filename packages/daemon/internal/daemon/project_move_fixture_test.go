@@ -94,6 +94,9 @@ func newProjectMove(t *testing.T) *projectMove {
 				}
 				return at
 			},
+			// The operator of a move stops the daemon as soon as the release finishes, since a
+			// daemon left running starts the project's work again in the cluster being left.
+			atFinish: func(ctx context.Context) { <-ctx.Done() },
 		},
 		orphanSweep: 250 * time.Millisecond,
 		configure: func(cfg *config.Config) {

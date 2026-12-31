@@ -478,12 +478,12 @@ func (r *outbox) expediteReleaseHeldStarts(ctx context.Context) {
 		return err
 	}); err != nil {
 		if ctx.Err() == nil {
-			r.log.Error("outbox: the boot could not confirm that it made due the starts a project release held", "error", err)
+			r.log.Error("outbox: could not confirm that it made due the starts a project release held", "error", err)
 		}
 		return
 	}
 	if due > 0 {
-		r.log.Info("outbox: the boot made due the starts a project release held", "rows", due)
+		r.log.Info("outbox: made due the starts a project release held", "rows", due)
 	}
 }
 

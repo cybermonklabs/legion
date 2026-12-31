@@ -148,6 +148,7 @@ type projectReleaser struct {
 	now                func() time.Time
 	boundClock         clock.Clock
 	settleOnBoundClock bool
+	atFinish           func(context.Context)
 	log                *slog.Logger
 
 	mu  sync.Mutex
@@ -170,6 +171,7 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 		r.now = r.boundClock.Now
 		r.settleOnBoundClock = timing.settleOnBoundClock
 	}
+	r.atFinish = timing.atFinish
 	if reread := s.plan.releaseTiming.reread; reread > 0 {
 		r.reread = reread
 	}
@@ -191,6 +193,9 @@ type projectReleaseTiming struct {
 	settleOnBoundClock bool
 	reread             time.Duration
 	poll               time.Duration
+	// atFinish stands for an operator who stops the daemon the moment the release finishes: the
+	// finish waits in it, and a daemon that stops meanwhile ends no hold.
+	atFinish func(context.Context)
 }
 
 func (r *projectReleaser) wallBound(at time.Time) time.Time {
@@ -263,7 +268,7 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		bound = r.defaultBound
 	}
 	r.mu.Lock()
-	if r.run != nil && r.mark.held() {
+	if r.run != nil {
 		r.mu.Unlock()
 		view, _, err := r.Read(ctx)
 		return view, false, err
@@ -647,6 +652,11 @@ func (r *projectReleaser) writeFinish(ctx context.Context, run *releaseRun, resu
 // completed ends the pause of release id once its finish is stored, and lets the starts it held
 // go without waiting for a boot.
 func (r *projectReleaser) completed(ctx context.Context, id int64) {
+	if r.atFinish != nil {
+		if r.atFinish(ctx); ctx.Err() != nil {
+			return
+		}
+	}
 	if !r.mark.complete(id) {
 		return
 	}

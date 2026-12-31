@@ -183,6 +183,12 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 		return c.State == string(api.ClaimQueued) && c.Locator == nil
 	})
 
+	before := map[string]string{}
+	for _, issue := range []idleRigIssue{clean, unpushed, unread} {
+		if before[issue.pod] = sandboxUID(rig.kube.sandbox(issue.pod)); before[issue.pod] == "" {
+			t.Fatalf("the Sandbox %s of %s stands with no uid before the release", issue.pod, issue.key)
+		}
+	}
 	started := rig.startRelease("45s")
 	release, _ := rig.awaitReleaseFinished()
 	if release.ID != started.ID {
@@ -235,15 +241,15 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 		}
 	})
 
-	t.Run("each deleted pod's Sandbox is gone", func(t *testing.T) {
+	t.Run("each deleted pod's Sandbox is gone, though the finish may start a new one", func(t *testing.T) {
 		for _, issue := range []idleRigIssue{clean, unpushed, unread} {
-			if rig.kube.sandbox(issue.pod) != nil {
+			if sandboxUID(rig.kube.sandbox(issue.pod)) == before[issue.pod] {
 				t.Errorf("the Sandbox %s of %s is still there", issue.pod, issue.key)
 			}
 		}
 	})
 
-	t.Run("each stopped claim is stored project_release and named with its session", func(t *testing.T) {
+	t.Run("each stopped claim is stored project_release and named with its session, and the finish starts it again", func(t *testing.T) {
 		if len(release.Result.Claims) != 2 {
 			t.Fatalf("the release names the claims %+v, want the two it stopped", release.Result.Claims)
 		}
@@ -253,10 +259,10 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 				line.Session != stored.Session || line.Ended != api.ReleasedClaimStopped || !line.BootStarts {
 				t.Errorf("the claim line %+v, want %s's implementer on session %q, ended project_release, which the boot starts", line, issue.key, stored.Session)
 			}
-			if marked := rig.claimReleaseStopped(rig.token(issue)); stored.State != string(api.ClaimQueued) || !marked || stored.UpdateRound != "" {
-				t.Errorf("the claim of %s is stored %s with the release mark %t in round %q, want queued with the project release's mark in no round",
-					issue.key, stored.State, marked, stored.UpdateRound)
-			}
+			idleRigEventually(t, "the finish starting the claim of "+issue.key+" again, its release mark cleared and in no round", func() bool {
+				stored = rig.api.claim(rig.token(issue))
+				return stored.State != string(api.ClaimQueued) && !rig.claimReleaseStopped(rig.token(issue)) && stored.UpdateRound == ""
+			})
 		}
 	})
 
@@ -267,6 +273,12 @@ func TestProjectReleaseTakesEachPodOfTheProject(t *testing.T) {
 			t.Fatalf("a second POST = %d %s, want 200 with release %d", status, body, release.ID)
 		}
 	})
+}
+
+func sandboxUID(object map[string]any) string {
+	meta, _ := object["metadata"].(map[string]any)
+	uid, _ := meta["uid"].(string)
+	return uid
 }
 
 func TestProjectReleaseShowsInTheStateWithItsResult(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"testing"
 )
 
-func TestAStalePluginBelowTheUpdateContractMovesOnlyForWorkItOwes(t *testing.T) {
+func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testing.T) {
 	t.Parallel()
 	t.Run("between turns with a task owed, so it is relaunched at once", func(t *testing.T) {
 		h := updateHarness(t, podUpdateContract-1)
