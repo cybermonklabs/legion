@@ -272,14 +272,21 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 				cfg.DispatchTokenBroker = true
 			}
 		},
-		launchTools: launchTools,
+		launchTools:    launchTools,
+		dispatchBeside: true,
 		BeforeBoot: func(r *idleWakeRig) {
 			wrap(r)
 			env := []string{"ENVOY_URL=" + r.listener.url}
 			if options.dispatchEnv != nil {
 				env = append(env, options.dispatchEnv(r.cfg.Project)...)
 			}
+			if unknown := r.listener.privateProjectsUnknown(); unknown != "1" {
+				t.Fatalf("before Dispatch starts, the rig's listener reads envoy_private_projects_unknown %s, want 1: a list of private projects that no Dispatch wrote stands", unknown)
+			}
 			p.board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: env})
+			idleRigEventually(t, "the rig's listener to hold the list of private projects that Dispatch's writer put (envoy_private_projects_unknown 0)", func() bool {
+				return r.listener.privateProjectsUnknown() == "0"
+			})
 			p.onBoard(t, r, "Admitted park")
 			if options.afterProject != nil {
 				options.afterProject(t, p.board, r.cfg.Project)
