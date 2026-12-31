@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -415,6 +416,9 @@ func TestFrozenListChangeUsesExpiryWithoutAFalseProof(t *testing.T) {
 	for _, session := range sessions {
 		session.token = session.tokenWithAnotherList(t, s.brokers[1], "projects")
 	}
+	if os.Getenv("SCRATCH_AWAY") != "" {
+		besideHub.ScratchKill()
+	}
 	looks := map[string]*listLook{}
 	testwait.UntilPolling(t, 500*time.Millisecond, "the other list of each session to be let in", func() (int, bool) {
 		in := 0
@@ -433,7 +437,7 @@ func TestFrozenListChangeUsesExpiryWithoutAFalseProof(t *testing.T) {
 				}
 				continue
 			}
-			if !errors.Is(err, nats.ErrAuthorization) {
+			if !s.wasRefused(err) {
 				t.Fatalf("the sign-in of %s with another list ended with %v, want in or refused", session.name, err)
 			}
 			if look := s.lookOf(t, session.name); look != nil {
