@@ -238,7 +238,7 @@ func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {
 			if keptCopyExpired(cfg.now(), stored) {
 				continue
 			}
-			if held, _, reaches := bus.ReadKeptCopy(stored, s.role); reaches && held.DedupeKey == s.item.DedupeKey && s.sender.repeats(held) {
+			if held, reaches := readKeptCopy(cfg, stored, s.role); reaches && held.DedupeKey == s.item.DedupeKey && s.sender.repeats(held) {
 				return &keptRoleCopy{item: held, until: keptCopyDeadline(stored).UnixMilli(), sequence: stored.Sequence, repeat: true}, nil
 			}
 		}

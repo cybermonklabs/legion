@@ -1,7 +1,11 @@
 package outbox
 
 import (
+	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +45,30 @@ func keyedClient(t *testing.T, url string) *envoybustest.Client {
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	return client
+}
+
+func holdKeptID(t *testing.T, client *envoybustest.Client, subject string, item contracts.Envelope, keyed bool) uint64 {
+	t.Helper()
+	msgID := envoybustest.KeptMsgID(bus.MsgIDKey(item).String(), strings.TrimPrefix(item.Topic, contracts.RoleTopicPrefix))
+	if keyed {
+		named, err := json.Marshal([2]string{"envelope", msgID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mac := hmac.New(sha256.New, bytes.Repeat([]byte{0x19}, sha256.Size))
+		mac.Write(named)
+		msgID = "envoy.storage.v1." + hex.EncodeToString(mac.Sum(nil))
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planted := &natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: {msgID}}}
+	ack, err := client.JS().PublishMsg(planted, natsgo.Context(testwait.Context(t)))
+	if err != nil || ack.Duplicate {
+		t.Fatalf("plant a message on %s: %+v, %v; want it stored", subject, ack, err)
+	}
+	return ack.Sequence
 }
 
 func keptLane(t *testing.T, client *envoybustest.Client, role string) []envoybustest.StoredMessage {

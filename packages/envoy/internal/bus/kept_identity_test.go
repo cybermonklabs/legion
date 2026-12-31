@@ -89,47 +89,66 @@ func TestCompatibleWritersStoreKeptIdentityWithAndWithoutAKey(t *testing.T) {
 	}
 }
 
-func TestTheWindowKeepsAMessagePastTheDamagedCopiesUnderItsIdentity(t *testing.T) {
+func TestTheWindowKeepsAMessagePastCopiesThatReachNobody(t *testing.T) {
 	t.Parallel()
-	const role = "window-past-damaged"
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(client.Close)
-	ctx, subject, window := testwait.Context(t), KeptRoleSubject(role), client.WindowUntil(nil)
-	for _, damaged := range []int{0, 1, 2} {
-		item := contracts.MessageEnvelope(contracts.Message{Source: "agent", Text: "kept body", SourceSession: "ses_sender"}, contracts.RoleTopicPrefix+role, fmt.Sprintf("past-%d-damaged", damaged))
-		data, err := json.Marshal(item)
-		if err != nil {
-			t.Fatal(err)
-		}
-		identity := KeptCopyIdentity{Key: MsgIDKey(item).String(), Role: role, Attempt: 1}
-		last := identity
-		for range damaged {
-			planted := &nats.Msg{Subject: subject, Data: data, Header: nats.Header{nats.MsgIdHdr: {string(client.storageID("envelope", last.LogicalID()))}}}
-			ack, err := client.JS().PublishMsg(planted, nats.Context(ctx))
-			if err != nil || ack.Duplicate {
-				t.Fatalf("plant a damaged copy: %+v, %v", ack, err)
+	url, withKey := testnats.URL(t), messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))
+	const elsewhere, another = "notifications.agent.ses_elsewhere", KeptRoleSubjectPrefix + "another-role"
+	for n, row := range []struct {
+		name  string
+		keyed bool
+		held  func(lane string) []string
+	}{
+		{"none", false, func(string) []string { return nil }},
+		{"none, with a key", true, func(string) []string { return nil }},
+		{"one on another subject", false, func(string) []string { return []string{elsewhere} }},
+		{"one on another role's lane", false, func(string) []string { return []string{another} }},
+		{"one without coordinates", true, func(lane string) []string { return []string{lane} }},
+		{"three", true, func(lane string) []string { return []string{lane, elsewhere, lane} }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			environment := func(string) (string, bool) { return "", false }
+			if row.keyed {
+				environment = withKey
 			}
-			last.After = ack.Sequence
-		}
-		kept := uint64(0)
-		for range 2 {
-			if err := <-window.PublishStoredAsync(subject, item, identity.LogicalID(), &identity); err != nil {
-				t.Fatalf("past %d damaged copies: %v", damaged, err)
-			}
-			stored, err := client.LastStoredMessage(ctx, subject)
+			client, err := ConnectOwningStream([]string{url}, WithEnvironment(environment))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if kept == 0 {
-				kept = stored.Sequence
+			t.Cleanup(client.Close)
+			role := fmt.Sprintf("window-past-%d", n)
+			ctx, lane, window := testwait.Context(t), KeptRoleSubject(role), client.WindowUntil(nil)
+			item := contracts.MessageEnvelope(contracts.Message{Source: "agent", Text: "kept body", SourceSession: "ses_sender"}, contracts.RoleTopicPrefix+role, "key-of-"+role)
+			data, err := json.Marshal(item)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if got, valid := validatedKeptIdentity(stored, item, role); !valid || got != last || stored.Sequence != kept {
-				t.Errorf("past %d damaged copies the lane's last copy is %+v at %d, want one copy under %+v at %d", damaged, stored.Keep.Copy, stored.Sequence, last, kept)
+			identity := KeptCopyIdentity{Key: MsgIDKey(item).String(), Role: role, Attempt: 1}
+			last := identity
+			for _, subject := range row.held(lane) {
+				planted := &nats.Msg{Subject: subject, Data: data, Header: nats.Header{nats.MsgIdHdr: {string(client.storageID("envelope", last.LogicalID()))}}}
+				ack, err := client.JS().PublishMsg(planted, nats.Context(ctx))
+				if err != nil || ack.Duplicate {
+					t.Fatalf("plant a copy on %s: %+v, %v", subject, ack, err)
+				}
+				last.After = ack.Sequence
 			}
-		}
+			kept := uint64(0)
+			for range 2 {
+				if err := <-window.PublishStoredAsync(lane, item, identity.LogicalID(), &identity); err != nil {
+					t.Fatal(err)
+				}
+				stored, err := client.LastStoredMessage(ctx, lane)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if kept == 0 {
+					kept = stored.Sequence
+				}
+				if got, valid := validatedKeptIdentity(stored, item, role); !valid || got != last || stored.Sequence != kept {
+					t.Errorf("the lane's last copy is %+v at %d, want one copy under %+v at %d", got, stored.Sequence, last, kept)
+				}
+			}
+		})
 	}
 }
 

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -728,11 +727,11 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 }
 
 func readKeptCopy(cfg listenerDeliveryHandlerConfig, stored bus.StoredMessage, role string) (contracts.Envelope, bool) {
-	item, refusal, reaches := bus.ReadKeptCopy(stored, role)
-	if refusal != "" {
-		refuseStoredFrame(cfg, stored.Subject, stored.Data, refusal)
+	item, err := bus.ReadKeptCopy(stored, role)
+	if refused, ok := errors.AsType[bus.KeptFrameRefused](err); ok {
+		refuseStoredFrame(cfg, stored.Subject, stored.Data, string(refused))
 	}
-	return item, reaches
+	return item, err == nil && judgeSource(cfg, stored.Subject, stored.Keep.Origin, stored.Data).reason == ""
 }
 
 func readKeptRoleAt(ctx context.Context, client *bus.Client, role string, seq uint64) (bus.StoredMessage, keptLane, error) {
@@ -1281,29 +1280,23 @@ type keptCopyVerdict struct {
 }
 
 func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, stored bus.StoredMessage, claim keptCopyClaim, now func() time.Time, seen func(key bus.MsgKey, recipient string) bool) keptCopyVerdict {
-	checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
-	if refusal != "" {
+	item, err := bus.ReadKeptCopy(stored, role)
+	if refused, ok := errors.AsType[bus.KeptFrameRefused](err); ok {
 		return keptCopyVerdict{step: keptCopyEnd, report: func() {
-			refuseStoredFrame(cfg, stored.Subject, stored.Data, refusal)
+			refuseStoredFrame(cfg, stored.Subject, stored.Data, string(refused))
 		}}
 	}
-	frame, err := checked.RoleFrame()
 	if err != nil {
-		return keptCopyVerdict{step: keptCopyEnd, report: func() {
+		line := "listener kept role message cannot be decoded"
+		if errors.Is(err, bus.ErrInvalidKeptIdentity) {
+			line = "listener kept role message has invalid identity metadata"
+		}
+		return keptCopyVerdict{step: keptCopyEnd, item: item, report: func() {
 			cfg.roleKeptUndecodable.Inc()
-			cfg.logger.Error("listener kept role message cannot be decoded",
+			cfg.logger.Error(line,
 				slog.String("role", role),
 				slog.Uint64("sequence", stored.Sequence),
 				slog.String("error", err.Error()))
-		}}
-	}
-	item := frame.Envelope()
-	if bus.InvalidKeptIdentity(stored, item, role) {
-		return keptCopyVerdict{step: keptCopyEnd, item: item, report: func() {
-			cfg.roleKeptUndecodable.Inc()
-			cfg.logger.Error("listener kept role message has invalid identity metadata",
-				slog.String("role", role),
-				slog.Uint64("sequence", stored.Sequence))
 		}}
 	}
 	at := now()

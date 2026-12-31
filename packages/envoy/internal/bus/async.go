@@ -263,7 +263,7 @@ func (w *window) keep(subject string, item contracts.Envelope, identity KeptCopy
 	}, func(seq uint64) (bool, error) {
 		ctx, cancel := w.client.windowTime().WithTimeout(context.Background(), publishAcknowledgementTimeout)
 		defer cancel()
-		held, err := w.client.KeptCopyStands(ctx, identity.Role, seq)
+		held, err := w.client.keptCopyStands(ctx, identity.Role, seq)
 		if err != nil {
 			return false, fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)
 		}

@@ -788,7 +788,13 @@ func keptRoleAdmissionTooLarge(client *bus.Client, role string, item contracts.E
 }
 
 func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, path, role string, item contracts.Envelope, seq uint64, keep bus.Keep) (bus.StoredAck, error) {
-	return keepTakenRoleFrameUnless(ctx, cfg, path, role, item, seq, keep, func(kept uint64) (bool, error) { return cfg.client.KeptCopyStands(ctx, role, kept) })
+	return keepTakenRoleFrameUnless(ctx, cfg, path, role, item, seq, keep, func(kept uint64) (bool, error) {
+		_, stands, err := keptMarkAt(ctx, cfg, role, kept)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			return true, nil
+		}
+		return stands, err
+	})
 }
 
 func keepTakenRoleFrameUnless(ctx context.Context, cfg listenerDeliveryHandlerConfig, path, role string, item contracts.Envelope, seq uint64, keep bus.Keep, stands func(kept uint64) (bool, error)) (bus.StoredAck, error) {
@@ -897,9 +903,9 @@ func lateMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role str
 }
 
 func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (marked, reaches bool, err error) {
-	stored, _, err := readKeptRoleAt(ctx, cfg.client, role, seq)
+	stored, err := cfg.client.StoredMessageAt(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, role), bus.KeptFilter(), seq)
 	if err != nil {
-		return false, false, err
+		return false, false, fmt.Errorf("read role %s's kept copy at %d: %w", role, seq, err)
 	}
 	item, reaches := readKeptCopy(cfg, stored, role)
 	return reaches && isWithdrawnFrame(item, stored, role), reaches, nil
