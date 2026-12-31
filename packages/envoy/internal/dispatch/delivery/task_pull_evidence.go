@@ -181,37 +181,51 @@ const currentImportedTaskPullPlacements = `
 const taskPullBindingMatchesImport = `(b.repo = lower(l.placement->>'repository')
 	or (b.task_key = l.task_key and b.original_repository_id::text = nullif(l.placement->>'repository_id', '0')))`
 
-const currentImportedTaskPullBindings = `
-	select min(b.original_repository_id) as repository_id, min(b.original_pull_request_id) as pull_id,
-	       bool_or(b.original_repository_id <> h.pull_repository_id or b.original_pull_request_id <> h.pull_request_id) as conflicting
-	from workflow_task_pull_requests b
-	where b.issue_key = h.issue_key and b.number = h.number and ` + taskPullBindingMatchesImport
+// Both recovery paths use the same binding decision for the candidate head. A
+// disputed binding cannot supply identifiers to a second current placement.
 
 const legacyTaskPullsNeedingRepositoryProof = `
 	from pull_request_heads h` + store.PullRequestRepositoryProofJoins + `
 	where (h.state = 'open' or (h.state = 'merged' and h.base_ref <> '' and h.merge_commit_sha <> ''))
 	  and h.read_via is null and h.checked_at is not null and h.event_at is not null
 	  and h.attribution_complete and h.pull_repository_id > 0 and h.pull_request_id > 0
-	  and (exists (
-		select from workflow_task_pull_requests b
-		where b.number = h.number and b.issue_key = h.issue_key
-		  and b.original_repository_id = h.pull_repository_id and b.original_pull_request_id = h.pull_request_id
-		  and not exists (
-			select from (` + currentImportedTaskPullPlacements + `) l
-			left join lateral (` + currentImportedTaskPullBindings + `) binding on true
-			where ` + taskPullBindingMatchesImport + `
-			  and (coalesce(l.placement->>'repository_id', '0') not in ('0', h.pull_repository_id::text)
-			    or coalesce(l.placement->>'pull_id', '0') not in ('0', h.pull_request_id::text)
-			    or binding.conflicting is true))
-		  and not exists (
-			select from events e cross join lateral (values (e.payload->'opening_github_reference')) subject(ref)
-			where e.issue_key = h.issue_key and e.type in ('issue.created', 'issue.updated')
-			  and lower(ref->>'repository') = b.repo and ref->>'number' = h.number::text and ref->>'kind' = 'pull_request'
-			  and (coalesce(ref->>'repository_id', '0') not in ('0', h.pull_repository_id::text)
-			    or coalesce(ref->>'pull_id', '0') not in ('0', h.pull_request_id::text))))
-	       or (h.state = 'merged' and exists (
-		select from (` + currentImportedTaskPullPlacements + `) l
-		left join lateral (` + currentImportedTaskPullBindings + `) binding on true
+	  and exists (
+		with raw_bindings as (
+			select b.repo, b.task_key, b.original_repository_id, b.original_pull_request_id
+			from workflow_task_pull_requests b where b.number = h.number and b.issue_key = h.issue_key
+		), placements as (
+			select l.task_key, l.placement,
+			       (coalesce(l.placement->>'repository_id', '0') not in ('0', h.pull_repository_id::text)
+				or coalesce(l.placement->>'pull_id', '0') not in ('0', h.pull_request_id::text)
+				or exists (
+					select from raw_bindings b where ` + taskPullBindingMatchesImport + `
+					  and (b.original_repository_id <> h.pull_repository_id
+					    or b.original_pull_request_id <> h.pull_request_id))) as conflicting
+			from (` + currentImportedTaskPullPlacements + `) l
+		), bindings as (
+			select b.*,
+			       (exists (
+					select from placements l where l.conflicting and ` + taskPullBindingMatchesImport + `
+				) or exists (
+					select from events e cross join lateral (values (e.payload->'opening_github_reference')) subject(ref)
+					where e.issue_key = h.issue_key and e.type in ('issue.created', 'issue.updated')
+					  and lower(ref->>'repository') = b.repo and ref->>'number' = h.number::text and ref->>'kind' = 'pull_request'
+					  and (coalesce(ref->>'repository_id', '0') not in ('0', h.pull_repository_id::text)
+					    or coalesce(ref->>'pull_id', '0') not in ('0', h.pull_request_id::text))
+				)) as disputed
+			from raw_bindings b
+		)
+		select 1 where exists (
+			select from bindings
+			where not disputed and original_repository_id = h.pull_repository_id and original_pull_request_id = h.pull_request_id
+		) or (h.state = 'merged' and exists (
+		select from placements l
+		left join lateral (
+			select min(b.original_repository_id) filter (where not b.disputed) as repository_id,
+			       min(b.original_pull_request_id) filter (where not b.disputed) as pull_id,
+			       bool_or(b.disputed and (b.original_repository_id is not null or b.original_pull_request_id is not null)) as disputed
+			from bindings b where ` + taskPullBindingMatchesImport + `
+		) binding on true
 		left join lateral (
 			select ref->>'repository_id' as repository_id, ref->>'pull_id' as pull_id
 			from events e cross join lateral (values (e.payload->'opening_github_reference')) subject(ref)
@@ -223,13 +237,13 @@ const legacyTaskPullsNeedingRepositoryProof = `
 		) opening on true
 		where ((coalesce(nullif(l.placement->>'repository_id', '0'), binding.repository_id::text, opening.repository_id) is not null
 		    and coalesce(nullif(l.placement->>'pull_id', '0'), binding.pull_id::text, opening.pull_id) is not null)
-		    or (lower(l.placement->>'repository') = lower(h.repo) and ` + legacyTaskPullRepositoryObservation + `))
+		    or (binding.disputed is not true and lower(l.placement->>'repository') = lower(h.repo)
+		        and ` + legacyTaskPullRepositoryObservation + `))
 		  and l.placement->>'place_key' = h.head_ref
-		  and coalesce(l.placement->>'repository_id', '0') in ('0', h.pull_repository_id::text)
-		  and coalesce(l.placement->>'pull_id', '0') in ('0', h.pull_request_id::text)
-		  and binding.conflicting is not true
+		  and not l.conflicting
 		  and coalesce(opening.repository_id, '0') in ('0', h.pull_repository_id::text)
-		  and coalesce(opening.pull_id, '0') in ('0', h.pull_request_id::text))))
+		  and coalesce(opening.pull_id, '0') in ('0', h.pull_request_id::text)))
+	  )
 	  and h.repo = (
 		select p.repo from pull_request_heads p
 		where p.number = h.number and p.issue_key = h.issue_key and p.state in ('open', 'merged')
