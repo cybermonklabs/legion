@@ -135,6 +135,7 @@ export function textOf(
     openAt: facts.openAt === undefined ? undefined : newerThan(facts.openAt),
     receipts: {
       sent: facts.receipts.sent,
+      isAnswered: facts.receipts.isAnswered,
       lower: Math.min(facts.receipts.lower, 4),
       lowerAt: facts.receipts.lower > 0 ? facts.receipts.lowerAt : undefined,
       lowerSince: facts.receipts.lower > 0 ? facts.receipts.lowerSince : undefined,

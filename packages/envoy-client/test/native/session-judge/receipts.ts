@@ -28,6 +28,8 @@ export interface Receipts {
   readonly lowerSince: number;
   /** @internal When the pauses began anew. An answer to a receipt from before that may lengthen them, and need not. */
   readonly anewAt: number;
+  /** @internal Whether the service has answered a receipt of the present mailbox. A confirmed place of 0 does not tell. */
+  readonly isAnswered: boolean;
 }
 
 export const NO_RECEIPTS: Receipts = {
@@ -37,6 +39,7 @@ export const NO_RECEIPTS: Receipts = {
   lowerAt: 0,
   lowerSince: 0,
   anewAt: 0,
+  isAnswered: false,
 };
 
 /** @internal After a regular heartbeat a receipt that the service has called malformed goes again, and its pauses may begin anew. */
@@ -173,11 +176,12 @@ export function receiptAnswered(
   answered: bigint,
   { most, ...times }: { readonly since: number; readonly at: number; readonly most: number }
 ): Receipts {
-  if (answered >= sent) return { ...NO_RECEIPTS, sent, anewAt };
+  if (answered >= sent) return { ...NO_RECEIPTS, sent, anewAt, isAnswered: true };
   const isRepeated = named !== undefined && named > answered;
   return {
     sent,
     anewAt,
+    isAnswered: true,
     lower: lower + 1,
     lowerAt: times.at,
     lowerSince: times.since,

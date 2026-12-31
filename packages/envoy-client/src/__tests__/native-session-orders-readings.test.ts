@@ -196,6 +196,12 @@ const orders = [
     order:
       "a copy comes live → a copy comes live → mail is answered with more → the host handles the oldest → the host handles the oldest → the host handles the oldest → receipt is answered → mail is answered → receipt is answered with a lower place → all is healed",
   },
+  {
+    name: "an end waits on a new connection for the receipt of an empty page that had no answer",
+    start: "a place whose tries before the last are answered lower",
+    order:
+      "receipt is answered late → the host ends the session → the mailboxes are restored → heartbeat is answered → mail is answered late → receipt gets its late answer → mail gets its late answer → a new connection takes the place of the old one → all is healed",
+  },
 ];
 
 for (const { name, start, order } of orders) {
