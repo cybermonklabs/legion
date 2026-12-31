@@ -1445,7 +1445,7 @@ run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first na
 
 A `nats-*.patch` is a NATS mutant or, in `internal/visible`, one of the rule on who may see a copy.
 It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
-`natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `natsproof`,
+`natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `natsproof`, `listenerwire/native`,
 `internal/cipher/natscallout`, `internal/cipher/closer`, `internal/cipher/ends`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
 `internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/ciphertoken`, `internal/cipherclient`, `natscred`, `internal/bus`, `internal/catchup/mailrules`, `internal/catchup/stores`,
 `scripts/testdata/revocation-probe`, `infra/core`, `infra/gcp`, `infra/barrierread`, `infra/census` and `infra/hubfile`.
