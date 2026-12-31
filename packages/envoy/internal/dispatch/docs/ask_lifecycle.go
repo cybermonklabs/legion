@@ -452,6 +452,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 		return err
 	}
 	deadline := s.clock.Now().Add(s.issueSettleBudget)
+	wait := &settlementWait{left: s.issueSettleBudget}
 	var failures []error
 	for _, room := range rooms {
 		var err error
@@ -459,7 +460,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 			if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
 				break
 			}
-			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts {
+			if err = s.settleOwedNow(ctx, room, wait); err == nil || attempt == issueSettleAttempts {
 				break
 			}
 			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
@@ -472,10 +473,12 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 	return errors.Join(failures...)
 }
 
-func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.Time) error {
-	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
+func (s *Service) settleOwedNow(ctx context.Context, room string, wait *settlementWait) error {
+	began := s.clock.Now()
+	waitCtx, cancel := s.clock.WithTimeout(ctx, wait.left)
 	err := s.waitForDurableAppends(waitCtx, room)
 	cancel()
+	wait.left -= s.clock.Now().Sub(began)
 	if err != nil {
 		return fmt.Errorf("wait for the room's appends to become durable: %w", err)
 	}
@@ -491,7 +494,7 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 	generation := state.roomGeneration
 	state.settling++
 	s.unlockState(room, state)
-	outcome := s.settleRoomWithin(ctx, room, generation, false)
+	outcome := s.settleRoomWithin(withSettlementWait(ctx, wait), room, generation, false)
 	state.mu.Lock()
 	state.settling--
 	s.unlockState(room, state)

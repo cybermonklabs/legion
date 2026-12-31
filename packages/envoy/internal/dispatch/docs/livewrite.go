@@ -120,7 +120,7 @@ func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 		}
 		if state.liveWriter == nil {
 			state.liveWriter = write
-			state.roomGeneration = s.nextRoomGeneration()
+			state.raiseByEditLocked(s.nextRoomGeneration())
 			state.warmed = nil
 			took := s.takeOverSettlementLocked(state)
 			state.settleDeferred = state.settleDeferred || took

@@ -460,8 +460,8 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			return waiting(store.OwnerLockStatement) == 1
 		})
 		documents.SettleNow(document.ID)
-		awaitLockWaits(t, ctx, queueDatabase, "the settlement never queued for the issue's owner lock behind the removal", func(waiting func(string) int) bool {
-			return waiting(store.OwnerLockStatement) == 2
+		awaitLockWaits(t, ctx, queueDatabase, "the settlement never waited for the issue in memory behind the removal", func(waiting func(string) int) bool {
+			return documents.SettlementWaitsForTest(document.ID) && waiting(store.OwnerLockStatement) == 1
 		})
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatalf("let the issue's owner lock go: %v", err)
