@@ -3,6 +3,7 @@ package mergewindow_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -354,30 +355,39 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	r.h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present)
 		select 'ACME-' || n, now(), true, true from unnest($1::int[]) n`, numbers)
 	began := time.Now()
-	heads := make([]string, 0, open)
-	for _, n := range numbers {
-		head := fmt.Sprintf("%040x", n)
-		if answers != nil {
-			for i, previous := range heads {
-				q := conflicts.Question{Head: head, Protected: previous}
-				answers[mergewindow.ConflictKey{Base: r.base, Head: q.Head, Protected: q.Protected}] = verdictTimeAnswer(q, n, numbers[i])
+	heads := make([]string, open)
+	for i, n := range numbers {
+		heads[i] = fmt.Sprintf("%040x", n)
+		worker.head(heads[i], n)
+	}
+	// The answers to every pair of heads are the test's own work; it builds them while PostgreSQL
+	// opens the pull requests.
+	var building sync.WaitGroup
+	if answers != nil {
+		building.Go(func() {
+			for i, n := range numbers {
+				for k, previous := range heads[:i] {
+					q := conflicts.Question{Head: heads[i], Protected: previous}
+					answers[mergewindow.ConflictKey{Base: r.base, Head: q.Head, Protected: q.Protected}] = verdictTimeAnswer(q, n, numbers[k])
+				}
 			}
-		}
-		heads = append(heads, head)
-		worker.head(head, n)
-		r.h.OpenLinked(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main")
-		r.h.Settle(n, head)
-		r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
-			p.Mergeable = mergewindow.MergeableYes
-			p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: head, WriteAccess: true, ID: int64(n), SubmittedAt: time.Now().UTC()}}
 		})
 	}
+	openers := verdictTimeOpeners
+	if cold {
+		openers = 1
+	}
+	openVerdictTimePullRequests(t, r, numbers, heads, openers)
+	opened := time.Now()
 	r.h.Reconcile()
+	read := time.Now()
+	building.Wait()
 	if !cold {
 		r.h.Exec("analyze")
 		mergewindow.SeedConflictAnswers(r.h.Evaluator, mergewindowtest.Repo, r.base, answers)
 	}
-	t.Logf("opened, settled and read %d pull requests in %s", open, time.Since(began))
+	t.Logf("opened, settled and read %d pull requests in %s (opened in %s, read in %s, then %s)",
+		open, time.Since(began), opened.Sub(began), read.Sub(opened), time.Since(read))
 
 	r.h.Exec(`create function verdict_time_notify_decided() returns trigger language plpgsql as $$
 		begin
@@ -487,6 +497,53 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	if cold {
 		requireVerdictTimeStats(t, r, false)
 	}
+}
+
+// verdictTimeOpeners is how many pull requests openVerdictTimePullRequests opens at once in the
+// warm case. Each opening is a few round trips to PostgreSQL in turn, so on a loaded machine one
+// at a time spends most of its time waiting for a CPU between them; the intake records the events
+// of several pull requests at once too. Rows written at once land on other pages, and without
+// statistics PostgreSQL plans its reads by the pages of a table, so a cold case opens its pull
+// requests one at a time, in order, as on a window whose pull requests opened one after another.
+const verdictTimeOpeners = 8
+
+// openVerdictTimePullRequests opens each of numbers at its head of heads, linked to its issue,
+// settles its checks with ci-ok passed, and has GitHub answer it mergeable and approved by alice at
+// that head, as one pull request at a time would, openers at once.
+func openVerdictTimePullRequests(t *testing.T, r *verdictRig, numbers []int, heads []string, openers int) {
+	t.Helper()
+	next := make(chan int)
+	failed := make([]error, len(numbers))
+	var opening sync.WaitGroup
+	for range openers {
+		opening.Go(func() {
+			for i := range next {
+				failed[i] = openVerdictTimePullRequest(r, numbers[i], heads[i])
+			}
+		})
+	}
+	for i := range numbers {
+		next <- i
+	}
+	close(next)
+	opening.Wait()
+	if err := errors.Join(failed...); err != nil {
+		t.Fatalf("open, settle and approve the pull requests: %v", err)
+	}
+}
+
+func openVerdictTimePullRequest(r *verdictRig, n int, head string) error {
+	if err := r.h.TryOpenLinked(n, fmt.Sprintf("ACME-%d", n), head, fmt.Sprintf("b%d", n), "main"); err != nil {
+		return err
+	}
+	if err := r.h.TrySettle(n, head); err != nil {
+		return err
+	}
+	r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) {
+		p.Mergeable = mergewindow.MergeableYes
+		p.Approvals = []mergewindowtest.Review{{Reviewer: "alice", Commit: head, WriteAccess: true, ID: int64(n), SubmittedAt: time.Now().UTC()}}
+	})
+	return nil
 }
 
 func requireVerdictTimeStats(t *testing.T, r *verdictRig, fresh bool) {
