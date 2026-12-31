@@ -65,6 +65,7 @@ CLUSTER_TEST_PARTS = [
     "replay-mix-rollback-after-ddl",
     "replay-mix-creds",
     "run-job",
+    "run-job-create",
     "incluster-replay-mix-fleet",
     "tenfold",
     "tenfold-refusals",

@@ -8458,6 +8458,7 @@ run_job_kinds() {
   jq -e '[.items[] | "\(.apiVersion) \(.kind)"] | all(. == "batch/v1 Job" or . == "v1 ConfigMap")' <<<"$1" >/dev/null ||
     fail "run-job's List holds an item that is no batch/v1 Job or v1 ConfigMap: $(jq -c '[.items[] | [.apiVersion, .kind]]' <<<"$1")"
 }
+
 run_job_kinds "$doc"
 local mixfile=$tmp/run-job-mix.json
 {
@@ -9090,6 +9091,21 @@ FAKE_LEDGER_LATER=1 run_cluster replay-mix --namespace "$ns" rolled --public-pro
 pass "replay-mix checks the visibility of a restored and copied dump that one rollout has brought to a later build, and opens its window"
 }
 
+part_run_job_create() {
+
+reset_fake
+run_cluster run-job --name accepts --namespace "$ns" --image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})" --active-deadline-seconds 10 --create \
+  -- tenfold --namespace "$ns" --private-projects none --public-projects "$public_projects" "${accept_args[@]}" --multiple 1
+{ ((RC == 0)) && [ "$(tail -n1 "$tmp/out")" = accepts ]; } || fail "run-job --create with a list of accepted projects exited $RC or did not end with the Job's name: $(cat "$tmp/out")"
+sed '/^---$/d' "$fake/created.yaml" | jq -e --rawfile list "$accepted_projects" --arg reason "${accept_args[3]}" '
+  ([.items[] | select(.kind == "Job")][0].spec.template.spec.containers[0].args
+    | .[index("--accept-private-projects") + 1] == "/etc/loadtest-run-job/accept-private-projects/accepted-projects" and .[index("--accept-private-reason") + 1] == $reason)
+  and [.items[] | select(.kind == "ConfigMap")][0].data["accept-private-projects"] == $list' >/dev/null ||
+  fail "run-job's Job does not carry the list of accepted projects and the reason: $(cat "$fake/created.yaml")"
+! grep -qE 'ACME|ZULU' "$tmp/out" "$fake/kubectl.log" "$fake/kubectl-calls.log" || fail "run-job --create names an accepted project in its output or a call"
+pass "run-job --create makes a Job whose ConfigMap holds the list of accepted projects and whose args hold the reason whole, and names none of the projects in its output or a kubectl call"
+}
+
 part_scrub_identity_run_job() {
 
 local image job list flags inner record=$tmp/run-job-copy.json
@@ -9125,14 +9141,7 @@ flags=("${job[@]}" --private-projects none --public-projects "$public_projects" 
 accept_refused run-job "${flags[@]}"
 identity_refused "run-job with a list of accepted projects and no --create" 'run-job: --accept-private-projects needs --create' "${flags[@]}" "${accept_args[@]}"
 { ! grep -q '"kind"' "$tmp/out" && [ ! -s "$fake/kubectl.log" ]; } || fail "run-job printed a manifest or called kubectl before it refused a list of accepted projects"
-run_cluster "${job[@]:0:${#job[@]}-4}" --create "${flags[@]:${#job[@]}-4}" "${accept_args[@]}"
-{ ((RC == 0)) && ! grep -qE 'ACME|ZULU' "$tmp/out"; } || fail "run-job --create with a list of accepted projects exited $RC or names one: $(cat "$tmp/out")"
-sed '/^---$/d' "$fake/created.yaml" | jq -e --rawfile list "$accepted_projects" --arg reason "${accept_args[3]}" '
-  ([.items[] | select(.kind == "Job")][0].spec.template.spec.containers[0].args
-    | .[index("--accept-private-projects") + 1] == "/etc/loadtest-run-job/accept-private-projects/accepted-projects" and .[index("--accept-private-reason") + 1] == $reason)
-  and [.items[] | select(.kind == "ConfigMap")][0].data["accept-private-projects"] == $list' >/dev/null ||
-  fail "run-job's Job does not carry the list of accepted projects and the reason: $(cat "$fake/created.yaml")"
-pass "run-job refuses a project's key, a list of the public projects that does not hold and a copy whose record holds a project that the list lacks before it prints a manifest and names none, and carries --private-projects none and the list"
+pass "run-job refuses a project's key, a list of the public projects that does not hold and a copy whose record holds a project that the list lacks before it prints a manifest and names none, carries --private-projects none and the list, and refuses a bad list of accepted projects, and a good one with no --create"
 }
 
 tenfold_case() {
