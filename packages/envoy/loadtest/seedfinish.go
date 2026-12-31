@@ -185,6 +185,8 @@ func runSeedFinish(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "seeded database and installs the commit-time trigger.")
 		_, _ = fmt.Fprintln(fs.Output(), "Before the meaning-vector graphs, also with -only meaning_vectors, it waits for each index that a release")
 		_, _ = fmt.Fprintln(fs.Output(), "declared in index_build_declarations and left to a server's job, whose builds hold the graphs' build back.")
+		_, _ = fmt.Fprintln(fs.Output(), "While it waits for the key fill (key_fills), it gives the fill the highest duty and a high write-ahead log rate")
+		_, _ = fmt.Fprintln(fs.Output(), "(key_fill_control), unless the fill is paused, and puts the columns' defaults back after that wait, also a failed one.")
 		_, _ = fmt.Fprintln(fs.Output(), "Use -embed-progress to write a progress record.")
 		_, _ = fmt.Fprintln(fs.Output(), "With -only search_upkeep, it waits for that first count alone. Each wait for it logs a line, search_upkeep count:,")
 		_, _ = fmt.Fprintln(fs.Output(), "with the times of the starts it saw and of the end.")
@@ -369,7 +371,32 @@ func (f seedFinisher) never(work string) int64 {
 	return 0
 }
 
-func (f seedFinisher) waitWork(ctx context.Context, db pgSession, work bootwork.Work) error {
+const seedFinishKeyFill = "key_fills"
+
+const (
+	seedFinishHurried = "duty = 1 and wal_bytes_per_second = 1073741824"
+	sqlKeyFillHurry   = "update public.key_fill_control set duty = 1, wal_bytes_per_second = 1073741824 " +
+		"where not paused and exists (select from public.key_fills where done_at is null)"
+	sqlKeyFillDefaults = "update public.key_fill_control set duty = default, wal_bytes_per_second = default where " + seedFinishHurried
+)
+
+// keyFillDefaults takes back the pace that waitWork gave the key fill, since the walk of the session
+// tuple marks keeps that pace too, and it works during a measured run. It changes no other pace, and
+// it also finds the one that a killed seed-finish left.
+func (f seedFinisher) keyFillDefaults(ctx context.Context, db pgSession) error {
+	if _, err := db.Exec(context.WithoutCancel(ctx), sqlKeyFillDefaults); err != nil {
+		return fmt.Errorf("key_fill_control may keep the seed's pace (%s), which no measured run may have: %s: %w", seedFinishHurried, sqlKeyFillDefaults, err)
+	}
+	return nil
+}
+
+func (f seedFinisher) waitWork(ctx context.Context, db pgSession, work bootwork.Work) (err error) {
+	if work.Name == seedFinishKeyFill {
+		defer func() { err = errors.Join(err, f.keyFillDefaults(ctx, db)) }()
+		if _, err := db.Exec(ctx, sqlKeyFillHurry); err != nil {
+			return fmt.Errorf("%s: %w", sqlKeyFillHurry, err)
+		}
+	}
 	past := f.never(work.Name)
 	if past > 0 {
 		f.lg.Printf("%s: %d documents are never settled (-unindexed-documents), so the wait ends at %d", work.Name, past, past)
