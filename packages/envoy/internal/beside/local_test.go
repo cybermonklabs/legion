@@ -346,10 +346,14 @@ func TestLegionsRoleWithAnotherAgentIsToldOnce(t *testing.T) {
 	require.Equal(t, ownSession, holder)
 }
 
-// A new pod can start while Envoy still sees the one before it. The agent lost nothing then.
+// A new pod can start while Envoy still sees the one before it. The agent lost nothing then. Later it hears
+// that it does not have the role: then another agent has it.
 func TestLegionsRoleThatTheReplacedOneStillHas(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ name, session string }{{"the same session", ownSession}, {"an earlier session", "session-0"}} {
+	for _, row := range []struct {
+		name, session string
+		stays         bool
+	}{{"the same session", ownSession, false}, {"an earlier session", "session-0", false}, {"an agent that stays", "session-2", true}} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			held := true
@@ -366,9 +370,20 @@ func TestLegionsRoleThatTheReplacedOneStillHas(t *testing.T) {
 			for range 2 {
 				require.ErrorContains(t, l.register(t.Context()), "lead is held", "the role is not asked for again soon")
 			}
+			require.Empty(t, *told)
+			if row.stays {
+				l.wanting = l.wanting.Add(-replacedHolds)
+				for range 2 {
+					require.NoError(t, l.register(t.Context()))
+				}
+				require.Len(t, *told, 1)
+				require.Contains(t, text((*told)[0]), "lead is held by session session-2")
+				*told = nil
+			}
 			held = false
 			require.NoError(t, l.register(t.Context()))
 			require.Equal(t, ownSession, l.wants().Session)
+			require.False(t, l.wants().Lost)
 			require.Empty(t, *told)
 		})
 	}
@@ -566,7 +581,7 @@ func TestTheAgentHearsWhoTookItsRole(t *testing.T) {
 	require.Empty(t, p.described(t).Role)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	require.Contains(t, p.hub.texts[p.waiting[0]], "This session no longer has the role lead, and the role's mail does not come here any more: lead is held by session session-2")
+	require.Contains(t, p.hub.texts[p.waiting[0]], "This session does not have the role lead now, and the role's mail does not come here: lead is held by session session-2")
 }
 
 func TestALostRoleIsToldOnceAlsoAfterARestart(t *testing.T) {

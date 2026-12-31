@@ -235,6 +235,10 @@ func (l *link) unfollowed(request string, topics []string) (told func() bool) {
 // roleOf is the role that Legion gave the session, or else the one that the agent took.
 func (l *link) roleOf(a asked) string { return cmp.Or(l.Role, a.Role) }
 
+// replacedHolds is longer than the listener leaves a role with a session or a process that is gone. Until then
+// the one that this one replaced can have the role, and the agent has lost nothing.
+const replacedHolds = 6 * time.Minute
+
 // keepRole claims the session's role, and claims it again where the listener lost it, as it does an hour after
 // it last heard of the session. Another agent that has the role keeps it, and this one hears of that once. The
 // role from Legion stays this session's all the same: the next pass asks for it again.
@@ -248,11 +252,17 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 		return err
 	}
 	if holder.Holder != l.session || holder.ClientInstanceID != own.Instance {
+		if l.wanting.IsZero() {
+			l.wanting = time.Now()
+		}
 		request := listenerwire.RoleSetRequest{Role: role, ClientInstanceID: own.Instance, Soft: true}
 		if own.Session != l.session {
 			request.PreviousSessionID = own.Session
 		}
 		_, err = l.claim(ctx, request)
+	}
+	if err == nil {
+		l.wanting = time.Time{}
 	}
 	var lost *fault
 	switch {
@@ -263,14 +273,13 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 	case !errors.As(err, &lost) || lost.Code != "role_held" && lost.Code != "refused":
 		return err
 	}
-	news := "This session no longer has the role " + role + ", and the role's mail does not come here any more: " + lost.Text + "."
+	news := "This session does not have the role " + role + " now, and the role's mail does not come here: " + lost.Text + "."
 	switch {
 	case l.Role == "":
 		return l.lose(func(a *asked) { a.Role = "" }, news)
 	case own.Lost:
 		return nil
-	case own.Session != l.session || holder.Holder == l.session:
-		// The process or the session that this one replaced still has it, for some minutes at most.
+	case (own.Session != l.session || holder.Holder == l.session) && time.Since(l.wanting) < replacedHolds:
 		return err
 	}
 	return l.lose(func(a *asked) { a.Lost = true }, news+" It comes back when nobody else has it.")
