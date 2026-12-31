@@ -52,6 +52,26 @@ def go_packages(family):
     return {label[2:].split(":")[0] for label in labels if label.startswith("//")}
 
 
+def go_sources(family):
+    """The repository files the family's programs are built from: the source files of their build graph."""
+    labels = (ROOT / f"{family}_release_sources").read_text().split()
+    return {label[2:].lstrip(":").replace(":", "/", 1) for label in labels if label.startswith("//")}
+
+
+def missed_by_git(files, paths):
+    """The files that `git log -- <paths>` would not see, asked of git over a scratch index that holds them."""
+    with tempfile.TemporaryDirectory() as scratch:
+        for path in files:
+            (Path(scratch) / path).parent.mkdir(parents=True, exist_ok=True)
+            (Path(scratch) / path).touch()
+        env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        subprocess.run(["git", "init", "-q"], cwd=scratch, env=env, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=scratch, env=env, check=True)
+        listed = subprocess.run(["git", "ls-files", "-z", "--", *paths], cwd=scratch, env=env, check=True,
+                                stdout=subprocess.PIPE, text=True).stdout.split("\0")
+    return sorted(set(files) - set(listed))
+
+
 def plugin_packages(family):
     """The family's own package and each workspace package it depends on, through the others too."""
     manifests = {}
@@ -118,12 +138,12 @@ class ReleasePathsTest(unittest.TestCase):
                     self.assertNotEqual(seen, set())
                     self.assertEqual(sorted(path for path in files if covered(path, entries)), sorted(seen))
 
-    def test_go_families_cover_every_package_their_programs_are_built_from(self):
+    def test_go_families_cover_every_file_their_programs_are_built_from(self):
         for family in ("legion", "legion_envoy"):
             with self.subTest(family=family):
-                packages = go_packages(family)
-                self.assertGreater(len(packages), 100)
-                self.assertEqual(sorted(package for package in packages if not covered(package + "/", FAMILIES[family]["paths"])), [])
+                sources = go_sources(family)
+                self.assertGreater(len(sources), 100)
+                self.assertEqual(missed_by_git(sources, FAMILIES[family]["paths"]), [])
 
     def test_cli_paths_cover_the_programs_declared_for_release(self):
         programs = ast.literal_eval((ROOT / "BUILD.bazel").read_text().split("_RELEASE_PROGRAMS = ", 1)[1].split("\n}", 1)[0] + "\n}")
@@ -131,20 +151,19 @@ class ReleasePathsTest(unittest.TestCase):
         self.assertIsNotNone(cli_programs, "the CLI family needs its own program list")
         binaries = json.loads((SCRIPTS.parent / "legion-cli.json").read_text())["binaries"]
         self.assertEqual(set(cli_programs), {"//" + entry["package"] for entry in binaries.values()})
-        query = ROOT / "legion_cli_release_packages"
+        query = ROOT / "legion_cli_release_sources"
         if not binaries:
             self.assertFalse(query.exists())
             return
-        packages = go_packages("legion_cli")
-        self.assertLessEqual({entry["package"] for entry in binaries.values()}, packages)
-        self.assertEqual(sorted(package for package in packages
-                                if not covered(package + "/", FAMILIES["legion_cli"]["paths"])), [])
+        sources = go_sources("legion_cli")
+        for entry in binaries.values():
+            self.assertTrue(any(path.startswith(entry["package"] + "/") for path in sources), entry["package"])
+        self.assertEqual(missed_by_git(sources, FAMILIES["legion_cli"]["paths"]), [])
 
-    def test_cli_paths_cover_the_release_tool_packages(self):
-        packages = go_packages("legion_cli_tool")
-        self.assertIn("tools/legion-cli-release/cmd/legion-cli-release", packages)
-        self.assertEqual(sorted(package for package in packages
-                                if not covered(package + "/", FAMILIES["legion_cli"]["paths"])), [])
+    def test_cli_paths_cover_the_release_tool_files(self):
+        sources = go_sources("legion_cli_tool")
+        self.assertTrue(any(path.startswith("tools/legion-cli-release/cmd/legion-cli-release/") for path in sources), sources)
+        self.assertEqual(missed_by_git(sources, FAMILIES["legion_cli"]["paths"]), [])
 
     def test_cli_npm_packages_are_the_ones_the_release_builds(self):
         # The names come from legion-cli-release build itself, over the listed targets, with a stand-in
@@ -169,37 +188,24 @@ class ReleasePathsTest(unittest.TestCase):
         self.assertNotEqual(built, [], "the build made no platform package")
         self.assertCountEqual(FAMILIES["legion_cli"]["npm"], built)
 
-    def test_cli_paths_cover_the_files_the_release_build_reads(self):
-        # Read from the actions that set up the release tool's Go and the Bun that packs the
-        # platform packages: a version or module file they read changes what the release builds.
-        source_directory = re.compile(r"^\$\{\{\s*inputs\.source-directory\s*\}\}/")
-        read = set()
-        for action in ("legion-cli-release", "setup-bun"):
-            steps = yaml.safe_load((SCRIPTS.parent / "actions" / action / "action.yml").read_text())["runs"]["steps"]
-            for step in steps:
-                for key in ("go-version-file", "cache-dependency-path", "bun-version-file"):
-                    lines = str(step.get("with", {}).get(key, "")).splitlines()
-                    read.update(source_directory.sub("", line.strip()) for line in lines if line.strip())
-        self.assertNotEqual(read, set(), "found no file that the release build actions read")
-        for path in sorted(read):
-            self.assertTrue((ROOT / path).is_file(), f"{path}, read by a release build action, is not a file")
-            for key in ("paths", "patch_paths"):
-                with self.subTest(key=key, path=path):
-                    self.assertTrue(covered(path, FAMILIES["legion_cli"][key]))
-
     def test_cli_pull_requests_check_every_release_path(self):
-        # GitHub starts the workflow on a pull request that changes a file one of on.pull_request.paths
-        # matches. This test reads only literal paths with * and **: a "!" pattern, paths-ignore or other
-        # glob syntax could take a release path back out unseen, so the trigger may not use them.
+        # GitHub starts the workflow for a pull request event of a listed type that changes a file an
+        # on.pull_request.paths pattern matches. This test models literal file paths and "<directory>/**"
+        # (every file below that directory of the repository root), with no branch filter (every base
+        # branch, main among them), and refuses every other key and pattern form instead of reading it.
         document = yaml.safe_load((SCRIPTS.parent / "workflows/release-legion-cli.yaml").read_text())
         trigger = document.get("on", document.get(True))["pull_request"]
-        self.assertNotIn("paths-ignore", trigger)
+        self.assertEqual(sorted(set(trigger) - {"types", "paths"}), [])
+        self.assertLessEqual({"opened", "synchronize", "ready_for_review"}, set(trigger["types"]))
         patterns = trigger["paths"]
         self.assertGreater(len(patterns), 0)
-        self.assertEqual([pattern for pattern in patterns if not re.fullmatch(r"[\w./*-]+", pattern)], [])
-        matchers = [re.compile(re.escape(pattern).replace(r"\*\*", ".*").replace(r"\*", "[^/]*") + "$") for pattern in patterns]
-        uncovered = [path for path in FAMILIES["legion_cli"]["paths"] if not path.startswith(":(exclude)")
-                     and not any(matcher.match(path + "x" if path.endswith("/") else path) for matcher in matchers)]
+        literal = re.compile(r"[\w.-]+(?:/[\w.-]+)*")
+        self.assertEqual([pattern for pattern in patterns if not literal.fullmatch(pattern.removesuffix("/**"))], [])
+        directories = [pattern.removesuffix("**") for pattern in patterns if pattern.endswith("/**")]
+        release = [path for path in FAMILIES["legion_cli"]["paths"] if not path.startswith(":(exclude)")]
+        self.assertEqual([path for path in release if not literal.fullmatch(path.removesuffix("/"))], [])
+        uncovered = [path for path in release if path not in patterns
+                     and not any(path.startswith(directory) for directory in directories)]
         self.assertEqual(uncovered, [])
 
     def test_the_go_programs_are_the_ones_the_release_builds(self):

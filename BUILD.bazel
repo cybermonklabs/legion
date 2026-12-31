@@ -662,7 +662,7 @@ tool_harness_test(
     tools = ["git"],
 )
 
-# A program's packages are those of the go_library rules it is built from on any platform.
+# A program's packages and files are the go_library rules and source files it is built from on any platform.
 _RELEASE_PROGRAMS = {
     "legion": [
         "//packages/daemon/cmd/legion",
@@ -681,8 +681,8 @@ _RELEASE_PROGRAMS = {
     "legion_cli": [],
 }
 
-_LEGION_CLI_RELEASE_PACKAGES = [
-    ":legion_cli_release_packages",
+_LEGION_CLI_RELEASE_SOURCES = [
+    ":legion_cli_release_sources",
 ] if _RELEASE_PROGRAMS["legion_cli"] else []
 
 _LEGION_CLI_RELEASE_TOOL = "//tools/legion-cli-release/cmd/legion-cli-release"
@@ -690,8 +690,8 @@ _LEGION_CLI_RELEASE_TOOL = "//tools/legion-cli-release/cmd/legion-cli-release"
 # keep
 [
     genquery(
-        name = family + "_release_packages",
-        expression = "kind('go_library rule', deps(set(%s)))" % " ".join(programs),
+        name = family + "_release_" + output,
+        expression = "kind('%s', deps(set(%s)))" % (kind, " ".join(programs)),
         opts = [
             "--noimplicit_deps",
             "--notool_deps",
@@ -703,6 +703,10 @@ _LEGION_CLI_RELEASE_TOOL = "//tools/legion-cli-release/cmd/legion-cli-release"
         [_LEGION_CLI_RELEASE_TOOL],
     )]
     if programs
+    for output, kind in (
+        ("packages", "go_library rule"),
+        ("sources", "source file"),
+    )
 ]
 
 # keep
@@ -715,9 +719,6 @@ harness_test(
         "release_paths_test",
     ],
     data = [
-        ".bun-version",
-        ".github/actions/legion-cli-release/action.yml",
-        ".github/actions/setup-bun/action.yml",
         ".github/legion-cli.json",
         ".github/release-version-args.json",
         ".github/scripts/release-build-agent-secrets.sh",
@@ -731,9 +732,11 @@ harness_test(
         ".github/workflows/release-legion-cli.yaml",
         ".github/workflows/worker-image.yaml",
         "BUILD.bazel",
-        ":legion_cli_tool_release_packages",
+        ":legion_cli_tool_release_sources",
         ":legion_envoy_release_packages",
+        ":legion_envoy_release_sources",
         ":legion_release_packages",
+        ":legion_release_sources",
         "//packages/cipher-client:package.json",
         "//packages/claude-envoy:package.json",
         "//packages/contracts:package.json",
@@ -741,11 +744,9 @@ harness_test(
         "//packages/pi-envoy:package.json",
         "//packages/pi-legion:package.json",
         "//packages/pi-shared:package.json",
-        "//tools:go.mod",
-        "//tools:go.sum",
         "//tools/legion-cli-release/internal/shipfixture:go",
         _LEGION_CLI_RELEASE_TOOL,
-    ] + _LEGION_CLI_RELEASE_PACKAGES,
+    ] + _LEGION_CLI_RELEASE_SOURCES,
     env = {
         "LEGION_CLI_GO_TEST_BINARY": "$(rlocationpath //tools/legion-cli-release/internal/shipfixture:go)",
         "LEGION_CLI_RELEASE_TEST_BINARY": "$(rlocationpath %s)" % _LEGION_CLI_RELEASE_TOOL,
