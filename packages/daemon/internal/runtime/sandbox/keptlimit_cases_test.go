@@ -457,7 +457,8 @@ func TestACreateAnsweredWithAnErrorThatMayStillLandHoldsAKeptPlaceWhenItsLaunchG
 }
 
 // The turn holds from the count until the create is answered or the Sandbox is read back: a
-// launch whose create answer was lost still holds it while it tries the create again.
+// launch whose create answer was lost still holds it while it tries the create again, so a
+// launch that waits for the turn makes no Sandbox in between.
 func TestALaunchHoldsTheTurnWhileItsCreateAnswerIsLost(t *testing.T) {
 	t.Parallel()
 	var logs testlog.Buffer
@@ -465,13 +466,13 @@ func TestALaunchHoldsTheTurnWhileItsCreateAnswerIsLost(t *testing.T) {
 	first, second := rootSpec(t), childSpec(t)
 	name := SandboxName(first.Claim)
 	kcLoseCreate(g, name, false, func() {})
-	retry := g.holdMarkWrite(name, 2)
+	create, retry := g.holdMarkWrite(name, 1), g.holdMarkWrite(name, 2)
 	g.launcher(first.Claim)
 	g.launcher(second.Claim)
 	var firstErr, secondErr error
 	var launches sync.WaitGroup
 	launches.Go(func() { _, firstErr = g.r.Spawn(g.ctx, first) })
-	retry.awaitReached(t)
+	create.awaitReached(t)
 	done := make(chan struct{})
 	launches.Go(func() {
 		defer close(done)
@@ -487,6 +488,9 @@ func TestALaunchHoldsTheTurnWhileItsCreateAnswerIsLost(t *testing.T) {
 			return strings.Contains(l.msg(), "waiting for the project's turn") && l.str("issue") == second.Issue
 		})
 	})
+	create.letGo()
+	retry.awaitReached(t)
+	madeBetween := g.sandbox(SandboxName(second.Claim)) != nil
 	retry.letGo()
 	launches.Wait()
 	if firstErr != nil || secondErr != nil {
@@ -499,7 +503,10 @@ func TestALaunchHoldsTheTurnWhileItsCreateAnswerIsLost(t *testing.T) {
 		}
 	}
 	if !waited {
-		t.Error("a second launch made its Sandbox while the first launch, whose create answer was lost, still tried its create: the turn was given back before the create was answered or read back")
+		t.Error("a second launch made its Sandbox while the first launch held the turn for its create: the turn was not held from the count")
+	}
+	if madeBetween {
+		t.Error("a second launch made its Sandbox after the first launch's create answer was lost and before its create was tried again: the turn was given back before the create was answered or read back")
 	}
 	if kept != 1 {
 		t.Errorf("%d of two launches at one below the limit of 1 own a kept volume, want 1", kept)
