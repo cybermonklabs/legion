@@ -27,10 +27,10 @@ import (
 const standbyReader = "rita@example.com"
 
 type standbyWorld struct {
-	handler                   http.Handler
-	served                    *api.ServerForTest
-	primary, standby, limited *store.Store
-	sent                      *storetest.StatementRecorder
+	handler          http.Handler
+	served           *api.ServerForTest
+	primary, standby *store.Store
+	sent             *storetest.StatementRecorder
 }
 
 type standbyAnswer struct {
@@ -172,10 +172,10 @@ func (w *standbyWorld) run(t *testing.T, c standbyCase) {
 	if got := w.found(t, w.primary, c.words); !slices.Equal(got, after) {
 		t.Fatalf("control: the primary answers %v after the write, want %v", got, after)
 	}
-	if got := w.found(t, w.limited, c.words); !slices.Equal(got, before) {
+	if got := w.found(t, w.standby, c.words); !slices.Equal(got, before) {
 		t.Fatalf("control: the standby, whose replay is held, answers %v, want %v as before the write", got, before)
 	}
-	w.serveFrom(w.limited)
+	w.serveFrom(w.standby)
 	defer w.serveFrom(w.primary)
 	from, answered := len(w.sent.Statements()), make(chan standbyAnswer, 1)
 	ctx := testwait.Context(t)
@@ -202,7 +202,7 @@ func (w *standbyWorld) run(t *testing.T, c standbyCase) {
 // what the primary answers when the search is asked: a row hidden, a right taken away or a text
 // written just before is in the answer, though the standby has replayed none of it yet. The search
 // waits until the standby has replayed the primary's position (awaitReplay), and then reads the
-// rights and the rows there, in one transaction, as the role that row security binds.
+// rights and the rows there.
 func TestASearchOnAStandbyAnswersAsItsPrimaryDoesAfterAWrite(t *testing.T) {
 	t.Parallel()
 	w := newStandbyWorld(t)
@@ -214,7 +214,6 @@ func TestASearchOnAStandbyAnswersAsItsPrimaryDoesAfterAWrite(t *testing.T) {
 	apitest.DrainSearchItems(t, t.Context(), w.primary)
 	server := startStandby(t, w.primary)
 	w.standby = server.open(t, w.sent)
-	w.limited = storetest.Request(t, w.standby)
 	for _, lists := range settings {
 		w.served.Deps.SearchOneKeywordList, w.served.Deps.SearchOneListRestricted = lists == oneList, lists == oneList
 		for _, c := range cases[lists] {

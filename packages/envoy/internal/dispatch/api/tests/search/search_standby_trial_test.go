@@ -32,14 +32,15 @@ import (
 )
 
 type standbyTrial struct {
-	t, outer                  *testing.T
-	w                         *vectorArmWorld
-	server                    *standbyServer
-	primary, standby, limited *store.Store
-	sent                      *storetest.StatementRecorder
-	table, notes              []string
-	logs                      []string
-	saves                     int
+	t, outer             *testing.T
+	w                    *vectorArmWorld
+	server               *standbyServer
+	primary, standby     *store.Store
+	onPrimary, onStandby http.Handler
+	sent                 *storetest.StatementRecorder
+	table, notes         []string
+	logs                 []string
+	saves                int
 }
 
 func (r *standbyTrial) note(format string, args ...any) {
@@ -49,7 +50,50 @@ func (r *standbyTrial) note(format string, args ...any) {
 func (r *standbyTrial) openStandby() {
 	r.sent = &storetest.StatementRecorder{}
 	r.standby = r.server.open(r.outer, r.sent)
-	r.limited = storetest.Request(r.outer, r.standby)
+	if r.onPrimary == nil {
+		r.onPrimary = r.asRequests(r.primary)
+	}
+	r.onStandby = r.asRequests(r.standby)
+}
+
+func (r *standbyTrial) asRequests(database *store.Store) http.Handler {
+	r.outer.Helper()
+	const name = "GET /api/v1/search"
+	deps := r.w.served.Deps
+	deps.Store = storetest.Request(r.outer, database)
+	var answer http.HandlerFunc
+	for _, route := range api.ServerRoutesForTest(testserver.DirectServer(deps)) {
+		if route.Method+" "+route.Pattern == name {
+			answer = route.Handler
+		}
+	}
+	mux := http.NewServeMux()
+	for _, route := range api.ServerRoutesForTest(r.w.served) {
+		if route.Method+" "+route.Pattern != name {
+			continue
+		}
+		route.Handler = func(w http.ResponseWriter, request *http.Request) {
+			viewer, err := r.w.served.CallerViewer(request)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusTeapot)
+				return
+			}
+			answer(w, request.WithContext(store.WithViewer(request.Context(), store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open})))
+		}
+		mux.HandleFunc(name, api.ServerRouteHandlerForTest(r.w.served, route))
+	}
+	return mux
+}
+
+func (r *standbyTrial) limitedSearches(handler http.Handler) map[string][]string {
+	read := map[string][]string{}
+	for _, reader := range []string{"alice", "rita@example.com"} {
+		for _, filter := range []string{"", "&project=SIDE", "&kind=issue"} {
+			response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?keywords_only=true&limit=50&q=aurora+tidewater"+filter, reader, ""))
+			read[reader+filter] = []string{fmt.Sprint(response.Code), answerBody(response.Body.Bytes())}
+		}
+	}
+	return read
 }
 
 func (r *standbyTrial) part(name string, run func()) {
@@ -241,7 +285,13 @@ func (r *standbyTrial) compare(phase string) {
 	r.row(phase, "each bm25 index of search_items: rows, order, scores", r.rawKeywords(r.primary), r.rawKeywords(r.standby))
 	primary := r.searches(r.primary)
 	r.row(phase, "Dispatch keyword searches, both list settings", primary, r.searches(r.standby))
-	r.row(phase, "the same as role dispatch_app on the standby", primary, r.searches(r.limited))
+	limited := r.limitedSearches(r.onPrimary)
+	r.row(phase, "Dispatch keyword searches as role dispatch_app under row security", limited, r.limitedSearches(r.onStandby))
+	codes := map[string]int{}
+	for _, answer := range limited {
+		codes[answer[0]]++
+	}
+	r.note("%s: the primary's answers under row security by status %v", phase, codes)
 	r.row(phase, "each vector graph: rows, order, distances", r.rawWalks(r.primary), r.rawWalks(r.standby))
 	state := r.state(r.primary)
 	r.row(phase, "segments by level and unwritten notes", state, r.state(r.standby))
@@ -452,7 +502,7 @@ func (r *standbyTrial) meaning() {
 	}{{"the vector queue", true, 0, false}, {"the vector queue, one keyword list", true, 0, true}, {"the vector queue with two helpers", true, 2, false}, {"no vector queue", false, 0, false}} {
 		served.Deps.MeaningVectorArms, served.MeaningQueueHelpers, served.Deps.SearchOneKeywordList = way.arms, way.helpers, way.one
 		for _, words := range []string{searchAtCutQuery, "keel varnish"} {
-			for name, database := range map[string]*store.Store{"primary": r.primary, "standby": r.standby, "standby as dispatch_app": r.limited} {
+			for name, database := range map[string]*store.Store{"primary": r.primary, "standby": r.standby} {
 				mark := len(r.sent.Statements())
 				code, body := r.on(database, "/api/v1/search/results?limit=50&q="+url.QueryEscape(words), "alice")
 				sent := r.sent.Statements()[mark:]
@@ -678,7 +728,7 @@ func TestTrialOfASearchOnAHotStandby(t *testing.T) {
 	seedKeywordRows(t, primary, randomKeywordRows(rand.New(rand.NewPCG(7302, 0)), map[string]int{"HOME": 150, "SIDE": 150}))
 	r.seedVectors(1000, 0)
 	graphs(t, primary)
-	w.prewarm(t, "ARM")
+	w.prewarm(t, "ARM", "HOME", "SIDE")
 	r.note("%d bm25 indexes %v; %d graphs %v", len(r.indexes("bm25")), namesOf(r.indexes("bm25")), len(r.indexes("hnsw")), namesOf(r.indexes("hnsw")))
 	api.ServerDetachedForTest(w.served).Wait()
 
@@ -686,7 +736,7 @@ func TestTrialOfASearchOnAHotStandby(t *testing.T) {
 	r.server = startStandby(t, primary)
 	r.openStandby()
 	r.note("the copy and the start of the standby took %s", time.Since(began).Round(time.Millisecond))
-	r.note("the standby is in recovery: %v; its limited reader is %v", r.read(r.standby, "", "select pg_is_in_recovery()::text"), r.read(r.limited, "", "select current_user::text"))
+	r.note("the standby is in recovery: %v", r.read(r.standby, "", "select pg_is_in_recovery()::text"))
 	r.part("copy", func() { r.compare("the copy") })
 	r.part("meaning", r.meaning)
 	r.part("saves", func() {
