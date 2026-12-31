@@ -54,7 +54,7 @@ func DocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 var (
-	markdownRefusedRefusal       = apicode.Refusal{Condition: apicode.MarkdownRefused, Code: apicode.InvalidMarkdown}
+	MarkdownRefusedRefusal       = apicode.Refusal{Condition: apicode.MarkdownRefused, Code: apicode.InvalidMarkdown}
 	AskBlockRefusedRefusal       = apicode.Refusal{Condition: apicode.AskBlockRefused, Code: apicode.InvalidAskBlock}
 	CiCheckRuleBrokenRefusal     = apicode.Refusal{Condition: apicode.CICheckRuleBroken, Code: apicode.InvalidCICheck}
 	CheckBranchesInvalidRefusal  = apicode.Refusal{Condition: apicode.CheckBranchesInvalid, Code: apicode.InvalidCheckBranches}
@@ -67,7 +67,7 @@ var (
 )
 
 func MarkdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(more, markdownRefusedRefusal, AskBlockRefusedRefusal, CiCheckRuleBrokenRefusal, CheckBranchesInvalidRefusal,
+	return append(more, MarkdownRefusedRefusal, AskBlockRefusedRefusal, CiCheckRuleBrokenRefusal, CheckBranchesInvalidRefusal,
 		DocumentPastSizeBoundRefusal)
 }
 

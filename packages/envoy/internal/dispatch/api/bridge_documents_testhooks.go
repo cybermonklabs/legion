@@ -17,6 +17,8 @@ type ArtifactBlockChangeForTest = artifactBlockChange
 
 type AskRepairHookAnswerForTest = askRepairHookAnswer
 
+type BlockEditsResponseForTest = blockEditsResponse
+
 const BodyDrainLimitForTest = bodyDrainLimit
 
 const ChangeChangedForTest = changeChanged
@@ -26,6 +28,8 @@ var CompareVersionsForTest = compareVersions
 func CutVersionBlocksForTest(v *cutVersion) []cutBlock { return v.blocks }
 
 const DocumentRepairsMetricForTest = documentRepairsMetric
+
+type EditedBlockForTest = editedBlock
 
 var ErrSocketNotAdmittedForTest = errSocketNotAdmitted
 

@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func init() {
@@ -49,7 +48,6 @@ func init() {
 	copyRead("/comments/{id}/corrections", "/comments/{id}/history", "/comments/$correctedComment/corrections")
 	copyRead("/dashboard-builds", "/dashboard/builds", "/dashboard-builds")
 	copyRead("/events", "/events/log", "/events?after=0")
-	copyRead("/going-actions", strings.TrimPrefix(core.GoingCataloguePathForTest, "/api/v1"), "/going-actions")
 	copyRead("/issues/{key}", "/issues/{key}", "/issues/$issue?include=design_gates,reach,legion")
 	copyRead("/issues/{key}/asks", "/issues/{key}/asks", "/issues/$issue/asks?include=thread&limit=10")
 	copyRead("/issues/{key}/events", "/issues/{key}/events", "")
@@ -135,6 +133,7 @@ func init() {
 	read("/going-runs/{id}/events", "/going-runs/$goingRun/events", `\bfrom\s+going_run_events\b`)
 	read("/going-conversations", "/going-conversations", `\bfrom\s+going_runs\s+c\b`)
 	read("/going-conversations/{id}", "/going-conversations/$goingRun", `\bfrom\s+going_run_events\s+where\s+run_id\s*=\s*any\b`)
+	read("/me/approval-mode", "/me/approval-mode", `\bfrom\s+user_going_settings\s+where\s+login\b`)
 	ReadRowDrives["GET /api/v2/going-runs/{id}/plan"] = apitest.RowDrive{
 		Target:    "/api/v2/going-runs/$goingRun/plan",
 		Statement: apitest.StatementOf(`\bfrom\s+going_plans\s+p\b`),

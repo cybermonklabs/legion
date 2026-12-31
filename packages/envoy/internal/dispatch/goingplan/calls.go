@@ -1,0 +1,633 @@
+package goingplan
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+)
+
+// Source is where a row's value came from: the record the planner read, the text of it the value
+// was read from, and the words themselves. Field is empty where the planner knows the record and
+// the words but not which text held them.
+type Source struct {
+	Record string `json:"record"`
+	Field  string `json:"field,omitempty"`
+	Words  string `json:"words"`
+}
+
+// IsCall says whether a row or a change is a call of the dispatch tool, which the catalogue
+// describes, rather than one of the issue writes this package binds by name.
+func IsCall(tool string) bool { return tool == agentwire.ToolDispatch }
+
+func parseCall(raw json.RawMessage) (goingapi.Call, error) {
+	call, err := goingapi.ParseCall(raw)
+	if err != nil {
+		return goingapi.Call{}, refusal("%s", err.Error())
+	}
+	return call, nil
+}
+
+func callRefs(call goingapi.Call) []int {
+	var refs []int
+	for segment := range strings.SplitSeq(call.Path, "/") {
+		if index, symbolic := issueRef(segment); symbolic {
+			refs = append(refs, index)
+		}
+	}
+	for _, value := range call.Body {
+		refs = append(refs, valueRefs(value)...)
+	}
+	return refs
+}
+
+func valueRefs(value any) []int {
+	if list, isList := value.([]any); isList {
+		var refs []int
+		for _, item := range list {
+			refs = append(refs, valueRefs(item)...)
+		}
+		return refs
+	}
+	text, _ := value.(string)
+	if index, symbolic := issueRef(text); symbolic {
+		return []int{index}
+	}
+	return nil
+}
+
+func checkCallInput(raw json.RawMessage, needs []int, earlier []agentwire.PlanChange) (goingapi.Call, error) {
+	call, err := parseCall(raw)
+	if err != nil {
+		return call, err
+	}
+	if call.Method == http.MethodGet {
+		return call, refusal("a read is no change: the bar runs %s as it plans", call.Path)
+	}
+	for _, index := range callRefs(call) {
+		switch {
+		case index < 0 || index >= len(earlier):
+			return call, refusal("$%d is not an earlier change", index)
+		case !slices.Contains(needs, index):
+			return call, refusal("$%d names change %d; list that change in needs", index, index)
+		case !createsRecord(earlier[index]):
+			return call, refusal("$%d names change %d, which creates nothing", index, index)
+		}
+	}
+	return call, nil
+}
+
+func createsRecord(change agentwire.PlanChange) bool {
+	if !IsCall(change.Tool) {
+		return false
+	}
+	call, err := goingapi.ParseCall(change.Arguments)
+	return err == nil && call.Method == http.MethodPost
+}
+
+func callOperation(lookups Lookups, call goingapi.Call) (goingapi.Operation, map[string]string, error) {
+	if lookups.Catalogue == nil || lookups.Get == nil {
+		return goingapi.Operation{}, nil, refusal("a dispatch call needs the server's catalogue and the person's reads")
+	}
+	operation, values, err := lookups.Catalogue.Resolve(call)
+	if err != nil {
+		return goingapi.Operation{}, nil, refusal("%s", err.Error())
+	}
+	if !operation.Writes() {
+		return goingapi.Operation{}, nil, refusal("a read is no change: the bar runs %s as it plans", operation.Name)
+	}
+	return operation, values, nil
+}
+
+func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, error) {
+	if call, operation, values, kept := keptCall(lookups, row); kept {
+		return observeKept(ctx, lookups, call, operation, values)
+	}
+	if lookups.Sights != nil {
+		sight, err := lookups.Sights.of(row)
+		if err != nil {
+			return Observation{}, err
+		}
+		return sight.Observation, sight.Shown
+	}
+	call, err := parseCall(row.Arguments)
+	if err != nil {
+		return Observation{}, err
+	}
+	operation, values, err := callOperation(lookups, call)
+	if err != nil {
+		return Observation{}, err
+	}
+	shown := Observation{
+		Item: call.Path, Issue: issueOf(operation, values), Fields: callFields(operation, call),
+		Undoable: operation.Undo.Made(),
+	}
+	showValues(&shown, lookups, operation, call, values)
+	if shown.After, err = json.Marshal(call.Body); err != nil {
+		return Observation{}, err
+	}
+	shown.Before = json.RawMessage("null")
+	if len(callRefs(call)) != 0 {
+		return shown, nil
+	}
+	if operation.Since.Kept() {
+		var tag string
+		shown.Before, tag, err = sinceRead(ctx, lookups, operation, values)
+		if operation.Since.Match {
+			shown.Tag = tag
+		}
+		return shown, err
+	}
+	return shown, callTargetVisible(ctx, lookups, operation, values)
+}
+
+func issueOf(operation goingapi.Operation, values map[string]string) string {
+	if strings.HasPrefix(operation.Pattern, "/api/v2/issues/{key}") {
+		return values["key"]
+	}
+	return ""
+}
+
+func callFields(operation goingapi.Operation, call goingapi.Call) []string {
+	fields := make([]string, 0, len(call.Body))
+	for name := range call.Body {
+		if _, picked := operation.Picks[name]; !picked {
+			fields = append(fields, name)
+		}
+	}
+	slices.Sort(fields)
+	return fields
+}
+
+func sinceRead(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (json.RawMessage, string, error) {
+	_, pattern, _ := strings.Cut(operation.Since.Read, " ")
+	path, err := goingapi.Path(pattern, values)
+	if err != nil {
+		return nil, "", err
+	}
+	record, tag, err := readTarget(ctx, lookups, path)
+	if err != nil {
+		return nil, "", err
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(record, &members); err != nil {
+		return nil, "", fmt.Errorf("the read %s is no JSON object", operation.Since.Read)
+	}
+	kept := make(map[string]json.RawMessage, len(operation.Since.Members))
+	for _, member := range operation.Since.Members {
+		value, held := members[member]
+		if !held {
+			value = json.RawMessage("null")
+		}
+		kept[member] = value
+	}
+	shown, err := json.Marshal(kept)
+	return shown, tag, err
+}
+
+func readTarget(ctx context.Context, lookups Lookups, path string) (json.RawMessage, string, error) {
+	status, body, tag, err := lookups.Get(ctx, path)
+	switch {
+	case err != nil:
+		return nil, "", err
+	case status == http.StatusOK:
+		return body, tag, nil
+	case status == http.StatusNotFound || status == http.StatusForbidden || status == http.StatusGone:
+		return nil, "", refusal("the target does not exist or is not available to this person")
+	}
+	return nil, "", fmt.Errorf("the read of a change's target answered %d", status)
+}
+
+func callTargetVisible(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) error {
+	read, found := nearestRead(lookups.Catalogue, operation.Pattern)
+	if !found {
+		return nil
+	}
+	path, err := goingapi.Path(read.Pattern, values)
+	if err != nil {
+		return nil
+	}
+	_, _, err = readTarget(ctx, lookups, path)
+	return err
+}
+
+func nearestRead(catalogue *goingapi.Catalogue, pattern string) (goingapi.Operation, bool) {
+	var best goingapi.Operation
+	found := false
+	for _, operation := range catalogue.Operations() {
+		if operation.Writes() || !strings.HasSuffix(operation.Pattern, "}") || !segmentPrefix(operation.Pattern, pattern) {
+			continue
+		}
+		if !found || len(operation.Pattern) > len(best.Pattern) {
+			best, found = operation, true
+		}
+	}
+	return best, found
+}
+
+func segmentPrefix(prefix, pattern string) bool {
+	return pattern == prefix || strings.HasPrefix(pattern, prefix+"/")
+}
+
+func translateCall(lookups Lookups, row Row) (Call, error) {
+	call, err := parseCall(row.Arguments)
+	if err != nil {
+		return Call{}, err
+	}
+	if len(callRefs(call)) != 0 {
+		return Call{}, refusal("the change names a record an earlier change has not made")
+	}
+	operation, _, err := callOperation(lookups, call)
+	if err != nil {
+		return Call{}, err
+	}
+	translated := Call{Method: call.Method, Path: call.Target(operation), Keyed: operation.Keyed}
+	if call.Body != nil || operation.BodyRequired {
+		body := call.Body
+		if body == nil {
+			body = map[string]any{}
+		}
+		if translated.Body, err = json.Marshal(body); err != nil {
+			return Call{}, err
+		}
+	}
+	return translated, nil
+}
+
+func checkCallVisibility(ctx context.Context, lookups Lookups, row Row) error {
+	if call, operation, values, kept := keptCall(lookups, row); kept {
+		return keptVisible(ctx, lookups, row, call, operation, values)
+	}
+	if lookups.Sights != nil {
+		sight, err := lookups.Sights.of(row)
+		if err != nil {
+			return err
+		}
+		return sight.Visible
+	}
+	call, err := parseCall(row.Arguments)
+	if err != nil {
+		return err
+	}
+	operation, values, err := callOperation(lookups, call)
+	if err != nil {
+		return err
+	}
+	if operation.Since.Kept() {
+		_, _, err = sinceRead(ctx, lookups, operation, values)
+		return err
+	}
+	return callTargetVisible(ctx, lookups, operation, values)
+}
+
+func resolveCallCreates(row Row, created map[int]string) (Row, error) {
+	call, err := parseCall(row.Arguments)
+	if err != nil {
+		return Row{}, err
+	}
+	resolve := func(value any) (any, error) {
+		text, _ := value.(string)
+		index, symbolic := issueRef(text)
+		if !symbolic {
+			return value, nil
+		}
+		if key := created[index]; key != "" {
+			return key, nil
+		}
+		return nil, refusal("required change %d made no record", index)
+	}
+	segments := strings.Split(call.Path, "/")
+	for at, segment := range segments {
+		resolved, err := resolve(segment)
+		if err != nil {
+			return Row{}, err
+		}
+		segments[at] = resolved.(string)
+	}
+	call.Path = strings.Join(segments, "/")
+	for name, value := range call.Body {
+		if list, isList := value.([]any); isList {
+			for at, item := range list {
+				if list[at], err = resolve(item); err != nil {
+					return Row{}, err
+				}
+			}
+			continue
+		}
+		if call.Body[name], err = resolve(value); err != nil {
+			return Row{}, err
+		}
+	}
+	row.Arguments, err = call.Raw()
+	return row, err
+}
+
+func editCall(row Row, values map[string]json.RawMessage) (Row, error) {
+	call, err := parseCall(row.Arguments)
+	if err != nil {
+		return Row{}, err
+	}
+	for member, raw := range values {
+		if !slices.Contains(row.Editable, member) {
+			return Row{}, refusal("%q cannot be changed in a review", member)
+		}
+		current, _ := json.Marshal(call.Body[member])
+		if SameValue(current, raw) {
+			continue
+		}
+		if len(valueRefs(call.Body[member])) != 0 {
+			return Row{}, refusal("%q is bound to a change of this plan", member)
+		}
+		value, err := decodeValue(raw)
+		if err != nil || len(valueRefs(value)) != 0 {
+			return Row{}, refusal("%q takes a value of its own, not one of this plan's changes", member)
+		}
+		if queried(row, member) {
+			if call.Query, err = editQuery(call.Query, member, value); err != nil {
+				return Row{}, err
+			}
+			continue
+		}
+		if call.Body == nil {
+			call.Body = map[string]any{}
+		}
+		call.Body[member] = value
+	}
+	row.Arguments, err = call.Raw()
+	return row, err
+}
+
+func decodeValue(raw json.RawMessage) (any, error) {
+	wrapped, err := decodeArguments(append(append([]byte(`{"value":`), raw...), '}'))
+	if err != nil {
+		return nil, err
+	}
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(wrapped["value"]))
+	decoder.UseNumber()
+	return value, decoder.Decode(&value)
+}
+
+func queried(row Row, member string) bool {
+	return slices.ContainsFunc(row.Values, func(value goingapi.Value) bool {
+		return value.In == "query" && value.Name == member && value.Editable
+	})
+}
+
+func editQuery(query map[string]string, member string, value any) (map[string]string, error) {
+	var sent string
+	switch typed := value.(type) {
+	case string:
+		sent = typed
+	case json.Number, float64, bool:
+		raw, _ := json.Marshal(typed)
+		sent = string(raw)
+	default:
+		return nil, refusal("%q takes a string, a number or a boolean", member)
+	}
+	edited := maps.Clone(query)
+	if edited == nil {
+		edited = map[string]string{}
+	}
+	edited[member] = sent
+	return edited, nil
+}
+
+func sameCallSinceShown(row Row, now Observation, plan Plan, landings []Landing) bool {
+	if SameBefore(row.Observation, now) {
+		return true
+	}
+	var expected, live map[string]json.RawMessage
+	if json.Unmarshal(row.Before, &expected) != nil || json.Unmarshal(now.Before, &live) != nil || expected == nil {
+		return false
+	}
+	for _, landing := range landings {
+		effect := landing.Effect
+		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil || effect.Item != row.Item {
+			continue
+		}
+		for member, value := range effect.After {
+			if _, shown := expected[member]; shown {
+				expected[member] = value
+			}
+		}
+	}
+	for member, value := range expected {
+		if !SameValue(value, live[member]) {
+			return false
+		}
+	}
+	return row.Item == now.Item && !now.Deleted
+}
+
+// CallEffect is what a call row's landing records: the record it made where it made one, the
+// members it wrote with their values before and after, and the call that takes it back where the
+// route's declaration states one. Undo writes the earlier values back only into a record that
+// still holds what the row wrote.
+func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*Effect, error) {
+	call, err := parseCall(row.Arguments)
+	if err != nil {
+		return nil, err
+	}
+	operation, values, err := callOperation(lookups, call)
+	if err != nil {
+		return nil, err
+	}
+	effect := &Effect{Kind: "call", Item: row.Item, Fields: slices.Clone(row.Fields),
+		Before: map[string]json.RawMessage{}, After: map[string]json.RawMessage{}}
+	var before map[string]json.RawMessage
+	_ = json.Unmarshal(row.Before, &before)
+	for _, field := range effect.Fields {
+		effect.After[field], _ = json.Marshal(call.Body[field])
+		if value, held := before[field]; held {
+			effect.Before[field] = value
+		}
+	}
+	if call.Method == http.MethodPost && status == http.StatusCreated {
+		var made struct {
+			Key string `json:"key"`
+			ID  string `json:"id"`
+		}
+		_ = json.Unmarshal(answer, &made)
+		for member, value := range map[string]string{"key": made.Key, "id": made.ID} {
+			if _, named := values[member]; !named && value != "" {
+				values[member] = value
+			}
+		}
+		if made.Key != "" || made.ID != "" {
+			effect.Kind, effect.Item = "made", cmp.Or(made.Key, made.ID)
+		}
+	}
+	if !operation.Undo.Made() {
+		return effect, nil
+	}
+	undo, err := undoCall(operation, values, before, answer)
+	if err != nil {
+		return nil, err
+	}
+	effect.Undo = &undo
+	if operation.Since.Kept() && effect.Kind == "call" {
+		_, pattern, _ := strings.Cut(operation.Since.Read, " ")
+		effect.Read, err = goingapi.Path(pattern, values)
+		for _, member := range operation.Since.Members {
+			if slices.Contains(effect.Fields, member) {
+				effect.Compare = append(effect.Compare, member)
+			}
+		}
+	} else if read, found := nearestRead(lookups.Catalogue, operation.Pattern); found {
+		effect.Read, err = goingapi.Path(read.Pattern, values)
+	}
+	return effect, err
+}
+
+// UndoStands reads, as the person, the record a call row's landing changed, and says whether the
+// row's Undo may still be sent: the record is there, and each member the route compares still
+// holds what the row wrote. It also answers the ETag that read answered, which the Undo sends as
+// If-Match where its route takes one. It refuses a record the person can no longer read.
+func UndoStands(ctx context.Context, lookups Lookups, effect *Effect) (bool, string, error) {
+	if effect.Undo == nil {
+		return false, "", nil
+	}
+	if effect.Read == "" {
+		return true, "", nil
+	}
+	record, tag, err := readTarget(ctx, lookups, effect.Read)
+	if err != nil || len(effect.Compare) == 0 {
+		return err == nil, tag, err
+	}
+	var live map[string]json.RawMessage
+	if err := json.Unmarshal(record, &live); err != nil {
+		return false, "", fmt.Errorf("the read %s is no JSON object", effect.Read)
+	}
+	for _, member := range effect.Compare {
+		if !SameValue(effect.After[member], live[member]) {
+			return false, "", nil
+		}
+	}
+	return true, tag, nil
+}
+
+func undoCall(operation goingapi.Operation, values map[string]string, before map[string]json.RawMessage, answer json.RawMessage) (goingapi.Call, error) {
+	path, err := goingapi.Path(operation.Undo.Pattern, values)
+	if err != nil {
+		return goingapi.Call{}, err
+	}
+	undo := goingapi.Call{Method: operation.Undo.Method, Path: path, Body: map[string]any{}}
+	if member := operation.Undo.Answer; member != "" {
+		var answered map[string]json.RawMessage
+		var body map[string]any
+		_ = json.Unmarshal(answer, &answered)
+		if err := json.Unmarshal(answered[member], &body); err != nil || len(body) == 0 {
+			return goingapi.Call{}, fmt.Errorf("the answer of %s holds no %q object to undo it with", operation.Name, member)
+		}
+		undo.Body = body
+	}
+	for member, value := range operation.Undo.Body {
+		undo.Body[member] = value
+	}
+	for _, member := range operation.Undo.Earlier {
+		var value any
+		if raw, held := before[member]; held {
+			if err := json.Unmarshal(raw, &value); err != nil {
+				return goingapi.Call{}, err
+			}
+		}
+		undo.Body[member] = value
+	}
+	if len(undo.Body) == 0 {
+		undo.Body = nil
+	}
+	return undo, nil
+}
+
+// ErrUnseen is a check of a call row whose record was not read before the transaction it runs in
+// opened. The row moved since: the plan is read and the check made again.
+var ErrUnseen = errors.New("the record this change names was not read before its check")
+
+// Sight is what the person's reads of a call row's record answered before a transaction opened:
+// whether the record may be seen, and the row as it shows it. A read runs through the router, which
+// takes a pooled connection of its own, so a review or an approved row reads each call row's
+// record before it holds one, and inside its transaction answers the row from its sight.
+type Sight struct {
+	Visible     error
+	Observation Observation
+	Shown       error
+}
+
+// Sights are the sights of call rows by the rows' arguments. Lookups that hold them answer each
+// call row from them and read nothing.
+type Sights map[string]Sight
+
+// See reads, as the person, the record of each call row given, through lookups that hold no
+// sights.
+func (s Sights) See(ctx context.Context, lookups Lookups, rows ...Row) {
+	lookups.Sights = nil
+	for _, row := range rows {
+		if _, _, _, kept := keptCall(lookups, row); kept || !IsCall(row.Tool) {
+			continue
+		}
+		key := sightKey(row.Arguments)
+		if _, seen := s[key]; seen {
+			continue
+		}
+		sight := Sight{Visible: checkCallVisibility(ctx, lookups, row)}
+		sight.Observation, sight.Shown = observeCall(ctx, lookups, row)
+		s[key] = sight
+	}
+}
+
+// SeeReview reads the record of each call row of the plan, and of each row as the ticks edit it,
+// so that the review runs on these sights.
+func (s Sights) SeeReview(ctx context.Context, lookups Lookups, plan Plan, ticks []Tick) {
+	s.See(ctx, lookups, plan.Rows...)
+	for _, tick := range ticks {
+		if tick.Row < 0 || tick.Row >= len(plan.Rows) || len(tick.Values) == 0 || !IsCall(plan.Rows[tick.Row].Tool) {
+			continue
+		}
+		if edited, err := editCall(plan.Rows[tick.Row], tick.Values); err == nil {
+			s.See(ctx, lookups, edited)
+		}
+	}
+}
+
+func (s Sights) of(row Row) (Sight, error) {
+	sight, seen := s[sightKey(row.Arguments)]
+	if !seen {
+		return Sight{}, ErrUnseen
+	}
+	return sight, nil
+}
+
+func sightKey(arguments json.RawMessage) string {
+	decoder := json.NewDecoder(bytes.NewReader(arguments))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return string(arguments)
+	}
+	canonical, err := json.Marshal(value)
+	if err != nil {
+		return string(arguments)
+	}
+	return string(canonical)
+}
+
+func showValues(shown *Observation, lookups Lookups, operation goingapi.Operation, call goingapi.Call, path map[string]string) {
+	shown.Values = lookups.Catalogue.Values(operation, call, path)
+	shown.Says = goingapi.Said(operation, shown.Values)
+	shown.Editable = nil
+	for _, value := range shown.Values {
+		if value.Editable {
+			shown.Editable = append(shown.Editable, value.Name)
+		}
+	}
+}

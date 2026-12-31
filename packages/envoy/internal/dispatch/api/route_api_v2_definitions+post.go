@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -49,9 +50,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/words). It needs the person scope; with no model group for Rewrite and Define (DISPATCH_REWRITE_DEFINE_MODEL_*) " +
 			"it is 503 DEFINE_NO_MODEL. A Dispatch-Test-Model header is 400 TEST_MODEL_REFUSED: a deployment serves no " +
 			"test model.",
-		Handler:     (&server{Server: s}).createDefinition,
-		GoingExempt: core.GoingWriteNoToolYet,
-		Resource:    "definitions", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Handler:  (&server{Server: s}).createDefinition,
+		Going:    goingapi.Declared{Records: map[string]string{"ask_id": "GET /asks"}},
+		Resource: "definitions", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:   core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: defineInput{}},
 		Shape:  core.RouteShape{Status: http.StatusCreated, Response: core.DefinitionRead{}},
 		Scope:  core.ScopeSessionForAPI,

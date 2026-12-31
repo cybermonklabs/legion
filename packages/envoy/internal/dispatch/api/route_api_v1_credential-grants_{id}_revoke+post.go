@@ -16,7 +16,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).revokeCredentialGrant(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
 	Successor:   core.SuccessorIs(http.MethodDelete, "/credential-grants/{id}"),
 	WriteClass:  core.ScopeDeploymentForAPI,
 	ID:          &core.IdRoute{Reason: "a credential grant id"},

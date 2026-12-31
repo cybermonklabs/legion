@@ -69,7 +69,9 @@ test("the Approvals menu explains both modes and what waits in each, and Auto-re
     const trigger = screen.getByRole("button", { name: /Approvals/u });
     expect(trigger.textContent).toContain("Approvals: Ask");
     await user.click(trigger);
-    const group = within(screen.getByRole("radiogroup", { name: "Approvals for this conversation" }));
+    const group = within(
+      screen.getByRole("radiogroup", { name: "Approvals for this conversation" })
+    );
     const ask = group.getByRole("radio", { name: /^Ask/u });
     const auto = group.getByRole("radio", { name: /^Auto-review/u });
     expect(ask).toBeChecked();

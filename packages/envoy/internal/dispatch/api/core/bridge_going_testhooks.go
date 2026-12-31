@@ -39,6 +39,12 @@ type AgentResponseForTest = AgentResponse
 
 var ServerSerializeGoingWritesForTest = (*Server).serializeGoingWrites
 
+const AutoReviewYesForTest = autoReviewYes
+
+func CallerKindFactsPersonsOwnSignInOfForTest(v CallerKindFacts) bool { return v.PersonsOwnSignIn }
+
+const ChangeEarlierTurnsForTest = goingEarlierTurns
+
 const ChangeOnlyReplyForTest = changeOnlyReply
 
 type ChangeWorkFieldsForTest struct {
@@ -62,9 +68,7 @@ var ChangeWorkShowForTest = (*changeWork).show
 
 func ChangeWorkSourcesForTest(v *changeWork) *goingSourceList { return &v.sources }
 
-var CheckGoingArgumentsForTest = CheckGoingArguments
-
-var GoingCLIOnlyForTest = GoingCLIOnly
+const GoingApproverAutoReviewForTest = goingApproverAutoReview
 
 func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
 
@@ -81,11 +85,21 @@ type GoingAnswerItemsFieldsForTest struct {
 	Sees   []byte
 }
 
+var GoingAutoReviewQuestionsForTest = goingAutoReviewQuestions
+
+type GoingAutoReviewStateForTest = goingAutoReviewState
+
+type GoingAutoReviewTurnForTest = goingAutoReviewTurn
+
+var GoingAutoReviewVerdictForTest = goingAutoReviewVerdict
+
+var GoingAutoReviewWordsForTest = goingAutoReviewWords
+
+var GoingBarCallerForTest = GoingBarCaller
+
 var GoingBarCallerForTest = GoingBarCaller
 
 const GoingCallTimeForTest = GoingCallTime
-
-type GoingDocumentBaseForTest = goingDocumentBase
 
 var GoingEndReasonForTest = GoingEndReason
 
@@ -115,11 +129,17 @@ type GoingRosterForTest = goingRoster
 
 var GoingRowCheckRefusalForTest = goingRowCheckRefusal
 
+const GoingRowMovedWordsForTest = goingRowMovedWords
+
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
+
+const GoingRowUnknownWordsForTest = goingRowUnknownWords
 
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
 
 func GoingRunSightHiddenForTest(v *goingRunSight) bool { return v.Hidden }
+
+var GoingRowWordsForTest = goingRowWords
 
 func GoingRunSightListedForTest(v *goingRunSight) bool { return v.Listed }
 
@@ -195,3 +215,17 @@ func NewGoingAnswerItemsForTest(f GoingAnswerItemsFieldsForTest) *goingAnswerIte
 }
 
 var PlanBackendAskForTest = (*PlanBackend).ask
+
+const ReviewAgentSessionForTest = reviewAgentSession
+
+const ReviewAlwaysWaitsForTest = reviewAlwaysWaits
+
+const ReviewAskedForTest = reviewAsked
+
+const ReviewNeedsForTest = reviewNeeds
+
+const ReviewNotAskedForTest = reviewNotAsked
+
+const ReviewTextForTest = reviewText
+
+const ReviewUnsureForTest = reviewUnsure

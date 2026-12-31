@@ -5,26 +5,29 @@ package api
 import (
 	"net/http"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-type CreateGoingRequestInputForTest = createGoingRequestInput
+var BuildGoingAPIForTest = buildGoingAPI
 
-var EdgeFamiliesForTest = edgeFamilies
+type CreateGoingRequestInputForTest = createGoingRequestInput
 
 var ErrGoingRunGoneForTest = errGoingRunGone
 
-var GoingAgentReadRouteForTest = goingAgentReadRoute
-
 const GoingCallSlotsForTest = goingCallSlots
+
+var GoingAPIArmMemberForTest = goingAPIArmMember
+
+var GoingAPIServedForTest = goingAPIServed
 
 type GoingCancellationForTest = goingCancellation
 
 type GoingCapabilityForTest = goingCapability
-
-type GoingCatalogueBodyForTest = goingCatalogueBody
 
 const GoingEventsAfterForTest = goingEventsAfter
 
@@ -53,15 +56,13 @@ type GoingRunWithPlanForTest = goingRunWithPlan
 
 var GoingRunsPastTheHourForTest = goingRunsPastTheHour
 
-const GoingStreamPollForTest = goingStreamPoll
+const GoingSentNotUndoneWordsForTest = goingSentNotUndoneWords
 
-type GoingToolRouteForTest = goingToolRoute
+const GoingStreamPollForTest = goingStreamPoll
 
 func ServerGoingTurnLimitForTest(v *server) *time.Duration { return &v.GoingTurnLimit }
 
-var GoingToolRoutesForTest = goingToolRoutes
-
-var GoingToolsLeftOutForTest = goingToolsLeftOut
+var KeptGoingFieldForTest = keptGoingField
 
 func NewGoingRunRefusedForTest(f GoingRunRefusedFieldsForTest) *goingRunRefused {
 	return &goingRunRefused{key: f.Key, login: f.Login}
@@ -73,19 +74,17 @@ var ReadGoingTerminalEventForTest = readGoingTerminalEvent
 
 var ReleaseShortCardForTest = releaseShortCard
 
+var ServerAutoReviewOptInForTest = (*server).AutoReviewOptIn
+
 var ServerConfirmGoingSignInOnForTest = (*server).ConfirmGoingSignInOn
 
 var ServerCreateGoingRequestV2ForTest = (*server).createGoingRequestV2
 
-var ServerGoingCandidateReadForTest = (*server).goingCandidateRead
+func ServerGoingAPIForTest(v *server) goingapi.Catalogue { return v.GoingAPI }
 
 var ServerGoingGrantCallerOnForTest = (*server).GoingGrantCallerOn
 
-var ServerGoingPeopleCandidatesForTest = (*server).goingPeopleCandidates
-
 var ServerGoingPlanReaderForTest = (*server).GoingPlanReader
-
-var ServerGoingReadCandidatesForTest = (*server).goingReadCandidates
 
 var ServerGoingRunSightsForTest = (*server).GoingRunSights
 
@@ -103,3 +102,5 @@ var ServerReadGoingRequestForTest = (*server).readGoingRequest
 
 var ServerReadGoingStreamAtForTest = (*server).readGoingStreamAt
 var V2DecoderArmOfForTest = (*v2Decoder).armOf
+
+var ServerServeAgentReadForTest = (*server).ServeAgentRead
