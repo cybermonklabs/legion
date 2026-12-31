@@ -37,8 +37,8 @@ and its replicas. The command checks only its shape; it cannot check that it is 
 serve records that the evidence of generation N, whose full backfill is recorded, serves. This
 release always serves it and polls GitHub for no CI. A Dispatch of the release before serves it, and
 ends its polling loops, only while the latest control has this record.
-Before serve, verify that every listener has the suite-completeness guard, a running repair reader,
-and ENVOY_CI_VERIFY off.
+Before serve, verify that every listener has the suite-completeness guard and a running repair
+reader, and that each listener of a release that still reads ENVOY_CI_VERIFY has it off.
 Opens DATABASE_URL, and for suspend and activate NATS as the server does.
 Exit codes: 0 applied (or already applied), 1 a failure before anything was published, 2 refused
 before anything was published, 3 published and not applied, or not known to be applied.

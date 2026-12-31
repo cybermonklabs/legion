@@ -25,7 +25,9 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
   A head is a commit a pull request or a merge group points to; it reads whole when the record knows of no gap in its CI.
   The results routes, the check-state settler and the merge bot's gate read each check CI proves from the record alone, and the merge window reads its view of a head's checks from it.
   The dashboard's GitHub proxy answers a commit's check runs and workflow runs from it where the record knows the head and reads it whole, and reads GitHub for any other head.
-  No Dispatch process answers a listener's verify request, so a listener with `ENVOY_CI_VERIFY` on announces no head's checks: run every listener with it off.
+  No Dispatch process answers a listener's verify request.
+  A listener of this release sends none and ignores the setting `ENVOY_CI_VERIFY`.
+  A listener of an earlier release with the setting on announces no head's checks, so run it with the setting off.
 
 - A control: an activation or a suspension.
   The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it parks the message).
@@ -192,7 +194,7 @@ When the copies are to carry every delivery again:
    A lost earlier attempt of a run, or a receipt that the repair could not read, also keeps its head not whole on every run.
 
 The listeners announce a head's checks from a record of their own, which the backfill's answers fill too.
-So verify that every webhook receiver runs the listener's suite-completeness guard, since an unguarded listener can announce an incomplete head, that `listener-ci-repairs` is bound and has folded the backfill answers that apply to it, and that every listener has `ENVOY_CI_VERIFY` off.
+So verify that every webhook receiver runs the listener's suite-completeness guard, since an unguarded listener can announce an incomplete head, that `listener-ci-repairs` is bound and has folded the backfill answers that apply to it, and that each listener of a release that still reads `ENVOY_CI_VERIFY` has it off.
 
 A server with a GitHub App and NATS that starts while the lane is not active, is suspended or lacks its full backfill still starts, and logs one ERROR line that names this section.
 
@@ -215,7 +217,7 @@ To roll Dispatch back to the release before this one:
 3. Roll Dispatch back.
 
 4. Once every Dispatch replica runs the release before, set `ENVOY_CI_VERIFY=on` on every listener, so that a listener has those loops verify a head before it announces the head's checks.
-   A listener of a release that no longer has that setting goes back to its own release before first.
+   A listener of this release ignores that setting, so first roll it back to the release before, which has the setting.
 
 5. Record a fresh activation with the next generation, as steps 2 and 3 of [Recovery](#recovery) say, and run the release before's full backfill for it until it records its completion.
    The loops go on serving while it runs.
