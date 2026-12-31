@@ -250,15 +250,13 @@ func readersOfBlocks(t *testing.T, rig *testserver.AsOfRig) []apitest.AsOfReader
 func makePrivate(t *testing.T, rig *testserver.AsOfRig, project string) {
 	t.Helper()
 	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	if err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
+	apitest.AccessWrite(t, rig.Database, "make "+project+" private", func(tx pgx.Tx) error {
 		if _, _, err := access.SetOwner(t.Context(), tx, rig.Deps.Events, project, apitest.BrokerTestPerson, by); err != nil {
 			return err
 		}
 		_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, project, model.ProjectPrivate, by)
 		return err
-	}); err != nil {
-		t.Fatalf("make %s private: %v", project, err)
-	}
+	})
 	apitest.SeedExec(t, rig.Database, "list a member beside the owner of the private project",
 		`insert into project_access (project_key, principal_kind, principal, added_by) values ($1, $2, $3, $4)`,
 		project, access.PrincipalPerson, apitest.AsOfOtherPerson, by)
