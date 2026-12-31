@@ -10139,6 +10139,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_21","go",["TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestWriteAnchorBlockBackfillReport"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_11","go",["TestWriteAnchorBlockBackfillReport"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestWriteRebuildRefsReport"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_15","go",["TestWriteRebuildRefsReport"]]
+//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_documents_test	go	["TestTwoBuildsReadAndEditEachOthersDocuments"]	120	["//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test","go",["TestTwoBuildsReadAndEditEachOthersDocuments"]]
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick"]	120	-
@@ -10180,7 +10181,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoBuildsKeepThePriorityMembersEqualToTheWalk"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoBuildsPassMessagesBothWays"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoBuildsReadAndEditEachOthersDocuments"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoBuildsRollBackToTheEarlierBuildAndFindNothingDeleted"]	120	-
@@ -10188,6 +10188,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoConcurrentRowDeletionsMatchTheEarlierBuild"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_twobuild_same_documents_test	go	["TestTwoBuildsReadAndEditEachOthersDocuments"]	120	["//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test","go",["TestTwoBuildsReadAndEditEachOthersDocuments"]]
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick"]	120	-
@@ -10229,7 +10230,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestTwoBuildsKeepThePriorityMembersEqualToTheWalk"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestTwoBuildsPassMessagesBothWays"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestTwoBuildsReadAndEditEachOthersDocuments"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestTwoBuildsRollBackToTheEarlierBuildAndFindNothingDeleted"]	120	-

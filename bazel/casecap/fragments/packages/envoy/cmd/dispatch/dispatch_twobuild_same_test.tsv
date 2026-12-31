@@ -39,7 +39,6 @@
 ["TestTwoBuildsKeepThePriorityMembersEqualToTheWalk"]	120
 ["TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears"]	120
 ["TestTwoBuildsPassMessagesBothWays"]	120
-["TestTwoBuildsReadAndEditEachOthersDocuments"]	120
 ["TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent"]	120
 ["TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone"]	120
 ["TestTwoBuildsRollBackToTheEarlierBuildAndFindNothingDeleted"]	120

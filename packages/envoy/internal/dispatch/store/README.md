@@ -484,9 +484,9 @@ A removal needs that pin at the release that its waiver names, or at a newer one
 If the pin is older, move it in the same pull request.
 `bazel/dispatch_release_archives.bzl` then still holds the old release's archive, and Bazel builds the new release from Git until the archive step of [`CONTRIBUTING.md`](../../../../../CONTRIBUTING.md) is done for it.
 For a table that no release ever used, the waiver names a release that has already shipped.
-The author of the removal also runs `dispatch_twobuild_previous_test` against the newest release, with `--repo_env=TWO_BUILDS_PREVIOUS=<full commit>`, and names the result on the pull request.
+The author of the removal also runs `dispatch_twobuild_previous_test` and `dispatch_twobuild_previous_documents_test` against the newest release, with `--repo_env=TWO_BUILDS_PREVIOUS=<full commit>`, and names the results on the pull request.
 For a same-name view replacement, run the `previous-release` subtest with a shipped build that uses the view's read interface.
-Neither test uses every table and column, so a pass does not prove that no use is left.
+None of these tests uses every table and column, so a pass does not prove that no use is left.
 
 Before the merge, search the migrations that open pull requests add, drafts included, for the name of the removed object.
 The runner also applies a file that merges later with a lower version than the removal.

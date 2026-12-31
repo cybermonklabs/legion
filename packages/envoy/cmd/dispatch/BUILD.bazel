@@ -1811,8 +1811,10 @@ _TWOBUILD_LONG_CASES = [
     "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
     "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
     "TestTwoBuildsPassMessagesBothWays",
-    "TestTwoBuildsReadAndEditEachOthersDocuments",
 ]
+
+# keep
+_TWOBUILD_DOCUMENTS = "TestTwoBuildsReadAndEditEachOthersDocuments"
 
 # keep
 dispatch_build_test(
@@ -1839,16 +1841,48 @@ dispatch_build_test(
             "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
             "TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone",
         ]),
+        DISPATCH_TWOBUILD_SKIPPED_TESTS = _TWOBUILD_DOCUMENTS,
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres_dispatch_cold_start"],
-    shard_count = 24,
+    shard_count = 23,
     tag = "twobuild",
     tags = [
         "cpu:5",
         "release-comparison",
         "x86_64",
     ],
+    tools = [
+        "bun",
+        "postgresql",
+    ],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_twobuild_previous_documents_test",
+    size = "medium",
+    builds = {
+        "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
+    },
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_documents_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 120,
+    declare = _CURRENT_DECLARE,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres_dispatch_cold_start"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "release-comparison",
+        "x86_64",
+    ],
+    test = _TWOBUILD_DOCUMENTS,
     tools = [
         "bun",
         "postgresql",
@@ -1937,16 +1971,45 @@ dispatch_build_test(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
+        DISPATCH_TWOBUILD_SKIPPED_TESTS = _TWOBUILD_DOCUMENTS,
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres_dispatch_cold_start"],
-    shard_count = 20,
+    shard_count = 19,
     tag = "twobuild",
     tags = [
         "cpu:2",
         "resources:memory:3700",
         "x86_64",
     ],
+    tools = [
+        "bun",
+        "postgresql",
+    ],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_twobuild_same_documents_test",
+    size = "medium",
+    builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_documents_test.tsv",
+    data = _CURRENT_DATA,
+    deadline = 120,
+    declare = _CURRENT_DECLARE,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres_dispatch_cold_start"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "resources:memory:3700",
+        "x86_64",
+    ],
+    test = _TWOBUILD_DOCUMENTS,
     tools = [
         "bun",
         "postgresql",

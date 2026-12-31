@@ -93,6 +93,12 @@ fi
 filter=()
 [[ -z "$test" ]] || filter=(-test.run "^$test\$")
 
+skipped=${DISPATCH_TWOBUILD_SKIPPED_TESTS:-}
+if [[ -n "$skipped" ]]; then
+  [[ -z "$test" && $skipped =~ ^Test[A-Za-z0-9_]+(,Test[A-Za-z0-9_]+)*$ ]] || usage
+  filter=(-test.skip "^(${skipped//,/|})\$")
+fi
+
 dedicated=${DISPATCH_TWOBUILD_DEDICATED_TESTS:-}
 if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
   [[ -z "$test" && $dedicated =~ ^Test[A-Za-z0-9_]+(,Test[A-Za-z0-9_]+)*$ &&
@@ -102,7 +108,7 @@ if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
   ((TEST_TOTAL_SHARDS > count && TEST_SHARD_INDEX < TEST_TOTAL_SHARDS)) || usage
   declare -A seen=()
   for name in "${cases[@]}"; do
-    [[ ! -v seen[$name] ]] || usage
+    [[ ! -v seen[$name] && ,$skipped, != *,$name,* ]] || usage
     seen[$name]=1
   done
   : > "${TEST_SHARD_STATUS_FILE:?Bazel requires a shard status file}"
@@ -117,7 +123,7 @@ if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
     filter=(-test.run "^$name\$")
   else
     export TEST_TOTAL_SHARDS=$((TEST_TOTAL_SHARDS - count)) TEST_SHARD_INDEX=$((TEST_SHARD_INDEX - count))
-    filter=(-test.skip "^(${dedicated//,/|})\$")
+    filter=(-test.skip "^(${dedicated//,/|}${skipped:+|${skipped//,/|}})\$")
   fi
 fi
 exec "$wrapper" ${wrapper_args[@]+"${wrapper_args[@]}"} "$inner" ${filter[@]+"${filter[@]}"} "$@"
