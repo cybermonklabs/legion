@@ -82,8 +82,12 @@ func TestEachStartGetsANewServerOnAnEmptyStore(t *testing.T) {
 		if ended, err := r.Ended(t.Context()); err != nil || len(ended) != 0 {
 			t.Fatalf("the servers of start %d ended: %v, %v", start, ended, err)
 		}
-		if cores, err := r.Cores(t.Context()); err != nil || cores[2] == "" {
-			t.Fatalf("the servers' cores: %q, %v; want those of each", cores, err)
+		own, err := AllowedCores("/proc/self/status")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cores, err := r.Cores(t.Context()); err != nil || cores[2] != own {
+			t.Fatalf("the servers' cores: %q, %v; want this process's own %q for each", cores, err, own)
 		}
 	}
 	conf, err := os.ReadFile(filepath.Join(dirs[2], "start2", "nats.conf"))
