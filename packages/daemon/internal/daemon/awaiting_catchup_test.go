@@ -1262,12 +1262,20 @@ func TestAnOutageWindowIsDecidedOnceAfterItsCatchUp(t *testing.T) {
 		if err := bootCatchUp(t, w); err != nil {
 			t.Fatalf("catch up: %v", err)
 		}
-		got := readIssue(t, pool, "CAPTURE-100")
-		if got == nil || !got.AwaitingPerson() || got.Awaiting.Ask != "ask-q2" || got.Awaiting.Since.Seq != 11 || got.Answered() {
-			t.Fatalf("root after the catch-up = %#v, want it waiting on ask-q2 from 11, unanswered", got)
+		if got := assertCaptureKeptItsSlot(t, pool); got.DeclaredSeq != 0 {
+			t.Fatalf("declared_seq = %d, want nothing declared: a question starts no wait by itself", got.DeclaredSeq)
+		}
+		var ask *record.RootAsk
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			var err error
+			ask, err = records.RootAsk(ctx, tx, "CAPTURE-100", "ask-q2")
+			return err
+		})
+		if ask == nil || !ask.WithHuman() || !ask.ByTree || ask.Seq != 11 {
+			t.Fatalf("ask-q2 after the catch-up = %#v, want it mirrored with the person at 11", ask)
 		}
 		if ops := captureArchitectOps(t, pool); len(ops) != 0 {
-			t.Fatalf("architect operations = %v, want none while the root waits", ops)
+			t.Fatalf("architect operations = %v, want none: the root's architect keeps its work", ops)
 		}
 	})
 }
