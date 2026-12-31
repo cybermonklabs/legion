@@ -444,12 +444,17 @@ func (q *taskIssueQueue) takeStopReached(ctx context.Context, hint intake.IssueH
 			"event_id", intake.DispatchEventID(hint.Event), "dispatch_answer", "[]")
 		return false, nil
 	}
-	return q.applyStopNotice(ctx, hint.Event, fact)
+	return q.takeStopNotice(ctx, hint.Event, fact)
 }
 
 var errStopNoticeWaits = errors.New("the stop notice waits for a move of its done recipient that the record has not taken")
 
-func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact intake.StopReached) (bool, error) {
+func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact intake.StopReached) error {
+	_, err := q.takeStopNotice(ctx, event, fact)
+	return err
+}
+
+func (q *taskIssueQueue) takeStopNotice(ctx context.Context, event int64, fact intake.StopReached) (bool, error) {
 	id := intake.DispatchEventID(event)
 	taken, err := intake.Applied(ctx, q.work.pool, "dispatch", []string{id})
 	if err != nil {
@@ -1134,7 +1139,7 @@ func (q *taskIssueQueue) retryWaitingNotices(ctx context.Context, issue string) 
 	waiting := q.waitingNotices[issue]
 	q.mu.Unlock()
 	for _, notice := range waiting {
-		if _, err := q.applyStopNotice(ctx, notice.Event, notice.Fact); err != nil {
+		if err := q.applyStopNotice(ctx, notice.Event, notice.Fact); err != nil {
 			return err
 		}
 	}
@@ -1190,7 +1195,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			q.work.log.Info("issue worker: a stop notice the worker missed is applied at its own event", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(notice.Event), "seq", notice.Fact.Seq, "by", notice.Fact.By, "bySeq", notice.Fact.BySeq,
 				"recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
-			if _, err := q.applyStopNotice(ctx, notice.Event, notice.Fact); err != nil {
+			if err := q.applyStopNotice(ctx, notice.Event, notice.Fact); err != nil {
 				return err
 			}
 			if err := settle(); err != nil {
