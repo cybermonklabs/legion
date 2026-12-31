@@ -1,8 +1,8 @@
 kind: Fixed
 body: >-
   A local task start that waits for its pod's update round is now read again once, when that round
-  ends. Before, the daemon read the task's issue again at each retry while the round was open, and it
-  read nothing after a pass left the start without a new read.
+  ends. While the round is open, the daemon reads the issue of such a start again only for a
+  production task, at its bounded retry.
 time: 2026-12-31T02:34:47Z
 custom:
     Issue: INFRA-6469
