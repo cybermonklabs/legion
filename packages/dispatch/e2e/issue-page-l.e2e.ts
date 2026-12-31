@@ -225,10 +225,11 @@ async function oneRowHolding(page: Page, words: string, what: string): Promise<s
   const rows = nodeRows(page).filter({ hasText: words });
   await expect(rows, `${what} is not drawn as one row`).toHaveCount(1);
   const id = (await rows.getAttribute("data-node-id")) ?? "";
-  expect(
-    (await placesHolding(page, words)).filter((place) => place !== id),
-    `${what}'s words are held outside its row`
-  ).toEqual([]);
+  await expect
+    .poll(async () => (await placesHolding(page, words)).filter((place) => place !== id), {
+      message: `${what}'s words are held outside its row`,
+    })
+    .toEqual([]);
   return id;
 }
 
