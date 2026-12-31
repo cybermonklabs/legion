@@ -85,28 +85,42 @@ Each concern goes through one module (paths under `web/src/`):
 
 - What a reader sees of a read: `ReadState` (`api/page-error.ts`), one answer for the page, its error, its `RefreshFailed` line, its name in the browser tab, its part of the margin and Approve.
   `DispatchQueryClient` remembers refusals across retries, cancellations and cache writes, which can change the query's own error or data.
-  Removing a query to reclaim memory keeps its refusal. The sign-out cleanup removes the former reader's refusals with their reads.
+  Removing a query to reclaim memory keeps its refusal.
+  The sign-out cleanup removes the former reader's refusals with their reads.
   A next or previous page's answer clears only a failure of pagination; a failed refresh of pages already held stays until a read from the first page succeeds, and its Retry reads from the first page.
   A page keeps what it shows through a later read that got no answer, under one `RefreshFailed` line with Retry, so the landing of a reader's own write takes no control away; once the line goes because its reads have answered, the parts whose reads had no answer either are read again too (`readUnansweredAgain`), since nothing else would ask them before the next event or the reader's return to the window; a version's text that is not text counts as no answer, since a proxy's page, or JSON that is no version, can come with status 200.
   Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`).
   It outranks a later failure until a read succeeds, and the page draws the refusal's own error all that time, so a reader who lost access does not read about an outage.
-  When a list refresh gets no answer, the sidebar keeps the links from its last readable answer. A refused list loses its links and the sidebar shows a navigation error.
+  When a list refresh gets no answer, the sidebar keeps the links from its last readable answer.
+  A refused list loses its links and the sidebar shows a navigation error.
   A refusal of an individual project or issue hides its link.
   The thread open beside the Inbox list follows the read that lists it, also under a filter that asks for no threads.
   The replies drawn inline on a question or a request follow their own read under a line of their own (`saysItsRead` in `features/inbox/AskThread.tsx`); a thread's card and Done draw one line for the whole, and the Conversation and the margin draw none.
   With a refused issue, document or agent file go its name in the browser tab and, where the margin belongs to the refused issue or document, its cached contents; the reader's unsent words stay in storage.
   A refused item also loses its cached title, excerpt or picture in Search, links, the reference picker, the Inbox, Threads, the sidebar and the Board, where those surfaces draw it.
   Search removes the matching Recent entry from the signed-in reader's storage and records it again only after access returns.
-  A refused document named alongside readable documents loses its name and status, including in generated approval wording. The approval request keeps its held controls.
+  A refused document named alongside readable documents loses its name and status, including in generated approval wording.
+  The approval request keeps its held controls.
   While the reader presses a card in the margin, a read with no answer changes nothing there until the press ends, so that no line moves the card from under the pointer; only a refusal acts at once.
-  Equivalent issue and ask reads share refusals. A document's metadata reads by address and ID share access when cached metadata identifies the same document. The session-and-slug route for agent files has its own access check.
+
+- Equivalent issue and ask reads share refusals.
+  A document's metadata reads by address and ID share access when cached metadata identifies the same document.
+  The session-and-slug route for agent files has its own access check.
   A page of the members can refuse the whole list, since Dispatch checks one right for it; each page recovers with its own answer.
-  An attempt's refusal takes effect as soon as it is observed. Only a successful attempt begun after the most recent refusal restores the item's equivalent reads. A queued reference attempt begins when its batch goes to Dispatch. Reusing an answer already in memory does not begin a read.
+  An attempt's refusal takes effect as soon as it is observed.
+  Only a successful attempt begun after the most recent refusal restores the item's equivalent reads.
+  A queued reference attempt begins when its batch goes to Dispatch.
+  Reusing an answer already in memory does not begin a read.
   The first confirmed refusal supplies the error while access is refused, and a rollout response from an unsupported route gives way to a confirmed refusal.
-  Agent history and its replay share a refusal for the same session. Stored exchanges have their own access check and share it with native copies identified by the same Dispatch message ID.
-  A kept write's label uses only the action name when a read that supplied its quoted words is refused. The kept row retains that refusal across reload and restores the label after a fresh answer. The write retains the reader's submitted words.
-  The notification worker checks the enrolled reader's access before displaying a queued payload or redisplaying one it already has. The worker can substitute a notice without item text when the browser requires a response.
-  `api/access-rule.test.ts` checks refused reads, unanswered reads and recovery. `components/PageError.test.tsx` checks where the focus goes.
+  Agent history and its replay share a refusal for the same session.
+  Stored exchanges have their own access check and share it with native copies identified by the same Dispatch message ID.
+  A kept write's label uses only the action name when a read that supplied its quoted words is refused.
+  The kept row retains that refusal across reload and restores the label after a fresh answer.
+  The write retains the reader's submitted words.
+  The notification worker checks the enrolled reader's access before displaying a queued payload or redisplaying one it already has.
+  The worker can substitute a notice without item text when the browser requires a response.
+  `api/access-rule.test.ts` checks refused reads, unanswered reads and recovery.
+  `components/PageError.test.tsx` checks where the focus goes.
   Outside the rule are the places that give way to their error at any failed read:
   the delivery settings form, the margin's comments, the requirement coverage on the old Spec tab, the list of people, the collaborators, the subscribers of an issue, a document or a question, the broadcasts, the Verification tab, a plan's tasks on the Plan tab, a document's reviews, a deleted document, related items, a pull request's checks, a component's children, a priority's history, a handoff in a conversation and an agent's card on the Agents page.
   So is a read that only adds to a page, which keeps its data silently (`standsFailed` in `features/refs/reference-target.ts`).
