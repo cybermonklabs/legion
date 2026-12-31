@@ -33,6 +33,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.SpecRenamed, Code: apicode.ArtifactPrimary},
 			{Condition: apicode.RenamedNotDocument, Code: apicode.ArtifactKindMismatch},
 			{Condition: apicode.ArtifactNameInvalid, Code: apicode.InvalidArtifact},
+			{Condition: apicode.IssueDocumentNamedDecisions, Code: apicode.DecisionsAreNodes},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })
