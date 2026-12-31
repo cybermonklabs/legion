@@ -252,7 +252,7 @@ func TestARunGoesToItsPersonAndToTheTokenThatAskedIt(t *testing.T) {
 		{name: "with the private project's token, in it", asker: w.hidden, about: inHidden, readers: []goingCaller{w.member, w.hidden}},
 		{name: "with the public project's token, in it", asker: w.open, about: inPublic, readers: []goingCaller{w.member, w.open}},
 		{name: "with a token that lists none, about no project", asker: w.unlisted, readers: []goingCaller{w.member, w.unlisted}},
-		{name: "with the public project's token, in the private project", asker: w.open, about: inHidden, readers: []goingCaller{w.member}},
+		{name: "with the public project's token, in the private project", asker: w.open, about: inHidden, readers: []goingCaller{w.member, w.open}},
 		{name: "with a token that the run doesn't name", asker: w.hidden, readers: []goingCaller{w.member}, unnamed: true},
 	} {
 		t.Run(asked.name, func(t *testing.T) {
@@ -310,6 +310,48 @@ func TestARunGoesToItsPersonAndToTheTokenThatAskedIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAPlaceItsAskerMayNotReadIsGivenAsOneThatIsNotThere(t *testing.T) {
+	t.Parallel()
+	w := newGoingWorld(t, testserver.TestServerOptions{})
+	w.rig.MakePrivate(t)
+	places := map[string]map[string]string{
+		"a place of the private project": {"project": apitest.PrivateTestProject, "issue": w.hiddenIssue, "path": "/issues/" + w.hiddenIssue},
+		"a place that is not there":      {"project": "NOWHERE", "issue": "NOWHERE-1", "path": "/issues/NOWHERE-1"},
+	}
+	answers, stored := map[string]map[string]any{}, map[string]string{}
+	for name, about := range places {
+		started := w.open.send(t, w.rig.Handler, http.MethodPost, apitest.CommandBarRuns, runInput(about, ""))
+		apitest.RequireTaken(t, "the public project's token starts a run on "+name, started, http.StatusCreated)
+		answer := apitest.DecodeBody[map[string]any](t, started)
+		run, _ := answer["id"].(string)
+		for _, varies := range []string{"id", "conversation", "created_at", "first_step_at", "first_text_at", "finished_at", "used"} {
+			delete(answer, varies)
+		}
+		answers[name] = answer
+		var place string
+		if err := w.rig.Database.Pool.QueryRow(t.Context(), `select coalesce(context::text, '') from going_runs where id = $1::uuid`, run).Scan(&place); err != nil {
+			t.Fatal(err)
+		}
+		stored[name] = place
+		requireSaying(t, "the token that asked it reads the run on "+name, `"words"`, w.open.send(t, w.rig.Handler, http.MethodGet, runPath(run), nil))
+		w.stop(t, run)
+	}
+	hidden, missing := "a place of the private project", "a place that is not there"
+	if !apitest.JsonEqual(t, apitest.CommandJSON(t, answers[hidden]), string(apitest.CommandJSON(t, answers[missing]))) {
+		t.Errorf("the run on %s answers %v, and the run on %s %v, want the same answer", hidden, answers[hidden], missing, answers[missing])
+	}
+	if stored[hidden] != stored[missing] || strings.Contains(stored[hidden], apitest.PrivateTestProject) {
+		t.Errorf("the run on %s keeps the place %q, and the run on %s %q, want the same and no private project", hidden, stored[hidden], missing, stored[missing])
+	}
+
+	run := w.start(t, w.member, map[string]string{"project": apitest.PrivateTestProject}, "")
+	requireSaying(t, "control: the member reads the run asked in the private project", `"words"`, w.member.send(t, w.rig.Handler, http.MethodGet, runPath(run), nil))
+	w.takeTheMemberOff(t)
+	w.requireAsMissing(t, w.member, "GET ", "the run whose place its person lost after it started", run, "GOING_RUN_NOT_FOUND", func(id string) *httptest.ResponseRecorder {
+		return w.member.send(t, w.rig.Handler, http.MethodGet, runPath(id), nil)
+	})
 }
 
 func TestAKeyedRepeatGivesARunToNoOtherToken(t *testing.T) {
