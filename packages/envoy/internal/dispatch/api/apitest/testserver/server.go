@@ -97,47 +97,30 @@ func RunTests(m *testing.M) int {
 		return 1
 	}
 	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
-	code := listenerservertest.Run(func() int {
+	ran := listenerservertest.Run(func() int {
 		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
+	guards := 0
 	if violations := apitest.LeftRoutePolicyViolations(); len(violations) > 0 {
 		fmt.Fprint(os.Stderr, apitest.FormatRoutePolicyViolations(violations))
-		code = max(code, 1)
+		guards = 1
 	}
 	report, failed := takeHeldV2Refusals()
 	fmt.Fprint(os.Stderr, report)
 	if failed {
-		code = max(code, 1)
+		guards = 1
 	}
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
-		code = max(code, 1)
+		guards = 1
 	}
 	if refused := refusedUndeclaredRules(); len(refused) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: requests of this run were refused an owner rule that their route does not declare (OwnerRules):\n\t%s\n",
 			strings.Join(refused, "\n\t"))
-		code = max(code, 1)
+		guards = 1
 	}
-	census := takeContentWriteCensus()
-	switch {
-	case census.Requested == 0:
-		fmt.Fprintln(os.Stderr, "UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
-	case census.Answered == 0:
-		fmt.Fprintf(os.Stderr, "UNKNOWN: the %d requests of this run that reached routes declared WritesContent were all refused, so none had to write and no route's declaration was judged\n",
-			census.Requested)
-	case census.Seen == 0:
-		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw no call of the document service's writes, though routes declared WritesContent answered %d of %d requests with a 2xx, so no route's declaration was judged\n",
-			census.Answered, census.Requested)
-		code = max(code, 1)
-	case census.Routed == 0:
-		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw %d calls of the document service's writes and named the route of none, so no route's declaration was judged\n",
-			census.Seen)
-		code = max(code, 1)
-	default:
-		fmt.Fprintf(os.Stderr, "the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached and answered %d with a 2xx; it saw %d calls of the document service's writes, %d under a route\n",
-			census.Recorded, census.Writing, census.Declared, census.Requested, census.Answered, census.Seen, census.Routed)
-	}
+	guards = max(guards, apitest.ContentWriteVerdict(os.Stderr, takeContentWriteCensus()))
 	unreached, undeclared, reached := unreachedUndeclaredWrites()
 	if undeclared == 0 {
 		fmt.Fprintln(os.Stderr, "UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
@@ -148,7 +131,7 @@ func RunTests(m *testing.M) int {
 			fmt.Fprintf(os.Stderr, "\t%s\n", route)
 		}
 	}
-	return code
+	return apitest.GuardedCode(ran, guards, apitest.SideBySide())
 }
 
 func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {
@@ -310,10 +293,6 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		lifetime = t.Context()
 	}
 	database := options.Store
-	// A database the server's own setup opened is dropped once the test ends, so its document
-	// service's Shutdown leaves the settlements it owes there (docs.Deps.ShutdownLeavesOwedSettlements).
-	// A server on a store the test passes shuts down as a production one does: a parent's database
-	// that a subtest's server ran on, or a template a Fill seeds, is read again after the server.
 	leaveOwed := database == nil || options.LeavesOwedSettlements
 	if database == nil {
 		database = storetest.Open(t)
@@ -449,7 +428,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		if publisher == nil {
 			publisher = &apitest.RecordingOutboxPublisher{}
 		}
-		runRelayBesideUntil(served, publisher, atEnd)
+		RunRelayBesideUntil(served, publisher, atEnd)
 	}
 	if options.Serve != nil {
 		return options.Serve(served), database, deps, served
@@ -525,7 +504,6 @@ func NewCookieServerOn(t *testing.T, database *store.Store, check time.Duration)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: sessions}
 	broker := events.NewBroker()
-	// These tests never move the fake document clock, so no settlement runs during the test.
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Identity: cookieIdentity, Clock: clocktest.New(time.Now()),
 	})
@@ -605,7 +583,7 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 	t.Helper()
 	servers := QuietServersOn(name)
 	for index, quiet := range servers {
-		served, at := quiet.served, fmt.Sprintf("server %d", index+1)
+		served, at := quiet.Served, fmt.Sprintf("server %d", index+1)
 		if mark := api.ServerBootMarkForTest(served); mark != nil {
 			select {
 			case <-mark:
@@ -623,11 +601,11 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 	joined := map[*docs.Service]bool{}
 	for index, quiet := range servers {
 		at := fmt.Sprintf("server %d", index+1)
-		if quiet.documents == nil || joined[quiet.documents] {
+		if quiet.Documents == nil || joined[quiet.Documents] {
 			continue
 		}
-		joined[quiet.documents] = true
-		if err := quiet.documents.IdleForTest(ctx); err != nil {
+		joined[quiet.Documents] = true
+		if err := quiet.Documents.IdleForTest(ctx); err != nil {
 			return at + ": its document service: " + err.Error()
 		}
 	}
@@ -654,8 +632,8 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 }
 
 type QuietServer struct {
-	served        *api.ServerForTest
-	documents     *docs.Service
+	Served        *api.ServerForTest
+	Documents     *docs.Service
 	documentClock *clocktest.Fake
 	handler       http.Handler
 	Relaying      atomic.Bool
@@ -668,9 +646,13 @@ var quietServers = struct {
 
 func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service, documentClock *clocktest.Fake, handler http.Handler, relaying bool) {
 	(*api.ServerReadWorkersForTest(served)) = &duty.Work{}
-	name := database.Pool.Config().ConnConfig.Database
-	entry := &QuietServer{served: served, documents: documents, documentClock: documentClock, handler: handler}
+	entry := &QuietServer{Served: served, Documents: documents, documentClock: documentClock, handler: handler}
 	entry.Relaying.Store(relaying)
+	AddQuietServer(atEnd, database, entry)
+}
+
+func AddQuietServer(atEnd func(func()), database *store.Store, entry *QuietServer) {
+	name := database.Pool.Config().ConnConfig.Database
 	quietServers.Lock()
 	quietServers.byDatabase[name] = append(quietServers.byDatabase[name], entry)
 	quietServers.Unlock()
@@ -725,7 +707,7 @@ func EnsureRelayBeside(t *testing.T, database *store.Store) {
 	beside := servers[len(servers)-1]
 	beside.Relaying.Store(true)
 	quietServers.Unlock()
-	runRelayBesideUntil(beside.served, &apitest.RecordingOutboxPublisher{}, func(stop func()) {
+	RunRelayBesideUntil(beside.Served, &apitest.RecordingOutboxPublisher{}, func(stop func()) {
 		testcleanup.Add(t, func() {
 			stop()
 			beside.Relaying.Store(false)
@@ -746,7 +728,7 @@ func storeServing(handler http.Handler) (*store.Store, bool) {
 	for _, servers := range quietServers.byDatabase {
 		for _, quiet := range servers {
 			if quiet.handler == handler {
-				return api.ServerDepsForTest(quiet.served).Store, true
+				return api.ServerDepsForTest(quiet.Served).Store, true
 			}
 		}
 	}
