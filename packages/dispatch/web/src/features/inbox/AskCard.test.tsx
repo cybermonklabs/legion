@@ -59,6 +59,7 @@ import {
   renderCard,
   thread,
 } from "./ask-card-fixture";
+import { HeadActsContext } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import { selectWordsOf } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
@@ -2566,6 +2567,34 @@ test("Next change in the head's More closes the menu and hands the focus back to
     expect(jumped).toBe(1);
     expect(view.queryByRole("menuitem", { name: "Next change" })).toBeNull();
     expect(more).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the head's More is drawn while it holds the thread's own acts alone, so Pin in More is never cut off", async () => {
+  const user = userEvent.setup();
+  const { view } = renderCard(
+    <HeadActsContext
+      value={(threadId) => (
+        <button role="menuitem" type="button">
+          {`Pin ${threadId}`}
+        </button>
+      )}
+    >
+      <AskMoreMenu
+        acts={{ className: "", of: "ask-1" }}
+        label="Ship it?"
+        namesQuestion={false}
+        openPage={undefined}
+        reference={undefined}
+        sessionAuthor={undefined}
+      />
+    </HeadActsContext>
+  );
+  try {
+    await user.click(view.getByRole("button", { name: "More" }));
+    expect(view.getByRole("menuitem", { name: "Pin ask-1" })).toBeTruthy();
   } finally {
     view.unmount();
   }
