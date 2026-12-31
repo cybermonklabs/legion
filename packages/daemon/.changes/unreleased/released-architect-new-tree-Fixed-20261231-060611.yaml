@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    The boot's restart of a root architect that a project release stopped reaches its launch, and the release says the
+    next boot starts it, where the architect's issue became the root of its own tree after the claim last started (a
+    child issue re-admitted as a root). Before, the outbox dropped that restart as no longer holding its stopped claim,
+    and the release's line said the next boot does not start the architect.
+time: 2026-12-31T06:06:11Z
+custom:
+    Issue: INFRA-10280
