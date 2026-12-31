@@ -479,11 +479,6 @@ go_test(
     size = "small",
     srcs = ["forced_order_run_fixture_test.go"],
     data = [],  # keep
-    fixture_binary = True,
-    tags = [
-        "ci-inner",
-        "manual",
-    ],
     deps = ["//packages/envoy/testwait"],
 )
 
@@ -492,14 +487,14 @@ with_tools_test(
     name = "forced_order_run_test",
     size = "small",
     args = [
-        "$(rlocationpath :scripts_test)",
+        "$(rlocationpath :scripts_test_inner)",
         "$(rlocationpath //bazel/go:test2json)",
         "-test.paniconexit0",
     ],
     data = [
         "forced-order-run.sh",
         "go-test-report.sh",
-        ":scripts_test",
+        ":scripts_test_inner",
         "//bazel/go:test2json",
         "//bazel/sh:deadline.sh",
     ],
