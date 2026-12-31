@@ -17,7 +17,7 @@ import (
 //nolint:paralleltest // it installs the process's lock timers (advisorystore.Instrument), which every registry take of the test binary reaches.
 func TestStoresAdvisoryLocksAreTimedByTheirRows(t *testing.T) {
 	ctx := testwait.Context(t)
-	database := openEmptyTestStore(t)
+	database := openTestStore(t)
 	for _, step := range []struct {
 		name  string
 		locks []string

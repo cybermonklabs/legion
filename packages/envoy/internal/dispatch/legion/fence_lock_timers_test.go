@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -16,10 +15,10 @@ import (
 //nolint:paralleltest // it installs the process's lock timers (advisorystore.Instrument), which every registry take of the test binary reaches.
 func TestARaiseTimesTheFencesLocksByTheirRows(t *testing.T) {
 	ctx := testwait.Context(t)
-	database := storetest.Open(t)
+	database := fenceRig(t)
 	registry := metrics.New()
 	advisorystore.Instrument(registry)
-	result, err := RaiseFence(ctx, database.Pool, "TIMERS", 1, "lock timers test", RaiseHooks{})
+	result, err := RaiseFence(ctx, database.Pool, "FENCEA", 1, "lock timers test", RaiseHooks{})
 	if err != nil || !result.Raised {
 		t.Fatalf("raise the fence to 1: %+v, %v", result, err)
 	}
