@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -119,14 +121,16 @@ func TestACloseWhoseSettlementTheFenceRefusedAnswersThatRefusal(t *testing.T) {
 // pull request's head that no record holds, so the read asks for a whole read of CI in a
 // transaction of its own. A raise to 3 overtakes that transaction while GitHub answers. A status
 // write then finds the issue changed by another writer, and a state write plans again and finds the
-// issue closed by the daemon at FENCEA/3, which has the same session. Each answers 409 STALE_EPOCH,
+// issue closed by the daemon at FENCEA/3, which has the same session. A verified close asks for no
+// whole read: GitHub answers it a rate limit, whose record the raise overtakes, and it finds the
+// record that the daemon at FENCEA/3 left under the same request_id. Each answers 409 STALE_EPOCH,
 // not 409 ISSUE_CHANGED and not 200 with nothing committed, and keeps no answer under its key.
 func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		closed bool
-		write  func(issue string, sequence int) (method, path string, body map[string]any)
+		name            string
+		closed, limited bool
+		write           func(issue string, sequence int) (method, path string, body map[string]any)
 	}{
 		{name: "another writer changed the issue", write: func(issue string, sequence int) (string, string, map[string]any) {
 			return http.MethodPatch, "/api/v1/issues/" + issue, map[string]any{
@@ -136,11 +140,18 @@ func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 		{name: "the daemon at the new epoch closed the issue", closed: true, write: func(issue string, _ int) (string, string, map[string]any) {
 			return http.MethodPut, "/api/v2/issues/" + issue + "/state", map[string]any{"state": "done"}
 		}},
+		{name: "the daemon at the new epoch made the same verified close", closed: true, limited: true, write: func(issue string, _ int) (string, string, map[string]any) {
+			return http.MethodPost, "/api/v2/issues/" + issue + "/close", map[string]any{"request_id": uuid.NewString()}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ci := newFenceCIRig(t)
 			requireFenceAnswer(t, "the raise to 2", ci.Serve(ci.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
+			method, path, body := row.write(ci.issue, apitest.IssueLastSeq(t, ci.Database, ci.issue))
+			if row.limited {
+				body["expected_revision"] = (testserver.CloseRig{RouteTour: &testserver.RouteTour{Database: ci.Database}, Issue: ci.issue}).Revision(t)
+			}
 			ci.runs.Set(ci.head, ci.passed, apitest.CompletedRun(32, apitest.CiCheckRun, "success"))
 			ci.onList(func(w http.ResponseWriter, r *http.Request) {
 				listed := httptest.NewRecorder()
@@ -148,15 +159,17 @@ func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 				requireFenceAnswer(t, "the raise to 3 while GitHub lists the runs", ci.Serve(ci.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 				if row.closed {
 					ci.runs.Set(ci.head, ci.passed)
-					method, path, body := row.write(ci.issue, 0)
 					apitest.WantStatus(t, "the close by the daemon at FENCEA/3", ci.Serve(ci.daemonWrite(t, method, path, 3, body)), http.StatusOK)
 				} else {
 					apitest.WantStatus(t, "another writer's title", ci.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+ci.issue, map[string]any{"title": "A title of another writer"}), http.StatusOK)
 				}
+				if row.limited {
+					apitest.DiscoveryRateLimited.Write(w)
+					return
+				}
 				w.WriteHeader(listed.Code)
 				_, _ = w.Write(listed.Body.Bytes())
 			})
-			method, path, body := row.write(ci.issue, apitest.IssueLastSeq(t, ci.Database, ci.issue))
 			const key = "a-close-a-raise-overtook"
 			request := ci.daemonWrite(t, method, path, 2, body)
 			request.Header.Set(contracts.IdempotencyKeyHeader, key)
