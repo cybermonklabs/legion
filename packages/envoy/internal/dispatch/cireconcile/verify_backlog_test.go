@@ -198,7 +198,8 @@ func TestAVerifyRequestWrittenDuringALongPassIsAnsweredWithinTheBound(t *testing
 	}
 	h.reconciler.passClock = paced
 	h.reconciler.VerifyPace = VerifyRequestPace
-	h.reconciler.hooks = &passHooks{answersWait: paced.answersWait, takenUp: paced.takenUp}
+	setBeforeAnswerWait(t, h.reconciler, paced.answersWait)
+	setAfterTakenUp(t, h.reconciler, paced.takenUp)
 	open := h.reconciler.Open
 	answered := make(map[contracts.CIHead]time.Time, len(pulls))
 	var writtenAt time.Time
