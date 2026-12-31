@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The listener's session relay no longer restarts its pull, with the warning "session relay pull ended; restarting at the ack floor", at each change of a session consumer's leader. Around a change of leader, a NATS server can answer a pull request with 503 (no responders) while the consumer still exists, and the pull took every 503 for a missing consumer. Now the pull reads the consumer at a 503 and ends as "no session consumer" only where the read finds none. Otherwise it asks again after a wait that doubles from 50 ms up to a second, and ends stalled once its requests have gone untaken for two heartbeat intervals.
+time: 2026-12-31T07:11:47Z
+custom:
+  Issue: INFRA-7885

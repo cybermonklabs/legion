@@ -139,7 +139,9 @@ func (k PullRequestKind) String() string {
 // told of it: the origin its Pull's context carried, the consumer it asks, the inbox the server
 // answers it on, and its ordinal among the pull's requests, counting from 1 for the first, with
 // its kind. A request the pull did not publish because its call's context ended first takes no
-// ordinal, so the request sent after it takes the same one.
+// ordinal, so the request sent after it takes the same one. Neither does a request that the pull
+// did not publish because the bound on its untaken requests had passed, or because its connection
+// was lost, and the pull then ends (Next).
 type PullRequest struct {
 	Origin   PullOrigin
 	Consumer string
