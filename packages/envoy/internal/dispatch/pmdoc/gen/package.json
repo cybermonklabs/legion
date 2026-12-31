@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@legion/proof-editor": "workspace:*",
-    "happy-dom": "^20.14.0",
+    "happy-dom": "^20.14.6",
     "prosemirror-model": "catalog:",
     "prosemirror-transform": "catalog:",
     "y-prosemirror": "catalog:",

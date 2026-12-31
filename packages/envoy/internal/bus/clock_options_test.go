@@ -81,7 +81,7 @@ func TestAStartsReadLimitRunsOnItsClientsClock(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	ensured := make(chan error, 1)
-	go func() { ensured <- client.ensureStream(ctx, js, heldNoConsumer, true, atStart) }()
+	go func() { ensured <- client.ensureStream(ctx, plainCalls{js}, heldNoConsumer, true, atStart) }()
 
 	testwait.Receive(t, "the ensure's first read of the stream", js.sent)
 	first := start.Add(firstReadLimit)
@@ -108,7 +108,7 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
 			client := &Client{clock: fake, logger: captureLogs().logger, streamConfig: &cfg}
 			return runCall(func() (struct{}, error) {
-				return struct{}{}, client.ensureStream(t.Context(), js, heldNoConsumer, true, atStart)
+				return struct{}{}, client.ensureStream(t.Context(), plainCalls{js}, heldNoConsumer, true, atStart)
 			})
 		}},
 		{name: "EnsureKeyValue", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
@@ -151,7 +151,7 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			}
 			t.Cleanup(func() { closeClient(t, client) })
 			client.mu.Lock()
-			client.js = js
+			client.js = plainCalls{js}
 			client.mu.Unlock()
 			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
 			return runCall(func() (struct{}, error) {

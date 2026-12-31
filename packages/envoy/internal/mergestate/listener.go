@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -58,6 +59,7 @@ type Listener struct {
 	Now         func() time.Time
 	scanned     sync.Map
 	retired     map[PullRequest]bool
+	pushes      atomic.Pointer[pushIndex]
 }
 
 const (
@@ -144,7 +146,12 @@ func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 }
 
 func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) error {
-	recs, err := records(ctx, l.Bucket, RepositoryKeys(owner, repo), l.log())
+	filter := RepositoryKeys(owner, repo)
+	index := l.pushes.Load()
+	if pulls, caughtUp := index.pulls(ctx, filter, branch); caughtUp && l.pushes.Load() == index {
+		return l.oweEach(pulls)
+	}
+	recs, err := records(ctx, l.Bucket, filter, l.log())
 	if err != nil {
 		return err
 	}
@@ -441,17 +448,18 @@ func (l *Listener) publishQueued(r Record) error {
 			}
 		}
 		removed := false
-		if _, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
+		_, changed, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
 			removed = current.queues(event.Head, session)
 			if !removed && slices.Contains(current.Delivered[event.Head], session) {
 				return ErrUnchanged
 			}
 			current.recordDelivery(event.Head, session)
 			return nil
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
-		if unnamed != nil && removed {
+		if unnamed != nil && removed && changed {
 			l.log().Error("merge state copy not stored: its session's merge-state form cannot name it",
 				slog.String("pull_request", r.Owner+"/"+r.Repo+"#"+r.Number), slog.String("session_id", session),
 				slog.String("head", event.Head), slog.String("error", unnamed.Error()))
