@@ -5,8 +5,10 @@
 
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
-import { createIssue, createProject, getIssue, patchIssue } from "./api";
+import { createAsk, createIssue, createProject, getIssue, patchIssue } from "./api";
+import { indexedBlockAsk } from "./editor";
 import {
+  asSession,
   holdReadMarks,
   OTHER_SESSION,
   replyRowId,
@@ -50,6 +52,7 @@ async function seed(): Promise<Seeded> {
 
 interface Surface {
   readonly address: (key: string) => string;
+  readonly answersAtOnce: boolean;
   readonly back: string;
   readonly name: string;
   readonly pane: string;
@@ -60,6 +63,7 @@ interface Surface {
 const SURFACES: readonly Surface[] = [
   {
     address: () => "/",
+    answersAtOnce: true,
     back: "Back to the Inbox list",
     name: "the Inbox",
     pane: "[data-testid='inbox-pane']",
@@ -68,6 +72,7 @@ const SURFACES: readonly Surface[] = [
   },
   {
     address: (key) => `${buildIssuePath({ key, kind: "threads" })}?threads=1`,
+    answersAtOnce: false,
     back: "Back to the issue's threads",
     name: "the Threads tab",
     pane: "#issue-threads-panel [data-testid='inbox-pane']",
@@ -81,10 +86,12 @@ interface HeldReads {
   readonly release: () => void;
 }
 
-async function holdThreadReads(page: Page): Promise<HeldReads> {
+const THREAD_READS = /\/api\/v1\/comments\//;
+
+async function holdThreadReads(page: Page, reads: RegExp = THREAD_READS): Promise<HeldReads> {
   const asked = Promise.withResolvers<void>();
   const open = Promise.withResolvers<void>();
-  await page.route(/\/api\/v1\/comments\//, async (route) => {
+  await page.route(reads, async (route) => {
     if (route.request().method() === "GET") {
       asked.resolve();
       await open.promise;
@@ -182,6 +189,7 @@ const WALKS: readonly Walk[] = [false, true].flatMap((single) =>
 );
 
 interface Typed {
+  readonly answers: string;
   readonly box: string;
   readonly drawn: readonly string[];
   readonly value: string;
@@ -199,6 +207,8 @@ async function noteTyping(page: Page): Promise<void> {
         if (!(box instanceof HTMLTextAreaElement) || box.hasAttribute("data-text-hold")) return;
         const pane = seen.paneOf === undefined ? null : document.querySelector(seen.paneOf);
         typed.push({
+          answers:
+            box.closest("[data-ask-answer-form]")?.getAttribute("data-ask-answer-form") ?? "",
           box: box.getAttribute("aria-label") ?? "",
           drawn: [...(pane?.querySelectorAll("[data-inbox-thread]") ?? [])].map(
             (thread) => thread.getAttribute("data-inbox-thread") ?? ""
@@ -394,5 +404,206 @@ for (const surface of SURFACES) {
         .toEqual([expect.stringContaining("half a reply")]);
       await expectNoLetterIn(page, listed.before.id, "the first thread");
     });
+  }
+}
+
+const ASKED = "Letters asked first: does the answer box take the words typed at once?";
+
+const ASKED_NEXT = "Letters asked second: a question the reader moves to while an answer waits.";
+
+const OPTIONS = [{ label: "Ship" }, { label: "Hold" }];
+
+const QUESTIONS = [
+  { decision: false, name: "an ordinary question", reads: /\/api\/v1\/asks\// },
+  {
+    decision: true,
+    name: "a decision whose document is still loading",
+    reads: /\/api\/v1\/artifacts\//,
+  },
+] as const;
+
+type Question = (typeof QUESTIONS)[number];
+
+async function seedQuestions(question: Question): Promise<Seeded> {
+  await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const title = "Letters typed after Enter";
+  const block = (name: string, words: string) =>
+    `:::ask{#${name} urgency="med"}\n${words}\n\n- Ship\n- Hold\n:::\n\n`;
+  const issue = await createIssue(
+    question.decision
+      ? {
+          project: "CORE",
+          spec: `Intro.\n\n${block("writer", ASKED)}Between.\n\n${block("reader", ASKED_NEXT)}After.\n`,
+          title,
+        }
+      : { project: "CORE", title }
+  );
+  await patchIssue(issue.key, { assignee: "alice", priority: PRIORITY });
+  const first = question.decision
+    ? await indexedBlockAsk(issue.key, "writer")
+    : await createAsk(issue.key, { options: OPTIONS, question: ASKED }, asSession());
+  const second = question.decision
+    ? await indexedBlockAsk(issue.key, "reader")
+    : await createAsk(issue.key, { options: OPTIONS, question: ASKED_NEXT }, asSession());
+  return {
+    first: first.id,
+    key: issue.key,
+    second: second.id,
+    threads: {
+      [first.id]: { id: first.id, words: ASKED },
+      [second.id]: { id: second.id, words: ASKED_NEXT },
+    },
+  };
+}
+
+function answerBox(page: Page, id: string): Locator {
+  return page.locator(`[data-ask-answer-form="${id}"] [data-ask-answer]`).filter({ visible: true });
+}
+
+async function keyOnTheFirst(
+  page: Page,
+  surface: Surface,
+  listed: Listed,
+  single: boolean,
+  key: string
+): Promise<void> {
+  const row = page.locator(surface.root).locator(`[data-inbox-row="${listed.from}"]`);
+  if (single) {
+    await row.focus();
+    await expect(row).toBeFocused();
+  } else {
+    await clickRow(page, surface, listed.from);
+    await expect(row).toHaveAttribute("data-inbox-selected", "true");
+  }
+  await page.keyboard.press(key);
+}
+
+async function expectNoLetterInAnswer(page: Page, id: string, where: string): Promise<void> {
+  expect(
+    (await typedInto(page)).filter((each) => each.answers === id),
+    `no letter went into the answer box of ${where}`
+  ).toEqual([]);
+  expect(
+    (await draftsOf(page, id)).filter((draft) => draft.includes("ha")),
+    `no draft of ${where} holds a letter`
+  ).toEqual([]);
+}
+
+async function expectNothingSent(page: Page, surface: Surface, seeded: Seeded): Promise<void> {
+  const issue = await getIssue(seeded.key);
+  expect(issue.priority, "the issue keeps its priority").toBe(PRIORITY);
+  expect(
+    (issue.open_asks ?? []).map((ask) => ask.id).sort(),
+    "both questions are still open"
+  ).toEqual([seeded.first, seeded.second].sort());
+  const searched = await searchBox(page, surface).evaluateAll((fields) =>
+    fields.map((field) => (field as HTMLInputElement).value)
+  );
+  expect(
+    searched.filter((words) => words !== ""),
+    "no letter reached the search"
+  ).toEqual([]);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+}
+
+const ANSWER_KEYS = [
+  { key: "Enter", name: "Enter" },
+  { key: "3", name: "the digit for Other" },
+] as const;
+
+for (const surface of SURFACES) {
+  for (const question of QUESTIONS) {
+    for (const single of [false, true]) {
+      const layout = single ? "in the single layout" : "beside the list";
+      for (const { key, name } of ANSWER_KEYS) {
+        test(`on ${surface.name}, ${layout}, ${name} on ${question.name} and the letters typed at 60 ms a key put the letters in its answer box, and nothing is sent${single ? " @phone" : ""}`, async ({
+          page,
+        }) => {
+          const seeded = await seedQuestions(question);
+          const reads = await holdThreadReads(page, question.reads);
+          const listed = await openList(page, surface, seeded, single);
+          await keyOnTheFirst(page, surface, listed, single, key);
+          await page.keyboard.type("half a reply", { delay: 60 });
+          reads.release();
+          await expect(answerBox(page, listed.from)).toHaveValue("half a reply");
+          await expect(answerBox(page, listed.from)).toBeFocused();
+          if (key !== "Enter") {
+            await expect(
+              page
+                .locator(`[data-ask-card="${listed.from}"]`)
+                .getByRole("radio", { name: /other/iu })
+                .filter({ visible: true })
+            ).toBeChecked();
+          }
+          expect(
+            (await typedInto(page)).filter((each) => each.answers !== listed.from),
+            "no letter went into another box"
+          ).toEqual([]);
+          await expect(page.locator("[data-text-hold]")).toHaveCount(0);
+          await expectNothingSent(page, surface, seeded);
+        });
+      }
+    }
+
+    if (surface.answersAtOnce && !question.decision) continue;
+
+    for (const move of MOVES) {
+      test(`on ${surface.name}, ${move.single ? "in the single layout" : "beside the list"}, Enter on ${question.name} and then ${move.by} before the answer box is drawn leave no letter typed after in its answer box or draft${move.single ? " @phone" : ""}`, async ({
+        page,
+      }) => {
+        const seeded = await seedQuestions(question);
+        const reads = await holdThreadReads(page, question.reads);
+        const listed = await openList(page, surface, seeded, move.single);
+        await keyOnTheFirst(page, surface, listed, move.single, "Enter");
+        await expect(answerBox(page, listed.from), "its answer box is not drawn yet").toHaveCount(
+          0
+        );
+        if (move.by === "an arrow key") await page.keyboard.press("ArrowDown");
+        else if (move.by === "a click on the next row") await clickRow(page, surface, listed.to);
+        else {
+          await page
+            .getByRole("button", { exact: true, name: surface.back })
+            .filter({ visible: true })
+            .click();
+        }
+        await expect(page.locator("[data-text-hold]")).toHaveCount(0);
+        await page.keyboard.type("half a reply", { delay: 60 });
+        reads.release();
+        await page.waitForTimeout(500);
+        await expectNoLetterInAnswer(page, listed.from, "the first question");
+        await expect(page.locator("[data-text-hold]")).toHaveCount(0);
+      });
+    }
+
+    for (const single of [false, true]) {
+      test(`on ${surface.name}, ${single ? "in the single layout" : "beside the list"}, Enter on ${question.name}, letters and Escape, then j and Enter on the next question and its letters put only the second letters in its answer box${single ? " @phone" : ""}`, async ({
+        page,
+      }) => {
+        const seeded = await seedQuestions(question);
+        const reads = await holdThreadReads(page, question.reads);
+        const listed = await openList(page, surface, seeded, single);
+        await keyOnTheFirst(page, surface, listed, single, "Enter");
+        await page.keyboard.type("ha", { delay: 60 });
+        await expect(answerBox(page, listed.from), "its answer box is not drawn yet").toHaveCount(
+          0
+        );
+        await page.keyboard.press("Escape");
+        await expect(page.locator("[data-text-hold]")).toHaveCount(0);
+        await page.keyboard.press("j");
+        if (!single) {
+          await expect(
+            page.locator(surface.root).locator(`[data-inbox-row="${listed.to}"]`)
+          ).toHaveAttribute("data-inbox-selected", "true");
+        }
+        await page.keyboard.press("Enter");
+        await page.keyboard.type("half a reply", { delay: 60 });
+        reads.release();
+        await expect(answerBox(page, listed.to)).toHaveValue("half a reply");
+        await expect(answerBox(page, listed.to)).toBeFocused();
+        await expectNoLetterInAnswer(page, listed.from, "the first question");
+        await expectNothingSent(page, surface, seeded);
+      });
+    }
   }
 }

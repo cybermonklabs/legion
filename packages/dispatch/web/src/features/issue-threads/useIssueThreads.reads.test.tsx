@@ -54,6 +54,7 @@ import type {
 import { composerNameOf } from "../conversation/composer-names";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
+import { answerDraft } from "../inbox/answer-drafts";
 import { INBOX_REPLY_BOX } from "../inbox/ReadingView";
 import { threadSendKey } from "../inbox/ThreadBody";
 import askBody from "../issue-page/threads/fixtures/ask.json";
@@ -3395,6 +3396,113 @@ test("an arrow key among letters already held moves the caret in them and keeps 
     expect(box.value).toBe("half");
   } finally {
     held.mockRestore();
+    page.restore();
+  }
+});
+
+async function drawSlowQuestion(width: number, ask = othersAsk("ask-1", 6)) {
+  const read = Promise.withResolvers<AskRead>();
+  const getAsk = spyOn(api, "getAsk").mockReturnValue(read.promise);
+  const page = await drawKeyedThreads(width, { asks: [ask] });
+  page.client.removeQueries({ queryKey: askThreadQuery(ask.id).queryKey });
+  await rowDrawn(ask.id);
+  return {
+    ...page,
+    answerRead: async () => {
+      await act(async () => {
+        read.resolve({ ...ask.thread, ask } as unknown as AskRead);
+        await read.promise;
+        await afterFrameAndTasks();
+      });
+    },
+    restore: () => {
+      getAsk.mockRestore();
+      page.restore();
+    },
+  };
+}
+
+function answerBox(): HTMLTextAreaElement | null {
+  return document.querySelector<HTMLTextAreaElement>("textarea[data-ask-answer]");
+}
+
+function answerBoxDrawn(): Promise<HTMLTextAreaElement> {
+  return waitFor(() => {
+    const box = answerBox();
+    if (box === null) throw new Error("the answer box is not drawn yet");
+    return box;
+  });
+}
+
+test.each(SLOW_LAYOUTS)(
+  "Enter on a question whose read is slow, $layout, takes the letters typed at once into its answer box and no key of the page",
+  async ({ width }) => {
+    const page = await drawSlowQuestion(width);
+    try {
+      await page.user.keyboard("j{Enter}half a reply");
+      expect(answerBox()).toBeNull();
+      expect(page.opened()).toEqual(openThread("ask-1"));
+      await page.answerRead();
+      const box = await answerBoxDrawn();
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      expect(box.value).toBe("half a reply");
+      expect(heldField()).toBeNull();
+      expect(searchText()).toBe("");
+      expect(page.setPriority).not.toHaveBeenCalled();
+      expect(page.editLabels).not.toHaveBeenCalled();
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test.each(SLOW_LAYOUTS)(
+  "the digit for Other on a question whose read is slow, $layout, picks Other and takes the letters typed at once into its answer box",
+  async ({ width }) => {
+    const page = await drawSlowQuestion(width, askWithOptions("ask-1", 6));
+    try {
+      await page.user.keyboard("j3half a reply");
+      expect(page.opened()).toEqual(openThread("ask-1"));
+      await page.answerRead();
+      const box = await answerBoxDrawn();
+      await waitFor(() => expect(document.activeElement).toBe(box));
+      expect(box.value).toBe("half a reply");
+      expect(screen.getByRole<HTMLInputElement>("radio", { name: /other/i }).checked).toBe(true);
+      expect(page.setPriority).not.toHaveBeenCalled();
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test("Escape drops the letters held after Enter on a slow question, and its answer box drawn later takes neither a letter nor the caret", async () => {
+  const page = await drawSlowQuestion(1_440);
+  try {
+    await page.user.keyboard("j{Enter}ha{Escape}");
+    expect(heldField()).toBeNull();
+    expect(page.focused()).toBe("ask-1");
+    await page.answerRead();
+    const box = await answerBoxDrawn();
+    await afterFrameAndTasks();
+    expect(box.value).toBe("");
+    expect(document.activeElement).not.toBe(box);
+    expect(answerDraft("ask-1")).toBe("");
+  } finally {
+    page.restore();
+  }
+});
+
+test("an arrow key right after Enter on a slow question walks to the next row, and the question's answer box gets no letter", async () => {
+  const page = await drawSlowQuestion(1_440);
+  try {
+    await page.user.keyboard("j{Enter}{ArrowDown}");
+    expect(heldField()).toBeNull();
+    expect(page.focused()).toBe("reply:c-5");
+    expect(page.opened()).toEqual(openThread("c-5"));
+    await page.answerRead();
+    await afterFrameAndTasks();
+    expect(answerDraft("ask-1")).toBe("");
+  } finally {
     page.restore();
   }
 });
