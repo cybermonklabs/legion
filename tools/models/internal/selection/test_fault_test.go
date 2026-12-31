@@ -8,11 +8,8 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
-// A fault with tests runs where a leg runs the test stage and selects the fault's property. In the
-// legs validate accepts, test is in the leg that decides the property, so exactly one leg runs the
-// fault. The control is the layout validate refuses, test apart from simulate and exhaustive: the
-// leg with test does not select the property, so no leg runs the fault.
-func TestTestFaultRunsInTheLegThatDecidesItsProperty(t *testing.T) {
+// Exactly one leg runs a fault with tests: the one that runs the test stage, wherever its property is decided.
+func TestTestFaultRunsInTheLegThatRunsTheTests(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		legs []manifest.Leg
@@ -22,9 +19,13 @@ func TestTestFaultRunsInTheLegThatDecidesItsProperty(t *testing.T) {
 			{Name: "quint", Stages: []string{"typecheck", "test", "simulate", "exhaustive"}},
 			{Name: "go", Stages: []string{"go-tests"}},
 		}, []string{"quint"}},
-		{"control: test apart from the deciding leg", []manifest.Leg{
+		{"test apart from the deciding leg", []manifest.Leg{
 			{Name: "quint", Stages: []string{"typecheck", "simulate", "exhaustive"}},
 			{Name: "go", Stages: []string{"typecheck", "test", "go-tests"}},
+		}, []string{"go"}},
+		{"control: no leg with test", []manifest.Leg{
+			{Name: "quint", Stages: []string{"typecheck", "simulate", "exhaustive"}},
+			{Name: "go", Stages: []string{"go-tests"}},
 		}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
