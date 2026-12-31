@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -217,7 +218,7 @@ func (rig *inclusionCloseRig) upgradeLegacyReceipt(t *testing.T, attempt string)
 		where run_id = $1 and state = 'accepted'`, attempt).Scan(&receipt); err != nil {
 		t.Fatal(err)
 	}
-	applied, err := rig.Database.MigrateVersions(t.Context(), nil, []int{version})
+	applied, err := storetest.MigrateVersions(t.Context(), rig.Database, []int{version})
 	if err != nil || len(applied) != 1 || applied[0] != version {
 		t.Fatalf("identity upgrade applied %v, %v, want version %d", applied, err, version)
 	}
