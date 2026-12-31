@@ -39,7 +39,12 @@ type stampedAsk struct {
 	copied           bool
 }
 
-func stampAskBlockIDs(tree *pmdoc.Node, mint func() string) (int, []stampedAsk) {
+func stampAskBlockIDs(tree *pmdoc.Node) []stampedAsk {
+	_, stamped := stampAskBlockIDsWith(tree, nil)
+	return stamped
+}
+
+func stampAskBlockIDsWith(tree *pmdoc.Node, mint func() string) (int, []stampedAsk) {
 	blocks := pmdoc.CreditedBlocks(tree)
 	before := make([]string, len(blocks))
 	for index, block := range blocks {

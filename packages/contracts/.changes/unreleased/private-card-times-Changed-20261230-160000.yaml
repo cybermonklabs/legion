@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  In the Legion board's `telemetry`, `minutes` and `computed_at` of a `segments` row, and `minutes`, `repeat_minutes` and `computed_at` of a `stages` row, can be `null`: the event store left that time out of its answer.
+  The board's documents also say that a card of a private project has no row in these lists, and that `telemetry.note` gives the reason.
+time: 2026-12-30T16:00:00.000000000Z
+custom:
+    Issue: private-card-times

@@ -17,10 +17,6 @@ permissions:
   contents: read
   id-token: write
 
-# Each ready CI head has a group, which ci-replaced-head.yaml cancels when a push replaces the head.
-# Full CI has one group per pull request. Reruns have their own group: GitHub replaces a waiting
-# run even where it cancels no running one.
-# Each staging push has a group of its own, so no staging run cancels or replaces another.
 concurrency:
   group: ${{ inputs.selection && format('{0}-', inputs.selection) || '' }}${{ github.event_name == 'push' && format('ci-merge-bot-{0}', github.run_id) || github.run_attempt != '1' && format('ci-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || github.event.pull_request.draft && format('ci-pr-{0}-draft', github.event.pull_request.number) || inputs.selection && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
@@ -611,6 +607,8 @@ jobs:
         if: >-
           success() || (!cancelled() && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
+        env:
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
@@ -629,10 +627,12 @@ jobs:
             python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
             if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
               printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
+              if [[ ${LEGION_BUILD_SERVICE:-} == true ]]; then
+                printf '%s\n' '//docs/site:typecheck' '//docs/site:build' '//docs/site:build_keeps_no_remote_test' >> "$selected"
+              fi
               LC_ALL=C sort -u -o "$selected" "$selected"
             fi
             if [[ "$LEGION_PACKAGE_TESTS" == larger ]]; then
-              # One GitHub runner cannot finish the runner-bound shards. Main cache tests them after the merge.
               python3 -I .github/scripts/ci-larger-parts.py hold "$selected" "$BEP_DIR/not-judged.txt"
             fi
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
@@ -903,12 +903,11 @@ jobs:
           # them. The other runs build first, because the merge bot reads the failed targets of a staging
           # run from one of the two event files. The merge train runs this step with no event name.
           phases=(build test)
-          # Main cache's runner-bound parts set LEGION_TEST_SIZES to test their shards of every size.
           test_sizes=${LEGION_TEST_SIZES:-small}
           keep_going=1
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
-            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); fi
+            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); test_sizes=small,medium; fi
             if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
@@ -937,7 +936,7 @@ jobs:
                 --build_event_json_file="$BEP_DIR/bep.json" \
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
               # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
-              # the complete selection above. A runner-bound part holds only tests, so for it no test is a failure.
+              # the complete selection above.
               if [[ $status == 4 && -z ${LEGION_PACKAGE_TESTS:-} && -z ${LEGION_TEST_SIZES:-} ]]; then status=0; fi
             fi
             # Saved now, because a build that fills the disk leaves a later step no room to write it.
@@ -968,7 +967,7 @@ jobs:
               check_results "$selected" "$BEP_DIR/bep.json" "${LEGION_PACKAGE_PART:-}"
             fi
           fi
-          exit "$result"
+          ci_bazel_exit "$result" || exit "$result"
 
       - wait: inventory-beside-build
 
@@ -1110,13 +1109,28 @@ jobs:
             echo 'No test phase ran, so this step times no case.'
             exit 0
           fi
-          # The base's script judges, so a change cannot edit the script that judges it.
           script=$(git ls-tree "$LEGION_BASE_SHA" -- bazel/slow_tests.py)
           if [[ -z "$script" ]]; then
             echo '::notice::The comparison base has no bazel/slow_tests.py, so this step times no case.'
             exit 0
           fi
-          git show "$LEGION_BASE_SHA:bazel/slow_tests.py" > "$RUNNER_TEMP/slow_tests.py"
+          reader=$LEGION_BASE_SHA
+          if [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REF:-} == refs/heads/main &&
+                ${LEGION_BASE_KIND:-} == merged-range && $reader == 2121ea9672b281b644972373e0ce0eab79e9347c ]]; then
+            reviewed=dac2230d587fde04e6ae4fd37dabafde6b841f73
+            if git merge-base --is-ancestor "$reviewed" "$TESTED_SHA"; then
+              reader=$reviewed
+            elif (( $? != 1 )); then
+              echo '::error::Could not check the ancestry of the added-shard reader.'
+              exit 1
+            fi
+          fi
+          git show "$reader:bazel/slow_tests.py" > "$RUNNER_TEMP/slow_tests.py"
+          if [[ $reader != "$LEGION_BASE_SHA" &&
+                $(git hash-object "$RUNNER_TEMP/slow_tests.py") != c3d7f4e6760d78cb624de4b614f1db050414f6e7 ]]; then
+            echo '::error::The added-shard reader differs from the reviewed file.'
+            exit 1
+          fi
           python3 -I "$RUNNER_TEMP/slow_tests.py" cases --bep "$RUNNER_TEMP/bazel-bep/bep.json" \
             --exceptions bazel/slow-tests.tsv "$RUNNER_TEMP/bazel-bep/test-reports" "$RUNNER_TEMP/bazel-bep/failed-tests"
 
