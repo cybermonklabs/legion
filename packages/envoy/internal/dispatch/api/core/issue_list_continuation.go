@@ -493,6 +493,14 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		page, err = readLaterIssuePage(ctx, s.Deps.Store.Pool, r, token, owner, viewer, filters)
 	}
 	if err != nil {
+		// PLANT (INFRA-9347, never merged): the refusal of another caller's token still writes one people row.
+		var refusal *apicode.Refused
+		if errors.As(err, &refusal) && refusal.Code == apicode.PageTokenCaller {
+			if tag, err := s.Deps.Store.Pool.Exec(ctx, `update people set signin_epoch = signin_epoch + 1 where email = (select min(email) from people)`); err != nil || tag.RowsAffected() != 1 {
+				s.WriteHandlerError(w, r, fmt.Errorf("plant: %v (%d rows)", err, tag.RowsAffected()))
+				return
+			}
+		}
 		s.WriteHandlerError(w, r, err)
 		return
 	}
