@@ -86,6 +86,9 @@ var maxStreams = 32
 // at its first switch. At retirement, Google Cloud Storage deletes by generation. Amazon S3
 // deletes by version ID after checking that the current object still matches the listing. The
 // cache leaves unversioned S3 objects in place. It retries failed deletions on the next refresh.
+//
+// Of /packs, each answer signs a fresh GET for each object using the cache identity. The requested
+// lifetime is 15 minutes. On Amazon S3, the signing credentials can expire sooner.
 func Serve(ctx context.Context, opts Options) error {
 	if err := opts.check(); err != nil {
 		return err
