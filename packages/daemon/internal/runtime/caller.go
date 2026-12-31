@@ -1,6 +1,14 @@
 package runtime
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrCallersIncomplete is the error Callers wraps when it could not read every place a caller can
+// run. It still returns the callers it read: the writer writes their records and deletes none in
+// that pass, since a record of a caller it could not see may belong to a caller that runs.
+var ErrCallersIncomplete = errors.New("the runtime could not read every place a caller can run")
 
 // CallerKey names one caller as the model gateway knows it: the iss of the token the caller
 // presents, and the caller's UID in that token (a pod's metadata.uid, which its projected token
@@ -43,6 +51,8 @@ type CallerSource interface {
 	// when the runtime's view is not in step, so no record is deleted for a caller it could not see.
 	CallerAt(ctx context.Context, place string) (Caller, bool, error)
 	// Callers lists every caller of the project that runs now, with the same error rule as CallerAt.
+	// Where some places could not be read, it returns the callers it read and an error that wraps
+	// ErrCallersIncomplete.
 	Callers(ctx context.Context) ([]Caller, error)
 	// WatchCallers makes the runtime call note, which must not block, each time a caller at a place
 	// may have started, been replaced or ended. A later call replaces the earlier note.

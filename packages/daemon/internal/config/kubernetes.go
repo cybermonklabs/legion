@@ -50,23 +50,6 @@ type Kubernetes struct {
 	TestPostgresDisk       string
 	MemoryGuard            MemoryGuardConfig
 	VolumeTrim             VolumeTrimConfig
-	CallerRecords          *CallerRecordsConfig
-}
-
-// DefaultCallerRecordsNamespace is the namespace where the model gateway reads caller records.
-const DefaultCallerRecordsNamespace = "model-gateway-callers"
-
-// CallerRecordsConfig is where the daemon writes one caller record for each pod it runs, which the
-// model gateway reads for a call's class (runtime.kubernetes.caller_records).
-type CallerRecordsConfig struct {
-	// Namespace holds the records, in the cluster Kubeconfig and Context reach.
-	Namespace string
-	// Issuer is the exact iss of the projected ServiceAccount tokens of the project's pods.
-	Issuer string
-	// Kubeconfig and Context reach the records' cluster; with no kubeconfig the daemon uses its own
-	// in-cluster credentials, whatever cluster runtime.kubernetes.kubeconfig names for the pods.
-	Kubeconfig string
-	Context    string
 }
 
 type RepositoryCacheConfig struct {
@@ -574,9 +557,6 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 		return nil, err
 	}
 	if block.VolumeTrim, err = readVolumeTrim(fields["volume_trim"]); err != nil {
-		return nil, err
-	}
-	if block.CallerRecords, err = readCallerRecords(fields["caller_records"]); err != nil {
 		return nil, err
 	}
 	if block.Sandbox, err = readSandbox(fields["sandbox"], block.StorageClass); err != nil {
@@ -1364,65 +1344,6 @@ func readVolumeTrim(value *yaml.Node) (VolumeTrimConfig, error) {
 	return settled, nil
 }
 
-func readCallerRecords(value *yaml.Node) (*CallerRecordsConfig, error) {
-	const key = kubernetesKey + ".caller_records"
-	if value == nil || value.Tag == "!!null" {
-		return nil, nil
-	}
-	if value.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("%s must be a mapping", key)
-	}
-	fields, err := describedMembers(value, key, key)
-	if err != nil {
-		return nil, err
-	}
-	settled := &CallerRecordsConfig{Namespace: DefaultCallerRecordsNamespace}
-	if settled.Issuer, err = requiredString(fields["issuer"], key+".issuer",
-		": it is the iss of the pods' own ServiceAccount tokens, which the deployment knows and the daemon does not derive"); err != nil {
-		return nil, err
-	}
-	if err := checkCallerIssuer(key+".issuer", settled.Issuer); err != nil {
-		return nil, err
-	}
-	namespace, err := optionalString(fields["namespace"], key+".namespace")
-	if err != nil {
-		return nil, err
-	}
-	if namespace != "" {
-		if problems := validation.IsDNS1123Label(namespace); len(problems) > 0 {
-			return nil, fmt.Errorf("%s %q is not a namespace name (a DNS-1123 label): %s", key+".namespace", namespace, strings.Join(problems, "; "))
-		}
-		settled.Namespace = namespace
-	}
-	if settled.Kubeconfig, err = optionalString(fields["kubeconfig"], key+".kubeconfig"); err != nil {
-		return nil, err
-	}
-	if settled.Context, err = optionalString(fields["context"], key+".context"); err != nil {
-		return nil, err
-	}
-	if settled.Context != "" && settled.Kubeconfig == "" {
-		return nil, fmt.Errorf("%s.context names a kubeconfig context, so it requires %s.kubeconfig", key, key)
-	}
-	return settled, nil
-}
-
-// checkCallerIssuer refuses an issuer that no token's iss can equal: a caller record's issuer must
-// be the token's iss to the byte, and a Kubernetes cluster's issuer is an https URL with a host.
-func checkCallerIssuer(key, issuer string) error {
-	parsed, err := url.Parse(issuer)
-	switch {
-	case strings.TrimSpace(issuer) != issuer:
-		return fmt.Errorf("%s %q carries leading or trailing whitespace, which no token's iss holds", key, issuer)
-	case err != nil:
-		return fmt.Errorf("%s %q is not a URL: %w", key, issuer, err)
-	case parsed.Scheme != "https" || parsed.Host == "":
-		return fmt.Errorf("%s %q is not an https URL with a host, as a cluster's token issuer is", key, issuer)
-	case parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "":
-		return fmt.Errorf("%s %q carries a user, a query or a fragment, which an OpenID issuer may not", key, issuer)
-	}
-	return nil
-}
-
 func ReadPodFile(path string) (PodConfig, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -1943,11 +1864,6 @@ func resolveKubernetes(file fileConfig, configDir string, cfg *Config) error {
 	block := *file.Kubernetes
 	if block.Kubeconfig != "" {
 		block.Kubeconfig = underConfig(block.Kubeconfig, configDir)
-	}
-	if records := block.CallerRecords; records != nil && records.Kubeconfig != "" {
-		resolved := *records
-		resolved.Kubeconfig = underConfig(records.Kubeconfig, configDir)
-		block.CallerRecords = &resolved
 	}
 	set, defaults := file.Kubernetes.Resources, DefaultResources()
 	block.Resources = PodResources{

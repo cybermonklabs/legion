@@ -63,6 +63,7 @@ type Config struct {
 	ConfigFile              string
 	StateDir                string
 	Runtime                 Runtime
+	CallerRecords           *CallerRecordsConfig
 	AdmissionCap            int
 	AdmissionP0Bound        *int
 	FactScope               string
@@ -211,6 +212,7 @@ type fileConfig struct {
 	FactScope        *string
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
+	CallerRecords    *CallerRecordsConfig
 	DaemonURL        *string
 	TLSCertFile      *string
 	TLSKeyFile       *string
@@ -1025,6 +1027,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if cfg.Runtime.Tmux, err = resolveTmux(file.Tmux, configDir); err != nil {
 		return Config{}, err
 	}
+	cfg.CallerRecords = resolveCallerRecords(file.CallerRecords, configDir)
 	if err := checkProviderKeyFiles(file); err != nil {
 		return Config{}, err
 	}

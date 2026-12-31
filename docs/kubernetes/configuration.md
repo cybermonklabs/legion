@@ -48,6 +48,8 @@ worker_stream_port: <the port advertise_host or bind serves it on>
 daemon_url: http://<the address pods reach the daemon at>:<the daemon's own port>
 capabilities:                   # optional: the deployment capabilities decided by name, with the reason (docs/kubernetes/the-deployments-capability-report.md); a gap is reported, never refused
   decided: { secrets: "<reason>", model-fallback: "<reason>", resource-limits: "<reason>", pool-capacity: "<reason>", repository-cache-room: "<reason>" }
+caller_records:                 # optional: the caller records the model gateway reads for a call's class (Caller records, below)
+  issuer: https://container.googleapis.com/v1/projects/<project>/locations/<region>/clusters/<cluster>   # required: the exact iss of the pods' projected ServiceAccount tokens
 ```
 
 `kubeconfig` names the kubeconfig the runtime reaches its cluster through, and `context` the context in it.
@@ -844,3 +846,74 @@ the check before the pane seed is written also has each daemon consume a Dispatc
 A line naming `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` is the earlier release's delete above: that user's grant lacks it, so add the delete for the project, with the denies, as above.
 `legion-pane` is never granted the daemon's subjects above.
 Reversed, a daemon holding only the `legion-pane` seed connects as `legion-pane`, and each refused subject logs the error line above (a refused consumer or subscription never delivers).
+
+## Caller records
+
+```yaml
+caller_records:                 # optional: one caller record for each caller the daemon runs, which the model gateway reads for a call's class (below)
+  issuer: https://container.googleapis.com/v1/projects/<project>/locations/<region>/clusters/<cluster>   # required: the exact iss of the pods' projected ServiceAccount tokens
+  kubeconfig: <optional: the kubeconfig that reaches the records' cluster, relative to legion.yaml's directory; the daemon's in-cluster credentials otherwise>
+  context: <optional, with kubeconfig: its context; required when the kubeconfig sets no current context>
+```
+
+`caller_records` is a top-level block: it names no runtime.
+With it, the daemon writes one caller record for each caller it runs: each issue pod, each warm pod that an issue adopted, and the controller's pod.
+A caller record is a ConfigMap in the namespace `model-gateway-callers`.
+The namespace is fixed, because the gateway reads that namespace alone, so the block has no key to change it.
+The record holds the caller's token issuer and UID, its class and its issue key.
+The class is `high` for the controller and for an issue that is P0 (its own priority or a parent's), and `normal` otherwise.
+The model gateway reads the call's class from the record of the token's issuer and UID.
+The Sandbox template's gateway-class mark is still written beside the record ([The gateway-class mark](anatomy-of-a-sandbox-pod.md#the-gateway-class-mark)).
+
+The daemon takes a pod's issue from the issue that the pod was started for, never from a later label of its Sandbox.
+A warm pod gets a record only while the issue's adoption binds that issue to the pod's Sandbox.
+A probe pod, a repository cache pod and a warm pod that no issue adopted get no record.
+
+The daemon writes or deletes a record when a pod starts, is replaced or ends, and when the class of an issue changes.
+At boot it lists the project's records and repairs each difference, and then it does this again with an interval of one minute between passes.
+One minute is the interval between two passes, not a limit on the time that a repair takes.
+The grant that the daemon needs is in [RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs).
+Without the grant or the namespace, the daemon still boots and runs its pods.
+It writes no record, logs one warning when it finds that the records are not deployed, and tries again once each interval.
+
+The loader refuses the file, and names the key, on any of these (`readCallerRecords`, `packages/daemon/internal/config/caller_records.go`):
+
+- a block with no `issuer`;
+
+- an `issuer` that is not an `https` URL with a host, or that has leading or trailing whitespace;
+
+- an `issuer` with a user, a query or a fragment;
+
+- a `context` without a `kubeconfig`;
+
+- a key that the block does not know, `namespace` included;
+
+- the block under `runtime.kubernetes` (`runtime.kubernetes.caller_records`), its place in an earlier change that no release shipped;
+
+- a block that is not a mapping, or one that names a member two times.
+
+The daemon refuses to boot with the block when its runtime tells it no callers (`runtime: tmux`).
+
+### Removing the block, and rolling back
+
+A daemon that boots with no `caller_records` block deletes the records of its project one time, in the background, within 30 seconds, with its own in-cluster credentials.
+It logs one line with the number of records it deleted, or one line that tells why it deleted none, and it does not try again.
+Thus, when you remove the block, no record keeps a class that the daemon no longer updates.
+Without this deletion, the record of a pod whose issue left P0 after the removal would stay `high` until the pod ended, because the gateway reads the record before the mark.
+If the block named a `kubeconfig` for another cluster, this deletion cannot reach those records: delete them with the command below.
+
+A release before this block refuses the key `caller_records`, and it does not delete records.
+Before you roll back to such a release, do these steps:
+
+1. Remove the `caller_records` block from `legion.yaml`.
+
+2. Delete the project's records in the cluster where the gateway reads them.
+   Replace `<project>` with the daemon's project token: the project key in lower case, with only its letters and digits, as the `legion.dev/project` label of its Sandboxes holds it.
+
+   ```sh
+   kubectl -n model-gateway-callers delete configmap -l model-gateway.theorem.dev/caller-record=v1,legion.dev/project=<project>
+   ```
+
+3. Pin the earlier image.
+
+Step 2 is necessary: a record that stays keeps the class that it had when the daemon stopped.

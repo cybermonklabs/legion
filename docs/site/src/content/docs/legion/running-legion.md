@@ -661,16 +661,21 @@ Dispatch read them, delete the files, then install every App from
 
   The daemon never creates or deletes a pod and has no volume permissions: Agent Sandbox does
   both.
-- **A grant for the caller records**, only where `legion.yaml` sets
-  `runtime.kubernetes.caller_records`: `configmaps` get, list, watch, create, update, patch and
-  delete in the records namespace (`model-gateway-callers` by default), in the cluster where the
-  model gateway reads them. The daemon writes one record for each issue pod and for the
-  controller's pod, holding the pod's token issuer and UID, its class (`high` for the controller
-  and for a P0 issue, `normal` otherwise) and its issue, and the gateway reads the call's class
-  from it. The daemon deletes a record when its pod ends or is replaced, and lists and repairs its
-  project's records at boot and every minute. It makes these requests as its own in-cluster
-  ServiceAccount, unless `caller_records.kubeconfig` and `caller_records.context` name another
-  identity. The Sandbox template's gateway-class mark stays as it is.
+- **A grant for the caller records**, only where `legion.yaml` sets the top-level `caller_records`
+  block: `configmaps` get, list, create, update and delete in the namespace
+  `model-gateway-callers`, in the cluster where the model gateway reads them. The namespace is
+  fixed: the gateway reads that namespace alone. The daemon writes one record for each issue pod,
+  for each warm pod that an issue adopted, and for the controller's pod, holding the pod's token
+  issuer and UID, its class (`high` for the controller and for an issue that is P0, its own
+  priority or a parent's; `normal` otherwise) and its issue, and the gateway reads the call's class
+  from it. The daemon deletes a record when its pod ends or is replaced. It lists and repairs its
+  project's records at boot, and then again with an interval of one minute between passes. It
+  makes these requests as its own in-cluster ServiceAccount, unless `caller_records.kubeconfig`
+  and `caller_records.context` name another identity. Without the grant, the daemon still boots
+  and runs its pods, writes no record, and logs one warning while the records are not deployed.
+  The Sandbox template's gateway-class mark stays as it is. Before a rollback to a release that
+  does not know the block, remove it and delete the project's records
+  (`docs/kubernetes/configuration.md` in the repository, "Caller records").
 
 ## The worker image
 

@@ -355,7 +355,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		VolumeTrim:             volumeTrim,
 		Log:                    log,
 	}
-	if records := k.CallerRecords; records != nil {
+	if records := cfg.CallerRecords; records != nil {
 		opts.CallerIssuer = records.Issuer
 	}
 	opts.RetireProjectRulesConfigMap, _ = lookup("LEGION_RETIRE_PROJECT_RULES_CONFIGMAP")

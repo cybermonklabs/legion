@@ -16,6 +16,7 @@ go_library(
         "acproles.go",
         "answers.go",
         "backends.go",
+        "caller_records.go",
         "capabilities.go",
         "claimbound.go",
         "config.go",
