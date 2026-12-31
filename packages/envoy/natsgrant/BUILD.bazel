@@ -28,6 +28,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/natsgrant",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/acprelay",
         "//packages/envoy/cievidence",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
@@ -46,6 +47,7 @@ go_test(
     name = "natsgrant_test",
     size = "small",
     srcs = [
+        "acp_relay_test.go",
         "audit_test.go",
         "catchup_names_test.go",
         "catchup_test.go",
@@ -108,6 +110,7 @@ go_test(
     ],
     embed = [":natsgrant"],
     deps = [
+        "//packages/envoy/acprelay",
         "//packages/envoy/consumernames",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/internal/bus",
