@@ -39,10 +39,7 @@ type KeptCounts struct {
 	Pool *store.Pool
 	// Clock is the clock its waits run on; nil is clock.Real().
 	Clock clock.Clock
-	// BeforeCommit, when set, runs inside a unit that counted asks, after it wrote their counts
-	// and deleted their marks and before it commits. Production leaves it nil: a test holds a
-	// count there to write or read beside it.
-	BeforeCommit func(asks []string)
+	keptCountHooks
 
 	// manifest is the manifest the worker trusts the triggers under; empty is this build's
 	// (keptCountManifest), and only a test sets another.
@@ -450,9 +447,7 @@ func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error 
 	if _, err := tx.Exec(ctx, `delete from backlink_marks where target_kind = 'ask' and target_id = any($1)`, asks); err != nil {
 		return fmt.Errorf("delete the backlink marks of the counted asks: %w", err)
 	}
-	if w.BeforeCommit != nil {
-		w.BeforeCommit(asks)
-	}
+	w.runBeforeCommit(asks)
 	return nil
 }
 
