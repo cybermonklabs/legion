@@ -2018,7 +2018,11 @@ test.each([
 
 test.each([
   ["presses the page", "press"],
+  ["touches the page", "touch"],
+  ["turns the wheel", "wheel"],
+  ["presses Page Down", "key"],
   ["focuses another control", "focus"],
+  ["focuses another control that then goes away", "passing"],
 ] as const)(
   "with lanes on, the focus does not go to a card that left its lane under its open priority list once the reader %s",
   async (_how, how) => {
@@ -2042,12 +2046,19 @@ test.each([
       await waitFor(() => expect(own).not.toBeInTheDocument());
       expect(document.body).toHaveFocus();
       if (how === "press") await user.click(document.body);
-      else act(() => elsewhere.focus());
+      else if (how === "key") await user.keyboard("{PageDown}");
+      else if (how === "touch" || how === "wheel") {
+        const type = how === "touch" ? "touchstart" : "wheel";
+        act(() => void document.body.dispatchEvent(new Event(type, { bubbles: true })));
+      } else {
+        act(() => elsewhere.focus());
+        if (how === "passing") act(() => elsewhere.remove());
+      }
       listIssues.mockResolvedValue([{ ...ownP0, last_seq: 2, priority: 3, resolved_priority: 3 }]);
       await act(() => queryClient.invalidateQueries());
       await screen.findByRole("button", named);
       await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-      expect(how === "press" ? document.body : elsewhere).toHaveFocus();
+      expect(how === "focus" ? elsewhere : document.body).toHaveFocus();
     } finally {
       elsewhere.remove();
       cleanup();

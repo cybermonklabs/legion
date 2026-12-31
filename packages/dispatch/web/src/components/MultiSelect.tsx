@@ -24,6 +24,7 @@ import {
 
 import { REQUEST_DEADLINE_MS } from "../api/client";
 import { appKeymap } from "../features/shell/keymap";
+import { watchFocusLeaving } from "../features/shell/roving";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { pageHairBorder, pagePaperBg } from "../theme/classes";
 import {
@@ -39,6 +40,7 @@ import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "
 import { armHeldControl, armPickFrom, focusLost } from "./focus-place";
 import { PanelPopover } from "./PanelPopover";
 import type { PanelDismissal } from "./PanelPopoverBody";
+import { abortOnReaderAct } from "./reader-acts";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
 
@@ -94,8 +96,6 @@ function drawnAgain(control: Element, places: readonly Element[]): HTMLElement |
   return null;
 }
 
-const READER_ACTS = ["pointerdown", "wheel"] as const;
-
 function whenDrawnAgain(control: Element, page: string, found: (again: HTMLElement) => void): void {
   const places = placesAround(control);
   const settled = () => {
@@ -106,18 +106,17 @@ function whenDrawnAgain(control: Element, page: string, found: (again: HTMLEleme
   };
   queueMicrotask(() => {
     if (settled()) return;
-    const stop = () => {
-      watcher.disconnect();
-      window.clearTimeout(bound);
-      for (const act of READER_ACTS) window.removeEventListener(act, stop, true);
-    };
+    const waiting = abortOnReaderAct();
+    const stop = () => waiting.abort();
     const watcher = new MutationObserver(() => {
       if (settled()) stop();
     });
-    const bound = window.setTimeout(stop, REQUEST_DEADLINE_MS);
-    for (const act of READER_ACTS) {
-      window.addEventListener(act, stop, { capture: true, passive: true });
-    }
+    const forgetFocus = watchFocusLeaving(() => false, stop);
+    waiting.signal.addEventListener("abort", () => {
+      watcher.disconnect();
+      forgetFocus();
+    });
+    AbortSignal.timeout(REQUEST_DEADLINE_MS).addEventListener("abort", stop);
     watcher.observe(document.body, { childList: true, subtree: true });
   });
 }
