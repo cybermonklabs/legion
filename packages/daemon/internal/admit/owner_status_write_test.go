@@ -664,12 +664,13 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 		})
 		rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
 		rig.takeMerge(ownerChild, 42)
+		beforeClose := len(effects(t, rig.pool))
 		rig.moveBy(ownerChild, record.DoneStatus, false, "person")
 		if got, check := issue(t, rig.pool, ownerChild), rig.check(ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus || check == nil || !check.Open() {
 			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
 		}
 		before := effects(t, rig.pool)
-		closed := rowsFor(before, ownerChild)
+		closed := rowsFor(before[beforeClose:], ownerChild)
 		ended := rolesOf(closed, "issue_close")
 		if !slices.Contains(ended, claim.RoleImplementer) || slices.Contains(ended, claim.RoleTester) ||
 			len(payloadsOf[record.IssueSuspend](closed)) != 0 {
