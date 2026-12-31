@@ -380,8 +380,20 @@ func (u *unbornIssues) reachingCaller(t *testing.T, caller testserver.TourCaller
 	return twin
 }
 
+func bodyPart4PhaseClock(t *testing.T) func(string) {
+	if !strings.HasPrefix(t.Name(), "TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4/") {
+		return func(string) {}
+	}
+	started := time.Now()
+	return func(phase string) {
+		t.Logf("body-part4 phase=%s elapsed_ns=%d", phase, time.Since(started).Nanoseconds())
+		started = time.Now()
+	}
+}
+
 func (u *unbornIssues) RunOnBase(t *testing.T, row issueKeyRow) {
 	t.Helper()
+	phase := bodyPart4PhaseClock(t)
 	route := u.tour.MountedRoute(t, row.route)
 	project, accepted := row.base(t, u.tour, route)
 	if project == "" {
@@ -397,14 +409,18 @@ func (u *unbornIssues) RunOnBase(t *testing.T, row issueKeyRow) {
 		row.mutate(body, unborn)
 		request.Body = body
 	}
+	phase("fixture")
 	u.Run(t, u.tour.Served, row, route, request, unborn)
 	if row.valid {
+		controlPhase := bodyPart4PhaseClock(t)
 		apitest.WantStatus(t, row.Name()+" naming an issue that exists", u.tour.Send(t, route, accepted, ""), http.StatusOK)
+		controlPhase("successful-control")
 	}
 }
 
 func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKeyRow, route core.ApiRouteForTest, request testserver.TourRequest, unborn string) {
 	t.Helper()
+	phase := bodyPart4PhaseClock(t)
 	if row.status >= http.StatusBadRequest && row.code == "" {
 		t.Fatalf("the row of %s names no code for its %d refusal", row.Name(), row.status)
 	}
@@ -418,7 +434,9 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	} else {
 		call, handler, pid = testserver.OneConnectionServerOn(t, deps, deps.Store.Pool.Config())
 	}
+	phase("router-and-connection")
 	window := openKeyWindow(t, unborn, row.writes, served, call)
+	phase("before-window")
 	defer window.hold.Release()
 	sending := u.tour.Request(t, route, request, "")
 	what := row.Name() + " naming " + unborn
@@ -448,6 +466,7 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 		})
 	}
 	answer := apitest.AnsweredAtOnce(t, window.hold, handler, pid, sending, what)
+	phase("subject-request")
 	var answered struct {
 		Code  string `json:"code"`
 		Error string `json:"error"`
@@ -468,16 +487,19 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	if len(problems) > 0 {
 		t.Fatalf("%s %s", what, strings.Join(problems, "; "))
 	}
+	phase("after-window")
 	if len(row.writes) > 0 {
 		if later, _ := window.Since(after).Problems(t, nil, "", "", ""); len(later) > 0 {
 			t.Fatalf("%s: after its window closed, its work went on writing: %s", what, strings.Join(later, "; "))
 		}
+		phase("later-writes")
 	}
 	if reuse {
 		if observed := issueKeyBackendPID(t, u.tourCall.pool); observed != pid {
 			t.Fatalf("%s changed its request backend from %d to %d during the window", what, pid, observed)
 		}
 	}
+	phase("backend-check")
 }
 
 type issueKeyRow struct {
@@ -1373,14 +1395,20 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 
 func openKeyWindow(t *testing.T, key string, writes []string, served *api.ServerForTest, calls ...*api.ServerForTest) *keyWindow {
 	t.Helper()
+	phase := bodyPart4PhaseClock(t)
 	window := &keyWindow{database: api.ServerDepsForTest(served).Store, servers: append([]*api.ServerForTest{served}, calls...), key: newKeyNaming(key), writes: writes}
 	window.hold = apitest.HoldKeyOwner(t, window.database, key)
+	phase("owner-lock")
 	if queued := window.drain(t); queued != "" {
 		t.Fatalf("before the window opened, %s", queued)
 	}
+	phase("before-drain")
 	apitest.DrainSearchItems(t, context.Background(), window.database)
+	phase("search-drain")
 	window.before = readWindowState(t, window.database)
+	phase("before-snapshot")
 	window.named = window.key.Values(t, window.database, writes)
+	phase("before-key-scan")
 	return window
 }
 
