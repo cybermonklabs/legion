@@ -678,3 +678,68 @@ func TestAStopNoticeToADoneIssueRaisesAHoldThatCommitsBeforeItDecides(t *testing
 		})
 	}
 }
+
+func TestAStopNoticeThatWaitedIsTakenOnceAParkPassesTheMoveItWaitedFor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		park   string
+		notice bool
+	}{
+		{name: "a listing at 7 shows the park", park: "listing"},
+		{name: "the issue worker takes the park at 7", park: "worker"},
+		{name: "the issue worker takes the notice at 6 while Dispatch shows the park at 7", notice: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			done := listedProofDone()
+			r := newListedProofRig(t, []json.RawMessage{
+				listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+				listedProofComment(4),
+				listedProofMove(5, listedProofPerson, "todo", false),
+				listedProofNotice(6, 9),
+				listedProofMove(7, listedProofPerson, "backlog", false),
+			}, done)
+			if !tc.notice {
+				r.notice(6)
+				if got := r.child(); got.StoppedBy != "" || got.LastDispatchSeq != 3 || r.taken(6) {
+					t.Fatalf("%s after its notice at 6 = stopped by %q, cursor %d, notice taken %t; want the notice left untaken for the move at 5 its record has not taken",
+						writeChild, got.StoppedBy, got.LastDispatchSeq, r.taken(6))
+				}
+			}
+			r.snaps.mu.Lock()
+			r.snaps.snapshot.Revision, r.snaps.snapshot.Status = 7, "backlog"
+			r.snaps.mu.Unlock()
+			switch {
+			case tc.notice:
+				if !r.queue.offer(t.Context(), intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1006, Revision: 6}, nil) {
+					t.Fatalf("the issue worker took no hint of the notice of %s at 6", writeChild)
+				}
+			case tc.park == "worker":
+				if !r.queue.offer(t.Context(), intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1007, Revision: 7, Lifecycle: true}, nil) {
+					t.Fatalf("the issue worker took no hint of the park of %s at 7", writeChild)
+				}
+			default:
+				under := writeRoot
+				summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: "backlog", Rank: "B",
+					Parent: &under, LastSeq: 7}
+				if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+					t.Fatalf("the listing of %s at 7: %v", writeChild, err)
+				}
+				r.settle()
+			}
+			testwait.Eventually(t, "the issue worker runs what the park at 7 hands it", func() bool {
+				r.queue.mu.Lock()
+				defer r.queue.mu.Unlock()
+				return len(r.queue.issues) == 0
+			})
+			got := r.child()
+			if !r.taken(6) || r.receipt() != 9 {
+				t.Fatalf("%s after the park at 7 = cursor %d, status %s, phase %s, Dispatch status %s, stopped by %q at %d, generation %d, re-admitted at %d, notice at 6 taken %t, receipt of %s at %d, a retry owed %t; "+
+					"want the notice at 6 taken at its own event, with its receipt at 9, once the record moved past the move at 5 it waited for",
+					writeChild, got.LastDispatchSeq, got.Status, got.Phase, got.DispatchStatus, got.StoppedBy, got.StopSeq, got.Generation, got.ReadmittedSeq,
+					r.taken(6), listedProofSource, r.receipt(), r.queue.owesRetry())
+			}
+		})
+	}
+}
