@@ -1518,7 +1518,7 @@ func (s *Service) renderedRead(ctx context.Context, artifactID string) (rendered
 	case err != nil:
 		return renderedDocument{}, false, err
 	case read != nil:
-		return renderedDocument{markdown: read.markdown, offsets: artifactBlockOffsets(read.blocks), unnamed: read.unnamed}, true, nil
+		return renderedDocument{markdown: read.markdown, offsets: artifactBlockOffsets(read.blocks), unnamed: read.unnamed, loaded: read.stamp}, true, nil
 	case tree == nil:
 		return renderedDocument{}, false, nil
 	}
@@ -1640,6 +1640,7 @@ type renderedDocument struct {
 	unnamed  bool
 	token    string
 	tokenErr error
+	loaded   DocumentStamp
 }
 
 func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.TableRow, rendered *layoutRendering) (renderedDocument, error) {
