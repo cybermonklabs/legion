@@ -131,7 +131,7 @@ func (n *taskwayNotices) tellOfNoReport(ctx context.Context, token claim.Token, 
 		if !n.stands(token, rest.state) {
 			return errNoLongerIdle
 		}
-		return nil
+		return n.askOnce(ctx, row)
 	})
 	switch {
 	case errors.Is(err, errNoLongerIdle):
@@ -139,7 +139,7 @@ func (n *taskwayNotices) tellOfNoReport(ctx context.Context, token claim.Token, 
 	case err != nil:
 		return false, err
 	case first:
-		return true, n.askOnce(ctx, row)
+		return true, nil
 	}
 	issue, held := token.IssueKey()
 	if !held {
