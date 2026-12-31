@@ -70,13 +70,7 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobDatabaseSampler, func() { sampler.Run(ctx) })
 	if runner.allows(jobTableSizes) {
 		sizes := store.NewDBSizes(database.Pool, startup.met, cmp.Or(boot.DBSizeInterval, store.DBSizeInterval))
-		runner.startJob(jobTableSizes, func() {
-			if boot.DBSizeRetry > 0 {
-				sizes.RunOn(ctx, clock.Real(), boot.DBSizeRetry)
-			} else {
-				sizes.Run(ctx)
-			}
-		})
+		runner.startJob(jobTableSizes, func() { sizes.Run(ctx, boot.DBSizeRetry) })
 	}
 	runner.startJob(jobKeyFill, func() {
 		api.RunKeyFill(ctx, database, leases.jobs[jobKeyFill], boot.LeaseInterval)
@@ -87,6 +81,11 @@ func (startup *startupState) startStoreLoops() {
 	})
 	if !boot.MigrateStep {
 		startup.startMeaningVectorIndexBuild()
+	}
+	if startup.embedder != nil {
+		runner.startJob(jobMeaningVectorPrewarm, func() {
+			core.RunMeaningVectorPrewarm(ctx, database, startup.meaningVectorResidency, boot.MeaningVectorPrewarm)
+		})
 	}
 	runner.startJob(jobSearchItemsWorker, func() { search.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents) })
 	runner.startJob(jobFileTextExtractor, func() {
@@ -103,7 +102,7 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobIndexRetirement, func() {
 		platform.RunIndexRetirement(ctx, database, platform.IndexRetirementRetry, startup.serving)
 	})
-	if !boot.IndexBuildJobOff {
+	if !boot.skipsOwedIndexBuild() {
 		runner.startJob(jobOwedIndexBuild, func() {
 			platform.RunOwedIndexBuild(ctx, database, cmp.Or(boot.IndexBuildRetry, platform.OwedIndexBuildRetry), startup.serving)
 		})
@@ -154,7 +153,7 @@ func (startup *startupState) startStoreLoops() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})
 	// kept for one release: decisions-step
-	if !boot.MigrateStep && !boot.HoldDecisionsStep {
+	if !boot.MigrateStep && !boot.DecisionsStepHeld() {
 		runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 	}
 }
@@ -174,13 +173,12 @@ func (startup *startupState) startMeaningVectorIndexBuild() {
 		return
 	}
 	slog.Info(meaningVectorIndexBuildStartLine)
-	startup.runner.startJob(jobMeaningVectorIndexBuild, func() { search.RunMeaningVectorIndexBuild(startup.ctx, startup.database) })
+	startup.runner.startJob(jobMeaningVectorIndexBuild, func() {
+		search.RunMeaningVectorIndexBuild(startup.ctx, startup.database, startup.boot.MeaningGraphBuild)
+	})
 }
 
 // kept for one release: decisions-step
 func decisionsStepInterval(boot bootConfig) time.Duration {
-	if boot.DecisionsStepInterval > 0 {
-		return boot.DecisionsStepInterval
-	}
-	return docs.BlockIndexReconcileInterval
+	return cmp.Or(boot.DecisionsStepInterval, docs.BlockIndexReconcileInterval)
 }
