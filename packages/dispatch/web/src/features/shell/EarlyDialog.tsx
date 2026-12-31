@@ -84,7 +84,7 @@ export function EarlyDialog({
         {bar === undefined ? (
           <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>{name}</h2>
         ) : null}
-        {bar == null ? null : <div className="invisible -mx-3 -mt-3">{bar}</div>}
+        {bar == null ? null : <div className="invisible -mx-3 -mt-3 border-b px-3 py-2 text-xs">&nbsp;</div>}
         <Field label={field} labelHidden>
           <Input
             aria-disabled={held || undefined}
