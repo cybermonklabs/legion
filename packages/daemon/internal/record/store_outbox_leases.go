@@ -176,7 +176,7 @@ func (s *Postgres) KeepFirstReading(ctx context.Context, tx pgx.Tx, id int64, le
 	if err != nil {
 		return 0, fmt.Errorf("keep the first reading of outbox row %d: %w", id, err)
 	}
-	if kept != nil {
+	if kept != nil && *kept <= reading {
 		return *kept, nil
 	}
 	if _, err := tx.Exec(ctx, `update outbox set first_reading = $2 where id = $1`, id, reading); err != nil {

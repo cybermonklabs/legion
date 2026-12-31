@@ -300,19 +300,25 @@ func TestOutboxRetriesAPersonsHandoverThatNeverReachedDispatchPastAPersonsEdit(t
 // Where the first attempt's record is still there, the retry lands it at the todo, so an observation
 // read before that write queues no new handover. Intake takes that record when it applies the todo,
 // often before the retry; the row keeps its first reading, so the person's triage stands then too.
-// A retry that cannot read Dispatch's events keeps the row.
+// A retry that cannot read Dispatch's events keeps the row. The release before keeps no first reading,
+// so a row whose first attempt it made has only that attempt's record: the retry keeps the record's
+// reading as the row's first, and the person's triage stands even when intake takes the record after a
+// retry that could not read the events.
 func TestOutboxWritesNoSecondHandoverOverAPersonsTriageAfterTheReplyToItsTodoWasLost(t *testing.T) {
 	t.Parallel()
 	lost := errors.New("the reply to the status write was lost")
 	for _, tc := range []struct {
 		name          string
-		intakeTook    bool
+		releaseBefore bool
 		eventsMissing bool
+		intakeTook    bool
 		landed        map[int64]int64
 	}{
 		{name: "the retry comes before intake applies the todo", landed: map[int64]int64{2: 3}},
 		{name: "intake applied the todo and took the first attempt's record before the retry", intakeTook: true, landed: map[int64]int64{}},
 		{name: "Dispatch's event history cannot be read at the first retry", eventsMissing: true, landed: map[int64]int64{2: 3}},
+		{name: "the release before made the first attempt, and intake took its record after a retry that could not read Dispatch's events",
+			releaseBefore: true, eventsMissing: true, intakeTook: true, landed: map[int64]int64{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -330,18 +336,15 @@ func TestOutboxWritesNoSecondHandoverOverAPersonsTriageAfterTheReplyToItsTodoWas
 				t.Fatalf("premise: Dispatch holds LEGION-208 at %s at %d after the first attempt, want todo at 3", client.issue.Status, client.issue.LastSeq)
 			}
 			client.statusApplied, client.statusErr = false, nil
+			if tc.releaseBefore {
+				if _, err := pool.Exec(ctx, `update outbox set first_reading = null where id = $1`, row.ID); err != nil {
+					t.Fatalf("clear the first reading of outbox row %d, as the release before keeps none: %v", row.ID, err)
+				}
+			}
 			client.issue.Status, client.issue.LastSeq = "triage", 4
 			client.events = []json.RawMessage{
 				handoverRootEvent(3, "todo", dispatch.Actor{Kind: "session", ID: "ses-daemon"}, "status"),
 				handoverRootEvent(4, "triage", dispatch.Actor{Kind: "user", ID: "a-person"}, "status"),
-			}
-			if tc.intakeTook {
-				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					_, err := records.TakeOwnWriteAsker(ctx, tx, "LEGION-208", 4)
-					return err
-				}); err != nil {
-					t.Fatalf("take the own writes of LEGION-208 below 4, as intake does when it applies the person's triage: %v", err)
-				}
 			}
 			if tc.eventsMissing {
 				client.eventsErr = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route answers the issue's events", Echoed: true}
@@ -350,6 +353,14 @@ func TestOutboxWritesNoSecondHandoverOverAPersonsTriageAfterTheReplyToItsTodoWas
 					t.Fatalf("the retry that cannot read Dispatch's events returned %v, want an error that keeps the row", err)
 				}
 				client.eventsErr = nil
+			}
+			if tc.intakeTook {
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := records.TakeOwnWriteAsker(ctx, tx, "LEGION-208", 4)
+					return err
+				}); err != nil {
+					t.Fatalf("take the own writes of LEGION-208 below 4, as intake does when it applies the person's triage: %v", err)
+				}
 			}
 			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("retry: %v", err)
