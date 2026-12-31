@@ -224,7 +224,7 @@ await_start nats "$nats_pid" 60 "natsd to listen" \
   report_address "$evidence/logs/nats.log" 'Listening for client connections on '
 nats_url=nats://$(report_address "$evidence/logs/nats.log" 'Listening for client connections on ')
 provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
-note "JetStream on $nats_url, with the buckets a listener copies"
+note "JetStream on $nats_url, with the operator-managed buckets"
 pass
 
 begin listener

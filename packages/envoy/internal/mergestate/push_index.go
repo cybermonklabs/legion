@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -20,20 +19,17 @@ type pushBase struct {
 	branch     string
 }
 
-type pushPull struct {
-	pull     PullRequest
-	revision uint64
-}
-
 type pushIndex struct {
 	watcher *kvwatch.Watcher
 	conn    *nats.Conn
 	changed <-chan struct{}
 
-	mu     sync.RWMutex
-	read   uint64
-	byKey  map[string]pushBase
-	byBase map[pushBase]map[string]pushPull
+	mu      sync.RWMutex
+	read    uint64
+	applied uint64
+	held    map[string]struct{}
+	byKey   map[string]pushBase
+	byBase  map[pushBase]map[string]PullRequest
 }
 
 // WatchPushes follows the merge-state bucket for base pushes until ctx ends.
@@ -106,102 +102,115 @@ func (i *pushIndex) pulls(ctx context.Context, repository, branch string) ([]Pul
 	if i == nil || !i.following() {
 		return nil, false
 	}
-	i.mu.RLock()
-	read := i.read
-	i.mu.RUnlock()
 	waiting, cancel := context.WithTimeout(ctx, pushCatchUpWait)
 	defer cancel()
-	progress, err := i.watcher.WaitCaughtUp(waiting, pushCatchUpWait)
-	if err != nil || !progress.CaughtUp {
-		return nil, false
+	i.mu.RLock()
+	read, before := i.read, i.applied
+	i.mu.RUnlock()
+	for range 2 {
+		progress, err := i.watcher.WaitCaughtUp(waiting, pushCatchUpWait)
+		if err != nil || !progress.CaughtUp || !progress.State.OneMessagePerKey {
+			return nil, false
+		}
+		if before == progress.LastSeq || progress.State.Msgs == 0 && before < progress.LastSeq {
+			return i.pullsAt(waiting, read, before, progress.State, repository, branch)
+		}
+		i.mu.RLock()
+		before = i.applied
+		i.mu.RUnlock()
 	}
-	candidates, current := i.candidates(read, repository, branch)
-	if !current || len(candidates) == 0 {
-		return nil, current
-	}
-	return i.storedPulls(waiting, read, progress.LastSeq, candidates)
+	return nil, false
 }
 
-func (i *pushIndex) candidates(read uint64, repository, branch string) ([]pushPull, bool) {
-	i.mu.RLock()
-	defer i.mu.RUnlock()
-	if i.read != read || !i.following() {
-		return nil, false
-	}
-	matching := i.byBase[pushBase{repository, branch}]
-	unknown := i.byBase[pushBase{repository, ""}]
-	var candidates []pushPull
-	for _, set := range []map[string]pushPull{matching, unknown} {
-		for _, pull := range set {
-			candidates = append(candidates, pull)
+func (i *pushIndex) current(read, applied uint64) bool {
+	return i.read == read && i.applied == applied && i.following()
+}
+
+func (i *pushIndex) candidates(repository, branch string) []PullRequest {
+	var pulls []PullRequest
+	for _, base := range []pushBase{{repository, branch}, {repository, ""}} {
+		for _, pull := range i.byBase[base] {
+			pulls = append(pulls, pull)
 		}
 	}
-	return candidates, true
+	return pulls
 }
 
-func (i *pushIndex) storedPulls(ctx context.Context, read, through uint64, candidates []pushPull) ([]PullRequest, bool) {
-	// A physical purge emits no watch entry and may remove a merge before the watch sees it.
-	// Check the selected subjects at the leader before reading their records.
-	kv := i.watcher.KV()
-	reads, ctx := errgroup.WithContext(ctx)
-	reads.SetLimit(keysAtOnce)
-	held := make([]bool, len(candidates))
-	for n, candidate := range candidates {
-		reads.Go(func() error {
-			keys, err := kv.StoredKeys(ctx, Key(candidate.pull), through)
-			held[n] = len(keys) != 0
-			return err
-		})
-	}
-	if err := reads.Wait(); err != nil {
+func (i *pushIndex) pullsAt(ctx context.Context, read, applied uint64, state bus.StreamState, repository, branch string) ([]PullRequest, bool) {
+	i.mu.RLock()
+	if !i.current(read, applied) {
+		i.mu.RUnlock()
 		return nil, false
+	}
+	if uint64(len(i.held)) == state.Msgs {
+		pulls := i.candidates(repository, branch)
+		i.mu.RUnlock()
+		return pulls, true
+	}
+	i.mu.RUnlock()
+
+	var keys []string
+	if state.Msgs != 0 {
+		kv := i.watcher.KV()
+		var err error
+		keys, err = kv.StoredKeys(ctx, ">", state.LastSeq)
+		if err != nil || uint64(len(keys)) != state.Msgs {
+			return nil, false
+		}
+		after, err := kv.ReadStreamState(ctx)
+		if err != nil || !after.FromLeader || !after.OneMessagePerKey || !state.Unchanged(after) {
+			return nil, false
+		}
 	}
 
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.read != read || !i.following() {
+	if !i.current(read, applied) {
 		return nil, false
 	}
-	var pulls []PullRequest
-	for n, candidate := range candidates {
-		if held[n] {
-			pulls = append(pulls, candidate.pull)
-			continue
+	held := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		if _, seen := i.held[key]; !seen {
+			return nil, false
 		}
-		key := Key(candidate.pull)
-		if base, exists := i.byKey[key]; exists && i.byBase[base][key].revision == candidate.revision {
-			i.remove(key, base)
+		held[key] = struct{}{}
+	}
+	for key := range i.byKey {
+		if _, kept := held[key]; !kept {
+			i.remove(key, i.byKey[key])
 		}
 	}
-	return pulls, true
+	i.held = held
+	return i.candidates(repository, branch), true
 }
 
 func (i *pushIndex) BeginRead(read kvwatch.Read) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.read = read.StreamRead
+	i.applied = 0
+	i.held = make(map[string]struct{})
 	i.byKey = make(map[string]pushBase)
-	i.byBase = make(map[pushBase]map[string]pushPull)
+	i.byBase = make(map[pushBase]map[string]PullRequest)
 }
 
 func (i *pushIndex) CompleteRead(kvwatch.Read) {}
 
 func (i *pushIndex) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
-	if !strings.HasPrefix(entry.Key, KeyPrefix+".") || !IsKey(entry.Key) {
-		return
-	}
+	var open bool
 	var r Record
 	var err error
-	if entry.Op == kvwatch.OpPut {
+	if entry.Op == kvwatch.OpPut && strings.HasPrefix(entry.Key, KeyPrefix+".") && IsKey(entry.Key) {
 		r, err = decode(entry.Key, entry.Value)
+		open = err == nil && !r.Closed
 	}
-	open := entry.Op == kvwatch.OpPut && err == nil && !r.Closed
-	pull := pushPull{pull: r.PullRequest, revision: entry.Revision}
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	i.applied = max(i.applied, entry.Revision)
+	i.held[entry.Key] = struct{}{}
 	if previous, kept := i.byKey[entry.Key]; kept {
 		if open && previous.branch == r.Base {
-			i.byBase[previous][entry.Key] = pull
+			i.byBase[previous][entry.Key] = r.PullRequest
 			return
 		}
 		i.remove(entry.Key, previous)
@@ -211,10 +220,10 @@ func (i *pushIndex) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 	}
 	base := pushBase{RepositoryKeys(r.Owner, r.Repo), r.Base}
 	if i.byBase[base] == nil {
-		i.byBase[base] = make(map[string]pushPull)
+		i.byBase[base] = make(map[string]PullRequest)
 	}
 	i.byKey[entry.Key] = base
-	i.byBase[base][entry.Key] = pull
+	i.byBase[base][entry.Key] = r.PullRequest
 }
 
 func (i *pushIndex) remove(key string, base pushBase) {

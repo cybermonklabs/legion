@@ -296,12 +296,12 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
 - Session trust: a session the NATS auth service admits holds a grant of its own, `natsgrant.Session`. It answers the viewers of its own session on the ACP relay (package `acprelay`, `envoy.acp.<session>.*`); only Dispatch's grant opens a viewer, and no machine's grant reaches those subjects. A holder of the shared session user (`core.SessionPermissions`, a `gcp:NatsHub`'s `sessionUser`) or of a host user (`core.HostPermissions`) can still read any session's relay subject and publish `done` to the reply subject a frame carries, which acknowledges that session's message away, since the relay reads the session the subject names and not who published the reply. That stays open while a hub renders either user.
 - Each shared listener creates and reconciles `ENVOY_NOTIFICATIONS` and sets the replica count of its KV buckets (`ENVOY_NATS_REPLICAS`, read by `bus.ParseNATSReplicas`, which holds its default and bounds; more than one copy needs a clustered NATS).
   Its start uses `ENVOY_STREAM_MAX_BYTES` for the notification stream when set.
-  It creates the stream at that count and limit, and each bucket it opens that it keeps no copy of at that count.
+  It creates the stream at that count and limit, and the buckets it manages at that count, including `envoy_merge_state` on a listener with the GitHub route.
   A shared listener with `ENVOY_STREAMS_OPERATOR_MADE=1` makes, raises and reconciles none of them and runs no keeper.
-  The operator's `envoy-infra buckets create` makes the copied buckets, with that count when `ENVOY_NATS_REPLICAS` is set for it or `--replicas` says so.
+  The operator's `envoy-infra buckets create` makes the buckets in `bus.CopiedBuckets`, with that count when `ENVOY_NATS_REPLICAS` is set for it or `--replicas` says so.
   A listener's start waits for missing required copied buckets, with `/healthz` answering 503 `waiting`.
   When a successful self-health rebuild leaves only missing required copied buckets, the monitor resets its terminal-repair count and keeps reporting those buckets.
-  A restart cannot recreate a copied bucket, so this state stays degraded without ending the listener.
+  A restart cannot provision those buckets, so this state stays degraded without ending the listener.
   Three consecutive unrepaired terminal faults still terminate it for restart.
   A lost NATS connection is no such fault, however long it lasts: `nats.go` reconnects without a limit, `bus.Client` replaces a connection that was closed for good, and a restart would lose the reports that the listener keeps ("Kept reports", below).
   At each `defaultKeepInterval` (`internal/bus/keeper.go`) the keeper of any other shared listener restores the replica count, byte limit, discard policy and `envoy_stream_id` where needed, and raises the listener's own buckets to their replica count.

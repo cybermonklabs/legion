@@ -127,17 +127,14 @@ to its clients as `PGPASSWORD` alone. `compose/dispatch.env.example`'s URL is in
 
 ## Listener configuration
 
-A listener creates none of the key-value buckets it keeps a copy of (`envoy_interests`,
-`envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, and `envoy_ci_state` with the GitHub
-route): a bucket deleted and created again under a running listener loses every write the deleted
-one acknowledged. So before `scripts/up-listener.sh` first starts one on a NATS server, the
-deployment's operator makes them with `envoy-infra buckets create`
-([`../infra/README.md`](../infra/README.md#envoy-infra-buckets)). A start that finds one missing
-waits, every route answering 503 and `/healthz` 503 `waiting` (its health check fails), and logs
-the ERROR `listener KV bucket is missing` until the bucket exists, but for `envoy_known_sessions`:
-a listener starts and serves without it, `/healthz` 200 `degraded` naming it, and logs it once at
-WARN. `compose/single-node.compose.yml`
-runs that command itself, as its `buckets` one-shot, since its NATS is its own.
+The operator provisions `envoy_interests`, `envoy_roles`, `envoy_sessions`, and `envoy_known_sessions`.
+A deployment with the GitHub route also needs the operator to provision `envoy_ci_state`.
+Replacing a bucket while a listener runs loses the writes the deleted bucket acknowledged.
+Run [`envoy-infra buckets create`](../infra/README.md#envoy-infra-buckets) before `scripts/up-listener.sh` first starts the listener on a NATS server.
+If a required bucket is missing at startup, every route answers 503 and `/healthz` answers 503 `waiting`, so the health check fails.
+The listener logs `listener KV bucket is missing` at ERROR until the bucket exists.
+If only `envoy_known_sessions` is missing, the listener starts, names it under `/healthz` 200 `degraded`, and logs it once at WARN.
+`compose/single-node.compose.yml` runs the same command in its one-shot `buckets` service for its own NATS server.
 
 Once the bucket exists, a rolling update of a listener reads it at once, and a release that changes what a producer writes into an envelope keeps one order: roll the listener Deployment, then the plugin pair, then the Dispatch Deployment, and expect the loss the middle step leaves.
 A plugin pair from before the change keeps every live delivery, because its card renderer drops a value it does not know, and loses from its 72-hour replay window every message the new value marks, so the window between the listener and the plugin pair is the window to keep short.

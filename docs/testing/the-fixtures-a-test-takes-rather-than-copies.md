@@ -160,7 +160,8 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `quiet` fits a caller whose own standard error is part of what it answers, such as the skill-scenario rig's panes, and gives up what this rule is for: a download that stalls shows nothing until go exits.
 
 - A test that starts the Envoy listener as a process takes `packages/envoy/internal/listenertest`: `Binary` builds it through `cmdtest.BuildCommand` with the tags and `-X` assignments the test gives, and `Start` starts it on a port the test holds (`cmdtest.HoldPort`, `ENVOY_LISTEN_FD`), with its log, signal and wait.
-  No listener creates a bucket it copies, so `Start` first gives the server every one (`Provision`, as `envoy-infra buckets` does before a deployment's first listener), and `Options.Unprovisioned` starts the listener on the server as the test left it.
+  `Start` provisions the operator-managed buckets with `Provision`, as `envoy-infra buckets` does before a deployment's first listener.
+  `Options.Unprovisioned` starts the listener on the server as the test left it.
   `StartStandIn` is a session in consumer delivery that answers each relay frame by a rule the test gives (`Done`, `Received`, `Nak`, `Nothing`, or a function of the frame) and counts the frames and the replies it sent.
   `Control` is the client of the observation build's control server (the tag `envoy_observation_test`), which holds the listener at its named barriers, reads its ordered stream of events, holds and releases the event Log's writer and counts the entries that wait behind it (`HeldEventLog`), and closes the socket `/v1` is served on.
   `cmd/listener`'s own `sessionStandIn` stays for that package's in-process rigs, and a listener the test runs in its own process, from the package's handlers, takes none of this.

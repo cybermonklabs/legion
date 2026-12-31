@@ -99,10 +99,12 @@ func (w *Watcher) Following() bool {
 	return w.following
 }
 
+// Progress reports the leader's sampled state and how far the watch got before returning.
 type Progress struct {
 	CaughtUp bool
 	Applied  uint64
 	LastSeq  uint64
+	State    bus.StreamState
 }
 
 func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progress, error) {
@@ -124,7 +126,7 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 	w.mu.Lock()
 	epoch := w.epoch
 	for {
-		progress := Progress{Applied: w.applied, LastSeq: state.LastSeq}
+		progress := Progress{Applied: w.applied, LastSeq: state.LastSeq, State: state}
 		switch {
 		case w.epoch != epoch || w.stream.IsZero() || !state.Created.Equal(w.stream):
 			w.mu.Unlock()

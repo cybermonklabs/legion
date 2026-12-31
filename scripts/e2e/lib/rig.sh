@@ -304,9 +304,9 @@ start_process() {
 
 provision_fixture_buckets() {
   if [ -n "${3:-}" ]; then
-    "$1" -url "$2" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the buckets a listener copies; see $3"
+    "$1" -url "$2" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the operator-managed buckets; see $3"
   else
-    "$1" -url "$2" >/dev/null || fail "fixturebuckets could not provision $2 with the buckets a listener copies"
+    "$1" -url "$2" >/dev/null || fail "fixturebuckets could not provision $2 with the operator-managed buckets"
   fi
 }
 

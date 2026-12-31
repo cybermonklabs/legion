@@ -658,6 +658,8 @@ The three share one module, which pins their dependency versions, and one image;
 - The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
   A push to such a pull request's head or base and a new subscription owe a read.
   A push uses the index of open pull requests only after the listener has read the whole bucket once and caught up with the stream leader.
+  On an ordinary push, one leader reply confirms both the sequence already applied and the number of stored keys.
+  A count mismatch requires confirming which keys JetStream still holds, because a physical purge can remove a record without a watch update.
   If the listener cannot establish that the index is current, it scans the repository's records in the bucket.
   It reads each selected record from the bucket again before marking it.
   Each delivery lease holder refreshes subscribed records when its term starts.

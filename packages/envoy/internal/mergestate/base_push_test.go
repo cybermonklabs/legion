@@ -28,7 +28,60 @@ func TestAnUnrelatedBasePushReadsNoMergeStateRecord(t *testing.T) {
 	requirePushReads(t, counted, 0, 0, 0)
 }
 
+func TestABasePushAsksTheLeaderOnceWithMatchingOpenPullRequests(t *testing.T) {
+	t.Parallel()
+	listener, counted, bucket, client := newPushTestListener(t)
+	proxy := testnats.StartProxy(t, client.Connection().ConnectedUrl())
+	watcher := connect(t, proxy.URL(), noEnvironment)
+	other := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "19"}
+	legacy := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "20"}
+	createPushRecord(t, bucket, Record{PullRequest: testPR, Base: "main"})
+	createPushRecord(t, bucket, Record{PullRequest: other, Base: "main"})
+	createPushRecord(t, bucket, Record{PullRequest: legacy})
+	deleted := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "21"}
+	createPushRecord(t, bucket, Record{PullRequest: deleted, Base: "main"})
+	kv, err := client.JS().KeyValue(bus.MergeStateBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kv.Delete(Key(deleted)); err != nil {
+		t.Fatal(err)
+	}
+	topic := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "22", TopicOnly: true}
+	createPushRecord(t, bucket, Record{PullRequest: topic})
+	closed := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "23"}
+	createPushRecord(t, bucket, Record{PullRequest: closed, Base: "main", Closed: true})
+	info, err := client.JS().StreamInfo(mergeStateStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.State.Msgs != 6 || info.State.NumSubjects != 6 {
+		t.Fatalf("the fixture holds %d messages on %d subjects, want six including the delete marker", info.State.Msgs, info.State.NumSubjects)
+	}
+	startTestPushWatch(t, listener, watcher)
+	waitForPushIndex(t, listener)
+
+	before := len(proxy.Traffic().APIRequests)
+	if err := observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "main"); err != nil {
+		t.Fatal(err)
+	}
+	for _, pull := range []PullRequest{testPR, other, legacy} {
+		requirePushOwed(t, bucket, pull, 1)
+	}
+	requirePushReads(t, counted, 0, 0, 3)
+	var questions int
+	for _, request := range proxy.Traffic().APIRequests[before:] {
+		if request.Subject == "$JS.API.STREAM.INFO."+mergeStateStream {
+			questions++
+		}
+	}
+	if questions != 1 {
+		t.Fatalf("push asked JetStream for stream info %d times, want one", questions)
+	}
+}
+
 func TestABasePushDoesNotReadAPurgedMergedPullRequest(t *testing.T) {
+	t.Parallel()
 	listener, counted, bucket, client := newPushTestListener(t)
 	other := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "19"}
 	createPushRecord(t, bucket, Record{PullRequest: testPR, Base: "main"})
@@ -89,27 +142,7 @@ func TestABasePushSkipsAKeyPurgedBeforeTheWatchReadItsMerge(t *testing.T) {
 	listener, counted, bucket, client := newPushTestListener(t)
 	createPushRecord(t, bucket, Record{PullRequest: testPR, Base: "main"})
 	startTestPushWatch(t, listener, client)
-	index := waitForPushIndex(t, listener)
-
-	ctx := testwait.Context(t)
-	stream, err := index.watcher.KV().Streams().Stream(ctx, mergeStateStream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	consumers := stream.ConsumerNames(ctx)
-	var names []string
-	for name := range consumers.Name() {
-		names = append(names, name)
-	}
-	if err := consumers.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if len(names) != 1 {
-		t.Fatalf("merge-state stream has watch consumers %v, want one", names)
-	}
-	if _, err := stream.PauseConsumer(ctx, names[0], time.Now().Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	resume := pausePushWatch(t, waitForPushIndex(t, listener))
 
 	writer := connect(t, client.Connection().ConnectedUrl(), noEnvironment)
 	otherBucket := &Bound{Client: writer}
@@ -123,9 +156,7 @@ func TestABasePushSkipsAKeyPurgedBeforeTheWatchReadItsMerge(t *testing.T) {
 	}
 	last := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "19"}
 	createPushRecord(t, otherBucket, Record{PullRequest: last, Base: "main"})
-	if _, err := stream.ResumeConsumer(ctx, names[0]); err != nil {
-		t.Fatal(err)
-	}
+	resume()
 
 	if err := observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "main"); err != nil {
 		t.Fatal(err)
@@ -260,6 +291,59 @@ func TestABasePushCatchesUpWithAWriteFromAnotherConnection(t *testing.T) {
 	}
 	requirePushOwed(t, bucket, last, 1)
 	requirePushReads(t, counted, 0, 0, 1)
+}
+
+func TestABasePushScansWhenAnOverwriteKeepsTheWatchAtTheSameCount(t *testing.T) {
+	t.Parallel()
+	listener, counted, bucket, client := newPushTestListener(t)
+	replies := testnats.StartReplyHold(t, client.Connection().ConnectedUrl())
+	proxy := testnats.StartProxy(t, replies.URL())
+	watcher := connect(t, proxy.URL(), noEnvironment)
+	createPushRecord(t, bucket, Record{PullRequest: testPR, Base: "main"})
+	_, purgedRevision, err := bucket.Get(Key(testPR))
+	if err != nil {
+		t.Fatal(err)
+	}
+	startTestPushWatch(t, listener, watcher)
+	index := waitForPushIndex(t, listener)
+	resume := pausePushWatch(t, index)
+	if err := bucket.Delete(Key(testPR), purgedRevision); err != nil {
+		t.Fatal(err)
+	}
+	matching := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "19"}
+	last := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "20"}
+	createPushRecord(t, bucket, Record{PullRequest: matching, Base: "main"})
+	createPushRecord(t, bucket, Record{PullRequest: last, Base: "release"})
+	_, sampledRevision, err := bucket.Get(Key(last))
+	if err != nil {
+		t.Fatal(err)
+	}
+	replied := replies.WatchReply("$JS.API.STREAM.INFO." + mergeStateStream)
+	pushed := make(chan error, 1)
+	go func() { pushed <- observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "main") }()
+	testwait.Receive(t, "the leader to answer before the overwrite", replied)
+
+	if _, _, err := update(bucket, matching, false, func(r *Record) error {
+		r.InterestUntil = 1
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	held := holdPushDelivery(proxy, matching)
+	defer held.Drop()
+	resume()
+	testwait.Receive(t, "the watch delivery of the replacement to be held", held.Held())
+	testwait.Until(t, "the watch to have applied the sequence the first leader reply sampled", func() (uint64, bool) {
+		index.mu.RLock()
+		defer index.mu.RUnlock()
+		return index.applied, index.applied == sampledRevision
+	})
+	if err := testwait.Receive(t, "the push to finish with the replacement still withheld", pushed); err != nil {
+		t.Fatal(err)
+	}
+	requirePushOwed(t, bucket, matching, 1)
+	requirePushOwed(t, bucket, last, 0)
+	requirePushReads(t, counted, 1, 2, 1)
 }
 
 func TestABasePushScansWhenTheWatchIsOneRecordBehind(t *testing.T) {
@@ -433,6 +517,35 @@ func newPushTestListener(t *testing.T) (*Listener, *pushBucketReads, *Bound, *bu
 	counted := &pushBucketReads{Bucket: bucket}
 	listener := &Listener{Bucket: counted, Subscribers: staticSubscribers{}, Log: slog.New(slog.DiscardHandler)}
 	return listener, counted, bucket, client
+}
+
+func pausePushWatch(t *testing.T, index *pushIndex) func() {
+	t.Helper()
+	ctx := testwait.Context(t)
+	stream, err := index.watcher.KV().Streams().Stream(ctx, mergeStateStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumers := stream.ConsumerNames(ctx)
+	var names []string
+	for name := range consumers.Name() {
+		names = append(names, name)
+	}
+	if err := consumers.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 1 {
+		t.Fatalf("merge-state stream has watch consumers %v, want one", names)
+	}
+	if _, err := stream.PauseConsumer(ctx, names[0], time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if _, err := stream.ResumeConsumer(ctx, names[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func observePush(ctx context.Context, listener *Listener, owner, repo, branch string) error {
