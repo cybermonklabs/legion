@@ -778,7 +778,11 @@ case_seed_record() (
   chmod +x -- "$PGBIN/postgres"
   running() { [ "$1" = postgres ]; }
   stop_one() { [ "$1" != postgres ] || printf 'stop postgres\n' >>"$trace"; }
-  start_postgres() { printf 'postgres at %s locks\n' "${2:-the default}" >>"$trace"; }
+  local checkpoints=taken refused_starts=0
+  start_postgres() {
+    printf 'postgres at %s locks\n' "${2:-the default}" >>"$trace"
+    [ -n "${2:-}" ] || ((refused_starts-- <= 0)) || exit 1
+  }
   start_dispatch() { :; }
   build_commit() { echo checkout; }
   build_dirty() { echo false; }
@@ -794,26 +798,46 @@ case_seed_record() (
       'select max(version)'*) echo 2 ;;
       'select coalesce(json_agg'*) echo '[1,2]' ;;
       'select json_build_object('*) echo '{}' ;;
-      checkpoint | 'drop database '* | 'create database '* | 'alter database '*) printf '%s\n' "$2" >>"$trace" ;;
+      checkpoint)
+        printf 'checkpoint\n' >>"$trace"
+        [ "$checkpoints" = taken ]
+        ;;
+      'drop database '* | 'create database '* | 'alter database '*) printf '%s\n' "$2" >>"$trace" ;;
       *) fail "unexpected SQL: $*" ;;
     esac
   }
   cp -- "$fixtures/build-record-migrate-step.json" "$record"
   identify_record
   cmd_seed
-  seeded=$'drop database if exists dispatch\ndrop database if exists dispatch_seed\ncheckpoint\nstop postgres\npostgres at 256 locks\ncreate database dispatch\nloadgen seed\nloadgen seed-refs\nloadgen seed-finish\ncheckpoint\nstop postgres\npostgres at the default locks\nalter database dispatch rename to dispatch_seed'
+  seeded=$'drop database if exists dispatch\ndrop database if exists dispatch_seed\ncreate database dispatch\nloadgen seed\nloadgen seed-refs\nloadgen seed-finish\nalter database dispatch rename to dispatch_seed'
   expect_trace "$seeded"
 
-  broken=seed-refs
+  unset LOADTEST_ISSUE_LIST_PROFILE
+  local raised lowered written status
+  raised=$'drop database if exists dispatch\ndrop database if exists dispatch_seed\ncheckpoint\nstop postgres\npostgres at 256 locks\ncreate database dispatch\nloadgen seed-issue-lists\nloadgen seed\nloadgen seed-refs'
+  written=$'\nloadgen seed-tokens\nloadgen seed-finish'
+  lowered=$'\ncheckpoint\nstop postgres\npostgres at the default locks'
   : >"$trace"
-  local status
-  set +e
-  (set -e; cmd_seed) 2>"$ROOT/notes"
-  status=$?
-  set -e
-  [ "$status" -ne 0 ] || fail 'seed passed although loadgen seed-refs failed'
-  expect_trace $'drop database if exists dispatch\ndrop database if exists dispatch_seed\ncheckpoint\nstop postgres\npostgres at 256 locks\ncreate database dispatch\nloadgen seed\nloadgen seed-refs\ncheckpoint\nstop postgres\npostgres at the default locks'
-  broken=none
+  cmd_seed --corpus issue-lists
+  expect_trace "$raised$written$lowered"$'\nalter database dispatch rename to dispatch_seed'
+
+  failed_seed() {
+    : >"$trace"
+    set +e
+    (set -e; cmd_seed --corpus issue-lists) 2>"$ROOT/notes"
+    status=$?
+    set -e
+    [ "$status" -ne 0 ] || fail "seed passed although $1 failed"
+  }
+  broken=seed-refs
+  for checkpoints in taken refused; do
+    failed_seed "loadgen seed-refs, with its checkpoints $checkpoints,"
+    expect_trace "$raised$lowered"
+  done
+  broken=none checkpoints=taken refused_starts=1
+  failed_seed 'the last start of Postgres'
+  expect_trace "$raised$written$lowered$lowered"
+  refused_starts=0
 
   jq '.dispatch_binary_sha256 = "0"' "$record" >"$ROOT/another-binary.json"
   printf 'unreadable\n' >"$ROOT/unreadable.json"

@@ -27,10 +27,11 @@
 #                           outbox, vacuum, install the commit-time trigger, write seed.meta.json (its
 #                           corpus field holds --corpus's value, null without one) and keep the result
 #                           as the template database dispatch_seed. --force drops an existing seed first.
-#                           A new seed is written with max_locks_per_transaction = 256, since a
-#                           trigger holds one advisory lock for each issue until the transaction ends
-#                           and the issue list's corpus is one transaction. Postgres starts again at
-#                           the default, 64, before dispatch_seed exists, so nothing is timed at 256.
+#                           The issue list's two corpora are written with max_locks_per_transaction =
+#                           256, since a trigger holds one advisory lock for each issue until the
+#                           transaction ends and each corpus is one transaction. Their seed_seconds is
+#                           taken at 256. Postgres starts again at the default, 64, before
+#                           dispatch_seed exists, so no step is timed at 256. Every other seed runs at 64.
 #                           --min-events N clones comment.created events until the event log holds N
 #                           rows; on an existing seed with fewer, it extends that seed in place.
 #                           --polls runs loadgen seed-polls after seed-refs and links the recorded
@@ -711,7 +712,7 @@ start_postgres() {
 restart_postgres() {
   local stats
   stats=$(jq -r 'if .pg_stat_statements then 1 else 0 end' "$STACK")
-  if running postgres; then sql postgres checkpoint >/dev/null; fi
+  if running postgres; then sql postgres checkpoint >/dev/null || note "Postgres took no checkpoint before its restart"; fi
   stop_one postgres
   start_postgres "$stats" "$@"
 }
@@ -1329,7 +1330,7 @@ cmd_seed() {
   fi
   loadgen seed-refs -h >/dev/null 2>&1 ||
     die "the loadgen at $BIN was built from a checkout that has no seed-refs; run stack.sh setup with LOADTEST_SRC at a checkout that has it, then stack.sh seed --force. An older Dispatch needs a seed of its own: name it in LOADTEST_DISPATCH_SRC or LOADTEST_DISPATCH_COMMIT for that setup"
-  local command
+  local command locks=""
   case $corpus in
     dispatch-seed)
       loadgen seed-lists -h >/dev/null 2>&1 ||
@@ -1337,6 +1338,7 @@ cmd_seed() {
       dispatch_seed_tree "$BIN/envoy-dispatch.json" >/dev/null
       ;;
     issue-lists | issue-list-scale)
+      locks=256
       for command in seed-issue-lists seed-tokens; do
         loadgen "$command" -h >/dev/null 2>&1 ||
           die "the loadgen at $BIN was built from a checkout that has no $command, which --corpus $corpus runs; set up with a checkout that has it"
@@ -1370,8 +1372,11 @@ cmd_seed() {
   sql postgres 'drop database if exists dispatch_seed' >/dev/null
   rm -f -- "$SEED_META" "$ROOT/seed.json" "$ROOT/issue-list-corpus.json" "$ROOT/polls-seed.json" \
     "$ROOT/seed-ask-ids.json" "$ROOT/seed-readers.txt"
-  trap 'stop_one dispatch; restart_postgres' EXIT
-  restart_postgres 256
+  trap 'stop_one dispatch' EXIT
+  if [ -n "$locks" ]; then
+    trap 'stop_one dispatch; restart_postgres' EXIT
+    restart_postgres "$locks"
+  fi
   sql postgres 'create database dispatch' >/dev/null
   seed_writes "$corpus" "$polls" "$asks_census"
 
@@ -1401,8 +1406,8 @@ cmd_seed() {
        seed_seconds: $seconds, postgres_version: $pg, counts: $counts, event_extension: $extension} +
       (if $polls then {polls: true} else {} end) +
       (if $asks_sha == "" then {} else {asks_census_sha256: $asks_sha} end))' >"$SEED_META"
+  [ -z "$locks" ] || restart_postgres
   trap - EXIT
-  restart_postgres
   sql postgres 'alter database dispatch rename to dispatch_seed' >/dev/null
   note "seed done in $((SECONDS - started)) s: template database dispatch_seed; $(jq -c 'del(.dispatch_build)' "$SEED_META")"
 }
