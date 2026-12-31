@@ -679,7 +679,7 @@ func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 
 func awaitOwnerLockTaken(t *testing.T, ctx context.Context, database *store.Store, returned <-chan error) {
 	t.Helper()
-	if !testwait.Holds(recoveryBound, time.Millisecond, func() bool {
+	testwait.UntilPolling(t, time.Millisecond, "a transaction to take the owner lock", func() ([]store.Owner, bool) {
 		select {
 		case err := <-returned:
 			t.Fatalf("the operation returned (%v) before it took the owner lock", err)
@@ -693,10 +693,8 @@ func awaitOwnerLockTaken(t *testing.T, ctx context.Context, database *store.Stor
 		}); err != nil {
 			t.Fatalf("probe the owner lock: %v", err)
 		}
-		return len(taken) == 0
-	}) {
-		t.Fatal("no transaction took the owner lock")
-	}
+		return taken, len(taken) == 0
+	})
 }
 
 type failingBrowserAppendStore struct {

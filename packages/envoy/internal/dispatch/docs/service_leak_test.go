@@ -129,6 +129,10 @@ type leakCheck struct {
 func (c leakCheck) fails(start time.Time) bool {
 	var live []liveService
 	told := false
+	var expired <-chan time.Time
+	if c.bounded {
+		expired = time.After(time.Until(c.deadline))
+	}
 	for {
 		flushStoppedTimers()
 		runtime.GC()
@@ -147,7 +151,10 @@ func (c leakCheck) fails(start time.Time) bool {
 		if c.bounded && !time.Now().Before(c.deadline) {
 			break
 		}
-		time.Sleep(leakWaitStep)
+		select {
+		case <-time.After(leakWaitStep):
+		case <-expired:
+		}
 	}
 	fmt.Fprintf(c.out, "docs: %d services built, %d still alive after %s\n",
 		len(c.built), len(live), time.Since(start).Round(time.Millisecond))

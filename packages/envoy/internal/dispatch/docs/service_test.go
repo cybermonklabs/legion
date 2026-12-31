@@ -6089,12 +6089,12 @@ func waitForPersistedProofText(t *testing.T, database *store.Store, artifactID, 
 	})
 }
 
-func editLiveTree(t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
+func editLiveTree(t testing.TB, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	editLiveTreeUnder(context.Background(), t, service, artifactID, edit)
 }
 
-func editLiveTreeUnder(ctx context.Context, t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
+func editLiveTreeUnder(ctx context.Context, t testing.TB, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)

@@ -1170,10 +1170,9 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 		t.Fatalf("kill the child that builds %s: %v", index.Name, err)
 	}
 	_ = child.Wait()
-	for watched := time.Now(); time.Since(watched) < time.Second; time.Sleep(testwait.Poll) {
-		if backendState(t, store, pid) == "" {
-			t.Fatalf("the killed build's backend %d ended while the build waited for the writer, so Postgres saw its client's close; want it to wait on. The child's output:\n%s", pid, output.String())
-		}
+	waitForAClosedClientsCheck(t, store)
+	if backendState(t, store, pid) == "" {
+		t.Fatalf("the killed build's backend %d ended while the build waited for the writer, so Postgres saw its client's close; want it to wait on. The child's output:\n%s", pid, output.String())
 	}
 	if err := writing.Rollback(ctx); err != nil {
 		t.Fatalf("end the writer: %v", err)
@@ -1184,6 +1183,30 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 			pid, index.Name, found, valid, now, oid, output.String())
 	}
 	requireSearchIndexKeyFree(t, store, fmt.Sprintf("once the killed build's backend %d ended", pid))
+}
+
+func waitForAClosedClientsCheck(t *testing.T, store *Store) {
+	t.Helper()
+	ctx := context.Background()
+	client, err := pgx.Connect(ctx, store.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("connect the client whose close Postgres checks: %v", err)
+	}
+	pid := int32(client.PgConn().PID())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_, _ = client.Exec(ctx, "select pg_sleep(3600)")
+	}()
+	testwait.Until(t, fmt.Sprintf("backend %d to run its client's statement", pid), func() (string, bool) {
+		state := backendState(t, store, pid)
+		return state, state == "active"
+	})
+	if err := client.PgConn().Conn().Close(); err != nil {
+		t.Fatalf("close the client of backend %d: %v", pid, err)
+	}
+	testwait.Receive(t, "the closed client's statement to end", ended)
+	waitForGoneBackend(t, store, pid, "Postgres has not checked for its client's close")
 }
 
 //nolint:paralleltest // it runs only as the child process TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid starts with -test.run naming this test alone, and kills.

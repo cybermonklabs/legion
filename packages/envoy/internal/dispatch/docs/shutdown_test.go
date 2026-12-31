@@ -855,12 +855,12 @@ func newShutdownTestService(t *testing.T, database *store.Store, appends Version
 	return newShutdownTestServiceOn(t, database, appends, nil, nil)
 }
 
-func newShutdownTestServiceOn(t *testing.T, database *store.Store, appends VersionedStore, serviceClock clock.Clock, logger *slog.Logger) *Service {
+func newShutdownTestServiceOn(t testing.TB, database *store.Store, appends VersionedStore, serviceClock clock.Clock, logger *slog.Logger) *Service {
 	t.Helper()
 	return newShutdownTestServiceWithDeps(t, Deps{Store: database, Persistence: appends, Clock: serviceClock, Logger: logger})
 }
 
-func newShutdownTestServiceWithDeps(t *testing.T, deps Deps) *Service {
+func newShutdownTestServiceWithDeps(t testing.TB, deps Deps) *Service {
 	t.Helper()
 	deps.Events = events.NewBroker()
 	deps.Identity = headerIdentity(deps.Store)

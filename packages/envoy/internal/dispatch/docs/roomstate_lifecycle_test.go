@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,8 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Every condition unusedLocked names keeps an otherwise detached document state until that holder
@@ -93,10 +96,23 @@ func TestLiveWriterKeepsOneWriterSlotAfterItsRoomHasGone(t *testing.T) {
 		t.Fatalf("take the first writer slot: %v", err)
 	}
 	defer service.finishLiveWrite(first)
-	wait, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	wait, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if _, err := service.openLiveWrite(wait, &Ledger{}, id); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("take a second writer slot while the first is open: %v, want context deadline exceeded", err)
+	ids, answered := make(chan uint64, 1), make(chan error, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		_, err := service.openLiveWrite(wait, &Ledger{}, id)
+		answered <- err
+	}()
+	second := testwait.Receive(t, "the second writer to start", ids)
+	testwait.UntilBeforeAnswer(t, "the second writer to wait for the first", "openLiveWrite", answered, func() (string, bool) {
+		trace, _ := goroutinetest.Trace(second)
+		header, frames, _ := strings.Cut(trace, "\n")
+		return trace, strings.Contains(header, " [select") && strings.HasPrefix(frames, "github.com/sjawhar/envoy/internal/dispatch/docs.(*Service).awaitEarlierWork(")
+	})
+	cancel()
+	if err := testwait.Receive(t, "the second writer to end with its context", answered); !errors.Is(err, context.Canceled) {
+		t.Fatalf("take a second writer slot while the first is open: %v, want %v", err, context.Canceled)
 	}
 }
 

@@ -206,9 +206,12 @@ func (f closedSettlementFixture) storedText() string {
 
 func (f closedSettlementFixture) waitFor(t *testing.T, description string, condition func() bool) {
 	t.Helper()
-	if !testwait.Holds(roomWait(t), 5*time.Millisecond, condition) {
-		t.Fatalf("timed out waiting for %s\n%s", description, f.settlementState())
-	}
+	testwait.Until(t, description, func() (string, bool) {
+		if condition() {
+			return "", true
+		}
+		return f.settlementState(), false
+	})
 }
 
 func (f closedSettlementFixture) requireEnds(t *testing.T, peer *docstest.Peer, what string) {

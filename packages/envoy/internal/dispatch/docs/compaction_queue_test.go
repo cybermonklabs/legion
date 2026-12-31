@@ -628,28 +628,23 @@ func (s *compactionSteps) of(room string) []compactionStepRecord {
 func (s *compactionSteps) await(t *testing.T, room string, from int, description string, want func(compactionStepRecord) bool) compactionStepRecord {
 	t.Helper()
 	var found compactionStepRecord
-	if !testwait.Holds(30*time.Second, 5*time.Millisecond, func() bool {
+	testwait.Until(t, description+" (the queue's steps of the room, each with its retry and its next)", func() (string, bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		for _, step := range s.steps[min(from, len(s.steps)):] {
-			if step.room == room && want(step) {
-				found = step
-				return true
+		var taken []string
+		for index, step := range s.steps {
+			if step.room != room {
+				continue
 			}
+			if index >= from && want(step) {
+				found = step
+				return "", true
+			}
+			taken = append(taken, fmt.Sprintf("retry %s, next %+v", step.retry, step.next))
 		}
-		return false
-	}) {
-		s.gaveUp(t, room, description)
-	}
+		return strings.Join(taken, "; "), false
+	})
 	return found
-}
-
-func (s *compactionSteps) gaveUp(t *testing.T, room, description string) {
-	t.Helper()
-	for index, step := range s.of(room) {
-		t.Logf("the queue's step %d of the room: retry %s, next %+v", index, step.retry, step.next)
-	}
-	t.Fatalf("timed out waiting for %s", description)
 }
 
 func recheckNow(service *Service) {

@@ -3,11 +3,15 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func openRelayTestStore(t *testing.T) *Store {
@@ -145,11 +149,22 @@ func TestTheRelayAnswersWhileRequestsHoldEverySharedConnection(t *testing.T) {
 		t.Fatalf("end the relay's transaction: %v", err)
 	}
 
-	// The same statement unmarked waits for a connection the held ones never give back, so its
-	// own deadline is what ends it: this is what the relay was doing before it had a pool.
-	requestCtx, cancelRequest := context.WithTimeout(ctx, 250*time.Millisecond)
+	requestCtx, cancelRequest := context.WithCancel(ctx)
 	defer cancelRequest()
-	if err := database.Pool.QueryRow(requestCtx, "select 1").Scan(&one); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("an unmarked statement with every shared connection held: %v, want context.DeadlineExceeded", err)
+	ids, answered := make(chan uint64, 1), make(chan error, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		var one int
+		answered <- database.Pool.QueryRow(requestCtx, "select 1").Scan(&one)
+	}()
+	request := testwait.Receive(t, "the unmarked statement to start", ids)
+	testwait.UntilBeforeAnswer(t, "the same statement unmarked to wait for a shared connection, which the held ones never give back", "the statement", answered, func() (string, bool) {
+		trace, _ := goroutinetest.Trace(request)
+		header, frames, _ := strings.Cut(trace, "\n")
+		return trace, strings.Contains(header, " [select") && strings.Contains(frames, "semaphore.(*Weighted).Acquire(")
+	})
+	cancelRequest()
+	if err := testwait.Receive(t, "the unmarked statement to end with its context", answered); !errors.Is(err, context.Canceled) {
+		t.Fatalf("an unmarked statement with every shared connection held: %v, want %v", err, context.Canceled)
 	}
 }

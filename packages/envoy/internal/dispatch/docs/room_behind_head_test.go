@@ -683,13 +683,11 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 	})
 	live := service.srv.GetDoc(artifactID)
 
-	const sweepBudget = 30 * time.Second
 	var holdErr error
 	var heldThrough bool
 	service.afterRoomClosePinned = func(room string) {
 		browser.Close()
-		if !testwait.Holds(10*time.Second, testwait.Poll, func() bool { return connected() == 0 }) {
-			holdErr = errors.New("the browser's leaving was never torn down")
+		if holdErr = testwait.InHelper(t.Name(), "the browser's leaving to be torn down", func() bool { return connected() == 0 }); holdErr != nil {
 			return
 		}
 		if err := service.warmLiveDocument(context.Background(), sentinel); err != nil {
@@ -697,8 +695,7 @@ func TestACloseOfAReplacedRoomHoldsItAgainstTheIdleSweep(t *testing.T) {
 			return
 		}
 		sweepIdleRoomsNow(service)
-		if !testwait.Holds(sweepBudget, testwait.Poll, func() bool { return service.srv.GetDoc(sentinel) == nil }) {
-			holdErr = fmt.Errorf("the idle sweep did not retire the sentinel room within %v", sweepBudget)
+		if holdErr = testwait.InHelper(t.Name(), "the idle sweep to retire the sentinel room", func() bool { return service.srv.GetDoc(sentinel) == nil }); holdErr != nil {
 			return
 		}
 		heldThrough = service.srv.GetDoc(room) == live
@@ -1704,11 +1701,11 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 		read = storedHead(t, service.store, artifactID)
 		service.failRoom(artifactID, errors.New("test: the stamped room failed under the backfill"))
 		go func() { recovered <- service.awaitRoomRecovery(context.Background(), artifactID) }()
-		if !testwait.Holds(roomWait(t), testwait.Poll, func() bool {
+		if err := testwait.InHelper(t.Name(), "the failed room's eviction to queue on the document's advisory lock", func() bool {
 			waits, err := storetest.CountLockWaits(context.Background(), service.store, "%pg_advisory_xact_lock(hashtext%")
 			return err == nil && waits > 0
-		}) {
-			t.Error("the failed room's eviction never queued on the document's advisory lock")
+		}); err != nil {
+			t.Error(err)
 			return
 		}
 		select {

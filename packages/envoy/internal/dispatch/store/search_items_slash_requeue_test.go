@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -205,25 +206,24 @@ func TestASlashRequeueEndsAtOneBoundForAllItsStatements(t *testing.T) {
 		unheld := context.WithoutCancel(ctx)
 		defer queue.Rollback(unheld)
 		defer receipts.Rollback(unheld)
-		var waits bool
-		for until := time.Now().Add(30 * time.Second); !waits && time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
-			if err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+		var unread error
+		if err := testwait.InHelper(t.Name(), "the requeue to wait for the receipt's lock", func() bool {
+			var waits bool
+			unread = database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
 				where datname = current_database() and wait_event_type = 'Lock' and query like '%release_pass_receipts%'
-				  and pid <> pg_backend_pid())`).Scan(&waits); err != nil {
-				t.Errorf("read whether the requeue waits for the receipt's lock: %v", err)
-				return
-			}
-		}
-		if !waits {
-			t.Error("the requeue was never seen waiting for the receipt's lock")
+				  and pid <> pg_backend_pid())`).Scan(&waits)
+			return waits || unread != nil
+		}); err != nil || unread != nil {
+			t.Errorf("the requeue was never seen waiting for the receipt's lock: %v", errors.Join(err, unread))
 			return
 		}
+		const heldFor = "the requeue's bound runs on the server's clock, so each lock is held for the part of it that the test gives that statement"
 		seen := time.Now()
-		time.Sleep(600 * time.Millisecond)
+		testwait.Span(t, 600*time.Millisecond, heldFor)
 		if err := receipts.Rollback(unheld); err != nil {
 			t.Errorf("release the receipt's lock: %v", err)
 		}
-		time.Sleep(time.Until(seen.Add(1400 * time.Millisecond)))
+		testwait.Span(t, time.Until(seen.Add(1400*time.Millisecond)), heldFor)
 		if err := queue.Rollback(unheld); err != nil {
 			t.Errorf("release the queue's lock: %v", err)
 		}

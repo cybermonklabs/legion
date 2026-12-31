@@ -4,7 +4,8 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTwoWritersAdvanceARevisionTwice(t *testing.T) {
@@ -60,19 +61,13 @@ func raceTwoWriters(t *testing.T, advance, revisionOf string, start int64) {
 		_, err := second.Exec(ctx, advance)
 		done <- err
 	}()
-	for deadline := time.Now().Add(30 * time.Second); ; {
+	testwait.Eventually(t, fmt.Sprintf("the second writer from revision %d to wait on the first", start), func() bool {
 		var waits bool
 		if err := db.Pool.QueryRow(ctx, `select cardinality(pg_blocking_pids($1)) > 0`, pid).Scan(&waits); err != nil {
 			t.Fatal(err)
 		}
-		if waits {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("from revision %d the second writer never waited on the first", start)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return waits
+	})
 	if err := first.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
