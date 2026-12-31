@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -56,18 +55,13 @@ func (c Config) releaseBound() time.Duration {
 
 type runner struct {
 	Config
-	holder               uuid.UUID
-	warnedOlder          bool
-	afterIssueMarks      func(context.Context) error
-	beforeBatchCommit    func(context.Context) error
-	beforeActivationFill func(context.Context, pgx.Tx) error
-	beforeReconcileWrite func(context.Context) error
-	afterPendingBatch    func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error
-	reconcileBatchSize   int
-	markBatchSize        int
-	markAfter            int64
-	beforeHeldRetry      func()
-	activity             string
+	runnerHooks
+	holder             uuid.UUID
+	warnedOlder        bool
+	reconcileBatchSize int
+	markBatchSize      int
+	markAfter          int64
+	activity           string
 }
 
 func Run(ctx context.Context, cfg Config) {
