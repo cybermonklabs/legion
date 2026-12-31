@@ -441,8 +441,31 @@ type goFlow struct {
 	grew     bool
 	depth    int
 	wrappers map[ast.Node]bool
-	// bound holds the results of calls read with their parameters bound, this round, by boundKey.
-	bound map[string]originSet
+	// number is the round settle runs. computes holds how each node is computed, grewIn the last
+	// round in which its values grew, and reads the nodes its last computation read, with that
+	// computation's round: a node none of whose reads grew since then keeps its values without
+	// being computed again. reading holds the reads of each computation that runs now.
+	number   int
+	computes map[flowNode]func() originSet
+	grewIn   map[flowNode]int
+	reads    map[flowNode]flowReads
+	reading  []map[flowNode]struct{}
+	// bound holds the results of calls read with their parameters bound, by boundKey, with the
+	// nodes each read; ids numbers the origins those keys name.
+	bound map[string]boundRead
+	ids   map[origin]int
+}
+
+// flowReads is the nodes one computation read, and the round it ran in.
+type flowReads struct {
+	round int
+	nodes map[flowNode]struct{}
+}
+
+// boundRead is what a function returns for one binding of its parameters, and what reading it read.
+type boundRead struct {
+	values originSet
+	reads  flowReads
 }
 
 // scanGoSQL finds each call in the Go source that sends SQL to PostgreSQL and follows the values
@@ -490,6 +513,11 @@ func scanGoSQL(sources map[string]string, modules goModules, scope goScope) (*go
 		memo:       map[flowNode]originSet{},
 		frozen:     map[flowNode]bool{},
 		wrappers:   map[ast.Node]bool{},
+		computes:   map[flowNode]func() originSet{},
+		grewIn:     map[flowNode]int{},
+		reads:      map[flowNode]flowReads{},
+		bound:      map[string]boundRead{},
+		ids:        map[origin]int{},
 	}
 	flow.walk(flow.index)
 	if len(flow.builders) > 0 {
@@ -1388,11 +1416,13 @@ func (flow *goFlow) isContext(info *types.Info, expr ast.Expr, depth int) bool {
 	return false
 }
 
-// settle follows the values of every sink to a fixed point: each round reads every node anew from
-// the values the last round found, until a round finds no new value.
+// settle follows the values of every sink to a fixed point: each round reads every sink anew from
+// the values the rounds before found, until a round finds no new value. A node is computed again
+// only when a node it read grew since its last computation; the round with no new value checks
+// that every node is stable.
 func (flow *goFlow) settle() {
 	for round := 0; ; round++ {
-		flow.round, flow.growing, flow.grew, flow.bound = map[flowNode]bool{}, map[flowNode]bool{}, false, map[string]originSet{}
+		flow.number, flow.round, flow.growing, flow.grew = round, map[flowNode]bool{}, map[flowNode]bool{}, false
 		for _, sink := range flow.sinks {
 			if sink.exec {
 				sink.values, sink.psql = flow.execValues(sink)
@@ -1420,14 +1450,31 @@ func (flow *goFlow) settle() {
 	}
 }
 
-// node gives the values of one variable, parameter or result, computing them once a round. A node
-// read again while it is computed gives the values the last round found.
+// node gives the values of one variable, parameter or result, brought up to date for this round.
+// A node read again while it is brought up to date gives the values the rounds before found.
 func (flow *goFlow) node(key flowNode, compute func() originSet) originSet {
+	flow.noteRead(key)
+	if _, ok := flow.computes[key]; !ok {
+		flow.computes[key] = compute
+	}
+	flow.update(key)
+	return flow.memo[key]
+}
+
+// update brings a node up to date once a round: it first brings up to date each node the node's
+// last computation read, and computes the node again only when one of those has grown since.
+func (flow *goFlow) update(key flowNode) {
 	if flow.round[key] || flow.frozen[key] {
-		return flow.memo[key]
+		return
 	}
 	flow.round[key] = true
-	got := compute()
+	if reads, ok := flow.reads[key]; ok && flow.verify(reads) {
+		return
+	}
+	flow.reading = append(flow.reading, map[flowNode]struct{}{})
+	got := flow.computes[key]()
+	flow.reads[key] = flowReads{round: flow.number, nodes: flow.reading[len(flow.reading)-1]}
+	flow.reading = flow.reading[:len(flow.reading)-1]
 	have := flow.memo[key]
 	if have == nil {
 		have = originSet{}
@@ -1438,9 +1485,31 @@ func (flow *goFlow) node(key flowNode, compute func() originSet) originSet {
 			have[o] = struct{}{}
 			flow.grew = true
 			flow.growing[key] = true
+			flow.grewIn[key] = flow.number
 		}
 	}
-	return have
+}
+
+// noteRead notes that the computation that runs now read key.
+func (flow *goFlow) noteRead(key flowNode) {
+	if n := len(flow.reading); n > 0 {
+		flow.reading[n-1][key] = struct{}{}
+	}
+}
+
+// verify brings up to date each node a computation read, and says whether none of them has grown
+// since the round the computation ran in. A node that grew in that same round may have grown after
+// the computation read it, so it fails the check.
+func (flow *goFlow) verify(reads flowReads) bool {
+	for key := range reads.nodes {
+		flow.update(key)
+	}
+	for key := range reads.nodes {
+		if grew, ok := flow.grewIn[key]; ok && grew >= reads.round {
+			return false
+		}
+	}
+	return true
 }
 
 // eval gives the values expr can have. Env gives the values of variables a caller binds.
@@ -2348,33 +2417,49 @@ func (flow *goFlow) boundResults(decl *ast.FuncDecl, call *ast.CallExpr, index i
 			bound[v.Origin()] = union(flow.argumentIn(call, flow.params[v.Origin()], env))
 		}
 	}
-	// A function read for the same values of its parameters gives the same values; one read past
-	// maxBound gives a superset, which is also sound for this call.
-	key := boundKey(decl, index, bound, params)
-	if values, ok := flow.bound[key]; ok {
-		return values
+	// A function read for the same values of its parameters gives the same values while nothing it
+	// read has grown; one read past maxBound gives a superset, which is also sound for this call.
+	key := flow.boundKey(decl, index, bound, params)
+	if read, ok := flow.bound[key]; ok && flow.verify(read.reads) {
+		for node := range read.reads.nodes {
+			flow.noteRead(node)
+		}
+		return read.values
 	}
 	flow.depth++
-	defer func() { flow.depth-- }()
+	flow.reading = append(flow.reading, map[flowNode]struct{}{})
 	values := flow.returnsIn(decl, index, bound)
-	flow.bound[key] = values
+	reads := flowReads{round: flow.number, nodes: flow.reading[len(flow.reading)-1]}
+	flow.reading = flow.reading[:len(flow.reading)-1]
+	flow.depth--
+	for node := range reads.nodes {
+		flow.noteRead(node)
+	}
+	flow.bound[key] = boundRead{values: values, reads: reads}
 	return values
 }
 
 // boundKey identifies a read of decl's result at index by the values its binding gives each of its
-// parameters.
-func boundKey(decl ast.Node, index int, bound flowEnv, params []*types.Var) string {
-	var key strings.Builder
-	fmt.Fprintf(&key, "%p/%d", decl, index)
+// parameters, each origin by the number ids gives it.
+func (flow *goFlow) boundKey(decl ast.Node, index int, bound flowEnv, params []*types.Var) string {
+	key := fmt.Appendf(nil, "%p/%d", decl, index)
 	for _, v := range params {
-		parts := make([]string, 0, len(bound[v]))
+		ids := make([]int, 0, len(bound[v]))
 		for o := range bound[v] {
-			parts = append(parts, fmt.Sprintf("%d\x00%q\x00%d\x00%p\x00%d\x00%t", o.kind, o.text, o.pos, o.node, o.offset, o.loose))
+			id, ok := flow.ids[o]
+			if !ok {
+				id = len(flow.ids)
+				flow.ids[o] = id
+			}
+			ids = append(ids, id)
 		}
-		slices.Sort(parts)
-		key.WriteString("|" + strings.Join(parts, ","))
+		slices.Sort(ids)
+		key = append(key, '|')
+		for _, id := range ids {
+			key = strconv.AppendInt(append(key, ','), int64(id), 10)
+		}
 	}
-	return key.String()
+	return string(key)
 }
 
 // results gives the values a function returns at index, for every call.
@@ -2491,27 +2576,28 @@ func (flow *goFlow) outsideResult(importPath, name string, call *ast.CallExpr, i
 }
 
 // textsOf splits values into the distinct strings among them, an embedded file's text among them,
-// and the rest, each of which a string cannot be built from.
+// and the rest, each of which a string cannot be built from. The order of the strings is not
+// defined: each caller builds a set from them.
 func (flow *goFlow) textsOf(values originSet, pos token.Pos, numbers bool) ([]any, originSet) {
 	var texts []any
-	seen := map[string]bool{}
+	seenTexts, seenNumbers := map[string]bool{}, map[string]bool{}
 	rest := originSet{}
-	for _, o := range values.sorted() {
+	for o := range values {
 		switch {
 		case o.kind == textOrigin || o.kind == fileOrigin:
 			text := o.text
 			if o.kind == fileOrigin {
 				text = flow.scope.data[o.text]
 			}
-			if !seen["s"+text] {
-				seen["s"+text] = true
+			if !seenTexts[text] {
+				seenTexts[text] = true
 				texts = append(texts, text)
 			}
 		case o.kind == numberOrigin && numbers:
-			if seen["n"+o.text] {
+			if seenNumbers[o.text] {
 				continue
 			}
-			seen["n"+o.text] = true
+			seenNumbers[o.text] = true
 			if n, err := strconv.ParseInt(o.text, 10, 64); err == nil {
 				texts = append(texts, n)
 			} else if n, err := strconv.ParseUint(o.text, 10, 64); err == nil {
