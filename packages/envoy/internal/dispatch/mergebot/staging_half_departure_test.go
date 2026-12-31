@@ -455,6 +455,22 @@ func TestStagingHalfMemberOnAnotherTrunkNamesBothBranches(t *testing.T) {
 	}
 }
 
+func TestStagingHalfTellsAMemberTheReleaseBeforeRecordedAsADraft(t *testing.T) {
+	t.Parallel()
+	in := botInput(readyPulls(2), 4)
+	draft := in.Snapshot.PullRequests[1]
+	in.EvidenceFor = []int{draft.Number}
+	in.Evaluation.Admissions = in.Evaluation.Admissions[:1]
+	in.Evaluation.Heads = nil
+	g := mergebot.Build(in)
+	g.Verdicts = []mergebot.WindowVerdict{{Number: draft.Number, Head: draft.Head, Fact: mergebot.WindowFactDraft}}
+	selected := mergebot.SelectStagingCandidates([]mergebot.Member{{Number: draft.Number, Head: draft.Head}}, g, nil, nil)
+	want := fmt.Sprintf("the merge window did not judge #%d: it is a draft", draft.Number)
+	if len(selected.Drops) != 1 || selected.Drops[0].Cause != want || selected.Drops[0].Named == nil || len(selected.Drops[0].Named) != 0 {
+		t.Fatalf("drops = %+v from evidence %+v; want #%d with %q and no other pull request named", selected.Drops, g.Verdicts, draft.Number, want)
+	}
+}
+
 func TestStagingHalfConsumeKeepsTheFactsThatWereRead(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
