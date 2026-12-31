@@ -246,6 +246,7 @@ type window struct {
 	// stack is not up to date (staleAnswers), which a run reads of itself (judgeRun).
 	staleLandings map[landingChange]bool
 	running       []runningHold
+	replayed      int
 }
 
 type runningHold struct {
@@ -671,10 +672,6 @@ func (w *window) headChecks() ([]string, ApprovalCheck) {
 	return checks, w.s.ApprovalCheck
 }
 
-// queueAlone is whether only the queue can land i, so the replay tries its unread queue place in
-// place of the merge bot's answer: a strict head check failed beside an unread queue place, its
-// queue place is the fact its readiness waits for, a fact it read excludes it, refuses it outside
-// the queue, or refuses it in an outcome that reads it outside the queue (refusedOnceUnqueued).
 func (w *window) queueAlone(i int) bool {
 	return w.strictQueueUnread[i] || w.readiness[i].Fact == UnreadQueue || w.priority[i] == rankExcluded || w.refusedOutsideQueue(i) ||
 		w.refusedOnceUnqueued(i)
@@ -789,10 +786,6 @@ func (w *window) layerRanks(x int, runRanks []int) []int {
 	return runRanks
 }
 
-// countsAgainstRun is whether some rank that q may hold at (one of its own, or one a layer above it
-// lends it, sources.judged) can be above every rank in ranks (mayBeAbove), so q may hold a pull
-// request that holds at those ranks. A pull request with no Dispatch issue is never above another,
-// so it counts against no run, also where a rank of the run is unread: at best the two tie.
 func (w *window) countsAgainstRun(q int, ranks []int) bool {
 	sources := w.sources[q]
 	return slices.ContainsFunc(sources.judged, func(s int) bool {
@@ -898,10 +891,6 @@ func (w *window) bySubject(seen map[conflicts.Question]bool) []subjectQuestions 
 	return groups
 }
 
-// askOrder is the order in which the window asks the conflict questions of index
-// (completionIndex): those of each subject, and of each draft whose state is unread that may take
-// a place under the queue cap (completionIndex gives it questions), staged decisions first, then
-// the ready.
 func (w *window) askOrder(staged map[int]bool, index completionIndex) []int {
 	var order []int
 	for i := range w.prs {
@@ -1604,9 +1593,6 @@ func (w *window) combineHead(head string, members []int, own []judgement, tops [
 // base-settled member that is Not judged and has no confirmed holder as a conflict with the default
 // branch, with the conclusion action_required: GitHub holds that run until the default branch is
 // merged in, whatever the unread fact says. Only the published verdict changes; the head's judgement, the replay and the queue cap's admissions keep Not judged.
-// It publishes only the names of possible holders that are by a fact the verdict lists
-// (listedAsked), whatever path judged it: a shared head's verdict, for one, lists the facts of its
-// top subjects, not those that a member's own judgement named a holder by.
 func (w *window) render(h headJudgement) HeadVerdict {
 	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
 	for k, i := range h.members {
@@ -1655,8 +1641,6 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	return verdict
 }
 
-// listedAsked keeps the names in asked that are by a fact of unread, as PullRequestVerdict.Asked
-// says: a name by a fact the verdict does not list would name a holder for a wait it does not show.
 func listedAsked(asked map[string]int, unread facts) map[string]int {
 	var kept map[string]int
 	for fact, n := range asked {

@@ -44,6 +44,15 @@ func EvaluateJudged(s Snapshot, a Answers) Evaluation {
 	return w.evaluate(a)
 }
 
+// ReplayedPullRequests is how many pull requests the replays of unread facts judged in one pass
+// (window.replayed): each outcome a replay tries judges every pull request of the window, and a
+// replay that reuses the outcomes of another head judges none.
+func ReplayedPullRequests(s Snapshot, a Answers) int {
+	w := newWindow(s)
+	w.evaluate(a)
+	return w.replayed
+}
+
 // ConfirmedHoldersForTest returns the holders proved beside unread facts in the judgment.
 func ConfirmedHoldersForTest(v PullRequestVerdict) []Holder {
 	return slices.Clone(v.confirmed)

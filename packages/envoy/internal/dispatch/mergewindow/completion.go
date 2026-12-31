@@ -11,7 +11,12 @@ import (
 )
 
 const maxCompletionFacts = 4
-const maxCompletionWorlds = 16
+
+const (
+	maxCompletionWorlds  = 64
+	baseCompletionWorlds = 16
+	replayBudget         = 1 << 18
+)
 
 type replayKind uint8
 
@@ -52,10 +57,11 @@ func (w *window) stackFact(i int) bool {
 	return w.s.QueueCap > 0 && w.chain[i] != nil && (!w.trunkKnown[i] || slices.Contains(w.prs[i].Unread, UnreadStack))
 }
 
-// mayTakeOnceStacked is whether the merge bot may take layer i once its stack is read, where its
-// answer can change an outcome (takeMayMatter): the replay tries its stack (stackFact); and i is
-// not a known draft, in flight, queued or excluded by a fact it read. The bot is asked only about
-// a layer whose trunk is known (maySetRank), so the replay tries its answer too.
+func (w *window) queueFact(i int) bool {
+	p := &w.prs[i]
+	return (w.trunkKnown[i] || w.stackFact(i)) && QueuePlaceUnread(*p) && (p.QueueHead == "" || p.QueueHead == p.Head)
+}
+
 func (w *window) mayTakeOnceStacked(i int) bool {
 	p := &w.prs[i]
 	if !w.stackFact(i) || p.Draft && !p.stateUnread() || w.flying[i] || w.queued(i) || w.priority[i] == rankExcluded {
@@ -64,21 +70,11 @@ func (w *window) mayTakeOnceStacked(i int) bool {
 	return w.takeMayMatter(i)
 }
 
-// takeMayMatter is whether the merge bot's answer for i can change an outcome: i is ready, may
-// become ready by a fact other than its queue place, or holds lower work while a required check
-// runs. Where only its queue place can make it ready, only the queue can land it, and the bot's
-// answer changes nothing: so too where its queue place is unread and a fact it read refuses it
-// outside the queue (refusedOnceUnqueued), whatever its other unread facts read, since an outcome
-// that leaves it out of the queue excludes it (world).
 func (w *window) takeMayMatter(i int) bool {
 	r := w.unreadLayer[i]
 	return w.readiness[i].Ready || r.Unread != "" && r.Fact != UnreadQueue && !w.refusedOnceUnqueued(i) || w.running[i].ok
 }
 
-// refusedOnceUnqueued is whether i's queue place is unread and a fact i read refuses it in an
-// outcome that reads it outside the queue: a required check that did not pass while only facts of
-// its approval are unread (settledNotReady), or its approval itself (approvalRefused). The replay
-// excludes i in such an outcome (world), so only the queue can land it.
 func (w *window) refusedOnceUnqueued(i int) bool {
 	if !QueuePlaceUnread(w.prs[i]) {
 		return false
@@ -88,12 +84,6 @@ func (w *window) refusedOnceUnqueued(i int) bool {
 	return settledNotReady(p, w.unreadLayer[i], checks, w.s.Rules.CheckApps, approval, w.s.BotHeadChecks) || approvalRefused(p, approval, w.checkMode)
 }
 
-// tiesAtBest is whether no rank that q may hold at in any outcome of the replay can be above
-// another: each rank it holds at as read now (sources.judged: its own, and that of each layer
-// that lends it one, a queued layer among them) and that of each layer that may lend it one
-// (lenders: a queued layer whose stack is unread among them) are known, with no Dispatch issue.
-// Such a pull request holds nothing by its rank, so only the queue or a flight lands it ahead of
-// another.
 func (w *window) tiesAtBest(x completionIndex, q int) bool {
 	issue := func(s int) bool { return !w.prs[s].Rank.Known || w.prs[s].Rank.HasIssue }
 	return !slices.ContainsFunc(w.sources[q].judged, issue) && !slices.ContainsFunc(x.lenders[q], issue)
@@ -112,21 +102,23 @@ func (w *window) completionIndex() completionIndex {
 	mayJudge := func(i int) bool { return w.subject(i) || w.unreadLayer[i].Unread != "" }
 	var places int
 	for i, p := range w.prs {
-		// A draft whose state at its head is unread may be ready, and so take a place.
 		if w.mayLandOnDefault(i) && (!p.Draft || p.stateUnread()) && !w.queued(i) && mayJudge(i) && w.chain[i] != nil &&
 			!slices.ContainsFunc(w.chain[i], func(j int) bool { return !mayJudge(j) }) {
 			x.viable[i] = true
 		}
+		counted := false
 		if (w.subject(i) || p.Draft && x.viable[i]) && !w.queued(i) && !w.recorded(p.Number) {
-			x.firstSeats[i] = w.subject(i) && slices.ContainsFunc(w.atHead[p.Head], func(j int) bool {
-				return w.subject(j) && (w.queued(j) || w.onItsWayIn(j) || w.keptAsRecorded(j))
+			x.firstSeats[i] = slices.ContainsFunc(w.atHead[p.Head], func(j int) bool {
+				return w.onItsWayIn(j) || w.subject(j) && (w.queued(j) || w.keptAsRecorded(j))
 			})
 			if x.viable[i] || x.firstSeats[i] {
 				places++
+				counted = true
 			}
 		}
-		// A layer that the queue holds lends its rank as read now (sources, lend), but one whose
-		// stack is unread lends none there, so it counts here too: it may lend once that stack is read.
+		if !counted && w.queueFact(i) && !w.recorded(p.Number) {
+			places++
+		}
 		if !w.queued(i) && (w.readyOnDefault(i) || w.mayLendUnreadRank(i)) || w.stackFact(i) && mayJudge(i) {
 			run := w.stackRun(i)
 			if w.stackFact(i) {
@@ -142,9 +134,6 @@ func (w *window) completionIndex() completionIndex {
 	for i := range w.prs {
 		mutable[i] = w.unstable(i) || slices.ContainsFunc(x.lenders[i], w.unstable)
 	}
-	// A draft whose state is unread that may take a cap place (viable) is judged in an outcome
-	// where its state reads ready, and its verdict decides whether it takes that place, so the
-	// window asks its conflict questions too (askOrder).
 	for i := range w.prs {
 		capDraft := x.underCap && w.prs[i].Draft && x.viable[i]
 		if !w.subject(i) && !capDraft || w.queued(i) || w.chain[i] == nil || !w.trunkKnown[i] && !w.stackFact(i) {
@@ -204,9 +193,6 @@ func (w *window) capContends(x completionIndex, members []int, contender int) bo
 	return false
 }
 
-// relevantFacts is the unread facts the replay of the head whose subjects are members tries, and
-// each pull request whose facts it reads. Where places, the queue cap's places may decide the head,
-// so it tries the facts of each pull request that may take a place above it too (capContends).
 func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trackQueueWait, places bool) ([]replayFact, []bool) {
 	var facts []replayFact
 	ids := map[replayKey]int{}
@@ -221,8 +207,8 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 		facts = append(facts, replayFact{key: key, cause: cause, pull: w.prs[member].Number, members: []int{member}})
 	}
 	addQueue := func(i int) {
-		p := &w.prs[i]
-		if (w.trunkKnown[i] || w.stackFact(i)) && QueuePlaceUnread(*p) && (p.QueueHead == "" || p.QueueHead == p.Head) {
+		if w.queueFact(i) {
+			p := &w.prs[i]
 			add(replayKey{kind: replayQueue, name: fmt.Sprintf("the queue of #%d", p.Number)}, p.UnreadCauses[UnreadQueue], i)
 		}
 	}
@@ -304,6 +290,22 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 	}
 	for _, i := range members {
 		addRun(i)
+	}
+	if places && w.s.QueueCap > 0 {
+		if len(members) > 1 {
+			for _, i := range members {
+				if !w.recorded(w.prs[i].Number) {
+					addQueue(i)
+				}
+			}
+		}
+		if x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] || x.firstSeats[i] }) {
+			for i := range w.prs {
+				if !w.subject(i) && !w.recorded(w.prs[i].Number) {
+					addQueue(i)
+				}
+			}
+		}
 	}
 	if places && (trackQueueWait || x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] })) {
 		for i, viable := range x.viable {
@@ -472,17 +474,6 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 	return &v, a
 }
 
-// stackCompletions is, for each fact of facts that is the stack of a layer whose stack is unread,
-// the stacks the replay tries for it (nil for each other fact). A layer read into a stack lands
-// only in the stack of each layer below it (stackRun), so where a layer below it is read in a
-// stack now, the replay tries that stack where it is on the default branch and every layer below
-// that is read is in it, and one stack that no pull request is read in, which lands the layer in no
-// run, as any other stack would. It also tries each stack on the default branch that is read now
-// of a pull request the replay reads: there too the layer lands in no run, but a same-stack check
-// (sameStack, stackMates, joinsStack) tells that stack from any other, so a pull request at the
-// layer's head, for one, does not ask about a peer read in it. For another layer it tries each
-// such stack, and one stack that no pull request is read in for each such fact, so two of them may
-// share a stack or not.
 func (w *window) stackCompletions(facts []replayFact, relevant []bool) [][]StackPlace {
 	var read []StackPlace
 	for i, needed := range relevant {
@@ -529,7 +520,7 @@ func (w *window) stackCompletions(facts []replayFact, relevant []bool) [][]Stack
 	return stacks
 }
 
-func (w *window) eachCompletion(facts []replayFact, relevant []bool, a Answers, visit func(*window, Answers, [maxCompletionFacts]int)) bool {
+func (w *window) eachCompletion(facts []replayFact, relevant []bool, a Answers, limit int, visit func(*window, Answers, [maxCompletionFacts]int)) bool {
 	if len(facts) > maxCompletionFacts {
 		return false
 	}
@@ -553,7 +544,7 @@ func (w *window) eachCompletion(facts []replayFact, relevant []bool, a Answers, 
 		default:
 			width[i] = 2
 		}
-		if width[i] > maxCompletionWorlds/product {
+		if width[i] > limit/product {
 			return false
 		}
 		product *= width[i]
@@ -561,7 +552,7 @@ func (w *window) eachCompletion(facts []replayFact, relevant []bool, a Answers, 
 	var ranks, rankValues []DeliveryRank
 	if rankCount > 0 {
 		var ok bool
-		ranks, rankValues, ok = completionRankDomains(w.prs, relevant, rankCount, maxCompletionWorlds/product)
+		ranks, rankValues, ok = completionRankDomains(w.prs, relevant, rankCount, limit/product)
 		if !ok {
 			return false
 		}
@@ -603,6 +594,7 @@ type replayWorld struct {
 type replaySet struct {
 	inputs   []replayFact
 	relevant []bool
+	stacks   [][]StackPlace
 	worlds   []replayWorld
 }
 
@@ -664,14 +656,17 @@ func (w *window) replayWorlds(cache map[[maxCompletionFacts]replayKey][]replaySe
 		key[k] = f.key
 	}
 	local := w.s.QueueCap == 0
+	var stacks [][]StackPlace
 	if !local {
-		hasDomain := slices.ContainsFunc(inputs, func(f replayFact) bool {
-			return f.key.kind == replayRank || f.key.kind == replayStack
-		})
+		hasRank := slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.kind == replayRank })
+		if slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.kind == replayStack }) {
+			stacks = w.stackCompletions(inputs, relevant)
+		}
 		for _, entry := range cache[key] {
-			if (!hasDomain || slices.Equal(relevant, entry.relevant)) && slices.EqualFunc(inputs, entry.inputs, func(a, b replayFact) bool {
-				return slices.Equal(a.members, b.members) && slices.EqualFunc(a.times, b.times, time.Time.Equal)
-			}) {
+			if (!hasRank || slices.Equal(relevant, entry.relevant)) && slices.EqualFunc(stacks, entry.stacks, slices.Equal[[]StackPlace]) &&
+				slices.EqualFunc(inputs, entry.inputs, func(a, b replayFact) bool {
+					return slices.Equal(a.members, b.members) && slices.EqualFunc(a.times, b.times, time.Time.Equal)
+				}) {
 				return entry.worlds
 			}
 		}
@@ -681,7 +676,11 @@ func (w *window) replayWorlds(cache map[[maxCompletionFacts]replayKey][]replaySe
 		reuse = w.reusableHeads(x, raw, inputs)
 	}
 	var worlds []replayWorld
-	w.eachCompletion(inputs, relevant, a, func(v *window, answers Answers, values [maxCompletionFacts]int) {
+	limit := maxCompletionWorlds
+	if w.replayed >= replayBudget {
+		limit = baseCompletionWorlds
+	}
+	w.eachCompletion(inputs, relevant, a, limit, func(v *window, answers Answers, values [maxCompletionFacts]int) {
 		conflicts := base
 		copied := false
 		for k, f := range inputs {
@@ -713,10 +712,90 @@ func (w *window) replayWorlds(cache map[[maxCompletionFacts]replayKey][]replaySe
 		admissions := v.admit(heads)
 		worlds = append(worlds, replayWorld{values, heads, admissions})
 	})
+	w.replayed += len(worlds) * len(w.prs)
 	if !local {
-		cache[key] = append(cache[key], replaySet{inputs, relevant, worlds})
+		cache[key] = append(cache[key], replaySet{inputs, relevant, stacks, worlds})
 	}
 	return worlds
+}
+
+func (w *window) staleStackDefaults(inputs []replayFact) [maxCompletionFacts]int {
+	var defaults [maxCompletionFacts]int
+	for k := range defaults {
+		defaults[k] = -1
+	}
+	if len(inputs) > maxCompletionFacts {
+		return defaults
+	}
+	for k, f := range inputs {
+		if f.key.kind == replayStack && len(f.members) == 1 && w.prs[f.members[0]].StackUnreadEnded {
+			defaults[k] = 0
+		}
+	}
+	return defaults
+}
+
+func (w *window) staleStackWorlds(i int, inputs []replayFact, stale [maxCompletionFacts]int, worlds []replayWorld,
+	verdictIn func(replayWorld) (judgement, bool)) []replayWorld {
+	if len(worlds) == 0 || len(inputs) > maxCompletionFacts {
+		return worlds
+	}
+	var mask [maxCompletionFacts]bool
+	masked := false
+	for k, f := range inputs {
+		if stale[k] >= 0 && !w.ownStackLayer(i, f.members[0]) {
+			mask[k], masked = true, true
+		}
+	}
+	if !masked {
+		return worlds
+	}
+	atDefault := func(choices [maxCompletionFacts]int) [maxCompletionFacts]int {
+		for k, on := range mask {
+			if on {
+				choices[k] = stale[k]
+			}
+		}
+		return choices
+	}
+	byChoices := make(map[[maxCompletionFacts]int]replayWorld, len(worlds))
+	for _, world := range worlds {
+		byChoices[world.choices] = world
+	}
+	var defaults []replayWorld
+	for _, world := range worlds {
+		at := atDefault(world.choices)
+		if at == world.choices {
+			defaults = append(defaults, world)
+			continue
+		}
+		d, found := byChoices[at]
+		if !found {
+			return worlds
+		}
+		got, ok := verdictIn(world)
+		want, okd := verdictIn(d)
+		if !ok || !okd || staleHolds(got, want) {
+			return worlds
+		}
+	}
+	return defaults
+}
+
+func staleHolds(got, want judgement) bool {
+	goesOn := func(k VerdictKind) bool { return k == Free || k == Queued || k == WaitsForCap }
+	if !(goesOn(got.kind) && goesOn(want.kind)) &&
+		(got.kind != want.kind || got.kind == WaitsForLayer && got.lowerLayer != want.lowerLayer) {
+		return true
+	}
+	more := func(a, b []int) bool {
+		return slices.ContainsFunc(a, func(n int) bool { return !slices.Contains(b, n) })
+	}
+	return more(holderNumbers(got), holderNumbers(want)) || more(namedHolders(got), namedHolders(want))
+}
+
+func (w *window) ownStackLayer(i, l int) bool {
+	return i == l || w.prs[i].Head == w.prs[l].Head || slices.Contains(w.chain[l], i) || slices.Contains(w.chain[i], l)
 }
 
 func differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []VerdictKind) facts {
@@ -750,13 +829,6 @@ func differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []Ver
 	return unread
 }
 
-// replayAsked names, for each fact of the verdict (unread) that is not the subject's own, a pull
-// request that the fact can make hold the subject: one that holds it in an outcome (held) and not
-// in the outcome that differs only in that fact, or one that an outcome names as a possible holder
-// (named) where the outcome that differs only in that fact neither holds it nor names it. Such a
-// pull request may hold as the window reads it now (mayHold), once its stack is read
-// (mayTakeOnceStacked): a layer whose trunk is unread holds nothing now, or once its state is read
-// (mayHoldOnceUndrafted): a draft as last read holds nothing now.
 func (w *window) replayAsked(x completionIndex, i int, inputs []replayFact, worlds []replayWorld, unread facts, held, named [][]int) map[string]int {
 	var asked map[string]int
 	for k, f := range inputs {
@@ -803,13 +875,16 @@ func (w *window) replayAsked(x completionIndex, i int, inputs []replayFact, worl
 	return asked
 }
 
-// mayHoldOnceUndrafted is whether q, a draft as last read whose state at its head is unread, may
-// hold once that state is read: the failed read of the state includes the draft flag, its
-// readiness without that flag waits for an unread fact (newWindow's unreadLayer), and it may land
-// on the default branch.
 func (w *window) mayHoldOnceUndrafted(q int) bool {
 	p := w.prs[q]
 	return p.Draft && p.stateUnread() && w.unreadLayer[q].Unread != "" && w.mayLandOnDefault(q)
+}
+
+func (w *window) ownQueueFact(i int, inputs []replayFact) int {
+	if !w.onItsWayIn(i) || w.strictQueueUnread[i] {
+		return -1
+	}
+	return slices.IndexFunc(inputs, func(f replayFact) bool { return f.key.kind == replayQueue && slices.Contains(f.members, i) })
 }
 
 func (w *window) ownFact(x completionIndex, i int, f replayFact) bool {
@@ -833,8 +908,6 @@ func holderNumbers(j judgement) []int {
 	return numbers
 }
 
-// namedHolders is each pull request that j names as a possible holder (asked) by one of its unread
-// facts.
 func namedHolders(j judgement) []int {
 	var numbers []int
 	for _, fact := range j.unread.names {
@@ -913,6 +986,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			continue
 		}
 		worlds := w.replayWorlds(cache, inputs, relevant, a, base, x, raw, h.head)
+		stale := w.staleStackDefaults(inputs)
 		for m, i := range h.members {
 			if h.judged[m].unanswered || w.readiness[i].Fact == UnreadChecks && h.judged[m].kind == NotJudged {
 				continue
@@ -927,31 +1001,47 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				subjectFacts.add(fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack], p.Number)
 			}
 			n := w.prs[i].Number
+			own := w.ownQueueFact(i, inputs)
+			verdictIn := func(world replayWorld) (judgement, bool) {
+				pos := slices.IndexFunc(world.heads, func(j headJudgement) bool { return j.head == h.head })
+				if pos < 0 {
+					return judgement{}, false
+				}
+				wh := world.heads[pos]
+				j := slices.Index(wh.members, i)
+				if j < 0 {
+					return judgement{}, false
+				}
+				verdict := wh.judged[j]
+				if own >= 0 && verdict.kind == WaitsForCap {
+					verdict = judgement{kind: Free}
+				}
+				if len(subjectFacts.names) > 0 && (verdict.kind == Free || verdict.kind == ConflictsWithBase) {
+					verdict = judgement{kind: NotJudged, unread: subjectFacts, subjectUnread: true}
+				}
+				return verdict, true
+			}
+			worlds := w.staleStackWorlds(i, inputs, stale, worlds, verdictIn)
+			if own >= 0 {
+				worlds = slices.DeleteFunc(slices.Clone(worlds), func(world replayWorld) bool { return world.choices[own] != 0 })
+			}
 			var classes [maxCompletionWorlds]VerdictKind
 			var held, named [maxCompletionWorlds][]int
 			var first judgement
 			agree := len(worlds) > 0
 			for k, world := range worlds {
-				pos := slices.IndexFunc(world.heads, func(j headJudgement) bool { return j.head == h.head })
 				classes[k] = -1
-				if pos >= 0 {
-					wh := world.heads[pos]
-					if j := slices.Index(wh.members, i); j >= 0 {
-						verdict := wh.judged[j]
-						if len(subjectFacts.names) > 0 && (verdict.kind == Free || verdict.kind == ConflictsWithBase) {
-							verdict = judgement{kind: NotJudged, unread: subjectFacts, subjectUnread: true}
+				if verdict, ok := verdictIn(world); ok {
+					held[k] = holderNumbers(verdict)
+					named[k] = namedHolders(verdict)
+					classes[k] = completionClass(verdict.kind)
+					if k == 0 {
+						first = verdict
+						if first.kind == Queued {
+							first.kind = Free
 						}
-						held[k] = holderNumbers(verdict)
-						named[k] = namedHolders(verdict)
-						classes[k] = completionClass(verdict.kind)
-						if k == 0 {
-							first = verdict
-							if first.kind == Queued {
-								first.kind = Free
-							}
-						} else if passIncomplete && !sameCompletionWait(first, verdict) {
-							agree = false
-						}
+					} else if passIncomplete && !sameCompletionWait(first, verdict) {
+						agree = false
 					}
 				}
 				agree = agree && classes[k] >= 0 && classes[k] == classes[0]
@@ -977,7 +1067,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			}
 			if original, exists := byNumber[n]; h.judged[m].kind == first.kind && first.kind != NotJudged &&
 				(!passIncomplete || sameCompletionWait(h.judged[m], first)) &&
-				(!exists || original.Kind == first.kind) {
+				(!exists || original.Kind == first.kind || own >= 0) {
 				continue
 			}
 			original := h.judged[m]
@@ -1036,9 +1126,6 @@ func sameCompletionWait(a, b judgement) bool {
 	}
 }
 
-// queueEntryHolds is whether a read queue entry holds every member of head h (queueHolder): such a
-// hold stands whatever the queue cap's places read, so the replay of h tries no fact that decides
-// only those places (relevantFacts), which could only put it past the facts it tries.
 func (w *window) queueEntryHolds(h headJudgement) bool {
 	for m := range h.members {
 		if j := h.judged[m]; j.kind != Held || !slices.ContainsFunc(j.holders, func(holder Holder) bool {

@@ -649,7 +649,8 @@ func TestReplayCostAtTwoHundredHeads(t *testing.T) {
 // reviews unread, so each replay tries the stacks of #2 and #4, the bot's answers for both and the
 // reviews of its neighbours. Rows: #5 at rank 10 conflicts with #2 and #4; #5 conflicts with #2 and
 // #6 at rank 20 with #4. The outcomes of each replay depend on the pull requests it reads only by
-// the stacks it tries, so a replay of the same facts for another head reuses them.
+// the stacks it tries, so a replay of the same facts for another head reuses them: the replays judge
+// at most 30000 pull requests (20000 and 21200 in the rows; 40000 and 34000 without that reuse).
 func TestReplayCostWithTwoUnreadStacksUnderACap(t *testing.T) {
 	const count = 200
 	stackUnread := func(p *mergewindow.PullRequest) {
@@ -702,9 +703,13 @@ func TestReplayCostWithTwoUnreadStacksUnderACap(t *testing.T) {
 					break
 				}
 			}
-			t.Logf("%d heads: Evaluate took %s (limit %s)", count, best, limit)
+			replayed := mergewindow.ReplayedPullRequests(s, answers)
+			t.Logf("%d heads: Evaluate took %s (limit %s), replays judged %d pull requests", count, best, limit, replayed)
 			if best >= limit {
 				t.Errorf("evaluating %d heads exceeds %s", count, limit)
+			}
+			if replayed > 30_000 {
+				t.Errorf("the replays judged %d pull requests, want at most 30000: a replay of the facts of another head reuses its outcomes", replayed)
 			}
 		})
 	}
@@ -716,19 +721,26 @@ func TestReplayCostWithTwoUnreadStacksUnderACap(t *testing.T) {
 // other one has no approval, and each fifth conflicts with the one before it. With the merge bot on,
 // it takes each ready pull request but those two layers. The place under the cap of each ready pull
 // request below the two layers depends on their stacks, so most heads replay the same two stacks.
-// Rows: 200 pull requests with the merge bot on, and 900 without it.
+// Rows: 200 pull requests with the merge bot on, where a replay of the facts of another head reuses
+// its outcomes, so the replays judge at most 40000 pull requests (24800; 168800 without that reuse),
+// and 900 without the bot, where the stacks the replays try differ from head to head, so the pass's
+// budget of replayed outcomes (replayBudget) bounds the cost: the replays judge at most 400000 pull
+// requests (294300; 1341900 without the budget).
 //
-// Fails where the order under the cap compares every pair of candidates in each outcome: the 900 row
-// then takes minutes.
+// Fails by the count of pull requests the replays judge where a pass replays 64 outcomes for every
+// head whatever it has spent, or where a replay reuses no outcomes of another head; and by time
+// where the order under the cap compares every pair of candidates in each outcome: the 900 row then
+// takes minutes.
 func TestReplayCostWithTwoUnreadStacksInLargeWindowsUnderACap(t *testing.T) {
 	for _, row := range []struct {
-		name  string
-		count int
-		bot   bool
-		limit time.Duration
+		name     string
+		count    int
+		bot      bool
+		limit    time.Duration
+		replayed int
 	}{
-		{"200 pull requests, the merge bot on", 200, true, 8 * time.Second},
-		{"900 pull requests, the merge bot off", 900, false, 12 * time.Second},
+		{"200 pull requests, the merge bot on", 200, true, 8 * time.Second, 40_000},
+		{"900 pull requests, the merge bot off", 900, false, 12 * time.Second, 400_000},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var prs []mergewindow.PullRequest
@@ -777,9 +789,13 @@ func TestReplayCostWithTwoUnreadStacksInLargeWindowsUnderACap(t *testing.T) {
 					break
 				}
 			}
-			t.Logf("%d pull requests: Evaluate took %s (limit %s), judged %d heads", row.count, best, row.limit, len(e.Heads))
+			replayed := mergewindow.ReplayedPullRequests(s, answers)
+			t.Logf("%d pull requests: Evaluate took %s (limit %s), judged %d heads, replays judged %d pull requests", row.count, best, row.limit, len(e.Heads), replayed)
 			if best >= row.limit {
 				t.Errorf("evaluating %d pull requests exceeds %s", row.count, row.limit)
+			}
+			if replayed > row.replayed {
+				t.Errorf("the replays judged %d pull requests, want at most %d", replayed, row.replayed)
 			}
 		})
 	}
