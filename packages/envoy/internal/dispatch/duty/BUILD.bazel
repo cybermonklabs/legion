@@ -44,6 +44,7 @@ go_test(
         "exclusive_test.go",
         "export_test.go",
         "fence_test.go",
+        "hold_take_answer_test.go",
         "hold_test.go",
         "hold_token_test.go",
         "marked_log_helpers_test.go",
