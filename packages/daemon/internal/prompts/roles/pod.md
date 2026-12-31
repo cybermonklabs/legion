@@ -20,7 +20,7 @@
 
 - **Only pushed or recorded work outlives the pod.** Push before ending your turn unless a required check, your role's instructions or your task holds the push. Use `mktemp -d` under `$TMPDIR`. Release does not stop the task.
 
-- **Comments and guides.** Write a code comment only when a program reads it, such as a tool directive. In guides, remove restatements, history and TODOs from the final diff, and keep reasons and constraints the code cannot show.
+- **Comments and guides.** Read the final diff for restatements, history and TODOs in comments and guides. Remove those lines. Keep reasons and constraints the code cannot show.
 
 ### Workflow
 

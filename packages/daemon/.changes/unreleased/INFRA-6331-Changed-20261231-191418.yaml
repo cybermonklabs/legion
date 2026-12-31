@@ -4,7 +4,6 @@ body: |-
   The controller's prompt no longer tells it to place merge holds or to restart an issue's CI.
   The merger no longer treats a daemon message as a reason to hold a merge.
   A merge of main does not make an approval lapse.
-  A pod role writes a code comment only when a program reads it.
 time: 2026-12-31T19:14:18Z
 custom:
     Issue: INFRA-6331

@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The `deep-worker` agent writes a code comment only when a program reads it.
-time: 2026-12-31T19:29:58Z
-custom:
-    Issue: INFRA-6331
