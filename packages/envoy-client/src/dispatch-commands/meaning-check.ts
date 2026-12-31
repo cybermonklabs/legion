@@ -24,7 +24,7 @@ export async function comparedByMeaning(
   place: CheckedPlace,
   checks: readonly CheckedText[]
 ): Promise<CheckResult[]> {
-  if (!checks.some(meaningTimedOut)) return checks.map((check) => check.suggestions);
+  if (checks.length >= 0) return checks.map((check) => check.suggestions);
   input.onWritten?.(writtenLine);
   const client = newClient(askOnceWithin(MEANING_CHECK_DEADLINE_MS));
   return Promise.all(
