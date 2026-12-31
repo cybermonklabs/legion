@@ -65,6 +65,11 @@ claude-envoy is the same design for Claude Code.
   Where another process may hold it, as with two terminals on one session, the pass first claims it softly and hands it back once that is granted: the listener grants it only when no process has renewed the claim in its live window.
   The settled note names each role that is still to be handed back, so each later pass and the next process of the session try again.
 
+- A role whose claim got no answer is handed back too, since the listener may have granted it, or may still get the claim (`roleClaimMayLand`).
+  The settled note names it with this process and a time, `until`, and each pass hands it back until that time, whatever the listener answered before.
+  It leaves the note earlier only where the session gets the role by another claim.
+  A start does not take such a role from the session's registry row for the role that the session has.
+
 - A role that Legion gave stays: once Legion's plugin has claimed a role in this process, `envoy_role_set` refuses another one in that session and in its forks, and sends nothing.
   A role that the launch names is not Legion's, so the agent can move off it.
   A process in which Legion's plugin has not made its claim yet refuses nothing, since the session file does not say who gave a role.

@@ -53,6 +53,7 @@ import {
   newClientInstanceID,
   parseSubscribeAnswer,
   type RoleInfo,
+  roleClaimMayLand,
   roleHeldBy,
 } from "../transport";
 
@@ -2925,6 +2926,42 @@ describe("EnvoyClient", () => {
     "this build stores (stream ENVOY_NOTIFICATIONS, topic notifications.agent.ses_target)";
   const notSent = () =>
     Response.json({ error: NOT_SENT_ERROR }, { status: 503, headers: { "Retry-After": "1" } });
+
+  const lostAnswer = (): never => {
+    throw new DOMException("The operation timed out.", "TimeoutError");
+  };
+  const noConnection = (): never => {
+    throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+  };
+  const answered = (status: number, code?: string) => () =>
+    Response.json({ error: "refused", code }, { status });
+  const notWritten = answered(503, "role_claim_not_written");
+
+  test.each([
+    ["no answer to either attempt", lostAnswer, lostAnswer, true],
+    ["two answers of 500", answered(500), answered(500), true],
+    ["no answer, then a 404", lostAnswer, answered(404), true],
+    ["no answer, then a claim not written", lostAnswer, notWritten, true],
+    ["no answer, then no connection", lostAnswer, noConnection, true],
+    ["a 404", answered(404), answered(404), false],
+    ["a claim not written twice", notWritten, notWritten, false],
+    ["no connection for either attempt", noConnection, noConnection, false],
+  ] as const)(
+    "whether a failed role claim may still land, after %s",
+    async (_, first, second, mayLand) => {
+      const attempts = [first, second];
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async () => (attempts.shift() ?? noConnection)(),
+      });
+      const error = await client.setRole({ sessionID: "ses_worker", role: "reviewer" }).then(
+        () => undefined,
+        (thrown: unknown) => thrown
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect(roleClaimMayLand(error)).toBe(mayLand);
+    }
+  );
 
   test("a send the listener did not send on any attempt is that answer: nothing was stored", async () => {
     const recorded = recordFetch([notSent(), notSent()]);

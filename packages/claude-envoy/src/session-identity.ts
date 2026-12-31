@@ -19,6 +19,7 @@ const LeftRoles = z.array(
     role: z.string().min(1),
     session_id: z.string().min(1),
     left_by: z.string().min(1).optional(),
+    until: z.number().optional(),
   }),
 )
 

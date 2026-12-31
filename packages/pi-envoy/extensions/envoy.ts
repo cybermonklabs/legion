@@ -241,9 +241,11 @@ import {
   type Interest,
   isBusUnanswered,
   isTaskSubagentAddress,
+  LATE_ROLE_CLAIM_MS,
   listenerRoleKey,
   mayActOnRoleRecord,
   mergeInterestSources,
+  roleClaimMayLand,
   type SubscribeResult,
   taskSubagentAddress,
   taskSubagentParts,
@@ -8632,10 +8634,13 @@ function installReconcile(
       return launchSpelling(sessionRole);
     }
     if (heldHere !== undefined) return want(heldHere);
-    const laneRole = (row: Interest | undefined): string | undefined => {
-      const topic = row?.topics.find((candidate) => candidate.startsWith(ROLE_TOPIC_PREFIX));
-      return topic?.slice(ROLE_TOPIC_PREFIX.length);
-    };
+    const left = openNote(id, branch, false)?.left ?? [];
+    const leftKeys = new Set(left.map(({ role }) => listenerRoleKey(role)));
+    const laneRole = (row: Interest | undefined): string | undefined =>
+      row?.topics
+        .filter((topic) => topic.startsWith(ROLE_TOPIC_PREFIX))
+        .map((topic) => topic.slice(ROLE_TOPIC_PREFIX.length))
+        .find((role) => !leftKeys.has(listenerRoleKey(role)));
     if (rows !== true) {
       const lane = laneRole(rows === false ? undefined : rows);
       return lane === undefined ? undefined : want(lane);
@@ -8991,9 +8996,11 @@ function installReconcile(
     for (const item of left) {
       const key = listenerRoleKey(item.role);
       if (wanted !== undefined && listenerRoleKey(wanted) === key) continue;
+      const { until } = item;
+      const mayLand = until !== undefined && Date.now() < until;
       const claimedBy =
-        item.left_by === own
-          ? own
+        item.left_by === own || until !== undefined
+          ? item.left_by
           : claims.findLast(
               ({ data }) =>
                 data.role !== null &&
@@ -9004,8 +9011,9 @@ function installReconcile(
         role: item.role,
         sessionID: item.session_id,
         leftBy: claimedBy === own || claimedBy === item.left_by ? claimedBy : undefined,
+        unanswered: until !== undefined,
       });
-      if (!given) owed.push(item);
+      if (!given || mayLand) owed.push(item);
     }
     return owed;
   };
@@ -9035,7 +9043,20 @@ function installReconcile(
           );
         });
       }
-      const claimed = await handle.claimRole(role);
+      const claimed = await handle.claimRole(role).catch((error: unknown) => {
+        if (roleClaimMayLand(error)) {
+          owed = [
+            ...left.filter((each) => listenerRoleKey(each.role) !== listenerRoleKey(role)),
+            {
+              role,
+              session_id: host,
+              left_by: registrationState.clientInstanceID,
+              until: Date.now() + LATE_ROLE_CLAIM_MS,
+            },
+          ];
+        }
+        throw error;
+      });
       if (leaves !== undefined) owed = [...left, leaves];
       await followRoleTopics(handle, host, since);
       owed = await giveBackLeft(handle, context, owed, role);

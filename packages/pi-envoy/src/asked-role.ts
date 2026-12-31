@@ -6,7 +6,12 @@ import { z } from "zod";
 export const ROLE_ASKED_ENTRY = "envoy-role-asked";
 
 const LeftRoleSchema = /* @__PURE__ */ lazySchema("LeftRoleSchema", () =>
-  z.object({ role: z.string(), session_id: z.string(), left_by: z.string().optional() })
+  z.object({
+    role: z.string(),
+    session_id: z.string(),
+    left_by: z.string().optional(),
+    until: z.number().optional(),
+  })
 );
 
 const RoleAskedSchema = /* @__PURE__ */ lazySchema("RoleAskedSchema", () =>
@@ -62,6 +67,9 @@ export function openRoleNote(
   return { asked: { role, since, leaves, sessionID, askedBy }, left };
 }
 
+const isSameRole = (role: string, other: string): boolean =>
+  listenerRoleKey(role) === listenerRoleKey(other);
+
 export function rolesLeftBefore(
   role: string,
   leaves: LeftRole | undefined,
@@ -71,11 +79,12 @@ export function rolesLeftBefore(
   const superseded: LeftRole[] = [];
   if (note.asked !== undefined) {
     const { role: asked, leaves: held, sessionID } = note.asked;
-    superseded.push({ role: asked, session_id: sessionID });
-    if (held !== undefined) superseded.push({ role: held.role, session_id: held.session_id });
+    if (!isSameRole(asked, role)) superseded.push({ role: asked, session_id: sessionID });
+    if (held !== undefined && !isSameRole(held.role, role)) {
+      superseded.push({ role: held.role, session_id: held.session_id });
+    }
   }
-  const taken = new Set([listenerRoleKey(role)]);
-  if (leaves !== undefined) taken.add(listenerRoleKey(leaves.role));
+  const taken = new Set(leaves === undefined ? [] : [listenerRoleKey(leaves.role)]);
   return [...note.left, ...superseded].filter((earlier) => {
     const key = listenerRoleKey(earlier.role);
     if (taken.has(key)) return false;

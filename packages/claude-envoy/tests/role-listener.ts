@@ -3,6 +3,7 @@ import {
   createEnvoyClient,
   EnvoyApiError,
   type EnvoyClient,
+  EnvoyUnansweredError,
   listenerRoleKey,
 } from "@legion/envoy-client/transport"
 import { executeEnvoyTool, startChannelSession } from "../src/envoy-channel-server"
@@ -48,14 +49,16 @@ export function roleListener(sessionID: string) {
       setRole: async ({ sessionID: session, role, clientInstanceID: instance = "" }) => {
         calls.push(`ask ${role}`)
         await passes("ask", role)
-        if (silent.get(role) === "unasked") throw new Error("the listener did not answer")
+        if (silent.get(role) === "unasked") {
+          throw new EnvoyUnansweredError("the listener did not answer")
+        }
         const key = listenerRoleKey(role)
         const held = claims.get(key)
         if (held !== undefined && held.instance !== instance && !lapsed.has(held.instance)) {
           return { claimed: false, holder: held.session }
         }
         claims.set(key, { session, instance })
-        if (silent.has(role)) throw new Error("the listener's answer was lost")
+        if (silent.has(role)) throw new EnvoyUnansweredError("the listener did not answer")
         await passes("answer", role)
         return { claimed: true, interest: noInterest(session), warnings: [] }
       },

@@ -288,8 +288,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
 - A session holds one role. Once the listener confirms the role that `envoy_role_set` asks for, this
   process gives the older role back, and the answer names it in `released`. A role that is not free
   yet waits in `${CLAUDE_PLUGIN_DATA}/roles/<session-id>.left.json`, and each heartbeat and the next
-  process of the session try again. In an agent to which Legion gave a role, `envoy_role_set`
-  refuses another one and sends nothing.
+  process of the session try again. A role whose request got no answer waits there too, and is given
+  back for five minutes, in case the listener granted it. In an agent to which Legion gave a role,
+  `envoy_role_set` refuses another one and sends nothing.
 - The SessionStart hook writes `<session-id>.envoy-sources.ndjson` beside the session's transcript in
   `~/.claude/projects/<project>/`, and the Codex hook writes the same file beside a rollout. It holds
   session ids alone, one JSON object per line for each start that says something new: which Envoy

@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { LATE_ROLE_CLAIM_MS } from "@legion/envoy-client/transport";
 import { claimEnvoyRole } from "@legion/pi-shared/role-claim-bridge";
 import { settled } from "@legion/test-fixtures/wait";
+import { lastRoleNote, type RoleAsked } from "../src/asked-role";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
@@ -45,6 +47,7 @@ interface Listener {
   readonly processes: Map<string, string>;
   readonly lapsed: Set<string>;
   lastAsker: string;
+  hasRow: boolean;
   before: (claim: Claim) => unknown;
   beforeRelease: () => unknown;
 }
@@ -62,6 +65,7 @@ function standInListener(): Listener {
     processes: new Map(),
     lapsed: new Set(),
     lastAsker: "",
+    hasRow: false,
     before: () => undefined,
     beforeRelease: () => undefined,
   };
@@ -101,7 +105,13 @@ function standInListener(): Listener {
   globalThis.fetch = standInFetch(async (input, init) => {
     const { pathname } = new URL(input.toString());
     if (pathname.startsWith("/v1/interests/ses_")) {
-      return response({ error: "nats: key not found" });
+      const session = pathname.slice("/v1/interests/".length);
+      const topics = [...holders]
+        .filter(([, holder]) => holder === session)
+        .map(([role]) => ROLE_TOPIC_PREFIX + role);
+      return listener.hasRow
+        ? response({ session_id: session, machine_id: "test", dir: "/tmp", topics })
+        : response({ error: "nats: key not found" });
     }
     if (pathname === "/v1/roles/set") return claim(JSON.parse(String(init?.body)));
     if (pathname.startsWith("/v1/roles/")) {
@@ -159,6 +169,8 @@ async function startProcess(query: string, { session = SESSION, onSave }: Proces
     moveTo,
     setRole: (role: string) => setRole.execute("", { role }),
     nextPass: () => moveTo("resume", session),
+    lastNote: () => lastRoleNote(context.sessionManager.getEntries()),
+    saveNote: (note: RoleAsked) => fixture.pi.appendEntry(ROLE_ASKED_ENTRY, note),
     told: (role: string) => fixture.messages.filter((message) => message.includes(role)),
   };
 }
@@ -217,6 +229,31 @@ async function killedWhileGivingBack(listener: Listener, gives: () => Promise<un
       await settled("the killed process's release to end", giving);
     },
   };
+}
+
+const lostAnswer = (): never => {
+  throw new DOMException("The operation timed out.", "TimeoutError");
+};
+const noConnection = (): never => {
+  throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+};
+
+async function asksWithoutAnswer(
+  asking: Awaited<ReturnType<typeof startProcess>>,
+  listener: Listener,
+  hasLanded = true
+): Promise<string> {
+  listener.before = ({ role }) => {
+    if (hasLanded) {
+      listener.holders.set(role, SESSION);
+      listener.processes.set(role, listener.lastAsker);
+    }
+    return lostAnswer();
+  };
+  expect((await asking.setRole("reviewer")).isError).toBe(true);
+  listener.before = () => undefined;
+  listener.claims.length = 0;
+  return listener.lastAsker;
 }
 
 const softClaim = (role: string, previous?: string): Claim => ({ role, soft: true, previous });
@@ -704,5 +741,112 @@ test(
     isFull = false;
     expect(answer.isError).toBe(true);
     expect(listener.claims).toEqual([]);
+  })
+);
+
+test(
+  "a role whose claim got no answer is handed back by the next pass, and the older one stays",
+  inRow(async () => {
+    const listener = standInListener();
+    const asking = await startProcess("lost");
+    await asking.setRole("architect");
+    const process = await asksWithoutAnswer(asking, listener);
+    expect([...listener.holders.keys()]).toEqual(["architect", "reviewer"]);
+
+    await asking.nextPass();
+    expect([...listener.holders]).toEqual([["architect", SESSION]]);
+    expect(listener.releases).toEqual([{ role: "reviewer", process }]);
+    expect(listener.claims).toEqual([]);
+    expect(asking.told("reviewer")).toEqual([]);
+  })
+);
+
+test(
+  "a role whose claim got no answer is handed back at each pass until no claim of it can arrive",
+  inRow(async () => {
+    const listener = standInListener();
+    const asking = await startProcess("late");
+    await asking.setRole("architect");
+    const before = Date.now();
+    const process = await asksWithoutAnswer(asking, listener, false);
+    const note = asking.lastNote();
+    const until = note?.left[0]?.until;
+    if (note === undefined || until === undefined) {
+      throw new Error("no role with an end is to be handed back");
+    }
+    expect(until).toBeGreaterThanOrEqual(before + LATE_ROLE_CLAIM_MS);
+    expect(until).toBeLessThanOrEqual(Date.now() + LATE_ROLE_CLAIM_MS);
+
+    await asking.nextPass();
+    listener.holders.set("reviewer", SESSION);
+    listener.processes.set("reviewer", process);
+    await asking.nextPass();
+    expect([...listener.holders]).toEqual([["architect", SESSION]]);
+
+    const left = note.left.map((role) => ({ ...role, until: Date.now() - 1 }));
+    asking.saveNote({ ...note, left });
+    await asking.nextPass();
+    expect(asking.lastNote()?.left).toEqual([]);
+    const ended = listener.releases.length;
+    await asking.nextPass();
+    expect(listener.releases).toHaveLength(ended);
+  })
+);
+
+for (const { query, having, older } of [
+  { query: "lost-kill", having: "with another role", older: ["architect"] },
+  { query: "lost-kill-alone", having: "with no other role", older: [] },
+]) {
+  test(
+    `a role whose claim got no answer before a kill is handed back by the next process, in a session ${having}`,
+    inRow(async () => {
+      const listener = standInListener();
+      listener.hasRow = true;
+      const killed = await startProcess(query);
+      for (const role of older) await killed.setRole(role);
+      const process = await asksWithoutAnswer(killed, listener);
+
+      const next = await startProcess(`${query}-next`);
+      expect([...listener.holders.keys()]).toEqual(older);
+      expect(listener.releases).toEqual([{ role: "reviewer", process }]);
+      listener.holders.set("reviewer", SESSION);
+      listener.processes.set("reviewer", process);
+      await next.nextPass();
+      expect([...listener.holders.keys()]).toEqual(older);
+      expect(listener.claims.map(({ role }) => role)).not.toContain("reviewer");
+      expect(next.told("reviewer")).toEqual([]);
+    })
+  );
+}
+
+test(
+  "a role whose claim got no answer is still handed back after a second claim of it that reached nothing",
+  inRow(async () => {
+    const listener = standInListener();
+    const asking = await startProcess("unreached");
+    await asking.setRole("architect");
+    await asksWithoutAnswer(asking, listener);
+    listener.before = noConnection;
+    expect((await asking.setRole("reviewer")).isError).toBe(true);
+    listener.before = () => undefined;
+
+    await asking.nextPass();
+    expect([...listener.holders]).toEqual([["architect", SESSION]]);
+  })
+);
+
+test(
+  "a role that the agent gets on a second claim is not handed back for the first, which got no answer",
+  inRow(async () => {
+    const listener = standInListener();
+    const asking = await startProcess("second");
+    await asking.setRole("architect");
+    const process = await asksWithoutAnswer(asking, listener);
+    const moved = await asking.setRole("reviewer");
+    expect(moved.details).toEqual({ role: "reviewer", released: "architect" });
+
+    await asking.nextPass();
+    expect([...listener.holders]).toEqual([["reviewer", SESSION]]);
+    expect(listener.releases).toEqual([{ role: "architect", process }]);
   })
 );

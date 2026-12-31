@@ -89,6 +89,7 @@ export interface LeftHold {
   readonly role: string;
   readonly sessionID: string;
   readonly leftBy: string | undefined;
+  readonly unanswered: boolean;
 }
 
 interface RoleReassertion {
@@ -476,13 +477,18 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
 
     const listenerReads = createListenerReads({ guard, client: deps.client, log: deps.log });
 
-    const giveBackLeft = async ({ role, sessionID, leftBy }: LeftHold): Promise<boolean> => {
+    const giveBackLeft = async ({
+      role,
+      sessionID,
+      leftBy,
+      unanswered,
+    }: LeftHold): Promise<boolean> => {
       const id = actingFor();
       const isLeft = (other: string | undefined): boolean =>
         other !== undefined && listenerRoleKey(other) === listenerRoleKey(role);
       if (isLeft(heldRole())) return true;
       const topic = ROLE_TOPIC_PREFIX + role;
-      if (leftBy === clientInstanceID) return !holds.owes(topic, sessionID);
+      if (leftBy === clientInstanceID && !unanswered) return !holds.owes(topic, sessionID);
       guard();
       if (heldRole() === undefined && isLeft(deps.roleTopics.role()?.role)) endRole();
       try {

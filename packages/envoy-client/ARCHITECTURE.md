@@ -174,6 +174,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The listener frees on a release only the claims of the process that the release names, so a second client on a live session's id renews and releases only its own claims, and names another process only to end what a killed one left.
   `listenerRoleKey` says whether two names are one role to the listener, as `alpha` and `_.alpha` are, so a client compares roles through it.
 
+- `roleClaimMayLand` says whether a claim that failed may still give the role: one of its attempts got no answer, or an answer that does not say what happened.
+  Such a claim can also reach the listener after the client gave it up, so a client gives the role back again and again for `LATE_ROLE_CLAIM_MS`.
+  That is five minutes, the listener's live window: Linux stops sending the data of a closed connection after about two minutes, and the listener works on a claim for less than five seconds.
+
 - A session process registers only through its one `registrationLane` (`src/registration-lane.ts`): one registration at a time, in the order asked for, and a session's DELETE after that session's registration in flight.
   So the outcome the lane reads last is always that of the newest registration, and the retry it keeps never has to work out which of several overlapping registrations an outcome belongs to.
   The retry it owes is one registration, never a heartbeat tick, so it does not depend on a tick having started or on the steps a tick takes before it registers.
