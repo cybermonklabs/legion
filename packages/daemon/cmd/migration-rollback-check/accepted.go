@@ -18,11 +18,12 @@ import (
 // function returns, or that adds an inheritance child or a partition. Nor may it accept one that
 // changes pg_catalog's operators, casts or types or the functions that implement them, or one that
 // changes the value a column with a CHECK takes in a row whose insert leaves the column out, such as
-// its default or type, unless the CHECK is true or unknown for the new value. Where a finding names
-// a statement whose effect the check cannot read, such as a DO block, a function body, CREATE
-// EXTENSION, a write through a view, rule or trigger, or a default or type change of a column whose
-// CHECK an earlier release added, reason states what the reviewer checked of this: the check of each
-// later release assumes it, and reads no migration that its previous release has.
+// its default, type, identity or generated expression, unless the CHECK is true or unknown for the
+// new value. Where a finding names a statement whose effect the check cannot read, such as a DO
+// block, a function body, CREATE EXTENSION, a write through a view, rule or trigger, such a change
+// of a column whose CHECK an earlier release added, or a CHECK on an identity or generated column,
+// reason states what the reviewer checked of this: the check of each later release assumes it, and
+// reads no migration that its previous release has.
 type acceptedMigration struct {
 	version    int
 	path       string
