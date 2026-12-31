@@ -4,6 +4,7 @@ import { SESSION, sees } from "./context";
 import { holdingSurely } from "./dropped";
 import { elsewhereFaults } from "./elsewhere";
 import { endingFaults } from "./ending";
+import { isLastTry } from "./ending-owed";
 import { type Asked, type Facts, UNANSWERED_MS, UNREAD } from "./facts";
 import { isForFull } from "./full-page";
 import { gapName } from "./host";
@@ -57,6 +58,7 @@ export function sentFacts(
           one.id === UNREAD &&
           (verb === "list" ||
             id <= facts.movedAt ||
+            (verb === "receipt" && isLastTry(facts, key, now)) ||
             (verb === "mail" && id <= Math.max(facts.invalidatedThrough, ...facts.doubts.values())))
         )
     )
@@ -201,7 +203,8 @@ export function sentFacts(
     last?.text === text &&
     last.causes === facts.causes &&
     last.progress === facts.progress &&
-    now - last.at < UNANSWERED_MS
+    now - last.at < UNANSWERED_MS &&
+    !((verb === "receipt" || verb === "refuse") && isLastTry(facts, key, now))
   )
     faults.push(`6: the same ${verb} goes again without a pause, a step forward or a cause`);
   const burst = { at: now, calls: facts.burst.at === now ? facts.burst.calls + 1 : 1 };

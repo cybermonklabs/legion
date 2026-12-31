@@ -798,9 +798,9 @@
     {
       "id": "101",
       "depth": 1,
-      "start": "a place whose tries before the last are answered lower",
+      "start": "reads without an answer beside a place that is answered lower",
       "status": "found",
-      "statement": "silence: the host hears of a standstill, and nothing has stood still for two minutes",
+      "statement": "silence: the host hears that its receipts stand still, and none has for two minutes",
       "order": "time passes"
     },
     {
@@ -808,8 +808,8 @@
       "depth": 1,
       "start": "a place whose tries before the last are answered lower",
       "status": "found",
-      "statement": "silence: the host hears of a standstill, and nothing has stood still for two minutes",
-      "order": "time passes"
+      "statement": "silence: the host hears that its receipts stand still, and none has for two minutes",
+      "order": "receipt hears of the mailbox that it names → all is healed"
     },
     {
       "id": "103",
@@ -1037,11 +1037,11 @@
     },
     {
       "id": "133",
-      "depth": 3,
-      "start": "just connected",
+      "depth": 2,
+      "start": "reads without an answer beside a place that is answered lower",
       "status": "found",
       "statement": "silence: the reads stand still for two minutes, and the host does not hear of it",
-      "order": "the mailboxes are restored → the rights shrink → time passes → all is healed"
+      "order": "mail has to wait for a minute → the mailboxes are restored → all is healed"
     },
     {
       "id": "134",
@@ -1289,7 +1289,7 @@
       "start": "a read service behind open mail",
       "status": "found",
       "statement": "silence: the reads stand still for two minutes, and the host does not hear of it",
-      "order": "the connection breaks → time passes → all is healed"
+      "order": "time passes → time passes → all is healed"
     },
     {
       "id": "170",
@@ -1816,7 +1816,7 @@
       "depth": 6,
       "start": "a handled copy beside two open ones",
       "status": "found",
-      "statement": "silence: the host hears of a standstill, and nothing has stood still for two minutes",
+      "statement": "silence: the host hears that its receipts stand still, and none has for two minutes",
       "order": "the host handles the oldest → time passes → receipt is refused as malformed → receipt is answered → the host handles the oldest → time passes"
     },
     {
@@ -2002,6 +2002,30 @@
       "status": "found",
       "statement": "projects: the host hears of a project, and its record is not in the same write",
       "order": "at the start"
+    },
+    {
+      "id": "265",
+      "depth": 3,
+      "start": "a read that has found no list twice",
+      "status": "found",
+      "statement": "follows: an owed sign-in waits for an unrelated save",
+      "order": "the log and the records are restored → time passes → a message for a mode comes live"
+    },
+    {
+      "id": "266",
+      "depth": 4,
+      "start": "a message whose mode the host takes no more",
+      "status": "found",
+      "statement": "end: the end goes out before a receipt or a refusal that can still go",
+      "order": "a message for a mode comes live → a message for a mode comes live → the program stops → the rights grow"
+    },
+    {
+      "id": "267",
+      "depth": 6,
+      "start": "a refusal beside a mailbox that came and went",
+      "status": "found",
+      "statement": "end: the end goes out before a receipt or a refusal that can still go",
+      "order": "the program stops → refuse is answered late → a new connection takes the place of the old one → the host refuses the oldest → mail is answered from behind → the rights grow"
     }
   ]
 }

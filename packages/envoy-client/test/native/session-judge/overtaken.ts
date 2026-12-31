@@ -148,7 +148,7 @@ const next = (row: Row, since?: number): Row => ({
 /** @internal After this answer to a list. Only a `stored` that has carried a change ends the rows, or one after which none is left,
  * and what it puts into `later` is left: a
  * sign-in between two tries begins no pauses anew. A question that hears `changed` may count in the row of what is sent after
- * it, or not. A whole list can name what waits as well, and may count as such then. A
+ * it, or not, and what goes after it need not wait. A whole list can name what waits as well, and may count as such then. A
  * sign-in that is stored though no list was lost since the last one begins the pause of the change anew, or not. Nor need one
  * after a list that another call has lost. */
 export function rowsAfter(
@@ -167,7 +167,10 @@ export function rowsAfter(
   };
   if (status === "changed") {
     const row = next(changed, now);
-    return { ...rows, changed: isQuestion(request) ? { ...row, least: changed.least } : row };
+    return {
+      ...rows,
+      changed: isQuestion(request) ? { ...row, least: changed.least, isOnce: true } : row,
+    };
   }
   if (status === "no_list") {
     if (start) return rows;
