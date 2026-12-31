@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -70,7 +71,17 @@ func RunCutBulkWithControllerFeeds(t *testing.T, database *store.Store, what str
 func runCutBulk(t *testing.T, database *store.Store, what string, statements []CutBulkStatement, canSkipFeeds bool) {
 	t.Helper()
 	ctx := t.Context()
+	observe := t.Name() == "TestAListAtACutBuildsNoIssueThatNobodyTouched"
+	started := time.Now()
+	record := func(phase string, index int) {
+		if observe {
+			now := time.Now()
+			t.Logf("fixture-phase bulk %q %s %d %.6f", what, phase, index, now.Sub(started).Seconds())
+			started = now
+		}
+	}
 	tx, err := database.Pool.Begin(ctx)
+	record("begin", 0)
 	if err != nil {
 		t.Fatalf("begin %s: %v", what, err)
 	}
@@ -78,6 +89,7 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []C
 	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
 		t.Fatalf("turn the statement_timeout of %s off: %v", what, err)
 	}
+	record("statement-timeout", 0)
 	const publishedController = `exists (
 		select 1 from public.project_controllers where publication_revision is not null
 	)`
@@ -111,15 +123,22 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []C
 			t.Fatalf("pause controller-feed triggers for %s: %v", what, err)
 		}
 	}
-	for _, statement := range statements {
+	if skipFeeds {
+		record("feed-pause", 0)
+	} else {
+		record("feed-normal", 0)
+	}
+	for index, statement := range statements {
 		if _, err := tx.Exec(ctx, statement.Text, statement.Arguments...); err != nil {
 			t.Fatalf("%s: %v\n%s", what, err, statement.Text)
 		}
+		record("statement", index+1)
 	}
 	if skipFeeds {
 		if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
 			t.Fatalf("flush deferred triggers for %s: %v", what, err)
 		}
+		record("constraint-flush", 0)
 		var published bool
 		if err := tx.QueryRow(ctx, `select `+publishedController).Scan(&published); err != nil {
 			t.Fatalf("check for published controllers after %s: %v", what, err)
@@ -138,9 +157,11 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []C
 	if !enabled {
 		t.Fatalf("controller-feed triggers must be enabled after %s", what)
 	}
+	record("trigger-check-and-restoration", 0)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit %s: %v", what, err)
 	}
+	record("commit", 0)
 }
 
 // CutBulkInsert also turns off search_coverage_embeddings_insert, which refreshes the search
