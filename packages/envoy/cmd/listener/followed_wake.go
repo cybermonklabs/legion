@@ -42,8 +42,7 @@ type followedWakeKey struct {
 // followedWakeKeyOf tells one stop of a session from the next by its known-session record's
 // last_seen: a stop moves it, and no message or heartbeat moves it while the session is gone.
 func followedWakeKeyOf(cfg listenerDeliveryHandlerConfig, sessionID, subject string) followedWakeKey {
-	record, _ := cfg.known.Get(sessionID)
-	return followedWakeKey{session: sessionID, subject: subject, lastSeen: record.LastSeen}
+	return followedWakeKey{session: sessionID, subject: subject}
 }
 
 type followedWakeAttempt struct {
