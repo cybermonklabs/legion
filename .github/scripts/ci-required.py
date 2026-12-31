@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """From the tested checkout, set GITHUB_WORKSPACE to the base checkout and run its ci-required.py BASE_SHA TESTED_SHA [required|larger]."""
 
+import ast
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -69,6 +71,16 @@ DAEMON_LIVE_PROOFS = {
     '//scripts:child_adoption_test',
     '//scripts:composed_workflows_test',
 }
+BAZEL_ROOT_CONFIG = {'.bazelrc', '.bazelversion', 'MODULE.bazel', 'REPO.bazel', 'WORKSPACE', 'WORKSPACE.bazel'}
+BAZEL_SETUP = '.github/actions/setup-bazel'
+BAZELRC_FLAG = re.compile(
+    r"""(?<![\w-])(?:"--bazelrc=([^"\n]+)"|'--bazelrc=([^'\n]+)'|"""
+    r"""(?:["']--bazelrc["']\s*,\s*|--bazelrc(?:=|\s+))"""
+    r"""(?:"([^"\n]+)"|'([^'\n]+)'|([^\s;|&<>"'(),\[\]]+)))"""
+)
+SANDBOX_RC_CALL = re.compile(r"""(?:\$GITHUB_ACTION_PATH|\$\{GITHUB_ACTION_PATH\})/sandbox-rc\.sh["']?([^\n]*)""")
+CI_BAZEL_COMMANDS = ('.github/workflows', '.github/actions', '.github/scripts/ci-steps',
+                     '.github/scripts/ci-build-and-test.sh', 'tools/bazel')
 
 DISPATCH = 'packages/envoy/internal/dispatch'
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
@@ -197,7 +209,7 @@ def changed_inputs(base, head):
                 native.add(parent)
                 break
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_packages, notes_changed, script_tests)
+            entries, build_packages, notes_changed, old_paths, script_tests)
 
 
 def root_module(paths):
@@ -378,37 +390,178 @@ def workspace_changed(base, head):
                     'packages/daemon/docker/worker.Dockerfile'))
 
 
+def bazel_workspace_path(value, action_dir=''):
+    for prefix in ('%workspace%/', '$GITHUB_WORKSPACE/', '${GITHUB_WORKSPACE}/'):
+        if value.startswith(prefix):
+            value = value.removeprefix(prefix)
+            break
+    for prefix in ('$GITHUB_ACTION_PATH/', '${GITHUB_ACTION_PATH}/'):
+        if value.startswith(prefix):
+            if not action_dir:
+                raise ValueError(f'Cannot resolve the action directory in {value!r}')
+            value = f'{action_dir}/{value.removeprefix(prefix)}'
+            break
+    if value.startswith(('/', '~/', '$HOME/', '${HOME}/', '$RUNNER_TEMP/', '${RUNNER_TEMP}/')):
+        return None
+    path = PurePosixPath(value)
+    if not path.parts or '..' in path.parts or any(char in value for char in '$\\\n\r\0'):
+        raise ValueError(f'Cannot resolve Bazel configuration path {value!r}')
+    return path.as_posix()
+
+
+def bazel_module_includes(text):
+    for statement in ast.parse(text).body:
+        if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+            continue
+        call = statement.value
+        if not isinstance(call.func, ast.Name) or call.func.id != 'include':
+            continue
+        if len(call.args) != 1 or call.keywords or not isinstance(call.args[0], ast.Constant):
+            raise ValueError('A Bazel module include must name a literal label')
+        label = call.args[0].value
+        if not isinstance(label, str) or not label.startswith('//'):
+            raise ValueError(f'Cannot resolve Bazel module include {label!r}')
+        package, separator, target = label[2:].partition(':')
+        if not separator:
+            target = package.rsplit('/', 1)[-1]
+        if not target.endswith('.MODULE.bazel') or ':' in target:
+            raise ValueError(f'Cannot resolve Bazel module include {label!r}')
+        path = bazel_workspace_path(f'{package}/{target}' if package else target)
+        if path is None:
+            raise ValueError(f'Cannot resolve Bazel module include {label!r}')
+        yield path
+
+
+def bazel_rc_imports(text):
+    for line in text.replace('\\\r\n', '').replace('\\\n', '').splitlines():
+        if not re.match(r"""^\s*['"]?(?:try-)?import\b""", line):
+            continue
+        command, *args = shlex.split(line, comments=True)
+        count = {'import': 1, 'try-import': 1, 'try-import-if-bazel-version': 2}.get(command)
+        if count is None or len(args) != count:
+            raise ValueError(f'Cannot resolve Bazel rc import {line!r}')
+        if path := bazel_workspace_path(args[-1]):
+            yield path
+
+
+def ci_bazel_rcs(commit, read, tracked):
+    yield '.bazelrc'
+    action = re.sub(r'(?m)^\s*#.*$', '', read(f'{BAZEL_SETUP}/action.yml'))
+    calls = list(SANDBOX_RC_CALL.finditer(action))
+    if len(calls) != action.count('sandbox-rc.sh'):
+        raise ValueError('Cannot resolve the setup action call to sandbox-rc.sh')
+    for call in calls:
+        args = shlex.split(call[1], comments=True)
+        if args and not args[0].startswith(('>', '|', ')', '&', ';')):
+            rc = bazel_workspace_path(args[0], BAZEL_SETUP)
+        else:
+            default = re.search(r'(?m)^file=\$\{1:-"\$script_dir/([^"\n]+)"\}$', read(f'{BAZEL_SETUP}/sandbox-rc.sh'))
+            if not default:
+                raise ValueError('Cannot resolve the rc file from sandbox-rc.sh')
+            rc = bazel_workspace_path(f'{BAZEL_SETUP}/{default[1]}')
+        if rc:
+            yield rc
+    if not any(path == prefix or path.startswith(prefix + '/') for path in tracked for prefix in CI_BAZEL_COMMANDS):
+        return
+    try:
+        origins = git('grep', '-I', '-l', '-z', '--no-color', '-e', '--bazelrc', commit, '--', *CI_BAZEL_COMMANDS)
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        return
+    for origin in origins.split('\0')[:-1]:
+        source = origin.partition(':')[2]
+        action_dir = next((str(directory) for directory in PurePosixPath(source).parents
+                           if str(directory).startswith('.github/actions/')
+                           and any(f'{directory}/{name}' in tracked for name in ('action.yml', 'action.yaml'))), '')
+        text = re.sub(r'(?m)^\s*#.*$', '', read(source)).replace('\\\n', '')
+        flags = list(BAZELRC_FLAG.finditer(text))
+        if len(flags) != len(re.findall(r'(?<![\w-])--bazelrc\b', text)):
+            raise ValueError(f'Cannot resolve every --bazelrc argument in {source}')
+        for flag in flags:
+            value = next(word for word in flag.groups() if word is not None)
+            if rc := bazel_workspace_path(value, action_dir):
+                yield rc
+
+
+def bazel_config_reaches_change(changed, roots, read, references):
+    seen = set()
+    for root in roots:
+        pending = [root]
+        while pending:
+            path = pending.pop()
+            if path in changed:
+                return True
+            if path not in seen:
+                seen.add(path)
+                pending.extend(references(read(path)))
+    return False
+
+
+def global_bazel_config_changed(base, head, changed, old_paths, paths):
+    if changed & BAZEL_ROOT_CONFIG:
+        return True
+    modules = {path for path in changed if path.endswith('.MODULE.bazel')}
+    if not changed:
+        return False
+    try:
+        for commit, tracked in ((head, paths), (base, old_paths)):
+
+            def read(path):
+                if path not in tracked:
+                    return ''
+                if tracked[path] not in ('100644', '100755'):
+                    raise ValueError(f'Bazel configuration {path!r} is not a regular Git file')
+                return git('show', f'{commit}:{path}')
+
+            if modules and bazel_config_reaches_change(modules, ['MODULE.bazel'], read, bazel_module_includes):
+                return True
+            if bazel_config_reaches_change(changed, ci_bazel_rcs(commit, read, tracked), read, bazel_rc_imports):
+                return True
+    except (SyntaxError, ValueError, subprocess.CalledProcessError) as error:
+        print(f'Cannot follow global Bazel configuration: {error}', file=sys.stderr)
+        return True
+    return False
+
+
 def proof_input_label(path, definitions):
     package = next(parent for parent in path.parents if (parent.as_posix() if parent.parts else '') in definitions)
     package_name = package.as_posix() if package.parts else ''
     return f'//{package_name}:{path.relative_to(package).as_posix()}'
 
 
-def affected_live_proofs(base, head, old_definitions, definitions, build_packages, package_proofs):
+def affected_live_proofs(base, head, old_definitions, definitions, build_packages, package_proofs, old_paths, paths):
     changes = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     fields = iter(changes.split('\0')[:-1])
+    changes = list(zip(fields, fields, strict=True))
+    if global_bazel_config_changed(base, head, {path for _, path in changes}, old_paths, paths):
+        affected = DAEMON_LIVE_PROOFS.copy()
+    else:
+        affected = proofs_with_changed_graph_inputs(base, changes, old_definitions, definitions, build_packages)
+    if affected:
+        eligible = package_proofs if package_proofs is not None else query_labels({'scripts'}, 'larger')
+        affected &= eligible
+    return affected
+
+
+def proofs_with_changed_graph_inputs(base, changes, old_definitions, definitions, build_packages):
     inputs, old_inputs = set(), set()
     loads, old_loads = set(), set()
-    ambiguous = False
-    for status, path in zip(fields, fields, strict=True):
+    for status, path in changes:
         candidate = PurePosixPath(path)
         if candidate.name in ('BUILD', 'BUILD.bazel'):
             continue
-        if (status not in ('A', 'M', 'D', 'T') or not re.fullmatch(r'[a-zA-Z0-9_./+-]+', path)
-                or candidate.suffix in ('.bazel', '.bazelrc')
-                or candidate.name in ('.bazelrc', '.bazelversion', 'WORKSPACE')):
-            ambiguous = True
-            continue
-        if candidate.suffix == '.bzl':
+        if status not in ('A', 'M', 'D', 'T') or not re.fullmatch(r'[a-zA-Z0-9_./+-]+', path):
+            return DAEMON_LIVE_PROOFS.copy()
+        if status != 'D':
+            inputs.add(proof_input_label(candidate, definitions))
+        if status in ('D', 'T'):
+            old_inputs.add(proof_input_label(candidate, old_definitions))
+        if candidate.suffix in ('.bzl', '.bazel'):
             if status != 'D':
                 loads.add(proof_input_label(candidate, definitions))
             if status != 'A':
                 old_loads.add(proof_input_label(candidate, old_definitions))
-        else:
-            if status != 'D':
-                inputs.add(proof_input_label(candidate, definitions))
-            if status in ('D', 'T'):
-                old_inputs.add(proof_input_label(candidate, old_definitions))
     affected = query_live_proofs(inputs, build_packages & definitions.keys(), loads)
     base_packages = build_packages & old_definitions.keys()
     if (old_inputs or base_packages or old_loads) and affected != DAEMON_LIVE_PROOFS:
@@ -416,13 +569,8 @@ def affected_live_proofs(base, head, old_definitions, definitions, build_package
             if git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
                 sys.exit('GITHUB_WORKSPACE does not match the comparison base')
             affected |= query_live_proofs(old_inputs, base_packages, old_loads, cwd=workspace)
-        elif old_inputs or old_loads or ambiguous or base_packages - definitions.keys():
+        elif old_inputs or old_loads or base_packages - definitions.keys():
             affected = DAEMON_LIVE_PROOFS.copy()
-    if affected:
-        eligible = package_proofs if package_proofs is not None else query_labels({'scripts'}, 'larger')
-        affected &= eligible
-    if ambiguous and package_proofs is not None:
-        affected |= package_proofs
     return affected
 
 
@@ -489,9 +637,10 @@ def gazelle_changed(base, head):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_packages,
-     notes_changed, script_tests) = changed_inputs(base, head)
+     notes_changed, old_paths, script_tests) = changed_inputs(base, head)
+    build_changed = bool(build_packages)
     related, previous = set(), set()
-    gazelle = mode == 'required' and (build_packages or gazelle_changed(base, head))
+    gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     extra_tests = {GAZELLE_TEST} if gazelle else set()
     if mode == 'required':
         if notes_changed:
@@ -502,10 +651,6 @@ def select(base, head, mode='required'):
     if workspace_changed(base, head):
         extra_tests.update(('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS)
     labels = query_labels(packages, mode, related=related, extra_tests=extra_tests)
-    if mode == 'larger':
-        proofs = labels & DAEMON_LIVE_PROOFS
-        package_proofs = proofs if 'scripts' in packages else None
-        labels = (labels - proofs) | affected_live_proofs(base, head, old_tree, new_tree, build_packages, package_proofs)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
@@ -520,6 +665,12 @@ def select(base, head, mode='required'):
         if entries:
             print('Changed changelog entries', file=sys.stderr)
             labels.add(CHANGELOG_TEST)
+    if mode == 'larger':
+        proofs = labels & DAEMON_LIVE_PROOFS
+        package_proofs = proofs if 'scripts' in packages else None
+        labels = (labels - proofs) | affected_live_proofs(
+            base, head, old_tree, new_tree, build_packages, package_proofs, old_paths, paths,
+        )
     print(f'{mode.capitalize()}: {len(labels)} targets', file=sys.stderr)
     for label in sorted(labels):
         print(label)

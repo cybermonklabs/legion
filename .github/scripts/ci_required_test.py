@@ -243,8 +243,11 @@ exit "${STATUS:-0}"
     def git(self, *args):
         return subprocess.check_output(['git', *args], env=self.env, cwd=self.root, text=True).strip()
 
-    def commit(self):
-        self.git('add', '-A')
+    def commit(self, *paths):
+        if paths:
+            self.git('add', '--', *paths)
+        else:
+            self.git('add', '-A')
         self.git('commit', '-qm', 'fixture')
         return self.git('rev-parse', 'HEAD')
 
@@ -1484,6 +1487,139 @@ sh_test rule //scripts:stage1_skeleton_test
         result = self.select(self.git('rev-parse', 'HEAD'), rows, mode=('larger',))
         self.assertEqual(['//scripts:child_adoption_test', '//scripts:stage1_skeleton_test'],
                          result.stdout.splitlines())
+
+    def test_larger_follows_the_root_bazel_version_pin(self):
+        composed = '//scripts:composed_workflows_test'
+        self.write('.bazelversion', '8.9.0\n')
+        self.base = self.commit()
+        self.write('.bazelversion', '8.9.1\n')
+        self.write('.git/proof-results', composed + '\n')
+        self.results('source file //scripts:BUILD\nsh_test rule //scripts:child_adoption_test\n'
+                     f'sh_test rule {composed}\n', path='.git/proof-targets')
+        result = self.select(self.commit(), 'source file //:BUILD.bazel\n', mode=('larger',))
+        self.assertEqual(['//scripts:child_adoption_test', composed], result.stdout.splitlines())
+
+    def test_larger_keeps_eligible_proofs_for_root_configuration(self):
+        child = '//scripts:child_adoption_test'
+        composed = '//scripts:composed_workflows_test'
+        proofs = f'source file //scripts:BUILD\nsh_test rule {child}\nsh_test rule {composed}\n'
+        for path in ('.bazelrc', 'WORKSPACE'):
+            self.write(path, '# Initial workspace configuration.\n')
+        self.base = self.commit('.bazelrc', 'WORKSPACE')
+        for path in ('.bazelrc', 'WORKSPACE'):
+            with self.subTest(path=path):
+                self.git('reset', '--hard', self.base)
+                self.write(path, '# Change workspace configuration.\n')
+                head = self.commit(path)
+                self.results(proofs, path='.git/proof-targets')
+                result = self.select(head, 'source file //:BUILD.bazel\n', mode=('larger',))
+                self.assertEqual([child, composed], result.stdout.splitlines())
+                self.results(proofs, tags={child: ['manual']}, path='.git/proof-targets')
+                result = self.select(head, 'source file //:BUILD.bazel\n', mode=('larger',))
+                self.assertEqual([composed], result.stdout.splitlines())
+
+    def test_larger_keeps_both_proofs_for_a_transitively_included_module(self):
+        self.write('MODULE.bazel', 'include("//pkg:direct.MODULE.bazel")\n')
+        self.write('pkg/direct.MODULE.bazel', 'include(\n    "//pkg/nested:leaf.MODULE.bazel",\n)\n')
+        path = 'pkg/nested/leaf.MODULE.bazel'
+        self.write(path, 'bazel_dep(name = "platforms", version = "1.0.0")\n')
+        self.base = self.commit()
+        self.write(path, 'bazel_dep(name = "platforms", version = "1.1.0")\n')
+        self.assert_larger_keeps_both_proofs(self.commit(path), 'source file //pkg/nested:BUILD')
+
+    def test_larger_keeps_both_proofs_for_root_bazel_files(self):
+        for path in ('MODULE.bazel', 'REPO.bazel', 'WORKSPACE.bazel'):
+            with self.subTest(path=path):
+                self.git('reset', '--hard', self.base)
+                self.write(path, '# Global Bazel configuration.\n')
+                self.assert_larger_keeps_both_proofs(self.commit(path), 'source file //:BUILD.bazel')
+
+    def test_larger_keeps_both_proofs_for_the_rc_read_by_bazel_setup(self):
+        setup = '.github/actions/setup-bazel'
+        base = self.base
+        calls = {
+            'sandbox.bazelrc': 'bash "$GITHUB_ACTION_PATH/sandbox-rc.sh" >> "$HOME/.bazelrc"\n',
+            'renamed.bazelrc': 'options=$(bash -e "$GITHUB_ACTION_PATH/sandbox-rc.sh")\n'
+                               '        printf \'%s\\n\' "$options" >> "$HOME/.bazelrc"\n',
+        }
+        for name, call in calls.items():
+            with self.subTest(name=name):
+                self.git('reset', '--hard', base)
+                self.write(f'{setup}/action.yml',
+                           f'runs:\n  steps:\n    - run: |\n        {call}')
+                self.write(f'{setup}/sandbox-rc.sh', f'file=${{1:-"$script_dir/{name}"}}\n')
+                path = f'{setup}/{name}'
+                self.write(path, 'build --spawn_strategy=linux-sandbox\n')
+                self.base = self.commit(f'{setup}/action.yml', f'{setup}/sandbox-rc.sh', path)
+                self.write(path, 'build --spawn_strategy=sandboxed\n')
+                try:
+                    self.assert_larger_keeps_both_proofs(self.commit(path), 'source file //:BUILD.bazel')
+                finally:
+                    self.base = base
+
+    def test_larger_keeps_both_proofs_for_bazelrc_flags_and_transitive_imports(self):
+        cases = {
+            'leaf.bazelrc': 'bazel "--bazelrc=$GITHUB_WORKSPACE/pkg/outer.bazelrc" test //...\n',
+            'leaf.rc': 'cache=(--bazelrc=$GITHUB_WORKSPACE/pkg/outer.bazelrc)\n'
+                       '          bazel "${cache[@]}" test //...\n',
+        }
+        base = self.base
+        for name, invocation in cases.items():
+            with self.subTest(name=name):
+                self.git('reset', '--hard', base)
+                self.write('.github/workflows/ci-full.yaml', f'steps:\n  - run: |\n          {invocation}')
+                self.write('pkg/outer.bazelrc', 'import %workspace%/pkg/middle.bazelrc\n')
+                path = f'pkg/nested/{name}'
+                self.write('pkg/middle.bazelrc', f'try-import "%workspace%/{path}"\n')
+                self.write(path, 'build --spawn_strategy=linux-sandbox\n')
+                self.base = self.commit('.github/workflows/ci-full.yaml', 'pkg/outer.bazelrc',
+                                        'pkg/middle.bazelrc', path)
+                self.write(path, 'build --spawn_strategy=sandboxed\n')
+                self.assert_larger_keeps_both_proofs(self.commit(path), 'source file //pkg/nested:BUILD')
+
+    def assert_larger_keeps_both_proofs(self, head, rows):
+        proofs = ['//scripts:child_adoption_test', '//scripts:composed_workflows_test']
+        self.results('source file //scripts:BUILD\n' + '\n'.join(f'sh_test rule {label}' for label in proofs),
+                     path='.git/proof-targets')
+        result = self.select(head, rows, mode=('larger',))
+        self.assertEqual(proofs, result.stdout.splitlines())
+
+    def test_larger_uses_the_graph_for_unreferenced_non_build_files(self):
+        skeleton = '//scripts:stage1_skeleton_test'
+        rows = ('source file //scripts:BUILD\nsh_test rule //scripts:child_adoption_test\n'
+                f'sh_test rule //scripts:composed_workflows_test\nsh_test rule {skeleton}\n')
+        for name in ('notes.bazel', 'local.bazelrc', '.bazelrc', '.bazelversion', 'WORKSPACE'):
+            with self.subTest(name=name):
+                self.git('reset', '--hard', self.base)
+                path = f'scripts/approval-eval/{name}'
+                self.write(path, '# An unrelated file.\n')
+                result = self.select(self.commit(path), rows, mode=('larger',))
+                self.assertEqual([skeleton], result.stdout.splitlines())
+                label = re.escape(f'//scripts:approval-eval/{name}')
+                self.assertIn(label, (self.root / 'proof-query').read_text())
+
+    def test_larger_follows_declared_bazel_and_starlark_file_data(self):
+        child = '//scripts:child_adoption_test'
+        self.results(f'source file //scripts:BUILD\nsh_test rule {child}\n', path='.git/proof-targets')
+        self.write('.git/proof-results', child + '\n')
+        for name in ('proof_data.bazel', 'proof_data.bzl'):
+            with self.subTest(name=name):
+                self.git('reset', '--hard', self.base)
+                path = f'pkg/{name}'
+                self.write(path, '# Data read by the proof.\n')
+                result = self.select(self.commit(path), 'source file //pkg:BUILD.bazel\n', mode=('larger',))
+                self.assertEqual([child], result.stdout.splitlines())
+                label = re.escape(f'//pkg:{name}')
+                self.assertIn(label, (self.root / 'proof-query').read_text())
+
+    def test_larger_keeps_eligible_proofs_for_a_path_the_query_cannot_encode(self):
+        child = '//scripts:child_adoption_test'
+        composed = '//scripts:composed_workflows_test'
+        self.results(f'source file //scripts:BUILD\nsh_test rule {child}\nsh_test rule {composed}\n',
+                     path='.git/proof-targets')
+        self.write('pkg/unquoted"path')
+        result = self.select(self.commit(), 'source file //pkg:BUILD.bazel\n', mode=('larger',))
+        self.assertEqual([child, composed], result.stdout.splitlines())
 
     def test_larger_selects_a_daemon_proof_from_its_go_input(self):
         driver = 'packages/daemon/sub/child_adoption_live_test.go'
