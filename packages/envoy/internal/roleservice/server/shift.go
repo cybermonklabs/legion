@@ -107,8 +107,8 @@ func (s *Shifts) Run(ctx context.Context) {
 		next, err := s.open(ctx, on)
 		if err != nil {
 			s.report(ctx, err)
-			wait(ctx, shiftRetry)
-			continue
+			<-on.calls.StatusChanged(nats.CLOSED)
+			return
 		}
 		relieve(shiftRest)
 		on = next
