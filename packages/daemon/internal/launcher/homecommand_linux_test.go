@@ -37,13 +37,13 @@ const (
 func init() {
 	mainHelpers[roleShimEnv] = roleShimWithoutMounts
 	mainHelpers[restEnv] = endsTheRestBesideTwoDeadChildren
-	mainHelpers[groupEnv] = endsItsChildWhenAsked
+	mainHelpers[groupEnv] = endsItsChildrenWhenAsked
 }
 
-func endsItsChildWhenAsked() {
-	child := exec.Command("/bin/sleep", "600")
+func endsItsChildrenWhenAsked() {
+	child, companion := exec.Command("/bin/sleep", "600"), exec.Command("/bin/sleep", "600")
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := child.Start(); err != nil {
+	if err := errors.Join(child.Start(), companion.Start()); err != nil {
 		fmt.Println(err)
 		return
 	}
@@ -65,6 +65,29 @@ func endsTheRestBesideTwoDeadChildren() {
 	fmt.Printf("%v; the orphan: %v; the program: %v", err, taken, kept)
 }
 
+func holdsStarts(rig string) (release func()) {
+	var once sync.Once
+	held := make(chan struct{})
+	go func() {
+		for _, err := os.Stat(filepath.Join(rig, "holds-starts")); err != nil; _, err = os.Stat(filepath.Join(rig, "holds-starts")) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		syscall.ForkLock.RLock()
+		close(held)
+		_ = os.WriteFile(filepath.Join(rig, "held"), []byte("held\n"), 0o600)
+		time.Sleep(time.Second)
+		once.Do(syscall.ForkLock.RUnlock)
+	}()
+	return func() {
+		select {
+		case <-held:
+			once.Do(syscall.ForkLock.RUnlock)
+			time.Sleep(200 * time.Millisecond)
+		default:
+		}
+	}
+}
+
 func roleShimWithoutMounts() {
 	var cfg RoleInitConfig
 	err := errors.Join(json.Unmarshal([]byte(os.Getenv(roleShimEnv)), &cfg), adoptOrphans())
@@ -75,7 +98,9 @@ func roleShimWithoutMounts() {
 		signal.Notify(exits, syscall.SIGCHLD)
 		stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 		defer cancel()
+		release := holdsStarts(os.Getenv("RIG"))
 		err = runRoleShim(stop, cfg, exits)
+		release()
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "role-init:", err)
@@ -120,6 +145,13 @@ while [ ! -e "$RIG/agent-ends" ]; do
 	fi
 	sleep 0.05
 done`
+
+const roleOfManyProcesses = `
+hands() { echo x >>"$RIG/role-hands" || return; hands & }
+( hands ) </dev/null >/dev/null 2>&1
+setsid bash -c 'tick role-session' "$TAG-agent" &
+( setsid bash -c 'trap "" TERM HUP INT QUIT; ( tick role-deaf & ) & exit' "$TAG-agent" & )
+while [ ! -e "$RIG/agent-ends" ]; do sleep 0.02; done`
 
 const homeCommandOfManyProcesses = homeTick + `
 tick plain &
@@ -325,12 +357,16 @@ var filesOfManyProcesses = []string{"plain", "session", "twice", "deaf", "passes
 
 func (r *homeRig) nothingLeft(files ...string) {
 	r.Helper()
-	left := r.processesOf("command")
 	if slices.Contains(files, "nested") {
-		left = append(left, r.processesOf("nested")...)
+		r.nothingLeftOf("nested")
 	}
-	if len(left) > 0 {
-		r.Errorf("the processes %v of the command still run", left)
+	r.nothingLeftOf("command", files...)
+}
+
+func (r *homeRig) nothingLeftOf(who string, files ...string) {
+	r.Helper()
+	if left := r.processesOf(who); len(left) > 0 {
+		r.Errorf("the processes %v of the %s still run", left, who)
 	}
 	sizes := func() (all []int64) {
 		for _, name := range files {
@@ -341,7 +377,7 @@ func (r *homeRig) nothingLeft(files ...string) {
 	before := sizes()
 	time.Sleep(200 * time.Millisecond)
 	if after := sizes(); !slices.Equal(before, after) {
-		r.Errorf("the files of the command grew from %v to %v after its end", before, after)
+		r.Errorf("the files %v of the %s grew from %v to %v after its end", files, who, before, after)
 	}
 }
 
@@ -385,7 +421,7 @@ echo command >"$ROLE_HOME/from-command"
 ( exec >"$RIG/command-facts"; facts )
 if readlink /proc/$PPID/fd/3 >/dev/null; then echo open; else echo hidden; fi
 until [ -e "$RIG/looked" ]; do sleep 0.02; done`)
-		r.grow("agent-read")
+		testwait.Eventually(t, "the agent to read what the command wrote", func() bool { return r.size("agent-read") > 0 })
 		testwait.Eventually(t, "the command to look at itself", func() bool { return strings.Count(run.heard.String(), "\n") == 2 })
 		parent := r.parentOfTheCommand()
 		if line, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(parent), "fd/3")); err != nil || !strings.HasPrefix(line, "socket:") {
@@ -526,6 +562,13 @@ func TestACommandWhoseParentIsGoneAtItsLimitHasNoKnownEnd(t *testing.T) {
 		role := r.process.cmd.Process
 		err := role.Signal(syscall.SIGSTOP)
 		err = errors.Join(err, syscall.Kill(r.parentOfTheCommand(), syscall.SIGKILL))
+		time.Sleep(100 * time.Millisecond)
+		select {
+		case early := <-run.ended:
+			t.Errorf("the command was answered with %v before role-init had ended the rest", early)
+			run.ended <- early
+		default:
+		}
 		run.cancel()
 		time.Sleep(100 * time.Millisecond)
 		if err := errors.Join(err, role.Signal(syscall.SIGCONT)); err != nil {
@@ -552,7 +595,7 @@ func TestALookForTheRestTakesEachDeadChildButTheProgram(t *testing.T) {
 	}
 }
 
-func TestAProcessGroupOfACommandEndsInOneStep(t *testing.T) {
+func TestAKillTakesAProcessGroupInOneStepButNotItsOwn(t *testing.T) {
 	t.Parallel()
 	self, err := os.Executable()
 	if err != nil {
@@ -560,6 +603,7 @@ func TestAProcessGroupOfACommandEndsInOneStep(t *testing.T) {
 	}
 	helper := exec.Command(self)
 	helper.Env = append(os.Environ(), groupEnv+"=1")
+	helper.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	asks, err := helper.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -584,7 +628,7 @@ func TestAProcessGroupOfACommandEndsInOneStep(t *testing.T) {
 		t.Errorf("the process of the group that the look did not list ended with %v, want signal: killed", err)
 	}
 	if rest, err := io.ReadAll(said); err != nil || strings.TrimSpace(string(rest)) != "<nil>" {
-		t.Errorf("the look for the child said %q (%v), want <nil>", rest, err)
+		t.Errorf("the look for the children said %q (%v), want <nil>", rest, err)
 	}
 	if err := helper.Wait(); err != nil {
 		t.Error(err)
@@ -593,32 +637,37 @@ func TestAProcessGroupOfACommandEndsInOneStep(t *testing.T) {
 
 func TestNothingOfACommandStartsBehindTheEndOfTheRole(t *testing.T) {
 	t.Parallel()
-	for n := range 40 {
-		r := newHomeRig(t, processesForm, `while [ ! -e "$RIG/agent-ends" ]; do echo x >>"$RIG/agent"; sleep 0.01; done`)
-		r.grow("agent")
-		line, theirs, err := rolePair()
-		if err != nil {
-			t.Fatal(err)
-		}
-		read, write, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := json.NewEncoder(line).Encode(homeCommand{Argv: []string{"/bin/sleep", "600"}, Env: r.environment(), Directory: "/"}); err != nil {
-			t.Fatal(err)
-		}
-		r.touch("agent-ends")
-		time.Sleep(time.Duration(n) * 500 * time.Microsecond)
-		roleInitTakes(r.m.child.status, unix.UnixRights(int(theirs.Fd()), int(write.Fd()), int(write.Fd())))
-		_, _ = theirs.Close(), write.Close()
-		r.untilTheRoleEnded()
-		if err := read.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := read.Read(make([]byte, 1)); err != io.EOF {
-			t.Errorf("the output of a command that was asked for %d half milliseconds after the end of the agent is still open after the end of role-init: %v", n, err)
-		}
-		_, _ = line.Close(), read.Close()
+	r := newHomeRig(t, processesForm, homeAgent)
+	r.grow("agent")
+	line, theirs, err := rolePair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(line).Encode(homeCommand{Argv: []string{"/bin/sleep", "600"}, Env: r.environment(), Directory: "/"}); err != nil {
+		t.Fatal(err)
+	}
+	r.touch("holds-starts")
+	testwait.Eventually(t, "role-init to hold its starts", func() bool { return r.size("held") > 0 })
+	if !roleInitTakes(r.m.child.status, unix.UnixRights(int(theirs.Fd()), int(write.Fd()), int(write.Fd()))) {
+		t.Fatal("role-init refused a command while its program ran")
+	}
+	r.touch("agent-ends")
+	if err := errors.Join(theirs.Close(), write.Close()); err != nil {
+		t.Fatal(err)
+	}
+	r.untilTheRoleEnded()
+	if err := read.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read.Read(make([]byte, 1)); err != io.EOF {
+		t.Errorf("the output of the command is still open after the end of role-init: %v", err)
+	}
+	if err := errors.Join(line.Close(), read.Close()); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -647,6 +696,51 @@ func TestACommandOfAClientEndsWithTheAgent(t *testing.T) {
 		}
 		r.untilTheRoleEnded()
 		r.nothingLeft(filesOfManyProcesses...)
+	})
+}
+
+func TestARoleOfAMicroVMEndsWithAllItsProcesses(t *testing.T) {
+	t.Parallel()
+	groupOf := func(pid int) int {
+		_, _, group, _, _, _ := readStat("/proc", pid)
+		return group
+	}
+	inEachForm(t, []string{microVMForm, processesForm}, func(t *testing.T, form string) {
+		for name, end := range map[string]func(r *homeRig) error{
+			"by itself": func(r *homeRig) error {
+				r.touch("agent-ends")
+				return nil
+			},
+			"as the launcher stops it": func(r *homeRig) error { return r.process.cmd.Process.Signal(syscall.SIGTERM) },
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				r := newHomeRig(t, form, roleOfManyProcesses)
+				files := []string{"role-hands", "role-session", "role-deaf"}
+				r.grow(files...)
+				own, with, apart := groupOf(r.process.cmd.Process.Pid), 0, 0
+				for _, pid := range r.processesOf("agent") {
+					switch groupOf(pid) {
+					case 0:
+					case own:
+						with++
+					default:
+						apart++
+					}
+				}
+				if own == 0 || with == 0 || apart == 0 {
+					t.Fatalf("role-init is in the group %d with %d processes of the role, and %d are in others; want some of each", own, with, apart)
+				}
+				if err := end(r); err != nil {
+					t.Fatal(err)
+				}
+				r.untilTheRoleEnded()
+				if state := r.process.cmd.ProcessState; !state.Exited() {
+					t.Errorf("role-init ended with %v, want an exit of its own", state)
+				}
+				r.nothingLeftOf("agent", files...)
+			})
+		}
 	})
 }
 
