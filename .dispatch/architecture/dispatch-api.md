@@ -9,6 +9,8 @@ depends_on:
   dispatch-agents: build
   dispatch-architecture: build
   dispatch-asks: build
+  dispatch-asks-routes: build
+  dispatch-asks-rows: build
   dispatch-auth: build
   dispatch-checks: build
   dispatch-delivery: build
@@ -22,6 +24,8 @@ depends_on:
   dispatch-going: build
   dispatch-graph: build
   dispatch-identity: build
+  dispatch-inbox: build
+  dispatch-invocations: build
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build
@@ -39,13 +43,15 @@ depends_on:
   dispatch-store: build
   dispatch-telemetry: build
   dispatch-text: build
+  dispatch-upkeep: build
   dispatch-usecases: build
   dispatch-versions: build
   dispatch-web: runtime
+  envoy: build
   envoy-ci-evidence: build
   envoy-client: runtime
   envoy-listener: build
   pi-envoy: runtime
   pi-shared: runtime
-paths: [packages/envoy/internal/dispatch/api, packages/envoy/internal/dispatch/draftstream, packages/envoy/internal/dispatch/inbox, packages/envoy/internal/dispatch/issuetree, packages/envoy/internal/dispatch/openapifiles, packages/envoy/internal/dispatch/reviewer, packages/envoy/internal/dispatch/prioritystore/prioritytest, packages/envoy/cmd/dispatch/settings_writing.go, packages/envoy/cmd/dispatch/settings_writing_test.go]
+paths: [packages/envoy/internal/dispatch/api, packages/envoy/internal/dispatch/api/core, packages/envoy/internal/dispatch/api/allroutes, packages/envoy/internal/dispatch/draftstream, packages/envoy/internal/dispatch/inbox, packages/envoy/internal/dispatch/issuetree, packages/envoy/internal/dispatch/openapifiles, packages/envoy/internal/dispatch/reviewer, packages/envoy/internal/dispatch/prioritystore/prioritytest, packages/envoy/cmd/dispatch/settings_writing.go, packages/envoy/cmd/dispatch/settings_writing_test.go, packages/envoy/cmd/dispatch/boot_config_api.go]
 ---

@@ -134,6 +134,33 @@ func TestAListenerSendLimitIsCheckedAfterAnIdentityRefusal(t *testing.T) {
 	}
 }
 
+func TestAListenerSendLimitIsCheckedBeforeTheSmallCopy(t *testing.T) {
+	t.Parallel()
+	for _, call := range limitedClientCalls() {
+		t.Run(call.name, func(t *testing.T) {
+			start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
+			fake := clocktest.New(start)
+			limit := start.Add(time.Second)
+			calls := 0
+			transport := sendLimitTransport(func(*http.Request) (*http.Response, error) {
+				calls++
+				fake.Set(limit)
+				answer := httptest.NewRecorder()
+				answer.WriteHeader(http.StatusRequestEntityTooLarge)
+				_, _ = answer.WriteString(`{"error":"the message is too large"}`)
+				return answer.Result(), nil
+			})
+			client := New("http://listener.invalid", WithClock(fake), WithHTTPClient(&http.Client{Transport: transport}))
+			client.identity = sendLimitIdentity{}
+			_, err := call.call(t.Context(), client, func() bool { return !fake.Now().Before(limit) })
+			if calls != 1 {
+				t.Errorf("HTTP requests = %d, want only the whole copy, which the listener refused", calls)
+			}
+			requireUnsentLimitError(t, err)
+		})
+	}
+}
+
 func TestAListenerSendLimitIsCheckedAfterRetryAfter(t *testing.T) {
 	t.Parallel()
 	for _, call := range limitedClientCalls() {

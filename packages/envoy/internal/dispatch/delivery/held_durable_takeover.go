@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7349
 package delivery
 
 import (
@@ -51,9 +49,9 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 			return
 		}
 		plan = createStart(d.recorded.start, ends)
-		if d.recorded.start == 0 && d.createdAtTip != nil {
-			if err := d.createdAtTip(ctx); err != nil {
-				d.tuning.log.Error("dispatch delivery: record that the durable is created at the stream's next message", "name", name, "error", err)
+		if d.createdPast != nil && (d.recorded.start == 0 || d.recorded.start < ends.first) {
+			if err := d.createdPast(ctx, d.recorded.start); err != nil {
+				d.tuning.log.Error("dispatch delivery: record that the durable has no saved start or its saved start precedes retained history", "name", name, "error", err)
 				return
 			}
 		}
@@ -68,6 +66,12 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 		if !read {
 			return
 		}
+		if d.createdPast != nil && d.recorded.start != 0 && d.recorded.start < ends.first {
+			if err := d.createdPast(ctx, d.recorded.start); err != nil {
+				d.tuning.log.Error("dispatch delivery: record that the durable's saved start precedes retained history", "name", name, "error", err)
+				return
+			}
+		}
 		plan = takeOverStart(info, ends)
 		if plan.keep && !info.PushBound {
 			if kept, ok := keptConfig(info, wanted); ok {
@@ -80,11 +84,11 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 			return
 		}
 		pending := intakeHoldToken{subject: d.recorded.subject, start: create.OptStartSeq}
+		d.recorded = pending
 		if err := d.hold.SetToken(ctx, pending.String()); err != nil {
 			d.tuning.log.Error("dispatch delivery: record the take-over's start before deleting NATS consumer", "name", name, "start_seq", create.OptStartSeq, "error", err)
 			return
 		}
-		d.recorded = pending
 		deleteFirst = true
 	}
 	d.finishTakeOver(create, deleteFirst, plan.pastEnd)
@@ -197,7 +201,8 @@ func (d *heldDurable) handlingContext(call context.Context) (context.Context, co
 }
 
 func (d *heldDurable) recordBound(finish context.Context, config natsgo.ConsumerConfig, resumeAt uint64, attributes ...any) {
-	bound := intakeHoldToken{subject: config.DeliverSubject}
+	bound := intakeHoldToken{subject: config.DeliverSubject, start: resumeAt}
+	d.recorded.start = resumeAt
 	if d.retryHeld(finish, "record the intake's deliver subject", func(call context.Context) error {
 		return d.hold.SetToken(call, bound.String())
 	}) != nil {

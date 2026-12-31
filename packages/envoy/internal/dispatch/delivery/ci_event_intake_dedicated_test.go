@@ -37,7 +37,12 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 	makeDedicatedTestConsumer(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsSubjects)
 
 	ctx, cancel := context.WithCancel(t.Context())
-	stop, err := StartDedicatedCIIntake(ctx, func(name string) (*envoybustest.Client, error) {
+	short := func() *ciIntakeTuning {
+		tuning := newCIIntakeTuning()
+		tuning.fetchWait, tuning.bindEvery = r.tuning.fetchWait, r.tuning.bindEvery
+		return tuning
+	}
+	stop, err := startDedicatedCIIntake(ctx, short, func(name string) (*envoybustest.Client, error) {
 		return envoybustest.Connect([]string{server.URL()}, envoybustest.WithName(name), envoybustest.WithEnvironment(testnats.SeedOnly(seed)))
 	}, r.pool, storetest.RawLeases(t, r.pool), r.metrics, CIWindow{})
 	if err != nil {

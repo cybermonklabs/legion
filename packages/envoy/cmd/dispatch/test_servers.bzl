@@ -31,6 +31,9 @@ LINE_SERVERS = {
         "main.serveFailureBuild": "on",
         "main.holdStopBuild": "on",
     }),
+    "dispatch_test_serve_failure": ("envoy-dispatch-serve-failure", {
+        "main.serveFailureBuild": "on",
+    }),
     "dispatch_test_sooner_kill_lines": ("envoy-dispatch-sooner-kill-lines", {
         "main.eventMarkIntervalBuild": "100ms",
         "main.holdLinesBuild": "on",
@@ -61,7 +64,7 @@ def dispatch_test_servers():
             "//packages/daemon/internal/intake:__pkg__",
             "//packages/daemon/internal/testbuild:__pkg__",
             "//packages/envoy:__pkg__",
-            "//packages/envoy/internal/dispatch/api:__pkg__",
+            "//packages/envoy/internal/dispatch/api:__subpackages__",
             "//packages/pi-legion:__pkg__",
             "//scripts:__pkg__",
         ],

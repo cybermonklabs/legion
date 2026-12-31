@@ -1025,6 +1025,37 @@ func transferWithRetries(ctx context.Context, run Runner, request FetchRequest, 
 	}
 }
 
+type transientRetries struct {
+	verb     string
+	clock    Clock
+	log      func(string)
+	deadline time.Time
+}
+
+func (r transientRetries) run(ctx context.Context, attempt func() (Result, error)) error {
+	for n := 1; ; n++ {
+		result, failed := attempt()
+		if failed == nil || !transientCloneFailure(result) {
+			return failed
+		}
+		if n > len(fetchBackoff) {
+			return fmt.Errorf("%w\n%s attempt %d failed, and a %s is retried at most %d times", failed, r.verb, n, r.verb, len(fetchBackoff))
+		}
+		wait := fetchBackoff[n-1]
+		if !r.clock.Now().Add(wait).Before(r.deadline) {
+			return fmt.Errorf("%w\n%s attempt %d failed, and a retry in %s would start past its deadline, %s", failed, r.verb, n, wait, r.deadline.Format(time.RFC3339))
+		}
+		r.log(fmt.Sprintf("%s attempt %d failed; retrying in %s: %s", r.verb, n, wait,
+			strings.ReplaceAll(strings.TrimSpace(result.Stderr), "\n", " | ")))
+		if err := r.clock.Sleep(ctx, wait); err != nil {
+			return fmt.Errorf("%w\nthe wait before %s attempt %d ended: %w", failed, r.verb, n+1, err)
+		}
+		if !r.clock.Now().Before(r.deadline) {
+			return fmt.Errorf("%w\n%s attempt %d failed, and its retry after the %s wait would start past its deadline, %s", failed, r.verb, n, wait, r.deadline.Format(time.RFC3339))
+		}
+	}
+}
+
 type fetchCredential struct {
 	remote remote
 	env    []string
@@ -1094,6 +1125,7 @@ var streamCuts = []string{
 	"early EOF",
 	"unexpected disconnect while reading sideband packet",
 	"the remote end hung up unexpectedly",
+	"protocol error: bad pack header",
 }
 
 func transientCloneFailure(result Result) bool {

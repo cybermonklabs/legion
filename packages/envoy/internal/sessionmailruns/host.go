@@ -116,7 +116,7 @@ type hostRecord struct {
 	follows   []string
 	notKnown  bool
 	handled   map[string]bool
-	gaps      []native.SessionMailGap
+	gaps      []native.SessionMailPageGap
 	changes   int
 	failUntil time.Time
 	asked     map[string]int
@@ -291,7 +291,7 @@ func (w *world) give(o *Outside, item Item, number int, answer func(Answer) int)
 	id := ""
 	switch {
 	case item.Gap != nil:
-		c.gap, c.order.gap, c.name = item.Gap, true, gapName(item.Gap.SessionMailGap)
+		c.gap, c.order.gap, c.name = item.Gap, true, gapName(item.Gap.GapID)
 	case item.Unreadable != nil:
 		c.unread, id = item.Unreadable, item.Unreadable.MessageID
 	case item.Mail != nil:
@@ -344,9 +344,7 @@ func (w *world) give(o *Outside, item Item, number int, answer func(Answer) int)
 	return true, stops
 }
 
-func gapName(g native.SessionMailGap) string {
-	return fmt.Sprintf("gap %s %s %d %d", g.Kind, g.MailboxID, g.LastLost, g.Since)
-}
+func gapName(id string) string { return "gap " + id }
 
 func (w *world) decide(o *Outside, c *hostCall) {
 	status := w.status(o)
@@ -401,7 +399,7 @@ func (w *world) decide(o *Outside, c *hostCall) {
 	}
 	switch {
 	case c.gap != nil:
-		h.gaps = append(h.gaps, c.gap.SessionMailGap)
+		h.gaps = append(h.gaps, c.gap.SessionMailPageGap)
 	case c.unread == nil && a == Handled:
 		h.handled[c.message.id] = true
 	}

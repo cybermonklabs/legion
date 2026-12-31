@@ -3,8 +3,7 @@ name: Front-door Tailscale Image
 # Builds the image of the Dispatch front door's tailscale container
 # (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, whose header says what
 # it changes and why) and, on main, pushes it to its own package, labels it with the commit it was
-# built from and attests it. A deployment pins that digest as envoy-infra's tailscaleImage
-# (packages/envoy/infra/README.md, "The front door"); a deployment's pin check can then hold the
+# built from and attests it. A deployment pins that digest as envoy-infra's tailscaleImage; a deployment's pin check can then hold the
 # pin to a build of a main commit by this workflow. The Dockerfile's build runs the Serve proxy
 # regression against the tailscaled it builds, so a push is an image whose proxy passed it.
 #

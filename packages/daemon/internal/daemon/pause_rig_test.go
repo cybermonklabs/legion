@@ -44,9 +44,10 @@ const (
 )
 
 const (
-	pausePausedLine   = "pause: the project is paused"
-	pauseStoppedLine  = "outbox pause stop ended its stop row"
-	pauseReleasedLine = pause.HeldRowReleasedMessage
+	pausePausedLine     = "pause: the project is paused"
+	pauseStoppedLine    = "outbox pause stop ended its stop row"
+	pauseOwedLaunchLine = "supervise: the pause owes this claim its launch at the pause's end; the record committed with the claim's end"
+	pauseReleasedLine   = pause.HeldRowReleasedMessage
 )
 
 const pauseRigReason = "the model provider is refusing every request"
@@ -578,6 +579,8 @@ func (r *pauseDaemonRig) seed(root record.Issue, claims ...supervise.Claim) {
 		}
 	}
 	r.rt.holdPod(root.Key)
+	pod, _ := r.rt.IssuePod(root.Key)
+	r.rt.ScriptIssuePod(root.Key, pod)
 }
 
 func (r *pauseDaemonRig) boot() {
@@ -906,28 +909,9 @@ func (r *pauseDaemonRig) deliver(token claim.Token, task string) {
 	}
 }
 
-// state reads the daemon's state. The API answers 503 "state changed while reading" when a write lands
-// between the reads its answer joins; that read is taken again, as blockers_scratch_dispatch_test.go does.
 func (r *pauseDaemonRig) state() api.State {
 	r.t.Helper()
-	var body []byte
-	for deadline := time.Now().Add(30 * time.Second); ; {
-		var status int
-		status, body = r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
-		if status == http.StatusOK {
-			break
-		}
-		if status != http.StatusServiceUnavailable || strings.TrimSpace(string(body)) != `{"error":"state changed while reading"}` ||
-			time.Now().After(deadline) {
-			r.t.Fatalf("GET the state = %d; body %s", status, body)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	var state api.State
-	if err := json.Unmarshal(body, &state); err != nil {
-		r.t.Fatalf("decode the state %s: %v", body, err)
-	}
-	return state
+	return r.d.state()
 }
 
 func (r *pauseDaemonRig) count(sql string, args ...any) int {

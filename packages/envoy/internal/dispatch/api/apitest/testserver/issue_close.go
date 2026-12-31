@@ -1,0 +1,255 @@
+//go:build testhooks
+
+package testserver
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type CloseRig struct {
+	*RouteTour
+	Project string
+	Issue   string
+	Daemon  TourCaller
+}
+
+func NewCloseRig(t *testing.T, project string) CloseRig {
+	t.Helper()
+	broker := ciphertokentest.NewStubBroker(t)
+	options := ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+		if base == "main" && head == apitest.MergeCommit {
+			return http.StatusOK, "behind"
+		}
+		return http.StatusOK, "diverged"
+	})
+	options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
+	handler, database, _, served := NewRegisteredTestServer(t, options)
+	tour := &RouteTour{Handler: handler, Database: database, Served: served, BrokerTokens: broker}
+	issue := IssueInRepository(t, handler, project, apitest.CloseRepo, "A verified close")
+	apitest.SeedExec(t, database, "the default branch of "+apitest.CloseRepo,
+		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, apitest.CloseRepo)
+	caller := NewBrokerCaller(t)
+	token := "a-close-daemon-token-" + project
+	tour.BrokerSays(token, LiveDaemonTokenOf(caller.Jkt, project))
+	return CloseRig{RouteTour: tour, Project: project, Issue: issue.Key, Daemon: TourCaller{Token: token, Broker: caller}}
+}
+
+func (rig CloseRig) Close(t *testing.T, caller TourCaller, request string, revision int) *httptest.ResponseRecorder {
+	t.Helper()
+	return rig.CloseWith(t, caller, map[string]any{"request_id": request, "expected_revision": revision})
+}
+
+func (rig CloseRig) CloseWith(t *testing.T, caller TourCaller, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
+	return rig.Serve(rig.Request(t, route, TourRequest{As: caller, Body: body}, ""))
+}
+
+func (rig CloseRig) Revision(t *testing.T) int {
+	t.Helper()
+	return apitest.ReadMarkedIssueState(t, rig.Database, rig.Issue).LastSeq
+}
+
+func (rig CloseRig) ProtectedMerge(t *testing.T, number int) {
+	t.Helper()
+	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, number, apitest.HeadCommit, rig.Issue, "main", apitest.MergeCommit)
+	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, number)
+}
+
+func (rig CloseRig) Verification(t *testing.T, content string) string {
+	t.Helper()
+	return apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "verification.md", content).Artifact.ID
+}
+
+func (rig CloseRig) ApproveVerification(t *testing.T, content string) {
+	t.Helper()
+	apitest.ApproveVersion(t, rig.Handler, rig.Verification(t, content), "alice", 1)
+}
+
+func (rig CloseRig) Record(t *testing.T, check, verdict, commit string) {
+	t.Helper()
+	if response := RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody(check, verdict, commit, nil)); response.Code != http.StatusCreated {
+		t.Fatalf("record a %s of %s at %s: %d %s", verdict, check, commit, response.Code, response.Body.String())
+	}
+}
+
+func (rig CloseRig) PassStands(t *testing.T, check, answer string) {
+	t.Helper()
+	if got := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue), check).PassStands; got.Answer != answer {
+		t.Fatalf("before the close %s answers pass_stands %+v, want %s", check, got, answer)
+	}
+}
+
+func (rig CloseRig) Events(t *testing.T, eventType string) int {
+	t.Helper()
+	return rig.EventCount(t, rig.Issue, eventType)
+}
+
+func (rig CloseRig) CloseRecords(t *testing.T) int {
+	t.Helper()
+	var count int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from issue_close_requests where issue_key = $1`, rig.Issue).Scan(&count); err != nil {
+		t.Fatalf("count the close answers of %s: %v", rig.Issue, err)
+	}
+	return count
+}
+
+func WantClosed(t *testing.T, response *httptest.ResponseRecorder, outcome string) core.IssueCloseRecordForTest {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("the close answered %d %s, want 200", response.Code, response.Body.String())
+	}
+	record := apitest.DecodeBody[core.IssueCloseRecordForTest](t, response)
+	if record.Outcome != outcome || record.Code != nil || record.RequestID == "" || record.AnsweredAt.IsZero() {
+		t.Fatalf("the close answered %+v, want outcome %s, no code, its request_id and when it answered", record, outcome)
+	}
+	return record
+}
+
+func WantCloseRefused(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code, names ...string) api.IssueCloseRefusalBodyForTest {
+	t.Helper()
+	body := apitest.DecodeBody[api.IssueCloseRefusalBodyForTest](t, response)
+	if response.Code != code.Status() || body.Code == nil || *body.Code != code.Name() || body.Outcome != core.CloseOutcomeRefusedForTest ||
+		body.Reason == "" || body.Error != body.Reason {
+		t.Fatalf("the close answered %d %s, want %d %s, outcome refused, with a reason", response.Code, response.Body.String(), code.Status(), code.Name())
+	}
+	for _, name := range names {
+		if !strings.Contains(body.Reason, name) {
+			t.Fatalf("the refusal's reason %q names no %q", body.Reason, name)
+		}
+	}
+	return body
+}
+
+func WantCloseError(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code) {
+	t.Helper()
+	body := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+	if response.Code != code.Status() || body.Code != code.Name() {
+		t.Fatalf("the close answered %d %s, want %d %s", response.Code, response.Body.String(), code.Status(), code.Name())
+	}
+}
+
+func (rig CloseRig) Status(t *testing.T) string {
+	t.Helper()
+	return apitest.ReadMarkedIssueState(t, rig.Database, rig.Issue).Status
+}
+
+func (rig CloseRig) CloseState(t *testing.T, caller TourCaller) api.IssueCloseStateForTest {
+	t.Helper()
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
+	return apitest.DecodeBody[api.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close state", rig.Serve(rig.Request(t, route, TourRequest{As: caller}, "")), http.StatusOK))
+}
+
+func (rig CloseRig) ClosedMark(t *testing.T) *model.IssueCloseMark {
+	t.Helper()
+	var mark *model.IssueCloseMark
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select payload->'close' from events where issue_key = $1 and type = 'issue.closed'
+		order by seq desc limit 1`, rig.Issue).Scan(&mark); err != nil {
+		t.Fatalf("read the issue.closed of %s: %v", rig.Issue, err)
+	}
+	return mark
+}
+
+func (rig CloseRig) PatchDone(t *testing.T, key string) {
+	t.Helper()
+	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("close %s: %d %s", key, response.Code, response.Body.String())
+	}
+}
+
+func (rig CloseRig) RecordPositionalPass(t *testing.T, task, role string, place, number int, head string) {
+	t.Helper()
+	path := "/api/v2/issues/" + rig.Issue + "/steps/" + uuid.NewString()
+	put := func(path string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Serve(rig.Daemon.Broker.Presenting(t, http.MethodPut, path, rig.Daemon.Token, body))
+	}
+	apitest.WantStatus(t, "record the passing step", put(path, map[string]any{
+		"task": task, "step": place, "kind": "step", "role": role, "generation": 1,
+		"started_at": apitest.At(5 * place), "ended_at": apitest.At(5*place + 1), "result": "passed", "repo": apitest.CloseRepo, "pull_request": number,
+	}), http.StatusOK)
+	apitest.WantStatus(t, "record the passing step's commit", put(path+"/commit-set", map[string]any{"end_commit": head}), http.StatusOK)
+}
+
+func (rig CloseRig) PutPlan(t *testing.T, id string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	body["source"], body["generation"] = "default", 1
+	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPut, Pattern: "/api/v2/issues/" + rig.Issue + "/plans/" + id}})
+	return rig.Serve(rig.Request(t, route, TourRequest{As: rig.Daemon, Body: body}, ""))
+}
+
+func (rig CloseRig) SeedAttempt(t *testing.T, task, attempt, receipt, pullRequest string) {
+	t.Helper()
+	var pull report.ResultPullRequest
+	if err := json.Unmarshal([]byte(pullRequest), &pull); err != nil {
+		t.Fatal(err)
+	}
+	repositoryID, pullID := apitest.TestPullIDs(pull.Repository, pull.Number)
+	key := "default/" + task
+	for _, step := range []struct {
+		what, query string
+		args        []any
+	}{
+		{"the task's slot", `insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $3) on conflict do nothing`,
+			[]any{rig.Issue, key, task}},
+		{"the attempt", `insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+			values ($1, $2, $3, $4, gen_random_uuid(), $5, 'plan', 1, jsonb_build_object('id', $4::text, 'role', 'implementer'))`,
+			[]any{rig.Issue, attempt, key, task, rig.Project}},
+		{"its launch", `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+			values ($1, $2, 1, $2::uuid::text, 'task', 0, 1, 'session-' || $2::uuid::text, gen_random_uuid())`, []any{rig.Issue, attempt}},
+		{"its report", `insert into workflow_run_reports
+			(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request, pull_repository_id, pull_request_id)
+			values ($3, $1, $2, 1, 'The work.', 'pass', $4, '{}', $5::jsonb, $6, $7)`,
+			[]any{rig.Issue, attempt, receipt, apitest.HeadCommit, pullRequest, repositoryID, pullID}},
+		{"the slot's attempt", `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, []any{rig.Issue, key, attempt}},
+	} {
+		apitest.SeedExec(t, rig.Database, step.what, step.query, step.args...)
+	}
+}
+
+func (rig CloseRig) SeedProductionCheck(t *testing.T, key, input, decision, commit string) {
+	t.Helper()
+	attempt := uuid.NewString()
+	for _, step := range []struct {
+		what, query string
+		args        []any
+	}{
+		{"the production check's attempt", `insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+			values ($1, $2, $3, $3, gen_random_uuid(), $4, 'plan', 1, jsonb_build_object('id', $3::text, 'role', 'tester', 'type', 'production'))`,
+			[]any{rig.Issue, attempt, key, rig.Project}},
+		{"its input", `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2, $3, false)`,
+			[]any{rig.Issue, attempt, input}},
+		{"its launch", `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+			values ($1, $2, 1, $3, 'task', 0, (select coalesce(max(start_no), 0) + 1 from workflow_run_launches where issue_key = $1 and task = $3),
+			$4, gen_random_uuid())`, []any{rig.Issue, attempt, key, "session-" + attempt}},
+		{"its report", `insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision)
+			values (gen_random_uuid(), $1, $2, 1, 'The production check.', $3, $4, '{}', $3)`, []any{rig.Issue, attempt, decision, commit}},
+		{"the slot's attempt", `update workflow_task_slots set attempt = $3 where issue_key = $1 and task_key = $2`, []any{rig.Issue, key, attempt}},
+	} {
+		apitest.SeedExec(t, rig.Database, step.what, step.query, step.args...)
+	}
+}
+
+func (rig CloseRig) SeedDefect(t *testing.T) string {
+	t.Helper()
+	apitest.WantStatus(t, "register a task plan", rig.PutPlan(t, uuid.NewString(), map[string]any{"tasks": []any{apitest.CloseTask("work", nil)}}), http.StatusOK)
+	attempt, receipt := uuid.NewString(), uuid.NewString()
+	rig.SeedAttempt(t, "work", attempt, receipt, `{"repository":"`+apitest.CloseRepo+`","number":70}`)
+	apitest.SeedExec(t, rig.Database, "the defect", `insert into workflow_task_defects (issue_key, attempt, receipt) values ($1, $2, $3)`, rig.Issue, attempt, receipt)
+	return receipt
+}

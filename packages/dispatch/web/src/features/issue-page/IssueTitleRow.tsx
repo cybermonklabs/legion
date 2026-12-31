@@ -5,6 +5,7 @@ import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } f
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { borderStrongHover, focusWithinBorder } from "../../theme/classes";
 import { borderTransparent, focusVisibleRing, pageInkText } from "../../theme/shell-classes";
+import { takeNormalized } from "../conversation/textarea-edit";
 import { useTextareaHistory } from "../conversation/textarea-history";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { authorText } from "./page-structure";
@@ -125,7 +126,10 @@ export function IssueTitleRow({
   const whole = editing || held;
 
   return (
-    <div className="-mx-[calc(var(--spacing)+1px)] mt-px -mb-px grid min-w-0">
+    <div
+      // biome-ignore lint/plugin: the 1 px offsets make up for the border of the title's box, so its words line up with the rows around it
+      className="-mx-[calc(var(--spacing)+1px)] mt-px -mb-px grid min-w-0"
+    >
       <h1
         aria-hidden={editing ? true : undefined}
         className={`${box} ${borderTransparent} ${whole ? "" : "min-[761px]:line-clamp-2"} ${
@@ -163,7 +167,7 @@ export function IssueTitleRow({
               }
               endEdit();
             }}
-            onChange={(event) => writeTitle(event.target.value)}
+            onChange={(event) => writeTitle(takeNormalized(event.target, titleLine))}
             onKeyDown={(event) => {
               if (inputMethodKey(event)) return;
               if (event.key === "Escape") {

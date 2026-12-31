@@ -236,9 +236,22 @@ func (r *parkOrderRig) seq() int64 {
 func (r *parkOrderRig) fact(fact intake.Fact) {
 	r.t.Helper()
 	r.facts++
-	if _, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", fmt.Sprintf("park-order-%d", r.facts), fact, r.engine); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", fmt.Sprintf("park-order-%d", r.facts), fact, applyFunc(r.custodyResume), r.engine); err != nil {
 		r.t.Fatalf("apply %T: %v", fact, err)
 	}
+}
+
+func (r *parkOrderRig) custodyResume(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	move, ok := fact.(intake.DispatchIssue)
+	if !ok || move.Status != "todo" {
+		return intake.Result{}, nil
+	}
+	issue, err := r.records.Issue(ctx, tx, move.Key)
+	if err != nil || issue == nil || issue.StoppedBy == "" || !workflow.TodoMoveClearsStop(*issue, move) || !issue.TodoClearsHold(move.Seq) {
+		return intake.Result{}, err
+	}
+	_, err = r.records.ResumeStopped(ctx, tx, move.Key)
+	return intake.Result{}, err
 }
 
 func (r *parkOrderRig) lateResult(seq int64) intake.Fact {
@@ -312,9 +325,8 @@ func (r *parkOrderRig) readFailedResult() {
 
 func (r *parkOrderRig) lookBoundComes() {
 	r.t.Helper()
-	if _, err := r.pool.Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = 'check_look'`, parkOrderChild); err != nil {
-		r.t.Fatalf("bring the look bound of %s due: %v", parkOrderChild, err)
-	}
+	check := readProductionCheck(r.t, r.pool, r.records, parkOrderChild)
+	r.fact(intake.CheckLookEnded{Issue: parkOrderChild, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
 	r.drain()
 }
 

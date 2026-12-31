@@ -5,6 +5,7 @@ package helper
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -602,6 +603,13 @@ func (s *Server) resolveDescendant(peer *Peer, pid int, notASession string) (*Se
 	return sess, Response{}, true
 }
 
+func (s *Server) signerBinding(cur identity) string {
+	if !cur.Confirmed {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(s.Broker.URL.Raw()+"\x00"+cur.RuntimeID+"\x00"+cur.Thumbprint+"\x00"+cur.EnrollmentID)))
+}
+
 func (s *Server) sign(peer *Peer, pid int, method, url string) Response {
 	if method == "" || url == "" {
 		peer.Close()
@@ -621,7 +629,7 @@ func (s *Server) sign(peer *Peer, pid int, method, url string) Response {
 	if err != nil {
 		return Response{Code: CodeSign, Error: err.Error()}
 	}
-	return Response{OK: true, Proof: compact, EnrollmentID: id, RuntimeID: cur.RuntimeID}
+	return Response{OK: true, Proof: compact, EnrollmentID: id, RuntimeID: cur.RuntimeID, SignerBinding: s.signerBinding(cur)}
 }
 
 func (s *Server) signRequest(peer *Peer, pid int, req Request) Response {
@@ -633,14 +641,16 @@ func (s *Server) signRequest(peer *Peer, pid int, req Request) Response {
 	if !ok {
 		return resp
 	}
-	if st := sess.snapshot(); st.EnrollmentID == "" {
+	cur := sess.identity()
+	st := sess.snapshot()
+	if cur.EnrollmentID == "" || st.EnrollmentID != cur.EnrollmentID {
 		return s.notEnrolled(st)
 	}
-	compact, err := record.SignAgentRequest(sess.identity().Key, s.Broker.URL.Raw(), req.Secrets, req.Reason, req.LifetimeSeconds, req.Locations, time.Now(), req.SessionLabel)
+	compact, err := record.SignAgentRequest(cur.Key, s.Broker.URL.Raw(), req.Secrets, req.Reason, req.LifetimeSeconds, req.Locations, time.Now(), req.SessionLabel)
 	if err != nil {
 		return Response{Code: CodeSign, Error: err.Error()}
 	}
-	return Response{OK: true, RequestObject: compact}
+	return Response{OK: true, RequestObject: compact, SignerBinding: s.signerBinding(cur)}
 }
 
 func (s *Server) signLauncher(peer *Peer, pid int, method, url string) Response {
@@ -808,6 +818,20 @@ func restrictedMemberRefusal(err error) (*BrokerError, bool) {
 	}
 	return nil, false
 }
+
+// sessionNameRefusal reports whether err is the broker's refusal of the session's name (400
+// SESSION_INVALID), which no retry can change: the broker answers it again until the session
+// enrolls under another name.
+func sessionNameRefusal(err error) (*BrokerError, bool) {
+	var be *BrokerError
+	if errors.As(err, &be) && be.Status == http.StatusBadRequest && be.Code == "SESSION_INVALID" {
+		return be, true
+	}
+	return nil, false
+}
+
+// sessionNameRemedy is what a session the broker refused by its name does instead of waiting.
+const sessionNameRemedy = "start the session again under a session id the broker's rule takes: agent-secrets register --session-id <name>"
 
 const (
 	heldRetryCap   = time.Hour
@@ -1013,6 +1037,12 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 					"runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "code", refusal.Code, "error", refusal)
 				return
 			}
+			if refusal, final := sessionNameRefusal(err); final {
+				sess.refuse(refusal.Error() + "; " + sessionNameRemedy)
+				s.Log.Error("session cannot enroll: the broker refuses this session's name, and refuses it again until the session takes another. The helper asks no more for this session; "+sessionNameRemedy,
+					"runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "code", refusal.Code, "error", refusal)
+				return
+			}
 			sess.setError(err.Error())
 			if principal, held := heldPrincipal(err); held {
 				if principal != heldAs {
@@ -1044,6 +1074,9 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 			installed, signedIn = s.Broker.CredentialInstalled(), s.signedIn()
 			id, lease, err = s.Broker.EnrollIdentity(ctx, cur)
 			if _, final := restrictedMemberRefusal(err); final {
+				return fmt.Errorf("%w: %w", err, errFinal)
+			}
+			if _, final := sessionNameRefusal(err); final {
 				return fmt.Errorf("%w: %w", err, errFinal)
 			}
 			return err

@@ -165,39 +165,38 @@ test("an encoder refuses what its decoder refuses", () => {
 });
 
 test("a gap carries the fields of its own kind alone", () => {
-  const gap = { kind: "went_to", session: "ses_a", mailbox_id: "m", since: 1 };
+  const gap = {
+    gap_id: "7c".repeat(16),
+    kind: "went_to",
+    session: "ses_a",
+    mailbox_id: "m",
+    since: 1,
+  };
   const page: mail.SessionMailPage = {
     ...{ mailbox_id: "m", log_id: "l", through: new Map([["ses_a", place]]), more: false },
     ...{ gaps: [], given_again: [], copies: [] },
   };
-  const encoders = [
-    (gaps: readonly mail.SessionMailGap[]) =>
-      mail.encodeSessionReceiptRequest({ ...receipt, gaps }),
-    (gaps: readonly mail.SessionMailGap[]) =>
-      mail.encodeSessionMailAnswer({ request_id, result: { ...page, gaps } }),
-  ];
-  for (const encode of encoders) {
-    const refused = (change: Partial<mail.SessionMailGap>) =>
-      refusalOf(() => encode([{ ...gap, ...change }]));
-    expect(refused({ to: "ses_b" })).toBeUndefined();
-    expect(refused({})).toContain("to is not a session id");
-    expect(refused({ kind: "lost", to: "ses_b" })).toContain("to beside a gap of the kind lost");
-    for (const lossless of [{ kind: "went_to", to: "ses_b" }, { kind: "went_back" }]) {
-      expect(refused(lossless)).toBeUndefined();
-      expect(refused({ ...lossless, last_lost: 1n })).toContain(
-        `last_lost beside a gap of the kind ${lossless.kind}`
-      );
-    }
-    expect(refused({ kind: "lost", last_lost: 1n })).toBeUndefined();
-    expect(refused({ kind: "moved_2", last_lost: 1n })).toBeUndefined();
+  const refused = (change: Partial<mail.SessionMailPageGap>) =>
+    refusalOf(() =>
+      mail.encodeSessionMailAnswer({
+        request_id,
+        result: { ...page, gaps: [{ ...gap, ...change }] },
+      })
+    );
+  expect(refused({ to: "ses_b" })).toBeUndefined();
+  expect(refused({})).toContain("to is not a session id");
+  expect(refused({ gap_id: "", to: "ses_b" })).toContain("gap_id");
+  expect(refused({ kind: "lost", to: "ses_b" })).toContain("to beside a gap of the kind lost");
+  for (const lossless of [{ kind: "went_to", to: "ses_b" }, { kind: "went_back" }]) {
+    expect(refused(lossless)).toBeUndefined();
+    expect(refused({ ...lossless, last_lost: 1n })).toContain(
+      `last_lost beside a gap of the kind ${lossless.kind}`
+    );
   }
+  expect(refused({ kind: "lost", last_lost: 1n })).toBeUndefined();
+  expect(refused({ kind: "moved_2", last_lost: 1n })).toBeUndefined();
   const named: mail.SessionMailPageGap = { ...gap, kind: "lost", open_start: true };
-  const { open_start: _, ...name } = named;
-  const told = (gaps: readonly mail.SessionMailGap[]) =>
-    refusalOf(() => mail.encodeSessionReceiptRequest({ ...receipt, gaps }));
-  expect(told([named])).toContain("open_start in a receipt");
-  expect(told([name])).toBeUndefined();
-  const opened = (change: Partial<mail.SessionMailGap>) =>
+  const opened = (change: Partial<mail.SessionMailPageGap>) =>
     refusalOf(() =>
       mail.encodeSessionMailAnswer({
         request_id,
@@ -208,6 +207,25 @@ test("a gap carries the fields of its own kind alone", () => {
   expect(opened({ kind: "moved_2" })).toBeUndefined();
   for (const lossless of [{ kind: "went_to", to: "ses_b" }, { kind: "went_back" }]) {
     expect(opened(lossless)).toContain(`open_start beside a gap of the kind ${lossless.kind}`);
+  }
+});
+
+test("a receipt names each gap by its session and id alone", () => {
+  const gap = {
+    session: "ses_a",
+    gap_id: "7c".repeat(16),
+    kind: "lost",
+    mailbox_id: "m",
+    since: 1,
+    open_start: true,
+  } as const;
+  expect(mail.encodeSessionReceiptRequest({ ...receipt, places: new Map(), gaps: [gap] })).toBe(
+    `{"request_id":"${request_id}","mailbox_id":"m","log_id":"l","places":{},"handled":null,"gaps":[{"session":"ses_a","gap_id":"${"7c".repeat(16)}"}],"given_again":[]}`
+  );
+  for (const change of [{ session: "" }, { gap_id: "" }, { gap_id: "7C".repeat(16) }]) {
+    expect(() =>
+      mail.encodeSessionReceiptRequest({ ...receipt, gaps: [{ ...gap, ...change }] })
+    ).toThrow();
   }
 });
 
@@ -267,6 +285,7 @@ test("an encoder refuses a copy that its decoder could not read", () => {
   expect(again({})).toBeUndefined();
   expect(live({})).toBeUndefined();
   expect(answer({ more_mailboxes: 1n })).toBeUndefined();
+  expect(answer({ gaps_full: true })).toBeUndefined();
   expect(answer({ more_mailboxes: 0n })).toContain("more_mailboxes is not a whole number");
   expect(page({ publication_digest: "4" })).toEndWith("64 lowercase hexadecimal characters");
   expect(again({ publication_digest: "4" })).toEndWith("64 lowercase hexadecimal characters");
@@ -288,6 +307,8 @@ test("a refusal carries the fields of its own code alone", () => {
   const refused = (refusal: mail.SessionCallRefusal) =>
     refusalOf(() => mail.encodeSessionRefuseAnswer({ request_id, refusal }));
   expect(refused({ code: "unavailable", retry_after_ms: 1 })).toBeUndefined();
+  expect(refused({ code: "unavailable", retry_after_ms: 1, gaps_full: true })).toBeUndefined();
+  expect(refused({ code: "bad_request", gaps_full: true })).toContain("gaps_full beside");
   expect(refused({ code: "no_list", retry_after_ms: 1 })).toContain("retry_after_ms beside");
   expect(refused({ code: "no_list", mailbox_id: "m" })).toContain("mailbox_id beside");
   expect(refused({ code: "other_mailbox" })).toContain("mailbox_id");
@@ -312,4 +333,25 @@ test("the reason of a refusal carries the fields of its own kind alone", () => {
   expect(refused({ kind: "newer_format", case: "a_later_one" })).toContain("of another one");
   expect(refused({ kind: "host_refused", format: 3 })).toContain("of another one");
   expect(refused({ kind: "agent_input_refused" })).toContain("case is not one lowercase word");
+});
+
+test("a page holds at most 100 copies", () => {
+  const page = (count: number): mail.SessionMailPage => ({
+    mailbox_id: "m",
+    log_id: "l",
+    through: new Map([["ses_a", { ...place, seq: BigInt(count) }]]),
+    more: false,
+    gaps: [],
+    given_again: [],
+    copies: Array.from({ length: count }, (_, i) => ({
+      ...message,
+      seq: BigInt(i + 1),
+      before: BigInt(i),
+    })),
+  });
+  const most = { request_id, result: page(100) };
+  expect(mail.decodeSessionMailAnswer(mail.encodeSessionMailAnswer(most))).toEqual(most);
+  expect(
+    refusalOf(() => mail.encodeSessionMailAnswer({ request_id, result: page(101) }))
+  ).toEndWith("101 copies, more than 100");
 });

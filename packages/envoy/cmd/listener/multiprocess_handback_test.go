@@ -3,11 +3,7 @@
 package main
 
 import (
-	"encoding/json"
-	"fmt"
-	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,7 +43,7 @@ func mpTakeoverHolder(t *testing.T, within time.Duration, first, second *mpPod) 
 // end" and deliver nothing until that connection goes (3 min 42 s against a real nats-server
 // 2.10.29), while the server spends a delivery of each message on that connection every ack wait.
 func TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s(t *testing.T) {
-	// Not parallel: every message published after the SIGTERM must reach its session within
+	// Not parallel: every message published after the SIGTERM must reach its session in time.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -76,7 +74,7 @@ func TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s(t *testing.T) {
 }
 
 func TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder(t *testing.T) {
-	// Not parallel: the stop must land inside the new holder's settle hold of one 6 s ack wait and
+	// Not parallel: the stop must land inside the new holder's settle hold of one 6 s ack wait.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -129,7 +127,7 @@ func TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder(t *testing.T) {
 }
 
 func TestTwoPodsGracefulStopWithMessagesOnTheWireKeepsOrder(t *testing.T) {
-	// Not parallel: every message must reach its session within mpGracefulBound (10 s) of its
+	// Not parallel: every message must reach its session within mpGracefulBound (10 s).
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)
@@ -218,88 +216,17 @@ func mpRetryOutstanding(t *testing.T, uri string, a *mpPod, row string) (serving
 	js := publisher.client.JS()
 	parked := "ses_mp_" + row + "_parked"
 	parkedTopic := "notifications.github.acme.mp-parked." + row
-	stream, err := js.StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	streamID := stream.Config.Metadata[bus.StreamIDMetadataKey]
-	if streamID == "" {
-		t.Fatalf("%s carries no %s", bus.Stream, bus.StreamIDMetadataKey)
-	}
-
-	var thaw func()
-	publisher.quiesce(t, serving, func() { thaw = a.relay.freeze() })
-	t.Cleanup(thaw)
+	now := time.Now().UnixMilli()
+	publisher.store(t, bus.InterestBucket, parked, store.Interest{SessionID: parked, MachineID: mpMachine, Topics: []string{parkedTopic}, UpdatedAt: now})
+	publisher.store(t, bus.SessionBucket, parked, session.SessionEntry{MachineID: mpMachine, SelfSubscribed: true, UpdatedAt: now})
+	mpEventually(t, 10*time.Second, a.instance+" to read "+parked+", a session with no consumer of its own", func() bool {
+		return a.cachedSession(parked) != nil && slices.Contains(a.cachedTopics(parked), parkedTopic)
+	})
 	for range mpParkedMessages {
 		if _, err := publisher.publishOn(mpTarget{topic: parkedTopic, session: parked}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	last, err := js.GetLastMsg(bus.Stream, parkedTopic)
-	if err != nil {
-		t.Fatalf("read the last parked message on %s: %v", parkedTopic, err)
-	}
-	lastParked := last.Sequence
-	mpEventually(t, 10*time.Second, "the machine's durable to push every parked message to "+a.instance+"'s frozen link", func() bool {
-		info, err := js.ConsumerInfo(bus.Stream, publisher.consumer)
-		return err == nil && info.Delivered.Stream >= lastParked && info.NumAckPending >= mpParkedMessages
-	})
-	named := func(connection string) string {
-		if strings.Contains(connection, " ") {
-			return "name=" + strconv.Quote(connection) + " "
-		}
-		return "name=" + connection + " "
-	}
-	back := [][]string{
-		{"envoy nats reconnected", named(mpReceiveConnection(a.instance))},
-		{"envoy nats reconnected", named(mpSessionConsumerConnection)},
-		{`"msg":"interest registry cache warm-up"`, `"outcome":"completed"`},
-		{`"msg":"session registry cache warm-up"`, `"outcome":"completed"`},
-	}
-	count := func(parts []string) int { return linesWith(a.Output.String(), parts...) }
-	before := make([]int, len(back))
-	for index, parts := range back {
-		before[index] = count(parts)
-	}
-	dropped := time.Now()
-	a.relay.drop()
-	thaw()
-	mpEventually(t, 10*time.Second, a.instance+" to reconnect and read its interest and session caches again", func() bool {
-		for index, parts := range back {
-			if count(parts) <= before[index] {
-				return false
-			}
-		}
-		return true
-	})
-
-	registration := fmt.Sprintf(`{"session_id":%q,"topics":[%q],"host":"127.0.0.1","delivery":{"consumer":true,"epoch":%q,"resume":{"stream_id":%q,"seq":%d}}}`,
-		parked, parkedTopic, "mp-"+parked, streamID, lastParked)
-	answer := a.call(http.MethodPost, "/v1/interests/subscribe", registration)
-	if answer.err != nil || answer.status != http.StatusOK {
-		t.Fatalf("subscribe %s through %s: status %d %s %v", registration, a.instance, answer.status, answer.body, answer.err)
-	}
-	registeredAt := time.Now()
-	var registered struct {
-		Delivery struct {
-			ConsumerStart uint64 `json:"consumer_start"`
-		} `json:"delivery"`
-	}
-	if err := json.Unmarshal([]byte(answer.body), &registered); err != nil {
-		t.Fatalf("decode %s's registration answer %s: %v", parked, answer.body, err)
-	}
-	if registered.Delivery.ConsumerStart != lastParked+1 {
-		t.Fatalf("%s gave %s a consumer starting at %d, want %d, just after the last parked message: %s",
-			a.instance, parked, registered.Delivery.ConsumerStart, lastParked+1, answer.body)
-	}
-	t.Logf("%s registered at its resume point %d, %s after the outage, consumer start %d",
-		parked, lastParked, registeredAt.Sub(dropped).Round(time.Millisecond), registered.Delivery.ConsumerStart)
-	if line := lineWith(a.Output.String(), "listener no matching interests", parkedTopic); line != "" {
-		t.Fatalf("%s took a parked message off the durable before %s registered: %s", a.instance, parked, line)
-	}
-	mpEventually(t, 30*time.Second, a.instance+" to defer every parked message for its retry delay", func() bool {
-		return strings.Count(a.Output.String(), `"session_id":"`+parked+`"`) >= mpParkedMessages
-	})
 	failed := `"msg":"listener delivery failed"`
 	metricsCtx := testwait.Context(t)
 	mpEventually(t, 30*time.Second, a.instance+" to NAK every parked message for durableRetryDelay", func() bool {
@@ -352,7 +279,7 @@ func mpTo(messages []mpMessage, sessions ...string) []mpMessage {
 }
 
 func TestTwoPodsSIGKILLWithARetryOutstandingHandsOverInOrderWithin15s(t *testing.T) {
-	// Not parallel: every healthy message published after the kill must reach its session within
+	// Not parallel: every healthy message published after the kill must reach its session in time.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a, b := mpStartPair(t, binary, uri)

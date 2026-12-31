@@ -765,6 +765,39 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
   }
 });
 
+test("by touch the checkboxes of the table's header and rows keep a 16 px box, and a tap ticks one row", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ship the parser" });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 844, width: 390 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/projects/CORE/issues");
+    const every = page.getByRole("checkbox", {
+      exact: true,
+      name: "Select every row on this page",
+    });
+    const row = page.getByRole("checkbox", { exact: true, name: `Select ${issue.key}` });
+    await expect(row).toBeVisible();
+    expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+    for (const box of [every, row]) {
+      expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+    }
+    await row.tap();
+    await expect(row).toBeChecked();
+    await expect(every).toBeChecked();
+    await expect(page.getByRole("toolbar", { name: "Selected issues" })).toContainText(
+      "1 selected"
+    );
+  } finally {
+    await context.close();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("with the update banner shown, every control of the selection bar takes a press @phone @foot", async ({
   browser,
@@ -895,6 +928,30 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
       ).toBe(true);
       await expectNamedShown([{ ...pendingChanges, controls: [] }], at);
     }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const epics = listTrigger(page.getByRole("toolbar"), "Move to epic");
+    await epics.click();
+    await expect(epics).toHaveAttribute("aria-expanded", "true");
+    const above = await updateBanner(page).evaluate((banner) => {
+      const box = banner.getBoundingClientRect();
+      const found = { banner: 0, covered: [] as string[], list: 0 };
+      for (let across = 1; across < 12; across += 1) {
+        for (let down = 1; down < 6; down += 1) {
+          const at = document.elementFromPoint(
+            box.left + (box.width * across) / 12,
+            box.top + (box.height * down) / 6
+          );
+          if (at !== null && banner.contains(at)) found.banner += 1;
+          else if (at?.closest("[data-anchored-panel]")) found.list += 1;
+          else found.covered.push(`${at?.tagName} ${at?.textContent?.slice(0, 40)}`);
+        }
+      }
+      return found;
+    });
+    expect(above.covered, "the page's parts over the update banner while a list is open").toEqual(
+      []
+    );
+    expect(above.banner, "the points where the update banner shows").toBeGreaterThan(0);
   } finally {
     await context.close();
   }

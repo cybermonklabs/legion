@@ -67,10 +67,23 @@ func OpenAtQuestionMapRevisionsFirstText(t testing.TB) *store.Store {
 }
 
 func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
-	embedded := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
+	embedded := store.Migrations()
+	if firstText {
+		embedded = pgmigrate.WithoutBaselines(embedded, "migrations")
+	}
 	entries, err := fs.ReadDir(embedded, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("list the embedded migrations: %w", err)
+	}
+	var covers []string
+	if !firstText {
+		for _, entry := range entries {
+			name := entry.Name()
+			version, _, _ := strings.Cut(name, "_")
+			if version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast && strings.HasSuffix(name, ".up.sql") {
+				covers = append(covers, name)
+			}
+		}
 	}
 	set := fstest.MapFS{}
 	leftOut := map[string]bool{}
@@ -94,6 +107,9 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 			if err != nil {
 				return nil, fmt.Errorf("read the embedded migration %s: %w", name, err)
 			}
+		}
+		if baselineCovers(string(data), covers) {
+			continue
 		}
 		set["migrations/"+name] = &fstest.MapFile{Data: data}
 	}

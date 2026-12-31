@@ -19,6 +19,14 @@ func holdsNotice(notices []record.Notice, kind record.NoticeKind, role claim.Rol
 	return slices.ContainsFunc(notices, func(notice record.Notice) bool { return notice.Kind == kind && notice.Role == role })
 }
 
+// This test fails on main and is kept failing on purpose.
+// It fails at "the supervisor holds no planner claim": the test expects a
+// planner to run in the child's planning phase, so it never reaches the architect retry it is
+// named for.
+// Since dispatch://INFRA-3570, admission marks a first-phase child in_progress and leaves it in
+// the admitted phase; nothing moves it to planning. Do not make this test pass by seeding plan rows
+// that move the child to planning: it would then test the old admission path, not a child that the
+// task workflow runs. dispatch://INFRA-10356 holds the open product question; INFRA-9179 the rig.
 func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)

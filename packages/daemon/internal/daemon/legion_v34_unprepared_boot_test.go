@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
@@ -36,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -72,7 +74,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	o.controllerFirstWake = stopTickInterval
 	o.outboxSweep = time.Second
 	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
-		return startedAgainDispatch(t, project, nil)
+		return newJoinedUpgradeBoard().serve(t, pool, project, project+"-1424", joinedCase{})
 	})
 	cfg.PostgresDSN = dsn
 	cfg.ControllerWakeInterval = stopTickInterval
@@ -94,10 +96,11 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		return token
 	}
 
+	const planArtifact = "c5b57534-4897-455e-a5a9-df5d1024ea12"
 	inputs := []string{"a", "b", "c", "d", "e"}
 	given := &pgx.Batch{}
 	given.Queue(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-		values ($1, 1, 3, 'owner', 'plan-doc', $2, now())`, key, string(agent("architect")))
+		values ($1, 1, 3, 'owner', $2, $3, now())`, key, planArtifact, agent("architect"))
 	for i, input := range inputs {
 		suffix, state := "", "done"
 		if i > 0 {
@@ -117,15 +120,41 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	given.Queue(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 		values ($1, 1, 'cutover', 1, 'tester', 'testing', '', 'tester'), ($1, 1, 'cutover', 2, 'reviewer', 'review', '', 'reviewer-6'),
 			($1, 1, 'cutover', 3, 'acceptance', 'review', 'owner', '')`, key)
+	reviewBranch := claim.TaskBranch(key, "e")
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := tx.SendBatch(ctx, given).Close(); err != nil {
 			return err
 		}
-		return seedV34TaskBranch(ctx, tx, key, "e", claim.TaskBranch(key, "e"))
+		return seedV34TaskBranch(ctx, tx, key, "e", reviewBranch)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s as legion-v34.1.0 left it: %v", key, err)
 	}
 	seedV34Tree(t, pool, cfg, key)
+	const head = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+	const reviewPull = 45
+	reviewClaim := agent("reviewer-5")
+	reviewRun := workflow.StepID(key, 1, record.StepPlace{Task: "e", Kind: "step", Place: 2}, 1)
+	review := &pgx.Batch{}
+	review.Queue(`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
+		failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, mergeability, merge_sha, base, merge_state)
+		values ($1, $2, $3, $4, $5, now(), '[]', 0, 0, '[]', 1, '', '', 'open', 'MERGEABLE', '', 'main', 'clean')`,
+		key, startedAgainRepo, reviewPull, reviewBranch, head)
+	review.Queue(`insert into phases (issue, role, claim, handoff_commit, verdict, step_task, step_place)
+		values ($1, 'reviewer', '', '', '', 'e', 2)`, key)
+	review.Queue(`insert into step_starts (issue, generation, task, kind, place, starts, claim, role, started_at, run,
+		record, entry, entry_task, given_task, entry_from, given_pull_known, given_pull_repo, given_pull_number,
+		plan_artifact, plan_version, branch, pr_repo, pr_number, start_commit, start_totals)
+		values ($1, 1, 'e', 'step', 2, 1, $2, 'reviewer', now(), 'open',
+			jsonb_build_object('id', $3::text, 'task', 'e', 'step', 2, 'kind', 'step', 'role', 'reviewer',
+				'type', 'review', 'agent', $2::text, 'generation', 1, 'started_at', now(), 'startCommit', $7::text),
+			1, 'Review task e. Last reviewed commit: none.', 'Review task e.', 'implementing', true, $5, $6,
+			$8, 3, $4, $5, $6, $7, '{"generation":0,"live":false,"fromZero":0}')`,
+		key, reviewClaim, reviewRun, reviewBranch, startedAgainRepo, reviewPull, head, planArtifact)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.SendBatch(ctx, review).Close()
+	}); err != nil {
+		t.Fatalf("seed the v34 pull request, reviewer phase and open run of task e of %s: %v", key, err)
+	}
 	recordOutboxWrites(t, pool)
 
 	rolesTable, tasksTable := "plan_steps", "plan_tasks"
@@ -151,6 +180,9 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to apply its fact", func() bool {
 			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot:"+cfg.Project+":%")) == boot
 		})
+		testwait.Eventually(t, "boot "+strconv.Itoa(boot)+" to finish its first task roster pass", func() bool {
+			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id like $1`, "boot-pass:"+cfg.Project+":%")) == boot
+		})
 		d.stop()
 		rebindHeldPorts(t, &cfg)
 		rolesTable, tasksTable = "retained_roles", "retained_tasks"
@@ -169,7 +201,6 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		t.Fatalf("the boots applied the migrations %q, want every one newer than legion-v34.1.0, %q", got, newer)
 	}
 
-	const head = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
 	records := record.NewStore()
 	var reviewer claim.Token
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -178,7 +209,8 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 			return err
 		}
 		for _, run := range open {
-			if run.Ref.Task().String() == "e" && run.Role == claim.RoleReviewer {
+			if run.Ref.Task().String() == "e" && run.Role == claim.RoleReviewer &&
+				run.Kept.ID == reviewRun && run.Claim == reviewClaim {
 				reviewer = run.Claim
 			}
 		}
@@ -192,14 +224,25 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Task: "e", Generation: 1,
-			Repo: startedAgainRepo, Number: 45, Branch: branch, Base: "main", HeadSHA: head, Failing: []string{}, Cancelled: []string{},
+			Repo: startedAgainRepo, Number: reviewPull, Branch: branch, Base: "main", HeadSHA: head, Failing: []string{}, Cancelled: []string{},
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 	}); err != nil {
 		t.Fatalf("record the pull request of task e of %s: %v", key, err)
 	}
 	if reviewer == "" {
 		t.Fatalf("after the boots %s holds no open run of e's reviewer; its runs are %q", key,
-			textRows(t, pool, `select row(task, kind, place, run, claim)::text from retained_runs where issue = $1 order by task, kind, place, starts`, key))
+			textRows(t, pool, `select row(task, kind, place, run, claim, record->>'id')::text
+				from retained_runs where issue = $1 order by task, kind, place, starts`, key))
+	}
+	if got := textRows(t, pool, `select import_id::text from task_workflow_imports
+		where issue = $1 and imported_at is not null
+		and receipt->>'import_id' = import_id::text and receipt->>'plan_id' = payload->'plan'->>'id'`, key); len(got) != 1 {
+		t.Fatalf("after the boots %s holds no receipt for the accepted task workflow import", key)
+	}
+	if got := textRows(t, pool, `select a->>'id' from task_workflow_imports i, jsonb_array_elements(i.payload->'attempts') a
+		where i.issue = $1 and i.imported_at is not null and (a->>'current')::boolean and a->>'role' = 'reviewer'
+		and a->>'legacy_task' = 'e' and a->>'legacy_place' = '2' and a->'report' is null`, key); !slices.Equal(got, []string{reviewRun}) {
+		t.Fatalf("after the boots %s holds no open run of e's reviewer in its accepted import: got %q, want %s", key, got, reviewRun)
 	}
 	passLegacyV34Review(t, ctx, pool, records, cfg, key, "e", reviewer, head)
 	if got := textRows(t, pool, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'e'`, key); !slices.Equal(got, []string{"done"}) {
@@ -668,6 +711,21 @@ func (b *joinedUpgradeBoard) workflow(project, issue string, imported joinedImpo
 			ID: saved.ID, Task: saved.Task, PlanID: view.Plan.ID, TeamRun: saved.TeamRun, Current: saved.Current,
 			LegacyReviewID: saved.LegacyReviewID,
 		}
+		if saved.Current && saved.LegacyTask == "e" {
+			i := slices.IndexFunc(view.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == saved.Task })
+			if i >= 0 {
+				definition := view.Plan.Tasks[i]
+				key := definition.BlockID
+				if key == "" {
+					key = "default/" + definition.ID
+				}
+				read.Definition, read.TaskKey, read.TeamProject = definition, key, project
+				view.Tasks = append(view.Tasks, dispatch.WorkflowTaskSlot{
+					ID: saved.Task, Key: key, Role: definition.Role, ReadinessRevision: view.Revision,
+					Attempt: saved.ID, TeamRun: saved.TeamRun,
+				})
+			}
+		}
 		for _, launch := range saved.Launches {
 			read.Launches = append(read.Launches, launch.WorkflowLaunch)
 		}
@@ -676,22 +734,30 @@ func (b *joinedUpgradeBoard) workflow(project, issue string, imported joinedImpo
 	return view
 }
 
-func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project string, c joinedCase) string {
+func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issue string, c joinedCase) string {
 	t.Helper()
 	origin, err := url.Parse(startedAgainDispatch(t, project, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	board := httputil.NewSingleHostReverseProxy(origin)
+	openAPI, err := exec.CommandContext(t.Context(), testbuild.EnvoyBinary(t, "./cmd/dispatch"),
+		"openapi", "--version", "2", "--out", "-").Output()
+	if err != nil {
+		t.Fatalf("render Dispatch's OpenAPI document: %v", err)
+	}
 	var mu sync.Mutex
 	var accepted *joinedImportRequest
 	var team string
 	var editOnce sync.Once
 	var editErr error
-	issue := project + "-1425"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := "/api/v2/issues/" + issue
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(openAPI)
+			return
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
 			writeOutsideTaskTestJSON(t, w, map[string][]dispatch.OutsideTaskGrant{"grants": {}})
 			return
@@ -1346,7 +1412,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	}
 	natsURL := workflowNATS(t)
 	cfg := workflowConfigOn(t, natsURL, func(t *testing.T, project string) string {
-		return board.serve(t, pool, project, c)
+		return board.serve(t, pool, project, project+"-1425", c)
 	})
 	cfg.PostgresDSN = dsn
 	cfg.ControllerWakeInterval = stopTickInterval
@@ -2008,7 +2074,10 @@ func seedV34Tree(t *testing.T, pool *store.Pool, cfg config.Config, key string) 
 		key, cfg.Project, issue.Status, issue.LastDispatchSeq, startedAgainRepo); err != nil {
 		t.Fatalf("seed the v34 issue %s: %v", key, err)
 	}
-	holdSlot(t, pool, key)
+	if _, err := pool.Exec(t.Context(), `insert into slots (issue, index, admitted_at)
+		values ($1, 0, $2)`, key, time.Now().UTC()); err != nil {
+		t.Fatalf("seed the v34 slot for %s: %v", key, err)
+	}
 	openTree(t, pool, cfg.Project, key)
 }
 

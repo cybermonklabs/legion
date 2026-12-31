@@ -1,0 +1,16 @@
+# nats-accounts-drops-the-answers-before-the-end: what a server said about an account is not looked at where the end of the caller's time cut that question off.
+# package: ./natscensus/
+# must fail: TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed/that_the_end_of_the_time_cuts_off_after_another_start
+# must fail: TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed/that_the_end_of_the_time_cuts_off_after_two_answers_about_an_account
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -409,6 +409,9 @@
+ 
+ func (r reader) one(ctx context.Context, server, subject string, body any) (answer, error) {
+ 	raws, err := r.ask(ctx, server, subject, body)
++	if err != nil {
++		return answer{}, err
++	}
+ 	answers := make([]answer, 0, len(raws))
+ 	for _, raw := range raws {
+ 		a, malformed := decodeAnswer(raw)

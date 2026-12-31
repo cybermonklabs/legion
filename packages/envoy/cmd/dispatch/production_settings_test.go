@@ -20,7 +20,7 @@ const productionGitHubLoopsFile = "testdata/production-github-loops.env"
 
 const approvalCheckFile = "testdata/infra-4843-approval-check.env"
 
-var gitHubLoopGroupAnchors = []string{"DISPATCH_APP_ID", "DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_BROKER_URL"}
+var gitHubLoopGroupAnchors = []string{"DISPATCH_APP_ID", "DISPATCH_APP_SLUG", "DISPATCH_GITHUB_API_BASE", "DISPATCH_REDELIVERY_HOOK", "DISPATCH_VERDICT_APP_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_BROKER_URL"}
 
 var notGitHubLoopSettings = map[string]string{
 	"DISPATCH_GITHUB_WEB_ORIGIN":         "the GitHub account link's web origin: a person's link request reads it, no loop",
@@ -30,6 +30,7 @@ var notGitHubLoopSettings = map[string]string{
 	gitHubReadProfileSetting:             "the broker-backed result comparison route alone uses this profile",
 	gitHubReadRepositorySetting:          "the broker-backed result comparison route alone reads this repository",
 	gitHubReadServiceSetting:             "the broker-backed result comparison route alone uses this service identity",
+	"DISPATCH_BROKER_SERVICE_ACCOUNT":    "the secrets broker's writer identity: this release accepts it and reads none of it, no loop",
 }
 
 var testSuppliedSettings = map[string]string{
@@ -51,9 +52,9 @@ var testSuppliedSettings = map[string]string{
 // gitHubLoopGroupAnchors names: every row of those groups counts, so a row a later change adds to
 // one of them counts with no edit here. A row of any other group whose description names GitHub
 // counts too, so a loop whose settings come in a new group of their own fails the test until it is
-// named. A test-only row (DISPATCH_TEST_*), which the server refuses without DISPATCH_TEST_HOOKS=1,
-// never counts: the loops' intervals and first passes are set only by such rows, so production runs
-// each at its built-in pace. notGitHubLoopSettings names the counted rows no loop reads, and
+// named. A test-only row (DISPATCH_TEST_*), which only dispatchd-test takes, never counts: the
+// loops' intervals and first passes are set only by such rows, so production runs each at its
+// built-in pace. notGitHubLoopSettings names the counted rows no loop reads, and
 // testSuppliedSettings the ones the file leaves to the test; a name in either that the derivation
 // does not count fails the test, so neither list outlives its row.
 //

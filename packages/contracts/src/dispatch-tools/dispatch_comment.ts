@@ -1,0 +1,97 @@
+import {
+  BODY_BLOCK_RULE,
+  commentValidation,
+  type DispatchToolSpec,
+  ISSUE_REFERENCE,
+  imagesArgument,
+  WRITE_REFUSAL_RETRY,
+} from "./shared";
+
+export function dispatch_comment() {
+  return {
+    name: "dispatch_comment",
+    order: 1500,
+    example: { issue: "DSP-1", body: "Step 3 never stops retrying when the list is empty." },
+    description:
+      "Comment on an issue or document, or reply in a comment thread or under an ask. " +
+      "Use dispatch suggest for an exact replacement. " +
+      "Ask for clarification in the ask's thread, or use dispatch edit-ask to reword it. " +
+      "A comment does not answer an ask. Use dispatch answer only with the person's authorization to answer for them. " +
+      "A person-picker link such as [@Bob](dispatch://person/bob@example.com) puts the thread in that person's Inbox if they can read the project and did not write the comment. " +
+      "A plain reference to a person does not mention them. " +
+      "When the result lists an audience, Dispatch calculates it at reply time and recalculates it on replay. " +
+      "This list is not a delivery receipt. Unknown or missing does not mean nobody. " +
+      "Use --issue for an issue, --project with --artifact for a project document, or --ref to name the issue or document. " +
+      "If you omit all three selectors, the command uses LEGION_ISSUE. Explicit selectors must agree. " +
+      "With none of them, --reply-to <id> with a whole comment ID posts in that comment's conversation instead, including a direct conversation. " +
+      "An answer in a direct conversation reaches that conversation alone: its links notify nobody, and it takes no mentions. " +
+      WRITE_REFUSAL_RETRY,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE).optional(),
+      project: z.string().describe("Project key owning the document.").optional(),
+      artifact: z
+        .string()
+        .describe("Document ID, slug, or filename. A quote needs a document named here or in ref.")
+        .optional(),
+      ref: z.string().describe("Optional dispatch:// issue or document reference.").optional(),
+      quote: z
+        .string()
+        .describe("Optional exact passage. Dispatch marks the quoted text.")
+        .optional(),
+      occurrence: z
+        .number({ int: true, min: 0 })
+        .describe("Optional zero-based occurrence of quote.")
+        .optional(),
+      body: z
+        .string()
+        .describe(
+          `Write the comment. ${BODY_BLOCK_RULE} The lines images appends count toward it. ` +
+            "Links to agents and roles notify them. Put a link in code formatting to cite it without notifying."
+        ),
+      reply_to: z
+        .string()
+        .describe(
+          "Pass a comment ID to reply in its thread. Use dispatch://KEY/comment/<id>#b-<block id> to reply to a passage. " +
+            "Give a whole ID without issue, project, artifact, quote or ref to post in that comment's conversation, including a direct conversation. " +
+            "Replies can reach thread participants and the issue's routed session. Use --reply-to-ask to reply directly to an ask."
+        )
+        .optional(),
+      reply_to_ask: z
+        .string()
+        .describe(
+          "Pass an ask ID to reply in its thread, or dispatch://KEY/ask/<id>#b-<part id> to reply to one part. " +
+            "Use this flag instead of --reply-to. Ask followers receive replies from agents too. " +
+            "A reply on an answered or resolved ask returns the thread to each participating person's Inbox if they can still read the project. " +
+            "Reply there to answer a person, ask them a question, disagree, give a fact they need, or add a required record line. " +
+            "Keep any mentions the record requires. Use Envoy to reach an agent. " +
+            "Reply with a correction if your earlier words could make the person decide or act wrongly. Otherwise use dispatch edit-comment."
+        )
+        .optional(),
+      turn: z
+        .enum(["agent", "human"])
+        .describe(
+          "With --reply-to-ask on an open ask, use agent to wait on the agent or human (the default) to wait on the person. " +
+            "Neither changes an active snooze. The ask stays under Snoozed in the web Inbox and Later in dispatch inbox. " +
+            "If a new version moved an approval request to you, only dispatch request-approval returns it to the person."
+        )
+        .optional(),
+      mentions: z
+        .array(z.string())
+        .describe(
+          "Add role:<name>, session:<id> or person:<login> targets. Use lowercase letters, digits or hyphens in role names. " +
+            "Session IDs may use letters, digits, underscores or hyphens. For a person who has signed in, use a lowercase email with a dotted domain, such as bob@example.com. " +
+            "List each target once. Outside code formatting, body links dispatch://agent/<id> and dispatch://role/<name> also send the comment. " +
+            "The limit is 10 distinct role or session targets across the list and body. Person mentions put the thread in the person's Inbox and do not count toward the limit. " +
+            "Dispatch uses steer to deliver comment cards, not typed input. " +
+            "Dispatch can retry temporary delivery failures. Read each attempt's state and role holder in the result. " +
+            "Kept means Envoy queued the attempt. Correct a refused target, or put the reference in code."
+        )
+        .optional(),
+      images: imagesArgument(
+        z,
+        "the issue (or the project document's project; for a reply_to in a direct conversation, your own conversation, dispatch://agent/<your session id>)"
+      ),
+    }),
+    validation: commentValidation,
+  } as const satisfies DispatchToolSpec;
+}

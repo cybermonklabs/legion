@@ -84,7 +84,7 @@ import { COLUMN_WIDTHS, columnProblems } from "./page-column";
 import { spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
-import { settledState } from "./settled";
+import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -1061,6 +1061,76 @@ test("the press that ends a title edit reaches the control under it @phone", asy
   });
 });
 
+async function expectThePagesColours(
+  button: Locator,
+  colorScheme: "light" | "dark"
+): Promise<void> {
+  await expect(button, "a button without the shared button's palette mark").toHaveAttribute(
+    "data-palette",
+    "page"
+  );
+  const looks = () =>
+    button.evaluate((element) => {
+      const probe = document.createElement("span");
+      probe.style.cssText =
+        "color: var(--color-page-muted); background: var(--color-page-paper); border: 1px solid var(--color-page-line)";
+      document.body.append(probe);
+      const look = (one: Element) => {
+        const { backgroundColor, borderTopColor, color } = getComputedStyle(one);
+        return { backgroundColor, borderTopColor, color };
+      };
+      const read = { drawn: look(element), page: look(probe) };
+      probe.remove();
+      return read;
+    });
+  const { page: own } = await looks();
+  await expect
+    .poll(
+      async () => (await looks()).drawn,
+      `a button without the page's colours in ${colorScheme}`
+    )
+    .toEqual(own);
+}
+
+// SLOW(>=2s): seeds an issue, loads its page once, reads both colour schemes and opens the navigation.
+test("on a phone Open navigation is the shared small button, in the page's colours and the size of the button beside it @phone", async ({
+  browser,
+}) => {
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await page.setViewportSize(IPHONE_13);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectHeaderDrawn(page);
+    const button = issueHeader(page).getByRole("button", { exact: true, name: "Open navigation" });
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await expectThePagesColours(button, colorScheme);
+    }
+    const actions = issueHeader(page).getByRole("button", {
+      exact: true,
+      name: CONTROL_LABELS.issue_actions,
+    });
+    const box = async (drawn: Locator) => {
+      const read = await drawn.boundingBox();
+      if (read === null) throw new Error("the header's button is not drawn");
+      return { height: read.height, width: read.width };
+    };
+    expect(await box(button), "Open navigation is not the size of the button beside it").toEqual(
+      await box(actions)
+    );
+    expect(await box(button.locator("svg")), "its icon is not as high as small words").toEqual({
+      height: 12,
+      width: 12,
+    });
+    await button.focus();
+    await page.keyboard.press("Enter");
+    const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
+    await expect(navigation).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(navigation).toBeHidden();
+    await expect(button, "the focus did not come back to Open navigation").toBeFocused();
+  });
+});
+
 test("the header's Details, the view row's Keys and Details' Add are shared buttons in the page's colours", async ({
   browser,
 }) => {
@@ -1075,24 +1145,7 @@ test("the header's Details, the view row's Keys and Details' Add are shared butt
         filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }),
         details(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add }),
       ]) {
-        await expect(button, "a button without the shared button's palette mark").toHaveAttribute(
-          "data-palette",
-          "page"
-        );
-        const { drawn, page: own } = await button.evaluate((element) => {
-          const probe = document.createElement("span");
-          probe.style.cssText =
-            "color: var(--color-page-muted); background: var(--color-page-paper); border: 1px solid var(--color-page-line)";
-          document.body.append(probe);
-          const look = (one: Element) => {
-            const { backgroundColor, borderTopColor, color } = getComputedStyle(one);
-            return { backgroundColor, borderTopColor, color };
-          };
-          const looks = { drawn: look(element), page: look(probe) };
-          probe.remove();
-          return looks;
-        });
-        expect(drawn, `a button without the page's colours in ${colorScheme}`).toEqual(own);
+        await expectThePagesColours(button, colorScheme);
       }
     }
   });
@@ -1725,8 +1778,11 @@ test("the labels' count names every label the line does not draw whole after the
         .toEqual(["loading"]);
 
       await holdLabelsAtTheirChips(swapping);
-      await framesDrawn(swapping, 4);
-      const inTheFallback = await labelsAgainstTheCount(swapping);
+      const labelsOnceDrawn = async () => {
+        await framesDrawn(swapping, 4);
+        return labelsAgainstTheCount(swapping);
+      };
+      const inTheFallback = await settledValue("the labels in the fallback", labelsOnceDrawn);
       expect(inTheFallback.whole, "the line draws no label in the fallback").toBeGreaterThan(0);
       expect(inTheFallback.cut, "a label is cut in the fallback").toEqual([]);
       expect(
@@ -1740,8 +1796,7 @@ test("the labels' count names every label the line does not draw whole after the
           message: `the ${TYPEFACE} face did not load once its file was let go`,
         })
         .toEqual(["loaded"]);
-      await framesDrawn(swapping, 4);
-      const inTheFace = await labelsAgainstTheCount(swapping);
+      const inTheFace = await settledValue("the labels in the loaded face", labelsOnceDrawn);
       expect(inTheFace.cut, `a label is cut once ${TYPEFACE} has loaded`).toEqual([]);
       expect(
         inTheFace.whole + inTheFace.left,

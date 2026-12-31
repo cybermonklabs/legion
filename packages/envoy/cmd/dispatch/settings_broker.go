@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -20,16 +20,16 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "URL of the broker's airlock proxy, an absolute http(s) URL with no credential. Every GitHub call the merge bot makes with a grant goes through it with the grant's placeholder, which the proxy swaps for the token it holds; the conflict worker's staging fetches, pushes and ref deletes for the bot go through it too. The worker's fetch for the proof of an owner's acceptance does not: it carries a contents token of Dispatch's own App."},
 		{Name: "DISPATCH_BROKER_CA_FILE", Required: "when DISPATCH_BROKER_URL is set",
 			Description: "File holding the PEM certificate of the airlock's authority, which the proxy's certificate for each GitHub host chains to, and the one root that every GitHub call and git command through the proxy trusts. Read at startup: a file that cannot be read or holds no certificate refuses startup, naming the setting and not the path."},
+		{Name: "DISPATCH_BROKER_SERVICE_ACCOUNT", Required: "no",
+			Description: "The Google service account the secrets broker serves as `dispatch-writer`, such as `dispatch-writer@<project>.iam.gserviceaccount.com`, which belongs with `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE`; envoy-infra's `gcp:Dispatch` renders it from its `brokerServiceAccount` input. This release accepts the setting and reads none of it: unset is valid, and a value changes nothing."},
 		{Name: "DISPATCH_MERGE_WRITER", Required: "no",
 			Description: "Reserved for the operator-controlled identity of the GitHub App that the broker's writer profiles serve. This build does not use, parse or validate its value. A future build reads it at startup and refuses a deployment that enables writing without it. Format: `appID/slug,owner=installationID[,owner=installationID...]`. Set the value on an image containing this declaration before deploying the image that enforces it."},
-		{Name: "DISPATCH_TEST_BROKER_IAM_URL", Required: "no",
-			Description: "Origin of a stand-in for Google's IAM Credentials, where a test process mints its purpose account's identity token for the broker in place of `https://iamcredentials.googleapis.com`, for an end-to-end test only and never a real deployment: an absolute http(s) URL with a host and no query or fragment. Read only beside `DISPATCH_BROKER_URL`. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	},
 })
 
 var brokerSettings = []string{"DISPATCH_BROKER_URL", "DISPATCH_BROKER_PROXY_URL", "DISPATCH_BROKER_CA_FILE"}
 
-func mergeBotBroker(env settingValues, testHooksEnabled bool, problems *settingProblems) brokertokens.Config {
+func mergeBotBroker(env settingValues, problems *settingProblems) brokertokens.Config {
 	values := make([]string, len(brokerSettings))
 	var unset []string
 	for i, name := range brokerSettings {
@@ -40,9 +40,7 @@ func mergeBotBroker(env settingValues, testHooksEnabled bool, problems *settingP
 	}
 	switch len(unset) {
 	case len(brokerSettings):
-		if strings.TrimSpace(env.get("DISPATCH_TEST_BROKER_IAM_URL")) != "" {
-			problems.invalid("DISPATCH_TEST_BROKER_IAM_URL", errors.New("DISPATCH_TEST_BROKER_IAM_URL is read only beside DISPATCH_BROKER_URL"))
-		}
+		brokerIAMURL(env, false, problems)
 		return brokertokens.Config{}
 	case 0:
 	default:
@@ -62,8 +60,7 @@ func mergeBotBroker(env settingValues, testHooksEnabled bool, problems *settingP
 		if values[2] != "" {
 			problems.invalid("DISPATCH_BROKER_CA_FILE", brokerCAFileRefusal(values[2]))
 		}
-		var iam string
-		problems.invalid("DISPATCH_TEST_BROKER_IAM_URL", testHookURL(env, "DISPATCH_TEST_BROKER_IAM_URL", testHooksEnabled, &iam))
+		brokerIAMURL(env, true, problems)
 		return brokertokens.Config{}
 	}
 	broker, brokerErr := brokerURLSetting(values[0])
@@ -72,13 +69,11 @@ func mergeBotBroker(env settingValues, testHooksEnabled bool, problems *settingP
 	problems.invalid("DISPATCH_BROKER_PROXY_URL", proxyErr)
 	caErr := brokerCAFileRefusal(values[2])
 	problems.invalid("DISPATCH_BROKER_CA_FILE", caErr)
-	cfg := brokertokens.Config{BrokerURL: broker, ProxyURL: proxy, CAFile: values[2]}
-	iamErr := testHookURL(env, "DISPATCH_TEST_BROKER_IAM_URL", testHooksEnabled, &cfg.IAMCredentialsURL)
-	problems.invalid("DISPATCH_TEST_BROKER_IAM_URL", iamErr)
-	if brokerErr != nil || proxyErr != nil || caErr != nil || iamErr != nil {
+	iam, iamTaken := brokerIAMURL(env, true, problems)
+	if brokerErr != nil || proxyErr != nil || caErr != nil || !iamTaken {
 		return brokertokens.Config{}
 	}
-	return cfg
+	return brokertokens.Config{BrokerURL: broker, ProxyURL: proxy, CAFile: values[2], IAMCredentialsURL: iam}
 }
 
 func brokerURLSetting(raw string) (string, error) {

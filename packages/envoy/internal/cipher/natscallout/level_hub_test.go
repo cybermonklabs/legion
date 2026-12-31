@@ -166,7 +166,8 @@ func TestLoginLevelLoopAnswersWhatALeftQueueHolds(t *testing.T) {
 }
 
 // TestLoginLevelLoopLeavesAQueueWhileItsConnectionIsLost holds the subscription out of what nats.go
-// sends again on its next connection.
+// sends again on its next connection. The hub reads as connected only once nats.go's callback has
+// run, so a loss counts only after that.
 func TestLoginLevelLoopLeavesAQueueWhileItsConnectionIsLost(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
@@ -174,6 +175,10 @@ func TestLoginLevelLoopLeavesAQueueWhileItsConnectionIsLost(t *testing.T) {
 	sub, err := hub.Subscribe(natslevel.Queue(1))
 	require.NoError(t, err)
 	require.NoError(t, hub.RoundTrip(t.Context(), func() bool { return false }))
+	testwait.Until(t, "the hub to see its connection", func() (bool, bool) {
+		_, connected, _ := hub.Connection()
+		return connected, connected
+	})
 
 	server.Stop(t)
 	testwait.Until(t, "the hub to see its connection lost", func() (bool, bool) {

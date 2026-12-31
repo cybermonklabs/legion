@@ -1,39 +1,32 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
+
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
-
-const broadcastResolveConcurrency = 8
-
-const broadcastResolveTimeout = 5 * time.Second
-
-func (s *server) broadcastResolveAllowance() time.Duration {
-	return cmp.Or(s.broadcastResolveBudget, broadcastResolveTimeout)
-}
 
 type broadcast struct {
 	ID        string                   `json:"id"`
@@ -44,8 +37,8 @@ type broadcast struct {
 	CreatedAt time.Time                `json:"created_at"`
 }
 
-func (b *broadcast) attachTrees(reader *displayTreeReader) {
-	reader.body(&b.BodyTree, b.Body)
+func (b *broadcast) attachTrees(reader *texttrees.Reader) {
+	reader.Body(&b.BodyTree, b.Body)
 }
 
 type broadcastSummary struct {
@@ -55,9 +48,9 @@ type broadcastSummary struct {
 }
 
 type broadcastRecipient struct {
-	SessionID string          `json:"session_id"`
-	Message   shapedMessage   `json:"message"`
-	Replies   []shapedMessage `json:"replies"`
+	SessionID string               `json:"session_id"`
+	Message   core.ShapedMessage   `json:"message"`
+	Replies   []core.ShapedMessage `json:"replies"`
 }
 
 type broadcastRead struct {
@@ -65,15 +58,9 @@ type broadcastRead struct {
 	Recipients []broadcastRecipient `json:"recipients"`
 }
 
-type broadcastExclusion struct {
-	SessionID string `json:"session_id"`
-	Title     string `json:"title"`
-	Reason    string `json:"reason"`
-}
-
 type broadcastCreated struct {
 	broadcastRead
-	Excluded []broadcastExclusion `json:"excluded"`
+	Excluded []core.BroadcastExclusion `json:"excluded"`
 }
 
 type broadcastTarget struct {
@@ -90,17 +77,17 @@ type createBroadcastInput struct {
 }
 
 func (s *server) createBroadcast(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
 	var input createBroadcastInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if input.IdempotencyKey != nil {
-		writeError(w, r, apicode.InvalidJSON,
+		core.WriteError(w, r, apicode.InvalidJSON,
 			"idempotency_key is the Idempotency-Key header, not a body member")
 		return
 	}
@@ -109,31 +96,31 @@ func (s *server) createBroadcast(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
 	body = lineending.ToLF(body)
-	warnOfALoneCR(r, "session_ids", sessionIDs...)
+	apiform.WarnLoneCR(r.Context(), "session_ids", sessionIDs...)
 	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if s.deps.Envoy == nil {
-		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
+	if s.Deps.Envoy == nil {
+		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return
 	}
-	sessions, err := s.resolveBroadcastSessions(r.Context(), requested)
+	sessions, err := s.ResolveBroadcastSessions(r.Context(), requested)
 	if err != nil {
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			writeError(w, r, apicode.EnvoyUnavailable, err.Error())
+			core.WriteError(w, r, apicode.EnvoyUnavailable, err.Error())
 			return
 		}
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	targets := resolveBroadcastTargets(requested, delivery, sessions)
 	recipients := make([]broadcastTarget, 0, len(targets))
-	excluded := make([]broadcastExclusion, 0)
+	excluded := make([]core.BroadcastExclusion, 0)
 	for _, target := range targets {
 		if target.reason != "" {
-			excluded = append(excluded, broadcastExclusion{
+			excluded = append(excluded, core.BroadcastExclusion{
 				SessionID: target.sessionID, Title: target.title, Reason: target.reason,
 			})
 			continue
@@ -141,30 +128,30 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		recipients = append(recipients, target)
 	}
 	if len(recipients) == 0 {
-		writeError(w, r, apicode.BroadcastEmpty,
+		core.WriteError(w, r, apicode.BroadcastEmpty,
 			"no selected session can receive this message: "+excludedSummary(excluded))
 		return
 	}
 
 	created, events, err := s.writeBroadcast(r.Context(), actor, body, delivery, recipients, excluded)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), events...)
-	shapeBuilt(wantsDisplayTrees(r), created.attachTrees)
-	WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
+	s.Publish(r.Context(), events...)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), created.attachTrees)
+	core.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
 }
 
 func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]string, error) {
 	if strings.TrimSpace(body) == "" {
-		return nil, errorf(apicode.InvalidMessage, "message body is required")
+		return nil, core.Errorf(apicode.InvalidMessage, "message body is required")
 	}
-	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
+	if err := core.BlockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, err
 	}
-	if !validDelivery(delivery) {
-		return nil, errorf(apicode.BroadcastInput, "delivery must be one of btw, aside, steer")
+	if !core.ValidDelivery(delivery) {
+		return nil, core.Errorf(apicode.BroadcastInput, "delivery must be one of btw, aside, steer")
 	}
 	seen := make(map[string]struct{}, len(sessionIDs))
 	requested := make([]string, 0, len(sessionIDs))
@@ -177,51 +164,46 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 			continue
 		}
 		if _, err := model.ParseRoute("session:" + trimmed); err != nil {
-			return nil, errorf(apicode.BroadcastInput,
+			return nil, core.Errorf(apicode.BroadcastInput,
 				"session_ids holds %q, which is no session id Dispatch sends to: letters, digits, '-' and '_' only", trimmed)
 		}
 		seen[trimmed] = struct{}{}
 		requested = append(requested, trimmed)
 	}
 	if len(requested) == 0 {
-		return nil, errorf(apicode.BroadcastInput, "session_ids must name at least one session")
+		return nil, core.Errorf(apicode.BroadcastInput, "session_ids must name at least one session")
 	}
 	if len(requested) > contracts.MaxBroadcastRecipients {
-		return nil, errorf(apicode.BroadcastInput,
+		return nil, core.Errorf(apicode.BroadcastInput,
 			"a broadcast reaches at most %d sessions (%d selected)", contracts.MaxBroadcastRecipients, len(requested))
 	}
 	return requested, nil
 }
 
-type broadcastRecovery struct {
-	BroadcastID string               `json:"broadcast_id"`
-	Excluded    []broadcastExclusion `json:"excluded"`
-}
-
-func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point broadcastRecovery, _ []byte) {
-	who, ok := s.actingReader(w, r)
+func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point core.BroadcastRecovery, _ []byte) {
+	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
 	}
 	ctx := r.Context()
 	if err := s.laterBuildBroadcast(ctx, point.BroadcastID); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	read, err := s.readBroadcast(ctx, who, point.BroadcastID, wantsDisplayTrees(r), nil)
+	read, err := s.readBroadcast(ctx, who, point.BroadcastID, texttrees.Wanted(r), nil)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	excluded := point.Excluded
 	if excluded == nil {
-		excluded = []broadcastExclusion{}
+		excluded = []core.BroadcastExclusion{}
 	}
-	WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: read, Excluded: excluded})
+	core.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: read, Excluded: excluded})
 }
 
 func (s *server) laterBuildBroadcast(ctx context.Context, id string) error {
-	pool := s.deps.Store.Pool
+	pool := s.Deps.Store.Pool
 	var messaged, linked bool
 	if err := pool.QueryRow(ctx, `
 		select exists (select 1 from messages where broadcast_id = $1),
@@ -238,50 +220,9 @@ func (s *server) laterBuildBroadcast(ctx context.Context, id string) error {
 		return fmt.Errorf("read the comment copies of broadcast %s: %w", id, err)
 	}
 	if copied {
-		return laterBuildRecovery()
+		return core.LaterBuildRecovery()
 	}
 	return nil
-}
-
-func (s *server) resolveBroadcastSessions(
-	ctx context.Context, requested []string,
-) (map[string]dispatchenvoy.Session, error) {
-	budget := s.broadcastResolveAllowance()
-	ctx, cancel := s.clock().WithTimeout(ctx, budget)
-	defer cancel()
-	var mu sync.Mutex
-	live := make(map[string]dispatchenvoy.Session, len(requested))
-	decided := 0
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(broadcastResolveConcurrency)
-	for _, sessionID := range requested {
-		if groupCtx.Err() != nil {
-			break
-		}
-		group.Go(func() error {
-			session, err := s.deps.Envoy.SessionIncludingStopped(groupCtx, sessionID)
-			if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
-				return err
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			decided++
-			if err == nil {
-				live[sessionID] = session
-			}
-			return nil
-		})
-	}
-	if err := group.Wait(); err != nil {
-		return nil, err
-	}
-	if decided != len(requested) {
-		return nil, fmt.Errorf(
-			"%w: decided %d of %d selected sessions within the %s resolution budget (%v)",
-			dispatchenvoy.ErrUnavailable, decided, len(requested), budget, ctx.Err(),
-		)
-	}
-	return live, nil
 }
 
 func resolveBroadcastTargets(
@@ -304,7 +245,7 @@ func resolveBroadcastTargets(
 	return targets
 }
 
-func excludedSummary(excluded []broadcastExclusion) string {
+func excludedSummary(excluded []core.BroadcastExclusion) string {
 	reasons := make([]string, 0, len(excluded))
 	for _, item := range excluded {
 		name := item.Title
@@ -321,17 +262,20 @@ func (s *server) writeBroadcast(
 	actor model.Actor,
 	body, delivery string,
 	recipients []broadcastTarget,
-	excluded []broadcastExclusion,
+	excluded []core.BroadcastExclusion,
 ) (broadcastRead, []model.Event, error) {
 	author, err := json.Marshal(actor)
 	if err != nil {
 		return broadcastRead{}, nil, err
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return broadcastRead{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	if err := core.HoldRequestKeyUntilBound(ctx, tx); err != nil {
+		return broadcastRead{}, nil, err
+	}
 	sent := broadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
 	if err := tx.QueryRow(ctx, `
 		insert into broadcasts (author, body, delivery)
@@ -340,16 +284,13 @@ func (s *server) writeBroadcast(
 	`, author, body, delivery).Scan(&sent.ID, &sent.CreatedAt); err != nil {
 		return broadcastRead{}, nil, err
 	}
-	if err := bindRequestKeyRecovery(ctx, tx, broadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
-		return broadcastRead{}, nil, err
-	}
 	events := make([]model.Event, 0, len(recipients))
 	sent.Recipients = make([]broadcastRecipient, 0, len(recipients))
 	var intentIDs []string
 	for position, recipient := range recipients {
 		target := "session:" + recipient.sessionID
 		messageID := uuid.NewString()
-		messageNode, err := planMessageNode(ctx, tx, messageID, nil, nil, actor, &target, sent.CreatedAt)
+		messageNode, err := core.PlanMessageNode(ctx, tx, messageID, nil, nil, actor, &target, sent.CreatedAt)
 		if err != nil {
 			return broadcastRead{}, nil, err
 		}
@@ -359,26 +300,26 @@ func (s *server) writeBroadcast(
 		}); err != nil {
 			return broadcastRead{}, nil, err
 		}
-		message, err := scanMessage(tx.QueryRow(ctx, `
+		message, err := core.ScanMessage(tx.QueryRow(ctx, `
 			insert into messages (id, issue_key, author, body, target, broadcast_id, broadcast_position)
 			values ($1, null, $2, $3, $4, $5, $6)
-			returning `+messageColumns+`
+			returning `+core.MessageColumns+`
 		`, messageID, author, body, target, sent.ID, position))
 		if err != nil {
 			return broadcastRead{}, nil, err
 		}
-		if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, message.Body, s.deps.Origins, message.CreatedAt, nil, nil); err != nil {
+		if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, message.Body, s.Deps.Origins, message.CreatedAt, nil, nil); err != nil {
 			return broadcastRead{}, nil, err
 		}
-		payload := messageReplyThread{}.payload(message, model.ReferenceChanges{})
-		payload.ThreadLogins, err = messageThreadLogins(ctx, tx, message)
+		payload := core.MessageReplyThread{}.Payload(message, model.ReferenceChanges{})
+		payload.ThreadLogins, err = core.MessageThreadLogins(ctx, tx, message)
 		if err != nil {
 			return broadcastRead{}, nil, err
 		}
 		var event model.Event
 		var attempt model.MessageDelivery
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			if err := s.deps.Events.QueueAppend(b, messageEvent(message, "message.created", actor, payload), func(written model.Event) {
+			if err := s.Deps.Events.QueueAppend(b, core.MessageEvent(message, "message.created", actor, payload), func(written model.Event) {
 				event = written
 			}); err != nil {
 				return err
@@ -387,24 +328,24 @@ func (s *server) writeBroadcast(
 			b.Queue("", `
 				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
 				values ($1, 1, $2, $3, 'pending', now(), $4)
-				returning `+messageDeliveryColumns,
+				returning `+core.MessageDeliveryColumns,
 				message.ID, delivery, recipient.sessionID, author,
 			).QueryRow(func(row pgx.Row) error {
 				var err error
-				attempt, err = scanMessageDelivery(row)
+				attempt, err = core.ScanMessageDelivery(row)
 				return err
 			})
-			queueLatestEventDeliveryIntent(b, deliveryIntentInsert{
-				postKind:      model.IntentPostBroadcast,
-				postID:        message.ID,
-				target:        target,
-				attempt:       1,
-				eventOwner:    messageEventOwnerKey(message, target),
-				addressee:     recipient.sessionID,
-				reason:        model.IntentReasonBroadcast,
-				delivery:      delivery,
-				connectedOnly: false,
-				dedupeID:      model.MessageIdempotencyKey(message.ID, delivery),
+			core.QueueLatestEventDeliveryIntent(b, core.DeliveryIntentInsert{
+				PostKind:      model.IntentPostBroadcast,
+				PostID:        message.ID,
+				Target:        target,
+				Attempt:       1,
+				EventOwner:    core.MessageEventOwnerKey(message, target),
+				Addressee:     recipient.sessionID,
+				Reason:        model.IntentReasonBroadcast,
+				Delivery:      delivery,
+				ConnectedOnly: false,
+				DedupeID:      model.MessageIdempotencyKey(message.ID, delivery),
 			}, &intentIDs)
 			return nil
 		}); err != nil {
@@ -413,11 +354,14 @@ func (s *server) writeBroadcast(
 		events = append(events, event)
 		message.Deliveries = []model.MessageDelivery{attempt}
 		sent.Recipients = append(sent.Recipients, broadcastRecipient{
-			SessionID: recipient.sessionID, Message: newShapedMessage(message, false), Replies: []shapedMessage{},
+			SessionID: recipient.sessionID, Message: core.NewShapedMessage(message, false), Replies: []core.ShapedMessage{},
 		})
 	}
-	if s.beforeDeliveryCommit != nil {
-		if err := s.beforeDeliveryCommit(ctx, tx, deliveryWrite{
+	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
+		return broadcastRead{}, nil, err
+	}
+	if s.BeforeDeliveryCommit != nil {
+		if err := s.BeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
 			PostKind:  model.IntentPostBroadcast,
 			PostID:    sent.ID,
 			IntentIDs: intentIDs,
@@ -428,24 +372,24 @@ func (s *server) writeBroadcast(
 	if err := tx.Commit(ctx); err != nil {
 		return broadcastRead{}, nil, err
 	}
-	s.storeBodyDisplayTrees(ctx, sent.ID, body)
+	s.StoreBodyDisplayTrees(ctx, sent.ID, body)
 	return sent, events, nil
 }
 
 func (s *server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
+	if _, ok := s.ActingPerson(w, r); !ok {
 		return
 	}
-	summaries, err := s.broadcastSummaries(r.Context(), wantsDisplayTrees(r), 50, 0)
+	summaries, err := s.broadcastSummaries(r.Context(), texttrees.Wanted(r), 50, 0)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, summaries)
+	core.WriteJSON(w, http.StatusOK, summaries)
 }
 
 func (s *server) broadcastSummaries(ctx context.Context, trees bool, limit, offset int) ([]broadcastSummary, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select b.id::text, b.author, b.body, b.delivery, b.created_at,
 		       count(distinct m.id),
 		       -- Recipients who answered, not answered attempts: one recipient that answered a
@@ -481,40 +425,40 @@ func (s *server) broadcastSummaries(ctx context.Context, trees bool, limit, offs
 		return nil, err
 	}
 	rows.Close()
-	reader := s.readDisplayTrees(ctx, trees)
+	reader := s.ReadDisplayTrees(ctx, trees)
 	for index := range summaries {
 		summaries[index].attachTrees(reader)
 	}
-	reader.resolve()
+	reader.Resolve()
 	return summaries, nil
 }
 
 func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingPerson(w, r)
+	who, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
 	}
 	id := r.PathValue("id")
 	if _, err := uuid.Parse(id); err != nil {
-		writeError(w, r, apicode.BroadcastNotFound, "broadcast not found")
+		core.WriteError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
 	}
-	read, err := s.readBroadcast(r.Context(), who, id, wantsDisplayTrees(r), &who)
+	read, err := s.readBroadcast(r.Context(), who, id, texttrees.Wanted(r), &who)
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, r, apicode.BroadcastNotFound, "broadcast not found")
+		core.WriteError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
 	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, read)
+	core.WriteJSON(w, http.StatusOK, read)
 }
 
 func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, trees bool, scopeFor *model.Actor) (broadcastRead, error) {
 	var read broadcastRead
 	var author []byte
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
+	if err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select id::text, author, body, delivery, created_at from broadcasts where id = $1
 	`, id).Scan(&read.ID, &author, &read.Body, &read.Delivery, &read.CreatedAt); err != nil {
 		return broadcastRead{}, err
@@ -522,20 +466,20 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 	if err := json.Unmarshal(author, &read.Author); err != nil {
 		return broadcastRead{}, err
 	}
-	reader := s.readDisplayTrees(ctx, trees)
+	reader := s.ReadDisplayTrees(ctx, trees)
 	read.attachTrees(reader)
 	recipients, err := s.loadBroadcastRecipients(ctx, who, read.ID, reader, scopeFor)
 	if err != nil {
 		return broadcastRead{}, err
 	}
 	read.Recipients = recipients
-	reader.resolve()
+	reader.Resolve()
 	return read, nil
 }
 
-func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *displayTreeReader, scopeFor *model.Actor) ([]broadcastRecipient, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select `+messageColumns+`
+func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *texttrees.Reader, scopeFor *model.Actor) ([]broadcastRecipient, error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
+		select `+core.MessageColumns+`
 		from messages
 		where broadcast_id = $1
 		order by broadcast_position nulls last, created_at, id
@@ -546,7 +490,7 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	defer rows.Close()
 	messages := []model.Message{}
 	for rows.Next() {
-		message, err := scanMessage(rows)
+		message, err := core.ScanMessage(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -560,27 +504,27 @@ func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, b
 	for index, message := range messages {
 		ids[index] = message.ID
 	}
-	deliveries, err := s.loadMessageDeliveries(ctx, s.deps.Store.Pool, ids)
+	deliveries, err := s.LoadMessageDeliveries(ctx, s.Deps.Store.Pool, ids)
 	if err != nil {
 		return nil, err
 	}
-	replies, scopes, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, ids, scopeFor)
+	replies, scopes, err := s.LoadMessageReplyChains(ctx, s.Deps.Store.Pool, ids, scopeFor)
 	if err != nil {
 		return nil, err
 	}
-	if err := hydrateThreadReplyBlocks(ctx, s.deps.Store.Pool, who, messages, replies); err != nil {
+	if err := core.HydrateThreadReplyBlocks(ctx, s.Deps.Store.Pool, who, messages, replies); err != nil {
 		return nil, err
 	}
 	if scopeFor != nil {
-		nameMessageScopes(messages, replies, scopes)
+		core.NameMessageScopes(messages, replies, scopes)
 	}
 	recipients := make([]broadcastRecipient, len(messages))
 	for index, message := range messages {
 		message.Deliveries = deliveries[message.ID]
-		recipients[index].SessionID = strings.TrimPrefix(messageTarget(message.Target), "session:")
+		recipients[index].SessionID = strings.TrimPrefix(core.MessageTarget(message.Target), "session:")
 		recipients[index].Message.Message = message
-		recipients[index].Message.shape(reader)
-		recipients[index].Replies = shapedMessages(replies[message.ID], reader)
+		recipients[index].Message.Shape(reader)
+		recipients[index].Replies = core.ShapedMessages(replies[message.ID], reader)
 	}
 	return recipients, nil
 }

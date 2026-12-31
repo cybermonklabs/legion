@@ -1,6 +1,7 @@
 package session
 
 import (
+	"maps"
 	"math"
 	"time"
 
@@ -12,11 +13,13 @@ import (
 // consumer whose leader changed can have passed a message that the stream's leader still holds.
 const ExpiryFrontMargin = 5 * time.Second
 
-// ExpiryProof says that the session has answered each message from From through Through that was handed to it.
+// ExpiryProof says that the session has answered each message from From through Through that was handed to it by the
+// consumer that was made at Began.
 // Whether one left the stream before it was handed out is for the reader of the proof to judge, by At and by the time
 // that the first message in doubt was stored. No message after Through was stored before StoredAt, where that is not
 // zero. CaughtUp says that no old mail waits at the server or in the relay.
 type ExpiryProof struct {
+	Began    time.Time
 	From     uint64
 	Through  uint64
 	StoredAt int64
@@ -31,6 +34,7 @@ type ExpiryProgress struct {
 	streamID   string
 	created    time.Time
 	from       uint64
+	floor      uint64
 	through    uint64
 	ahead      map[uint64]struct{}
 	last       uint64
@@ -42,12 +46,18 @@ type ExpiryProgress struct {
 // that does not come again was answered, or it expired, and only the floor tells that it is over. The floor speaks for
 // the messages from the consumer's own start on, and from held's on where held is of the consumer before, made at prior.
 func StartExpiryProgress(position bus.SessionPosition, prior time.Time, held *ExpiryProgress) *ExpiryProgress {
-	p := &ExpiryProgress{streamID: position.StreamID, created: position.Created, from: position.Start, through: position.FloorConsumer}
+	p := &ExpiryProgress{streamID: position.StreamID, created: position.Created, from: position.Start, floor: position.Floor, through: position.FloorConsumer}
 	if held != nil && held.streamID == p.streamID && !prior.IsZero() && held.created.Equal(prior) {
 		p.from = min(p.from, held.from)
 	}
 	return p
 }
+
+// Began is when the consumer was made, on the server's clock.
+func (p *ExpiryProgress) Began() time.Time { return p.created }
+
+// StartFloor is the consumer's floor by the stream's sequence at the relay's start.
+func (p *ExpiryProgress) StartFloor() uint64 { return p.floor }
 
 // Take keeps a message from its delivery on. A relay that puts messages back in the stream's order takes their
 // deliveries out of the order of their numbers.
@@ -95,6 +105,21 @@ func (p *ExpiryProgress) Lose(first uint64) {
 	}
 }
 
+// Waits reports whether the message at sequence waits for its answer.
+func (p *ExpiryProgress) Waits(sequence uint64) bool {
+	_, waits := p.unanswered[sequence]
+	return waits
+}
+
+// Waiting is Waits as it stands now: what the relay takes or sees answered later does not change it.
+func (p *ExpiryProgress) Waiting() func(sequence uint64) bool {
+	unanswered := maps.Clone(p.unanswered)
+	return func(sequence uint64) bool {
+		_, waits := unanswered[sequence]
+		return waits
+	}
+}
+
 // Unanswered is each message that waits for its answer and was stored at old or before.
 func (p *ExpiryProgress) Unanswered(old time.Time) []ExpiryCandidate {
 	var waiting []ExpiryCandidate
@@ -107,10 +132,18 @@ func (p *ExpiryProgress) Unanswered(old time.Time) []ExpiryCandidate {
 }
 
 // ExpiryAnswer is the server's answer to one question about a session's consumer. Relay is what the session's relay here
-// had taken when the question went out, and nil where none ran.
+// had taken when the question went out, and nil where none ran. First is the stream's first sequence, read after the
+// answer: a message before it has left the stream, so nothing waits for its answer any more.
 type ExpiryAnswer struct {
 	Position bus.SessionPosition
 	Relay    *ExpiryProgress
+	First    uint64
+}
+
+// Looked is the answer that the last heartbeat of the relay's pull gives without a question. It has no time, so it shows
+// no message as read. It says only how far a loss that is recorded in the same write reaches.
+func (p *ExpiryProgress) Looked(look bus.SessionLook) *ExpiryAnswer {
+	return &ExpiryAnswer{Relay: p, Position: bus.SessionPosition{StreamID: p.streamID, Created: p.created, Stream: look.Stream, Consumer: look.Consumer}}
 }
 
 // Prove is what the answer proves where relay runs now. A relay that has started since the question knows nothing of
@@ -126,13 +159,13 @@ func (a ExpiryAnswer) Prove(relay *ExpiryProgress, young uint64, old time.Time) 
 	if a.Position.StreamID != relay.streamID || !a.Position.Created.Equal(relay.created) {
 		return ExpiryProof{}
 	}
-	return relay.judge(a.Position, young, old)
+	return relay.judge(a.Position, a.First, young, old)
 }
 
 // judge is what position proves together with the deliveries that the relay has taken. Each message after young was
 // stored after old. The proof ends at the position's last delivery, since a message can leave the stream between the
 // position and a later one, and at the server's floor while a delivery through that position is missing.
-func (p *ExpiryProgress) judge(position bus.SessionPosition, young uint64, old time.Time) ExpiryProof {
+func (p *ExpiryProgress) judge(position bus.SessionPosition, front, young uint64, old time.Time) ExpiryProof {
 	if position.FloorConsumer > p.through {
 		p.through = position.FloorConsumer
 		for delivery := range p.ahead {
@@ -142,22 +175,31 @@ func (p *ExpiryProgress) judge(position bus.SessionPosition, young uint64, old t
 		}
 		p.join()
 	}
+	proof := ExpiryProof{Began: p.created, From: p.from, Through: position.Floor, At: position.At}
+	if p.through >= position.Consumer {
+		proof.Through = max(proof.Through, position.Stream)
+		proof.CaughtUp = young > 0 && position.Stream >= young
+		if p.last <= position.Stream {
+			proof.StoredAt = p.lastAt
+			proof.CaughtUp = proof.CaughtUp || p.lastAt > old.UnixMilli()
+		}
+	}
+	return p.Limit(proof, front, old)
+}
+
+// Limit is proof ended before the first message that waits for its answer. The server moves a consumer past a message that
+// was deleted, as if it had been acknowledged. While a message stored at old or before waits, the proof does not say that
+// the session has caught up. A message before front has left the stream and waits no more.
+func (p *ExpiryProgress) Limit(proof ExpiryProof, front uint64, old time.Time) ExpiryProof {
 	first := ExpiryCandidate{Sequence: math.MaxUint64}
-	waits := false
 	for sequence, message := range p.unanswered {
+		if sequence < front {
+			continue
+		}
 		if sequence < first.Sequence {
 			first = message
 		}
-		waits = waits || message.StoredAt <= old.UnixMilli()
-	}
-	proof := ExpiryProof{From: p.from, Through: position.Floor, At: position.At}
-	if p.through >= position.Consumer {
-		proof.Through = max(proof.Through, position.Stream)
-		proof.CaughtUp = !waits && young > 0 && position.Stream >= young
-		if p.last <= position.Stream {
-			proof.StoredAt = p.lastAt
-			proof.CaughtUp = proof.CaughtUp || !waits && p.lastAt > old.UnixMilli()
-		}
+		proof.CaughtUp = proof.CaughtUp && message.StoredAt > old.UnixMilli()
 	}
 	if first.Sequence <= proof.Through+1 {
 		proof.Through, proof.StoredAt = first.Sequence-1, first.StoredAt

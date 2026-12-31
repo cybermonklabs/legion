@@ -160,7 +160,8 @@ func TestStartAtBranchMovesAnIssuePodsWorkingCopyToTheMovedBranchInEitherFormat(
 			setup.Run(origin.work, "git", "push", "--quiet", "--force", "origin", "main:refs/heads/"+branch)
 
 			env := slices.Concat(setupEnvironment(), []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url." + origin.remote + ".insteadOf", "GIT_CONFIG_VALUE_0=" + GitHubURL(req.Repo)})
-			prepare := WorkingCopyStart{Branch: branch, Base: "main", MergedHead: mergedHead}
+			clock := newTestClock()
+			prepare := WorkingCopyStart{Branch: branch, Base: "main", MergedHead: mergedHead, Clock: clock, Log: func(string) {}, Deadline: clock.Now().Add(time.Minute)}
 			exec := func(args ...string) (string, error) {
 				return RunCommand(t.Context(), procgroup.NoReaper, time.Minute, time.Now(), env, working.Dir, nil, args)
 			}
@@ -168,7 +169,7 @@ func TestStartAtBranchMovesAnIssuePodsWorkingCopyToTheMovedBranchInEitherFormat(
 				t.Fatalf("Prepare tried to create existing ref %s", ref)
 				return false, nil
 			}
-			started, err := prepare.Prepare(exec, create, run.tools["git"], run.tools["jj"], working.Dir)
+			started, err := prepare.Prepare(t.Context(), exec, create, run.tools["git"], run.tools["jj"], working.Dir)
 			if err != nil {
 				t.Fatalf("Prepare: %v", err)
 			}

@@ -4,6 +4,8 @@ package main
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -78,6 +80,7 @@ func TestALossIsToldWhereItsAccessFactsChangedBeforeTheAnswerToTheMessageBeforeI
 				t.Parallel()
 				rig, first, second := change.owedBefore(t)
 				if handed {
+					leaveUnconfirmed(t, rig.consumers, rig.sessionID, 2)
 					standIn := rig.attach(t, nil)
 					frames := standIn.receive(t, 2)
 					standIn.reply(frames[1], bus.RelayReplyReceived)
@@ -100,6 +103,7 @@ func TestANoticeAfterChangedAccessFactsNamesOnlyTheMessageThatWasNotRead(t *test
 		t.Run(change.name, func(t *testing.T) {
 			t.Parallel()
 			rig, first, second := change.owedBefore(t)
+			leaveUnconfirmed(t, rig.consumers, rig.sessionID, 2)
 			standIn := rig.attach(t, nil)
 			frames := standIn.receive(t, 2)
 			standIn.reply(frames[0], bus.RelayReplyReceived)
@@ -124,5 +128,72 @@ func TestANoticeAfterChangedAccessFactsNamesOnlyTheMessageThatWasNotRead(t *test
 			next.takes(t)
 			next.requireNoLoss(t, "after the session took a message", back)
 		})
+	}
+}
+
+func TestALossOfPrivateMailIsToldOnlyToASessionThatMayReadItNow(t *testing.T) {
+	t.Parallel()
+	const sessionID, path = "ses_mail_expiry", "/v1/interests/subscribe"
+	lose := func(t *testing.T, send func(access *privateRig, body string) *httptest.ResponseRecorder) (*privateRig, *edgeClock, *expiryRig, uint64) {
+		t.Helper()
+		clock := &edgeClock{}
+		access := newPrivateRigWith(t, privateRigOptions{now: clock.now, url: expiryURL(t), clock: newAheadClock()})
+		access.relays.setOwned(false)
+		rig := expiryRigOn(t, access.relayRig)
+		rig.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
+			t.Helper()
+			return send(access, body)
+		}
+		rig.join(t, sessionID, issueWild)
+		lost := rig.store(t, privEvent)
+		rig.pass(t, walkedAge)
+		rig.ageOut(t, lost)
+		access.makePrivate(t, "PRIV")
+		return access, clock, rig, lost
+	}
+	t.Run("a session of the shared key", func(t *testing.T) {
+		t.Parallel()
+		access, _, rig, lost := lose(t, func(access *privateRig, body string) *httptest.ResponseRecorder {
+			return access.callShared(t, http.MethodPost, path, body)
+		})
+		back := expiryReturn{topics: []string{issueWild}, resume: &rig.resume}
+		rig.requireNoLoss(t, "to the shared key, with PRIV private", back)
+		access.makePublic(t, "PRIV")
+		rig.requireLoss(t, "to the shared key, once PRIV is public", back, lost)
+	})
+	t.Run("a member whose project check is over", func(t *testing.T) {
+		t.Parallel()
+		var token string
+		access, clock, rig, lost := lose(t, func(access *privateRig, body string) *httptest.ResponseRecorder {
+			if token == "" {
+				token = mailTokenAt(access, sessionID, time.Now().UnixMilli(), "PRIV")
+			}
+			return access.call(t, http.MethodPost, token, path, body)
+		})
+		back := expiryReturn{topics: []string{issueWild}, resume: &rig.resume}
+		clock.advance(mailProjectCheckLifetime)
+		access.read(t)
+		rig.requireNoLoss(t, "to the member, nine minutes after its check", back)
+		token = mailTokenAt(access, sessionID, clock.now().UnixMilli(), "PRIV")
+		rig.requireLoss(t, "to the member, after a fresh check", back, lost)
+	})
+}
+
+func TestTheWalkRecordsAnAgentWithoutAProjectAsAnotherOnlyToTheOtherSessions(t *testing.T) {
+	t.Parallel()
+	const acting, beside = "ses_expiry_acting", "ses_expiry_beside"
+	rig := expiryRigOn(t, expiryRelay(t))
+	for _, sessionID := range []string{acting, beside} {
+		rig.join(t, sessionID, issueWild)
+	}
+	event := issueEvent("PRIV", "comment.created", comment("PRIV-1", "a comment"))
+	event.Actor = personThroughAgent(acting)
+	message := rig.storeRaw(t, privEvent, routed(t, event, privEvent, ""))
+	rig.pass(t, walkedAge)
+	for sessionID, unplaced := range map[string]bool{acting: false, beside: true} {
+		owed := rig.readExpiry(t, sessionID).Owed
+		if len(owed) != 1 || owed[0].Sequence != message || owed[0].AccessFacts.Asks == nil || owed[0].AccessFacts.Asks.Unplaced != unplaced {
+			t.Errorf("%s is owed %s, want the message at %d, which names another session: %t", sessionID, mustJSON(t, owed), message, unplaced)
+		}
 	}
 }

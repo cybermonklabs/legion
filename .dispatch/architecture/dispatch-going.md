@@ -2,12 +2,16 @@
 title: Dispatch Going answers
 parent: dispatch-server
 depends_on:
+  contracts: build
   dispatch-documents: build
   dispatch-graph: build
   dispatch-issues: build
   dispatch-lib: build
+  dispatch-pmdoc: build
   dispatch-search: build
   dispatch-store: build
+  dispatch-text: build
+  envoy: build
 paths:
   - packages/envoy/going
   - packages/envoy/internal/dispatch/goingplan
@@ -16,12 +20,14 @@ paths:
   - packages/envoy/internal/dispatch/toolspec
   - packages/envoy/internal/dispatch/api/apicode/going_codes.go
   - packages/envoy/internal/dispatch/api/apicode/going_conditions.go
-  - packages/envoy/dispatchwire/going
-  - packages/envoy/dispatchwire/events/going.go
   - packages/envoy/cmd/dispatch/settings_command_bar.go
   - packages/envoy/cmd/dispatch/settings_decision.go
   - packages/envoy/cmd/dispatch/settings_command_bar_test.go
+  - packages/envoy/cmd/dispatch/boot_config_going.go
+  - packages/envoy/cmd/dispatch/settings_decision_test.go
   - packages/envoy/internal/dispatch/api/deps_going.go
+  - packages/envoy/internal/dispatch/api/core/deps_going.go
   - packages/envoy/internal/dispatch/api/server_going_state.go
-  - packages/envoy/internal/dispatch/api/testserver_going_test.go
+  - packages/envoy/internal/dispatch/api/core/server_going_state.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_going.go
 ---

@@ -16,8 +16,7 @@ a clock. A stubbed row skips only inside its own body: a `describe`-level skip w
 reads a worker fixture is seen by neither the row map nor the replay (`e2e/tools/row-map.ts`).
 
 The replay answers a bounded set of URLs, `REPLAYED_ROUTES` (`e2e/stub/recording.ts`): every
-`/api/v1`, `/api/github` and `/auth/whoami` request, the Board's `/api/v2/projects/{key}/issues`
-and the project's documents, `/api/v2/projects/{key}/artifacts`. Within that set `recordable()`
+`/api/v1`, `/api/v2`, `/api/github` and `/auth/whoami` request. Within that set `recordable()`
 keeps every GET and refuses a write under `/api/v2`. A request the replay takes and the recording
 does not answer is aborted, and the row fails at teardown in every stub project, naming each such
 request in `requestKey`'s form (`e2e/stub/known-misses.ts`): the method, the path, the query with
@@ -30,8 +29,18 @@ A request outside that set reaches the static file server instead, which
 answers any path under `/api` or `/auth` with a 404 that names itself
 (`e2e/stub/static-server.ts`); a non-GET request under `/api/v2` is one of those, so it is never
 counted as an unanswered request and never fails a row here.
+An issue's page left open for a second marks the issue as read. A row that checks only how such a
+page looks can end its seed with `markIssuesRead` (`e2e/stub/read-issues.ts`), after the last
+write that adds an event: the server then holds the mark already, and the page sends none. A row
+about unread state, or about a page marking an issue as read, seeds no such mark.
 A recording answers only what one run sent, so a request the page sends only at
-some speeds has no recorded answer. A file names its known unanswered requests, reads and writes
+some speeds has no recorded answer. The replay answers two kinds of such reads from the
+`/api/v1/reference-reads` answers the recording holds. When the page asks for reads in batches other
+than the recorded ones, it builds the batch from the recorded members, if they hold one answer for
+each read. When the page sends alone a read that the recording holds only in batches, it answers
+with the member's body, if every batch that names the read answers it with status 200 and the same
+body.
+A file names its known unanswered requests, reads and writes
 alike, in `test.use({ abortsUnanswered: knownMisses(...) })`, each by row, project and that whole
 form, so an entry exempts the one request it names: another id, another value, another parameter,
 another body, another route, another row or another project still fails the row. `knownMisses`
