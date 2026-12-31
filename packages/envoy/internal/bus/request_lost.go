@@ -56,7 +56,7 @@ func reportsConnected(conn *nats.Conn) bool {
 func (c *Client) unreadBeforeSend(ctx context.Context, conn *nats.Conn) error {
 	if err := ctx.Err(); err != nil {
 		if c.lockHeld(ctx) && reportsConnected(conn) {
-			return err
+			return windowEndedBeforePublish{err}
 		}
 		return reconnectWaitEnded(ctx)
 	}

@@ -241,7 +241,7 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 	reconnecting, answered := readWithin(ctx, unsent)
 	if mayHaveGoneOut(err) {
 		if answered && reconnecting {
-			return fmt.Errorf("%w: %w", &connectionLost{}, err)
+			return fmt.Errorf("%w: %w", &connectionLost{client: clientOwning(conn)}, err)
 		}
 		return err
 	}

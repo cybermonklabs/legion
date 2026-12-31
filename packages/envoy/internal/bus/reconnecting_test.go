@@ -358,4 +358,9 @@ func TestARequestThatMayHaveGoneOutIsNamedAsLostAndNotAsUnsentWhileNatsReconnect
 			}
 		})
 	}
+	lost := namedOn(testwait.Context(t), conn, cancelled)
+	hold.Restore()
+	if !Reconnected(testwait.Context(t), lost) {
+		t.Errorf("Reconnected(%v) = false once the client's connection was back, want true: a caller goes on with its work then", lost)
+	}
 }

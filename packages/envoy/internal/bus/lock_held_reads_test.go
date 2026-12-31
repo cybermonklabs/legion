@@ -262,7 +262,17 @@ func topFrame(id uint64) string {
 
 func TestARequestThatEndsWhileNatsLockHoldsItsSubscribeSendsNothingAndLeavesNoInbox(t *testing.T) {
 	t.Parallel()
+	forms := stateForms()
 	for _, form := range stateForms() {
+		if call := form.call; call != nil {
+			form.name += ".lock-held"
+			form.call = func(ctx context.Context, client *Client, subject string) (*nats.Msg, error) {
+				return call(WithLockHeld(ctx), client, subject)
+			}
+			forms = append(forms, form)
+		}
+	}
+	for _, form := range forms {
 		if form.call == nil {
 			continue
 		}
@@ -287,8 +297,8 @@ func TestARequestThatEndsWhileNatsLockHoldsItsSubscribeSendsNothingAndLeavesNoIn
 			proceed()
 			cancel()
 			err := answeredWhileHeld(t, conn, "the request whose subscribe waits for nats.go's lock as its caller cancels it", call)
-			if !errors.Is(err, context.Canceled) {
-				t.Errorf("the request answered %v, want its caller's cancel", err)
+			if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrWindowEndedBeforePublish) && !errors.Is(err, ErrReconnecting) {
+				t.Errorf("the request answered %v, want its caller's cancel, and that it ended before its publish", err)
 			}
 			release()
 			if reached := requestsReached(t, conn, responder, counted); reached != 0 {
@@ -332,10 +342,11 @@ func (c *lockBeforePublish) Done() <-chan struct{} {
 }
 
 func (c *lockBeforePublish) Err() error {
+	err := c.Context.Err()
 	if c.stateRead.Load() {
 		c.lock()
 	}
-	return c.Context.Err()
+	return err
 }
 
 func TestARequestsPublishEndsWithItsRequestWhileNatsLockIsHeld(t *testing.T) {
