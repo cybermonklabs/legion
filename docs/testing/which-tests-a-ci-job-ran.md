@@ -28,10 +28,10 @@ Except on a pull request whose Build and test runs on the build service, a faile
 On such a pull request the check runs beside Build and test instead: the job waits for the check after Build and test ends, and fails if the check failed.
 The separate `Full CI` workflow is not required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
-For the daemon live proofs listed in `.github/scripts/ci-required.py`, the selector also checks whether Bazel lists a changed source file in the test's dependencies.
-If a `BUILD` or `BUILD.bazel` file changes, the selector includes each daemon live proof that depends on any target in the affected Bazel package.
-Full CI also checks the comparison base for proofs whose dependency on the package disappeared in the tested tree.
-It uses the changed package's tests as a fallback for other inputs the source query cannot resolve.
+For the daemon live proofs listed in `.github/scripts/ci-required.py`, the selector checks whether Bazel lists a changed source file in the test's dependencies or loads a changed `.bzl` file to define one of those packages.
+If a `BUILD` or `BUILD.bazel` file changes, the selector includes each eligible proof that depends on a target in that package.
+Full CI checks the comparison base too when a file or dependency may have disappeared.
+It uses the changed package's tests for other inputs the Bazel queries cannot resolve.
 It leaves out the shards of the daemon test that `RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py` names, because one GitHub runner cannot finish them before its time limit.
 Its log warns that they are not judged and need the build service, and `not-judged.txt` in `bazel-bep-larger` lists them.
 It runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft; a later push alone starts no run, so to test a later head, add the `full-ci` label.
