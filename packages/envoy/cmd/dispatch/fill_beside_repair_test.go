@@ -73,7 +73,7 @@ func TestFillBesideRepairInRealServers(t *testing.T) {
 	env["DISPATCH_TEST_LEASE_INTERVAL"] = "2s"
 	env["DISPATCH_MEANING_FILL_DUTY"] = "0.03"
 	start := func(label string) *dispatchProcess {
-		p := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: env})
+		p := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{SigningKey: multiprocessSigningKey, Env: env})
 		t.Cleanup(func() {
 			if t.Failed() {
 				output := p.Output.String()
