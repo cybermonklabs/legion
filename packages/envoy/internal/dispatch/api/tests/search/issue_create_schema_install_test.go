@@ -113,7 +113,7 @@ func TestAnIssueCreateTwoInstallsOvertakeStoresWhatACreateMadeAfterThemStores(t 
 		versions int
 		key      string
 	}
-	create := func(route string, installs ...int) (stored, int) {
+	create := func(route string, installs ...pmdoc.BlockSchema) (stored, int) {
 		t.Helper()
 		handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.NearCopyVerdictOptions(t))
 		apitest.CreateDuplicateTestProject(t, handler, "SCHEMA")
@@ -123,7 +123,7 @@ func TestAnIssueCreateTwoInstallsOvertakeStoresWhatACreateMadeAfterThemStores(t 
 		service := deps.Docs.(*docs.Service)
 		service.OnWriteSchemaCheckForTest(func() {
 			if checks++; checks <= len(installs) {
-				if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, installs[checks-1])); err != nil {
+				if err := pmdoc.Install(installs[checks-1]); err != nil {
 					t.Errorf("install during seed check %d: %v", checks, err)
 				}
 			}
@@ -143,12 +143,15 @@ func TestAnIssueCreateTwoInstallsOvertakeStoresWhatACreateMadeAfterThemStores(t 
 		}, gateRuns
 	}
 	for _, route := range []string{"/api/v1/issues", "/api/v2/issues"} {
-		got, gates := create(route, 1, pmdoc.BuiltSchemaVersion()+1)
+		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+			t.Fatalf("install the schema that the create starts under: %v", err)
+		}
+		got, gates := create(route, pmdoctest.CalloutKindCreatableSince(t, 1), apitest.CalloutKindDefault(t, "warning"))
 		if gates != 3 {
 			t.Errorf("POST %s that two installs overtook ran its duplicate gate %d times, want 3", route, gates)
 		}
 		want, undisturbed := create(route)
-		if undisturbed != 1 || want.rows["issues"] != 1 || want.rows["near_copy_checks"] != 1 || want.versions != 1 {
+		if undisturbed != 1 || want.rows["issues"] != 1 || want.rows["near_copy_checks"] != 1 || want.versions != 1 || !strings.Contains(want.spec, `kind="warning"`) {
 			t.Fatalf("POST %s after the installs ran %d gates and stored %+v, want one gate, issue, near-copy check and version", route, undisturbed, want)
 		}
 		if !reflect.DeepEqual(got, want) {
