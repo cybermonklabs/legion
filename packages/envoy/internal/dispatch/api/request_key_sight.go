@@ -11,8 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type keptAnswer int
@@ -65,7 +65,7 @@ var keptAnswers = map[string]keptAnswer{
 }
 
 func keptAnswerOf(route core.ApiRoute) keptAnswer {
-	if sightHoldsNoRow(route.Sight) {
+	if apiaccess.SightHoldsNoRow(route.Sight) {
 		return keptNoProject
 	}
 	return keptAnswers[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version))]
@@ -142,12 +142,6 @@ func hidesPathTarget(r *http.Request) bool {
 	return access.HidesID(r.Context(), r.PathValue("id")) || access.HidesIssue(r.Context(), r.PathValue("key"))
 }
 
-// viewerHidingRows is the caller's own view, and whether any row is hidden from it.
-func (s *server) viewerHidingRows(r *http.Request, caller model.Actor) (viewer model.Viewer, hides bool, err error) {
-	viewer, err = s.RequestViewer(core.RequestWithViewer(r, caller).Context())
-	return viewer, err == nil && !access.SeesEveryRow(viewer), err
-}
-
 // A refusal can name what its caller saw then, such as a parent or an agent, so it goes back to whoever got it.
 // A lost answer has no words to hold back (recoveredNamingWrites).
 func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldRequestKey) error {
@@ -209,7 +203,7 @@ func (s *server) refuseTitles(r *http.Request) error {
 	if !admitted {
 		return core.ErrNoAdmittedCaller
 	}
-	_, hides, err := s.viewerHidingRows(r, caller)
+	_, hides, err := s.ViewerHidingRows(r, caller)
 	if hides {
 		return errKeptUnjudged
 	}
@@ -228,7 +222,7 @@ func (s *server) refuseOtherWriter(r *http.Request, held core.HeldRequestKey) er
 	if writer := access.WriterMark(caller); writer != "" && (writer == held.Writer || held.Writer == "" && writer == "session "+held.ChargedSession) {
 		return nil
 	}
-	_, hides, err := s.viewerHidingRows(r, caller)
+	_, hides, err := s.ViewerHidingRows(r, caller)
 	if hides {
 		return errKeptForAnother
 	}
