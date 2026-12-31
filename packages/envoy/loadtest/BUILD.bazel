@@ -4077,6 +4077,10 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "prepare",
     "prepare-m1-life",
     "prepare-multiplied-resume-failed",
+    "prepare-scrub-first",
+    "prepare-scrub-first-stops",
+    "prepare-scrubbed-dump",
+    "prepare-scrubbed-dump-stops",
     "prewindow-failures",
     "requests-shape",
     "shape-after-hour-lost",
@@ -4165,6 +4169,7 @@ go_test(
 # gazelle:exclude campaign_run_store_test.go
 # gazelle:exclude campaign_runs_test.go
 # gazelle:exclude campaign_search_index_test.go
+# gazelle:exclude campaign_dump_claim_test.go
 # gazelle:exclude campaign_seed_test.go
 # gazelle:exclude campaign_setup_test.go
 # gazelle:exclude campaign_store_flow_test.go
@@ -4417,6 +4422,7 @@ go_test(
     name = "loadtest_campaign_recall_test",
     size = "small",
     srcs = [
+        "campaign_dump_claim_test.go",
         "campaign_fixture_test.go",
         "campaign_plan_test.go",
         "campaign_recall_test.go",
