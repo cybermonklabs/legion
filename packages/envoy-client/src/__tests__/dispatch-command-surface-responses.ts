@@ -672,7 +672,7 @@ export function verificationBody() {
         commit: COMMIT,
         source: "ci/test",
         detail: "pass",
-        carried: { from: "2".repeat(40), answer: "" },
+        carried: { from: "2".repeat(40) },
       },
     ],
     missing: [{ kind: "acceptance", detail: "no acceptance step record" }],

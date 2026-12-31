@@ -306,7 +306,9 @@ serving, each read at a head where a check CI proves selected a head logs
 `listings` and `gets`, counted at each listing of a head's keys and each get of a key that the
 record's reader sends: one listing of the keys of each of the issue's pull requests at the head and
 one get of each key the listings find. What the reader asks again where such a get finds no message
-is not counted.
+is not counted. A read of `GET /api/v2/verification` logs the same lines of its own check read with
+`dispatch: verification:` in place of `dispatch: merge gate:`, so a count of the gate's lines counts
+no verification read.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
 branch from the issue's stored pull request heads, with no read of GitHub: a check that names

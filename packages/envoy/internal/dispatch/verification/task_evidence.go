@@ -28,30 +28,29 @@ func (d *decider) taskEvidence() error {
 	if err != nil {
 		return err
 	}
-	var planned []workflowstore.PlanTask
-	if decided.Producer != nil {
-		planned = w.MergePlanChecks(workflowstore.PlanTask(decided.Producer.Definition))
-	}
 	var acceptances []Record
 	for _, deciding := range decided.Basis.Reports {
 		task := w.Plan.TaskByKey(deciding.Task)
-		if task == nil || !task.Checking() {
+		if task == nil {
 			continue
 		}
-		role := cmp.Or(task.Role, task.Type)
 		a := w.Attempt(deciding.Attempt)
 		made := a.Definition.Role == task.Role && a.Definition.Type == task.Type
 		named, elsewhere := workflowstore.ResultPullRequest(a), d.namedElsewhere(a, deciding.Launch)
 		record := Record{ID: deciding.Receipt, Commit: deciding.Commit, Source: reportSource(a, deciding)}
 		if task.Role == workflowstore.RoleAcceptance {
-			if made && elsewhere == nil && (d.namedHere(named) || named == nil && slices.ContainsFunc(planned, func(check workflowstore.PlanTask) bool {
-				return check.TaskKey() == task.TaskKey()
-			})) {
+			// The merge gate counted this report by its own rule (MergeEvidence): the decision only
+			// refuses more.
+			if made && elsewhere == nil && (d.namedHere(named) || named == nil && d.took(a, decided.Producer)) {
 				record.Kind, record.Detail = KindAcceptance, "task "+task.ID+" (acceptance): pass"
 				acceptances = append(acceptances, record)
 			}
 			continue
 		}
+		if !attester(*task) {
+			continue
+		}
+		role := cmp.Or(task.Role, task.Type)
 		unattested := d.unattestedWhenMade(a, *task)
 		switch {
 		case !made:
@@ -123,6 +122,37 @@ func madeFor(a *workflowstore.TaskAttempt) string {
 	return "role " + orNone(a.Definition.Role) + ", type " + orNone(a.Definition.Type)
 }
 
+// attester reports whether task attests the work it names: a testing or review task (spec R25
+// (2)). An acceptance task attests nothing, whatever its type and attests say.
+func attester(task workflowstore.PlanTask) bool {
+	return task.Role != workflowstore.RoleAcceptance && (task.Testing() || task.ReviewsWork())
+}
+
+// took reports whether attempt a took work, the attempt of the work that binds the pull request,
+// as an input, directly or through the attempts it took. Inputs are saved when an attempt is made,
+// so a later plan edit gives a report no new subject.
+func (d *decider) took(a, work *workflowstore.TaskAttempt) bool {
+	if work == nil {
+		return false
+	}
+	seen := map[string]bool{a.ID: true}
+	next := []*workflowstore.TaskAttempt{a}
+	for len(next) > 0 {
+		at := next[0]
+		next = next[1:]
+		for _, edge := range at.Inputs {
+			if edge.Attempt == work.ID {
+				return true
+			}
+			if input := d.workflow.Attempt(edge.Attempt); input != nil && !seen[edge.Attempt] {
+				seen[edge.Attempt] = true
+				next = append(next, input)
+			}
+		}
+	}
+	return false
+}
+
 func (d *decider) unattestedWork(w *workflowstore.TaskWorkflow, producer *workflowstore.TaskAttempt) {
 	contributors := w.MergeContributors(producer)
 	for _, task := range w.Plan.Tasks {
@@ -131,7 +161,7 @@ func (d *decider) unattestedWork(w *workflowstore.TaskWorkflow, producer *workfl
 			continue
 		}
 		if !slices.ContainsFunc(w.Plan.Tasks, func(check workflowstore.PlanTask) bool {
-			return check.Role != workflowstore.RoleAcceptance && (check.Testing() || check.ReviewsWork()) && slices.Contains(check.Attests, task.ID)
+			return attester(check) && slices.Contains(check.Attests, task.ID)
 		}) {
 			d.miss(KindAttestation, "the plan records no attesters for task %s", task.ID)
 		}

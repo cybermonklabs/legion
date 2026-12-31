@@ -113,7 +113,7 @@ func (g *GateReader) checksAt(ctx context.Context, issueKey, head, repo string, 
 }
 
 func (g *GateReader) verificationChecksAt(ctx context.Context, issueKey, head, repo string, number int) (core.IssueCheckResults, *core.CiGate, error) {
-	return g.checksReadAt(ctx, issueKey, head, repo, number, &core.CiGate{AtHead: true}, true)
+	return g.checksReadAt(ctx, issueKey, head, repo, number, &core.CiGate{AtHead: true, Reader: "verification"}, true)
 }
 
 func (g *GateReader) checksReadAt(ctx context.Context, issueKey, head, repo string, number int, gate *core.CiGate, readOnly bool) (core.IssueCheckResults, *core.CiGate, error) {
@@ -124,7 +124,7 @@ func (g *GateReader) checksReadAt(ctx context.Context, issueKey, head, repo stri
 	}
 	if gate.ListenerHeads > 0 {
 		listings, gets := reads()
-		g.s.Log().Info("dispatch: merge gate: read the listener's CI record at a head", "issue", issueKey, "repo", repo,
+		g.s.Log().Info("dispatch: "+gate.LogName()+": read the listener's CI record at a head", "issue", issueKey, "repo", repo,
 			"number", number, "head", head, "ci_heads", gate.ListenerHeads, "listings", listings, "gets", gets)
 	}
 	return body, gate, nil

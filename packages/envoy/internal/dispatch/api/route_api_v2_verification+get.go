@@ -20,13 +20,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"an attestation record with its task, step and session; the acceptance step record with its writer and the session it acted through; and, on a Legion pull request, the open design gate. " +
 			"Under a task plan the decision reads the task evidence the merge gate reads, with no carry: it counts a testing or review task's report at the head as an attestation " +
 			"and an acceptance task's report at the head as the acceptance, each with its session, attempt and report. " +
-			"It counts a report only where its attempt was made for the role and type its task has now. " +
+			"It counts a report only where the merge gate counts it and its attempt was made for the role and type its task has now. " +
 			"A testing or review report counts only where its attempt had as attested inputs the work its task attests now, and only where neither the report nor its launch names another pull request. " +
-			"An acceptance task's report counts where it or its launch names this pull request, or, where neither names one, where its task is one of the checks of the work that binds this pull request, as the merge gate reads it. " +
+			"An acceptance task's report counts only where neither it nor its launch names another pull request, and, where neither names one, only where its attempt took the attempt of the work that binds this pull request as an input, directly or through the attempts it took, when it was made. " +
 			"A work task that no testing or review task of the plan attests is missing, and a Legion pull request needs an acceptance task's report at the head. " +
 			"A check result an agent recorded at the head as carried from an earlier commit names that commit in carried.from. " +
 			"missing lists each item the decision found missing, with its kind and a detail that names it. pass is true when missing is empty. " +
 			"A record at another commit than the head counts nothing. " +
+			"Each read of a decision is its own statement, so one answer can join records read at two moments. The route stores nothing, and its next read decides again; a writer that stores or posts a decision must decide again in one transaction. " +
 			"To a caller who cannot see the issue's project, issue is null, and each counted or missing item gives its kind alone, and a counted item its commit; " +
 			"a decision that fails to read answers that caller 500 INTERNAL and no detail. " +
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY, and a number below 1 or above 2147483647 returns 400 INVALID_QUERY. " +

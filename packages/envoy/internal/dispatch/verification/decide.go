@@ -48,12 +48,10 @@ type Record struct {
 	Carried *Carry `json:"carried"`
 }
 
-// Carry names the earlier commit a counted record comes from. Answer is the conflict worker's
-// answer that carried an attestation or an acceptance across merges of the base; it is empty for a
-// check result an agent recorded at the head as carried from the earlier commit.
+// Carry names the earlier commit a counted record comes from: a check result an agent recorded at
+// the head as carried from that commit.
 type Carry struct {
-	From   string `json:"from"`
-	Answer string `json:"answer,omitempty"`
+	From string `json:"from"`
 }
 
 // Missing is one item a decision found missing.
@@ -100,20 +98,28 @@ type Reader interface {
 // launch placed on it or a report, in any state, whose result names it). On a Legion pull request
 // Decide reads the task workflow once and decides from its plan; the design gate must stand open.
 // Under a task plan it reads the task evidence the merge gate reads (TaskWorkflow.MergeEvidence),
-// with no carry, so a report counts only at the head. It counts a report only where the report's
-// attempt was made for the role and type its task has now. A testing or review report counts only
-// where its attempt had as attested inputs the work its task attests now, and only where neither
-// the report nor its launch names another pull request (spec R25: a run that names another pull
-// request decides nothing for it). An acceptance task's report counts where it or its launch names
-// pr, or, where neither names a pull request, where its task is one of the checks of the work that
-// binds pr (TaskWorkflow.MergePlanChecks, the merge gate's rule). A work task that no testing or
-// review task attests is missing, and an acceptance task's report must accept the head. Under a
-// plan of steps each task the pull request carries must hold a passing attestation of each of its
-// attesters, and the daemon's acceptance must name the head. There an attestation record that names
-// no pull request counts only where its task's daemon run names pr and its attesting run's step
-// record names no other pull request. On any other pull request the assignee's acceptance must name
-// the head. Each applicable before-merge check must hold a standing pass at the head. A record at
-// another commit counts nothing. Each counted record names its source (spec R31).
+// with no carry, so a report counts only at the head, and only where the merge gate counts it and
+// the report's attempt was made for the role and type its task has now. Only a testing or review
+// task attests (spec R25 (2)): its report counts only where its attempt had as attested inputs the
+// work its task attests now, and only where neither the report nor its launch names another pull
+// request (spec R25: a run that names another pull request decides nothing for it). An acceptance
+// task's report counts where neither it nor its launch names another pull request, and, where
+// neither names one, only where its attempt took the attempt of the work that binds pr as an
+// input, directly or through the attempts it took: the inputs saved when it was made, not the plan
+// read now. A work task that no testing or review task attests is missing, and an acceptance task's
+// report must accept the head. Under a plan of steps each task the pull request carries must hold
+// a passing attestation of each of its attesters, and the daemon's acceptance must name the head.
+// There an attestation record that names no pull request counts only where its task's daemon run
+// names pr and its attesting run's step record names no other pull request. On any other pull
+// request the assignee's acceptance must name the head. Each applicable before-merge check must
+// hold a standing pass at the head. A record at another commit counts nothing. Each counted record
+// names its source (spec R31).
+//
+// Each read of r is its own statement, so one decision can join records of two moments: a pass
+// read before it was retracted and an acceptance read after it arrived. A caller that only answers
+// the decision, as GET /api/v2/verification does, stores nothing, and its next read decides again.
+// A caller that stores or posts a decision must decide again in one transaction before it does, so
+// that every read sees one moment.
 func Decide(ctx context.Context, r Reader, issueKey string, pr PR) (Decision, error) {
 	d := decider{ctx: ctx, r: r, issue: issueKey, pr: pr}
 	if err := d.classify(); err != nil {

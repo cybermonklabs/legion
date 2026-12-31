@@ -43,8 +43,7 @@ type verificationRecordV2 struct {
 }
 
 type verificationCarryV2 struct {
-	From   string `json:"from"`
-	Answer string `json:"answer"`
+	From string `json:"from"`
 }
 
 type verificationMissingV2 struct {
@@ -73,10 +72,6 @@ func (s *server) getVerification(w http.ResponseWriter, r *http.Request) {
 	owner, name, err := core.ParseSourceRepo(query.Repo)
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, query.Repo))
-		return
-	}
-	if query.Number < 1 {
-		core.WriteError(w, r, apicode.InvalidQuery, fmt.Sprintf("number must be a positive pull request number (got %d)", query.Number))
 		return
 	}
 	if !s.Deps.Verification {
@@ -134,7 +129,7 @@ func verificationV2Of(pr verification.PR, issue string, decision verification.De
 		if visible {
 			item.ID, item.Source, item.Detail = record.ID, record.Source, record.Detail
 			if record.Carried != nil {
-				item.Carried = &verificationCarryV2{From: record.Carried.From, Answer: record.Carried.Answer}
+				item.Carried = &verificationCarryV2{From: record.Carried.From}
 			}
 		}
 		answer.Counted = append(answer.Counted, item)
