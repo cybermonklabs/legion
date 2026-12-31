@@ -214,6 +214,32 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 	})
 }
 
+func TestASwitchToPrivateAnswersOnceEnvoysListHoldsTheProject(t *testing.T) {
+	t.Parallel()
+	restored := newRestoredStart(t)
+	restored.env = map[string]string{"DISPATCH_PRIVATE_SWITCH": "on"}
+	process, first := restored.start(t, restored.nats)
+	first.require(t, process, http.StatusOK)
+	answer := process.send(t, http.MethodPut, "/api/v2/projects/ONE/access", `{"visibility":"private"}`, asUser(privateStartAdmin))
+	answered := time.Now()
+	if answer.status != http.StatusOK {
+		t.Fatalf("the switch answers %d %s, want 200:\n%s", answer.status, answer.body, process.Output.String())
+	}
+	process.requireReadsAsMissing(t, "ONE")
+	_, js := streamCheckBus(t, restored.admin)
+	bucket, err := js.KeyValue(topology.PrivateProjectsBucket)
+	if err != nil {
+		t.Fatalf("open the private-projects bucket: %v", err)
+	}
+	key, err := bucket.Get("ONE")
+	if err != nil {
+		t.Fatalf("the switch answered 200, and the bucket holds no key of ONE: %v", err)
+	}
+	if stood := answered.Sub(key.Created()); stood < 3*time.Second {
+		t.Errorf("the switch answered %s after its key was written, want 3s, in which each listener reads it", stood)
+	}
+}
+
 func TestAStartThatCannotCompareThePrivateProjectsServes(t *testing.T) {
 	t.Parallel()
 	const limit = privateProjectsWait

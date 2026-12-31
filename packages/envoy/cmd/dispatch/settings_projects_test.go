@@ -122,6 +122,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		settings["DISPATCH_PRIVACY_STORES"] = "archive/" + subject + "=first,other/" + subject + "=first"
 		refusedWith(t, settings, "more than one store")
 	},
+	"DISPATCH_PRIVATE_SWITCH": func(t *testing.T) {
+		for value, on := range map[string]bool{"": false, "off": false, "on": true} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_PRIVATE_SWITCH": value})
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.PrivateSwitch != on {
+				t.Errorf("DISPATCH_PRIVATE_SWITCH=%q: PrivateSwitch = %t, want %t", value, options.PrivateSwitch, on)
+			}
+		}
+		refusedWith(t, map[string]string{"DISPATCH_PRIVATE_SWITCH": "yes"}, `DISPATCH_PRIVATE_SWITCH="yes"`)
+	},
 	"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": " operator@example.com "}); boot.ProjectOwnerFallback != "operator@example.com" {
 			t.Errorf("ProjectOwnerFallback = %q", boot.ProjectOwnerFallback)

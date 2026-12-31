@@ -234,6 +234,78 @@ test("Access reports the private switch refusal without changing the displayed v
   }
 });
 
+test("the switch makes a project private and public again", async () => {
+  const sent: unknown[] = [];
+  let record = coreAccess;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+    http.put("/api/v2/projects/CORE/access", async ({ request }) => {
+      const change = (await request.json()) as { visibility: string };
+      sent.push(change);
+      record = { ...record, ...change };
+      return Response.json(record);
+    })
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const user = userEvent.setup();
+    const visibility = await screen.findByRole("switch", { name: "Private project" });
+    expect(visibility).not.toBeChecked();
+    await user.click(visibility);
+    expect(await screen.findByText("Visibility: Private")).toBeInTheDocument();
+    expect(visibility).toBeChecked();
+    await user.click(visibility);
+    expect(await screen.findByText("Visibility: Public")).toBeInTheDocument();
+    expect(visibility).not.toBeChecked();
+    expect(sent).toEqual([{ visibility: "private" }, { visibility: "public" }]);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
+test("Access says beside Private that Envoy has not confirmed it, for as long as the project is private", async () => {
+  const sent: unknown[] = [];
+  let record = coreAccess;
+  const eventRead = Promise.withResolvers<void>();
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+    http.put("/api/v2/projects/CORE/access", async ({ request }) => {
+      sent.push(await request.json());
+      record = { ...record, visibility: "private" };
+      await eventRead.promise;
+      return Response.json({ code: "PRIVATE_LIST_BEHIND", error: "not on the list" }, { status: 409 });
+    })
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const readAgain = () =>
+    act(() => page.queryClient.invalidateQueries({ queryKey: projectAccessQuery("CORE").queryKey }));
+  try {
+    const user = userEvent.setup();
+    const visibility = await screen.findByRole("switch", { name: "Private project" });
+    const words =
+      "The project is private in Dispatch. Envoy has not confirmed yet that it holds the project's messages back. Dispatch keeps trying.";
+    await user.click(visibility);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await readAgain();
+    expect(await screen.findByText("Visibility: Private")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await act(async () => eventRead.resolve());
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    expect(visibility).toBeChecked();
+    record = { ...record, visibility: "public" };
+    await readAgain();
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(visibility).not.toBeChecked();
+    await user.click(visibility);
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    expect(visibility).toBeChecked();
+    expect(sent).toEqual([{ visibility: "private" }, { visibility: "private" }]);
+  } finally {
+    page.restore();
+  }
+});
+
 test("an administrator opens a private project's access record without seeing its content tabs", async () => {
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () =>

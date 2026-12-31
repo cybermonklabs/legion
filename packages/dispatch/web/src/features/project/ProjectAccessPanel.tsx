@@ -137,7 +137,15 @@ function asWanted(record: ProjectAccess, input: AccessChange): boolean {
   }
 }
 
-function refusalText(project: string, { error, input }: RefusedChange): string {
+function envoyIsBehind({ error }: RefusedChange): boolean {
+  return error instanceof ApiError && error.code === "PRIVATE_LIST_BEHIND";
+}
+
+function refusalText(project: string, change: RefusedChange): string {
+  const { error, input } = change;
+  if (envoyIsBehind(change)) {
+    return "The project is private in Dispatch. Envoy has not confirmed yet that it holds the project's messages back. Dispatch keeps trying.";
+  }
   if (error instanceof ApiError && error.code === "PRIVATE_SWITCH_UNAVAILABLE") {
     return "Private projects are not available yet. This project is still public.";
   }
@@ -184,7 +192,12 @@ export function ProjectAccessPanel({
     inline: () => drawn.current === project,
     label: (input) => accessChangeLabel(project, input),
     mutationKey: writeKey,
-    onError: (error, input) => setRefused((current) => [...current, { error, input }]),
+    onError: (error, input) => {
+      setRefused((current) => [...current, { error, input }]);
+      if (envoyIsBehind({ error, input })) {
+        void queryClient.invalidateQueries({ exact: true, queryKey: query.queryKey });
+      }
+    },
     onSuccess: (record, input) => {
       if (
         input.kind === "remove-person" &&
@@ -243,7 +256,7 @@ export function ProjectAccessPanel({
   const isPrivate = record.visibility === "private";
   const refusals = new Set(
     refused
-      .filter(({ input }) => !asWanted(record, input))
+      .filter((change) => envoyIsBehind(change) === asWanted(record, change.input))
       .map(
         (change) => `${accessChangeLabel(project, change.input)}: ${refusalText(project, change)}`
       )
