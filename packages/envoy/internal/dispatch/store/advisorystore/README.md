@@ -31,7 +31,7 @@ The graph counts that take as its row's at either end of an edge (`NewGraph`), s
 A key that its transaction made is no proof that no other transaction waits for the same lock: an issue's key can be guessed, and two keys can hash to one value.
 
 A try never waits, so it adds no edge into what it took.
-So a create, which tries its project's `issue-rank` key after the project's `owner-lock/project`, and a move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (both `boardrank.TryRankKeys`), add no edge from an owner lock into `issue-rank`, and `issue-rank` keeps its place in the order.
+So a move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (`boardrank.TryRankKeys`), adds no edge from an owner lock into `issue-rank`, and `issue-rank` keeps its place in the order.
 A class that a try took orders the takes after it, as any held class does.
 
 The recorder sees the holds of one connection.
@@ -39,16 +39,13 @@ So a wait between two connections, through a row lock or a pool, is not in the g
 
 One cycle is known and listed in `KnownCycles`:
 
-- a create of release 59.7.2 or earlier takes `owner-lock/project`, then waits for `issue-rank`;
+- a create takes `owner-lock/project`, then `issue-rank`;
 
 - a board PATCH that moves an issue takes `issue-rank`, then `owner-lock/issue`;
 
 - an `/api/v1` read mark takes `owner-lock/issue`, then `owner-lock/project`.
 
-One project and one issue of it meet all three writes, so the cycle can deadlock while such a release serves the database beside a later one.
-A later create takes `owner-lock/project` and then only tries `issue-rank` (`boardrank.TryRankKeys`); if the key is held, it lets go of everything and waits for the key alone (`boardrank.WaitKey`).
-A board PATCH that holds `issue-rank` likewise only tries the `owner-lock/project` locks of the projects whose order it publishes, and waits for them alone when one is held.
-So only a create of such a release closes the cycle, and a later create or board PATCH and that create do not wait on each other in a cycle of two.
+One project and one issue of it meet all three writes, so the cycle can deadlock.
 The change that `KnownCycles` names in `RemovedBy` removes the cycle at the board PATCH.
 `Order` and the checks take out that write's edge, `issue-rank` to `owner-lock/issue`.
 
@@ -120,7 +117,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `owner-lock/issue`
 - `owner-lock/project`
 - `issue-rank`
-- `conditional-edit-queue`
 - `project-copies`
 - `decision-step`
 - `decision-restore`
@@ -173,10 +169,13 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 ## How callers take their rows
 
 A take that waits (`Take.waits`: neither a try nor a take that a statement embeds) lifts the role's default `statement_timeout` for its wait alone, and keeps a bound that its transaction or its session set of its own, unless that bound equals the default the connection recorded, which reads as no bound (`lockwait.go`), so a holder that rightly holds a lock past the default fails no waiter.
-So each of these takes waits past the default: those of `access` (`access-group-name`, `group-owner`, `slack-channels`, `session-owner`, `session-tie`), `prioritystore` (`priority-rank`) and the dashboard (`dashboard-assets`); delivery's link reads (`pull-request-link-read`) of a head write (through `lockHeadWrite`, which queues it in one batch after the write's shared `repository-default-branch` take), of a held head (through `lockHeadLinkReadOf`) and of the window's park (through `lockParkableLinkReadsOf`), its deploy waits (`deploy-program-set` shared, then `deploy-program`, through `lockDeployProgram`) and its session groups (`delivery-session-groups`, through `lockSessionGroups`); docs' decision step (`decision-step`, which `Boot` and a run by hand wait for, and `decision-restore`, which a run by hand waits for, where a tick tries both), its room lock (`document-room`, through `lockDocumentRoom`, the opening of a room append, and `withRoomTx` when its caller waits, where it tries otherwise), its project's documents (`project-artifacts`, through `LockProjectArtifacts`), its conditional edit queue (`conditional-edit-queue`, through `lockConditionalEditQueue`) and its project's copied asks (`project-copies`, through `lockProjectCopies`, which waits where no room is held and tries where one is); and the merge window's post budget (`merge-window-post-budget`, through `lockPostBudget`).
+So each of these takes waits past the default: those of `access` (`access-group-name`, `group-owner`, `slack-channels`, `session-owner`, `session-tie`), `prioritystore` (`priority-rank`) and the dashboard (`dashboard-assets`); delivery's link reads (`pull-request-link-read`) of a head write (through `lockHeadWrite`, which queues it in one batch after the write's shared `repository-default-branch` take), of a held head (through `lockHeadLinkReadOf`) and of the window's park (through `lockParkableLinkReadsOf`), its deploy waits (`deploy-program-set` shared, then `deploy-program`, through `lockDeployProgram`) and its session groups (`delivery-session-groups`, through `lockSessionGroups`); docs' decision step (`decision-step`, which `Boot` and a run by hand wait for, and `decision-restore`, which a run by hand waits for, where a tick tries both), its room lock (`document-room`, through `lockDocumentRoom`, the opening of a room append, and `withRoomTx` when its caller waits, where it tries otherwise) and its project's copied asks (`project-copies`, through `lockProjectCopies`, which waits where no room is held and tries where one is); and the merge window's post budget (`merge-window-post-budget`, through `lockPostBudget`).
 Two of docs' waits lift the default the same way through `store`'s `QueueLockWait` rather than a take of this package: the owner lock that `lockArtifactOwner` takes through `store.HoldOwnerAndRead` (in a turn's opening it is a try, and the queue does the waiting), and the settlement's row fence (`lockSettlementFence`, a `for no key update` read of the document's block versions).
+A third, the lock of a project's documents (`project-artifacts`, through `LockProjectArtifacts`), lifts it through `store.LockAdvisory`, which is a try in a turn's opening too.
 
 - `delivery-change-log`: a group write queues its take ahead of the write, on the write's own batch, and tracks it there (`Batch.Track`, through delivery's `queueLockChanges`), so the registry times the take and records its hold as it does for a take sent alone.
+  A move of the waiting changes tries the key inside the statement that moves them (`TryDeliveryChangeLog`, through `delivery.ChangeMover`); where it is refused, one mover for each process waits for the key, in a pipeline that queues the take's statement and the statements around its wait itself (`delivery.DrainPending`).
+  The registry times neither.
 
 - `document-room`: a settlement during the document service's shutdown waits for the room's lock at most 100 ms, under a `lock_timeout` of its own that it sets in a savepoint and gives back after the take, and answers an error while the lock stays held (`docs`' `lockSettlementCursor`); outside a shutdown a settlement waits for the lock as any take does.
 
