@@ -302,7 +302,6 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 	if ctx.Err() != nil {
 		return nil, true
 	}
-	deps.unrecorded.keep(rows, permanent)
 	var dead []pendingKey
 	var written map[pendingKey]int
 	err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
