@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { jsonLogFields } from "../scripts/dispatch-log-line";
+import { logFields } from "../scripts/dispatch-log-line";
 import { harnessPort, stackValue } from "./harness-ports";
 import { type DispatchProcess, harnessProcessCount } from "./harness-processes";
 import { sql } from "./psql";
@@ -152,7 +152,7 @@ export function processLogLines(
 }
 
 export function processLogFields(line: string): Readonly<Record<string, unknown>> | undefined {
-  return jsonLogFields(line);
+  return logFields(line);
 }
 
 export async function restoreProcesses(): Promise<void> {

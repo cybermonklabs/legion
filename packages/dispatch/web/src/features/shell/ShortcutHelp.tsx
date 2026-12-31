@@ -137,13 +137,13 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     enabled: true,
     id: "leave-forward",
     keys: ["Control+M Tab"],
-    label: "Leave a list to the next control",
+    label: "Leave the text to the next control",
   },
   {
     enabled: true,
     id: "leave-back",
     keys: ["Control+M Shift+Tab"],
-    label: "Leave a list to the previous control",
+    label: "Leave the text to the previous control",
   },
 ];
 
