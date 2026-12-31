@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -692,12 +694,26 @@ func TestRecordRefusals(t *testing.T) {
 	cookie := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/check-ins/"+early.ID+"/reminders", map[string]any{}, "alice")
 	requireStatus(t, "a person's cookie", cookie, http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
 
+	// The audience of a write comes from production's resolver, which the test server leaves out.
+	api.ServerDepsForTest(f.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: f.Database}, ids)
+	}
 	f.clock.Set(checkInStart.Add(2 * time.Hour))
 	const key = "check-in-recorded"
 	first := f.asSession(t, http.MethodPost, "/api/v2/check-ins/"+early.ID+"/reminders", apitest.AnswersSession, key)
 	requireStatus(t, "the due record", first, http.StatusCreated, "")
 	if echoed := first.Header().Values(contracts.IdempotencyKeyHeader); len(echoed) != 1 || echoed[0] != key {
 		t.Errorf("the record names the keys %q, want %q", echoed, key)
+	}
+	var reminderEvent int64
+	if err := f.Database.Pool.QueryRow(t.Context(), `select event_id from check_in_reminders where id = $1::uuid`,
+		apitest.DecodeBody[recordedReminder](t, first).Reminder.ID).Scan(&reminderEvent); err != nil {
+		t.Fatalf("read the reminder's event: %v", err)
+	}
+	// The reminder's event reaches nobody (events.ReachesNobody), so its audience is known and empty.
+	if recipients := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, first).Recipients; recipients == nil || !recipients.Known ||
+		len(recipients.Items) != 0 || !slices.Equal(recipients.EventIDs, []int64{reminderEvent}) {
+		t.Errorf("the record names the recipients %+v, want a known empty audience of event %d", recipients, reminderEvent)
 	}
 	replayed := f.asSession(t, http.MethodPost, "/api/v2/check-ins/"+early.ID+"/reminders", apitest.AnswersSession, key)
 	requireStatus(t, "the record's replay", replayed, http.StatusCreated, "")
