@@ -101,6 +101,9 @@ func (g goingSources) readFrom(sources map[string]GoingReadRows, pattern, path s
 	if rows.nothing || rows.projects {
 		return false
 	}
+	if rows.members != nil {
+		return g.readMembers(rows.members, pattern, body)
+	}
 	named := strings.Split(asked.Path, "/")
 	addressed := false
 	segments := strings.Split(pattern, "/")
@@ -159,6 +162,37 @@ func (g goingSources) readFrom(sources map[string]GoingReadRows, pattern, path s
 		}
 	}
 	return len(projects) == 0
+}
+
+func (g goingSources) readMembers(members *goingReadMembers, pattern string, body []byte) (everyProject bool) {
+	var answer struct {
+		Items []struct {
+			Read   string          `json:"read"`
+			Status int             `json:"status"`
+			Body   json.RawMessage `json:"body"`
+		} `json:"items"`
+	}
+	if json.Unmarshal(body, &answer) != nil {
+		g.add(sourceUnknown, pattern)
+		return false
+	}
+	for _, member := range answer.Items {
+		if member.Status/100 != 2 {
+			continue
+		}
+		asked, err := url.Parse(member.Read)
+		if err != nil {
+			g.add(sourceUnknown, pattern)
+			continue
+		}
+		read := members.match(asked.Path)
+		if _, decided := members.rows[read]; !decided {
+			g.add(sourceUnknown, cmp.Or(read, pattern))
+			continue
+		}
+		everyProject = g.readFrom(members.rows, read, member.Read, member.Body) || everyProject
+	}
+	return everyProject
 }
 
 func (g goingSources) addRows(rows GoingReadRows, items []any) {
@@ -497,7 +531,11 @@ func (a *AgentListener) readSources(ctx context.Context, reader model.Actor, bef
 	if !rows.projects || offer == nil {
 		read.addNames(names)
 	}
-	if !everyProject && !rows.unheld && rows.kind != sourceSession && (!rows.projects || offer == nil) {
+	ofSessions := false
+	for source := range read {
+		ofSessions = ofSessions || source.kind == sourceSession
+	}
+	if !everyProject && !rows.unheld && !ofSessions && (!rows.projects || offer == nil) {
 		return read, mentioned, nil
 	}
 	after, err := a.S.ViewerOf(ctx, reader)
@@ -516,7 +554,7 @@ func (a *AgentListener) readSources(ctx context.Context, reader model.Actor, bef
 			read.add(sourceProject, project)
 		}
 	}
-	if rows.kind == sourceSession {
+	if ofSessions {
 		projects, err := a.S.projectsOfSessions(ctx, read)
 		if err != nil {
 			return nil, nil, err

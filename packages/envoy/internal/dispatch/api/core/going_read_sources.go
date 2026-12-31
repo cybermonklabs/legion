@@ -9,6 +9,30 @@ import (
 type GoingReadRows struct {
 	kind, id, replies, item, issueQuery          string
 	nothing, events, unheld, open, own, projects bool
+	members                                      *goingReadMembers
+}
+
+type goingReadMembers struct {
+	patterns []string
+	rows     map[string]GoingReadRows
+}
+
+func (m *goingReadMembers) match(path string) string {
+	named := strings.Split(path, "/")
+	for _, pattern := range m.patterns {
+		segments := strings.Split(pattern, "/")
+		if len(segments) != len(named) {
+			continue
+		}
+		matched := true
+		for at, segment := range segments {
+			matched = matched && (segment == named[at] || strings.HasPrefix(segment, "{") && named[at] != "")
+		}
+		if matched {
+			return pattern
+		}
+	}
+	return ""
 }
 
 var goingReadSourcesByHand = map[string]GoingReadRows{
@@ -67,7 +91,11 @@ func goingReadRowsOf(route ApiRoute) (GoingReadRows, bool) {
 	return GoingReadRows{}, false
 }
 
-func GoingReadSourcesOf(routes []ApiRoute, agentReads func(pattern string) bool) map[string]GoingReadRows {
+// GoingReadSourcesOf says what an answer from each read the agent may make is made from. batches
+// names, for each read that answers many single reads at once, the routes it may answer ("GET
+// /api/v1/comments/{id}"), so that each member of its answer is made from what its single read
+// is made from.
+func GoingReadSourcesOf(routes []ApiRoute, agentReads func(pattern string) bool, batches map[string][]string) map[string]GoingReadRows {
 	sources := make(map[string]GoingReadRows)
 	for _, route := range routes {
 		if route.Method != http.MethodGet || !agentReads(route.Pattern) {
@@ -78,5 +106,28 @@ func GoingReadSourcesOf(routes []ApiRoute, agentReads func(pattern string) bool)
 		}
 	}
 	maps.Copy(sources, goingReadSourcesByHand)
+	byName := make(map[string]ApiRoute, len(routes))
+	for _, route := range routes {
+		byName[route.Method+" "+route.Pattern] = route
+	}
+	for pattern, names := range batches {
+		rows, listed := sources[pattern]
+		if !listed {
+			continue
+		}
+		members := &goingReadMembers{rows: make(map[string]GoingReadRows)}
+		for _, name := range names {
+			route, held := byName[name]
+			if !held {
+				continue
+			}
+			members.patterns = append(members.patterns, route.Pattern)
+			if member, decided := goingReadRowsOf(route); decided {
+				members.rows[route.Pattern] = member
+			}
+		}
+		rows.members = members
+		sources[pattern] = rows
+	}
 	return sources
 }
