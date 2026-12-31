@@ -457,34 +457,41 @@ func TestAnAnswerNamingTheLongestRoleItsTextCanCiteRecordsItsRow(t *testing.T) {
 	}
 }
 
-// A session's first answer in a direct conversation replies to a person, and its next one to its own
-// answer. Neither has a session to tell.
+// The event of a session's answer in a direct conversation tells nobody: it records no recipient,
+// neither the person who asked nor another session that did.
 func TestAnAnswerInADirectConversationRecordsNoRecipientAndGoesToNobody(t *testing.T) {
 	t.Parallel()
-	_, database, _, reply, _ := testserver.DirectConversationOn(t, "alice", testserver.TestServerOptions{
-		OutboxPublisher: &apitest.RecordingOutboxPublisher{}, Relay: true, RecipientsAtCommit: true,
-	})
-	for _, body := range []string{"It is on the wiki.", "The link is in the channel."} {
-		answered := reply(body)
-		if answered.Code != http.StatusCreated {
-			t.Fatalf("the session answers %q: status=%d body=%s", body, answered.Code, answered.Body.String())
-		}
-		event := boundEventOf(t, database, "message.answered", apitest.DecodeBody[model.Message](t, answered).ID)
-		if reasons := recordedReasons(t, database, event); len(reasons) != 0 {
-			t.Errorf("the answer %q records rows of the reasons %v, want none", body, reasons)
-		}
-		reached := testwait.Until(t, "the outbox to publish the answer", func() ([]string, bool) {
-			var destinations []string
-			var published bool
-			if err := database.Pool.QueryRow(context.Background(),
-				`select published_destinations, published_at is not null from events where id = $1`, event).Scan(&destinations, &published); err != nil {
-				t.Fatalf("read event %d: %v", event, err)
+	for name, asker := range map[string]string{
+		"a person asked":        `{"kind": "user", "id": "alice"}`,
+		"another session asked": `{"kind": "session", "id": "s2"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, database, asked, reply, _ := testserver.DirectConversationOn(t, "alice", testserver.TestServerOptions{
+				OutboxPublisher: &apitest.RecordingOutboxPublisher{}, Relay: true, RecipientsAtCommit: true,
+			})
+			apitest.SeedExec(t, database, "name who asked", `update messages set author = $2::text::jsonb where id = $1`, asked.ID, asker)
+			answered := reply("It is on the wiki.")
+			if answered.Code != http.StatusCreated {
+				t.Fatalf("the session answers: status=%d body=%s", answered.Code, answered.Body.String())
 			}
-			return destinations, published
+			event := boundEventOf(t, database, "message.answered", apitest.DecodeBody[model.Message](t, answered).ID)
+			if reasons := recordedReasons(t, database, event); len(reasons) != 0 {
+				t.Errorf("the answer records rows of the reasons %v, want none", reasons)
+			}
+			reached := testwait.Until(t, "the outbox to publish the answer", func() ([]string, bool) {
+				var destinations []string
+				var published bool
+				if err := database.Pool.QueryRow(context.Background(),
+					`select published_destinations, published_at is not null from events where id = $1`, event).Scan(&destinations, &published); err != nil {
+					t.Fatalf("read event %d: %v", event, err)
+				}
+				return destinations, published
+			})
+			if len(reached) != 0 {
+				t.Errorf("the answer reached %v, want nobody", reached)
+			}
 		})
-		if len(reached) != 0 {
-			t.Errorf("the answer %q reached %v, want nobody", body, reached)
-		}
 	}
 }
 
