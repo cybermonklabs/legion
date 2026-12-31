@@ -81,9 +81,7 @@ func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 	if err != nil {
 		return KeyValue{}, err
 	}
-	handle, err := withinQuestionLimit(ctx, func(ctx context.Context) (KeyValue, error) {
-		return wrapKeyValue(ctx, conn, kv, false, oneSend, openOnly, opts...)
-	})
+	handle, err := wrapKeyValue(ctx, conn, kv, false, oneSend, openOnly, opts...)
 	eventline.APIError("openExisting", "STREAM.INFO", err)
 	return handle, err
 }
