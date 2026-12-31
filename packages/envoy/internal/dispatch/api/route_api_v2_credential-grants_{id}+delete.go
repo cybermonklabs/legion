@@ -22,7 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"each time it read it, three times in a row, is 409 GRANT_MOVING, revoking nothing; the same revoke " +
 			"succeeds once it stays put. A caller Dispatch calls a restricted member ends a grant only as the " +
 			"person its enrollment acts for: every other grant they may see is refused them with that same 403, " +
-			"saying why. While Dispatch does not " +
+			"with Dispatch's own message for that code. While Dispatch does not " +
 			"answer the broker what kind of member the caller is (a timeout, a failed connection, a gateway's 502, " +
 			"503 or 504, a 408 or a 429 whatever its body names, Dispatch's own DATABASE_UNAVAILABLE or OIDC_ISSUER_UNAVAILABLE, or a 500 naming no code " +
 			"or INTERNAL, which Dispatch answers while its database fails), and the broker did not keep the caller as " +
@@ -38,9 +38,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"approve scopes; a credential scoped to one project is refused. " + core.BrokerRelayText + ".",
 		Handler:  (&server{Server: s}).revokeCredentialGrantV2,
 		Resource: "credential-grants", Kind: core.KindItemForAPI, Key: "{id}",
-		Shape:    core.RouteShape{Status: http.StatusNoContent, Refusals: core.BrokerRefusalAnswers(brokerRevokeGrantCall)},
-		Scope:    core.ScopeDeploymentForAPI,
-		IDs:      &core.IdRoute{Reason: "a credential grant id"},
-		Refusals: core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeGrantCall),
+		Shape:       core.RouteShape{Status: http.StatusNoContent, Refusals: core.BrokerRefusalAnswers(brokerRevokeGrantCall)},
+		Scope:       core.ScopeDeploymentForAPI,
+		IDs:         &core.IdRoute{Reason: "a credential grant id"},
+		Refusals:    core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerRevokeGrantCall),
+		RefusalForm: core.RefusalProblem,
 	}
 })

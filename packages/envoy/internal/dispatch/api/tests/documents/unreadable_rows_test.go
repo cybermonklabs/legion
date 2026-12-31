@@ -75,7 +75,7 @@ func TestALensOnAHiddenResultIsNotPlacedOnItsIssue(t *testing.T) {
 	}
 
 	rig.WriteState(lens.Address, graphstore.StateGone)
-	testserver.RequireGoneRefused(t, "alice's write on the gone lens", apitest.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, graphstore.StateLive, "alice"), lens.Address)
+	apitest.RequireGoneRefused(t, "alice's write on the gone lens", apitest.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, graphstore.StateLive, "alice"), lens.Address)
 	const nobodys = "dispatch://lens/6c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 	apitest.RequireNobodysAnswer(t, "bob's write on the gone lens",
 		apitest.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, graphstore.StateLive, "bob"),

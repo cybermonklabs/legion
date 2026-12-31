@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -83,6 +84,20 @@ func (tour *RouteTour) BrokerAnswer(token string) (ciphertoken.Introspection, bo
 	defer tour.brokerAnswersMu.Unlock()
 	answer, told := tour.brokerAnswers[token]
 	return answer, told
+}
+
+// WriterSession is the session that request acts as: the one its token proves, else the one its body names.
+func (tour *RouteTour) WriterSession(request TourRequest) string {
+	if answer, told := tour.BrokerAnswer(request.As.Token); told && answer.Session != "" {
+		return answer.Session
+	}
+	var named struct {
+		Actor model.Actor `json:"actor"`
+	}
+	if encoded, err := json.Marshal(request.Body); err != nil || json.Unmarshal(encoded, &named) != nil || named.Actor.Kind != "session" {
+		return ""
+	}
+	return named.Actor.ID
 }
 
 func (tour *RouteTour) ExpectedTie(token string) string {
@@ -164,6 +179,7 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 		CiStamps:                 StampedCIStamps{},
 		PushPublicKey:            apitest.PushTestPublicKey,
 		routeRequests:            requests,
+		Files:                    filestest.NewMemory(),
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
