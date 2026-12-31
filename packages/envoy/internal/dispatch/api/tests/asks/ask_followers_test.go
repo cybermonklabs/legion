@@ -52,7 +52,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 	rig.Broker.Says("follower-b", answerB)
 	body := map[string]any{"actor": map[string]string{"kind": "session", "id": sessionB}}
 	contract := testserver.NewTourContract(t)
-	pathPattern := strings.NewReplacer(askID, "{id}", document.ID, "{id}", issue.Key, "{key}", sessionB, "{session_id}")
+	pathPattern := strings.NewReplacer(askID, "{id}", commentID, "{id}", document.ID, "{id}", issue.Key, "{key}", sessionB, "{session_id}")
 	for _, route := range []struct {
 		name, method, target, event, code string
 		status                            int
